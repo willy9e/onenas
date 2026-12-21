@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-21
+
 ### New
 - Previews for more files. PDFs are drawn with pdfium (Chrome's PDF engine), with poppler and
   Ghostscript as fallbacks, so PDFs that showed only a "PDF" badge get a picture of their first
