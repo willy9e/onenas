@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-20
+
 ### New
 - The sidebar ends with a storage card (space used on the NAS volume), whether OneNAS is backed up,
   and its status and version, like Immich's.
