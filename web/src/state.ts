@@ -1,5 +1,5 @@
 import { $, ls } from "./dom";
-import type { Account, ActivityRow, Backups, ChatMsg, Config, DriveHealth, InventoryItem, Item, Passkey, Photo, Property, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, Suggestion, TrashEntry, Unit } from "./types";
+import type { Account, ActivityRow, Backups, ChatMsg, Config, DriveHealth, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, Suggestion, TrashEntry, Unit } from "./types";
 
 // Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
 
@@ -80,7 +80,7 @@ export interface State {
   askFolder?: string;
   player?: PlayerState | null;
   muList: Item[];
-  muPl?: { id: number; name: string; tracks: Item[] };
+  muPl?: PlaylistDetail;
   muCont: Item[];
   plPending: number[];
   pal?: PaletteState | null;

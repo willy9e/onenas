@@ -41,7 +41,8 @@ export interface Item {
   text_preview?: string | null;
   text_len?: number | null;
   copies?: { id: number; path: string }[];
-  conversion?: { id: number; state: string; original_path?: string; error?: string | null } | null;
+  /** The searchable PDF OneNAS made from this file, and where the original went */
+  conversion?: { id: number; original: string; at: ISOTime } | null;
   suggestion?: Suggestion | null;
   has_thumb?: boolean;
   // Coming up
@@ -253,3 +254,7 @@ export interface Rule {
   id: number; name: string; enabled: boolean; field: "any" | "name" | "path" | "text"; match_type: "contains" | "regex" | "ext"; pattern: string;
   set_category: string | null; add_tags: string[]; target_folder: string | null; priority: number; created_at: ISOTime;
 }
+/** /api/music/artists */
+export interface Artist { artist: string; n: number; albums: number; cover: number | null }
+/** /api/music/playlists/{id} */
+export interface PlaylistDetail { id: number; name: string; tracks: Item[] }

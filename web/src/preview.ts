@@ -1,13 +1,13 @@
-import type { Actions } from "./types";
+import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
-import { $, $$, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, icon, isPhone, toast } from "./dom";
+import { $, $$, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, icon, isPhone, need, tgt, toast } from "./dom";
 import { dueChip, extBadge, itemHTML } from "./items";
 import { cameraRows, detailRows } from "./photos";
 import { canShare } from "./security";
 import { S } from "./state";
 
-export async function openPreview(id) {
-  const it = await api("/api/items/" + id);
+export async function openPreview(id: number) {
+  const it = await api<Item>("/api/items/" + id);
   S.current = it;
   const pv = $("#pv");
   const file = `/api/file/${it.id}`, phone = isPhone();
@@ -20,14 +20,14 @@ export async function openPreview(id) {
   else if (it.kind === "audio") media = `<div class="audiopv"><img src="/api/thumb/${it.id}?size=large" alt="" onerror="this.remove()"><audio controls preload="none" src="${file}"></audio></div>`;
   else if (it.kind === "video") media = `<img src="/api/thumb/${it.id}?size=large" alt="" data-fallback="${esc(ext.slice(1))}">`;
   else if ((S.cfg.thumb_exts || []).includes(ext)) media = `<img src="/api/thumb/${it.id}?size=large" alt="" data-fallback="${esc(ext.slice(1))}">`;
-  const text = !media && it.text_preview ? `<pre>${esc(it.text_preview)}${it.text_len > 8000 ? "\n…" : ""}</pre>` : "";
+  const text = !media && it.text_preview ? `<pre>${esc(it.text_preview)}${(it.text_len ?? 0) > 8000 ? "\n…" : ""}</pre>` : "";
   pv.innerHTML = `<header><div class="t">${esc(it.name)}</div><button class="ghost" data-act="closePv" aria-label="Close">${icon("x")}</button></header>
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <div class="actions">
         <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.amount || /receipt|invoice|order/i.test(`${it.doc_type || ""} ${it.title || ""}`)) ? `<button data-act="invFrom" data-id="${it.id}">${icon("box")} Add to inventory</button>` : ""}
         ${(it.kind === "pdf" || it.kind === "image") ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
-        ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state) ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
+        ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
       ${it.ocr_state === "queued" ? `<div class="note small">Making this a searchable PDF… (a minute or two)</div>` : ""}
       ${it.ocr_state === "failed" ? `<div class="note small err">Couldn't make it searchable: ${esc(it.ocr_error || "")}</div>` : ""}
@@ -47,27 +47,28 @@ export async function openPreview(id) {
       ${it.suggestion ? `<div class="note small">Suggested move to <b>${esc(it.suggestion.to_path)}</b>, waiting in <a href="#/review">Review</a>.</div>` : ""}
       <div class="kv">
         <div>Location</div><div>${esc(it.path)}</div>
-        <div>Type</div><div>${esc(KIND_LABEL[it.kind] || it.kind || "")} ${esc(ext)}</div>
+        <div>Type</div><div>${esc(KIND_LABEL[it.kind ?? ""] || it.kind || "")} ${esc(ext)}</div>
         <div>Size</div><div>${fmtBytes(it.size)}</div>
         <div>Modified</div><div>${it.mtime ? new Date(it.mtime).toLocaleString() : ""}</div>
         ${cameraRows(it.meta)}${detailRows(it.meta)}
         <div>Status</div><div>${esc(it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
       </div>
       ${it.copies && it.copies.length ? `<h3>Identical copies (${it.copies.length})</h3>${it.copies.map(c => `<div class="small"><a href="javascript:void 0" data-act="open" data-id="${c.id}">${esc(c.path)}</a></div>`).join("")}` : ""}
-      ${media && it.text_preview ? `<h3>Extracted text</h3><pre>${esc(it.text_preview)}${it.text_len > 8000 ? "\n…" : ""}</pre>` : ""}
+      ${media && it.text_preview ? `<h3>Extracted text</h3><pre>${esc(it.text_preview)}${(it.text_len ?? 0) > 8000 ? "\n…" : ""}</pre>` : ""}
     </div>`;
   pv.classList.add("open"); pv.setAttribute("aria-hidden", "false");
-  $("#pvcat").onchange = e => saveItem({ category: e.target.value });
-  $$("[data-d]", pv).forEach(el => el.onchange = () => saveItem({ [el.dataset.d]: el.value.trim() }));
-  const sum = $("#pvsum"); if (sum) sum.onchange = e => saveItem({ summary: e.target.value });
+  $("#pvcat").onchange = e => saveItem({ category: tgt(e).value });
+  $$<HTMLInputElement>("[data-d]", pv).forEach(el => el.onchange = () => saveItem({ [el.dataset.d ?? ""]: el.value.trim() }));
+  const sum = $("#pvsum"); if (sum) sum.onchange = e => saveItem({ summary: tgt(e).value });
   $("#pvtag").onkeydown = e => {
-    if (e.key === "Enter" && e.target.value.trim()) { e.preventDefault(); saveItem({ tags: [...(S.current.tags || []), e.target.value.trim()] }, true); }
+    const v = tgt(e).value.trim(); if (e.key === "Enter" && v) { e.preventDefault(); saveItem({ tags: [...(S.current?.tags || []), v] }, true); }
   };
 }
 
-export async function saveItem(patch, reopen) {
+/** Saves edits to the open file; reopen redraws the drawer with what came back */
+export async function saveItem(patch: Partial<Record<keyof Item, unknown>>, reopen = false) {
   await guard(async () => {
-    const it = await api("/api/items/" + S.current.id, { method: "PATCH", body: patch });
+    const it = await api<Item>("/api/items/" + need(S.current).id, { method: "PATCH", body: patch });
     S.current = it; toast("Saved");
     const old = S.byId.get(it.id); if (old) Object.assign(old, { tags: it.tags, category: it.category, summary: it.summary, title: it.title, doc_type: it.doc_type, correspondent: it.correspondent, amount: it.amount, doc_date: it.doc_date, expires: it.expires, locked: true });
     const card = $(`#results .it[data-id="${it.id}"]`); if (card && old) card.outerHTML = itemHTML(old);
@@ -79,11 +80,11 @@ export function closePreview() { const pv = $("#pv"); pv.classList.remove("open"
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
-  searchable: () => guard(async () => { await api(`/api/items/${S.current.id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); openPreview(S.current.id); }),
+  searchable: () => guard(async () => { await api(`/api/items/${need(S.current).id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); openPreview(need(S.current).id); }),
   restoreOrig: el => guard(async () => {
     if (!confirm("Put the original file back? The searchable copy moves to _to_delete.")) return;
-    await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); openPreview(S.current.id);
+    await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); openPreview(need(S.current).id);
   }),
   open: el => guard(() => openPreview(Number(el.dataset.id))),
-  rmTag: el => saveItem({ tags: (S.current.tags || []).filter(t => t !== el.dataset.v) }, true),
+  rmTag: el => saveItem({ tags: (S.current?.tags || []).filter(t => t !== el.dataset.v) }, true),
 } satisfies Actions;
