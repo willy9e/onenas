@@ -1,0 +1,53 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hub
+          POSTGRES_PASSWORD: hub
+          POSTGRES_DB: hub
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hub" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng ghostscript pngquant ffmpeg librsvg2-bin
+      - name: Python packages
+        run: pip install -r app/requirements.txt pytest httpx reportlab
+      - name: Syntax checks
+        run: |
+          python -m compileall -q app
+          node --check app/hub/static/app.js
+          for f in install.sh scripts/*.sh; do bash -n "$f"; done
+      - name: Tests
+        env:
+          DATABASE_URL: postgresql://hub:hub@localhost:5432/hub
+          ONENAS_TESTS: "1"            # yes, this database may be wiped
+        run: pytest -q tests
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+      - name: Build the app image
+        run: docker build -t onenas:ci app
+      - name: Build the updater image
+        run: docker build -t onenas-updater:ci updater
+      - name: Images in docker-compose.yml exist
+        run: |
+          for img in $(sed -n 's/^ *image: *//p' docker-compose.yml); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done

@@ -1,0 +1,311 @@
+"""Storage analytics: what's using the NAS, backups (Time Machine & co.), and clean-up ideas.
+
+Two sources:
+  - the index (fast SQL over files OneNAS knows: by type, folder, age, camera, duplicates…)
+  - a read-only walk of the whole volume, once a day in the worker, that measures everything
+    else too (Immich's library, Docker apps, backups, recycle bins) and finds backup sets.
+    Sizes use real disk blocks, so sparse Time Machine bundles aren't over-counted. Nothing is
+    read except file sizes and dates; the volume is mounted read-only.
+"""
+import json
+import logging
+import os
+import plistlib
+import time
+from datetime import date, datetime, timezone
+
+from . import config, db
+
+log = logging.getLogger("hub.analytics")
+
+VOLUME = os.environ.get("VOLUME_MOUNT", "/volume")          # the whole volume, read-only
+VOLUME_HOST = os.environ.get("VOLUME_ROOT", "/volume1")      # the same path on the NAS itself
+SKIP = {"proc", "sys", "dev"}                                # never walk these
+SNAPSHOT_DIRS = {".snapshots", "@snapshots", "#snapshot", "@sharesnap", ".snapshot", "@snapshot"}
+RECYCLE = {"#recycle", "@recycle", ".recycle", "$RECYCLE.BIN", ".Trash", ".Trashes"}
+THUMB_CACHE = {"@eaDir", ".@__thumb", "@Recently-Snapshot"}
+MAX_SECONDS = 45 * 60
+
+# Groups shown in the "What's using the space" bar, in this fixed order (colors follow the group)
+GROUPS = ["Your files", "Photo library", "Backups", "Apps (Docker)", "Recycle bin", "System & other"]
+
+INSTALLER_EXT = (".dmg", ".pkg", ".exe", ".msi", ".iso", ".appimage", ".deb", ".rpm")
+
+
+# ---------------------------------------------------------------- backups
+def backup_kind(name, path):
+    """What kind of backup a folder is, or None."""
+    low = name.lower()
+    if low.endswith((".sparsebundle", ".backupbundle")):
+        return "Time Machine"
+    if name == "Backups.backupdb":
+        return "Time Machine"
+    if name == "FileHistory":
+        return "Windows File History"
+    if name == "WindowsImageBackup":
+        return "Windows system image"
+    if name == "Backup" and os.path.basename(os.path.dirname(path)) == "MobileSync":
+        return "iPhone / iPad"
+    if low.endswith(".ccc") or name == "_CCC SafetyNet":
+        return "Carbon Copy Cloner"
+    return None
+
+
+def looks_like_backup_folder(name):
+    low = name.lower()
+    return "backup" in low or "time machine" in low
+
+
+def _tm_details(path):
+    """Snapshot count and latest completion date from a Time Machine bundle, when it says."""
+    for f in ("com.apple.TimeMachine.SnapshotHistory.plist", "com.apple.TimeMachine.Results.plist"):
+        p = os.path.join(path, f)
+        try:
+            with open(p, "rb") as fh:
+                pl = plistlib.load(fh)
+        except Exception:
+            continue
+        snaps = pl.get("Snapshots") if isinstance(pl, dict) else None
+        if isinstance(snaps, list) and snaps:
+            dates = [s.get("com.apple.backupd.SnapshotCompletionDate") for s in snaps if isinstance(s, dict)]
+            dates = [d for d in dates if isinstance(d, datetime)]
+            if dates:
+                return {"snapshots": len(snaps), "last": max(dates).replace(tzinfo=timezone.utc).timestamp()}
+    return {}
+
+
+# ---------------------------------------------------------------- whole-volume walk
+class Walk:
+    def __init__(self, root, home_id, appdata):
+        self.root, self.home_id, self.appdata = root, home_id, appdata
+        self.groups = {g: 0 for g in GROUPS}
+        self.folders = {}           # depth-2 folder (relative to root) -> [bytes, files]
+        self.backups = []
+        self.recycle = 0
+        self.thumbs = 0
+        self.files = 0
+        self.seen = set()
+        self.started = time.time()
+        self.truncated = False
+
+    def _size(self, st):
+        if st.st_nlink > 1:
+            key = (st.st_dev, st.st_ino)
+            if key in self.seen:
+                return 0
+            self.seen.add(key)
+        return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
+
+    def tree(self, path):
+        """(bytes, files, newest mtime) for everything under path."""
+        total = n = 0
+        newest = 0.0
+        stack = [path]
+        while stack:
+            if time.time() - self.started > MAX_SECONDS:
+                self.truncated = True
+                break
+            d = stack.pop()
+            try:
+                it = os.scandir(d)
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    try:
+                        if e.is_symlink():
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            if e.name not in SNAPSHOT_DIRS:
+                                stack.append(e.path)
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    total += self._size(st)
+                    n += 1
+                    newest = max(newest, st.st_mtime)
+        return total, n, newest
+
+    def group_for(self, rel, in_home):
+        if in_home:
+            return "Your files"
+        parts = rel.split("/")
+        low = rel.lower()
+        if self.appdata and (rel == self.appdata or rel.startswith(self.appdata + "/")):
+            return "Photo library" if "/immich/" in f"/{low}/" else "Apps (Docker)"
+        if parts[0] in ("@docker", "@appstore", "@app", "@appdata", "docker"):
+            return "Apps (Docker)"
+        if parts[0] in ("@home", "homes", "home"):           # personal home folders on UGOS/Synology
+            return "Your files"
+        if parts[0].startswith("@") or parts[0].startswith("."):
+            return "System & other"
+        return "Your files"            # other shared folders hold the owner's files too
+
+    def walk(self, rel="", depth=0, in_home=False, group=None):
+        """Recursive walk that classifies and measures, finding backups on the way."""
+        path = os.path.join(self.root, rel) if rel else self.root
+        try:
+            entries = list(os.scandir(path))
+        except OSError:
+            return
+        for e in entries:
+            if time.time() - self.started > MAX_SECONDS:
+                self.truncated = True
+                return
+            try:
+                if e.is_symlink():
+                    continue
+                is_dir = e.is_dir(follow_symlinks=False)
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            r = f"{rel}/{e.name}" if rel else e.name
+            if not is_dir:
+                size = self._size(st)
+                g = group or self.group_for(r, in_home)
+                self.groups[g] += size
+                self.files += 1
+                self._folder(r, size)
+                continue
+            if e.name in SKIP and depth == 0 or e.name in SNAPSHOT_DIRS:
+                continue
+            here_home = in_home or (self.home_id and (st.st_dev, st.st_ino) == self.home_id)
+            if e.name in RECYCLE:
+                size, n, _ = self.tree(e.path)
+                self.recycle += size; self.groups["Recycle bin"] += size; self.files += n
+                self._folder(r, size, n, dir_=True)
+                continue
+            if e.name in THUMB_CACHE:
+                size, n, _ = self.tree(e.path)
+                self.thumbs += size; self.groups[group or "System & other"] += size; self.files += n
+                self._folder(r, size, n, dir_=True)
+                continue
+            kind = backup_kind(e.name, e.path)
+            if kind or (depth <= 3 and here_home and looks_like_backup_folder(e.name) and not group):
+                size, n, newest = self.tree(e.path)
+                b = {"kind": kind or "Folder backup", "name": _backup_name(e.name, kind), "path": self._host(r),
+                     "bytes": size, "files": n, "last": newest or None}
+                if kind == "Time Machine":
+                    b.update(_tm_details(e.path))
+                self.backups.append(b)
+                self.groups["Backups"] += size; self.files += n
+                self._folder(r, size, n, dir_=True)
+                continue
+            self.walk(r, depth + 1, here_home, group)
+
+    def _folder(self, rel, size, n=1, dir_=False):
+        parts = rel.split("/")
+        key = "/".join(parts[:2]) if (len(parts) > 2 or dir_) else (parts[0] if len(parts) > 1 else "(top level)")
+        f = self.folders.setdefault(key, [0, 0])
+        f[0] += size; f[1] += n
+
+    def _host(self, rel):
+        return f"{VOLUME_HOST.rstrip('/')}/{rel}"
+
+
+def _backup_name(name, kind):
+    for suf in (".sparsebundle", ".backupbundle"):
+        if name.lower().endswith(suf):
+            return name[: -len(suf)]
+    return {"Backups.backupdb": "Time Machine (older format)"}.get(name, name)
+
+
+def disk_usage(path):
+    """Size/free of the filesystem holding path (or its nearest existing parent)."""
+    path = os.path.abspath(path)
+    while not os.path.exists(path) and path != os.path.dirname(path):
+        path = os.path.dirname(path)
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
+    total = st.f_blocks * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    return {"total": total, "free": free, "used": total - st.f_bfree * st.f_frsize}
+
+
+def scan_volume(conn):
+    """Measure the whole volume (falls back to the indexed folder if the volume isn't mounted)."""
+    root = VOLUME if os.path.isdir(VOLUME) and os.listdir(VOLUME) else config.DATA_ROOT
+    try:
+        hs = os.stat(config.DATA_ROOT)
+        home_id = (hs.st_dev, hs.st_ino)
+    except OSError:
+        home_id = None
+    appdata = os.environ.get("APPDATA", "")
+    appdata_rel = appdata[len(VOLUME_HOST):].strip("/") if appdata.startswith(VOLUME_HOST) else ""
+    w = Walk(root, home_id, appdata_rel)
+    db.set_state(conn, "analytics_running", "1")
+    t0 = time.time()
+    try:
+        w.walk(in_home=(root == config.DATA_ROOT))
+    finally:
+        db.set_state(conn, "analytics_running", "0")
+    disk = disk_usage(root)
+    folders = sorted(([k, v[0], v[1]] for k, v in w.folders.items()), key=lambda x: -x[1])[:60]
+    result = {
+        "at": datetime.now(timezone.utc).isoformat(), "seconds": round(time.time() - t0),
+        "whole_volume": root == VOLUME, "truncated": w.truncated, "disk": disk,
+        "groups": [{"name": g, "bytes": w.groups[g]} for g in GROUPS],
+        "folders": [{"path": p, "bytes": b, "files": n} for p, b, n in folders],
+        "backups": sorted(w.backups, key=lambda b: -b["bytes"]),
+        "recycle": w.recycle, "thumb_cache": w.thumbs, "files": w.files,
+    }
+    db.set_state(conn, "analytics_volume", json.dumps(result))
+    if disk:
+        conn.execute(
+            "INSERT INTO storage_history (day, used, total, files) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (day) DO UPDATE SET used=EXCLUDED.used, total=EXCLUDED.total, files=EXCLUDED.files",
+            (date.today(), disk["used"], disk["total"], w.files))
+    log.info("volume scan: %d files in %ss%s", w.files, result["seconds"], " (stopped early)" if w.truncated else "")
+    return result
+
+
+# ---------------------------------------------------------------- index queries
+def index_stats(conn):
+    q = lambda sql, *a: conn.execute(sql, a).fetchall()
+    one = lambda sql, *a: conn.execute(sql, a).fetchone()
+    nas = "true"        # every indexed file is on the NAS
+    out = {
+        "totals": one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas}"),
+        "kinds": q(f"SELECT kind, count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} "
+                   "GROUP BY kind ORDER BY 3 DESC"),
+        "exts": q(f"SELECT coalesce(ext,'(none)') AS ext, count(*) AS files, coalesce(sum(size),0) AS bytes FROM items "
+                  f"WHERE {nas} GROUP BY 1 ORDER BY 3 DESC LIMIT 15"),
+        "folders": q(f"SELECT CASE WHEN position('/' in path) > 0 THEN split_part(path,'/',1) ELSE '(top level)' END AS path, "
+                     f"count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} GROUP BY 1 ORDER BY 3 DESC LIMIT 15"),
+        "subfolders": q(f"SELECT split_part(path,'/',1) || '/' || split_part(path,'/',2) AS path, count(*) AS files, "
+                        f"coalesce(sum(size),0) AS bytes FROM items WHERE {nas} AND path LIKE '%%/%%/%%' "
+                        "GROUP BY 1 ORDER BY 3 DESC LIMIT 15"),
+        "years": q(f"SELECT extract(year FROM mtime)::int AS year, count(*) AS files, coalesce(sum(size),0) AS bytes "
+                   f"FROM items WHERE {nas} AND mtime IS NOT NULL GROUP BY 1 ORDER BY 1"),
+        "largest": q(f"SELECT id, path, name, kind, size FROM items WHERE {nas} ORDER BY size DESC NULLS LAST LIMIT 25"),
+        "categories": q(f"SELECT coalesce(category,'(untagged)') AS category, count(*) AS files, coalesce(sum(size),0) AS bytes "
+                        f"FROM items WHERE {nas} GROUP BY 1 ORDER BY 3 DESC LIMIT 12"),
+        "cameras": q(f"SELECT trim(both from coalesce(meta->>'Make','') || ' ' || (meta->>'Model')) AS camera, "
+                     "count(*) AS files, coalesce(sum(size),0) AS bytes, "
+                     f"count(*) FILTER (WHERE ext IN ({','.join(repr(e) for e in sorted(config.RAW_EXT))})) AS raw "
+                     f"FROM items WHERE {nas} AND kind='image' AND meta->>'Model' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10"),
+    }
+    dup = one(f"SELECT coalesce(sum(size * (n - 1)),0) AS bytes, coalesce(sum(n - 1),0) AS files FROM ("
+              f"SELECT hash, max(size) AS size, count(*) AS n FROM items WHERE {nas} AND hash IS NOT NULL AND size > 0 "
+              "GROUP BY hash HAVING count(*) > 1) d")
+    old = one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} "
+              "AND mtime < now() - interval '5 years'")
+    inst = one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} "
+               f"AND ext IN ({','.join(repr(e) for e in INSTALLER_EXT)})")
+    vids = one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} AND kind='video' "
+               "AND size > 1024*1024*1024")
+    out["cleanup"] = {"duplicates": dup, "old": old, "installers": inst, "big_videos": vids}
+    out["history"] = q("SELECT day, used, total FROM storage_history ORDER BY day DESC LIMIT 365")[::-1]
+    return out
+
+
+def backup_status(b, now=None):
+    """good / warning / serious for backups that run on a schedule; None for plain folders."""
+    if b.get("kind") not in ("Time Machine", "Windows File History", "Windows system image", "iPhone / iPad",
+                             "Carbon Copy Cloner") or not b.get("last"):
+        return None
+    days = ((now or time.time()) - b["last"]) / 86400
+    return "good" if days <= config.BACKUP_WARN_DAYS else "warning" if days <= config.BACKUP_WARN_DAYS * 3 else "serious"

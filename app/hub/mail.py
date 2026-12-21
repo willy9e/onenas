@@ -1,0 +1,204 @@
+"""Email import: saves attachments (bills, statements, receipts) from an IMAP mailbox into the inbox.
+
+Works with any IMAP account. Gmail, iCloud and Outlook need an app password, not your normal one.
+Messages are read with BODY.PEEK so nothing changes on the server unless you chose "mark as read"
+or "move to a folder" for imported emails. OneNAS never deletes email.
+"""
+import email
+import hashlib
+import imaplib
+import logging
+import os
+import re
+import ssl
+from datetime import date, datetime, timedelta, timezone
+from email import policy
+from email.utils import parseaddr, parsedate_to_datetime
+
+from psycopg.types.json import Jsonb
+
+from . import config, db, intake
+
+log = logging.getLogger("hub.mail")
+
+ATTACH_EXT = {".pdf", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff", ".doc", ".docx",
+              ".xls", ".xlsx", ".csv", ".odt", ".ods", ".rtf", ".txt", ".eml", ".zip"}
+MIN_IMAGE_BYTES = 30_000        # smaller images are logos and signatures
+MAX_PER_RUN = 200
+
+
+class MailError(Exception):
+    pass
+
+
+def enabled():
+    return bool(config.MAIL_ENABLED and config.MAIL_HOST and config.MAIL_USER and config.MAIL_PASSWORD)
+
+
+def connect(host=None, port=None, user=None, password=None):
+    host, port = host or config.MAIL_HOST, int(port or config.MAIL_PORT)
+    user, password = user or config.MAIL_USER, password or config.MAIL_PASSWORD
+    try:
+        if port == 993:
+            c = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=30)
+        else:
+            c = imaplib.IMAP4(host, port, timeout=30)
+            c.starttls(ssl_context=ssl.create_default_context())
+    except (OSError, imaplib.IMAP4.error) as e:
+        raise MailError(f"Couldn't reach {host}:{port} ({type(e).__name__})")
+    try:
+        c.login(user, password)
+    except imaplib.IMAP4.error:
+        raise MailError("The mail server refused the login. Gmail, iCloud and Outlook need an app password.")
+    return c
+
+
+def _q(folder):
+    return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def test(host, port, user, password, folder):
+    c = connect(host, port, user, password)
+    try:
+        typ, data = c.select(_q(folder or "INBOX"), readonly=True)
+        if typ != "OK":
+            raise MailError(f'Logged in, but there is no folder called "{folder}"')
+        return int(data[0] or 0)
+    finally:
+        try:
+            c.logout()
+        except Exception:
+            pass
+
+
+def clean_name(s, limit=80):
+    s = re.sub(r"[\x00-\x1f/\\:*?\"<>|]+", " ", s or "").strip(" .")
+    return re.sub(r"\s+", " ", s)[:limit].strip(" .")
+
+
+def sender_label(from_header):
+    name, addr = parseaddr(from_header or "")
+    if name:
+        return clean_name(name, 40)
+    dom = addr.split("@")[-1] if "@" in addr else addr
+    return clean_name(dom.split(".")[-2] if dom.count(".") >= 1 else dom, 40).title() or "Email"
+
+
+def wanted(msg):
+    if not config.MAIL_FROM:
+        return True
+    frm = (msg.get("From") or "").lower()
+    return any(f.lower() in frm for f in config.MAIL_FROM)
+
+
+def attachments(msg):
+    """(filename, bytes) for each attachment worth keeping."""
+    for part in msg.iter_attachments():
+        fname = part.get_filename()
+        ctype = part.get_content_type()
+        if not fname:
+            ext = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png"}.get(ctype)
+            if not ext:
+                continue
+            fname = "attachment" + ext
+        ext = os.path.splitext(fname)[1].lower()
+        if ext not in ATTACH_EXT:
+            continue
+        try:
+            data = part.get_payload(decode=True) or b""
+        except Exception:
+            continue
+        if ctype.startswith("image/") and (len(data) < MIN_IMAGE_BYTES or part.get("Content-ID") and
+                                           part.get_content_disposition() == "inline"):
+            continue
+        if data:
+            yield clean_name(fname, 120) or "attachment" + ext, data
+
+
+def save(msg, files):
+    """Write attachments into the inbox. Returns relative paths."""
+    inbox = intake.inbox_rel()
+    folder = intake._full(inbox)
+    os.makedirs(folder, exist_ok=True)
+    try:
+        day = parsedate_to_datetime(msg.get("Date")).date().isoformat()
+    except (TypeError, ValueError):
+        day = date.today().isoformat()
+    who = sender_label(msg.get("From"))
+    out = []
+    for fname, data in files:
+        dst = intake.organize._unique(os.path.join(folder, f"{day} {who} - {fname}"))
+        tmp = os.path.join(folder, ".onenas-" + os.path.basename(dst) + ".part")
+        with open(tmp, "wb") as f:
+            f.write(data)
+        intake.match_owner(tmp, folder)
+        os.replace(tmp, dst)
+        out.append(intake._rel(dst))
+    return out
+
+
+def fetch(conn, client):
+    """Import attachments from new messages. Returns number of files saved."""
+    typ, _ = client.select(_q(config.MAIL_FOLDER))
+    if typ != "OK":
+        raise MailError(f'There is no mail folder called "{config.MAIL_FOLDER}"')
+    since = (date.today() - timedelta(days=30)).strftime("%d-%b-%Y")
+    crit = ["UNSEEN"] if config.MAIL_ONLY_UNREAD else ["SINCE", since]
+    typ, data = client.uid("SEARCH", None, *crit)
+    uids = (data[0] or b"").split()[-MAX_PER_RUN:] if typ == "OK" else []
+    saved = 0
+    moved_folder_ready = False
+    for uid in uids:
+        typ, parts = client.uid("FETCH", uid, "(BODY.PEEK[])")
+        raw = next((p[1] for p in parts or [] if isinstance(p, tuple)), None)
+        if typ != "OK" or not raw:
+            continue
+        msg = email.message_from_bytes(raw, policy=policy.default)
+        mid = (msg.get("Message-ID") or "").strip() or "sha:" + hashlib.sha1(raw).hexdigest()
+        if conn.execute("SELECT 1 FROM mail_imports WHERE message_id=%s", (mid,)).fetchone():
+            continue
+        if not wanted(msg):
+            continue
+        files = list(attachments(msg))
+        if not files:
+            continue
+        paths = save(msg, files)
+        saved += len(paths)
+        conn.execute("INSERT INTO mail_imports (message_id, sender, subject, files) VALUES (%s, %s, %s, %s) "
+                     "ON CONFLICT DO NOTHING",
+                     (mid, (msg.get("From") or "")[:300], (msg.get("Subject") or "")[:300], Jsonb(paths)))
+        log.info("imported %d attachment(s) from %s", len(paths), msg.get("From"))
+        if config.MAIL_AFTER == "move":
+            if not moved_folder_ready:
+                client.create(_q(config.MAIL_MOVE_TO))     # fails harmlessly if it exists
+                moved_folder_ready = True
+            typ, _ = client.uid("MOVE", uid, _q(config.MAIL_MOVE_TO))
+            if typ != "OK":   # server without MOVE: just mark it read (never delete)
+                client.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+        elif config.MAIL_AFTER == "read":
+            client.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+    return saved
+
+
+def run(conn, client=None):
+    """One check of the mailbox. Records the outcome for the Status page."""
+    if not enabled() or not intake.inbox_rel():
+        return 0
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        c = client or connect()
+        try:
+            n = fetch(conn, c)
+        finally:
+            try:
+                c.logout()
+            except Exception:
+                pass
+    except (MailError, imaplib.IMAP4.error, OSError) as e:
+        db.set_state(conn, "mail_error", str(e)[:300])
+        db.set_state(conn, "mail_last", now)
+        log.warning("mail check failed: %s", e)
+        return 0
+    db.set_state(conn, "mail_error", "")
+    db.set_state(conn, "mail_last", now)
+    return n

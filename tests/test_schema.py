@@ -1,0 +1,40 @@
+"""Schema changes run on every start, so they must work on a new database and on one made by an
+older version, and running them twice must change nothing."""
+import os
+from conftest import ROOT, reset_db
+
+
+def _cols(c):
+    return {r["column_name"] for r in c.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'items'")}
+
+
+def test_new_database_has_no_source_column():
+    reset_db()
+    from hub import db
+    db.init(); db.init()
+    with db.connect() as c:
+        assert "source" not in _cols(c) and "external_url" not in _cols(c)
+
+
+def test_upgrade_from_an_old_schema_drops_source_and_keeps_files():
+    reset_db()
+    import psycopg
+    from hub import config, db, scanner
+    old = open(os.path.join(ROOT, "tests", "fixtures", "schema_old.sql")).read().replace("{EMBED_DIM}", "768")
+    with psycopg.connect(config.DATABASE_URL, autocommit=True) as pc:
+        pc.execute(old)
+        pc.execute("INSERT INTO items (source, path, name, external_url) VALUES "
+                   "('nas', 'Bills/a.pdf', 'a.pdf', NULL), ('paperless', 'Bills/a.pdf', 'a.pdf', 'http://p/1')")
+    db.init()
+    with db.connect() as c:
+        assert "source" not in _cols(c) and "external_url" not in _cols(c)
+        rows = c.execute("SELECT path FROM items").fetchall()
+        assert [r["path"] for r in rows] == ["Bills/a.pdf"]
+        assert c.execute("SELECT value FROM state WHERE key = 'migrated_drop_source_v012'").fetchone()
+        # the scanner's upsert works against the new unique key
+        c.execute("INSERT INTO items (path, name) VALUES ('Bills/a.pdf', 'a.pdf') ON CONFLICT (path) DO UPDATE SET name = 'b.pdf'")
+        assert c.execute("SELECT name FROM items").fetchone()["name"] == "b.pdf"
+    db.init()                                             # running it again changes nothing
+    with db.connect() as c:
+        assert c.execute("SELECT count(*) AS n FROM items").fetchone()["n"] == 1

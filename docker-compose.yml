@@ -1,0 +1,101 @@
+# The Docker project and its folder inside APPDATA are both called onenas (HUB_FOLDER in .env).
+name: ${COMPOSE_PROJECT_NAME:-onenas}
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hub
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: hub
+    volumes:
+      - ${APPDATA}/${HUB_FOLDER:-onenas}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hub"]
+      interval: 10s
+      retries: 10
+
+  tika:
+    # "full" image includes Tesseract for OCR on scans and image-only PDFs. Pinned so every NAS
+    # runs the same, tested Tika; raise it on purpose (CI checks the tag exists).
+    image: apache/tika:3.3.0.0-full
+    restart: unless-stopped
+
+  worker:
+    build: ./app
+    command: ["python", "-m", "hub.worker"]
+    restart: unless-stopped
+    # Root by default so every file can be read. Set PUID/PGID in .env to run as the share's owner.
+    user: "${PUID:-0}:${PGID:-0}"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://hub:${DB_PASSWORD}@db:5432/hub
+      DATA_ROOT: /data
+      TIKA_URL: http://tika:9998
+      TZ: ${TZ:-UTC}
+      VOLUME_ROOT: ${VOLUME_ROOT:-/volume1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Read-only: the worker can look but never change your files
+      - ${NAS_ROOT}:/data:ro
+      # Read-only view of the whole volume, for Analytics (sizes and dates only; nothing is indexed)
+      - ${VOLUME_ROOT:-/volume1}:/volume:ro
+    depends_on:
+      db: { condition: service_healthy }
+      tika: { condition: service_started }
+
+  web:
+    build: ./app
+    restart: unless-stopped
+    user: "${PUID:-0}:${PGID:-0}"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://hub:${DB_PASSWORD}@db:5432/hub
+      DATA_ROOT: /data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Read-write only so moves you approve in the Review tab can happen
+      - ${NAS_ROOT}:/data
+      # Thumbnail cache (safe to delete; rebuilt on demand)
+      - ${APPDATA}/${HUB_FOLDER:-onenas}/cache:/cache
+      # Shared with the updater: update requests and progress
+      - ${APPDATA}/${HUB_FOLDER:-onenas}/state:/state
+    ports:
+      # HUB_BIND=127.0.0.1 keeps it off the network (for a reverse proxy on the same NAS)
+      - "${HUB_BIND:-0.0.0.0}:${HUB_PORT:-8484}:8080"
+    depends_on:
+      db: { condition: service_healthy }
+
+  intake:
+    # Inbox folder, email import and searchable PDFs. The only background process that writes
+    # to your files: it saves attachments into the inbox, swaps scans for searchable PDFs (the
+    # original goes to _originals/), and files inbox items if you turned on auto-filing.
+    build: ./app
+    command: ["python", "-m", "hub.intake"]
+    restart: unless-stopped
+    user: "${PUID:-0}:${PGID:-0}"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://hub:${DB_PASSWORD}@db:5432/hub
+      DATA_ROOT: /data
+    volumes:
+      - ${NAS_ROOT}:/data
+    depends_on:
+      db: { condition: service_healthy }
+
+  updater:
+    # Installs updates you approve in Settings > Updates. It has the Docker socket so it can
+    # rebuild the web and worker containers; it only acts on requests from the web UI.
+    build: ./updater
+    restart: unless-stopped
+    environment:
+      # Where updates may come from (the web page can't change this)
+      UPDATE_REPO: ${UPDATE_REPO:-willy9e/onenas}
+      UPDATE_BRANCH: ${UPDATE_BRANCH:-main}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${APPDATA}/${HUB_FOLDER:-onenas}:/app
+      - ${APPDATA}/${HUB_FOLDER:-onenas}/state:/state

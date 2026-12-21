@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# OneNAS installer. Run it ON your NAS (or any Linux machine with Docker), as root:
+#
+#   curl -fsSL https://raw.githubusercontent.com/willy9e/onenas/main/install.sh -o install.sh
+#   sudo bash install.sh
+#
+# Works on Synology, UGREEN, QNAP, Unraid, TrueNAS SCALE, Asustor, TerraMaster and plain Linux.
+# Safe to run again at any time: it updates the code and keeps your settings, database and index.
+# Answers can be given ahead of time as environment variables (NAS_ROOT, APPDATA, HUB_PORT, …);
+# NONINTERACTIVE=1 accepts every default.
+set -euo pipefail
+
+REPO="${ONENAS_REPO:-willy9e/onenas}"
+BRANCH="${ONENAS_BRANCH:-main}"
+
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
+ask() { # ask VAR "Question" default
+  local var="$1" q="$2" def="$3" ans
+  if [ -n "${!var:-}" ]; then return; fi
+  if [ "${NONINTERACTIVE:-}" = "1" ] || { [ ! -t 0 ] && [ ! -r /dev/tty ]; }; then printf -v "$var" '%s' "$def"; return; fi
+  read -r -p "$q [$def]: " ans </dev/tty || true
+  printf -v "$var" '%s' "${ans:-$def}"
+}
+envget() { [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -1 || true; }
+setkv() { # setkv KEY VALUE FILE
+  local esc; esc=$(printf '%s' "$2" | sed 's/[|&\\]/\\&/g')
+  if grep -q "^$1=" "$3"; then sed -i "s|^$1=.*|$1=$esc|" "$3"; else printf '%s=%s\n' "$1" "$2" >> "$3"; fi
+}
+fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
+
+[ "$(id -u)" = "0" ] || die "Please run as root:  sudo bash install.sh"
+
+# ---------------------------------------------------------------- Docker
+command -v docker >/dev/null 2>&1 || die "Docker isn't installed. Install your NAS's Docker / Container Manager app first."
+if docker compose version >/dev/null 2>&1; then DC="docker compose"
+elif command -v docker-compose >/dev/null 2>&1; then DC="docker-compose"
+else die "Docker Compose wasn't found. Update your NAS's Docker app (Compose v2 is included in current versions)."; fi
+docker info >/dev/null 2>&1 || die "Docker is installed but not running."
+
+# ---------------------------------------------------------------- where things go
+if [ -f /etc/synoinfo.conf ]; then PLATFORM="Synology"; DEF_APP=/volume1/docker
+elif [ -d /share/Container ] || [ -d /share/CACHEDEV1_DATA ]; then PLATFORM="QNAP"; DEF_APP=/share/Container
+elif [ -d /mnt/user/appdata ]; then PLATFORM="Unraid"; DEF_APP=/mnt/user/appdata
+elif [ -d /volume1 ]; then PLATFORM="NAS (/volume1)"; DEF_APP=/volume1/docker
+elif command -v midclt >/dev/null 2>&1; then PLATFORM="TrueNAS"; DEF_APP=$(ls -d /mnt/*/apps 2>/dev/null | head -1); DEF_APP=${DEF_APP:-/mnt/apps}
+else PLATFORM="Linux"; DEF_APP=/opt; fi
+bold "OneNAS installer ($PLATFORM)"
+
+ask APPDATA "Folder for app data (OneNAS's database and settings go in an onenas folder inside it)" "$DEF_APP"
+HUB_FOLDER=onenas
+HUB="$APPDATA/$HUB_FOLDER"
+ENVF="$HUB/.env"
+[ -f "$ENVF" ] && bold "Existing install found at $HUB: updating it (settings and index are kept)."
+
+DEF_ROOT=$(envget NAS_ROOT "$ENVF")
+if [ -z "$DEF_ROOT" ]; then
+  for d in /volume1/homes /volume1 /share/homes /mnt/user /mnt /srv /home; do [ -d "$d" ] && { DEF_ROOT=$d; break; }; done
+fi
+echo
+echo "OneNAS needs one folder to organize. It reads everything inside it, and moves files only"
+echo "when you approve a suggestion. Pick your main share or home folder (you can skip subfolders later)."
+ask NAS_ROOT "Folder to organize" "${DEF_ROOT:-/}"
+[ -d "$NAS_ROOT" ] || die "$NAS_ROOT doesn't exist."
+ask HUB_PORT "Port for the web page" "$(envget HUB_PORT "$ENVF" | grep . || echo 8484)"
+
+# The volume that folder lives on, for Analytics (read-only, sizes and dates only)
+DEF_VOL=$(df -P "$NAS_ROOT" 2>/dev/null | awk 'NR==2{print $6}')
+[ -n "$DEF_VOL" ] || DEF_VOL=/
+VOLUME_ROOT="${VOLUME_ROOT:-$(envget VOLUME_ROOT "$ENVF" | grep . || echo "$DEF_VOL")}"
+TZ_DEF=$(envget TZ "$ENVF")
+[ -n "$TZ_DEF" ] || TZ_DEF=$( (cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||') | head -1)
+TZ="${TZ:-${TZ_DEF:-UTC}}"
+
+# ---------------------------------------------------------------- code
+say "Downloading OneNAS ($REPO, $BRANCH)"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+fetch "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" | tar -xz --strip-components=1 -C "$TMP" \
+  || die "Couldn't download OneNAS from GitHub."
+mkdir -p "$HUB"
+cp -R "$TMP/." "$HUB/"
+echo "Version: $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$HUB/app/hub/__init__.py")"
+
+# ---------------------------------------------------------------- settings
+if [ ! -f "$ENVF" ]; then
+  cp "$HUB/.env.example" "$ENVF"
+  setkv DB_PASSWORD "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$ENVF"   # only on first install
+fi
+chmod 600 "$ENVF"
+setkv NAS_ROOT "$NAS_ROOT" "$ENVF"
+setkv APPDATA "$APPDATA" "$ENVF"
+setkv HUB_PORT "$HUB_PORT" "$ENVF"
+setkv VOLUME_ROOT "$VOLUME_ROOT" "$ENVF"
+setkv TZ "$TZ" "$ENVF"
+setkv HUB_FOLDER "$HUB_FOLDER" "$ENVF"
+setkv COMPOSE_PROJECT_NAME "$HUB_FOLDER" "$ENVF"
+mkdir -p "$HUB/postgres" "$HUB/cache" "$HUB/state"
+# Running as the share's owner (PUID/PGID in .env): let that user write OneNAS's cache and state
+PUID=$(envget PUID "$ENVF"); PGID=$(envget PGID "$ENVF")
+if [ -n "$PUID" ]; then chown -R "$PUID:${PGID:-$PUID}" "$HUB/cache" "$HUB/state"; fi
+
+# ---------------------------------------------------------------- start
+say "Building and starting (the first build takes 5-15 minutes on a NAS)"
+(cd "$HUB" && $DC up -d --build)
+
+say "Waiting for OneNAS to answer"
+for _ in $(seq 1 90); do
+  if fetch "http://127.0.0.1:$HUB_PORT/api/health" >/dev/null 2>&1; then OK=1; break; fi
+  sleep 2
+done
+IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+[ -n "$IP" ] || IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+if [ "${OK:-}" = "1" ]; then
+  bold "OneNAS is running."
+  echo
+  echo "  Open  http://${IP:-your-nas}:$HUB_PORT  in a browser. A short setup wizard connects the AI,"
+  echo "  Immich and anything else you want. Updates install from Settings > Updates after this."
+else
+  echo "OneNAS didn't answer yet. Check the logs with:  cd \"$HUB\" && $DC logs --tail 50 web"
+fi

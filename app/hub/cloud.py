@@ -1,0 +1,209 @@
+"""Cloud drives (Google Drive, Dropbox, OneDrive) copied onto the NAS with rclone, one way.
+
+`rclone copy` only adds and updates files on the NAS: it never deletes anything, on the NAS or in
+the cloud. Google Drive is connected read-only. Each copy lands in its own folder (default
+"Cloud/<name>") and is indexed like any other folder.
+
+Connecting: on any computer with a browser, install rclone and run
+    rclone authorize "drive"      (or "dropbox", or "onedrive")
+then paste the token it prints into Settings → Cloud drives. rclone refreshes the token as it
+goes; OneNAS saves the refreshed one.
+"""
+import configparser
+import json
+import logging
+import os
+import re
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+
+import requests
+from psycopg.types.json import Jsonb
+
+from . import config, db, organize
+
+log = logging.getLogger("hub.cloud")
+
+TYPES = {"drive": "Google Drive", "dropbox": "Dropbox", "onedrive": "OneDrive"}
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,30}$")
+
+
+class CloudError(Exception):
+    pass
+
+
+def remotes(conn):
+    row = conn.execute("SELECT value FROM settings WHERE key='cloud_remotes'").fetchone()
+    return list(row["value"]) if row and isinstance(row["value"], list) else []
+
+
+def save_remotes(conn, items):
+    conn.execute("INSERT INTO settings (key, value, updated_at) VALUES ('cloud_remotes', %s, now()) "
+                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()", (Jsonb(items),))
+
+
+def public(r, status=None):
+    return {k: r.get(k) for k in ("name", "type", "folder", "dest")} | {"label": TYPES.get(r.get("type"), r.get("type")),
+                                                                         "status": (status or {}).get(r["name"])}
+
+
+def parse_token(text):
+    """The JSON rclone authorize prints (people often paste the surrounding lines too)."""
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        raise CloudError("Paste the token rclone printed: it starts with { and ends with }")
+    try:
+        tok = json.loads(m.group(0))
+    except ValueError:
+        raise CloudError("That token isn't valid JSON. Copy everything between ---> and <--- from rclone.")
+    if not tok.get("access_token"):
+        raise CloudError("That doesn't look like an rclone token (no access_token in it)")
+    return tok
+
+
+def onedrive_ids(tok):
+    """OneDrive remotes need the drive's id and type; ask Microsoft Graph for them."""
+    try:
+        r = requests.get("https://graph.microsoft.com/v1.0/me/drive",
+                         headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=20)
+    except requests.RequestException as e:
+        raise CloudError(f"Couldn't reach OneDrive ({type(e).__name__})")
+    if r.status_code != 200:
+        raise CloudError("OneDrive refused the token. Run rclone authorize \"onedrive\" again and paste the new one.")
+    j = r.json()
+    return j["id"], j.get("driveType", "personal")
+
+
+def add(conn, body):
+    name = (body.get("name") or "").strip()
+    typ = body.get("type")
+    if not NAME.match(name):
+        raise CloudError("Name: letters, numbers, spaces, - and _ (up to 31)")
+    if typ not in TYPES:
+        raise CloudError("Pick Google Drive, Dropbox or OneDrive")
+    items = remotes(conn)
+    if any(r["name"].lower() == name.lower() for r in items):
+        raise CloudError(f'There is already a cloud drive called "{name}"')
+    dest = organize.safe_rel(body.get("dest") or f"Cloud/{name}")
+    if not dest:
+        raise CloudError("The NAS folder must be inside your OneNAS folder")
+    tok = parse_token(body.get("token"))
+    r = {"name": name, "type": typ, "token": tok, "folder": (body.get("folder") or "").strip().strip("/"), "dest": dest}
+    if typ == "onedrive":
+        r["drive_id"], r["drive_type"] = onedrive_ids(tok)
+    items.append(r)
+    save_remotes(conn, items)
+    return r
+
+
+def remove(conn, name):
+    items = [r for r in remotes(conn) if r["name"] != name]
+    save_remotes(conn, items)
+
+
+def _rid(name):
+    return "r_" + re.sub(r"[^A-Za-z0-9]", "_", name)
+
+
+def write_conf(items, path):
+    cp = configparser.ConfigParser()
+    for r in items:
+        sec = {"type": r["type"], "token": json.dumps(r["token"])}
+        if r["type"] == "drive":
+            sec["scope"] = "drive.readonly"
+        if r["type"] == "onedrive":
+            sec["drive_id"], sec["drive_type"] = r.get("drive_id", ""), r.get("drive_type", "personal")
+        cp[_rid(r["name"])] = sec
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        cp.write(f)
+
+
+def _refreshed_tokens(path, items):
+    """rclone writes refreshed tokens back into its config; keep them."""
+    cp = configparser.ConfigParser()
+    cp.read(path)
+    changed = False
+    for r in items:
+        sec = _rid(r["name"])
+        if cp.has_section(sec):
+            try:
+                tok = json.loads(cp[sec].get("token", ""))
+            except ValueError:
+                continue
+            if tok and tok != r["token"]:
+                r["token"] = tok
+                changed = True
+    return changed
+
+
+def _rclone(args, conf, timeout):
+    return subprocess.run(["rclone", "--config", conf, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def test(conn, name):
+    items = remotes(conn)
+    r = next((x for x in items if x["name"] == name), None)
+    if not r:
+        raise CloudError("No such cloud drive")
+    with tempfile.TemporaryDirectory() as td:
+        conf = os.path.join(td, "rclone.conf")
+        write_conf([r], conf)
+        res = _rclone(["lsjson", "--max-depth", "1", f"{_rid(name)}:{r['folder']}"], conf, 60)
+        if _refreshed_tokens(conf, [r]):
+            save_remotes(conn, items)
+    if res.returncode:
+        raise CloudError((res.stderr.strip().splitlines() or ["rclone failed"])[-1][-240:])
+    try:
+        n = len(json.loads(res.stdout or "[]"))
+    except ValueError:
+        n = 0
+    return f"Connected: {n} item{'s' if n != 1 else ''} in {('/' + r['folder']) if r['folder'] else 'the top folder'}"
+
+
+def sync_all(conn):
+    """Copy every connected drive onto the NAS. Records a status per drive."""
+    items = remotes(conn)
+    if not items:
+        return 0
+    status = json.loads(db.get_state(conn, "cloud_status") or "{}")
+    db.set_state(conn, "cloud_running", "1")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            conf = os.path.join(td, "rclone.conf")
+            write_conf(items, conf)
+            for r in items:
+                dest = os.path.join(config.DATA_ROOT, r["dest"])
+                os.makedirs(dest, exist_ok=True)
+                t0 = time.time()
+                try:
+                    res = _rclone(["copy", f"{_rid(r['name'])}:{r['folder']}", dest, "--transfers", "4", "--checkers", "8",
+                                   "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, 6 * 3600)
+                    out = res.stderr
+                    copied = len(re.findall(r": (Copied|Updated)", out))
+                    st = {"at": datetime.now(timezone.utc).isoformat(), "ok": res.returncode == 0, "copied": copied,
+                          "seconds": round(time.time() - t0),
+                          "error": None if res.returncode == 0 else (out.strip().splitlines() or ["rclone failed"])[-1][-240:]}
+                except subprocess.TimeoutExpired:
+                    st = {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": "took longer than 6 hours"}
+                status[r["name"]] = st
+                db.set_state(conn, "cloud_status", json.dumps(status))
+                log.info("cloud %s: %s", r["name"], st)
+            if _refreshed_tokens(conf, items):
+                save_remotes(conn, items)
+    finally:
+        db.set_state(conn, "cloud_running", "0")
+        db.set_state(conn, "cloud_last", str(int(time.time())))
+    db.set_state(conn, "scan_requested", "1")      # index what arrived
+    return len(items)
+
+
+def due(conn):
+    if not remotes(conn):
+        return False
+    if db.get_state(conn, "cloud_requested") == "1":
+        return True
+    last = int(db.get_state(conn, "cloud_last") or 0)
+    return time.time() - last > config.CLOUD_INTERVAL_HOURS * 3600

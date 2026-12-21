@@ -1,0 +1,151 @@
+"""Check GitHub for new OneNAS versions and hand updates to the updater container.
+
+The web app never touches Docker itself: it writes a request file into the shared
+state folder, and the small `updater` container (which has the Docker socket) fetches
+that git tag and rebuilds the web + worker containers.
+"""
+import json
+import os
+import re
+import time
+from datetime import datetime, timezone
+
+import requests
+from fastapi import APIRouter, Body, HTTPException
+
+from . import __version__, config, db
+
+router = APIRouter()
+STATE_DIR = os.environ.get("STATE_DIR", "/state")
+TAG_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def ver(tag):
+    m = TAG_RE.fullmatch(str(tag or ""))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def _headers(raw=False):
+    h = {"Accept": "application/vnd.github.raw" if raw else "application/vnd.github+json", "User-Agent": "OneNAS"}
+    if config.GITHUB_TOKEN:
+        h["Authorization"] = f"Bearer {config.GITHUB_TOKEN}"
+    return h
+
+
+def _raw(repo, path, ref):
+    r = requests.get(f"{config.GITHUB_API}/repos/{repo}/contents/{path}", params={"ref": ref},
+                     headers=_headers(raw=True), timeout=15)
+    return r
+
+
+def changelog_since(repo, ref, current):
+    """The CHANGELOG sections newer than the running version."""
+    try:
+        r = _raw(repo, "CHANGELOG.md", ref)
+        r.raise_for_status()
+    except requests.RequestException:
+        return ""
+    out = []
+    for sec in r.text.split("\n## ")[1:]:
+        v = ver(sec.split(" ", 1)[0].strip())
+        if v and v > ver(current):
+            out.append("## " + sec.strip())
+    return "\n\n".join(out)[:8000]
+
+
+def check(conn):
+    """A release is a commit on the update branch whose app/hub/__init__.py has a higher version."""
+    repo, branch = config.UPDATE_REPO, config.UPDATE_BRANCH
+    now = datetime.now(timezone.utc).isoformat()
+    if not repo:
+        return {"ok": False, "message": "No update source is set."}
+    try:
+        c = requests.get(f"{config.GITHUB_API}/repos/{repo}/commits/{branch}", headers=_headers(), timeout=15)
+        if c.status_code in (401, 403, 404, 422):
+            msg = ("GitHub refused the request. For a private repo, add a token that can read it."
+                   if not config.GITHUB_TOKEN else "GitHub refused the token, or the repo/branch doesn't exist.")
+            db.set_state(conn, "update_error", msg)
+            return {"ok": False, "message": msg}
+        c.raise_for_status()
+        sha = c.json()["sha"]
+        v = _raw(repo, "app/hub/__init__.py", sha)
+        v.raise_for_status()
+    except requests.RequestException as e:
+        db.set_state(conn, "update_error", f"Couldn't reach GitHub ({type(e).__name__})")
+        return {"ok": False, "message": "Couldn't reach GitHub."}
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', v.text)
+    latest = "v" + m.group(1) if m and ver(m.group(1)) else ""
+    notes = changelog_since(repo, sha, __version__) if latest and ver(latest) > ver(__version__) else ""
+    for k, val in (("update_latest", latest), ("update_sha", sha), ("update_notes", notes),
+                   ("update_checked", now), ("update_error", "")):
+        db.set_state(conn, k, val)
+    return {"ok": True, "latest": latest}
+
+
+def _read(name):
+    try:
+        with open(os.path.join(STATE_DIR, name)) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def info(conn):
+    latest = db.get_state(conn, "update_latest") or ""
+    alive = _read("updater-alive")
+    try:
+        status = json.loads(_read("update-status.json") or "null")
+    except ValueError:
+        status = None
+    log = (_read("update.log") or "")[-20000:]
+    return {
+        "current": __version__, "latest": latest,
+        "available": bool(ver(latest) and ver(latest) > ver(__version__)),
+        "notes": db.get_state(conn, "update_notes") or "", "checked": db.get_state(conn, "update_checked"),
+        "error": db.get_state(conn, "update_error") or "",
+        "updater_online": bool(alive and alive.strip().isdigit() and time.time() - int(alive.strip()) < 60),
+        "status": status, "log": log,
+        "repo": config.UPDATE_REPO, "branch": config.UPDATE_BRANCH, "auto_check": config.UPDATE_CHECK,
+        "deployed": (_read("deployed-version") or "").strip(),
+    }
+
+
+@router.get("/api/updates")
+def get_updates():
+    with db.connect() as c:
+        return info(c)
+
+
+@router.post("/api/updates/check")
+def check_now():
+    with db.connect() as c:
+        r = check(c)
+        out = info(c)
+    out["check"] = r
+    return out
+
+
+@router.post("/api/updates/apply")
+def apply(body: dict = Body(default={})):
+    with db.connect() as c:
+        st = info(c)
+    tag = st["latest"]
+    with db.connect() as c:
+        sha = db.get_state(c, "update_sha") or ""
+    if not ver(tag) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise HTTPException(400, "No version to install. Check for updates first.")
+    if not st["updater_online"]:
+        raise HTTPException(409, "The updater isn't running on the NAS. Run install.sh on the NAS once to add it.")
+    if st["status"] and st["status"].get("state") == "running":
+        raise HTTPException(409, "An update is already running.")
+    os.makedirs(STATE_DIR, exist_ok=True)
+    path = os.path.join(STATE_DIR, "update-request.json")
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"tag": tag, "sha": sha, "repo": config.UPDATE_REPO, "branch": config.UPDATE_BRANCH,
+                   "token": config.GITHUB_TOKEN or ""}, f)
+    os.replace(path + ".tmp", path)
+    with open(os.path.join(STATE_DIR, "update-status.json"), "w") as f:
+        json.dump({"state": "queued", "tag": tag, "message": f"Waiting for the updater to start {tag}",
+                   "at": datetime.now(timezone.utc).isoformat()}, f)
+    return {"ok": True, "tag": tag}

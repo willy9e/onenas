@@ -1,0 +1,264 @@
+"""All settings come from environment variables (see .env.example)."""
+import os
+
+
+def env(key, default=None):
+    v = os.environ.get(key)
+    return v if v not in (None, "") else default
+
+
+def _list(key, default):
+    return [p.strip() for p in env(key, default).split(",") if p.strip()]
+
+
+DATABASE_URL = env("DATABASE_URL", "postgresql://hub:hub@db:5432/hub")
+
+# Where the NAS share is mounted inside the containers
+DATA_ROOT = env("DATA_ROOT", "/data")
+
+# File/folder names to skip during scans (shell-style patterns)
+EXCLUDE = _list(
+    "EXCLUDE_PATTERNS",
+    "@eaDir,#recycle,.Trash*,.DS_Store,._*,.git,node_modules,__pycache__,.cache,docker",
+)
+
+TIKA_URL = env("TIKA_URL", "http://tika:9998")
+# Files extracted at the same time (Tika + disk). 4 suits most NAS CPUs.
+EXTRACT_WORKERS = max(1, int(env("EXTRACT_WORKERS", "4")))
+MAX_EXTRACT_MB = int(env("MAX_EXTRACT_MB", "200"))
+OCR_IMAGES = env("OCR_IMAGES", "false").lower() == "true"
+MAX_TEXT_CHARS = int(env("MAX_TEXT_CHARS", "200000"))
+
+# Ollama on this NAS or another computer (reach it over your LAN or a VPN like Tailscale)
+OLLAMA_URL = env("OLLAMA_URL", "").rstrip("/")             # empty = no AI (everything else still works)
+OLLAMA_MODEL = env("OLLAMA_MODEL", "gemma4:26b")
+OLLAMA_THINK = env("OLLAMA_THINK", "false").lower() == "true"
+# How long Ollama keeps models loaded between files
+OLLAMA_KEEP_ALIVE = env("OLLAMA_KEEP_ALIVE", "30m")
+EMBED_MODEL = env("EMBED_MODEL", "nomic-embed-text")
+EMBED_DIM = int(env("EMBED_DIM", "768"))
+AI_CONTEXT_CHARS = int(env("AI_CONTEXT_CHARS", "6000"))
+
+CATEGORIES = _list(
+    "CATEGORIES",
+    "Work,Home,Taxes & Finance,Insurance,Medical,Vehicles,Legal & Contracts,Receipts,"
+    "Manuals,School,Projects & Code,Software & Installers,Personal,Media,Archives,Other",
+)
+
+# Suggestions below this confidence are not shown in the review queue
+SUGGEST_MIN_CONFIDENCE = float(env("SUGGEST_MIN_CONFIDENCE", "0.7"))
+
+SCAN_INTERVAL_MIN = int(env("SCAN_INTERVAL_MIN", "60"))
+
+
+IMMICH_URL = (env("IMMICH_URL") or "").rstrip("/")
+IMMICH_API_KEY = env("IMMICH_API_KEY")
+IMMICH_PUBLIC_URL = (env("IMMICH_PUBLIC_URL") or IMMICH_URL).rstrip("/")
+
+# Extensions handled by Immich / not worth sending to the LLM
+# Camera RAW formats, by brand (see raw.py). Always treated as photos, never sent to the AI.
+RAW_EXT = {
+    ".arw", ".srf", ".sr2",            # Sony
+    ".cr3", ".cr2", ".crw",            # Canon
+    ".nef", ".nrw",                    # Nikon
+    ".raf",                            # Fujifilm
+    ".orf", ".ori",                    # OM System / Olympus
+    ".rw2", ".raw",                    # Panasonic (and some Leica)
+    ".pef", ".ptx",                    # Pentax
+    ".rwl", ".dng",                    # Leica; DNG (Adobe, phones, drones, Ricoh, Leica)
+    ".srw",                            # Samsung
+    ".3fr", ".fff",                    # Hasselblad
+    ".iiq", ".mos", ".mef",            # Phase One, Leaf, Mamiya
+    ".x3f",                            # Sigma
+    ".dcr", ".kdc", ".dcs",            # Kodak
+    ".mrw", ".erf", ".gpr",            # Minolta, Epson, GoPro
+}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp"} | RAW_EXT
+MEDIA_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp", ".aiff",
+             ".mp3", ".m4a", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma"}
+BINARY_SKIP_EXT = {".iso", ".img", ".dmg", ".vmdk", ".qcow2", ".vdi", ".bin", ".dat",
+                   ".db", ".sqlite", ".sqlite3", ".pyc", ".o", ".so", ".dll", ".exe"}
+
+# A sentence about you and your files; it helps the AI file things the way you think
+ABOUT = env("ABOUT", "")
+
+# Vision OCR: "scans" reads scanned PDFs and document photos (outside photo folders)
+# with the vision model when normal OCR finds little text; "off" disables it.
+VISION_MODE = env("VISION_MODE", "scans")
+VISION_MODEL = env("VISION_MODEL", "")          # empty = use OLLAMA_MODEL (Gemma 4 can read images)
+PHOTO_FOLDERS = _list("PHOTO_FOLDERS", "Photos,Immich,DCIM,Pictures,Camera Roll,iCloud Photos")
+DOC_TYPES = ["invoice", "receipt", "bill", "statement", "lease", "contract", "insurance", "tax",
+             "bank", "medical", "warranty", "manual", "letter", "id", "report", "other"]
+
+
+# Updates from GitHub (Settings > Updates). The source is set here in .env only, never from the
+# web page: whoever can change it could make the updater install their own code.
+UPDATE_REPO = env("UPDATE_REPO", "willy9e/onenas")
+UPDATE_BRANCH = env("UPDATE_BRANCH", "main")
+GITHUB_TOKEN = env("GITHUB_TOKEN", "")
+UPDATE_CHECK = env("UPDATE_CHECK", "true").lower() == "true"
+GITHUB_API = env("GITHUB_API", "https://api.github.com").rstrip("/")
+
+# ---- inbox, email import, searchable PDFs (all handled by the intake container)
+INBOX_FOLDER = env("INBOX_FOLDER", "Inbox")      # relative to the NAS folder; "" turns the inbox off
+AUTO_FILE = env("AUTO_FILE", "false").lower() == "true"
+AUTO_FILE_MIN = float(env("AUTO_FILE_MIN", "0.9"))
+OCR_INBOX = env("OCR_INBOX", "true").lower() == "true"    # make scans in the inbox searchable PDFs
+OCR_LANG = env("OCR_LANG", "eng")
+MAIL_ENABLED = env("MAIL_ENABLED", "false").lower() == "true"
+MAIL_HOST = env("MAIL_HOST", "")
+MAIL_PORT = int(env("MAIL_PORT", "993"))
+MAIL_USER = env("MAIL_USER", "")
+MAIL_PASSWORD = env("MAIL_PASSWORD", "")
+MAIL_FOLDER = env("MAIL_FOLDER", "INBOX")
+MAIL_ONLY_UNREAD = env("MAIL_ONLY_UNREAD", "true").lower() == "true"
+MAIL_FROM = _list("MAIL_FROM", "")                # only import from senders containing one of these
+MAIL_AFTER = env("MAIL_AFTER", "read")            # read | move | none
+MAIL_MOVE_TO = env("MAIL_MOVE_TO", "OneNAS")
+MAIL_INTERVAL_MIN = int(env("MAIL_INTERVAL_MIN", "10"))
+
+# ---- photos & videos as separate tabs ("separate") or one ("together")
+MEDIA_TABS = env("MEDIA_TABS", "separate")
+
+# ---- analytics
+VOLUME_SCAN = env("VOLUME_SCAN", "true").lower() == "true"       # measure the whole volume once a day
+BACKUP_WARN_DAYS = int(env("BACKUP_WARN_DAYS", "3"))             # a backup older than this is "overdue"
+
+# ---- connections
+HUB_URL = env("HUB_URL", "").rstrip("/")            # the address you open OneNAS at (for links in alerts)
+# Notifications: off | ntfy | pushover | telegram | webhook
+NOTIFY_PROVIDER = env("NOTIFY_PROVIDER", "off")
+NOTIFY_URL = env("NOTIFY_URL", "")                  # ntfy topic URL (https://ntfy.sh/your-topic) or a webhook URL
+NOTIFY_TOKEN = env("NOTIFY_TOKEN", "")              # ntfy access token / Pushover app token / Telegram bot token
+NOTIFY_USER = env("NOTIFY_USER", "")                # Pushover user key / Telegram chat id
+NOTIFY_EVENTS = _list("NOTIFY_EVENTS", "due,backup,disk,review,update")
+NOTIFY_DIGEST_HOUR = int(env("NOTIFY_DIGEST_HOUR", "8"))
+NOTIFY_DUE_DAYS = int(env("NOTIFY_DUE_DAYS", "7"))
+# Speech to text: any OpenAI-compatible server (speaches, whisper.cpp server, LocalAI, OpenAI)
+TRANSCRIBE_URL = env("TRANSCRIBE_URL", "").rstrip("/")   # base URL ending in /v1
+TRANSCRIBE_MODEL = env("TRANSCRIBE_MODEL", "whisper-1")
+TRANSCRIBE_KEY = env("TRANSCRIBE_KEY", "")
+TRANSCRIBE_SCOPE = env("TRANSCRIBE_SCOPE", "audio")      # off | audio | audio+video
+TRANSCRIBE_MAX_MIN = int(env("TRANSCRIBE_MAX_MIN", "120"))
+# AI descriptions of Immich photos (uses the vision model)
+PHOTO_CAPTIONS = env("PHOTO_CAPTIONS", "false").lower() == "true"
+# Cloud drives (Google Drive, Dropbox, OneDrive) copied onto the NAS with rclone
+CLOUD_INTERVAL_HOURS = int(env("CLOUD_INTERVAL_HOURS", "6"))
+
+
+def vision_model():
+    return VISION_MODEL or OLLAMA_MODEL
+
+
+# ---------------------------------------------------------------------------
+# Settings saved from the web UI (setup wizard / Settings page) override .env.
+# Values live in the `settings` table; both containers refresh them every few seconds.
+def _as_list(v):
+    if isinstance(v, list):
+        return [str(x).strip() for x in v if str(x).strip()]
+    return [p.strip() for p in str(v or "").split(",") if p.strip()]
+
+
+def _bool(v):
+    return v in (True, 1, "1", "true", "on", "yes")
+
+
+def _url(v):
+    return str(v or "").strip().rstrip("/")
+
+
+SETTINGS = {
+    # key: (module attribute, converter, secret?)
+    "about": ("ABOUT", lambda v: str(v or "")[:600], False),
+    "ollama_url": ("OLLAMA_URL", _url, False),
+    "ollama_model": ("OLLAMA_MODEL", str, False),
+    "embed_model": ("EMBED_MODEL", str, False),
+    "vision_model": ("VISION_MODEL", str, False),
+    "vision_mode": ("VISION_MODE", lambda v: v if v in ("off", "scans") else "scans", False),
+    "photo_folders": ("PHOTO_FOLDERS", _as_list, False),
+    "immich_url": ("IMMICH_URL", _url, False),
+    "immich_public_url": ("IMMICH_PUBLIC_URL", _url, False),
+    "immich_api_key": ("IMMICH_API_KEY", str, True),
+    "categories": ("CATEGORIES", _as_list, False),
+    "suggest_min_confidence": ("SUGGEST_MIN_CONFIDENCE", lambda v: min(1.0, max(0.0, float(v))), False),
+    "exclude_patterns": ("EXCLUDE", _as_list, False),
+    "scan_interval_min": ("SCAN_INTERVAL_MIN", lambda v: max(5, int(v)), False),
+    "extract_workers": ("EXTRACT_WORKERS", lambda v: max(1, min(16, int(v))), False),
+    "github_token": ("GITHUB_TOKEN", str, True),
+    "update_check": ("UPDATE_CHECK", _bool, False),
+    "inbox_folder": ("INBOX_FOLDER", lambda v: str(v or "").strip().strip("/"), False),
+    "auto_file": ("AUTO_FILE", _bool, False),
+    "auto_file_min": ("AUTO_FILE_MIN", lambda v: min(1.0, max(0.5, float(v))), False),
+    "ocr_inbox": ("OCR_INBOX", _bool, False),
+    "ocr_lang": ("OCR_LANG", lambda v: "+".join(p for p in str(v or "eng").replace(",", "+").split("+") if p.strip().isalpha()) or "eng", False),
+    "mail_enabled": ("MAIL_ENABLED", _bool, False),
+    "mail_host": ("MAIL_HOST", lambda v: str(v or "").strip(), False),
+    "mail_port": ("MAIL_PORT", lambda v: int(v or 993), False),
+    "mail_user": ("MAIL_USER", lambda v: str(v or "").strip(), False),
+    "mail_password": ("MAIL_PASSWORD", str, True),
+    "mail_folder": ("MAIL_FOLDER", lambda v: str(v or "INBOX").strip() or "INBOX", False),
+    "mail_only_unread": ("MAIL_ONLY_UNREAD", _bool, False),
+    "mail_from": ("MAIL_FROM", _as_list, False),
+    "mail_after": ("MAIL_AFTER", lambda v: v if v in ("read", "move", "none") else "read", False),
+    "mail_move_to": ("MAIL_MOVE_TO", lambda v: str(v or "OneNAS").strip() or "OneNAS", False),
+    "media_tabs": ("MEDIA_TABS", lambda v: v if v in ("separate", "together") else "separate", False),
+    "volume_scan": ("VOLUME_SCAN", _bool, False),
+    "backup_warn_days": ("BACKUP_WARN_DAYS", lambda v: max(1, min(90, int(v))), False),
+    "hub_url": ("HUB_URL", _url, False),
+    "notify_provider": ("NOTIFY_PROVIDER", lambda v: v if v in ("off", "ntfy", "pushover", "telegram", "webhook") else "off", False),
+    "notify_url": ("NOTIFY_URL", lambda v: str(v or "").strip(), False),
+    "notify_token": ("NOTIFY_TOKEN", str, True),
+    "notify_user": ("NOTIFY_USER", lambda v: str(v or "").strip(), False),
+    "notify_events": ("NOTIFY_EVENTS", _as_list, False),
+    "notify_digest_hour": ("NOTIFY_DIGEST_HOUR", lambda v: max(0, min(23, int(v))), False),
+    "notify_due_days": ("NOTIFY_DUE_DAYS", lambda v: max(1, min(90, int(v))), False),
+    "transcribe_url": ("TRANSCRIBE_URL", _url, False),
+    "transcribe_model": ("TRANSCRIBE_MODEL", lambda v: str(v or "whisper-1").strip() or "whisper-1", False),
+    "transcribe_key": ("TRANSCRIBE_KEY", str, True),
+    "transcribe_scope": ("TRANSCRIBE_SCOPE", lambda v: v if v in ("off", "audio", "audio+video") else "audio", False),
+    "transcribe_max_min": ("TRANSCRIBE_MAX_MIN", lambda v: max(1, min(600, int(v))), False),
+    "photo_captions": ("PHOTO_CAPTIONS", _bool, False),
+    "cloud_interval_hours": ("CLOUD_INTERVAL_HOURS", lambda v: max(1, min(168, int(v))), False),
+    "mail_interval_min": ("MAIL_INTERVAL_MIN", lambda v: max(2, int(v)), False),
+}
+AUTH = {"hash": None, "secret": None}
+SETUP_DONE = False
+_refreshed = 0.0
+
+
+def current(key):
+    attr, _, _ = SETTINGS[key]
+    return globals()[attr]
+
+
+def apply(rows):
+    """rows: iterable of (key, value) from the settings table."""
+    global SETUP_DONE
+    for key, value in rows:
+        if key in SETTINGS:
+            attr, conv, _ = SETTINGS[key]
+            try:
+                globals()[attr] = conv(value)
+            except (TypeError, ValueError):
+                pass
+        elif key == "hub_password_hash":
+            AUTH["hash"] = value or None
+        elif key == "secret_key":
+            AUTH["secret"] = value
+        elif key == "setup_done":
+            SETUP_DONE = bool(value)
+
+
+def refresh(conn, max_age=10):
+    import time
+    global _refreshed
+    if time.time() - _refreshed < max_age:
+        return
+    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    apply((r["key"], r["value"]) for r in rows)
+    _refreshed = time.time()
+
+
+def invalidate():
+    global _refreshed
+    _refreshed = 0.0

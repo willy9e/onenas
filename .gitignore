@@ -1,0 +1,20 @@
+# Secrets and per-machine settings: never commit
+.env
+scripts/saved-answers.txt
+scripts/settings.env
+scripts/mac-tailscale-ip.txt
+scripts/diag*.txt
+# Data the NAS keeps next to the code (never tracked)
+postgres/
+cache/
+state/
+.deployed-version
+
+# Python / OS clutter
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+*.tgz
+*.tar.gz

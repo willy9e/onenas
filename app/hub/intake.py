@@ -1,0 +1,344 @@
+"""Intake: the inbox folder, email import and searchable PDFs. Run with `python -m hub.intake`.
+
+This is the only background process with write access to your files, and all it ever does is:
+  - save email attachments into the inbox folder
+  - turn scans in the inbox (and PDFs you pick) into searchable PDFs; the original is kept
+    in _originals/ and can be put back from the file's preview
+  - file inbox items when you've turned on auto-filing (undo from History, like any move)
+It never deletes anything.
+"""
+import logging
+import os
+import posixpath
+import shutil
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+
+import threading
+
+from . import cloud, config, db, mail, organize, scanner
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("hub.intake")
+
+ORIGINALS = "_originals"
+SCAN_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif", ".webp", ".bmp"}
+PARTIAL = (".part", ".tmp", ".crdownload", ".download", ".partial")
+SETTLE_SECONDS = 20          # a file must be unchanged this long (still copying otherwise)
+OCR_TIMEOUT = 20 * 60
+
+
+class OcrError(Exception):
+    pass
+
+
+def inbox_rel():
+    return organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else None
+
+
+def _full(rel):
+    return os.path.join(config.DATA_ROOT, rel)
+
+
+def _rel(full):
+    return os.path.relpath(full, config.DATA_ROOT)
+
+
+def match_owner(path, ref):
+    """New files get the owner and permissions of `ref` (the folder or the file they replace),
+    so you can still edit and delete them over SMB."""
+    try:
+        st = os.stat(ref)
+        os.chown(path, st.st_uid, st.st_gid)
+        mode = st.st_mode & 0o777
+        if os.path.isdir(ref):
+            mode &= 0o666
+        os.chmod(path, mode or 0o644)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- searchable PDFs
+def pdf_needs_ocr(full):
+    """True when a PDF has (almost) no text layer, i.e. it's a scan."""
+    try:
+        info = subprocess.run(["pdfinfo", full], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if "Encrypted:" in info.stdout and "Encrypted:      yes" in info.stdout:
+        return False
+    pages = 1
+    for line in info.stdout.splitlines():
+        if line.startswith("Pages:"):
+            pages = max(1, int(line.split()[1]))
+    check = min(pages, 10)
+    try:
+        txt = subprocess.run(["pdftotext", "-l", str(check), full, "-"], capture_output=True, timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    letters = sum(1 for b in txt if 65 <= b <= 122)
+    return letters < 15 * check
+
+
+def _ocrmypdf(src, dst, image=False):
+    cmd = ["ocrmypdf", "-q", "--output-type", "pdf", "-l", config.OCR_LANG, "--optimize", "1"]
+    cmd += ["--image-dpi", "300"] if image else ["--skip-text"]
+    try:
+        r = subprocess.run(cmd + [src, dst], capture_output=True, text=True, timeout=OCR_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise OcrError("took longer than 20 minutes")
+    except FileNotFoundError:
+        raise OcrError("OCRmyPDF isn't installed in this container")
+    if r.returncode not in (0, 10):   # 10 = PDF/A conversion warning; the PDF is fine
+        msg = {2: "not a valid PDF", 8: "the PDF is password protected"}.get(r.returncode)
+        tail = (r.stderr or "").strip().splitlines()[-1:] or [""]
+        raise OcrError(msg or f"OCRmyPDF failed ({r.returncode}): {tail[0][:200]}")
+
+
+def _image_to_png(src, tmpdir):
+    """Any photo/scan (HEIC, PNG with transparency, …) to a plain RGB PNG OCRmyPDF accepts."""
+    from PIL import Image, ImageOps
+    try:
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+    except ImportError:
+        pass
+    with Image.open(src) as im:
+        dpi = im.info.get("dpi") or (300, 300)
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        out = os.path.join(tmpdir, "page.png")
+        im.save(out, dpi=tuple(int(max(72, d)) for d in dpi[:2]))
+    return out
+
+
+def _keep_original(rel):
+    """Move the original to _originals/<same path>. Returns its new relative path."""
+    dst = organize._unique(_full(posixpath.join(ORIGINALS, rel)))
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.move(_full(rel), dst)
+    return _rel(dst)
+
+
+def make_searchable(rel):
+    """Turn the scan at `rel` into a searchable PDF. Returns (new_rel, original_rel), or
+    (None, None) when the file already has text. Raises OcrError."""
+    full = _full(rel)
+    ext = os.path.splitext(rel)[1].lower()
+    folder = os.path.dirname(full)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".onenas-") as tmp:
+        out = os.path.join(tmp, "out.pdf")
+        if ext == ".pdf":
+            if not pdf_needs_ocr(full):
+                return None, None
+            _ocrmypdf(full, out)
+            target = full
+        elif ext in SCAN_IMAGE_EXT:
+            _ocrmypdf(_image_to_png(full, tmp), out, image=True)
+            target = organize._unique(os.path.splitext(full)[0] + ".pdf")
+        else:
+            return None, None
+        match_owner(out, full)
+        original = _keep_original(rel)
+        os.replace(out, target)
+    return _rel(target), original
+
+
+def convert_item(conn, item):
+    """Make one indexed NAS file searchable and update its index entry."""
+    try:
+        new_rel, original = make_searchable(item["path"])
+    except (OcrError, OSError) as e:
+        conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s WHERE id=%s", (str(e)[:300], item["id"]))
+        log.warning("couldn't make %s searchable: %s", item["path"], e)
+        return False
+    if not new_rel:
+        conn.execute("UPDATE items SET ocr_state='skipped', ocr_error=NULL WHERE id=%s", (item["id"],))
+        return False
+    st = os.stat(_full(new_rel))
+    conn.execute(
+        "UPDATE items SET path=%s, name=%s, ext='.pdf', size=%s, mtime=%s, hash=NULL, status='new', "
+        "ocr_state='done', ocr_error=NULL, ocr_source=NULL, updated_at=now() WHERE id=%s",
+        (new_rel, os.path.basename(new_rel), st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item["id"]))
+    conn.execute("INSERT INTO conversions (item_id, path, original) VALUES (%s, %s, %s)",
+                 (item["id"], new_rel, original))
+    _remember(conn, new_rel, "converted")
+    log.info("made searchable: %s", new_rel)
+    return True
+
+
+def restore(conn, conv_id):
+    """Put the original back; the searchable copy goes to _to_delete/ (nothing is deleted)."""
+    c = conn.execute("SELECT * FROM conversions WHERE id=%s", (conv_id,)).fetchone()
+    if not c or c["restored_at"]:
+        raise organize.MoveError("nothing to restore")
+    if not os.path.isfile(_full(c["original"])):
+        raise organize.MoveError("the original is no longer in _originals")
+    back = posixpath.join(posixpath.dirname(c["path"]), posixpath.basename(c["original"]))
+    if os.path.exists(_full(c["path"])):
+        organize._move(c["path"], posixpath.join(organize.QUARANTINE, c["path"]))
+    final = organize._move(c["original"], back)
+    st = os.stat(_full(final))
+    ext = os.path.splitext(final)[1].lower() or None
+    conn.execute(
+        "UPDATE items SET path=%s, name=%s, ext=%s, size=%s, mtime=%s, hash=NULL, status='new', ocr_state='skipped', "
+        "updated_at=now() WHERE id=%s",
+        (final, os.path.basename(final), ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), c["item_id"]))
+    conn.execute("UPDATE conversions SET restored_at=now() WHERE id=%s", (conv_id,))
+    return final
+
+
+# ---------------------------------------------------------------- inbox
+def _remember(conn, rel, result):
+    try:
+        st = os.stat(_full(rel))
+    except OSError:
+        return
+    conn.execute("INSERT INTO intake_seen (path, size, mtime, result) VALUES (%s, %s, %s, %s) "
+                 "ON CONFLICT (path) DO UPDATE SET size=EXCLUDED.size, mtime=EXCLUDED.mtime, "
+                 "result=EXCLUDED.result, at=now()", (rel, st.st_size, st.st_mtime, result))
+
+
+def settled_files(conn, inbox):
+    """Inbox files that have finished copying and haven't been looked at yet."""
+    now = time.time()
+    seen = {r["path"]: (r["size"], r["mtime"]) for r in conn.execute(
+        "SELECT path, size, mtime FROM intake_seen WHERE path = %s OR path LIKE %s", (inbox, inbox + "/%"))}
+    out = []
+    for full, st in scanner.walk(_full(inbox)):
+        name = os.path.basename(full)
+        if name.startswith((".", "~$")) or name.lower().endswith(PARTIAL):
+            continue
+        if now - st.st_mtime < SETTLE_SECONDS:
+            continue
+        rel = _rel(full)
+        if seen.get(rel) == (st.st_size, st.st_mtime):
+            continue
+        out.append(rel)
+    return out
+
+
+def process_inbox(conn, limit=5):
+    """OCR new scans in the inbox, then index the inbox right away. Returns files handled."""
+    inbox = inbox_rel()
+    if not inbox:
+        return 0
+    os.makedirs(_full(inbox), exist_ok=True)
+    files = settled_files(conn, inbox)
+    done = 0
+    for rel in files[:limit]:
+        ext = os.path.splitext(rel)[1].lower()
+        result = "seen"
+        if config.OCR_INBOX and (ext == ".pdf" or ext in SCAN_IMAGE_EXT):
+            try:
+                new_rel, original = make_searchable(rel)
+                if new_rel:
+                    conn.execute("INSERT INTO conversions (path, original) VALUES (%s, %s)", (new_rel, original))
+                    log.info("inbox: made searchable %s", new_rel)
+                    rel, result = new_rel, "converted"
+                else:
+                    result = "has text"
+            except (OcrError, OSError) as e:
+                log.warning("inbox: couldn't make %s searchable: %s", rel, e)
+                result = f"ocr failed: {e}"[:200]
+        _remember(conn, rel, result)
+        done += 1
+    if done:
+        scanner.scan(conn, sub=inbox)
+        # link conversions to their index entries
+        conn.execute("UPDATE conversions c SET item_id=i.id FROM items i WHERE c.item_id IS NULL "
+                     "AND i.path=c.path")
+        conn.execute("UPDATE items i SET ocr_state='done' FROM conversions c WHERE c.item_id=i.id "
+                     "AND c.restored_at IS NULL AND i.ocr_state IS NULL")
+    return done
+
+
+def auto_file(conn):
+    """File inbox items the AI is sure about, when auto-filing is on."""
+    inbox = inbox_rel()
+    if not (inbox and config.AUTO_FILE):
+        return 0
+    rows = conn.execute(
+        "SELECT s.id FROM suggestions s JOIN items i ON i.id=s.item_id WHERE s.status='pending' "
+        "AND s.confidence >= %s AND i.path LIKE %s ORDER BY s.id LIMIT 50",
+        (config.AUTO_FILE_MIN, inbox + "/%")).fetchall()
+    n = 0
+    for r in rows:
+        try:
+            organize.approve(conn, r["id"])
+            n += 1
+        except organize.MoveError as e:
+            log.info("auto-file skipped suggestion %s: %s", r["id"], e)
+    return n
+
+
+def process_queue(conn, limit=2):
+    """PDFs you asked to make searchable from the web UI."""
+    rows = conn.execute("SELECT id, path FROM items WHERE ocr_state='queued' "
+                        "ORDER BY id LIMIT %s", (limit,)).fetchall()
+    for it in rows:
+        if not os.path.isfile(_full(it["path"])):
+            conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))
+            continue
+        convert_item(conn, it)
+    return len(rows)
+
+
+# ---------------------------------------------------------------- loop
+def cloud_loop():
+    """Copies connected cloud drives onto the NAS every few hours (and when asked)."""
+    time.sleep(45)
+    conn = db.connect()
+    while True:
+        try:
+            config.refresh(conn)
+            if cloud.due(conn):
+                db.set_state(conn, "cloud_requested", "0")
+                cloud.sync_all(conn)
+        except Exception as e:
+            log.exception("cloud copy failed: %s", e)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = db.connect()
+        time.sleep(60)
+
+
+def main():
+    for _ in range(30):
+        try:
+            db.init()
+            break
+        except Exception as e:
+            log.info("waiting for database (%s)", e)
+            time.sleep(2)
+    conn = db.connect()
+    threading.Thread(target=cloud_loop, name="cloud", daemon=True).start()
+    next_mail = time.time() + 30
+    while True:
+        try:
+            config.refresh(conn)
+            db.set_state(conn, "intake_alive", str(int(time.time())))
+            worked = process_inbox(conn)
+            if config.MAIL_ENABLED and (time.time() >= next_mail or db.get_state(conn, "mail_requested") == "1"):
+                db.set_state(conn, "mail_requested", "0")
+                next_mail = time.time() + config.MAIL_INTERVAL_MIN * 60
+                worked += mail.run(conn)
+            worked += process_queue(conn)
+            worked += auto_file(conn)
+            if not worked:
+                time.sleep(10)
+        except Exception as e:
+            log.exception("intake loop error: %s", e)
+            time.sleep(30)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = db.connect()
+
+
+if __name__ == "__main__":
+    main()

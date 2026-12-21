@@ -1,0 +1,185 @@
+"""Shared test setup: environment, fake Tika/Ollama/Immich servers, clean database."""
+import json, os, sys, threading
+from datetime import date, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("DATABASE_URL", "postgresql://hub:hub@localhost:5432/hub")
+os.environ.update(
+    DATA_ROOT="/tmp/nas2", TIKA_URL="http://127.0.0.1:9998", CACHE_DIR="/tmp/hubcache",
+    OLLAMA_URL="http://127.0.0.1:11434", SUGGEST_MIN_CONFIDENCE="0.7",
+    IMMICH_URL="http://127.0.0.1:2283", IMMICH_API_KEY="k",
+    NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+    GITHUB_API="http://127.0.0.1:8777", STATE_DIR="/tmp/hubstate", UPDATE_REPO="willy9e/onenas",
+)
+sys.path.insert(0, os.path.join(ROOT, "app"))
+
+
+def pytest_configure(config):
+    """The tests wipe every table in DATABASE_URL. Refuse to run unless that's clearly a test
+    database: its name has "test" in it, or ONENAS_TESTS=1 says you meant it."""
+    from urllib.parse import urlsplit
+    name = urlsplit(os.environ["DATABASE_URL"]).path.lstrip("/")
+    if "test" not in name.lower() and os.environ.get("ONENAS_TESTS") != "1":
+        pytest.exit(f"The tests delete everything in the database '{name}' at {os.environ['DATABASE_URL']}. "
+                    "Point DATABASE_URL at a throwaway database and set ONENAS_TESTS=1 to confirm.", returncode=2)
+
+HOOKS = []          # requests the fake servers received (notifications, transcripts)
+PIC = "aaaaaaaa-0000-4000-8000-000000000001"
+VID = "bbbbbbbb-0000-4000-8000-000000000002"
+LIVE = "cccccccc-0000-4000-8000-000000000003"   # a Live Photo's hidden video half
+SEARCHES = []       # bodies sent to the fake Immich metadata search
+IMMICH_OLD = False  # True: act like an Immich that refuses the "visibility" field
+SOON = (date.today() + timedelta(days=12)).isoformat()
+
+
+def classify_reply(prompt):
+    base = {"summary": "A document.", "category": "Home", "tags": ["lease"],
+            "suggested_folder": "Rentals/Main St", "suggested_name": "", "confidence": 0.9, "reason": "r"}
+    if "Duke Energy Progress" in prompt:
+        base.update(title="Duke Energy bill - March 2026", doc_type="bill", correspondent="Duke Energy",
+                    amount="$1,234.50", doc_date="2026-03-01", expires=SOON)
+    elif "Lease agreement" in prompt:
+        base.update(title="Lease - 123 Main St", doc_type="lease", correspondent="Tenant", amount=None,
+                    doc_date="2025-03-01", expires="not a date")
+    elif "Home Depot receipt total" in prompt:
+        base.update(title="Home Depot receipt", doc_type="receipt", correspondent="Home Depot", amount=54.2)
+    return base
+
+
+class Fake(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def _send(self, obj, ctype="application/json", code=200):
+        b = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+    def do_PUT(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if raw[:2] == b"PK":   # like real Tika: the container, then one entry per file inside
+            import io, zipfile
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                    docs = [{"Content-Type": "application/zip", "X-TIKA:content": ""}] + [
+                        {"Content-Type": "text/plain", "X-TIKA:content": z.read(i).decode(errors="ignore")[:2000]}
+                        for i in z.infolist() if not i.is_dir()]
+                return self._send(docs)
+            except zipfile.BadZipFile:
+                pass
+        body = "" if raw[:2] == b"\xff\xd8" else raw.decode(errors="ignore")   # JPEGs have no text
+        self._send([{"Content-Type": "text/plain", "X-TIKA:content": body[:2000]}])
+
+    def do_GET(self):
+        if self.path.startswith("/repos/willy9e/onenas/commits/main"):
+            return self._send({"sha": "a" * 40})
+        if self.path.startswith("/repos/willy9e/onenas/contents/app/hub/__init__.py"):
+            return self._send(b'__version__ = "9.9.9"\n', "text/plain")
+        if self.path.startswith("/repos/willy9e/onenas/contents/CHANGELOG.md"):
+            return self._send(b"# Changelog\n\n## Unreleased\n\n## 9.9.9 - 2027-01-01\n- **Big** new thing\n\n## 0.1.0 - 2026-12-20\n- old\n", "text/plain")
+        if self.path == "/api/tags":
+            return self._send({"models": [{"name": "gemma4:26b"}, {"name": "nomic-embed-text:latest"}]})
+        if "/thumbnail" in self.path and VID in self.path and "size=thumbnail" in self.path:
+            self.send_response(404); self.end_headers(); return            # video thumbnail not made yet
+        if "/thumbnail" in self.path or "/thumb/" in self.path:
+            return self._send(b"\xff\xd8fakejpeg", "image/jpeg")
+        if self.path.startswith("/api/map/markers"):
+            return self._send([{"id": PIC, "lat": 35.0527, "lon": -78.8784, "city": "Springfield", "state": "Illinois", "country": "USA"},
+                               {"id": VID, "lat": 0, "lon": 0}, {"id": "bad", "lat": None, "lon": 1}])
+        if self.path.endswith("/video/playback") and VID in self.path:
+            data = bytes(range(256)) * 40
+            rng = self.headers.get("Range")
+            if rng:
+                a, b = rng.split("=")[1].split("-"); a = int(a); b = int(b or len(data) - 1)
+                part = data[a:b + 1]
+                self.send_response(206); self.send_header("Content-Range", f"bytes {a}-{b}/{len(data)}")
+            else:
+                part = data; self.send_response(200)
+            self.send_header("Content-Type", "video/mp4"); self.send_header("Content-Length", str(len(part)))
+            self.send_header("Accept-Ranges", "bytes"); self.end_headers(); self.wfile.write(part); return
+        self._send({})
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            body = {}
+        if self.path.startswith("/hook") or self.path.startswith("/ntfy/"):
+            HOOKS.append((self.path, dict(self.headers), raw))
+            return self._send({})
+        if self.path.startswith("/v1/audio/transcriptions"):
+            HOOKS.append((self.path, dict(self.headers), raw[:200]))
+            return self._send({"text": "Hello from the fake whisper. The tenant called about a leak."})
+        if self.path == "/api/embed":
+            return self._send({"embeddings": [[0.01 * (i % 7) for i in range(768)]]})
+        if self.path == "/api/pull":
+            lines = [{"status": "pulling", "total": 100, "completed": 50}, {"status": "success"}]
+            return self._send(("\n".join(json.dumps(l) for l in lines) + "\n").encode(), "application/x-ndjson")
+        if self.path == "/api/search/metadata":
+            SEARCHES.append(body)
+            if body.get("visibility") and IMMICH_OLD:
+                return self._send({"message": ["property visibility should not exist"]}, code=400)
+            items = [{"id": PIC, "originalFileName": "x.jpg", "type": "IMAGE", "localDateTime": "2025-06-01T10:00:00",
+                      "livePhotoVideoId": LIVE},
+                     {"id": VID, "originalFileName": "clip.mov", "type": "VIDEO", "duration": 65120,
+                      "localDateTime": "2025-05-01T10:00:00"},
+                     # The motion half of a Live Photo: hidden from Immich's timeline, no thumbnail.
+                     {"id": LIVE, "originalFileName": "IMG_0068_HEVC.MOV", "type": "VIDEO", "duration": 2000,
+                      "visibility": "hidden", "isVisible": False, "localDateTime": "2025-06-01T10:00:00"}]
+            return self._send({"assets": {"items": [i for i in items if body.get("type") in (None, i["type"])], "nextPage": None}})
+        if self.path == "/api/search/smart":
+            return self._send({"assets": {"items": []}})
+        msgs = body.get("messages") or []
+        if any(m.get("images") for m in msgs):
+            return self._send({"message": {"content": "Home Depot receipt total 54.20 for plumbing parts"}})
+        if body.get("stream"):
+            lines = [{"message": {"content": "Your Duke Energy bill "}, "done": False},
+                     {"message": {"content": "was $1,234.50 [1]."}, "done": False}, {"done": True}]
+            return self._send(("\n".join(json.dumps(l) for l in lines) + "\n").encode(), "application/x-ndjson")
+        prompt = " ".join(str(m.get("content")) for m in msgs)
+        self._send({"message": {"content": json.dumps(classify_reply(prompt))}})
+
+
+_started = False
+
+
+@pytest.fixture(scope="session", autouse=True)
+def fake_servers():
+    global _started
+    if not _started:
+        for port in (9998, 11434, 2283, 8777):
+            threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Fake).serve_forever, daemon=True).start()
+        _started = True
+    yield
+
+
+def reset_db():
+    import psycopg
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as pc:
+        pc.execute("DROP TABLE IF EXISTS moves, suggestions, rules, saved_searches, state, settings, intake_seen, mail_imports, conversions, storage_history, photo_captions, notify_log, sessions, items CASCADE")
+
+
+TEST_PASSWORD = "Correct-Horse-42-Battery"
+
+
+def client():
+    """A TestClient signed in with TEST_PASSWORD. Creates the password on a fresh database
+    (OneNAS always needs one now), or signs in if it's already set."""
+    from fastapi.testclient import TestClient
+    from hub import api, auth, config, db
+    db.init()
+    auth.reset_limits()
+    config.AUTH["hash"] = None
+    config.invalidate()
+    with db.connect() as c:
+        config.refresh(c, max_age=0)
+    cl = TestClient(api.app)
+    if not auth.has_password():
+        r = cl.post("/api/setup/password", json={"password": TEST_PASSWORD})
+    else:
+        r = cl.post("/api/login", json={"password": TEST_PASSWORD})
+    assert r.status_code == 200, r.text
+    return cl

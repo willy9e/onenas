@@ -1,0 +1,182 @@
+<p align="center"><img src="app/hub/static/brand/mark.svg" width="96" alt=""></p>
+
+<h1 align="center">OneNAS</h1>
+
+<p align="center"><i>Everything on your NAS, in one place.</i></p>
+
+**A private, self-hosted "home base" for everything on your NAS.** It indexes every file, reads
+your documents, and files them with AI that runs on your own hardware. It finds things by meaning,
+answers questions about your paperwork, and tells you what's due, what's using your space and
+whether your backups are running. It works on any NAS or Linux box that runs Docker.
+
+Nothing leaves your network unless you connect something that does, like a cloud drive or a
+notification service.
+
+- **Search everything**: one box over all your files, by name, contents (with OCR for scans) or meaning,
+  forgiving of typos, and including what's inside zip files.
+  Filter by type, date, size, folder, category and tag, and save searches.
+- **Ask**: plain-English questions like "when does my car insurance renew?", answered from your
+  documents with links to the sources.
+- **AI filing that waits for you**: summaries, tags, categories, key details (title, sender, amount,
+  dates) and suggested folders. Files only move when you approve, and every move can be undone.
+- **Coming up**: renewals, due dates, lease ends and warranties found in your documents, as a page,
+  as a calendar feed for your phone, and in a daily summary.
+- **Inbox, email and searchable PDFs**: drop scans in `Inbox` or pull attachments from email; scans
+  become searchable PDFs, and the original is always kept.
+- **Photos and videos** through [Immich](https://immich.app): timeline, smart search, video playback, Live Photos that play when you hover or press and hold,
+  AI descriptions, and a map of everything geotagged.
+- **Understands lots of file types**: documents, spreadsheets, email, camera RAW from every major
+  brand, Lightroom ratings and keywords, 3D printing (3MF, G-code, STL, STEP), video and audio
+  (with transcripts), calendars, contacts, design files, e-books, GPS tracks, bank exports and
+  mail archives.
+- **Analytics**: what's using the space, duplicates, the recycle bin, old files, used space over
+  time, and backups it finds on its own (Mac Time Machine, Windows File History, iPhone backups)
+  with an overdue warning.
+- **Connections**: phone notifications (ntfy, Pushover, Telegram or a webhook), Home Assistant
+  sensors, Google Drive / Dropbox / OneDrive copied onto the NAS, and speech-to-text.
+- **Updates from the web page**, eight themes with light and dark modes, and it works on a phone.
+
+## What you need
+
+| | |
+|---|---|
+| **Required** | A NAS or Linux machine with Docker and Docker Compose. Synology (DSM 7.2+), UGREEN, QNAP, Asustor, TerraMaster, Unraid, TrueNAS SCALE, OpenMediaVault and plain Linux all work, on Intel/AMD or ARM. 4 GB of RAM or more. |
+| **Recommended** | [Ollama](https://ollama.com) for the AI, on the NAS if it has 16 GB+ of RAM, or on another computer on your network (a Mac with Apple Silicon or a PC with a GPU is ideal). Without it you still get search, browse, inbox, analytics and everything else that doesn't need AI. |
+| **Optional** | [Immich](https://immich.app) for photos and videos. A speech-to-text server ([speaches](https://github.com/speaches-ai/speaches), whisper.cpp's server or LocalAI) for transcripts. |
+
+## Install
+
+### Option 1: one command on the NAS (recommended)
+
+Turn on SSH in your NAS's settings, connect (`ssh you@your-nas`) and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/willy9e/onenas/main/install.sh -o install.sh
+sudo bash install.sh
+```
+
+It finds the right folders for your NAS, asks which folder to organize and which port to use,
+creates a random database password, and starts everything. The first build takes 5 to 15 minutes.
+Then open `http://your-nas:8484` (use the NAS's IP address or LAN name) and create your
+password: OneNAS always needs one, and nothing else opens until it's set. Then a short setup wizard
+connects the AI, Immich and anything else you want.
+
+Run the same command again any time to repair or reinstall. Your settings, database and index are
+kept.
+
+### Option 2: your NAS's Docker app (Container Manager, Portainer, …)
+
+1. Download this repository (Code → Download ZIP) and unzip it into your app-data folder, named
+   `onenas`. Common app-data folders: Synology/UGREEN/Asustor `/volume1/docker`, QNAP
+   `/share/Container`, Unraid `/mnt/user/appdata`, TrueNAS SCALE `/mnt/<pool>/apps`.
+2. Copy `.env.example` to `.env` and edit the first block: `NAS_ROOT` (the folder to organize),
+   `APPDATA`, `DB_PASSWORD` (any long random text), `VOLUME_ROOT` and `TZ`.
+3. Create the folders `postgres`, `cache` and `state` inside `onenas`.
+4. Create a project (Synology Container Manager → Project, UGREEN Docker → Project, Portainer →
+   Stacks) from `docker-compose.yml` in that folder, and start it. It builds the images the first
+   time.
+
+### Option 3: by hand on any Linux machine
+
+```bash
+git clone https://github.com/willy9e/onenas.git /opt/onenas && cd /opt/onenas
+cp .env.example .env && nano .env          # NAS_ROOT, APPDATA=/opt, DB_PASSWORD, VOLUME_ROOT, TZ
+mkdir -p postgres cache state
+docker compose up -d --build
+```
+
+## Setting up the AI (optional)
+
+OneNAS talks to [Ollama](https://ollama.com). It needs two models: a vision-capable model for
+filing and reading scans, and an embedding model for smart search. The setup wizard can download
+them for you.
+
+- **On another computer** (Mac or Linux): run [`scripts/setup-ollama.sh`](scripts/setup-ollama.sh)
+  there. It installs Ollama on Linux, lets the NAS reach it, downloads the models, and prints the
+  address to put in the wizard. On Windows, install Ollama, set the environment variable
+  `OLLAMA_HOST=0.0.0.0`, and restart it.
+- **On the NAS itself** (16 GB+ RAM): run Ollama's official Docker image
+  (`docker run -d -p 11434:11434 -v ollama:/root/.ollama --name ollama ollama/ollama`) and use
+  `http://host.docker.internal:11434` in the wizard.
+
+Bigger models file more accurately but need more memory. The default (`gemma4:26b`, about an
+18 GB download) works best with 32 GB of memory; pick a smaller vision model from the Ollama
+library for less. Ollama has no password, so
+keep it on your home network or a VPN like Tailscale.
+
+## How it works
+
+```
+your folder ──scan──▶ worker (read-only) ──▶ Tika (text + OCR) ──▶ Ollama (summaries, details, filing, embeddings)
+Inbox / email / cloud drives ──▶ intake (searchable PDFs, imports)            │
+                                     ▼                                         ▼
+                          Postgres + pgvector ◀────────── web (search, Ask, Review, Photos, Map, Analytics, Settings)
+Immich ◀── photos, videos, map, smart search ── web          updater ── installs updates you approve
+```
+
+Six containers: `db` (Postgres with pgvector), `tika` (text and OCR), `worker` (scans and reads;
+read-only access to your files), `intake` (inbox, email, searchable PDFs, cloud drives), `web`
+(the web page), and `updater` (installs updates from Settings → Updates).
+
+- **The first run is slow** on a big NAS: every file is read once, newest first. Progress is on
+  the Status page. If the AI computer is asleep, reading continues and AI work waits for it.
+- **Nothing is ever deleted.** The only things that move files are suggestions you approve, inbox
+  auto-filing (off unless you turn it on), duplicates you choose to set aside (they go to
+  `_to_delete`), and searchable-PDF conversion (the original goes to `_originals`). All moves can
+  be undone from History.
+- **Photos** in your photo folders (Settings → AI) are left to Immich and never sent to the AI.
+
+## Updates
+
+When a new version is pushed here, an **Update** button appears at the top of OneNAS. Settings →
+Updates shows what changed and installs it. If the new version fails to build, it rolls back. You
+can also re-run `install.sh`. Versions are listed in [CHANGELOG.md](CHANGELOG.md).
+
+Running your own fork? Set `UPDATE_REPO=you/your-fork` (and `UPDATE_BRANCH` if it isn't `main`) in
+`.env` and run `docker compose up -d`. The update source can only be set there, not in the web page,
+so a signed-in session can't point the updater at someone else's code. A private repository needs a
+GitHub token with read-only "Contents" access (Settings → Updates).
+
+## Security
+
+- OneNAS can open any file in the folder you give it, so it always needs a password (at least 12
+  characters, not a common one). The first person to open a new install creates it, so open it
+  yourself right after installing. Keep the port on your home network or a VPN (Tailscale,
+  WireGuard). Don't forward it to the internet.
+- Sign-ins last 30 days. Signing out, or changing the password (which needs the current one),
+  ends them on the server. After 5 wrong passwords, that address waits 15 minutes.
+- Changes can only come from OneNAS's own page: requests from other websites are refused.
+- The calendar feed and Home Assistant links contain a private token, because those apps can't sign
+  in. Anyone with the link can read what they show. Make a new link in Settings → Connections if
+  one leaks.
+- Passwords, API keys and tokens are stored in OneNAS's database and never shown again in the
+  page. Bank exports keep only the last 4 digits of account numbers.
+
+## Configuration
+
+Almost everything is in Settings. The `.env` file (see [.env.example](.env.example)) holds the
+paths, port, database password and time zone. Useful extras: `EXCLUDE_PATTERNS` (names to skip
+anywhere), `EXTRACT_WORKERS` (files read at once), and `MAX_EXTRACT_MB` (skip reading files
+larger than this).
+
+## Development
+
+```bash
+pip install -r app/requirements.txt pytest httpx reportlab
+# needs Postgres with pgvector, plus poppler, tesseract, ghostscript, ffmpeg, librsvg
+ONENAS_TESTS=1 DATABASE_URL=postgresql://hub:hub@localhost:5432/hub pytest -q tests   # wipes that database
+```
+
+The tests use fake Tika, Ollama, Immich, GitHub, IMAP and speech-to-text servers, so they run
+offline. CI runs them on every push. The app is FastAPI + psycopg on the back end, and plain
+JavaScript with no build step on the front end (`app/hub/static`). The map uses
+[Leaflet](https://leafletjs.com) (BSD-2) and Leaflet.markercluster (MIT), bundled in
+`app/hub/static/vendor`. Map tiles © OpenStreetMap contributors.
+
+## About the name
+
+The Python package is called `hub`, so you'll see that name in the code and the database.
+
+## License
+
+[MIT](LICENSE). Bundled Leaflet (BSD-2-Clause) and Leaflet.markercluster (MIT) keep their own licenses.

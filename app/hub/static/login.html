@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · OneNAS</title>
+<script>
+(function () {  // apply the saved theme before the page paints (no flash)
+  var d = document.documentElement, t = "forest", m = "auto";
+  try { t = localStorage.getItem("hub.theme") || t; m = localStorage.getItem("hub.mode") || m; } catch (e) {}
+  if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  d.dataset.theme = t; d.dataset.mode = m;
+})();
+</script>
+<link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/brand/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="OneNAS">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="modal-bg" style="background:transparent">
+  <form class="modal" id="f" style="max-width:400px" novalidate>
+    <div class="brand" style="padding:0 0 12px"><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect x="4" y="4" width="56" height="56" rx="15"/><path d="M15 19c9 0 12 13 21 13M15 32h21M15 45c9 0 12-13 21-13"/><circle cx="44" cy="32" r="7"/></svg><span>OneNAS</span></div>
+    <div id="create" hidden>
+      <h2>Create your password</h2>
+      <p class="small muted">Step 1 of setup. OneNAS can open every file in its folder, so it always needs a password. Use at least 12 characters: a few unrelated words make a strong one that's easy to remember.</p>
+      <div class="field"><label for="n1">New password</label><input id="n1" type="password" autocomplete="new-password" maxlength="128"></div>
+      <div class="field"><label for="n2">Type it again</label><input id="n2" type="password" autocomplete="new-password" maxlength="128"></div>
+      <div class="small muted" id="hint"></div>
+    </div>
+    <div id="signin" hidden>
+      <div class="field"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" maxlength="1024"></div>
+    </div>
+    <div class="err small" id="e" role="alert"></div>
+    <div class="actions" style="justify-content:flex-end"><button class="primary" id="go">Sign in</button></div>
+  </form>
+</div>
+<script>
+(async function () {
+  const $ = id => document.getElementById(id);
+  let creating = false;
+  try { const st = await (await fetch("/api/auth/state")).json(); creating = st.needs_password; if (st.signed_in) location.href = "/"; } catch (e) {}
+  $(creating ? "create" : "signin").hidden = false;
+  if (creating) { $("go").textContent = "Create password"; document.title = "Create your password · OneNAS"; $("n1").focus(); } else $("pw").focus();
+  // Quick hints while typing. The server checks the same rules (and a list of common passwords).
+  const weak = p => p.length < 12 ? `${12 - p.length} more character(s)` :
+    new Set(p).size < 6 ? "Use more different characters" :
+    p.length < 16 && [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter(r => r.test(p)).length < 3 ? "Mix upper and lower case, numbers and symbols, or use 16+ characters" : "";
+  $("n1").oninput = () => { const w = weak($("n1").value); $("hint").textContent = w || "Looks good"; };
+  $("f").onsubmit = async e => {
+    e.preventDefault(); $("e").textContent = "";
+    let url = "/api/login", body = { password: $("pw").value };
+    if (creating) {
+      const p1 = $("n1").value, p2 = $("n2").value;
+      if (weak(p1)) { $("e").textContent = weak(p1); return; }
+      if (p1 !== p2) { $("e").textContent = "The passwords don't match"; return; }
+      url = "/api/setup/password"; body = { password: p1, confirm: p2 };
+    }
+    $("go").disabled = true;
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (r.ok) { location.href = creating ? "/#/setup" : "/"; return; }
+      let m = r.status === 401 ? "Wrong password" : "Something went wrong";
+      try { m = (await r.json()).detail || m; } catch (e) {}
+      if (r.status === 409) { location.reload(); return; }
+      $("e").textContent = m;
+    } catch (err) { $("e").textContent = "Couldn't reach OneNAS"; }
+    $("go").disabled = false;
+  };
+})();
+</script>
+</body>
+</html>

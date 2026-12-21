@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2f5d50">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>OneNAS</title>
+<script>
+(function () {  // apply the saved theme before the page paints (no flash)
+  var d = document.documentElement, t = "forest", m = "auto";
+  try { t = localStorage.getItem("hub.theme") || t; m = localStorage.getItem("hub.mode") || m; } catch (e) {}
+  if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  d.dataset.theme = t; d.dataset.mode = m;
+})();
+</script>
+<link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/brand/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="OneNAS">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect x="4" y="4" width="56" height="56" rx="15"/><path d="M15 19c9 0 12 13 21 13M15 32h21M15 45c9 0 12-13 21-13"/><circle cx="44" cy="32" r="7"/></svg><span>OneNAS</span></div>
+    <nav class="nav" id="nav"></nav>
+    <h4>Saved searches</h4>
+    <div class="saved" id="saved"></div>
+  </aside>
+  <div class="main">
+    <div class="top">
+      <button class="ghost mobile-only" data-act="toggleFacets" id="filterBtn" aria-label="Filters"></button>
+      <form class="q" id="qform">
+        <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="q" type="search" placeholder="Search everything…" autocomplete="off" enterkeyhint="search">
+      </form>
+      <div class="top-actions">
+        <a class="updpill hidden" id="updPill" href="#/settings/updates" title="A new version of OneNAS is available"></a>
+        <button class="iconbtn" data-act="themeMenu" id="themeBtn" aria-label="Theme" title="Theme"></button>
+        <a class="iconbtn" href="#/settings" id="setBtn" aria-label="Settings" title="Settings"></a>
+      </div>
+    </div>
+    <div class="content" id="view"></div>
+  </div>
+</div>
+<nav class="tabbar" id="tabbar"></nav>
+<aside class="pv" id="pv" aria-hidden="true"></aside>
+<script src="/static/app.js"></script>
+</body>
+</html>

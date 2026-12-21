@@ -1,0 +1,261 @@
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
+
+CREATE OR REPLACE FUNCTION hub_tags_text(text[]) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$ SELECT coalesce(array_to_string($1, ' '), '') $$;
+
+CREATE TABLE IF NOT EXISTS items (
+    id            BIGSERIAL PRIMARY KEY,
+    path          TEXT NOT NULL,                    -- relative to DATA_ROOT (the NAS folder)
+    name          TEXT NOT NULL,
+    ext           TEXT,
+    size          BIGINT,
+    mtime         TIMESTAMPTZ,
+    hash          TEXT,
+    mime          TEXT,
+    text_content  TEXT,
+    meta          JSONB,
+    summary       TEXT,
+    category      TEXT,
+    tags          TEXT[] NOT NULL DEFAULT '{}',
+    embedding     vector({EMBED_DIM}),
+    status        TEXT NOT NULL DEFAULT 'new',      -- new | extracted | done | error
+    error         TEXT,
+    seen_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    tsv tsvector GENERATED ALWAYS AS (
+        setweight(to_tsvector('english', coalesce(name, '')), 'A') ||
+        setweight(to_tsvector('english', coalesce(summary, '') || ' ' || hub_tags_text(tags)), 'B') ||
+        setweight(to_tsvector('english', left(coalesce(text_content, ''), 200000)), 'C')
+    ) STORED,
+    UNIQUE (path)
+);
+
+CREATE INDEX IF NOT EXISTS items_tsv_idx      ON items USING gin (tsv);
+CREATE INDEX IF NOT EXISTS items_status_idx   ON items (status);
+CREATE INDEX IF NOT EXISTS items_hash_idx     ON items (hash);
+CREATE INDEX IF NOT EXISTS items_category_idx ON items (category);
+CREATE INDEX IF NOT EXISTS items_embed_idx    ON items USING hnsw (embedding vector_cosine_ops);
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    id          BIGSERIAL PRIMARY KEY,
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    from_path   TEXT NOT NULL,
+    to_path     TEXT NOT NULL,
+    reason      TEXT,
+    confidence  REAL,
+    status      TEXT NOT NULL DEFAULT 'pending',    -- pending | approved | rejected | failed
+    error       TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS suggestions_status_idx ON suggestions (status);
+
+CREATE TABLE IF NOT EXISTS moves (
+    id             BIGSERIAL PRIMARY KEY,
+    suggestion_id  BIGINT REFERENCES suggestions(id) ON DELETE SET NULL,
+    item_id        BIGINT,
+    from_path      TEXT NOT NULL,
+    to_path        TEXT NOT NULL,
+    moved_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    undone_at      TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS state (
+    key    TEXT PRIMARY KEY,
+    value  TEXT
+);
+
+-- ---- manual edits, kinds, rules, saved searches ----
+ALTER TABLE items ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false;
+-- New file types (RAW, 3D, design, …); rebuild 'kind' once if it predates them
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'kind'
+             AND generation_expression NOT LIKE '%.3mf%') THEN
+    ALTER TABLE items DROP COLUMN kind;
+  END IF;
+END $$;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS kind TEXT GENERATED ALWAYS AS (
+    CASE
+      WHEN ext IN ('.jpg','.jpeg','.png','.heic','.heif','.gif','.webp','.tif','.tiff','.bmp','.svg','.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr') THEN 'image'
+      WHEN ext IN ('.mp4','.mov','.m4v','.mkv','.avi','.wmv','.webm','.mts','.m2ts','.3gp') THEN 'video'
+      WHEN ext IN ('.mp3','.m4a','.flac','.wav','.aac','.ogg','.opus','.wma','.aiff','.alac') THEN 'audio'
+      WHEN ext IN ('.3mf','.stl','.obj','.step','.stp','.gcode','.bgcode') THEN 'model3d'
+      WHEN ext IN ('.psd','.psb','.ai','.afdesign','.afphoto','.afpub','.sketch') THEN 'design'
+      WHEN ext IN ('.epub','.mobi','.azw','.azw3') THEN 'ebook'
+      WHEN ext = '.ics' THEN 'calendar'
+      WHEN ext = '.vcf' THEN 'contact'
+      WHEN ext IN ('.gpx','.kml','.kmz') THEN 'track'
+      WHEN ext IN ('.ofx','.qfx','.qbo') THEN 'finance'
+      WHEN ext IN ('.mbox','.pst','.ost') THEN 'email'
+      WHEN ext = '.xmp' THEN 'sidecar'
+      WHEN ext = '.pdf' THEN 'pdf'
+      WHEN ext IN ('.doc','.docx','.odt','.rtf','.txt','.md','.pages') THEN 'document'
+      WHEN ext IN ('.xls','.xlsx','.xlsm','.csv','.tsv','.ods','.numbers') THEN 'spreadsheet'
+      WHEN ext IN ('.ppt','.pptx','.key','.odp') THEN 'presentation'
+      WHEN ext IN ('.zip','.rar','.7z','.tar','.gz','.tgz','.bz2','.xz','.dmg','.iso') THEN 'archive'
+      WHEN ext IN ('.py','.js','.ts','.json','.yaml','.yml','.html','.css','.sh','.sql','.go','.rs','.java','.c','.cpp','.h','.swift','.toml','.ini') THEN 'code'
+      WHEN ext IN ('.eml','.msg') THEN 'email'
+      ELSE 'other'
+    END) STORED;
+CREATE INDEX IF NOT EXISTS items_path_prefix_idx ON items (path text_pattern_ops);
+CREATE INDEX IF NOT EXISTS items_mtime_idx ON items (mtime);
+CREATE INDEX IF NOT EXISTS items_size_idx ON items (size);
+CREATE INDEX IF NOT EXISTS items_kind_idx ON items (kind);
+CREATE INDEX IF NOT EXISTS items_tags_idx ON items USING gin (tags);
+
+CREATE TABLE IF NOT EXISTS rules (
+    id            BIGSERIAL PRIMARY KEY,
+    name          TEXT NOT NULL,
+    enabled       BOOLEAN NOT NULL DEFAULT true,
+    field         TEXT NOT NULL DEFAULT 'any',       -- name | path | text | any
+    match_type    TEXT NOT NULL DEFAULT 'contains',  -- contains | regex | ext
+    pattern       TEXT NOT NULL,
+    set_category  TEXT,
+    add_tags      TEXT[] NOT NULL DEFAULT '{}',
+    target_folder TEXT,
+    priority      INT NOT NULL DEFAULT 100,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    params      JSONB NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---- key details, vision OCR, settings ----
+ALTER TABLE items ADD COLUMN IF NOT EXISTS title TEXT;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS doc_type TEXT;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS correspondent TEXT;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS amount NUMERIC(14,2);
+ALTER TABLE items ADD COLUMN IF NOT EXISTS doc_date DATE;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS expires DATE;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS ocr_source TEXT;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS vision_requested BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS meta_tsv tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(title, '') || ' ' || coalesce(correspondent, '') || ' ' || coalesce(doc_type, ''))
+) STORED;
+CREATE INDEX IF NOT EXISTS items_meta_tsv_idx ON items USING gin (meta_tsv);
+CREATE INDEX IF NOT EXISTS items_expires_idx ON items (expires) WHERE expires IS NOT NULL;
+CREATE INDEX IF NOT EXISTS items_doc_type_idx ON items (doc_type);
+CREATE INDEX IF NOT EXISTS items_correspondent_idx ON items (correspondent);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key         TEXT PRIMARY KEY,
+    value       JSONB NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---- inbox, email import, searchable PDFs ----
+ALTER TABLE items ADD COLUMN IF NOT EXISTS ocr_state TEXT;   -- queued | done | skipped | failed
+ALTER TABLE items ADD COLUMN IF NOT EXISTS ocr_error TEXT;
+CREATE INDEX IF NOT EXISTS items_ocr_queue_idx ON items (id) WHERE ocr_state = 'queued';
+
+-- Files the intake has already looked at (so failures aren't retried forever)
+CREATE TABLE IF NOT EXISTS intake_seen (
+    path    TEXT PRIMARY KEY,
+    size    BIGINT,
+    mtime   DOUBLE PRECISION,
+    result  TEXT,
+    at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Emails whose attachments were imported
+CREATE TABLE IF NOT EXISTS mail_imports (
+    message_id  TEXT PRIMARY KEY,
+    sender      TEXT,
+    subject     TEXT,
+    files       JSONB NOT NULL DEFAULT '[]',
+    at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Searchable-PDF conversions (original kept in _originals/)
+CREATE TABLE IF NOT EXISTS conversions (
+    id        BIGSERIAL PRIMARY KEY,
+    item_id   BIGINT,
+    path      TEXT NOT NULL,
+    original  TEXT NOT NULL,
+    at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    restored_at TIMESTAMPTZ
+);
+
+-- ---- camera RAW files are photos; retry the ones that failed as "documents" ----
+UPDATE items SET status = 'new', error = NULL
+ WHERE status = 'error' AND ext IN ('.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr');
+
+-- ---- analytics (one row per day: used space on the volume) ----
+CREATE TABLE IF NOT EXISTS storage_history (
+    day    DATE PRIMARY KEY,
+    used   BIGINT NOT NULL,
+    total  BIGINT NOT NULL,
+    files  BIGINT
+);
+
+-- ---- read files of newly supported types again, once (3D, video, audio, calendar, …) ----
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_formats_v09') THEN
+    UPDATE items SET status = 'new' WHERE status IN ('done', 'extracted', 'error') AND ext IN (
+      '.3mf','.stl','.obj','.step','.stp','.gcode','.bgcode','.xmp','.mp4','.mov','.m4v','.mkv','.avi','.wmv','.webm',
+      '.mts','.m2ts','.3gp','.mp3','.m4a','.flac','.wav','.aac','.ogg','.opus','.wma','.aiff','.ics','.vcf','.psd','.psb',
+      '.afdesign','.afphoto','.afpub','.sketch','.epub','.gpx','.kml','.kmz','.ofx','.qfx','.qbo','.mbox','.pst','.ost');
+    INSERT INTO state (key, value) VALUES ('migrated_formats_v09', '1');
+  END IF;
+END $$;
+
+-- ---- connections ----
+ALTER TABLE items ADD COLUMN IF NOT EXISTS transcript_state TEXT;   -- done | skipped | failed
+CREATE TABLE IF NOT EXISTS photo_captions (
+    asset_id  TEXT PRIMARY KEY,
+    caption   TEXT NOT NULL,
+    type      TEXT,
+    taken     TEXT,
+    at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    tsv       tsvector GENERATED ALWAYS AS (to_tsvector('english', caption)) STORED
+);
+CREATE INDEX IF NOT EXISTS photo_captions_tsv_idx ON photo_captions USING gin (tsv);
+CREATE TABLE IF NOT EXISTS notify_log (
+    key   TEXT PRIMARY KEY,
+    at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---- typo-tolerant search (word list) and reading inside zip files ----
+CREATE TABLE IF NOT EXISTS search_words (
+    word  TEXT PRIMARY KEY,
+    ndoc  INT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS search_words_trgm_idx ON search_words USING gin (word gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS items_updated_idx ON items (updated_at, id);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_zip_v011') THEN
+    UPDATE items SET status = 'new' WHERE status IN ('done', 'extracted', 'error') AND lower(ext) = '.zip';
+    INSERT INTO state (key, value) VALUES ('migrated_zip_v011', '1');
+  END IF;
+END $$;
+
+-- ---- a password is required; sign-ins are server-side sessions ----
+-- Only a SHA-256 of each session token is stored, so a copy of the database can't be used to sign in.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash  TEXT PRIMARY KEY,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);
+
+-- ---- every indexed file is on the NAS: drop the `source` column left from the old
+-- paperless connector (it was always 'nas'), and `external_url`, which nothing wrote ----
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_drop_source_v012') THEN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'source') THEN
+      DELETE FROM items WHERE source <> 'nas';
+      ALTER TABLE items DROP CONSTRAINT IF EXISTS items_source_path_key;
+      ALTER TABLE items DROP COLUMN source;
+    END IF;
+    ALTER TABLE items DROP COLUMN IF EXISTS external_url;
+    INSERT INTO state (key, value) VALUES ('migrated_drop_source_v012', '1');
+  END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS items_path_key ON items (path);

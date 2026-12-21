@@ -1,0 +1,127 @@
+"""Background loop: scan -> extract -> AI tag/suggest. Run with `python -m hub.worker`."""
+import logging
+import time
+from datetime import datetime, timezone
+
+import threading
+
+from . import ai, analytics, config, db, extract, media_ai, notify, scanner, spell, updates
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("hub.worker")
+
+
+def analytics_loop():
+    """Measures the whole volume once a day (and when asked from the Analytics page), in its own
+    thread so a long walk never holds up reading and filing new files."""
+    time.sleep(90)
+    conn = db.connect()
+    last = 0.0
+    while True:
+        try:
+            config.refresh(conn)
+            asked = db.get_state(conn, "analytics_requested") == "1"
+            if asked or (config.VOLUME_SCAN and time.time() - last > 24 * 3600):
+                db.set_state(conn, "analytics_requested", "0")
+                analytics.scan_volume(conn)
+                last = time.time()
+        except Exception as e:
+            log.exception("volume scan failed: %s", e)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = db.connect()
+        time.sleep(30)
+
+
+def connections_loop():
+    """Notifications, transcripts and photo descriptions, in their own thread so a long
+    transcript never holds up reading and filing new files."""
+    time.sleep(60)
+    conn = db.connect()
+    next_notify = 0.0
+    while True:
+        worked = 0
+        try:
+            config.refresh(conn)
+            if time.time() >= next_notify:
+                next_notify = time.time() + 300
+                notify.run(conn)
+            worked += min(1, spell.index_words(conn))
+            worked += media_ai.transcribe_next(conn)
+            if db.get_state(conn, "ollama_ok") != "0":
+                worked += media_ai.captions_next(conn)
+        except Exception as e:
+            log.exception("connections loop: %s", e)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = db.connect()
+            time.sleep(60)
+        if not worked:
+            time.sleep(30)
+
+
+def main():
+    for attempt in range(30):
+        try:
+            db.init()
+            break
+        except Exception as e:
+            log.info("waiting for database (%s)", e)
+            time.sleep(2)
+    conn = db.connect()
+    threading.Thread(target=analytics_loop, name="analytics", daemon=True).start()
+    threading.Thread(target=connections_loop, name="connections", daemon=True).start()
+    last_scan = 0.0
+    folders = []
+    ollama_retry_at = 0.0
+    next_update_check = time.time() + 60
+
+    while True:
+        try:
+            config.refresh(conn)  # settings saved in the web UI
+            requested = db.get_state(conn, "scan_requested") == "1"
+            if requested or time.time() - last_scan > config.SCAN_INTERVAL_MIN * 60:
+                db.set_state(conn, "scan_requested", "0")
+                db.set_state(conn, "scan_running", "1")
+                scanner.scan(conn)
+                folders = scanner.list_folders()
+                last_scan = time.time()
+                db.set_state(conn, "scan_running", "0")
+                db.set_state(conn, "last_scan", datetime.now(timezone.utc).isoformat())
+
+            if config.UPDATE_CHECK and time.time() >= next_update_check:
+                next_update_check = time.time() + 6 * 3600
+                try:
+                    updates.check(conn)
+                except Exception as e:
+                    log.info("update check failed: %s", e)
+
+            worked = extract.process_batch(conn)
+
+            if time.time() >= ollama_retry_at:
+                try:
+                    worked += ai.process_batch(conn, folders, limit=5)
+                    db.set_state(conn, "ollama_ok", "1")
+                except ai.OllamaDown as e:
+                    log.warning("Ollama unreachable (%s); retrying in 5 min", e)
+                    db.set_state(conn, "ollama_ok", "0")
+                    ollama_retry_at = time.time() + 300
+
+            if not worked:
+                time.sleep(20)
+        except Exception as e:
+            log.exception("worker loop error: %s", e)
+            time.sleep(30)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = db.connect()
+
+
+if __name__ == "__main__":
+    main()

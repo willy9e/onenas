@@ -1,0 +1,153 @@
+"""Filing suggestions, approval (the only place files move) and undo."""
+import os
+import posixpath
+import shutil
+
+from . import config
+
+
+class MoveError(Exception):
+    pass
+
+
+def safe_rel(path):
+    """Normalize a relative path and refuse anything that escapes DATA_ROOT."""
+    if not path:
+        return None
+    p = posixpath.normpath(path.replace("\\", "/").strip().lstrip("/"))
+    if p in (".", "") or p.startswith("..") or "/../" in f"/{p}/":
+        return None
+    return p
+
+
+def build_target(item, result):
+    folder = safe_rel(result.get("suggested_folder"))
+    if not folder:
+        return None
+    # New folders must hang off an existing top-level folder
+    top = folder.split("/")[0]
+    if not os.path.isdir(os.path.join(config.DATA_ROOT, top)):
+        return None
+    orig_ext = os.path.splitext(item["name"])[1]
+    name = (result.get("suggested_name") or item["name"]).replace("/", "-").replace("\\", "-").strip()
+    name = name.strip(". ") or item["name"]
+    if orig_ext and not name.lower().endswith(orig_ext.lower()):
+        name = os.path.splitext(name)[0] + orig_ext
+    return posixpath.join(folder, name)
+
+
+def propose(conn, item, result):
+    if result["confidence"] < config.SUGGEST_MIN_CONFIDENCE:
+        return None
+    target = build_target(item, result)
+    if not target or target == item["path"]:
+        return None
+    exists = conn.execute(
+        "SELECT 1 FROM suggestions WHERE item_id=%s AND status='pending'", (item["id"],)
+    ).fetchone()
+    rejected = conn.execute(
+        "SELECT 1 FROM suggestions WHERE item_id=%s AND to_path=%s AND status='rejected'",
+        (item["id"], target),
+    ).fetchone()
+    if exists or rejected:
+        return None
+    row = conn.execute(
+        "INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (item["id"], item["path"], target, result.get("reason"), result["confidence"]),
+    ).fetchone()
+    return row["id"]
+
+
+def _unique(dst_full):
+    if not os.path.exists(dst_full):
+        return dst_full
+    base, ext = os.path.splitext(dst_full)
+    n = 2
+    while os.path.exists(f"{base} ({n}){ext}"):
+        n += 1
+    return f"{base} ({n}){ext}"
+
+
+def _move(src_rel, dst_rel):
+    root = config.DATA_ROOT
+    src = os.path.join(root, src_rel)
+    dst = _unique(os.path.join(root, dst_rel))
+    if not os.path.isfile(src):
+        raise MoveError(f"source no longer exists: {src_rel}")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    try:
+        os.rename(src, dst)
+    except OSError:
+        shutil.move(src, dst)
+    return os.path.relpath(dst, root)
+
+
+def approve(conn, suggestion_id, to_path=None):
+    s = conn.execute(
+        "SELECT s.*, i.path AS current_path FROM suggestions s JOIN items i ON i.id = s.item_id "
+        "WHERE s.id=%s", (suggestion_id,)
+    ).fetchone()
+    if not s or s["status"] != "pending":
+        raise MoveError("suggestion not pending")
+    target = safe_rel(to_path) if to_path else s["to_path"]
+    if not target:
+        raise MoveError("invalid target path")
+    if s["current_path"] != s["from_path"]:
+        raise MoveError("file has moved since this suggestion was made")
+    try:
+        final = _move(s["from_path"], target)
+    except Exception as e:
+        conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s",
+                     (str(e)[:500], suggestion_id))
+        raise
+    conn.execute(
+        "UPDATE items SET path=%s, name=%s, seen_at=now(), updated_at=now() WHERE id=%s",
+        (final, os.path.basename(final), s["item_id"]),
+    )
+    conn.execute("UPDATE suggestions SET status='approved', to_path=%s, decided_at=now() WHERE id=%s",
+                 (final, suggestion_id))
+    conn.execute(
+        "INSERT INTO moves (suggestion_id, item_id, from_path, to_path) VALUES (%s, %s, %s, %s)",
+        (suggestion_id, s["item_id"], s["from_path"], final),
+    )
+    return final
+
+
+def reject(conn, suggestion_id):
+    conn.execute(
+        "UPDATE suggestions SET status='rejected', decided_at=now() WHERE id=%s AND status='pending'",
+        (suggestion_id,),
+    )
+
+
+def undo(conn, move_id):
+    m = conn.execute("SELECT * FROM moves WHERE id=%s", (move_id,)).fetchone()
+    if not m or m["undone_at"]:
+        raise MoveError("move not found or already undone")
+    if os.path.exists(os.path.join(config.DATA_ROOT, m["from_path"])):
+        raise MoveError("something already exists at the original location")
+    final = _move(m["to_path"], m["from_path"])
+    conn.execute(
+        "UPDATE items SET path=%s, name=%s, seen_at=now(), updated_at=now() "
+        "WHERE path=%s",
+        (final, os.path.basename(final), m["to_path"]),
+    )
+    conn.execute("UPDATE moves SET undone_at=now() WHERE id=%s", (move_id,))
+    return final
+
+
+QUARANTINE = "_to_delete"
+
+
+def quarantine(conn, item_id):
+    """Move a file into _to_delete/<original path>. Undoable from History; never deletes."""
+    it = conn.execute("SELECT id, path FROM items WHERE id=%s", (item_id,)).fetchone()
+    if not it:
+        raise MoveError("no such file")
+    final = _move(it["path"], posixpath.join(QUARANTINE, it["path"]))
+    conn.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)",
+                 (it["id"], it["path"], final))
+    # The scanner skips _to_delete, so the file drops out of the index on the next scan.
+    conn.execute("DELETE FROM items WHERE id=%s", (it["id"],))
+    return final
