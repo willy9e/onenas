@@ -53,6 +53,9 @@ const ICONS = {
   palette: '<path d="M12 21a9 9 0 1 1 9-9c0 2.5-2 3.5-3.5 3.5H15a2 2 0 0 0-1.4 3.4c.4.4.4 1.1 0 1.5-.4.4-1 .6-1.6.6z"/><circle cx="7.5" cy="10.5" r="1.2"/><circle cx="12" cy="7.5" r="1.2"/><circle cx="16.5" cy="10.5" r="1.2"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  prev: '<path d="M19 20 9 12l10-8z" fill="currentColor" stroke="none"/><path d="M5 19V5"/>',
+  next: '<path d="m5 4 10 8-10 8z" fill="currentColor" stroke="none"/><path d="M19 5v14"/>',
   home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
   house: '<path d="M3 21h18"/><path d="M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/><path d="M10 10h4"/>',
   bolt: '<path d="M13 3 4 14h7l-1 7 9-11h-7z"/>',
@@ -74,7 +77,7 @@ const NAV = [
   ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["review", "Review", "review"], ["dupes", "Duplicates", "dupes"], ["rules", "Rules", "rules"],
   ["history", "History", "history"], ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
 ];
-const MORE = ["home", "photos", "videos", "map", "deadlines", "properties", "dupes", "rules", "history", "analytics", "status"];
+const MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "dupes", "rules", "history", "analytics", "status"];
 // Photos/Videos/Map depend on settings, so the menu is built from these.
 function navItems() {
   const out = [];
@@ -83,6 +86,7 @@ function navItems() {
     if (n[0] === "photos") {
       if (S.cfg.media_tabs !== "together") out.push(["videos", "Videos", "video"]);
       out.push(["map", "Map", "map"]);
+      if (S.cfg.music_menu !== false) out.push(["music", "Music", "music"]);
     }
   }
   return out;
@@ -145,7 +149,7 @@ async function render() {
   renderNav(route);
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
-  const fn = { home: viewHome, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
+  const fn = { home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
   await guard(() => fn(params, rest));
 }
 
@@ -1188,6 +1192,76 @@ async function viewHome() {
   (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => S.byId.set(r.id, r));
 }
 
+// ---------------------------------------------------------------- music
+const MU_TABS = [["albums", "Albums"], ["artists", "Artists"], ["songs", "Songs"]];
+const coverHTML = (id, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>` : `<span class="mucover ${cls}">${icon("music")}</span>`;
+async function viewMusic(params) {
+  const tab = params.tab || "albums", q = params.q || "", artist = params.artist, album = params.album;
+  const head = n => `<div class="toolbar"><h2 style="margin:0">Music</h2>${n}
+      <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" aria-label="Search music" style="max-width:260px">
+      <button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button></div>`;
+  if (album !== undefined) {
+    const t = await api(`/api/music/tracks?artist=${encodeURIComponent(artist || "")}&album=${encodeURIComponent(album)}`);
+    S.muList = t;
+    const year = t.find(x => x.year)?.year;
+    view().innerHTML = `${head("")}<a class="small" href="#/music${artist ? `?tab=albums&artist=${encodeURIComponent(artist)}` : ""}">‹ ${artist ? esc(artist) : "Albums"}</a>
+      <div class="mualbum">${coverHTML(t[0] && t[0].id, "big")}<div><div class="muted small">Album</div><h2 style="margin:4px 0">${esc(album)}</h2>
+        <div><a href="#/music?artist=${encodeURIComponent(artist || "")}">${esc(artist || "")}</a>${year ? ` · ${esc(year)}` : ""} · ${t.length} song${t.length === 1 ? "" : "s"}</div>
+        <button class="primary" data-act="muPlay" data-i="0" style="margin-top:14px">${icon("play")} Play</button></div></div>
+      ${tracksHTML(t, false)}`;
+    return;
+  }
+  if (tab === "songs") {
+    const t = await api(`/api/music/tracks?q=${encodeURIComponent(q)}&limit=1000`);
+    S.muList = t;
+    view().innerHTML = `${head(`<span class="muted small">${t.length.toLocaleString()} song${t.length === 1 ? "" : "s"}${t.length === 1000 ? " (first 1,000)" : ""}</span>`)}${muTabs(tab, q)}${t.length ? tracksHTML(t, true) : muEmpty(q)}`;
+    return;
+  }
+  if (tab === "artists" && !artist) {
+    const a = await api(`/api/music/artists?q=${encodeURIComponent(q)}`);
+    view().innerHTML = `${head(`<span class="muted small">${a.length.toLocaleString()} artist${a.length === 1 ? "" : "s"}</span>`)}${muTabs(tab, q)}
+      ${a.length ? `<div class="list">${a.map(x => `<a class="it" href="#/music?tab=albums&artist=${encodeURIComponent(x.artist)}"><div class="tn">${coverHTML(x.cover)}</div><div class="grow"><div class="name">${esc(x.artist)}</div>
+        <div class="path">${x.albums} album${x.albums === 1 ? "" : "s"} · ${x.n} song${x.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>` : muEmpty(q)}`;
+    return;
+  }
+  const d = await api(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`);
+  view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} songs · ${d.artists.toLocaleString()} artists</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
+    ${d.albums.length ? `<div class="mugrid">${d.albums.map(a => `<a href="#/music?artist=${encodeURIComponent(a.artist)}&album=${encodeURIComponent(a.album)}" class="mucard">${coverHTML(a.cover)}
+      <b>${esc(a.album)}</b><span class="muted small">${esc(a.artist)}${a.year ? ` · ${esc(a.year)}` : ""}</span></a>`).join("")}</div>` : muEmpty(q)}`;
+}
+const muTabs = (tab, q) => `<div class="rvtabs" role="tablist">${MU_TABS.map(([k, l]) => `<a href="#/music?tab=${k}${q ? `&q=${encodeURIComponent(q)}` : ""}" class="${k === tab ? "on" : ""}">${l}</a>`).join("")}</div>`;
+const muEmpty = q => `<div class="empty">${q ? "Nothing matches." : "No music yet. OneNAS shows audio files here as it finds them (MP3, M4A, FLAC, WAV and more), sorted by the artist and album in their tags."}</div>`;
+function tracksHTML(t, showAlbum) {
+  return `<div class="card mutracks"><table>${t.map((x, i) => `<tr data-act="muPlay" data-i="${i}" class="${S.player && S.player.cur && S.player.cur.id === x.id ? "on" : ""}">
+    <td class="num muted">${(x.track || "").replace(/\/.*/, "") || "·"}</td><td><b>${esc(x.title || x.name.replace(/\.[^.]+$/, ""))}</b>${showAlbum || (x.track_artist && x.track_artist !== x.artist) ? `<div class="muted small">${esc([x.track_artist || x.artist, showAlbum && x.album].filter(Boolean).join(" · "))}</div>` : ""}</td>
+    <td class="num muted">${esc(x.length || "")}</td><td class="rvact"><a href="javascript:void 0" data-act="open" data-id="${x.id}" class="small" title="Details">⋯</a></td></tr>`).join("")}</table></div>`;
+}
+// The player stays at the bottom while you move around OneNAS
+function playQueue(list, i) {
+  S.player = S.player || {};
+  S.player.queue = list; S.player.i = i; S.player.cur = list[i];
+  let bar = $("#player");
+  if (!bar) {
+    bar = document.createElement("div"); bar.id = "player"; bar.className = "player";
+    bar.innerHTML = `<span class="pcov"></span><div class="pmeta"><b></b><span class="muted small"></span></div>
+      <div class="pbtns"><button class="iconbtn" data-act="muPrev" aria-label="Previous">${icon("prev")}</button><button class="iconbtn" data-act="muNext" aria-label="Next">${icon("next")}</button></div>
+      <audio controls preload="metadata"></audio><button class="iconbtn" data-act="muClose" aria-label="Close player">${icon("x")}</button>`;
+    document.body.appendChild(bar); document.body.classList.add("hasplayer");
+    bar.querySelector("audio").addEventListener("ended", () => A.muNext());
+  }
+  const x = S.player.cur, au = bar.querySelector("audio");
+  bar.querySelector(".pcov").innerHTML = coverHTML(x.id);
+  bar.querySelector(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
+  bar.querySelector(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
+  au.src = `/api/file/${x.id}`; au.play().catch(() => {});
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
+    navigator.mediaSession.setActionHandler("nexttrack", () => A.muNext());
+    navigator.mediaSession.setActionHandler("previoustrack", () => A.muPrev());
+  }
+  $$(".mutracks tr").forEach(tr => tr.classList.toggle("on", S.muList && S.muList[+tr.dataset.i] && S.muList[+tr.dataset.i].id === x.id));
+}
+
 // ---------------------------------------------------------------- properties
 async function viewProperties(params, rest) {
   if (rest) return viewProperty(Number(rest), params);
@@ -1300,13 +1374,14 @@ const SET_SUB = { welcome: "What OneNAS should know about you and your files.", 
 const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 const SET_GROUPS = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
-  ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "myrules"]],
+  ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
   ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups"]]];
 const GROUP_SUB = { general: "About you and your files, your password, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
   backups: "OneNAS's own backups and the health of your drives." };
-const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["myrules", "Filing rules"], ["backups", "Backups"]]);
+const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["backups", "Backups"]]);
+SET_SUB.music = "A Music page, and where music and recordings get filed.";
 const groupOf = k => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 const wzPart = k => $(`#ws-${k}`) || $("#wz");
 const RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
@@ -1416,6 +1491,14 @@ const WZ = {
   connect: () => connectHTML(),
   cloud: () => cloudHTML(),
   appearance: () => appearanceHTML(true),
+  music: () => {
+    const yn = (k, on, off) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${on}</option><option value="false" ${V(k) ? "" : "selected"}>${off}</option></select>`;
+    return `<div class="grid2"><div class="field"><label>Music page</label>${yn("music_menu", "Show Music in the menu", "Hide it")}</div>
+        <div class="field"><label>File music and recordings</label>${yn("music_organize", "Suggest where they go, in Review", "Leave audio files alone")}</div></div>
+      <div class="grid2"><div class="field"><label>Music folder</label><input data-k="music_folder" value="${esc(V("music_folder") || "Music")}" list="folderlist"></div>
+        <div class="field"><label>Recordings folder</label><input data-k="recordings_folder" value="${esc(V("recordings_folder") || "Audio/Recordings")}" list="folderlist"></div></div>
+      <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
+  },
   myrules: () => {
     const r = S.rulesList || [];
     return `${r.length ? `<div class="list">${r.slice(0, 12).map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.enabled ? "" : ' <span class="chip lock">off</span>'}</div>
@@ -1892,6 +1975,15 @@ const A = {
     const r = await api(`/api/moves/batch/${encodeURIComponent(el.dataset.b)}/undo`, { method: "POST" });
     toast(`${r.done.toLocaleString()} back to their old names${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5000); viewHistory();
   }),
+  muPlay: el => { if (S.muList && S.muList.length) playQueue(S.muList, Number(el.dataset.i) || 0); },
+  muNext: () => { const p = S.player; if (p && p.i + 1 < p.queue.length) playQueue(p.queue, p.i + 1); },
+  muPrev: () => { const p = S.player; if (!p) return; const au = $("#player audio"); if (au && au.currentTime > 3) au.currentTime = 0; else if (p.i > 0) playQueue(p.queue, p.i - 1); },
+  muClose: () => { const b = $("#player"); if (b) { b.querySelector("audio").pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
+  muOrganize: () => guard(async () => {
+    const r = await api("/api/music/organize", { method: "POST" });
+    toast(r.suggested ? `${r.suggested.toLocaleString()} suggestion${r.suggested === 1 ? "" : "s"} waiting in Review. Nothing moves until you approve.` : "Your audio files are already where they belong.", 5000);
+    if (r.suggested) refreshPending();
+  }),
   propNew: () => { $("#propform").innerHTML = propFormHTML(); ensureFolderList(); $("#propform input").focus(); },
   propEdit: () => { $("#propform").innerHTML = propFormHTML(S.prop); ensureFolderList(); },
   propCancel: () => { $("#propform").innerHTML = ""; },
@@ -2044,6 +2136,7 @@ document.addEventListener("change", e => {
   if (act === "rvhQ") { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
   if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
   if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
+  if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
   if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id);
   if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
   if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }

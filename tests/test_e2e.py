@@ -69,7 +69,7 @@ def test_end_to_end():
     if pdf:
         t = cl.get(f"/api/thumb/{pdf['id']}"); print("pdf thumb", t.status_code, len(t.content))
     txt = c.execute("SELECT id FROM items WHERE name='copy.txt'").fetchone()["id"]
-    assert cl.get(f"/api/thumb/{txt}").status_code == 404
+    assert cl.get(f"/api/thumb/{txt}").headers["content-type"] == "image/jpeg"     # text files get a page preview
 
     # item detail + edit + lock respected by AI
     d = cl.get(f"/api/items/{txt}").json(); print("detail copies", d["copies"], "has_thumb", d["has_thumb"])

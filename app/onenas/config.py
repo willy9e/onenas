@@ -157,6 +157,11 @@ MAIL_INTERVAL_MIN = int(env("MAIL_INTERVAL_MIN", "10"))
 
 # ---- photos & videos as separate tabs ("separate") or one ("together")
 MEDIA_TABS = env("MEDIA_TABS", "separate")
+# Music: a Music page, and filing suggestions for audio files from their tags
+MUSIC_MENU = env("MUSIC_MENU", "true").lower() == "true"
+MUSIC_ORGANIZE = env("MUSIC_ORGANIZE", "true").lower() == "true"
+MUSIC_FOLDER = env("MUSIC_FOLDER", "Music")
+RECORDINGS_FOLDER = env("RECORDINGS_FOLDER", "Audio/Recordings")
 
 # ---- analytics
 VOLUME_SCAN = env("VOLUME_SCAN", "true").lower() == "true"       # measure the whole volume once a day
@@ -252,6 +257,10 @@ SETTINGS = {
     "mail_from": ("MAIL_FROM", _as_list, False),
     "mail_after": ("MAIL_AFTER", lambda v: v if v in ("read", "move", "none") else "read", False),
     "mail_move_to": ("MAIL_MOVE_TO", lambda v: str(v or "OneNAS").strip() or "OneNAS", False),
+    "music_menu": ("MUSIC_MENU", _bool, False),
+    "music_organize": ("MUSIC_ORGANIZE", _bool, False),
+    "music_folder": ("MUSIC_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Music")[:200], False),
+    "recordings_folder": ("RECORDINGS_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Audio/Recordings")[:200], False),
     "media_tabs": ("MEDIA_TABS", lambda v: v if v in ("separate", "together") else "separate", False),
     "volume_scan": ("VOLUME_SCAN", _bool, False),
     "backup_warn_days": ("BACKUP_WARN_DAYS", lambda v: max(1, min(90, int(v))), False),

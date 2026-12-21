@@ -9,3 +9,4 @@ ocrmypdf>=16
 rawpy>=0.25
 exifread>=3.0
 mutagen>=1.47
+pypdfium2>=4.30

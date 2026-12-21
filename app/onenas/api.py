@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, ai, analytics, auth, ask, backups, connections, media_ai, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, ai, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -36,6 +36,7 @@ app.include_router(connections.router)
 app.include_router(properties.router)
 app.include_router(health.router)
 app.include_router(rename.router)
+app.include_router(music.router)
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state"}
@@ -565,14 +566,17 @@ def open_file(item_id: int, download: bool = False):
 
 
 @app.get("/api/thumb/{item_id}")
-def thumb(item_id: int, size: str = ""):
+def thumb(item_id: int, size: str = "", why: str = ""):
     with conn() as c:
-        row = c.execute("SELECT id, path, ext, mtime FROM items WHERE id=%s",
+        row = c.execute("SELECT id, path, ext, mtime, kind, title, left(text_content, 6000) AS text FROM items WHERE id=%s",
                         (item_id,)).fetchone()
     if not row:
         raise HTTPException(404)
-    out = thumbs.get(row, thumbs.LARGE if size == "large" else thumbs.SIZE)
+    px = thumbs.LARGE if size == "large" else thumbs.SIZE
+    out = thumbs.get(row, px)
     if not out:
+        if why:     # what went wrong, for a person checking (the file's own name isn't in it)
+            return JSONResponse({"thumbnail": False, "type_supported": thumbs.can_thumb(row), "why": thumbs.why(row, px)}, status_code=404)
         raise HTTPException(404)
     return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
 
@@ -1264,7 +1268,7 @@ def get_config():
             "update_latest": latest,"version": __version__, "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
             "doc_types": config.DOC_TYPES, "vision_mode": config.VISION_MODE,
             "categories": config.CATEGORIES,
-            "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS,
+            "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU,
             "thumb_exts": thumbs.thumb_exts()}
 
 
