@@ -11,6 +11,7 @@ os.environ.update(
     DATA_ROOT="/tmp/nas2", TIKA_URL="http://127.0.0.1:9998", CACHE_DIR="/tmp/onenas-cache",
     OLLAMA_URL="http://127.0.0.1:11434", SUGGEST_MIN_CONFIDENCE="0.7",
     IMMICH_URL="http://127.0.0.1:2283", IMMICH_API_KEY="k",
+    ONENAS_CHECK_RESPONSES="1",     # check every API reply against app/onenas/schemas.py
     NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
     GITHUB_API="http://127.0.0.1:8777", STATE_DIR="/tmp/onenas-state", UPDATE_REPO="willy9e/onenas",
 )
@@ -192,3 +193,24 @@ def client():
         r = cl.post("/api/login", json={"password": TEST_PASSWORD})
     assert r.status_code == 200, r.text
     return cl
+
+
+@pytest.fixture(autouse=True)
+def _replies_match_schemas():
+    """Fails the test that got a reply whose shape differs from app/onenas/schemas.py."""
+    from onenas import responses
+    before = len(responses.MISMATCHES)
+    yield
+    new = responses.MISMATCHES[before:]
+    assert not new, "API replies that don't match schemas.py:\n" + "\n".join(new)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Which declared replies no test checked (worth a test; not a failure)."""
+    try:
+        from onenas import responses, schemas
+    except Exception:
+        return
+    unchecked = sorted(f"{m} {p}" for m, p in schemas.ROUTES if (m, p) not in responses.CHECKED)
+    if unchecked:
+        terminalreporter.write_line(f"replies in schemas.py no test checked: {', '.join(unchecked)}")

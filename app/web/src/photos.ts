@@ -31,7 +31,7 @@ export async function viewPhotos(params: Params) {
   const body = $("#pbody"), seen = new Set();
   const load = async () => {
     if (loading || done) return; loading = true;
-    const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`).catch((e): PhotoPage => ({ items: [], error: errText(e) }));
+    const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`).catch((e): PhotoPage => ({ enabled: true, items: [], next: null, error: errText(e) }));
     if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
     for (const a of r.items) {
       // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once

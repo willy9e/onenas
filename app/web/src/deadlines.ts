@@ -1,11 +1,20 @@
+import type { Due } from "./api-types";
 import type { Actions, Item, Params } from "./types";
 import { $, api, esc, fmtDate, icon } from "./dom";
 import { dueChip, money, thumbHTML } from "./items";
 import { S, view } from "./state";
 
-export const dlRow = (r: Item) => {
-  const act = r.id ? `data-act="open" data-id="${r.id}"` : r.source === "lease" ? `data-act="goto" data-to="#/properties/${r.property_id}"` : `data-act="goto" data-to="#/inventory"`;
-  const tn = r.id ? thumbHTML(r) : `<span class="tnicon">${icon(r.source === "lease" ? "house" : "box")}</span>`;
+/** A Coming up entry, or a dated document (a property's page lists those the same way) */
+export type DueRow = Pick<Item, "title" | "name" | "correspondent" | "amount" | "expires" | "kind" | "ext"> & {
+  id: number | null; source?: Due["source"]; property_id?: number; label?: string; warn_days?: number; days_left?: number;
+};
+
+/** Where a Coming up entry goes when clicked: its file, or (a warranty or lease, which aren't files) its page */
+export const dueAct = (r: DueRow) => r.id ? `data-act="open" data-id="${r.id}"` : r.source === "lease" ? `data-act="goto" data-to="#/properties/${r.property_id}"` : `data-act="goto" data-to="#/inventory"`;
+
+export const dlRow = (r: DueRow) => {
+  const act = dueAct(r);
+  const tn = r.id ? thumbHTML({ ...r, id: r.id }) : `<span class="tnicon">${icon(r.source === "lease" ? "house" : "box")}</span>`;
   return `<div class="it" ${act}><div class="tn">${tn}</div>
   <div class="grow"><div class="name">${esc(r.title || r.name)}</div>
   <div class="path">${[r.label, r.correspondent, r.amount != null ? money(r.amount) : ""].filter(Boolean).map(esc).join(" · ")}</div>
@@ -13,18 +22,18 @@ export const dlRow = (r: Item) => {
 };
 
 // A month calendar of the dates found in documents. It shows even before there are any.
-export function calendarHTML(events: Item[]) {
+export function calendarHTML(events: Due[]) {
   const now = new Date(), c = S.cal || (S.cal = { y: now.getFullYear(), m: now.getMonth() });
   const first = new Date(c.y, c.m, 1), start = new Date(c.y, c.m, 1 - first.getDay());
   const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  const today = key(now), by: Record<string, Item[]> = {};
+  const today = key(now), by: Record<string, Due[]> = {};
   events.forEach(r => { if (r.expires) (by[r.expires] = by[r.expires] || []).push(r); });
   const weeks = Math.ceil((first.getDay() + new Date(c.y, c.m + 1, 0).getDate()) / 7);
   const cells = Array.from({ length: weeks * 7 }, (_, i) => {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), k = key(d), ev = by[k] || [];
     return `<div class="calday ${d.getMonth() !== c.m ? "out" : ""} ${k === today ? "today" : ""} ${ev.length ? "has" : ""}">
       <span class="caln" ${k === today ? 'aria-current="date"' : ""}>${d.getDate()}</span>
-      ${ev.slice(0, 2).map(r => `<a href="javascript:void 0" class="calev ${(r.days_left ?? 0) < 0 ? "past" : (r.days_left ?? 0) <= 30 ? "soon" : ""}" data-act="open" data-id="${r.id}" title="${esc(r.title || r.name)}">${esc(r.title || r.name)}</a>`).join("")}
+      ${ev.slice(0, 2).map(r => `<a href="javascript:void 0" class="calev ${(r.days_left ?? 0) < 0 ? "past" : (r.days_left ?? 0) <= 30 ? "soon" : ""}" ${dueAct(r)} title="${esc(r.title || r.name)}">${esc(r.title || r.name)}</a>`).join("")}
       ${ev.length > 2 ? `<span class="calmore">+${ev.length - 2} more</span>` : ""}</div>`;
   }).join("");
   const wd = Array.from({ length: 7 }, (_, i) => new Date(2026, 1, i + 1).toLocaleDateString(undefined, { weekday: "short" }));  // Feb 1, 2026 is a Sunday
@@ -38,11 +47,11 @@ export function calendarHTML(events: Item[]) {
 
 export async function viewDeadlines(params: Params) {
   const days = Number(params.days || 120);
-  const [rows, cal] = await Promise.all([api<Item[]>("/api/deadlines?days=" + days), api<Item[]>("/api/deadlines?days=730&past=365")]);
-  rows.forEach(r => r.id && S.byId.set(r.id, r)); cal.forEach(r => r.id && S.byId.set(r.id, r));
+  const [rows, cal] = await Promise.all([api<Due[]>("/api/deadlines?days=" + days), api<Due[]>("/api/deadlines?days=730&past=365")]);
+  [...rows, ...cal].forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
   S.calEvents = cal;
-  const left = (r: Item) => r.days_left ?? 0;
-  const groups: [string, (r: Item) => boolean][] = [["Ended or overdue", r => left(r) < 0], ["Next 30 days", r => left(r) >= 0 && left(r) <= 30],
+  const left = (r: Due) => r.days_left;
+  const groups: [string, (r: Due) => boolean][] = [["Ended or overdue", r => left(r) < 0], ["Next 30 days", r => left(r) >= 0 && left(r) <= 30],
     ["31–90 days", r => left(r) > 30 && left(r) <= 90], ["Later", r => left(r) > 90]];
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
       <select data-act="ddays" aria-label="Range">${[60, 120, 365].map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>

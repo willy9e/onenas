@@ -1,0 +1,734 @@
+// Made by app/web/tools/gen_api_types.py from app/onenas/schemas.py. Don't edit by hand:
+// change schemas.py and run the script. The tests check real replies against the same shapes.
+
+/** A filing suggestion waiting in Review, as a file's details show it. */
+export interface Suggestion {
+  id: number;
+  to_path: string;
+}
+
+/** A file OneNAS has indexed. Lists send some of these fields; a file's details send most. */
+export interface Item {
+  ext?: string | null;
+  kind?: string | null;
+  size?: number | null;
+  mtime?: string | null;
+  title?: string | null;
+  summary?: string | null;
+  category?: string | null;
+  tags?: string[];
+  live_id?: number | null;
+  status?: string;
+  hash?: string | null;
+  locked?: boolean;
+  doc_type?: string | null;
+  correspondent?: string | null;
+  amount?: number | null;
+  doc_date?: string | null;
+  ocr_source?: string | null;
+  snippet?: string | null;
+  score?: number;
+  meta?: Record<string, unknown> | null;
+  error?: string | null;
+  mime?: string | null;
+  ocr_state?: string | null;
+  ocr_error?: string | null;
+  text_preview?: string | null;
+  text_len?: number | null;
+  copies?: Copy[];
+  conversion?: Conversion | null;
+  suggestion?: Suggestion | null;
+  has_thumb?: boolean;
+  bucket?: string;
+  artist?: string | null;
+  album?: string | null;
+  track_artist?: string | null;
+  track?: string | null;
+  length?: string | null;
+  year?: string | number | null;
+  genre?: string | null;
+  position?: number;
+  duration?: number | null;
+  id: number;
+  path: string;
+  name: string;
+  expires?: string | null;
+}
+
+/** A dated thing in Coming up: a document's date, a warranty or a lease ending. Warranties and leases aren't files, so their id is null (open them by inventory_id or property_id). */
+export interface Due {
+  ext?: string | null;
+  kind?: string | null;
+  size?: number | null;
+  mtime?: string | null;
+  title?: string | null;
+  summary?: string | null;
+  category?: string | null;
+  tags?: string[];
+  live_id?: number | null;
+  status?: string;
+  hash?: string | null;
+  locked?: boolean;
+  doc_type?: string | null;
+  correspondent?: string | null;
+  amount?: number | null;
+  doc_date?: string | null;
+  ocr_source?: string | null;
+  snippet?: string | null;
+  score?: number;
+  meta?: Record<string, unknown> | null;
+  error?: string | null;
+  mime?: string | null;
+  ocr_state?: string | null;
+  ocr_error?: string | null;
+  text_preview?: string | null;
+  text_len?: number | null;
+  copies?: Copy[];
+  conversion?: Conversion | null;
+  suggestion?: Suggestion | null;
+  has_thumb?: boolean;
+  bucket?: string;
+  artist?: string | null;
+  album?: string | null;
+  track_artist?: string | null;
+  track?: string | null;
+  length?: string | null;
+  year?: string | number | null;
+  genre?: string | null;
+  position?: number;
+  duration?: number | null;
+  id: number | null;
+  name: string;
+  path: string;
+  expires: string;
+  source: "document" | "inventory" | "lease";
+  what: string;
+  label: string;
+  warn_days: number;
+  days_left: number;
+  inventory_id?: number;
+  unit_id?: number;
+  property_id?: number;
+  file_id?: number | null;
+}
+
+export interface Copy {
+  id: number;
+  path: string;
+}
+
+export interface Conversion {
+  id: number;
+  original: string;
+  at: string;
+}
+
+export interface SearchResult {
+  results: Item[];
+  total: number;
+  note?: string | null;
+  corrected?: string | null;
+  original?: string;
+}
+
+export interface FacetRow {
+  v: string;
+  n: number;
+}
+
+export interface YearRow {
+  v: number;
+  n: number;
+}
+
+/** How many files have each value, for the filters beside the results. */
+export interface Facets {
+  kind: FacetRow[];
+  category: FacetRow[];
+  doc_type: FacetRow[];
+  correspondent: FacetRow[];
+  tag: FacetRow[];
+  year: YearRow[];
+}
+
+export interface BrowseFolder {
+  name: string;
+  files: number;
+  bytes: number;
+  mtime: string | null;
+  locked?: boolean;
+}
+
+export interface BrowseResult {
+  path: string;
+  folders: BrowseFolder[];
+  files: Item[];
+}
+
+export interface SavedSearch {
+  id: number;
+  name: string;
+  params: Record<string, string>;
+  watch?: boolean;
+  watch_last_id?: number | null;
+  created_at?: string;
+}
+
+/** A photo or video in Immich. One opened from the map starts with only id and url. */
+export interface Photo {
+  id: string;
+  url: string;
+  name?: string | null;
+  type?: string | null;
+  taken?: string | null;
+  duration?: string | null;
+  live?: string | null;
+  checksum?: string | null;
+  place?: string;
+  camera?: string;
+  lens?: string;
+  settings?: string;
+  dims?: string;
+  bytes?: number;
+  people?: string[];
+  caption?: string | null;
+}
+
+export interface PhotoSearch {
+  enabled: boolean;
+  results: Photo[];
+  error?: string;
+}
+
+export interface PhotoPage {
+  enabled: boolean;
+  items: Photo[];
+  next: number | null;
+  error?: string;
+}
+
+export interface MapPhoto {
+  id: string;
+  lat: number;
+  lon: number;
+  place: string;
+}
+
+export interface MapFile {
+  id: number;
+  lat: number;
+  lon: number;
+  name: string;
+  kind: string | null;
+  folder: string;
+  track?: ([number, number])[];
+}
+
+/** Geotagged Immich photos and NAS files. */
+export interface MapPoints {
+  immich: MapPhoto[];
+  files: MapFile[];
+  immich_error: string | null;
+}
+
+export interface SuggestionGroup {
+  key: string | null;
+  n: number;
+  avg_conf: number;
+  examples: string[];
+}
+
+export interface SuggestionGroups {
+  total: number;
+  groups: SuggestionGroup[];
+}
+
+/** One suggestion waiting in Review, with what's known about its file. */
+export interface QueueRow {
+  id: number;
+  item_id: number;
+  from_path: string;
+  to_path: string;
+  reason: string | null;
+  confidence: number;
+  status: string;
+  error: string | null;
+  created_at: string;
+  decided_at: string | null;
+  summary: string | null;
+  category: string | null;
+  tags: string[];
+  size: number | null;
+  ext: string | null;
+  kind: string | null;
+  correspondent: string | null;
+  doc_type: string | null;
+}
+
+/** A decision in Review's History, and whether it can still be undone. */
+export interface HistoryRow {
+  id: number;
+  item_id: number;
+  from_path: string;
+  to_path: string;
+  status: string;
+  error: string | null;
+  decided_at: string | null;
+  confidence: number | null;
+  ext: string | null;
+  kind: string | null;
+  move_id: number | null;
+  undone_at: string | null;
+  has_pending: boolean;
+  can_undo: boolean;
+}
+
+export interface History {
+  rows: HistoryRow[];
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface BulkFailure {
+  id: number;
+  error: string;
+}
+
+export interface BulkResult {
+  done: number[];
+  failed: BulkFailure[];
+}
+
+/** A saved Review view: the filters it sets. */
+export interface ReviewView {
+  name: string;
+  by?: string;
+  min?: number;
+  max?: number;
+  kind?: string;
+  src?: string;
+  q?: string;
+}
+
+/** A file moved or renamed (a bulk rename's moves share a batch). */
+export interface Move {
+  id: number;
+  suggestion_id: number | null;
+  item_id: number | null;
+  from_path: string;
+  to_path: string;
+  moved_at: string;
+  undone_at: string | null;
+  batch: string | null;
+}
+
+export interface DupeFile {
+  id: number;
+  path: string;
+  mtime: string | null;
+  ext: string | null;
+  kind: string | null;
+}
+
+export interface DupeGroup {
+  hash: string;
+  copies: number;
+  size: number;
+  wasted: number;
+  files: DupeFile[];
+}
+
+export interface Duplicates {
+  groups: DupeGroup[];
+  total_groups: number;
+  total_wasted: number;
+}
+
+/** A filing rule. */
+export interface Rule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  field: "any" | "name" | "path" | "text";
+  match_type: "contains" | "regex" | "ext";
+  pattern: string;
+  set_category: string | null;
+  add_tags: string[];
+  target_folder: string | null;
+  priority: number;
+  created_at: string;
+}
+
+export interface DiskSpace {
+  used: number;
+  total: number;
+}
+
+export interface Verified {
+  ok: boolean;
+  at: string | null;
+}
+
+export interface SidebarBackup {
+  state: string;
+  label: string;
+  day?: string;
+  time?: string;
+  verified?: Verified;
+}
+
+/** The sidebar's bottom card. */
+export interface Sidebar {
+  ai_ok: boolean;
+  version: string;
+  disk: DiskSpace | null;
+  backup: SidebarBackup;
+}
+
+export interface StatusCount {
+  status: string;
+  n: number;
+}
+
+export interface CategoryCount {
+  category: string;
+  n: number;
+}
+
+export interface KindCount {
+  kind: string | null;
+  n: number;
+  bytes: number;
+}
+
+export interface Totals {
+  n: number;
+  bytes: number;
+}
+
+export interface ErrorRow {
+  path: string;
+  error: string | null;
+}
+
+export interface Stats {
+  status: StatusCount[];
+  categories: CategoryCount[];
+  kinds: KindCount[];
+  totals: Totals;
+  pending: number;
+  errors: ErrorRow[];
+  state: Record<string, string | null>;
+  categories_all: string[];
+  immich: boolean;
+  due_30: number;
+  missing_details: number;
+}
+
+export interface MailImport {
+  sender: string;
+  subject: string;
+  files: string[];
+  at: string;
+}
+
+export interface Intake {
+  online: boolean;
+  inbox: string;
+  in_inbox: number;
+  auto_file: boolean;
+  mail_enabled: boolean;
+  mail_last: string | null;
+  mail_error: string | null;
+  mail_recent: MailImport[];
+  mail_emails: number;
+  mail_files: number;
+  ocr: Record<string, number>;
+  pdf_unchecked: number;
+}
+
+export interface BackupFile {
+  file: string;
+  day: string;
+  time: string;
+  bytes: number;
+  env: boolean;
+  settings: boolean;
+}
+
+export interface BackupStatus {
+  state?: string;
+  message?: string;
+  at?: string;
+}
+
+export interface BackupVerify {
+  ok?: boolean;
+  file?: string;
+  at?: string;
+  items?: number;
+  message?: string;
+}
+
+export interface Backups {
+  online: boolean;
+  status: BackupStatus | null;
+  files: BackupFile[];
+  count: number;
+  total_bytes: number;
+  keep: number;
+  hour: string;
+  dir: string;
+  verify_days: number;
+  verify: BackupVerify | null;
+}
+
+export interface Drive {
+  name: string;
+  device: string;
+  type: string;
+  serial: string;
+  size: number | null;
+  temp: number | null;
+  hours: number | null;
+  wear?: number;
+  status: string;
+  notes: string[];
+}
+
+export interface DriveHealth {
+  online: boolean;
+  drives: Drive[];
+  checked?: string | null;
+  note?: string | null;
+}
+
+/** What a "Test connection" button gets back. */
+export interface TestResult {
+  ok: boolean;
+  message: string;
+  models?: string[];
+}
+
+export interface FoundBackup {
+  kind: string;
+  name: string;
+  path: string;
+  bytes: number;
+  files: number;
+  last: number | null;
+  snapshots?: number;
+  status: "good" | "warning" | "serious" | null;
+}
+
+export interface VolumeDisk {
+  total: number;
+  free: number;
+  used: number;
+}
+
+export interface GroupBytes {
+  name: string;
+  bytes: number;
+}
+
+export interface FolderBytes {
+  path: string;
+  bytes: number;
+  files: number;
+}
+
+export interface VolumeScan {
+  at: string;
+  seconds: number;
+  whole_volume: boolean;
+  truncated: boolean;
+  disk: VolumeDisk | null;
+  groups: GroupBytes[];
+  folders: FolderBytes[];
+  backups: FoundBackup[];
+  recycle: number;
+  thumb_cache: number;
+  files: number;
+}
+
+export interface FilesBytes {
+  files: number;
+  bytes: number;
+}
+
+export interface KindBytes {
+  files: number;
+  bytes: number;
+  kind: string | null;
+}
+
+export interface ExtBytes {
+  files: number;
+  bytes: number;
+  ext: string;
+}
+
+export interface PathBytes {
+  files: number;
+  bytes: number;
+  path: string;
+}
+
+export interface YearBytes {
+  files: number;
+  bytes: number;
+  year: number | null;
+}
+
+export interface CategoryBytes {
+  files: number;
+  bytes: number;
+  category: string;
+}
+
+export interface CameraBytes {
+  files: number;
+  bytes: number;
+  camera: string;
+  raw: number;
+}
+
+export interface LargeFile {
+  id: number;
+  path: string;
+  name: string;
+  kind: string | null;
+  size: number | null;
+}
+
+export interface Cleanup {
+  duplicates: FilesBytes;
+  old: FilesBytes;
+  installers: FilesBytes;
+  big_videos: FilesBytes;
+}
+
+export interface HistoryDay {
+  day: string;
+  used: number;
+  total: number;
+}
+
+export interface IndexStats {
+  totals: FilesBytes;
+  kinds: KindBytes[];
+  exts: ExtBytes[];
+  folders: PathBytes[];
+  subfolders: PathBytes[];
+  years: YearBytes[];
+  largest: LargeFile[];
+  categories: CategoryBytes[];
+  cameras: CameraBytes[];
+  cleanup: Cleanup;
+  history: HistoryDay[];
+}
+
+export interface Analytics {
+  index: IndexStats;
+  volume: VolumeScan | null;
+  running: boolean;
+  backup_warn_days: number;
+  groups: string[];
+}
+
+export interface Property {
+  id: number;
+  name: string;
+  address: string | null;
+  folders: string[];
+  keywords: string[];
+  created_at?: string;
+  n?: number;
+  year_total?: number;
+  next_date?: string | null;
+  year?: number;
+}
+
+export interface PropertyYear {
+  year: number;
+  n: number;
+  total: number;
+  by: Record<string, number>;
+}
+
+export interface PropertyBucket {
+  key: string;
+  label: string;
+  n: number;
+  total: number;
+  items: Item[];
+}
+
+/** A property's documents for a year, sorted into buckets. */
+export interface PropertyDetail {
+  property: Property;
+  year: number | null;
+  years: PropertyYear[];
+  buckets: PropertyBucket[];
+  upcoming: Item[];
+  total: number;
+  labels: Record<string, string>;
+}
+
+export interface ReportLine {
+  line: string;
+  label: string;
+  kind: "income" | "expense";
+  total: number;
+  items: Item[];
+}
+
+/** A property's year by Schedule E line. */
+export interface PropertyReport {
+  property: Property;
+  year: number;
+  lines: ReportLine[];
+  income: number;
+  expenses: number;
+  net: number;
+  no_amount: Item[];
+  unsorted: Item[];
+  documents: number;
+}
+
+export interface Playlist {
+  id: number;
+  name: string;
+  n: number;
+  cover: number | null;
+}
+
+export interface PlaylistDetail {
+  id: number;
+  name: string;
+  tracks: Item[];
+  created_at?: string;
+}
+
+export interface Album {
+  artist: string;
+  album: string;
+  n: number;
+  year: string | null;
+  cover: number | null;
+  newest?: number;
+}
+
+export interface Albums {
+  albums: Album[];
+  tracks: number;
+  artists: number;
+}
+
+export interface Artist {
+  artist: string;
+  n: number;
+  albums: number;
+  cover: number | null;
+}

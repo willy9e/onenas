@@ -1,0 +1,757 @@
+"""What the API sends back: one place that says the shape of each response the web page uses.
+
+Three things read this file:
+- app/web/tools/gen_api_types.py writes app/web/src/api-types.ts from it, so the browser's types
+  can't drift from the server's.
+- responses.py checks real responses against it while the tests run (and in the local browser
+  checks), and fails on a field that's missing, extra or of the wrong kind. Nothing is checked on
+  the NAS, so it costs nothing there.
+- People: a route's docstring can point here instead of describing its reply.
+
+Fields follow JSON, not Python: dates and times are ISO text, Postgres numerics arrive as numbers.
+NotRequired marks a field some replies leave out. To add a response: write its TypedDict, add it to
+ROUTES, run `python app/web/tools/gen_api_types.py`. A test fails if api-types.ts is out of date.
+"""
+from typing import Any, Literal, NotRequired, TypedDict
+
+ISODate = str          # "2026-12-21"
+ISOTime = str          # "2026-12-21T15:03:00+00:00"
+SqlNum = float         # a count or sum straight from SQL
+
+
+# ---------------------------------------------------------------- files
+class Suggestion(TypedDict):
+    """A filing suggestion waiting in Review, as a file's details show it."""
+    id: int
+    to_path: str
+
+
+class _ItemFields(TypedDict, total=False):
+    ext: str | None
+    kind: str | None
+    size: int | None
+    mtime: ISOTime | None
+    title: str | None
+    summary: str | None
+    category: str | None
+    tags: list[str]
+    live_id: int | None             # for a Live Photo: the id of its video half
+    status: str
+    hash: str | None
+    locked: bool
+    doc_type: str | None
+    correspondent: str | None
+    amount: float | None
+    doc_date: ISODate | None
+    ocr_source: str | None
+    snippet: str | None
+    score: float
+    meta: dict[str, Any] | None
+    error: str | None
+    mime: str | None
+    ocr_state: str | None
+    ocr_error: str | None
+    text_preview: str | None
+    text_len: int | None
+    copies: list["Copy"]
+    conversion: "Conversion | None"  # the searchable PDF OneNAS made, and where the original went
+    suggestion: Suggestion | None
+    has_thumb: bool
+    bucket: str                     # a property's page: which bucket it went in
+    # music
+    artist: str | None
+    album: str | None
+    track_artist: str | None
+    track: str | None
+    length: str | None
+    year: str | int | None          # a song's year tag, or the year a property's document is from
+    genre: str | None
+    position: float
+    duration: float | None
+
+
+class Item(_ItemFields):
+    """A file OneNAS has indexed. Lists send some of these fields; a file's details send most."""
+    id: int
+    path: str
+    name: str
+    expires: NotRequired[ISODate | None]
+
+
+class Due(_ItemFields):
+    """A dated thing in Coming up: a document's date, a warranty or a lease ending.
+    Warranties and leases aren't files, so their id is null (open them by inventory_id or property_id)."""
+    id: int | None
+    name: str
+    path: str
+    expires: ISODate
+    source: Literal["document", "inventory", "lease"]
+    what: str
+    label: str
+    warn_days: int
+    days_left: int
+    inventory_id: NotRequired[int]
+    unit_id: NotRequired[int]
+    property_id: NotRequired[int]
+    file_id: NotRequired[int | None]
+
+
+class Copy(TypedDict):
+    id: int
+    path: str
+
+
+class Conversion(TypedDict):
+    id: int
+    original: str
+    at: ISOTime
+
+
+class SearchResult(TypedDict):
+    results: list[Item]
+    total: int
+    note: NotRequired[str | None]
+    corrected: NotRequired[str | None]
+    original: NotRequired[str]
+
+
+class FacetRow(TypedDict):
+    v: str
+    n: int
+
+
+class YearRow(TypedDict):
+    v: int
+    n: int
+
+
+class Facets(TypedDict):
+    """How many files have each value, for the filters beside the results."""
+    kind: list[FacetRow]
+    category: list[FacetRow]
+    doc_type: list[FacetRow]
+    correspondent: list[FacetRow]
+    tag: list[FacetRow]
+    year: list[YearRow]
+
+
+class BrowseFolder(TypedDict):
+    name: str
+    files: int
+    bytes: int
+    mtime: ISOTime | None
+    locked: NotRequired[bool]
+
+
+class BrowseResult(TypedDict):
+    path: str
+    folders: list[BrowseFolder]
+    files: list[Item]
+
+
+class SavedSearch(TypedDict):
+    id: int
+    name: str
+    params: dict[str, str]
+    watch: NotRequired[bool]
+    watch_last_id: NotRequired[int | None]
+    created_at: NotRequired[ISOTime]
+
+
+# ---------------------------------------------------------------- photos
+class _PhotoBase(TypedDict):
+    id: str
+    url: str
+
+
+class Photo(_PhotoBase, total=False):
+    """A photo or video in Immich. One opened from the map starts with only id and url."""
+    name: str | None
+    type: str | None
+    taken: str | None
+    duration: str | None
+    live: str | None                # a Live Photo: the id of its video clip
+    checksum: str | None
+    place: str
+    camera: str
+    lens: str
+    settings: str
+    dims: str
+    bytes: int
+    people: list[str]
+    caption: str | None
+
+
+class PhotoSearch(TypedDict):
+    enabled: bool
+    results: list[Photo]
+    error: NotRequired[str]
+
+
+class PhotoPage(TypedDict):
+    enabled: bool
+    items: list[Photo]
+    next: int | None
+    error: NotRequired[str]
+
+
+class MapPhoto(TypedDict):
+    id: str
+    lat: float
+    lon: float
+    place: str
+
+
+class MapFile(TypedDict):
+    id: int
+    lat: float
+    lon: float
+    name: str
+    kind: str | None
+    folder: str
+    track: NotRequired[list[tuple[float, float]]]
+
+
+class MapPoints(TypedDict):
+    """Geotagged Immich photos and NAS files."""
+    immich: list[MapPhoto]
+    files: list[MapFile]
+    immich_error: str | None
+
+
+# ---------------------------------------------------------------- review
+class SuggestionGroup(TypedDict):
+    key: str | None
+    n: int
+    avg_conf: float
+    examples: list[str]
+
+
+class SuggestionGroups(TypedDict):
+    total: int
+    groups: list[SuggestionGroup]
+
+
+class QueueRow(TypedDict):
+    """One suggestion waiting in Review, with what's known about its file."""
+    id: int
+    item_id: int
+    from_path: str
+    to_path: str
+    reason: str | None
+    confidence: float
+    status: str
+    error: str | None
+    created_at: ISOTime
+    decided_at: ISOTime | None
+    summary: str | None
+    category: str | None
+    tags: list[str]
+    size: int | None
+    ext: str | None
+    kind: str | None
+    correspondent: str | None
+    doc_type: str | None
+
+
+class HistoryRow(TypedDict):
+    """A decision in Review's History, and whether it can still be undone."""
+    id: int
+    item_id: int
+    from_path: str
+    to_path: str
+    status: str
+    error: str | None
+    decided_at: ISOTime | None
+    confidence: float | None
+    ext: str | None
+    kind: str | None
+    move_id: int | None
+    undone_at: ISOTime | None
+    has_pending: bool
+    can_undo: bool
+
+
+class History(TypedDict):
+    rows: list[HistoryRow]
+    counts: dict[str, int]
+    total: int
+
+
+class BulkFailure(TypedDict):
+    id: int
+    error: str
+
+
+class BulkResult(TypedDict):
+    done: list[int]
+    failed: list[BulkFailure]
+
+
+class ReviewView(TypedDict):
+    """A saved Review view: the filters it sets."""
+    name: str
+    by: NotRequired[str]
+    min: NotRequired[float]
+    max: NotRequired[float]
+    kind: NotRequired[str]
+    src: NotRequired[str]
+    q: NotRequired[str]
+
+
+class Move(TypedDict):
+    """A file moved or renamed (a bulk rename's moves share a batch)."""
+    id: int
+    suggestion_id: int | None
+    item_id: int | None
+    from_path: str
+    to_path: str
+    moved_at: ISOTime
+    undone_at: ISOTime | None
+    batch: str | None
+
+
+class DupeFile(TypedDict):
+    id: int
+    path: str
+    mtime: ISOTime | None
+    ext: str | None
+    kind: str | None
+
+
+class DupeGroup(TypedDict):
+    hash: str
+    copies: int
+    size: int
+    wasted: int
+    files: list[DupeFile]
+
+
+class Duplicates(TypedDict):
+    groups: list[DupeGroup]
+    total_groups: int
+    total_wasted: int
+
+
+class Rule(TypedDict):
+    """A filing rule."""
+    id: int
+    name: str
+    enabled: bool
+    field: Literal["any", "name", "path", "text"]
+    match_type: Literal["contains", "regex", "ext"]
+    pattern: str
+    set_category: str | None
+    add_tags: list[str]
+    target_folder: str | None
+    priority: int
+    created_at: ISOTime
+
+
+# ---------------------------------------------------------------- status
+class DiskSpace(TypedDict):
+    used: int
+    total: int
+
+
+class Verified(TypedDict):
+    ok: bool
+    at: str | None
+
+
+class SidebarBackup(TypedDict):
+    state: str
+    label: str
+    day: NotRequired[str]
+    time: NotRequired[str]
+    verified: NotRequired[Verified]
+
+
+class Sidebar(TypedDict):
+    """The sidebar's bottom card."""
+    ai_ok: bool
+    version: str
+    disk: DiskSpace | None
+    backup: SidebarBackup
+
+
+class StatusCount(TypedDict):
+    status: str
+    n: int
+
+
+class CategoryCount(TypedDict):
+    category: str
+    n: int
+
+
+class KindCount(TypedDict):
+    kind: str | None
+    n: int
+    bytes: SqlNum
+
+
+class Totals(TypedDict):
+    n: int
+    bytes: SqlNum
+
+
+class ErrorRow(TypedDict):
+    path: str
+    error: str | None
+
+
+class Stats(TypedDict):
+    status: list[StatusCount]
+    categories: list[CategoryCount]
+    kinds: list[KindCount]
+    totals: Totals
+    pending: int
+    errors: list[ErrorRow]
+    state: dict[str, str | None]
+    categories_all: list[str]
+    immich: bool
+    due_30: int
+    missing_details: int
+
+
+class MailImport(TypedDict):
+    sender: str
+    subject: str
+    files: list[str]
+    at: ISOTime
+
+
+class Intake(TypedDict):
+    online: bool
+    inbox: str
+    in_inbox: int
+    auto_file: bool
+    mail_enabled: bool
+    mail_last: str | None
+    mail_error: str | None
+    mail_recent: list[MailImport]
+    mail_emails: int
+    mail_files: int
+    ocr: dict[str, int]
+    pdf_unchecked: int
+
+
+class BackupFile(TypedDict):
+    file: str
+    day: str
+    time: str
+    bytes: int
+    env: bool                       # its .env (settings and keys) was saved beside it
+    settings: bool                  # and its settings file
+
+
+class BackupStatus(TypedDict, total=False):
+    state: str
+    message: str
+    at: str
+
+
+class BackupVerify(TypedDict, total=False):
+    ok: bool
+    file: str
+    at: str
+    items: int
+    message: str
+
+
+class Backups(TypedDict):
+    online: bool
+    status: BackupStatus | None
+    files: list[BackupFile]
+    count: int
+    total_bytes: int
+    keep: int
+    hour: str
+    dir: str
+    verify_days: int
+    verify: BackupVerify | None
+
+
+class Drive(TypedDict):
+    name: str
+    device: str
+    type: str
+    serial: str
+    size: int | None
+    temp: int | None
+    hours: int | None
+    wear: NotRequired[int]
+    status: str
+    notes: list[str]
+
+
+class DriveHealth(TypedDict):
+    online: bool
+    drives: list[Drive]
+    checked: NotRequired[str | None]
+    note: NotRequired[str | None]
+
+
+class TestResult(TypedDict):
+    """What a "Test connection" button gets back."""
+    ok: bool
+    message: str
+    models: NotRequired[list[str]]  # the AI test: the models on that computer
+
+
+# ---------------------------------------------------------------- analytics
+class FoundBackup(TypedDict):
+    kind: str
+    name: str
+    path: str
+    bytes: int
+    files: int
+    last: float | None
+    snapshots: NotRequired[int]
+    status: Literal["good", "warning", "serious"] | None
+
+
+class VolumeDisk(TypedDict):
+    total: int
+    free: int
+    used: int
+
+
+class GroupBytes(TypedDict):
+    name: str
+    bytes: int
+
+
+class FolderBytes(TypedDict):
+    path: str
+    bytes: int
+    files: int
+
+
+class VolumeScan(TypedDict):
+    at: str
+    seconds: int
+    whole_volume: bool
+    truncated: bool
+    disk: VolumeDisk | None
+    groups: list[GroupBytes]
+    folders: list[FolderBytes]
+    backups: list[FoundBackup]
+    recycle: int
+    thumb_cache: int
+    files: int
+
+
+class FilesBytes(TypedDict):
+    files: SqlNum
+    bytes: SqlNum
+
+
+class KindBytes(FilesBytes):
+    kind: str | None
+
+
+class ExtBytes(FilesBytes):
+    ext: str
+
+
+class PathBytes(FilesBytes):
+    path: str
+
+
+class YearBytes(FilesBytes):
+    year: int | None
+
+
+class CategoryBytes(FilesBytes):
+    category: str
+
+
+class CameraBytes(FilesBytes):
+    camera: str
+    raw: SqlNum
+
+
+class LargeFile(TypedDict):
+    id: int
+    path: str
+    name: str
+    kind: str | None
+    size: int | None
+
+
+class Cleanup(TypedDict):
+    duplicates: FilesBytes
+    old: FilesBytes
+    installers: FilesBytes
+    big_videos: FilesBytes
+
+
+class HistoryDay(TypedDict):
+    day: ISODate
+    used: SqlNum
+    total: SqlNum
+
+
+class IndexStats(TypedDict):
+    totals: FilesBytes
+    kinds: list[KindBytes]
+    exts: list[ExtBytes]
+    folders: list[PathBytes]
+    subfolders: list[PathBytes]
+    years: list[YearBytes]
+    largest: list[LargeFile]
+    categories: list[CategoryBytes]
+    cameras: list[CameraBytes]
+    cleanup: Cleanup
+    history: list[HistoryDay]
+
+
+class Analytics(TypedDict):
+    index: IndexStats
+    volume: VolumeScan | None
+    running: bool
+    backup_warn_days: int
+    groups: list[str]
+
+
+# ---------------------------------------------------------------- properties
+class Property(TypedDict):
+    id: int
+    name: str
+    address: str | None
+    folders: list[str]
+    keywords: list[str]
+    created_at: NotRequired[ISOTime]
+    # the list adds what it found
+    n: NotRequired[int]
+    year_total: NotRequired[float]
+    next_date: NotRequired[ISODate | None]
+    year: NotRequired[int]
+
+
+class PropertyYear(TypedDict):
+    year: int
+    n: int
+    total: float
+    by: dict[str, float]
+
+
+class PropertyBucket(TypedDict):
+    key: str
+    label: str
+    n: int
+    total: float
+    items: list[Item]
+
+
+class PropertyDetail(TypedDict):
+    """A property's documents for a year, sorted into buckets."""
+    property: Property
+    year: int | None
+    years: list[PropertyYear]
+    buckets: list[PropertyBucket]
+    upcoming: list[Item]
+    total: int
+    labels: dict[str, str]
+
+
+class ReportLine(TypedDict):
+    line: str
+    label: str
+    kind: Literal["income", "expense"]
+    total: float
+    items: list[Item]
+
+
+class PropertyReport(TypedDict):
+    """A property's year by Schedule E line."""
+    property: Property
+    year: int
+    lines: list[ReportLine]
+    income: float
+    expenses: float
+    net: float
+    no_amount: list[Item]
+    unsorted: list[Item]
+    documents: int
+
+
+# ---------------------------------------------------------------- music
+class Playlist(TypedDict):
+    id: int
+    name: str
+    n: int
+    cover: int | None
+
+
+class PlaylistDetail(TypedDict):
+    id: int
+    name: str
+    tracks: list[Item]
+    created_at: NotRequired[ISOTime]
+
+
+class Album(TypedDict):
+    artist: str
+    album: str
+    n: int
+    year: str | None
+    cover: int | None
+    newest: NotRequired[int]
+
+
+class Albums(TypedDict):
+    albums: list[Album]
+    tracks: int
+    artists: int
+
+
+class Artist(TypedDict):
+    artist: str
+    n: int
+    albums: int
+    cover: int | None
+
+
+# ---------------------------------------------------------------- the browser's own route table
+# (method, path as the route declares it) -> what it sends back
+ROUTES: dict[tuple[str, str], Any] = {
+    ("GET", "/api/search"): SearchResult,
+    ("GET", "/api/facets"): Facets,
+    ("GET", "/api/browse"): BrowseResult,
+    ("GET", "/api/saved"): list[SavedSearch],
+    ("GET", "/api/items/{item_id}"): Item,
+    ("PATCH", "/api/items/{item_id}"): Item,
+    ("GET", "/api/photos"): PhotoSearch,
+    ("GET", "/api/photos/timeline"): PhotoPage,
+    ("GET", "/api/map/points"): MapPoints,
+    ("GET", "/api/suggestions/groups"): SuggestionGroups,
+    ("GET", "/api/suggestions"): list[QueueRow],
+    ("GET", "/api/suggestions/history"): History,
+    ("POST", "/api/suggestions/bulk"): BulkResult,
+    ("GET", "/api/review/views"): list[ReviewView],
+    ("PUT", "/api/review/views"): list[ReviewView],
+    ("GET", "/api/moves"): list[Move],
+    ("GET", "/api/duplicates"): Duplicates,
+    ("GET", "/api/rules"): list[Rule],
+    ("GET", "/api/sidebar"): Sidebar,
+    ("GET", "/api/stats"): Stats,
+    ("GET", "/api/intake"): Intake,
+    ("GET", "/api/backups"): Backups,
+    ("GET", "/api/drives"): DriveHealth,
+    ("POST", "/api/setup/test"): TestResult,
+    ("GET", "/api/analytics"): Analytics,
+    ("GET", "/api/properties"): list[Property],
+    ("GET", "/api/properties/{pid}"): PropertyDetail,
+    ("GET", "/api/properties/{pid}/report"): PropertyReport,
+    ("GET", "/api/music/playlists"): list[Playlist],
+    ("GET", "/api/music/playlists/{pid}"): PlaylistDetail,
+    ("GET", "/api/music/albums"): Albums,
+    ("GET", "/api/music/recent"): list[Album],
+    ("GET", "/api/music/artists"): list[Artist],
+    ("GET", "/api/music/tracks"): list[Item],
+    ("GET", "/api/music/continue"): list[Item],
+    ("GET", "/api/deadlines"): list[Due],
+}

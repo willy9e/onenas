@@ -33,6 +33,9 @@ def test_drive_health(tmp_path, monkeypatch):
     assert d[0]["serial"] == "1234" and d[0]["hours"] == 24000
     assert "16 reallocated sectors" in d[1]["notes"] and d[2]["wear"] == 93
     assert "health data" in d[4]["notes"][0] or "failed" in d[4]["notes"][0]
+    reset_db()
+    r = client().get("/api/drives")       # the same, through the API (its shape is checked against schemas.py)
+    assert r.status_code == 200 and len(r.json()["drives"]) == 5
     (smart / "off").write_text("off")
     assert health.info()["drives"] == [] and "off" in health.info()["note"]
 

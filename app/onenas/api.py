@@ -32,6 +32,7 @@ from . import (
     properties,
     rename,
     reset,
+    responses,
     setup,
     shares,
     similar,
@@ -54,6 +55,8 @@ async def lifespan(app):
 
 
 app = FastAPI(title="OneNAS", version=__version__, lifespan=lifespan)
+if responses.ON:                       # tests only: check each reply against schemas.py
+    app.add_middleware(responses.CheckResponses)
 STATIC = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(setup.router)
