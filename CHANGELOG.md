@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-21
+
 ### New
 - Forgot your password? Reset it by email. Settings → Security → Password reset by email sets
   how OneNAS sends email (any SMTP account; blank fields use the email-import account) and a
