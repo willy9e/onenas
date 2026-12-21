@@ -322,7 +322,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
         n = 0
         for x in _list(f, "play_positions"):
             try:
-                at, dur = float(x.get("position")), (  # type: ignore[arg-type]  # a bad value is skipped below
+                at, dur = float(x.get("position")), (
                     float(x["duration"]) if x.get("duration") else None)
             except (TypeError, ValueError):
                 continue
