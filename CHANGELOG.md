@@ -5,6 +5,21 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Forgot your password? Reset it by email. Settings → Security → Password reset by email sets
+  how OneNAS sends email (any SMTP account; blank fields use the email-import account) and a
+  recovery address, confirmed with a code. "Forgot password?" on the sign-in page then emails an
+  8-digit code that works once, for 15 minutes, and is void after 5 wrong tries. Codes are kept
+  only as salted hashes, go out at most once a minute and 6 times a day, and wrong ones count
+  toward the sign-in lockout. With two-step sign-in on, a reset also needs the authenticator app
+  or a recovery code. A reset signs out every browser and sends an email and a phone alert.
+- Reset the password on the NAS itself, without email:
+  `docker compose exec web python -m onenas.reset_password` (also turns off two-step sign-in).
+
+### Changed
+- The password moved from Settings → General to Settings → Security, with its own Change
+  password button, next to reset by email, two-step sign-in and passkeys.
+
 ## 0.8.0 - 2026-12-21
 
 ### New

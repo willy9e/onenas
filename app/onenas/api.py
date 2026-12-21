@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, accounts, activity, ai, capture, notify, configbackup, offsite, passkeys, shares, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, accounts, activity, ai, capture, notify, reset, configbackup, offsite, passkeys, shares, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -48,10 +48,11 @@ app.include_router(passkeys.router)
 app.include_router(shares.router)
 app.include_router(capture.router)
 app.include_router(offsite.router)
+app.include_router(reset.router)
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state", "/api/passkeys/login/start",
-              "/api/passkeys/login/finish"}
+              "/api/passkeys/login/finish", "/api/reset/request", "/api/reset/finish"}
 OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/", "/s/")
 SETUP_EXACT = {"/api/setup/password"}          # only while no password exists yet
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}

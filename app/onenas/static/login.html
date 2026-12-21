@@ -39,8 +39,20 @@
         <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" placeholder="123456" style="letter-spacing:.12em;font-variant-numeric:tabular-nums">
         <div class="small muted" style="margin-top:4px">Lost your phone? Type one of your recovery codes instead.</div></div>
     </div>
+    <div id="reset" hidden>
+      <h2 style="margin:0 0 6px">Reset your password</h2>
+      <p class="small muted" id="rsInfo">OneNAS emails a code to the recovery address set in Settings → Security. It works once, for 15 minutes.</p>
+      <div id="rsStep2" hidden>
+        <div class="field"><label for="rc">Code from the email</label><input id="rc" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="1234 5678" style="letter-spacing:.1em"></div>
+        <div class="field" id="rsTwofa" hidden><label for="r2">Code from your authenticator app, or a recovery code</label><input id="r2" inputmode="numeric" autocomplete="one-time-code" maxlength="20"></div>
+        <div class="field"><label for="rp1">New password (12+ characters)</label><input id="rp1" type="password" autocomplete="new-password" maxlength="128"></div>
+        <div class="field"><label for="rp2">Type it again</label><input id="rp2" type="password" autocomplete="new-password" maxlength="128"></div>
+      </div>
+      <p class="small muted">No email set up? Reset it on the NAS: <code>docker compose exec web python -m onenas.reset_password</code></p>
+    </div>
     <div class="err small" id="e" role="alert"></div>
     <div class="actions" style="justify-content:flex-end"><button type="button" id="pk" hidden style="margin-right:auto">Sign in with a passkey</button><button class="primary" id="go">Sign in</button></div>
+    <div class="small" style="text-align:center;margin-top:14px"><a href="javascript:void 0" id="forgot" hidden>Forgot password?</a><a href="javascript:void 0" id="back" hidden>‹ Back to sign in</a></div>
   </form>
 </div>
 <script>
@@ -50,6 +62,27 @@
   let st = {};
   try { st = await (await fetch("/api/auth/state")).json(); creating = st.needs_password; if (st.signed_in) location.href = "/"; } catch (e) {}
   if (!creating && st.accounts) $("namebox").hidden = false;
+  let resetting = false, sent = false;
+  if (!creating) $("forgot").hidden = false;
+  $("forgot").onclick = () => { resetting = true; $("signin").hidden = true; $("pk").hidden = true; $("forgot").hidden = true; $("back").hidden = false;
+    $("reset").hidden = false; $("e").textContent = ""; $("go").textContent = "Email me a code"; };
+  $("back").onclick = () => location.reload();
+  async function resetStep() {
+    $("e").textContent = "";
+    if (!sent) {
+      const r = await fetch("/api/reset/request", { method: "POST" }), d = await r.json().catch(() => ({}));
+      if (!r.ok) { $("e").textContent = d.detail || "Couldn't send a code"; return; }
+      sent = true; $("rsInfo").textContent = d.sent_to ? `A code is on its way to ${d.sent_to}. It works for 15 minutes; check spam if it isn't there in a minute.` : d.message;
+      $("rsStep2").hidden = false; $("rsTwofa").hidden = !d.needs_twofa; $("go").textContent = "Reset password"; $("rc").focus(); return;
+    }
+    if ($("rp1").value !== $("rp2").value) { $("e").textContent = "The new passwords don't match"; return; }
+    const r = await fetch("/api/reset/finish", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: $("rc").value, second: $("r2").value.trim() || undefined, password: $("rp1").value, confirm: $("rp2").value }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { location.href = "/"; return; }
+    if (d.needs_twofa) { $("rsTwofa").hidden = false; $("r2").focus(); }
+    $("e").textContent = d.detail || "That didn't work";
+  }
   if (!creating && st.passkeys && window.PublicKeyCredential) $("pk").hidden = false;
   const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
@@ -75,6 +108,7 @@
   $("n1").oninput = () => { const w = weak($("n1").value); $("hint").textContent = w || "Looks good"; };
   $("f").onsubmit = async e => {
     e.preventDefault(); $("e").textContent = "";
+    if (resetting) { $("go").disabled = true; try { await resetStep(); } catch (err) { $("e").textContent = "Couldn't reach OneNAS"; } $("go").disabled = false; return; }
     let url = "/api/login", body = { password: $("pw").value, code: $("code").value.trim() || undefined, name: $("nm").value.trim() || undefined };
     if (creating) {
       const p1 = $("n1").value, p2 = $("n2").value;

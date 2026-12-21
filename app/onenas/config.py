@@ -144,6 +144,13 @@ AUTO_FILE = env("AUTO_FILE", "false").lower() == "true"
 AUTO_FILE_MIN = float(env("AUTO_FILE_MIN", "0.9"))
 OCR_INBOX = env("OCR_INBOX", "true").lower() == "true"    # make scans in the inbox searchable PDFs
 OCR_LANG = env("OCR_LANG", "eng")
+# Sending email (password reset codes and notices). Blank user/password fall back to the
+# email-import account above, so one Gmail app password can do both.
+SMTP_HOST = env("SMTP_HOST", "")
+SMTP_PORT = int(env("SMTP_PORT", "587") or 587)
+SMTP_USER = env("SMTP_USER", "")
+SMTP_PASSWORD = env("SMTP_PASSWORD", "")
+SMTP_FROM = env("SMTP_FROM", "")
 MAIL_ENABLED = env("MAIL_ENABLED", "false").lower() == "true"
 MAIL_HOST = env("MAIL_HOST", "")
 MAIL_PORT = int(env("MAIL_PORT", "993"))
@@ -281,6 +288,11 @@ SETTINGS = {
     "auto_file_min": ("AUTO_FILE_MIN", lambda v: min(1.0, max(0.5, float(v))), False),
     "ocr_inbox": ("OCR_INBOX", _bool, False),
     "ocr_lang": ("OCR_LANG", lambda v: "+".join(p for p in str(v or "eng").replace(",", "+").split("+") if p.strip().isalpha()) or "eng", False),
+    "smtp_host": ("SMTP_HOST", lambda v: _host(v), False),
+    "smtp_port": ("SMTP_PORT", lambda v: min(65535, max(1, int(v or 587))), False),
+    "smtp_user": ("SMTP_USER", lambda v: str(v or "").strip()[:200], False),
+    "smtp_password": ("SMTP_PASSWORD", str, True),
+    "smtp_from": ("SMTP_FROM", lambda v: str(v or "").strip()[:200], False),
     "mail_enabled": ("MAIL_ENABLED", _bool, False),
     "mail_host": ("MAIL_HOST", lambda v: str(v or "").strip(), False),
     "mail_port": ("MAIL_PORT", lambda v: int(v or 993), False),
