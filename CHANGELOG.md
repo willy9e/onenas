@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-21
+
 ### New
 - Home: what's waiting in Review, the next dates, storage, backups and drive health, your
   properties, and the files added most recently. OneNAS opens on it.
