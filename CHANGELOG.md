@@ -5,6 +5,23 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Two-step sign-in (Settings → Security). Turn it on with your password, scan the QR code with an
+  authenticator app (Google Authenticator, 1Password, Authy, Microsoft Authenticator…), and from
+  then on signing in also asks for its 6-digit code. You get 10 recovery codes for a lost phone;
+  each works once, and you can make new ones. A code can't be used twice. Passkeys need OneNAS on
+  an https address, so they aren't offered yet.
+- Signed-in browsers: see each browser and phone signed in to OneNAS (which browser, which
+  address, when it was last used), sign one out, or sign out everywhere else.
+- Activity log (Settings → Security): sign-ins and failed sign-ins, password and two-step changes,
+  files opened or downloaded, moves and undos, bulk renames, duplicates set aside, filing-rule and
+  settings changes, updates and backups. Filter by kind or search by file, address or browser. A
+  note shows failed sign-ins from the last week. Kept for a year.
+- Music: playlists (add any song with +, reorder, rename), a Recently added tab, Shuffle on albums,
+  playlists and songs, and a shuffle switch in the player.
+- Audiobooks, podcasts and other long audio (.m4b files, those tagged Audiobook or Podcast, and
+  anything 20 minutes or longer) pick up where you stopped, and show in Continue listening.
+
 ## 0.5.0 - 2026-12-21
 
 ### New

@@ -8,7 +8,7 @@ import os
 import posixpath
 import re
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from . import config, db, formats, organize
 
@@ -152,3 +152,140 @@ def organize_all():
             if suggest(c, it, it["meta"] or {}):
                 made += 1
     return {"suggested": made}
+
+
+# ---------------------------------------------------------------- recently added, playlists, resume
+TRACK_COLS = f"""i.id, i.path, i.name, i.ext, {ART.replace('meta', 'i.meta')} AS artist, {ALB.replace('meta', 'i.meta')} AS album,
+    i.meta->>'Title' AS title, i.meta->>'Artist' AS track_artist, i.meta->>'Track' AS track, i.meta->>'Length' AS length,
+    i.meta->>'Year' AS year, i.meta->>'Genre' AS genre"""
+
+
+@router.get("/api/music/recent")
+def recent(limit: int = Query(24, ge=1, le=100)):
+    """Albums with the newest songs first."""
+    with db.connect() as c:
+        return c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
+                                    (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover,
+                                    max(id) AS newest
+                             FROM items WHERE {AUDIO} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
+                         [sorted(formats.AUDIO_EXT), limit]).fetchall()
+
+
+def _name(v):
+    n = str(v or "").strip()[:80]
+    if not n:
+        raise HTTPException(400, "give the playlist a name")
+    return n
+
+
+def _ids(v, n=2000):
+    if not isinstance(v, list) or len(v) > n or not all(isinstance(i, int) and not isinstance(i, bool) for i in v):
+        raise HTTPException(400, f"send up to {n} song ids")
+    return v
+
+
+@router.get("/api/music/playlists")
+def playlists():
+    with db.connect() as c:
+        return c.execute("""SELECT p.id, p.name, count(pi.item_id) AS n, (array_agg(pi.item_id ORDER BY pi.pos))[1] AS cover
+                            FROM playlists p LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
+                            GROUP BY p.id ORDER BY lower(p.name)""").fetchall()
+
+
+@router.post("/api/music/playlists")
+def new_playlist(body: dict = Body(...)):
+    with db.connect() as c:
+        if c.execute("SELECT count(*) AS n FROM playlists").fetchone()["n"] >= 500:
+            raise HTTPException(400, "that's the most playlists OneNAS keeps (500)")
+        p = c.execute("INSERT INTO playlists (name) VALUES (%s) RETURNING id, name", (_name(body.get("name")),)).fetchone()
+        if body.get("ids"):
+            _add(c, p["id"], _ids(body["ids"]))
+    return p
+
+
+def _add(c, pid, ids):
+    top = c.execute("SELECT coalesce(max(pos), 0) AS m FROM playlist_items WHERE playlist_id=%s", (pid,)).fetchone()["m"]
+    real = {r["id"] for r in c.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND {AUDIO}", (ids, sorted(formats.AUDIO_EXT)))}
+    n = 0
+    for i in ids:
+        if i in real and c.execute("INSERT INTO playlist_items (playlist_id, item_id, pos) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                                   (pid, i, top + n + 1)).rowcount:
+            n += 1
+    return n
+
+
+def _pl(c, pid):
+    p = c.execute("SELECT id, name FROM playlists WHERE id=%s", (pid,)).fetchone()
+    if not p:
+        raise HTTPException(404, "no such playlist")
+    return p
+
+
+@router.get("/api/music/playlists/{pid}")
+def playlist(pid: int):
+    with db.connect() as c:
+        p = _pl(c, pid)
+        p["tracks"] = c.execute(f"""SELECT {TRACK_COLS} FROM playlist_items pi JOIN items i ON i.id = pi.item_id
+                                    WHERE pi.playlist_id = %s ORDER BY pi.pos""", (pid,)).fetchall()
+    return p
+
+
+@router.put("/api/music/playlists/{pid}")
+def edit_playlist(pid: int, body: dict = Body(...)):
+    """Rename ({"name"}) and/or set the order ({"ids": every song, in order}; songs left out are removed)."""
+    with db.connect() as c:
+        _pl(c, pid)
+        if "name" in body:
+            c.execute("UPDATE playlists SET name=%s WHERE id=%s", (_name(body["name"]), pid))
+        if "ids" in body:
+            ids = _ids(body["ids"])
+            c.execute("DELETE FROM playlist_items WHERE playlist_id=%s AND NOT (item_id = ANY(%s))", (pid, ids))
+            for n, i in enumerate(ids, 1):
+                c.execute("UPDATE playlist_items SET pos=%s WHERE playlist_id=%s AND item_id=%s", (n, pid, i))
+    return playlist(pid)
+
+
+@router.post("/api/music/playlists/{pid}/add")
+def add_to_playlist(pid: int, body: dict = Body(...)):
+    with db.connect() as c:
+        _pl(c, pid)
+        return {"added": _add(c, pid, _ids(body.get("ids")))}
+
+
+@router.delete("/api/music/playlists/{pid}")
+def delete_playlist(pid: int):
+    """Deletes the playlist only; the songs stay where they are."""
+    with db.connect() as c:
+        c.execute("DELETE FROM playlists WHERE id=%s", (pid,))
+    return {"ok": True}
+
+
+# Long audio (audiobooks, podcasts, lectures) picks up where you stopped
+@router.put("/api/music/position/{item_id}")
+def save_position(item_id: int, body: dict = Body(...)):
+    try:
+        pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0) or None
+    except (TypeError, ValueError):
+        raise HTTPException(400, "bad position")
+    with db.connect() as c:
+        if dur and pos >= dur - 30:                   # finished: start from the top next time
+            c.execute("DELETE FROM play_positions WHERE item_id=%s", (item_id,))
+        else:
+            c.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE id=%s
+                         ON CONFLICT (item_id) DO UPDATE SET position=EXCLUDED.position, duration=EXCLUDED.duration, updated_at=now()""",
+                      (max(0.0, pos), dur, item_id))
+    return {"ok": True}
+
+
+@router.get("/api/music/position/{item_id}")
+def get_position(item_id: int):
+    with db.connect() as c:
+        r = c.execute("SELECT position, duration FROM play_positions WHERE item_id=%s", (item_id,)).fetchone()
+    return r or {"position": 0, "duration": None}
+
+
+@router.get("/api/music/continue")
+def continue_listening():
+    with db.connect() as c:
+        return c.execute(f"""SELECT {TRACK_COLS}, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
+                             WHERE pp.position > 30 ORDER BY pp.updated_at DESC LIMIT 12""").fetchall()

@@ -1,0 +1,76 @@
+"""The activity log: sign-ins (and failed ones), downloads, file moves, deletions, settings and
+security changes, each with the address and a short browser name. Kept for a year."""
+import random
+import re
+import time
+
+from fastapi import APIRouter, Query
+
+from . import db
+
+router = APIRouter()
+KINDS = ("signin", "signin_failed", "signout", "security", "download", "move", "delete", "settings", "system")
+KEEP_DAYS = 365
+_recent = {}                       # (kind, detail, ip) -> time, so a song played twice isn't two rows
+
+
+def agent(ua):
+    """'Safari on iPhone' from a User-Agent header."""
+    ua = ua or ""
+    dev = next((n for p, n in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Mac OS X", "Mac"),
+                                ("Windows", "Windows"), ("CrOS", "ChromeOS"), ("Linux", "Linux")) if p in ua), "")
+    app = next((n for p, n in (("Edg/", "Edge"), ("Firefox/", "Firefox"), ("OPR/", "Opera"), ("Chrome/", "Chrome"),
+                                ("Safari/", "Safari"), ("curl/", "curl"), ("python", "a script")) if p in ua), "")
+    return " on ".join(x for x in (app, dev) if x) or (ua[:40] or "unknown")
+
+
+def client(request):
+    if request is None:
+        return None, None
+    ip = request.client.host if request.client else None
+    return ip, agent(request.headers.get("user-agent"))
+
+
+def log(kind, detail="", request=None, conn=None, dedupe=0):
+    """Record one thing that happened. Never fails the action it records."""
+    ip, ag = client(request)
+    detail = re.sub(r"[\x00-\x1f]", " ", str(detail))[:400]
+    if dedupe:
+        key, now = (kind, detail, ip), time.time()
+        if now - _recent.get(key, 0) < dedupe:
+            return
+        _recent[key] = now
+        if len(_recent) > 5000:
+            _recent.clear()
+    try:
+        def write(c):
+            c.execute("INSERT INTO activity (kind, detail, ip, agent) VALUES (%s, %s, %s, %s)", (kind, detail, ip, ag))
+            if random.random() < 0.005:
+                c.execute("DELETE FROM activity WHERE at < now() - make_interval(days => %s)", (KEEP_DAYS,))
+        if conn is not None:
+            write(conn)
+        else:
+            with db.connect() as c:
+                write(c)
+    except Exception:
+        pass
+
+
+@router.get("/api/activity")
+def list_activity(kind: str = Query("", max_length=40), q: str = Query("", max_length=200),
+                  limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=1_000_000)):
+    where, params = ["true"], []
+    if kind:
+        where.append("kind = ANY(%s)")
+        params.append([k for k in kind.split(",") if k in KINDS] or ["none"])
+    if q.strip():
+        like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append("(detail ILIKE %s OR ip ILIKE %s OR agent ILIKE %s)")
+        params += [like] * 3
+    w = " AND ".join(where)
+    with db.connect() as c:
+        rows = c.execute(f"SELECT * FROM activity WHERE {w} ORDER BY at DESC, id DESC LIMIT %s OFFSET %s",
+                         (*params, limit, offset)).fetchall()
+        total = c.execute(f"SELECT count(*) AS n FROM activity WHERE {w}", params).fetchone()["n"]
+        fails = c.execute("SELECT count(*) AS n FROM activity WHERE kind='signin_failed' AND at > now() - interval '7 days'").fetchone()["n"]
+    return {"rows": rows, "total": total, "failed_7d": fails}

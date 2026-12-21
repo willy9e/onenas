@@ -1,13 +1,15 @@
 """Settings, setup wizard helpers and the optional login."""
+import json
 import logging
 import threading
 import time
 
 import requests
 from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 
-from . import __version__, auth, config, db, mail, scanner, targets
+from . import __version__, activity, auth, config, db, mail, scanner, targets, twofa
 
 router = APIRouter()
 log = logging.getLogger("onenas.setup")
@@ -80,7 +82,9 @@ def create_password(request: Request, response: Response, body: dict = Body(...)
         if not made:
             raise HTTPException(409, "A password is already set. Sign in instead.")
         auth.end_all_sessions(c)
-        token = auth.new_session(c)
+        ip, ag = activity.client(request)
+        token = auth.new_session(c, ip, ag)
+    activity.log("security", "Created the OneNAS password", request)
     auth.set_cookie(response, token, _secure(request))
     return {"ok": True}
 
@@ -95,10 +99,29 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     pw = body.get("password")
     if not auth.has_password() or not auth.check_password(pw, config.AUTH["hash"]):
         auth.failed(addr)
+        activity.log("signin_failed", "wrong password", request)
         raise HTTPException(401, "Wrong password")
-    auth.succeeded(addr)
+    how = "password"
     with db.connect() as c:
-        token = auth.new_session(c)
+        if twofa.enabled():
+            code = str(body.get("code") or "").strip()
+            if not code:
+                return JSONResponse({"detail": "Enter the code from your authenticator app", "needs_code": True}, status_code=401)
+            if twofa.check_code(config.AUTH["totp"], code, c):
+                how = "password and code"
+            elif twofa.use_recovery(c, code, _save):
+                _reload(c)
+                how = f"password and a recovery code ({len(config.AUTH['recovery'])} left)"
+                activity.log("security", f"Recovery code used; {len(config.AUTH['recovery'])} left", request, conn=c)
+            else:
+                auth.failed(addr)
+                activity.log("signin_failed", "wrong two-step code", request, conn=c)
+                return JSONResponse({"detail": "That code isn't right. Check your authenticator app's time is correct, "
+                                               "or use a recovery code.", "needs_code": True}, status_code=401)
+        auth.succeeded(addr)
+        ip, ag = activity.client(request)
+        token = auth.new_session(c, ip, ag)
+        activity.log("signin", f"Signed in with {how}", request, conn=c)
     auth.set_cookie(response, token, _secure(request))
     return {"ok": True}
 
@@ -107,6 +130,7 @@ def login(request: Request, response: Response, body: dict = Body(...)):
 def logout(request: Request, response: Response):
     with db.connect() as c:
         auth.end_session(c, request.cookies.get(COOKIE, ""))
+        activity.log("signout", "Signed out", request, conn=c)
     response.delete_cookie(COOKIE, path="/")
     return {"ok": True}
 
@@ -143,7 +167,7 @@ def get_settings():
 
 
 @router.put("/api/settings")
-def put_settings(body: dict = Body(...)):
+def put_settings(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         for key, value in body.items():
             if key not in config.SETTINGS:
@@ -159,6 +183,7 @@ def put_settings(body: dict = Body(...)):
                 raise HTTPException(400, f"bad value for {key}")
             _save(c, key, value)
         _reload(c)
+        activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
     return get_settings()
 
 
@@ -183,9 +208,112 @@ def change_password(request: Request, response: Response, body: dict = Body(...)
         _save(c, "password_hash", auth.hash_password(pw))
         _reload(c)
         auth.end_all_sessions(c)
-        token = auth.new_session(c)
+        ip, ag = activity.client(request)
+        token = auth.new_session(c, ip, ag)
+        activity.log("security", "Password changed; every other browser signed out", request, conn=c)
     auth.set_cookie(response, token, _secure(request))   # stay signed in on this browser
     return {"ok": True, "has_password": True}
+
+
+# ---------------------------------------------------------------- Settings → Security
+def _need_password(request, pw):
+    addr = _client(request)
+    wait = auth.locked_for(addr)
+    if wait:
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {max(1, wait // 60)} minute(s).")
+    if not auth.check_password(pw, config.AUTH["hash"]):
+        auth.failed(addr)
+        activity.log("signin_failed", "wrong password in Settings → Security", request)
+        raise HTTPException(403, "Your password isn't right")
+
+
+@router.get("/api/security")
+def security(request: Request):
+    me = auth._digest(request.cookies.get(COOKIE, ""))
+    with db.connect() as c:
+        _reload(c)
+        rows = c.execute("SELECT token_hash, created_at, last_seen, ip, agent FROM sessions WHERE expires_at > now() "
+                         "ORDER BY last_seen DESC").fetchall()
+    return {"twofa": twofa.enabled(), "recovery_left": len(config.AUTH.get("recovery") or []),
+            "sessions": [{"id": r["token_hash"][:16], "created": r["created_at"], "last_seen": r["last_seen"], "ip": r["ip"],
+                          "agent": r["agent"], "current": r["token_hash"] == me} for r in rows]}
+
+
+@router.post("/api/security/sessions/{sid}/end")
+def end_one(sid: str, request: Request):
+    if not sid.isalnum() or len(sid) != 16:
+        raise HTTPException(400, "bad session")
+    with db.connect() as c:
+        n = c.execute("DELETE FROM sessions WHERE left(token_hash, 16) = %s AND token_hash <> %s",
+                      (sid, auth._digest(request.cookies.get(COOKIE, "")))).rowcount
+        if n:
+            activity.log("security", "Signed out another browser", request, conn=c)
+    return {"ended": n}
+
+
+@router.post("/api/security/sessions/others/end")
+def end_others(request: Request):
+    with db.connect() as c:
+        n = c.execute("DELETE FROM sessions WHERE token_hash <> %s", (auth._digest(request.cookies.get(COOKIE, "")),)).rowcount
+        activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
+    return {"ended": n}
+
+
+@router.post("/api/security/2fa/start")
+def twofa_start(request: Request, body: dict = Body(...)):
+    """Step 1 of turning on two-step sign-in: a new secret to scan (not active until confirmed)."""
+    _need_password(request, body.get("password"))
+    secret = twofa.new_secret()
+    with db.connect() as c:
+        db.set_state(c, "totp_pending", json.dumps({"secret": secret, "at": time.time()}))
+    u = twofa.uri(secret, request.headers.get("host", "OneNAS").split(":")[0] or "OneNAS")
+    return {"secret": secret, "uri": u, "qr": twofa.qr_svg(u)}
+
+
+@router.post("/api/security/2fa/confirm")
+def twofa_confirm(request: Request, body: dict = Body(...)):
+    """Step 2: a code from the app proves it's set up. Returns the recovery codes, shown once."""
+    with db.connect() as c:
+        try:
+            p = json.loads(db.get_state(c, "totp_pending") or "null")
+        except ValueError:
+            p = None
+        if not p or time.time() - p.get("at", 0) > 900:
+            raise HTTPException(409, "Start again: that setup expired")
+        db.set_state(c, "totp_last_step", "0")
+        if not twofa.check_code(p["secret"], body.get("code"), c):
+            raise HTTPException(400, "That code isn't right. Check the time on your phone is set automatically, and try the newest code")
+        codes, hashes = twofa.new_recovery_codes()
+        _save(c, "totp_secret", p["secret"])
+        _save(c, "totp_recovery", hashes)
+        db.set_state(c, "totp_pending", "")
+        _reload(c)
+        activity.log("security", "Two-step sign-in turned on", request, conn=c)
+    return {"ok": True, "recovery_codes": codes}
+
+
+@router.post("/api/security/2fa/recovery")
+def twofa_new_recovery(request: Request, body: dict = Body(...)):
+    _need_password(request, body.get("password"))
+    if not twofa.enabled():
+        raise HTTPException(409, "Two-step sign-in is off")
+    codes, hashes = twofa.new_recovery_codes()
+    with db.connect() as c:
+        _save(c, "totp_recovery", hashes)
+        _reload(c)
+        activity.log("security", "New recovery codes made; the old ones stopped working", request, conn=c)
+    return {"recovery_codes": codes}
+
+
+@router.post("/api/security/2fa/disable")
+def twofa_disable(request: Request, body: dict = Body(...)):
+    _need_password(request, body.get("password"))
+    with db.connect() as c:
+        _save(c, "totp_secret", "")
+        _save(c, "totp_recovery", [])
+        _reload(c)
+        activity.log("security", "Two-step sign-in turned off", request, conn=c)
+    return {"ok": True}
 
 
 @router.post("/api/setup/complete")

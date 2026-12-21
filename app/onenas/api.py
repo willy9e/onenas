@@ -10,10 +10,11 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, ai, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, activity, ai, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -37,6 +38,7 @@ app.include_router(properties.router)
 app.include_router(health.router)
 app.include_router(rename.router)
 app.include_router(music.router)
+app.include_router(activity.router)
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state"}
@@ -63,6 +65,55 @@ def _cross_site(request: Request):
         return False                    # not a browser form or script (curl, Home Assistant, tests)
     from urllib.parse import urlsplit
     return origin == "null" or urlsplit(origin).netloc.lower() != (request.headers.get("host") or "").lower()
+
+
+# What goes in the activity log, by request: (method, path pattern, kind, description). Sign-ins,
+# password and two-step changes, and settings are logged where they happen (setup.py).
+import re as _re
+ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
+    ("POST", r"^/api/suggestions/(\d+)/approve$", "move", "Approved a filing suggestion (#{0})"),
+    ("POST", r"^/api/suggestions/bulk$", "move", "Approved or rejected suggestions in bulk"),
+    ("POST", r"^/api/suggestions/(\d+)/undo$", "move", "Undid a Review decision (#{0})"),
+    ("POST", r"^/api/suggestions/undo$", "move", "Undid Review decisions in bulk"),
+    ("POST", r"^/api/moves/(\d+)/undo$", "move", "Undid a move (#{0})"),
+    ("POST", r"^/api/moves/batch/([\w-]+)/undo$", "move", "Undid a bulk rename"),
+    ("POST", r"^/api/rename/apply$", "move", "Renamed files in bulk"),
+    ("POST", r"^/api/duplicates/resolve$", "delete", "Moved duplicate copies to _to_delete"),
+    ("POST", r"^/api/rules$", "settings", "Made a filing rule"),
+    ("PUT", r"^/api/rules/(\d+)$", "settings", "Changed a filing rule (#{0})"),
+    ("DELETE", r"^/api/rules/(\d+)$", "settings", "Deleted a filing rule (#{0})"),
+    ("POST", r"^/api/suggestions/(\d+)/rule$", "settings", "Made a filing rule from Review"),
+    ("POST", r"^/api/properties$", "settings", "Added a property"),
+    ("DELETE", r"^/api/properties/(\d+)$", "settings", "Deleted a property (#{0})"),
+    ("GET", r"^/api/properties/(\d+)/export$", "download", "Exported a property's documents (#{0})"),
+    ("POST", r"^/api/updates/apply$", "system", "Started an update"),
+    ("POST", r"^/api/backups/run$", "system", "Started a backup"),
+    ("POST", r"^/api/backups/verify$", "system", "Started a restore check"),
+    ("POST", r"^/api/music/organize$", "system", "Looked for where music belongs"),
+)]
+FILE_PATH = _re.compile(r"^/api/file/(\d+)$")
+
+
+def _record(request, path):
+    try:
+        m = FILE_PATH.match(path)
+        if m and request.method == "GET":
+            rng = request.headers.get("range") or ""
+            if rng and not rng.startswith("bytes=0-"):
+                return                       # the rest of a video or song already logged
+            with db.connect() as c:
+                row = c.execute("SELECT path FROM items WHERE id=%s", (int(m.group(1)),)).fetchone()
+            if row:
+                activity.log("download", f"Opened {row['path']}", request, dedupe=600)
+            return
+        for meth, rx, kind, desc in ACTIVITY:
+            if meth == request.method:
+                mm = rx.match(path)
+                if mm:
+                    activity.log(kind, desc.format(*mm.groups()), request)
+                    return
+    except Exception:
+        pass
 
 
 @app.middleware("http")
@@ -96,6 +147,8 @@ async def auth_and_settings(request: Request, call_next):
                 resp = RedirectResponse("/login")
         else:
             resp = await call_next(request)
+            if resp.status_code < 400:
+                await run_in_threadpool(_record, request, path)
     for k, v in SECURITY_HEADERS.items():
         resp.headers.setdefault(k, v)
     return resp

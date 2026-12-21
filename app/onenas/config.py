@@ -281,7 +281,7 @@ SETTINGS = {
     "cloud_interval_hours": ("CLOUD_INTERVAL_HOURS", lambda v: max(1, min(168, int(v))), False),
     "mail_interval_min": ("MAIL_INTERVAL_MIN", lambda v: max(2, int(v)), False),
 }
-AUTH = {"hash": None, "secret": None}
+AUTH = {"hash": None, "secret": None, "totp": None, "recovery": []}
 SETUP_DONE = False
 _refreshed = 0.0
 
@@ -305,6 +305,10 @@ def apply(rows):
             AUTH["hash"] = value or None
         elif key == "secret_key":
             AUTH["secret"] = value
+        elif key == "totp_secret":
+            AUTH["totp"] = value or None
+        elif key == "totp_recovery":
+            AUTH["recovery"] = list(value or [])
         elif key == "setup_done":
             SETUP_DONE = bool(value)
 
