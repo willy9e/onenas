@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-21
+
 ### New
 - Coming up starts with a month calendar, shown even before any dates are found. Dates sit on
   their day (overdue ones struck through, ones within 30 days in amber); click one to open the file.
