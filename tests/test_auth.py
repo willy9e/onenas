@@ -207,6 +207,19 @@ def test_security_headers_on_every_page(fresh):
         assert h["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in h["content-security-policy"]
         assert h["x-content-type-options"] == "nosniff"
 
+    # files may be framed by OneNAS's own preview drawer, and by nothing else
+    from onenas import config, db
+    cl.post("/api/setup/password", json={"password": GOOD})
+    import os
+    os.makedirs(f"{config.DATA_ROOT}/Frame", exist_ok=True)
+    open(f"{config.DATA_ROOT}/Frame/a.pdf", "wb").write(b"%PDF-1.4 x")
+    with db.connect() as c:
+        iid = c.execute("INSERT INTO items (path, name, ext, status) VALUES ('Frame/a.pdf','a.pdf','.pdf','done') RETURNING id").fetchone()["id"]
+    h = cl.get(f"/api/file/{iid}").headers
+    assert h["x-frame-options"] == "SAMEORIGIN" and h["content-security-policy"] == "frame-ancestors 'self'"
+    assert h["content-disposition"].startswith("inline")
+    assert cl.get("/api/stats").headers["x-frame-options"] == "DENY"
+
 
 def test_old_password_hashes_still_work():
     from onenas import auth

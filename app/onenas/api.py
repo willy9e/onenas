@@ -152,6 +152,10 @@ async def auth_and_settings(request: Request, call_next):
             resp = await call_next(request)
             if resp.status_code < 400:
                 await run_in_threadpool(_record, request, path)
+    if FILE_PATH.match(path):
+        # The preview drawer shows PDFs in a frame on OneNAS's own page. Other sites still can't.
+        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
     for k, v in SECURITY_HEADERS.items():
         resp.headers.setdefault(k, v)
     return resp
