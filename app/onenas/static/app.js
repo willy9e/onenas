@@ -28,6 +28,7 @@ async function guard(fn) { try { return await fn(); } catch (e) { toast(e.messag
 
 const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   photo: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   video: '<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3z"/>',
@@ -46,6 +47,12 @@ const ICONS = {
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
+  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  taxes: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+  similar: '<rect x="3" y="7" width="12" height="12" rx="2"/><path d="M9 3h10a2 2 0 0 1 2 2v10"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   ask: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12z"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.4V14"/><path d="M12 17h.01"/>',
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
@@ -80,13 +87,14 @@ const view = () => $("#view");
 // ---------------------------------------------------------------- routing
 const NAV = [
   ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
-  ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["review", "Review", "review"], ["dupes", "Duplicates", "dupes"], ["rules", "Rules", "rules"],
-  ["history", "History", "history"], ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
+  ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["taxes", "Taxes", "taxes"], ["inventory", "Inventory", "box"], ["review", "Review", "review"],
+  ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["history", "History", "history"], ["trash", "Trash", "trash"],
+  ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
 ];
-const MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "dupes", "rules", "history", "analytics", "status"];
+const MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory", "dupes", "similar", "rules", "history", "trash", "analytics", "status"];
 // Photos/Videos/Map depend on settings, so the menu is built from these.
-const ROLE_NAV = { limited: ["search", "browse"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines", "properties"],
-  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "music", "deadlines", "properties", "review", "dupes", "history"] };
+const ROLE_NAV = { limited: ["search", "browse"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory"],
+  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory", "review", "dupes", "similar", "history", "trash"] };
 const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 function navItems() {
   const role = meRole();
@@ -163,13 +171,13 @@ function renderSaved() {
 
 async function render() {
   const { route, rest, params } = parseHash();
-  closeFacets();
+  closeFacets(); $(".popmenu")?.remove();
   if (route !== "search") $("#q").value = "";
   renderNav(route);
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const fn = { me: viewMe, scan: viewScan, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
+  const fn = { me: viewMe, scan: viewScan, trash: viewTrash, taxes: viewTaxes, inventory: viewInventory, similar: viewSimilar, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
   await guard(() => fn(params, rest));
 }
 
@@ -325,8 +333,9 @@ function closeFacets() { $("#facets")?.classList.remove("open"); $(".drawer-bg")
 async function viewBrowse(params, rest) {
   const path = rest || "";
   const sort = params.sort || "name";
+  if (path && (S.locked || []).some(f => path === f || path.startsWith(f + "/"))) return viewLocked(path);
   const d = await api(`/api/browse?path=${encodeURIComponent(path)}&sort=${sort}`);
-  S.results = d.files;
+  S.results = d.files; S.browsePath = path;
   const parts = path ? path.split("/") : [];
   const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) =>
     `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
@@ -334,12 +343,151 @@ async function viewBrowse(params, rest) {
     <div class="crumbs">${icon("folder")}${crumbs}</div>
     <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files</span>
       <select data-act="bsort" aria-label="Sort">${["name", "newest", "oldest", "largest"].map(k => `<option value="${k}" ${sort === k ? "selected" : ""}>${SORT_LABEL[k]}</option>`).join("")}</select>
-      <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}${path && canShare() ? `<button class="sm" data-act="shareFolder" data-path="${esc(path)}">${icon("link")}<span class="hide-sm">Share</span></button>` : ""}</span></div>
+      <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}${path && meRole() !== "limited" ? `<button class="sm" data-act="askHere" data-path="${esc(path)}">${icon("ask")}<span class="hide-sm">Ask</span></button>` : ""}${path && canShare() ? `<button class="sm" data-act="shareFolder" data-path="${esc(path)}">${icon("link")}<span class="hide-sm">Share</span></button>` : ""}${canManage() ? `<button class="sm" data-act="fsNewFolder">${icon("plus")}<span class="hide-sm">New folder</span></button><button class="sm" data-act="fsUpload">${icon("upload")}<span class="hide-sm">Upload</span></button>` : ""}</span></div>
     ${d.folders.length ? `<div class="folders">${d.folders.map(f => {
       const fp = (path ? path + "/" : "") + f.name;
-      return `<div class="folder" data-act="cd" data-path="${esc(fp)}">${icon("folder")}<div class="grow"><div>${esc(f.name)}</div><div class="meta">${f.files.toLocaleString()} files · ${fmtBytes(f.bytes)}</div></div></div>`;
+      return `<div class="folder ${f.locked ? "locked" : ""}" data-act="cd" data-path="${esc(fp)}">${icon(f.locked ? "lock" : "folder")}<div class="grow"><div>${esc(f.name)}</div><div class="meta">${f.locked ? "Locked" : `${f.files.toLocaleString()} files · ${fmtBytes(f.bytes)}`}</div></div>
+        ${canManage() ? `<button class="x fmenu" data-act="folderMenu" data-path="${esc(fp)}" data-locked="${f.locked ? 1 : ""}" aria-label="More for ${esc(f.name)}">⋯</button>` : ""}</div>`;
     }).join("")}</div>` : ""}
-    <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">Nothing indexed here yet.</div>`}</div>`;
+    <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">${canManage() ? "Nothing here yet. Drop files on this page to upload them." : "Nothing indexed here yet."}</div>`}</div>
+    <input type="file" id="fsFiles" multiple hidden>`;
+  if (canManage()) dropUpload(view(), () => S.browsePath || "");
+}
+
+// Upload: the Upload button, or files dropped anywhere on the Browse page
+function dropUpload(el, where) {
+  el.ondragover = e => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); el.classList.add("dropping"); } };
+  el.ondragleave = e => { if (e.target === el) el.classList.remove("dropping"); };
+  el.ondrop = e => { e.preventDefault(); el.classList.remove("dropping"); if (e.dataTransfer.files.length) uploadFiles([...e.dataTransfer.files], where()); };
+}
+async function uploadFiles(fs, path) {
+  let done = 0, failed = [];
+  const t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t);
+  for (const f of fs) {
+    t.textContent = `Uploading ${done + 1} of ${fs.length}: ${f.name}`;
+    const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } });
+    if (r.ok) done++; else { let m = r.statusText; try { m = (await r.json()).detail || m; } catch { } failed.push(`${f.name}: ${m}`); }
+  }
+  t.remove();
+  toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}. They'll show up here once OneNAS reads them.`, 5000);
+  setTimeout(render, 2500);
+}
+const canManage = () => ["owner", "editor"].includes(meRole());
+
+// A folder picker: type to filter every folder OneNAS knows
+async function pickFolder(title, start = "") {
+  const all = await api("/api/folders?depth=4");
+  const names = (all.folders || all || []).map(f => typeof f === "string" ? f : f.path || f.name).filter(Boolean);
+  return new Promise(resolve => {
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal" style="max-width:480px"><h3 style="margin-top:0">${esc(title)}</h3>
+      <input id="pfq" placeholder="Type to find a folder" value="${esc(start)}" autocomplete="off"><div class="list pflist" id="pfl"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:10px"><button id="pfx">Cancel</button></div></div>`;
+    document.body.appendChild(bg);
+    const draw = () => { const q = $("#pfq").value.trim().toLowerCase();
+      const hits = ["", ...names].filter(n => !q || n.toLowerCase().includes(q)).slice(0, 60);
+      $("#pfl").innerHTML = hits.map(n => `<a class="it" href="javascript:void 0" data-p="${esc(n)}">${icon("folder")}<span class="grow">${esc(n || "Top of the NAS")}</span></a>`).join(""); };
+    draw(); $("#pfq").oninput = draw; $("#pfq").focus();
+    $("#pfl").onclick = e => { const a = e.target.closest("[data-p]"); if (!a) return; bg.remove(); resolve(a.dataset.p); };
+    $("#pfx").onclick = () => { bg.remove(); resolve(null); };
+  });
+}
+
+// ---------------------------------------------------------------- Trash
+async function viewTrash() {
+  const d = await api("/api/trash"); S.trash = d.items; S.trashSel = new Set();
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Trash</h2><span class="muted small">${d.items.length.toLocaleString()} item${d.items.length === 1 ? "" : "s"} · ${fmtBytes(d.bytes)}</span>
+      <span class="right row">${d.items.length ? `<button class="sm" data-act="trRestoreSel" disabled>Put back</button>${meRole() === "owner" ? `<button class="sm" data-act="trDelSel" disabled>Delete for good</button><button class="sm" data-act="trEmpty">Empty Trash</button>` : ""}` : ""}</span></div>
+    <p class="muted small">Things you deleted, duplicates set aside, and originals OneNAS replaced. ${d.days ? `Each is deleted for good ${d.days} days after it came in (change it in Settings → Rules).` : "Nothing is deleted automatically (Settings → Rules)."}</p>
+    ${d.items.length ? `<div class="list">${d.items.map((e, i) => `<label class="it trit"><input type="checkbox" data-act="trPick" data-i="${i}"><div class="tn"><span class="tnicon">${icon(e.folder ? "folder" : "file")}</span></div>
+      <div class="grow"><div class="name">${esc(e.from.split("/").pop())}${e.folder ? ` <span class="muted small">· folder, ${e.files} file${e.files === 1 ? "" : "s"}</span>` : ""}</div>
+      <div class="path">was in ${esc(e.from.split("/").slice(0, -1).join("/") || "the top folder")} · ${fmtBytes(e.bytes)} · ${fmtDate(e.at)}${e.empties ? ` · deleted ${fmtDate(e.empties)}` : ""}</div></div>
+      <button class="sm" data-act="trRestore" data-i="${i}">Put back</button></label>`).join("")}</div>` : `<div class="empty">The Trash is empty.</div>`}`;
+}
+const trPaths = () => [...S.trashSel].map(i => S.trash[i].path);
+function trButtons() { const n = S.trashSel.size; $$('[data-act="trRestoreSel"],[data-act="trDelSel"]').forEach(b => { b.disabled = !n; b.textContent = b.dataset.act === "trRestoreSel" ? (n ? `Put back ${n}` : "Put back") : (n ? `Delete ${n} for good` : "Delete for good"); }); }
+
+// ---------------------------------------------------------------- Taxes
+async function viewTaxes(params) {
+  const y = Number(params.year) || new Date().getFullYear() - (new Date().getMonth() < 9 ? 1 : 0);
+  const d = await api(`/api/taxes/${y}`);
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Taxes</h2><select data-act="taxYear" aria-label="Tax year">${Array.from({ length: 8 }, (_, i) => new Date().getFullYear() - i).map(v => `<option ${v === y ? "selected" : ""}>${v}</option>`).join("")}</select>
+      <span class="right"><a class="btn primary sm" href="/api/taxes/${y}/zip" download>${icon("download")} Download tax pack</a></span></div>
+    <p class="muted small">Your ${y} tax documents in one place: forms (which usually arrive early the next year), property tax, donations and more, plus each rental's income and expenses. The download is a zip for your accountant with a README. It's a starting point, not tax advice: check it before using it.</p>
+    ${d.missing.length ? `<div class="card note" style="margin-bottom:14px"><b>Not found yet for ${y}</b> <span class="muted small">(they came for ${y - 1})</span>
+      <ul class="small" style="margin:8px 0 0 18px;padding:0">${d.missing.map(m => `<li>${esc(m.label.split(" (")[0])}${m.from ? ` from <b>${esc(m.from)}</b>` : ""} <a href="javascript:void 0" data-act="open" data-id="${m.last_year}">last year's</a></li>`).join("")}</ul></div>` : ""}
+    ${d.rentals.length ? `<h3>Rental properties</h3><div class="list">${d.rentals.map(p => `<a class="it" href="#/properties/${p.id}"><div class="tn"><span class="tnicon">${icon("house")}</span></div><div class="grow"><div class="name">${esc(p.name)}</div>
+      <div class="path">Income ${money(p.income)} · expenses ${money(p.expenses)} · net ${money(p.net)}</div></div></a>`).join("")}</div>` : ""}
+    ${d.groups.length ? d.groups.map(g => `<h3>${esc(g.label)} <span class="muted small">${g.docs.length}</span></h3><div class="list">${g.docs.map(x => `<div class="it" data-act="open" data-id="${x.id}"><div class="grow"><div class="name">${esc(x.title || x.name)}</div>
+      <div class="path">${[x.correspondent, x.doc_date, x.amount != null ? money(x.amount) : ""].filter(Boolean).map(esc).join(" · ")}</div></div></div>`).join("")}</div>`).join("")
+      : `<div class="empty">No ${y} tax documents found yet. W-2s, 1099s and 1098s show up here once OneNAS has read them.</div>`}`;
+}
+
+// ---------------------------------------------------------------- Home inventory
+async function viewInventory() {
+  const d = await api("/api/inventory"); S.inv = d;
+  const byCat = {}; d.items.forEach(i => (byCat[i.category || "Other"] ||= []).push(i));
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Home inventory</h2><span class="muted small">${d.items.length} item${d.items.length === 1 ? "" : "s"} · ${money(d.total)}</span>
+      <span class="right row"><button class="primary sm" data-act="invNew">${icon("plus")} Add</button>${d.items.length ? `<a class="btn sm" href="/api/inventory/export.csv" download>Spreadsheet</a><a class="btn sm" href="/api/inventory/claim.zip" download>${icon("download")} Claim pack</a>` : ""}</span></div>
+    <p class="muted small">What you'd claim after a theft, fire or flood, with receipts, photos and serial numbers. The claim pack is a spreadsheet plus every linked file. Open a receipt and choose “Add to inventory” to fill one in from it.${d.missing_receipts ? ` <b>${d.missing_receipts} without a receipt or photo.</b>` : ""}</p>
+    <div id="invform"></div>
+    ${d.items.length ? Object.entries(byCat).map(([c, items]) => `<h3>${esc(c)} <span class="muted small">${money(items.reduce((a, i) => a + Number(i.price || 0), 0))}</span></h3>
+      <div class="list">${items.map(i => `<div class="it" data-act="invEdit" data-id="${i.id}"><div class="tn">${i.file_rows[0] ? thumbHTML(i.file_rows[0]) : `<span class="tnicon">${icon("box")}</span>`}</div>
+        <div class="grow"><div class="name">${esc(i.name)}</div><div class="path">${[i.brand, i.model, i.serial && "S/N " + i.serial, i.room, i.purchased, i.price != null ? money(i.price) : ""].filter(Boolean).map(esc).join(" · ")}</div>
+        <div class="chips" style="margin-top:4px">${i.warranty_until ? `<span class="chip">warranty to ${fmtDate(i.warranty_until + "T00:00:00")}</span>` : ""}${i.file_rows.length ? `<span class="chip">${i.file_rows.length} file${i.file_rows.length === 1 ? "" : "s"}</span>` : `<span class="chip due over">no receipt</span>`}</div></div></div>`).join("")}</div>`).join("")
+      : `<div class="empty">Nothing yet. Add your most valuable things first: the car, electronics, appliances, jewelry, tools.</div>`}`;
+  if (S.invDraft) { invForm(S.invDraft); S.invDraft = null; }
+}
+function invForm(it) {
+  const f = $("#invform"); if (!f) return; it = it || {};
+  const v = k => esc(it[k] ?? "");
+  f.innerHTML = `<div class="card" style="padding:16px;margin-bottom:14px"><h4 style="margin-top:0">${it.id ? `Edit ${esc(it.name)}` : "Add to the inventory"}</h4>
+    <div class="grid2"><div class="field"><label>What it is</label><input id="ivName" value="${v("name")}" maxlength="200"></div>
+      <div class="field"><label>Category</label><select id="ivCat">${S.inv.categories.map(c => `<option ${it.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
+    <div class="grid2"><div class="field"><label>Brand or store</label><input id="ivBrand" value="${v("brand")}"></div><div class="field"><label>Model</label><input id="ivModel" value="${v("model")}"></div></div>
+    <div class="grid2"><div class="field"><label>Serial number</label><input id="ivSerial" value="${v("serial")}"></div><div class="field"><label>Room</label><input id="ivRoom" value="${v("room")}" placeholder="Garage, office…"></div></div>
+    <div class="grid2"><div class="field"><label>Bought</label><input id="ivBought" type="date" value="${v("purchased")}"></div><div class="field"><label>Price</label><input id="ivPrice" inputmode="decimal" value="${v("price")}"></div></div>
+    <div class="grid2"><div class="field"><label>Warranty until</label><input id="ivWarr" type="date" value="${v("warranty_until")}"></div><div class="field"><label>Notes</label><input id="ivNotes" value="${v("notes")}"></div></div>
+    <div class="field"><label>Receipts, photos, manuals</label><div id="ivFiles" class="chips">${(it.file_rows || (it.files || []).map(id => ({ id, name: `file ${id}` }))).map(x => `<span class="chip">${esc(x.title || x.name)} <a href="javascript:void 0" data-act="ivUnlink" data-id="${x.id}" aria-label="Remove">✕</a></span>`).join("")}</div>
+      <div class="row" style="margin-top:6px"><input id="ivFind" placeholder="Search for a receipt or photo to link"><button class="sm" data-act="ivFindGo">Find</button></div><div id="ivHits" class="list"></div></div>
+    <div class="row" style="margin-top:12px">${it.id ? `<button class="sm" data-act="invDelete" data-id="${it.id}">Delete</button>` : ""}<span class="right row"><button class="sm" data-act="invCancel">Cancel</button><button class="primary sm" data-act="invSave" data-id="${it.id || ""}">Save</button></span></div></div>`;
+  S.ivFiles = [...(it.files || [])];
+  f.scrollIntoView({ behavior: "smooth", block: "start" }); $("#ivName").focus();
+}
+
+// ---------------------------------------------------------------- Similar photos
+async function viewSimilar() {
+  const d = await api("/api/similar?limit=60"); S.sim = d.groups;
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Similar photos</h2><span class="muted small">${d.total} group${d.total === 1 ? "" : "s"}${d.still_checking ? ` · still looking at ${d.still_checking.toLocaleString()} photos` : ""}</span></div>
+    <p class="muted small">Bursts and near-copies (not just identical files). The sharpest is marked; keeping it moves the others to the Trash, where you can put them back. Nothing happens unless you choose.${S.cfg.immich ? " Immich drops moved photos on its next scan." : ""}</p>
+    ${d.groups.length ? d.groups.map((g, gi) => `<div class="card simg" style="padding:12px;margin-bottom:12px"><div class="row"><b class="small">${g.photos.length} photos</b><span class="muted small">· frees ${fmtBytes(g.bytes_saved)}</span>
+        <span class="right row"><button class="sm" data-act="simSkip" data-g="${gi}">Leave them</button><button class="primary sm" data-act="simKeep" data-g="${gi}">Keep the marked one</button></span></div>
+      <div class="simrow">${g.photos.map(p => `<label class="simph ${p.id === g.best ? "best" : ""}"><input type="radio" name="sim${gi}" value="${p.id}" ${p.id === g.best ? "checked" : ""} data-act="simPick" data-g="${gi}">
+        <img src="/api/thumb/${p.id}?size=large" alt="" loading="lazy"><span class="small">${p.id === g.best ? "★ Best · " : ""}${p.px ? Math.round(p.px / 1e5) / 10 + " MP · " : ""}${fmtBytes(p.size)}</span>
+        <a class="small" href="javascript:void 0" data-act="open" data-id="${p.id}">${esc(p.name)}</a></label>`).join("")}</div></div>`).join("")
+      : `<div class="empty">${d.still_checking ? "Still looking at your photos. Check back in a while." : "No similar photos found."}</div>`}`;
+}
+
+// ---------------------------------------------------------------- locked folders
+async function viewLocked(path) {
+  let d;
+  try { d = await api(`/api/locked/list?path=${encodeURIComponent(path)}`); }
+  catch (e) {
+    view().innerHTML = `<div class="lockgate">${icon("lock")}<h2>${esc(path.split("/").pop())} is locked</h2>
+      <p class="muted">Enter your password to open locked folders in this browser for 10 minutes. What's inside isn't indexed, searched or shared.</p>
+      <form id="lkf" class="row" style="justify-content:center"><input type="password" id="lkpw" autocomplete="current-password" placeholder="Password" style="max-width:260px"><button class="primary">Open</button></form></div>`;
+    $("#lkpw").focus();
+    $("#lkf").onsubmit = ev => { ev.preventDefault(); guard(async () => { await api("/api/locked/open", { method: "POST", body: { password: $("#lkpw").value } }); viewLocked(path); }); };
+    return;
+  }
+  const parts = path.split("/");
+  const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) => `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
+  const url = f => `/api/locked/file?path=${encodeURIComponent(f.path)}`;
+  view().innerHTML = `<div class="crumbs">${icon("lock")}${crumbs}</div>
+    <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files · open for 10 minutes</span><span class="right"><button class="sm" data-act="lockClose">Lock now</button></span></div>
+    ${d.folders.length ? `<div class="folders">${d.folders.map(f => `<div class="folder" data-act="cd" data-path="${esc(path + "/" + f.name)}">${icon("folder")}<div class="grow">${esc(f.name)}</div></div>`).join("")}</div>` : ""}
+    <div class="list">${d.files.map(f => `<div class="it"><div class="grow"><a class="name" href="${url(f)}" target="_blank" rel="noopener">${esc(f.name)}</a><div class="path">${fmtBytes(f.size)} · ${new Date(f.mtime * 1000).toLocaleDateString()}</div></div>
+      <a class="small" href="${url(f)}&download=true">Download</a></div>`).join("") || `<div class="empty">Nothing here.</div>`}</div>`;
 }
 
 // ---------------------------------------------------------------- photos view
@@ -612,7 +760,7 @@ async function openPreview(id) {
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <div class="actions">
-        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}
+        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.amount || /receipt|invoice|order/i.test(`${it.doc_type || ""} ${it.title || ""}`)) ? `<button data-act="invFrom" data-id="${it.id}">${icon("box")} Add to inventory</button>` : ""}
         ${(it.kind === "pdf" || it.kind === "image") ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
         ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state) ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
@@ -667,7 +815,7 @@ function updateBulk() {
   let bar = $(".bulkbar");
   if (!S.sel.size) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement("div"); bar.className = "bulkbar"; document.body.appendChild(bar); }
-  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button><button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
+  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button>${canManage() ? `<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
 }
 async function bulkEdit(body) {
   await guard(async () => {
@@ -1116,9 +1264,12 @@ function wireViz() {
 // ---------------------------------------------------------------- ask (chat with your files)
 S.chat = [];
 const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher"];
-async function viewAsk() {
-  view().innerHTML = `<div class="chat"><div id="chatlog" class="chatlog"></div>
-    <form id="askform" class="askbar"><textarea id="askq" rows="1" placeholder="Ask about your files…" enterkeyhint="send"></textarea><button class="primary">Ask</button></form></div>`;
+async function viewAsk(params = {}) {
+  if (params.folder !== undefined && params.folder !== S.askFolder) { S.askFolder = params.folder || ""; S.chat = []; }
+  const f0 = S.askFolder || "";
+  view().innerHTML = `<div class="chat"><div class="askscope">${f0 ? `<span class="chip">${icon("folder")} Only in <b>${esc(f0)}</b> <a href="javascript:void 0" data-act="askAll" aria-label="Ask about everything">✕</a></span>`
+      : `<a href="javascript:void 0" class="small muted" data-act="askPick">${icon("folder")} Ask about one folder…</a>`}</div><div id="chatlog" class="chatlog"></div>
+    <form id="askform" class="askbar"><textarea id="askq" rows="1" placeholder="${f0 ? `Ask about ${esc(f0.split("/").pop())}…` : "Ask about your files…"}" enterkeyhint="send"></textarea><button class="primary">Ask</button></form></div>`;
   renderChat();
   const f = $("#askform"), q = $("#askq");
   q.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); f.requestSubmit(); } };
@@ -1159,7 +1310,7 @@ async function sendAsk(text) {
   const history = S.chat.filter(m => !m.error).map(({ role, content }) => ({ role, content }));
   S.chat.push(a); S.asking = true; renderChat();
   try {
-    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history }) });
+    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history, folder: S.askFolder || undefined }) });
     if (r.status === 401) { location.href = "/login"; return; }
     if (!r.ok) a.error = (await r.json().catch(() => ({}))).detail || r.statusText;
     else {
@@ -1634,6 +1785,8 @@ async function viewProperty(id, params) {
   const yrs = d.years, cur = d.year || (yrs[0] && yrs[0].year);
   const keys = [...new Set(yrs.flatMap(y => Object.keys(y.by)))];
   const rep = cur ? await api(`/api/properties/${id}/report?year=${cur}`).catch(() => null) : null;
+  S.propId = id; S.unitYear = cur || new Date().getFullYear();
+  setTimeout(() => unitsLoad(), 0);
   view().innerHTML = `<div class="toolbar"><a href="#/properties" class="small">‹ Properties</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(p.name)}</h2>${p.address ? `<span class="muted">${esc(p.address)}</span>` : ""}
       <span class="right row"><button class="sm" data-act="propEdit">Edit</button>
@@ -1643,6 +1796,7 @@ async function viewProperty(id, params) {
     ${yrs.length ? `<div class="card proptot"><h3 style="margin-top:0">Amounts found on documents, by year</h3><div class="tablewrap"><table class="small"><tr><th>Year</th>${keys.map(k => `<th class="num">${esc(d.labels[k])}</th>`).join("")}<th class="num">All</th><th></th></tr>
       ${yrs.map(y => `<tr class="${y.year === d.year ? "on" : ""}"><td><a href="#/properties/${id}?year=${y.year}">${y.year}</a></td>${keys.map(k => `<td class="num">${y.by[k] ? money(y.by[k]) : ""}</td>`).join("")}<td class="num"><b>${money(y.total)}</b></td><td class="muted">${y.n} doc${y.n === 1 ? "" : "s"}</td></tr>`).join("")}</table></div>
       <div class="small muted" style="margin-top:6px">These add up every amount the AI read off a document, income and spending alike, so check them before you rely on them.</div></div>` : ""}
+    <div id="unitbox"></div>
     ${rep ? repHTML(rep, id) : ""}
     ${d.upcoming.length ? `<h3>Coming up</h3><div class="list">${d.upcoming.map(dlRow).join("")}</div>` : ""}
     <div class="toolbar" style="margin-top:18px"><h3 style="margin:0">${d.year ? `Documents from ${d.year}` : "All documents"}</h3>
@@ -1653,6 +1807,38 @@ async function viewProperty(id, params) {
         ${b.n > b.items.length ? `<div class="muted small">…and ${b.n - b.items.length} more</div>` : ""}</div></details>`).join("")
       : `<div class="empty">No documents found yet. Check the folders and words in Edit.</div>`}`;
   S.prop = p;
+}
+
+// ---------------------------------------------------------------- leases and rent roll
+async function unitsLoad() {
+  const box = $("#unitbox"); if (!box) return;
+  const d = await api(`/api/properties/${S.propId}/units?year=${S.unitYear}`); S.units = d;
+  const M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], roll = d.rent_roll;
+  const row = (label, arr) => `<tr><td>${esc(label)}</td>${arr.map(v => `<td class="num ${v ? "" : "muted"}">${v ? money(v).replace(".00", "") : "–"}</td>`).join("")}<td class="num"><b>${money(arr.reduce((a, b) => a + b, 0)).replace(".00", "")}</b></td></tr>`;
+  box.innerHTML = `<div class="card proprep"><div class="row"><h3 style="margin:0" class="grow">Units and leases</h3>
+      ${canManage() ? `<button class="sm" data-act="unitFind">Find leases</button><button class="sm primary" data-act="unitNew">${icon("plus")} Add unit</button>` : ""}</div>
+    ${d.units.length ? `<div class="list" style="margin-top:10px">${d.units.map(u => `<div class="it" ${canManage() ? `data-act="unitEdit" data-id="${u.id}"` : ""}><div class="grow"><div class="name">${esc(u.name)}${u.tenant ? ` <span class="muted">· ${esc(u.tenant)}</span>` : ""}</div>
+      <div class="path">${[u.rent != null ? money(u.rent) + "/month" : "", u.lease_start && u.lease_end ? `${fmtDate(u.lease_start + "T00:00:00")} to ${fmtDate(u.lease_end + "T00:00:00")}` : u.lease_end ? `until ${fmtDate(u.lease_end + "T00:00:00")}` : "no lease dates", u.deposit != null ? `deposit ${money(u.deposit)}` : ""].filter(Boolean).join(" · ")}</div>
+      ${u.ending ? `<div class="chips" style="margin-top:4px"><span class="chip due ${u.days_left <= 30 ? "over" : ""}">lease ends in ${u.days_left} days</span></div>` : u.days_left != null && u.days_left < 0 ? `<div class="chips" style="margin-top:4px"><span class="chip">lease ended; month to month?</span></div>` : ""}</div>
+      ${u.lease_item_id ? `<a class="small" href="javascript:void 0" data-act="open" data-id="${u.lease_item_id}">Lease</a>` : ""}</div>`).join("")}</div>
+      <div class="small muted" style="margin:6px 0">Rent due each month: <b>${money(d.monthly_rent)}</b>. Leases ending within 60 days show in Coming up and send an alert.</div>` :
+      `<p class="small muted">Add each unit with its tenant, rent and lease dates, or let OneNAS find the leases in this property's folders.</p>`}
+    <div id="unitform"></div>
+    ${roll.total ? `<h4 style="margin:14px 0 6px">Rent received in ${roll.year}</h4><div class="tablewrap"><table class="small rentroll"><tr class="muted"><td></td>${M.map(m => `<td class="num">${m}</td>`).join("")}<td class="num">Year</td></tr>
+      ${d.units.map(u => row(u.name, roll.units[u.id] || Array(12).fill(0))).join("")}${roll.other.some(v => v) ? row(d.units.length ? "Not matched to a unit" : "Rent", roll.other) : ""}</table></div>
+      <div class="small muted">From documents sorted as rent received. A document counts for a unit when its title or name has the unit's name or the tenant's.</div>` : ""}</div>`;
+}
+function unitForm(u, fromLease) {
+  const f = $("#unitform"); if (!f) return; u = u || {};
+  const v = k => esc(u[k] ?? "");
+  f.innerHTML = `<div class="card" style="padding:14px;margin-top:10px"><div class="grid2"><div class="field"><label>Unit</label><input id="unName" value="${v("name")}" placeholder="Unit A, Upstairs, 412 Oak St"></div>
+      <div class="field"><label>Tenant(s)</label><input id="unTenant" value="${v("tenant")}"></div></div>
+    <div class="grid2"><div class="field"><label>Rent per month</label><input id="unRent" inputmode="decimal" value="${v("rent")}"></div><div class="field"><label>Deposit</label><input id="unDep" inputmode="decimal" value="${v("deposit")}"></div></div>
+    <div class="grid2"><div class="field"><label>Lease starts</label><input id="unStart" type="date" value="${v("lease_start")}"></div><div class="field"><label>Lease ends</label><input id="unEnd" type="date" value="${v("lease_end")}"></div></div>
+    <div class="field"><label>Notes</label><input id="unNotes" value="${v("notes")}"></div>${fromLease ? `<div class="small muted">From ${esc(u.document || "the lease")}: check each field against it.</div>` : ""}
+    <div class="row" style="margin-top:10px">${u.id ? `<button class="sm" data-act="unitDelete" data-id="${u.id}">Delete</button>` : ""}<span class="right row"><button class="sm" data-act="unitCancel">Cancel</button>
+      <button class="primary sm" data-act="unitSave" data-id="${u.id || ""}" data-lease="${u.lease_item_id || ""}">Save</button></span></div></div>`;
+  $("#unName").focus();
 }
 
 // Income and expenses by Schedule E line, for an accountant
@@ -1670,10 +1856,14 @@ function repHTML(r, id) {
 }
 
 // ---------------------------------------------------------------- coming up (deadlines)
-const dlRow = r => `<div class="it" data-act="open" data-id="${r.id}"><div class="tn">${thumbHTML(r)}</div>
+const dlRow = r => {
+  const act = r.id ? `data-act="open" data-id="${r.id}"` : r.source === "lease" ? `data-act="goto" data-to="#/properties/${r.property_id}"` : `data-act="goto" data-to="#/inventory"`;
+  const tn = r.id ? thumbHTML(r) : `<span class="tnicon">${icon(r.source === "lease" ? "house" : "box")}</span>`;
+  return `<div class="it" ${act}><div class="tn">${tn}</div>
   <div class="grow"><div class="name">${esc(r.title || r.name)}</div>
-  <div class="path">${[r.doc_type, r.correspondent, r.amount != null ? money(r.amount) : ""].filter(Boolean).map(esc).join(" · ")}</div>
-  <div class="chips" style="margin-top:6px">${dueChip(r.expires)}<span class="chip lock">${fmtDate(r.expires + "T00:00:00")}</span></div></div></div>`;
+  <div class="path">${[r.label, r.correspondent, r.amount != null ? money(r.amount) : ""].filter(Boolean).map(esc).join(" · ")}</div>
+  <div class="chips" style="margin-top:6px">${dueChip(r.expires)}<span class="chip lock">${fmtDate(r.expires + "T00:00:00")}</span>${r.warn_days > 7 && r.days_left > 0 ? `<span class="chip">reminds you ${r.warn_days} days ahead</span>` : ""}</div></div></div>`;
+};
 // A month calendar of the dates found in documents. It shows even before there are any.
 function calendarHTML(events) {
   const now = new Date(), c = S.cal || (S.cal = { y: now.getFullYear(), m: now.getMonth() });
@@ -1700,14 +1890,14 @@ function calendarHTML(events) {
 async function viewDeadlines(params) {
   const days = Number(params.days || 120);
   const [rows, cal] = await Promise.all([api("/api/deadlines?days=" + days), api("/api/deadlines?days=730&past=365")]);
-  rows.forEach(r => S.byId.set(r.id, r)); cal.forEach(r => S.byId.set(r.id, r));
+  rows.forEach(r => r.id && S.byId.set(r.id, r)); cal.forEach(r => r.id && S.byId.set(r.id, r));
   S.calEvents = cal;
   const groups = [["Ended or overdue", r => r.days_left < 0], ["Next 30 days", r => r.days_left >= 0 && r.days_left <= 30],
     ["31–90 days", r => r.days_left > 30 && r.days_left <= 90], ["Later", r => r.days_left > 90]];
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
       <select data-act="ddays" aria-label="Range">${[60, 120, 365].map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>
       <button class="sm right" data-act="calSub">${icon("cal")} Add to my calendar</button></div>
-    <p class="muted small">Lease ends, renewals, due dates and warranties found in your documents. Fix any date in the file's preview.</p>
+    <p class="muted small">Passports, licenses, registrations, policies, warranties, leases and bills: dates from your documents, your home inventory and your leases. Each kind reminds you in time for it (a passport 6 months ahead, a warranty a month). Fix a document's date in its preview.</p>
     <div id="calbox">${calendarHTML(cal)}</div>
     ${rows.length ? groups.map(([label, f]) => { const g = rows.filter(f); return g.length ? `<h3>${label}</h3><div class="list">${g.map(dlRow).join("")}</div>` : ""; }).join("")
       : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents; on the Status page you can queue older documents for key details.</div>`}`;
@@ -1845,7 +2035,8 @@ const WZ = {
       ${(S.st.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to skip it:</div><div class="chips">${S.st.top_folders.map(f => `<button class="chip" data-act="addExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
     <p class="small muted" style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
     <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
-      <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>`,
+      <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>
+    <div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>`,
   inbox: () => inboxHTML(),
   alerts: () => alertsHTML(),
   connect: () => connectHTML(),
@@ -1982,7 +2173,12 @@ function alertsHTML() {
     <div class="grid2"><div class="field"><label>Daily summary at (hour, 0–23, NAS time)</label><input type="number" min="0" max="23" data-k="notify_digest_hour" data-num="1" value="${V("notify_digest_hour") ?? 8}"></div>
       <div class="field"><label>"Coming due" means within (days)</label><input type="number" min="1" max="90" data-k="notify_due_days" data-num="1" value="${V("notify_due_days") ?? 7}"></div></div>
     <div class="field"><label>Address you open OneNAS at (for tap-to-open links)</label><input data-k="onenas_url" value="${esc(V("onenas_url") || "")}" placeholder="${esc(location.origin)}"></div>
-    <div class="row wrap"><button data-act="notifyTest">Send a test</button><span id="ntMsg" class="small">${S.conn && S.conn.notify_error ? `<span class="err">Last error: ${esc(S.conn.notify_error)}</span>` : ""}</span></div>`;
+    <div class="row wrap"><button data-act="notifyTest">Send a test</button><span id="ntMsg" class="small">${S.conn && S.conn.notify_error ? `<span class="err">Last error: ${esc(S.conn.notify_error)}</span>` : ""}</span></div>
+    <h4 style="margin:22px 0 6px">Weekly email</h4>
+    <p class="small muted" style="margin-top:0">Monday morning: new files, what got filed, what's waiting in Review, what's coming up in the next two weeks, backups, drives and free space. It's sent with the email account in Settings → Security → Password reset by email.</p>
+    <label class="row" style="gap:8px"><input type="checkbox" data-k="weekly_email" ${V("weekly_email") ? "checked" : ""}> Send me the weekly email</label>
+    <div class="field" style="margin-top:8px"><label>Send it to</label><input data-k="weekly_email_to" type="email" value="${esc(V("weekly_email_to") || "")}" placeholder="Leave blank for the recovery address"></div>
+    <div class="row wrap"><button class="sm" data-act="weeklyPreview">Preview</button><button class="sm" data-act="weeklySend">Send one now</button></div><pre id="wkPrev" class="small wkprev" hidden></pre>`;
 }
 function copyBox(id, text, rotate) {
   return `<div class="copybox"><input readonly id="${id}" value="${esc(text)}" onclick="this.select()"><button class="sm" data-act="copyText" data-t="${id}">Copy</button>${rotate ? `<button class="sm ghost" data-act="rotate" data-which="${rotate}" title="Make a new private link; the old one stops working">New link</button>` : ""}</div>`;
@@ -2440,6 +2636,86 @@ const A = {
     await api("/api/me/password", { method: "POST", body: { current_password: $("#mp0").value, password: $("#mp1").value } });
     ["#mp0", "#mp1", "#mp2"].forEach(k => { $(k).value = ""; }); toast("Password changed. Your other browsers are signed out.", 4000);
   }),
+  goto: el => { location.hash = el.dataset.to; },
+  unitNew: () => unitForm(null),
+  unitEdit: el => unitForm(S.units.units.find(u => u.id === Number(el.dataset.id))),
+  unitCancel: () => { $("#unitform").innerHTML = ""; },
+  unitSave: el => guard(async () => {
+    const body = { name: $("#unName").value, tenant: $("#unTenant").value, rent: $("#unRent").value, deposit: $("#unDep").value,
+      lease_start: $("#unStart").value || null, lease_end: $("#unEnd").value || null, notes: $("#unNotes").value, ...(el.dataset.lease ? { lease_item_id: Number(el.dataset.lease) } : {}) };
+    if (el.dataset.id) await api(`/api/units/${el.dataset.id}`, { method: "PUT", body }); else await api(`/api/properties/${S.propId}/units`, { method: "POST", body });
+    toast("Saved"); unitsLoad(); }),
+  unitDelete: el => guard(async () => { if (!confirm("Delete this unit? The lease and rent documents stay where they are.")) return; await api(`/api/units/${el.dataset.id}`, { method: "DELETE" }); unitsLoad(); }),
+  unitFind: el => guard(async () => { el.disabled = true; el.textContent = "Reading leases…";
+    try { const r = await api(`/api/properties/${S.propId}/units/find`, { method: "POST" }); S.unitSug = r.suggestions;
+      $("#unitform").innerHTML = r.suggestions.length ? `<div class="card" style="padding:12px;margin-top:10px"><b class="small">Found ${r.suggestions.length} lease${r.suggestions.length === 1 ? "" : "s"}${r.used_ai ? "" : " (set up the AI to read tenants and rent off them too)"}</b>
+        <div class="list">${r.suggestions.map((x, i) => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.tenant ? ` · ${esc(x.tenant)}` : ""}</div><div class="path">${esc(x.document)}${x.lease_end ? ` · ends ${x.lease_end}` : ""}${x.rent ? ` · ${money(x.rent)}` : ""}</div></div>
+        <button class="sm" data-act="unitUse" data-i="${i}">Check and add</button></div>`).join("")}</div></div>` : `<div class="small muted" style="margin-top:8px">No new leases found in this property's folders.</div>`;
+    } finally { el.disabled = false; el.textContent = "Find leases"; } }),
+  unitUse: el => unitForm({ ...S.unitSug[Number(el.dataset.i)], id: null }, true),
+  weeklyPreview: () => guard(async () => { const r = await api("/api/weekly/preview"); const p = $("#wkPrev"); p.textContent = r.text; p.hidden = false; }),
+  weeklySend: () => guard(async () => { await api("/api/weekly/send", { method: "POST" }); toast("Sent. Check your inbox (and spam)."); }),
+  askAll: () => { S.askFolder = ""; S.chat = []; go("ask"); },
+  askPick: () => guard(async () => { const f = await pickFolder("Ask about which folder?"); if (f === null || f === "") return; go("ask", { folder: f }); }),
+  trPick: (el, e) => { e.stopPropagation(); const i = Number(el.dataset.i); el.checked ? S.trashSel.add(i) : S.trashSel.delete(i); trButtons(); },
+  trRestore: (el, e) => guard(async () => { e.preventDefault(); const r = await api("/api/trash/restore", { method: "POST", body: { paths: [S.trash[Number(el.dataset.i)].path] } }); toast(`Put back in ${r.paths[0]}`, 3500); viewTrash(); }),
+  trRestoreSel: () => guard(async () => { const r = await api("/api/trash/restore", { method: "POST", body: { paths: trPaths() } }); toast(`Put back ${r.restored}`); viewTrash(); }),
+  trDelSel: () => guard(async () => { const n = S.trashSel.size; if (!confirm(`Delete ${n} item${n === 1 ? "" : "s"} for good? This can't be undone.`)) return;
+    const r = await api("/api/trash/delete", { method: "POST", body: { paths: trPaths() } }); toast(`Deleted ${r.deleted} (${fmtBytes(r.bytes)})`); viewTrash(); }),
+  trEmpty: () => guard(async () => { if (!confirm(`Empty the Trash? Everything in it (${S.trash.length} item${S.trash.length === 1 ? "" : "s"}) is deleted for good. This can't be undone.`)) return;
+    const r = await api("/api/trash/delete", { method: "POST", body: { all: true } }); toast(`Emptied: ${fmtBytes(r.bytes)} freed`); viewTrash(); }),
+  invNew: () => invForm(null),
+  invEdit: el => invForm(S.inv.items.find(i => i.id === Number(el.dataset.id))),
+  invCancel: () => { $("#invform").innerHTML = ""; },
+  ivUnlink: el => { S.ivFiles = S.ivFiles.filter(i => i !== Number(el.dataset.id)); el.closest(".chip").remove(); },
+  ivFindGo: () => guard(async () => { const q = $("#ivFind").value.trim(); if (!q) return; const r = await api(`/api/search?q=${encodeURIComponent(q)}&limit=8`);
+    $("#ivHits").innerHTML = r.results.map(x => `<a class="it" href="javascript:void 0" data-act="ivLink" data-id="${x.id}" data-name="${esc(x.title || x.name)}"><div class="grow"><div class="name">${esc(x.title || x.name)}</div><div class="path">${esc(x.path)}</div></div><span class="small">Link</span></a>`).join("") || `<div class="muted small">Nothing found.</div>`; }),
+  ivLink: el => { const id = Number(el.dataset.id); if (!S.ivFiles.includes(id)) { S.ivFiles.push(id); $("#ivFiles").insertAdjacentHTML("beforeend", `<span class="chip">${esc(el.dataset.name)} <a href="javascript:void 0" data-act="ivUnlink" data-id="${id}">✕</a></span>`); } el.remove(); },
+  invSave: el => guard(async () => {
+    const body = { name: $("#ivName").value, category: $("#ivCat").value, brand: $("#ivBrand").value, model: $("#ivModel").value, serial: $("#ivSerial").value, room: $("#ivRoom").value,
+      purchased: $("#ivBought").value || null, price: $("#ivPrice").value, warranty_until: $("#ivWarr").value || null, notes: $("#ivNotes").value, files: S.ivFiles };
+    if (el.dataset.id) await api(`/api/inventory/${el.dataset.id}`, { method: "PUT", body }); else await api("/api/inventory", { method: "POST", body });
+    toast("Saved"); viewInventory(); }),
+  invDelete: el => guard(async () => { if (!confirm("Remove this from the inventory? Its files stay where they are.")) return; await api(`/api/inventory/${el.dataset.id}`, { method: "DELETE" }); viewInventory(); }),
+  simPick: el => { const g = S.sim[Number(el.dataset.g)]; g.best = Number(el.value); el.closest(".simrow").querySelectorAll(".simph").forEach(x => x.classList.toggle("best", x.querySelector("input").checked)); },
+  simKeep: el => guard(async () => { const g = S.sim[Number(el.dataset.g)], rm = g.photos.map(p => p.id).filter(i => i !== g.best);
+    const r = await api("/api/similar/keep", { method: "POST", body: { keep: g.best, remove: rm } }); toast(`Kept one; ${r.trashed} in the Trash`); el.closest(".simg").remove(); }),
+  simSkip: el => { el.closest(".simg").remove(); },
+  folderMenu: (el, e) => {
+    e.stopPropagation(); document.querySelector(".popmenu")?.remove();
+    const p = el.dataset.path, lk = !!el.dataset.locked, m = document.createElement("div"); m.className = "popmenu card";
+    m.innerHTML = [lk ? "" : `<button data-act="fsRenameFolder" data-path="${esc(p)}">Rename</button>`, lk ? "" : `<button data-act="fsMoveFolder" data-path="${esc(p)}">Move to…</button>`,
+      lk || !canShare() ? "" : `<button data-act="shareFolder" data-path="${esc(p)}">Share</button>`, lk ? "" : `<button data-act="askHere" data-path="${esc(p)}">Ask about it</button>`,
+      meRole() === "owner" ? (lk ? `<button data-act="unlockFolder" data-path="${esc(p)}">Stop locking</button>` : `<button data-act="lockFolder" data-path="${esc(p)}">Lock folder…</button>`) : "",
+      lk ? "" : `<button data-act="fsTrashFolder" data-path="${esc(p)}">Delete</button>`].join("");
+    const b = el.getBoundingClientRect(); m.style.cssText = `position:fixed;top:${b.bottom + 4}px;left:${Math.min(b.left, innerWidth - 200)}px;z-index:60`;
+    document.body.appendChild(m); setTimeout(() => addEventListener("click", () => m.remove(), { once: true }), 0);
+  },
+  fsNewFolder: () => guard(async () => { const n = prompt("Name the new folder"); if (!n || !n.trim()) return;
+    await api("/api/fs/folder", { method: "POST", body: { path: S.browsePath || "", name: n.trim() } }); render(); }),
+  fsUpload: () => { const i = $("#fsFiles"); i.onchange = () => { const fs = [...i.files]; i.value = ""; if (fs.length) uploadFiles(fs, S.browsePath || ""); }; i.click(); },
+  fsRenameItem: el => guard(async () => { const n = prompt("Rename to", el.dataset.name); if (!n || n.trim() === el.dataset.name) return;
+    await api("/api/fs/rename", { method: "POST", body: { item_id: Number(el.dataset.id), name: n.trim() } }); toast("Renamed. Undo it from History."); closePreview(); render(); }),
+  fsRenameFolder: el => guard(async () => { const old = el.dataset.path.split("/").pop(), n = prompt("Rename the folder to", old); if (!n || n.trim() === old) return;
+    await api("/api/fs/rename", { method: "POST", body: { path: el.dataset.path, name: n.trim() } }); render(); }),
+  fsMoveFolder: el => guard(async () => { const to = await pickFolder(`Move ${el.dataset.path.split("/").pop()} to…`); if (to === null) return;
+    const r = await api("/api/fs/move", { method: "POST", body: { folders: [el.dataset.path], to } }); toast(r.errors.length ? r.errors[0] : "Moved"); render(); }),
+  fsMoveSel: () => guard(async () => { const to = await pickFolder(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to…`, S.browsePath || ""); if (to === null) return;
+    const r = await api("/api/fs/move", { method: "POST", body: { item_ids: [...S.sel], to } }); toast(`Moved ${r.moved}${r.errors.length ? `; ${r.errors.length} couldn't move` : ""}. Undo it from History.`, 4000); S.sel.clear(); updateBulk(); render(); }),
+  fsTrashItem: el => guard(async () => { if (!confirm("Move this file to the Trash? You can put it back from the Trash.")) return;
+    await api("/api/fs/trash", { method: "POST", body: { item_ids: [Number(el.dataset.id)] } }); toast("In the Trash"); closePreview(); render(); }),
+  fsTrashSel: () => guard(async () => { if (!confirm(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to the Trash? You can put them back from the Trash.`)) return;
+    const r = await api("/api/fs/trash", { method: "POST", body: { item_ids: [...S.sel] } }); toast(`${r.trashed} in the Trash`); S.sel.clear(); updateBulk(); render(); }),
+  fsTrashFolder: el => guard(async () => { if (!confirm(`Move the folder ${el.dataset.path} and everything in it to the Trash? You can put it back from the Trash.`)) return;
+    const r = await api("/api/fs/trash", { method: "POST", body: { folders: [el.dataset.path] } }); toast(r.errors.length ? r.errors[0] : "In the Trash"); render(); }),
+  askHere: el => go("ask", { folder: el.dataset.path }),
+  lockFolder: el => guard(async () => {
+    if (!confirm(`Lock ${el.dataset.path}?\n\nOneNAS will forget everything it indexed inside it (it won't be in search, Ask, Home or alerts), turn off its share links, and ask for your password to open it. The files themselves don't change.`)) return;
+    const r = await api("/api/locked", { method: "POST", body: { path: el.dataset.path } }); S.locked = r.folders; toast(`Locked. OneNAS forgot ${r.forgot} indexed file${r.forgot === 1 ? "" : "s"} inside.`, 4500); render(); }),
+  unlockFolder: el => guard(async () => { const pw = askPassword(`Stop locking ${el.dataset.path}? OneNAS will index it again.`); if (!pw) return;
+    const r = await api("/api/locked/remove", { method: "POST", body: { path: el.dataset.path, password: pw } }); S.locked = r.folders; render(); }),
+  lockClose: () => guard(async () => { await api("/api/locked/close", { method: "POST" }); render(); }),
+  invFrom: el => guard(async () => { const pre = await api(`/api/inventory/from/${el.dataset.id}`); closePreview(); S.invDraft = pre; go("inventory"); }),
   shareItem: el => shareDialog({ item_id: Number(el.dataset.id), label: el.dataset.name }),
   shareFolder: el => shareDialog({ path: el.dataset.path, label: el.dataset.path.split("/").pop() }),
   shMake: () => guard(async () => {
@@ -2693,6 +2969,7 @@ document.addEventListener("change", e => {
   if ((el.id === "scanCam" || el.id === "scanPick") && el.files.length) { const fs = [...el.files]; el.value = ""; guard(() => scanUpload(fs)); }
   if (el.id === "scanName" && S.scan) S.scan.name = el.value;
   if (el.id === "scanColor" && S.scan) S.scan.color = el.value === "1";
+  if (act === "taxYear") go("taxes", { year: el.value });
   if (act === "offKind") { S.st.values.offsite_kind = el.value; const b = $("#offbox"); if (b) b.outerHTML = offsiteHTML(); }
   if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
   if (el.id === "cfgFile" && el.files[0]) {
@@ -2830,6 +3107,7 @@ window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop
 (async () => {
   applyTheme();   // also moves an older saved theme to the new accent colors
   S.cfg = await api("/api/config").catch(() => S.cfg);
+  if (meRole() === "owner") S.locked = await api("/api/locked").then(v => v.folders).catch(() => []);
   loadSaved(); refreshPending(); renderSideFoot();   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();
   setInterval(refreshPending, 60000);

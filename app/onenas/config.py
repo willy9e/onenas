@@ -146,6 +146,9 @@ OCR_INBOX = env("OCR_INBOX", "true").lower() == "true"    # make scans in the in
 OCR_LANG = env("OCR_LANG", "eng")
 # Sending email (password reset codes and notices). Blank user/password fall back to the
 # email-import account above, so one Gmail app password can do both.
+TRASH_DAYS = int(env("TRASH_DAYS", "30") or 30)   # empty the Trash of things older than this; 0 = never
+WEEKLY_EMAIL = env("WEEKLY_EMAIL", "false").lower() == "true"
+WEEKLY_EMAIL_TO = env("WEEKLY_EMAIL_TO", "")       # blank: the recovery address
 SMTP_HOST = env("SMTP_HOST", "")
 SMTP_PORT = int(env("SMTP_PORT", "587") or 587)
 SMTP_USER = env("SMTP_USER", "")
@@ -288,6 +291,9 @@ SETTINGS = {
     "auto_file_min": ("AUTO_FILE_MIN", lambda v: min(1.0, max(0.5, float(v))), False),
     "ocr_inbox": ("OCR_INBOX", _bool, False),
     "ocr_lang": ("OCR_LANG", lambda v: "+".join(p for p in str(v or "eng").replace(",", "+").split("+") if p.strip().isalpha()) or "eng", False),
+    "trash_days": ("TRASH_DAYS", lambda v: min(3650, max(0, int(v if v not in (None, "") else 30))), False),
+    "weekly_email": ("WEEKLY_EMAIL", _bool, False),
+    "weekly_email_to": ("WEEKLY_EMAIL_TO", lambda v: str(v or "").strip()[:200], False),
     "smtp_host": ("SMTP_HOST", lambda v: _host(v), False),
     "smtp_port": ("SMTP_PORT", lambda v: min(65535, max(1, int(v or 587))), False),
     "smtp_user": ("SMTP_USER", lambda v: str(v or "").strip()[:200], False),

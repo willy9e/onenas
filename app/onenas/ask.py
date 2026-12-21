@@ -21,8 +21,16 @@ COLS = ("id, path, name, title, doc_type, correspondent, amount, doc_date, expir
         "summary, category")
 
 
-def retrieve(c, q, k=6):
-    """Hybrid keyword + semantic retrieval; returns rows with text."""
+def _in(folder):
+    """SQL limiting to one folder (and below), or nothing."""
+    if not folder:
+        return "", []
+    return " AND path LIKE %s", [folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"]
+
+
+def retrieve(c, q, k=6, folder=None):
+    """Hybrid keyword + semantic retrieval; returns rows with text. folder: only inside it."""
+    fw, fp = _in(folder)
     # Questions are full sentences: match ANY meaningful word and let ranking favour files
     # that match more of them (an AND query would fail on words like "much" or "when").
     terms = list(dict.fromkeys(t.lower() for t in re.findall(r"[A-Za-z0-9]{3,}", q)))[:30]
@@ -30,14 +38,14 @@ def retrieve(c, q, k=6):
     if terms:
         kw = c.execute(
             f"""SELECT {COLS} FROM items, to_tsquery('english', %s) query
-                WHERE tsv @@ query OR meta_tsv @@ query
+                WHERE (tsv @@ query OR meta_tsv @@ query){fw}
                 ORDER BY ts_rank_cd(tsv, query) + 2 * ts_rank_cd(meta_tsv, query) DESC LIMIT 20""",
-            (" | ".join(terms),)).fetchall()
+            (" | ".join(terms), *fp)).fetchall()
     sem = []
     try:
         vec = str(ai.embed(q, kind="query"))
-        sem = c.execute(f"SELECT {COLS} FROM items WHERE embedding IS NOT NULL "
-                        "ORDER BY embedding <=> %s::vector LIMIT 20", (vec,)).fetchall()
+        sem = c.execute(f"SELECT {COLS} FROM items WHERE embedding IS NOT NULL{fw} "
+                        "ORDER BY embedding <=> %s::vector LIMIT 20", (*fp, vec)).fetchall()
     except ai.OllamaDown:
         raise
     scores, rows = {}, {}
@@ -60,8 +68,9 @@ cost costs what was were is are been this last year years so far expense expense
 overall since from between and or with get got have has had there their be by per each month months""".split())
 
 
-def totals(c, q):
-    """Total of the amounts on documents matching a "how much" question, or None."""
+def totals(c, q, folder=None):
+    """Total of the amounts on documents matching a "how much" question, or None. Asked about one
+    folder, the folder's own name ("Gastonia") isn't needed in the documents."""
     if not TOTAL_Q.search(q):
         return None
     years = {int(y) for y in re.findall(r"\b(19[9]\d|20\d\d|21\d\d)\b", q)}
@@ -71,13 +80,20 @@ def totals(c, q):
         years.add(date.today().year)
     years = sorted(years)
     words = [w for w in re.findall(r"[a-z0-9]{3,}", q.lower()) if w not in STOP and not re.fullmatch(r"\d{4}", w)]
+    if folder:
+        fold = {w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", folder)}
+        words = [w for w in words if w not in fold]
     words = list(dict.fromkeys(words))[:6]
-    if not words:
+    if not words and not folder:
         return None
-    query = " & ".join(words)
-    sql = f"""SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items, to_tsquery('english', %s) query
-              WHERE amount IS NOT NULL AND (tsv @@ query OR meta_tsv @@ query)"""
-    params = [query]
+    fw, fp = _in(folder)
+    if words:
+        sql = f"""SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items, to_tsquery('english', %s) query
+                  WHERE amount IS NOT NULL AND (tsv @@ query OR meta_tsv @@ query){fw}"""
+        params = [" & ".join(words), *fp]
+    else:                                     # "how much did I spend?" about a folder: all of it
+        sql = f"SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items WHERE amount IS NOT NULL{fw}"
+        params = list(fp)
     if years:
         sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
         params.append(years)
@@ -122,6 +138,8 @@ def ask(body: dict = Body(...)):
     if not msgs or msgs[-1]["role"] != "user" or not str(msgs[-1].get("content", "")).strip():
         raise HTTPException(400, "ask a question")
     q = str(msgs[-1]["content"])[:1000]
+    from . import organize
+    folder = organize.safe_rel(str(body.get("folder") or "").strip("/")) or None
     # Use the conversation so follow-ups ("and the year before?") still retrieve well
     search_q = " ".join(str(m["content"]) for m in msgs if m["role"] == "user")[-600:]
 
@@ -129,8 +147,8 @@ def ask(body: dict = Body(...)):
         try:
             with db.connect() as c:
                 config.refresh(c)
-                src = retrieve(c, search_q)
-                tot = totals(c, q)
+                src = retrieve(c, search_q, folder=folder)
+                tot = totals(c, q, folder)
         except ai.OllamaDown:
             yield json.dumps({"error": "The AI (Ollama) isn't reachable right now."}) + "\n"
             return
@@ -153,7 +171,7 @@ def ask(body: dict = Body(...)):
                 "items": [{"id": r["id"], "title": r["title"] or r["name"], "amount": r["amount"], "date": r["d"], "n": num.get(r["id"])}
                           for r in tot["rows"][:40]]}}, default=str) + "\n"
         if not src:
-            yield json.dumps({"t": "I couldn't find any indexed files about that yet."}) + "\n"
+            yield json.dumps({"t": f"I couldn't find any indexed files about that{' in ' + folder if folder else ''} yet."}) + "\n"
             return
         context = "\n\n".join(_fmt(i + 1, r, search_q) for i, r in enumerate(src))
         if tot:
@@ -192,14 +210,7 @@ def ask(body: dict = Body(...)):
 
 @router.get("/api/deadlines")
 def deadlines(days: int = Query(120, ge=0, le=3650), past: int = Query(60, ge=0, le=3650)):
+    """Dated things from documents, home inventory warranties and leases (see expiry.py)."""
+    from . import expiry
     with db.connect() as c:
-        rows = c.execute(
-            """SELECT id, path, name, title, doc_type, correspondent, amount, doc_date, expires,
-                      category, ext, kind
-               FROM items WHERE expires IS NOT NULL
-                 AND expires BETWEEN current_date - %s::int AND current_date + %s::int
-               ORDER BY expires""", (past, days)).fetchall()
-    today = date.today()
-    for r in rows:
-        r["days_left"] = (r["expires"] - today).days
-    return rows
+        return expiry.upcoming(c, days, past)

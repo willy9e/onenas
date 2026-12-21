@@ -124,6 +124,9 @@ def alerts(conn):
             out.append(("A backup didn't restore", v.get("message") or "See Status → Backups.", "#/status", "backup", "high"))
     if "signin" in ev:
         out += signin_alerts(conn)
+    if "due" in ev:
+        from . import expiry
+        out += expiry.alerts(conn)
     out += watch_alerts(conn)
     if "update" in ev:
         latest = db.get_state(conn, "update_latest") or ""
@@ -251,3 +254,80 @@ def run(conn, now=None):
     if sent:
         db.set_state(conn, "notify_error", "")
     return sent
+
+
+# ---------------------------------------------------------------- the weekly email
+def _size(n):
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def weekly_text(conn):
+    """The week in OneNAS, as plain text: new files, what got filed, what's waiting, coming up,
+    backups and drives."""
+    from . import backups, expiry, offsite
+    L = []
+    new = conn.execute("SELECT count(*) AS n, coalesce(sum(size), 0) AS b FROM items WHERE added_at > now() - interval '7 days'").fetchone()
+    tops = conn.execute("""SELECT split_part(path, '/', 1) AS f, count(*) AS n FROM items WHERE added_at > now() - interval '7 days'
+                           GROUP BY 1 ORDER BY 2 DESC LIMIT 4""").fetchall()
+    L.append(f"New this week: {new['n']:,} file{'s' if new['n'] != 1 else ''} ({_size(new['b'])})"
+             + (" — " + ", ".join(f"{t['f']} {t['n']}" for t in tops) if tops and new["n"] else ""))
+    filed = conn.execute("SELECT count(*) AS n FROM moves WHERE moved_at > now() - interval '7 days' AND undone_at IS NULL AND suggestion_id IS NOT NULL").fetchone()["n"]
+    pending = conn.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
+    L.append(f"Filed: {filed}. Waiting in Review: {pending}.")
+    soon = [x for x in expiry.upcoming(conn, days=14, past=0)]
+    if soon:
+        L += ["", "Coming up in the next two weeks:"]
+        L += [f"  {x['expires']:%a %b %-d}  {x['label']}: {x['title'] or x['name']}" + (f" (${float(x['amount']):,.2f})" if x.get("amount") else "") for x in soon[:10]]
+        if len(soon) > 10:
+            L.append(f"  …and {len(soon) - 10} more")
+    L.append("")
+    try:
+        files = backups.listing()
+        L.append(f"Backups: newest {files[0]['day']} {files[0]['time']}, {len(files)} kept." if files else "Backups: none found yet. Check Settings → Backups.")
+    except Exception:
+        pass
+    try:
+        st = offsite.status(conn)
+        if offsite.configured() and st:
+            L.append(f"Off-site: {st.get('message', '')} ({st.get('state')}).")
+    except Exception:
+        pass
+    try:
+        from . import health
+        bad = [d for d in health.info().get("drives", []) if d.get("status") in ("warn", "fail")]
+        L.append(f"Drives: {len(bad)} need attention." if bad else "Drives: all healthy.")
+    except Exception:
+        pass
+    try:
+        import shutil
+        du = shutil.disk_usage(config.DATA_ROOT)
+        L.append(f"Space: {_size(du.free)} free of {_size(du.total)}.")
+    except OSError:
+        pass
+    url = (config.ONENAS_URL or "").rstrip("/")
+    if url:
+        L += ["", f"Open OneNAS: {url}"]
+    return "\n".join(L)
+
+
+def weekly(conn, force=False, now=None):
+    """Monday morning (after 7, NAS time), once a week. Returns True if sent."""
+    from . import mailer, reset
+    if not (config.WEEKLY_EMAIL or force):
+        return False
+    to = config.WEEKLY_EMAIL_TO or reset.recovery_email(conn)
+    if not to or not mailer.ready():
+        if force:
+            raise mailer.SendError("Set an address for the weekly email, and set up sending email (Settings → Security)")
+        return False
+    now = now or datetime.now()
+    week = now.strftime("%G-W%V")
+    if not force and (now.weekday() != 0 or now.hour < 7 or db.get_state(conn, "weekly_sent") == week):
+        return False
+    mailer.send(to, f"OneNAS this week ({now:%b %-d})", weekly_text(conn))
+    if not force:
+        db.set_state(conn, "weekly_sent", week)
+    return True

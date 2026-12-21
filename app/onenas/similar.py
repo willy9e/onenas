@@ -1,0 +1,151 @@
+"""Similar photos: bursts and near-duplicates (the same shot a few times, an edited and an
+original copy, a screenshot of a photo), not just byte-identical files. Each photo gets a small
+fingerprint of what it looks like (a 64-bit difference hash) and a sharpness score. Photos taken
+within 10 minutes of each other whose fingerprints differ in at most 10 of 64 bits are grouped, as
+are identical fingerprints anywhere. In each group OneNAS suggests the best one to keep: the
+sharpest, and the bigger of two about as sharp.
+
+Nothing is removed unless you choose to; the others go to the Trash, where they can be put back.
+If Immich shows these photos from the NAS, it drops the ones moved to the Trash on its next scan."""
+import math
+import os
+
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+
+from . import activity, config, db, organize
+
+router = APIRouter()
+WINDOW = 10 * 60          # seconds
+MAX_BITS = 10
+BATCH = 150
+
+
+def fingerprint(path):
+    """(dhash as a signed 64-bit int, sharpness, width×height) or None."""
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageOps
+    try:
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except ImportError:
+            pass
+        im = Image.open(path)
+        w, h = im.size
+        im.draft("RGB", (1024, 1024))                      # JPEGs decode small: fast
+        im = ImageOps.exif_transpose(im).convert("L")
+        im.thumbnail((1024, 1024))
+    except Exception:
+        return None
+    small = np.asarray(im.resize((9, 8), Image.LANCZOS), dtype=np.int16)
+    bits = (small[:, 1:] > small[:, :-1]).flatten()
+    v = 0
+    for b in bits:
+        v = (v << 1) | int(b)
+    if v >= 1 << 63:
+        v -= 1 << 64                                        # fits Postgres BIGINT
+    g = np.asarray(im)
+    sharp = float(cv2.Laplacian(g, cv2.CV_64F).var())
+    return v, sharp, int(w * h)
+
+
+def compute_batch(conn, limit=BATCH):
+    """Fingerprint photos that don't have one yet. Returns how many were done."""
+    rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
+                           AND ext IN ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp', '.tif', '.tiff') ORDER BY id DESC LIMIT %s""",
+                        (limit,)).fetchall()
+    for r in rows:
+        fp = fingerprint(os.path.join(config.DATA_ROOT, r["path"]))
+        if fp:
+            conn.execute("UPDATE items SET phash = %s, sharp = %s, px = %s WHERE id = %s", (*fp, r["id"]))
+        else:
+            conn.execute("UPDATE items SET phash = 0, sharp = -1 WHERE id = %s", (r["id"],))     # can't read: don't retry
+    return len(rows)
+
+
+def _bits(a, b):
+    return bin((a ^ b) & ((1 << 64) - 1)).count("1")
+
+
+def groups(conn, limit=200):
+    rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash,
+                                  extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
+                                       THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
+                           FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
+                             AND path NOT LIKE '\_to\_delete/%%' ORDER BY t""").fetchall()
+    parent = {r["id"]: r["id"] for r in rows}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def join(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    start = 0
+    for i, r in enumerate(rows):                            # nearby in time and look alike
+        while rows[start]["t"] < r["t"] - WINDOW:
+            start += 1
+        for j in range(start, i):
+            o = rows[j]
+            if _bits(o["phash"], r["phash"]) <= MAX_BITS and o["hash"] != r["hash"]:
+                join(o["id"], r["id"])
+    same = {}
+    for r in rows:                                          # identical look, any time
+        same.setdefault(r["phash"], []).append(r)
+    for lst in same.values():
+        for o in lst[1:]:
+            if o["hash"] != lst[0]["hash"]:
+                join(lst[0]["id"], o["id"])
+    by = {}
+    for r in rows:
+        by.setdefault(find(r["id"]), []).append(r)
+    out = []
+    for g in by.values():
+        if len(g) < 2:
+            continue
+        best = max(g, key=score)
+        out.append({"best": best["id"], "photos": [{k: p[k] for k in ("id", "path", "name", "sharp", "px", "size")} for p in
+                                                   sorted(g, key=lambda p: -score(p))],
+                    "bytes_saved": sum(p["size"] or 0 for p in g if p["id"] != best["id"])})
+    out.sort(key=lambda g: -g["bytes_saved"])
+    return out[:limit], len(out)
+
+
+def score(p):
+    """Sharpness counts most; resolution breaks near-ties (log so a 4× bigger photo isn't 4× better)."""
+    return math.log1p(max(p["sharp"] or 0, 0)) + 0.35 * math.log1p((p["px"] or 0) / 1e6)
+
+
+@router.get("/api/similar")
+def similar(limit: int = Query(60, ge=1, le=500)):
+    with db.connect() as c:
+        g, total = groups(c, limit)
+        left = c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL").fetchone()["n"]
+    return {"groups": g, "total": total, "still_checking": left}
+
+
+@router.post("/api/similar/keep")
+def keep(request: Request, body: dict = Body(...)):
+    """{"keep": id, "remove": [ids]}: the others go to the Trash."""
+    remove = [int(i) for i in (body.get("remove") or [])][:200]
+    if int(body.get("keep") or 0) in remove:
+        raise HTTPException(400, "Can't keep and remove the same photo")
+    n = 0
+    with db.connect() as c:
+        for i in remove:
+            row = c.execute("SELECT path FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
+            if not row or config.in_library(row["path"]):
+                continue
+            try:
+                organize.quarantine(c, i)
+                n += 1
+            except organize.MoveError:
+                pass
+    activity.log("delete", f"Moved {n} similar photo{'s' if n != 1 else ''} to the Trash", request)
+    return {"trashed": n}

@@ -1,0 +1,397 @@
+"""Managing files from Browse (new folder, rename, move, upload, delete to Trash) and the Trash.
+
+Nothing here deletes straight away: "delete" moves into _to_delete/<original path>, the same place
+duplicates and undone conversions already go. The Trash lists what's there, puts things back where
+they were, and empties itself after Trash days (Settings → Rules; 0 keeps everything). Emptying
+by hand asks first. Every move is recorded, so History can undo it too."""
+import os
+import posixpath
+import shutil
+import tempfile
+import time
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+
+from . import accounts, activity, config, db, locked, organize
+
+router = APIRouter()
+TRASH = organize.QUARANTINE
+MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
+BAD_NAME = set('\\/:*?"<>|')
+
+
+def _root():
+    return os.path.realpath(config.DATA_ROOT)
+
+
+def _abs(rel):
+    """The real path of a relative one, refusing anything outside the NAS, in the Trash, or locked."""
+    rel = organize.safe_rel(rel or "")
+    if rel is None:
+        raise HTTPException(400, "That isn't a place inside OneNAS")
+    if rel == TRASH or rel.startswith(TRASH + "/"):
+        raise HTTPException(400, "Use the Trash page for things in the Trash")
+    accounts.check_path(rel)
+    full = os.path.realpath(os.path.join(_root(), rel)) if rel else _root()
+    if full != _root() and not full.startswith(_root() + os.sep):
+        raise HTTPException(400, "That isn't a place inside OneNAS")
+    return rel, full
+
+
+def _name(n):
+    n = str(n or "").strip()
+    if not n or n in (".", "..") or any(ch in BAD_NAME for ch in n) or len(n) > 200 or n.startswith(".onenas-"):
+        raise HTTPException(400, 'Names can\'t be empty or use \\ / : * ? " < > |')
+    return n
+
+
+def _guard(conn, rel):
+    if config.in_library(rel):
+        raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
+    if locked.is_locked(conn, rel):
+        raise HTTPException(400, "That's in a locked folder")
+
+
+def _rescan(conn):
+    db.set_state(conn, "scan_requested", "1")
+
+
+def _move_folder_rows(conn, old, new):
+    """Folder moved on disk: move its files in the index too, keeping their ids (and everything linked)."""
+    like = old.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+    conn.execute("UPDATE items SET path = %s || substr(path, %s), updated_at = now() WHERE path LIKE %s",
+                 (new, len(old) + 1, like))
+
+
+# ---------------------------------------------------------------- Browse
+@router.post("/api/fs/folder")
+def new_folder(request: Request, body: dict = Body(...)):
+    rel, full = _abs(body.get("path"))
+    name = _name(body.get("name"))
+    with db.connect() as c:
+        _guard(c, posixpath.join(rel, name))
+    dest = os.path.join(full, name)
+    if os.path.exists(dest):
+        raise HTTPException(409, "There's already something with that name here")
+    os.makedirs(dest)
+    activity.log("move", f"Made the folder {posixpath.join(rel, name)}", request)
+    return {"path": posixpath.join(rel, name)}
+
+
+@router.post("/api/fs/rename")
+def rename(request: Request, body: dict = Body(...)):
+    """{"item_id": n} for a file or {"path": folder} for a folder, and the new "name"."""
+    name = _name(body.get("name"))
+    with db.connect() as c:
+        if body.get("item_id") is not None:
+            it = c.execute("SELECT id, path FROM items WHERE id = %s", (int(body["item_id"]),)).fetchone()
+            if not it:
+                raise HTTPException(404, "no such file")
+            rel, _ = _abs(it["path"])
+            _guard(c, rel)
+            dst = posixpath.join(posixpath.dirname(rel), name)
+            if os.path.exists(os.path.join(_root(), dst)):
+                raise HTTPException(409, "There's already something with that name here")
+            final = organize._move(rel, dst)
+            c.execute("UPDATE items SET path = %s, name = %s, updated_at = now() WHERE id = %s", (final, os.path.basename(final), it["id"]))
+            c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (it["id"], rel, final))
+        else:
+            rel, full = _abs(body.get("path"))
+            if not rel or not os.path.isdir(full):
+                raise HTTPException(400, "Pick a folder")
+            _guard(c, rel)
+            final = posixpath.join(posixpath.dirname(rel), name)
+            if os.path.exists(os.path.join(_root(), final)):
+                raise HTTPException(409, "There's already something with that name here")
+            os.rename(full, os.path.join(_root(), final))
+            _move_folder_rows(c, rel, final)
+    activity.log("move", f"Renamed {rel} to {name}", request)
+    return {"path": final}
+
+
+@router.post("/api/fs/move")
+def move(request: Request, body: dict = Body(...)):
+    """{"item_ids": [...], "folders": [...], "to": folder}."""
+    to, to_full = _abs(body.get("to"))
+    if not os.path.isdir(to_full):
+        raise HTTPException(400, "Move into an existing folder")
+    ids = [int(i) for i in (body.get("item_ids") or [])][:5000]
+    folders = [str(f) for f in (body.get("folders") or [])][:200]
+    done, errors = 0, []
+    with db.connect() as c:
+        _guard(c, to)
+        for i in ids:
+            it = c.execute("SELECT id, path FROM items WHERE id = %s", (i,)).fetchone()
+            if not it:
+                continue
+            try:
+                rel, _ = _abs(it["path"])
+                _guard(c, rel)
+                if posixpath.dirname(rel) == to:
+                    continue
+                final = organize._move(rel, posixpath.join(to, posixpath.basename(rel)))
+                c.execute("UPDATE items SET path = %s, name = %s, updated_at = now() WHERE id = %s", (final, os.path.basename(final), i))
+                c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (i, rel, final))
+                done += 1
+            except (HTTPException, organize.MoveError, OSError) as e:
+                errors.append(f"{it['path']}: {getattr(e, 'detail', e)}")
+        for f in folders:
+            try:
+                rel, full = _abs(f)
+                _guard(c, rel)
+                if not rel or not os.path.isdir(full):
+                    continue
+                if to == rel or to.startswith(rel + "/"):
+                    raise HTTPException(400, "can't move a folder into itself")
+                dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)))
+                os.rename(full, dst)
+                _move_folder_rows(c, rel, os.path.relpath(dst, _root()))
+                done += 1
+            except (HTTPException, OSError) as e:
+                errors.append(f"{f}: {getattr(e, 'detail', e)}")
+        _rescan(c)
+    activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
+    return {"moved": done, "errors": errors[:20]}
+
+
+@router.post("/api/fs/trash")
+def to_trash(request: Request, body: dict = Body(...)):
+    """{"item_ids": [...], "folders": [...]}: into the Trash, where they wait to be put back or emptied."""
+    ids = [int(i) for i in (body.get("item_ids") or [])][:5000]
+    folders = [str(f) for f in (body.get("folders") or [])][:200]
+    done, errors = 0, []
+    with db.connect() as c:
+        for i in ids:
+            it = c.execute("SELECT path FROM items WHERE id = %s", (i,)).fetchone()
+            if not it:
+                continue
+            try:
+                rel, _ = _abs(it["path"])
+                _guard(c, rel)
+                organize.quarantine(c, i)
+                done += 1
+            except (HTTPException, organize.MoveError, OSError) as e:
+                errors.append(f"{it['path']}: {getattr(e, 'detail', e)}")
+        for f in folders:
+            try:
+                rel, full = _abs(f)
+                _guard(c, rel)
+                if not rel or not os.path.isdir(full):
+                    continue
+                dst = organize._unique(os.path.join(_root(), TRASH, rel))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                os.rename(full, dst)
+                like = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+                c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
+                c.execute("DELETE FROM items WHERE path LIKE %s", (like,))
+                done += 1
+            except (HTTPException, OSError) as e:
+                errors.append(f"{f}: {getattr(e, 'detail', e)}")
+    activity.log("delete", f"Moved {done} item{'s' if done != 1 else ''} to the Trash", request)
+    return {"trashed": done, "errors": errors[:20]}
+
+
+@router.post("/api/fs/upload")
+async def upload(request: Request, path: str = Query("", max_length=4000), name: str = Query(..., max_length=200)):
+    """The file is the request body. Never overwrites: a name that's taken gets (2), (3)…"""
+    rel, full = _abs(path)
+    fname = _name(name)
+    if not os.path.isdir(full):
+        raise HTTPException(400, "Upload into an existing folder")
+    with db.connect() as c:
+        _guard(c, posixpath.join(rel, fname))
+    size = 0
+    fd, tmp = tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    raise HTTPException(413, "That file is bigger than 20 GB")
+                out.write(chunk)
+        dest = organize._unique(os.path.join(full, fname))
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    out_rel = os.path.relpath(dest, _root())
+    with db.connect() as c:
+        _rescan(c)
+    activity.log("move", f"Uploaded {out_rel}", request, dedupe=60)
+    return {"path": out_rel, "bytes": size}
+
+
+# ---------------------------------------------------------------- the Trash
+def _trash_root():
+    return os.path.join(_root(), TRASH)
+
+
+def _when(full):
+    try:
+        return os.stat(full).st_ctime                 # a rename sets ctime: when it went in
+    except OSError:
+        return time.time()
+
+
+def trash_entries(limit=5000):
+    """Top-level things in the Trash: files, and folders that went in whole (with their size)."""
+    root = _trash_root()
+    out = []
+    if not os.path.isdir(root):
+        return out
+    moved = {}
+    with db.connect() as c:
+        for r in c.execute("SELECT DISTINCT ON (to_path) to_path, from_path FROM moves WHERE to_path LIKE %s ORDER BY to_path, id DESC",
+                           (TRASH + "/%",)):
+            moved[r["to_path"]] = r["from_path"]
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, _root())
+        for d in list(dirnames):
+            rel = posixpath.join(rel_dir, d)
+            if rel in moved:                           # a folder trashed whole: one entry
+                full = os.path.join(dirpath, d)
+                n, b = 0, 0
+                for dp, _, fs in os.walk(full):
+                    for f in fs:
+                        n += 1
+                        try:
+                            b += os.path.getsize(os.path.join(dp, f))
+                        except OSError:
+                            pass
+                out.append({"path": rel, "from": moved[rel], "folder": True, "files": n, "bytes": b, "at": _when(full)})
+                dirnames.remove(d)
+        for f in filenames:
+            full = os.path.join(dirpath, f)
+            rel = posixpath.join(rel_dir, f)
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                continue
+            out.append({"path": rel, "from": moved.get(rel, rel[len(TRASH) + 1:]), "folder": False, "bytes": size, "at": _when(full)})
+            if len(out) >= limit:
+                break
+    out.sort(key=lambda e: e["at"], reverse=True)
+    for e in out:
+        e["at"] = datetime.fromtimestamp(e["at"], timezone.utc).isoformat(timespec="seconds")
+        if config.TRASH_DAYS:
+            e["empties"] = datetime.fromtimestamp(_when(os.path.join(_root(), e["path"])) + config.TRASH_DAYS * 86400, timezone.utc).isoformat(timespec="seconds")
+    return out
+
+
+def _in_trash(rel):
+    rel = organize.safe_rel(rel or "")
+    if not rel or not rel.startswith(TRASH + "/"):
+        raise HTTPException(400, "That isn't in the Trash")
+    full = os.path.realpath(os.path.join(_root(), rel))
+    if not full.startswith(_trash_root() + os.sep) or not os.path.exists(full):
+        raise HTTPException(404, "It's not in the Trash any more")
+    return rel, full
+
+
+def _drop_empty(path):
+    root = _trash_root()
+    d = os.path.dirname(path)
+    while d.startswith(root + os.sep):
+        try:
+            os.rmdir(d)
+        except OSError:
+            break
+        d = os.path.dirname(d)
+
+
+@router.get("/api/trash")
+def list_trash():
+    items = trash_entries()
+    return {"items": items, "bytes": sum(e["bytes"] for e in items), "days": config.TRASH_DAYS}
+
+
+@router.post("/api/trash/restore")
+def restore(request: Request, body: dict = Body(...)):
+    """Put things back where they were (a taken name gets (2))."""
+    paths = [str(p) for p in (body.get("paths") or [])][:2000]
+    done, back = 0, []
+    with db.connect() as c:
+        for p in paths:
+            rel, full = _in_trash(p)
+            m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
+            orig = organize.safe_rel(m["from_path"]) if m else rel[len(TRASH) + 1:]
+            dst = organize._unique(os.path.join(_root(), orig))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.rename(full, dst)
+            _drop_empty(full)
+            c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
+            back.append(os.path.relpath(dst, _root()))
+            done += 1
+        _rescan(c)
+    activity.log("move", f"Put back {done} item{'s' if done != 1 else ''} from the Trash", request)
+    return {"restored": done, "paths": back}
+
+
+def _delete(full):
+    if os.path.isdir(full) and not os.path.islink(full):
+        shutil.rmtree(full)
+    else:
+        os.unlink(full)
+    _drop_empty(full)
+
+
+@router.post("/api/trash/delete")
+def delete_forever(request: Request, body: dict = Body(...)):
+    """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first."""
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can empty the Trash")
+    if body.get("all"):
+        entries = trash_entries(limit=1_000_000)
+        paths = [e["path"] for e in entries]
+    else:
+        paths = [str(p) for p in (body.get("paths") or [])][:5000]
+    n, size = 0, 0
+    for p in paths:
+        try:
+            rel, full = _in_trash(p)
+        except HTTPException:
+            continue
+        size += sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(full) for f in fs) if os.path.isdir(full) else os.path.getsize(full)
+        _delete(full)
+        n += 1
+    activity.log("delete", f"Deleted {n} item{'s' if n != 1 else ''} from the Trash for good ({size / 1e6:.1f} MB)", request)
+    return {"deleted": n, "bytes": size}
+
+
+def empty_old(conn=None):
+    """Delete what's been in the Trash longer than Trash days. Called by the worker."""
+    if not config.TRASH_DAYS or not os.path.isdir(_trash_root()):
+        return 0
+    cutoff = time.time() - config.TRASH_DAYS * 86400
+    n = 0
+    for e in trash_entries(limit=1_000_000):
+        full = os.path.join(_root(), e["path"])
+        if _when(full) < cutoff:
+            try:
+                _delete(full)
+                n += 1
+            except OSError:
+                pass
+    if n:
+        activity.log("delete", f"Emptied {n} item{'s' if n != 1 else ''} that had been in the Trash over {config.TRASH_DAYS} days", conn=conn, who="")
+    return n
+
+
+def start(every=3600):
+    import threading
+
+    def loop():
+        time.sleep(120)
+        while True:
+            try:
+                with db.connect() as c:
+                    config.refresh(c)
+                    empty_old(c)
+            except Exception:
+                pass
+            time.sleep(every)
+    threading.Thread(target=loop, name="trash", daemon=True).start()
