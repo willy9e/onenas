@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-21
+
 ### New
 - Bank: transactions from your bank's exports on the NAS (OFX, QFX, QBO, or the bank's CSV),
   tagged to a property and a Schedule E line and paired with their receipts. OneNAS tags what it

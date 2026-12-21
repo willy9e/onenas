@@ -26,7 +26,7 @@ def test_update_check_and_request():
     # a finished update for another version (left from an older install) isn't shown
     from onenas import __version__
     done = lambda tag: json.dump({"state": "done", "tag": tag, "message": "Updated"}, open("/tmp/onenas-state/update-status.json", "w"))
-    done("v0.12.0"); assert cl.get("/api/updates").json()["status"] is None
+    done("v0.0.1"); assert cl.get("/api/updates").json()["status"] is None
     done("v" + __version__); assert cl.get("/api/updates").json()["status"]["state"] == "done"
     json.dump({"state": "failed", "tag": "v9.9.9", "message": "x"}, open("/tmp/onenas-state/update-status.json", "w"))
     assert cl.get("/api/updates").json()["status"]["state"] == "failed"     # failures still show
