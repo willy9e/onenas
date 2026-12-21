@@ -6,7 +6,7 @@ FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 
 
 def test_raw_metadata_from_exif():
-    from hub import raw
+    from onenas import raw
     shutil.copy(f"{FIX}/sony_exif.jpg", "/tmp/A7R00124.ARW")
     m = raw.metadata("/tmp/A7R00124.ARW", ".arw")
     assert m["RAW format"] == "Sony RAW (ARW)"
@@ -20,7 +20,7 @@ def test_raw_metadata_from_exif():
 def test_raw_files_indexed_as_photos_with_previews():
     reset_db()
     from fastapi.testclient import TestClient
-    from hub import api, config, db, extract, scanner
+    from onenas import api, config, db, extract, scanner
     db.init(); config.invalidate()
     d = "/tmp/nas2/Master Lightroom Catalog/2026-05-23"
     shutil.rmtree("/tmp/nas2/Master Lightroom Catalog", ignore_errors=True); os.makedirs(d)

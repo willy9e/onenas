@@ -7,7 +7,7 @@
 <script>
 (function () {  // apply the saved theme before the page paints (no flash)
   var d = document.documentElement, t = "forest", m = "auto";
-  try { t = localStorage.getItem("hub.theme") || t; m = localStorage.getItem("hub.mode") || m; } catch (e) {}
+  try { t = localStorage.getItem("onenas.theme") || localStorage.getItem("hub.theme") || t; m = localStorage.getItem("onenas.mode") || localStorage.getItem("hub.mode") || m; } catch (e) {}
   if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   d.dataset.theme = t; d.dataset.mode = m;
 })();

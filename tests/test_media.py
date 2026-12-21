@@ -7,7 +7,7 @@ from conftest import LIVE, PIC, VID, reset_db, client
 def test_media_tabs_video_and_map():
     reset_db()
     from fastapi.testclient import TestClient
-    from hub import api, config, db, scanner
+    from onenas import api, config, db, scanner
     db.init(); config.invalidate(); config.MEDIA_TABS = "separate"
     os.makedirs("/tmp/nas2/Jobs", exist_ok=True); os.makedirs("/tmp/nas2/Photos", exist_ok=True)
     for p in ("Jobs/roof.jpg", "Photos/beach.jpg", "Jobs/notes.txt"):
@@ -21,7 +21,7 @@ def test_media_tabs_video_and_map():
     cl = client()
 
     assert cl.get("/api/config").json()["media_tabs"] == "separate"
-    from hub.connectors.immich import _duration
+    from onenas.connectors.immich import _duration
     assert [_duration(x) for x in (65120, 3723000, "0:01:05.120000", "1:02:03.5", 0, None, "junk", 400, True)] == \
         ["1:05", "1:02:03", "1:05", "1:02:03", None, None, None, None, None]
     both = cl.get("/api/photos/timeline").json()["items"]

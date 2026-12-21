@@ -38,7 +38,7 @@ def test_volume_breakdown_backups_and_stats(monkeypatch):
     _file(f"{V}/.snapshots/1/copy.bin", 5 * MB)                 # snapshots are never counted
 
     reset_db()
-    from hub import analytics, api, config, db, scanner
+    from onenas import analytics, api, config, db, scanner
     from fastapi.testclient import TestClient
     monkeypatch.setattr(config, "DATA_ROOT", home)
     monkeypatch.setattr(analytics, "VOLUME", V)
@@ -85,7 +85,7 @@ def test_volume_breakdown_backups_and_stats(monkeypatch):
 
 def test_falls_back_to_indexed_folder_without_volume(monkeypatch):
     reset_db()
-    from hub import analytics, db
+    from onenas import analytics, db
     monkeypatch.setattr(analytics, "VOLUME", "/tmp/does-not-exist")
     db.init(); c = db.connect()
     r = analytics.scan_volume(c)

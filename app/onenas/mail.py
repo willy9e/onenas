@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 
 from . import config, db, intake
 
-log = logging.getLogger("hub.mail")
+log = logging.getLogger("onenas.mail")
 
 ATTACH_EXT = {".pdf", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff", ".doc", ".docx",
               ".xls", ".xlsx", ".csv", ".odt", ".ods", ".rtf", ".txt", ".eml", ".zip"}

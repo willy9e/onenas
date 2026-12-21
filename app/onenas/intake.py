@@ -1,4 +1,4 @@
-"""Intake: the inbox folder, email import and searchable PDFs. Run with `python -m hub.intake`.
+"""Intake: the inbox folder, email import and searchable PDFs. Run with `python -m onenas.intake`.
 
 This is the only background process with write access to your files, and all it ever does is:
   - save email attachments into the inbox folder
@@ -21,7 +21,7 @@ import threading
 from . import cloud, config, db, mail, organize, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-log = logging.getLogger("hub.intake")
+log = logging.getLogger("onenas.intake")
 
 ORIGINALS = "_originals"
 SCAN_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif", ".webp", ".bmp"}

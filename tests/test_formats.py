@@ -112,7 +112,7 @@ def test_all_formats():
     make_samples()
     reset_db()
     from fastapi.testclient import TestClient
-    from hub import api, config, db, extract, scanner
+    from onenas import api, config, db, extract, scanner
     db.init(); config.invalidate()
     c = db.connect(); scanner.scan(c)
     while extract.process_batch(c):
@@ -190,7 +190,7 @@ def test_all_formats():
 
 
 def test_iso6709_and_xmp_parsing():
-    from hub import formats
+    from onenas import formats
     assert formats._iso6709("+35.0527-078.8784+050.000/") == (35.0527, -78.8784)
     assert formats._iso6709("") is None and formats._iso6709("+0+0/") is None
     x = formats.parse_xmp(XMP.format(rating=-1).encode())
@@ -203,7 +203,7 @@ def test_zip_bombs_inside_other_formats_are_not_unpacked(tmp_path):
     """3MF, KMZ, EPUB and Office previews read one file out of a zip: a tiny file that unpacks to
     hundreds of MB must be refused, not read into memory."""
     import resource
-    from hub import formats
+    from onenas import formats
     big = 200 * 1024 * 1024                       # 200 MB of zeros, ~200 KB zipped
     def bomb(name, member, extra=()):
         p = tmp_path / name

@@ -35,11 +35,11 @@ def _pdftext(path):
 
 
 @pytest.fixture
-def hub():
+def nas():
     shutil.rmtree(ROOT, ignore_errors=True)
     os.makedirs(f"{ROOT}/Inbox"); os.makedirs(f"{ROOT}/Rentals")
     reset_db()
-    from hub import config, db
+    from onenas import config, db
     db.init()
     config.invalidate()
     config.INBOX_FOLDER, config.OCR_INBOX, config.AUTO_FILE, config.AUTO_FILE_MIN = "Inbox", True, False, 0.9
@@ -50,8 +50,8 @@ def hub():
 
 
 @pytest.mark.skipif(not HAS_OCR, reason="OCRmyPDF/Tesseract/Ghostscript not installed")
-def test_inbox_makes_scans_searchable_and_restores(hub):
-    from hub import intake
+def test_inbox_makes_scans_searchable_and_restores(nas):
+    from onenas import intake
     _scan_image(f"{ROOT}/Inbox/bill.pdf", "DUKE ENERGY INVOICE 142.17")
     _scan_image(f"{ROOT}/Inbox/receipt.jpg", "HOME DEPOT RECEIPT 54.20")
     _text_pdf(f"{ROOT}/Inbox/letter.pdf", "This letter already has a text layer with plenty of words.")
@@ -60,7 +60,7 @@ def test_inbox_makes_scans_searchable_and_restores(hub):
     for f in ("bill.pdf", "receipt.jpg", "letter.pdf", "notes.txt"):
         _age(f"{ROOT}/Inbox/{f}")
 
-    assert intake.process_inbox(hub) == 4
+    assert intake.process_inbox(nas) == 4
     assert "DUKE ENERGY" in _pdftext(f"{ROOT}/Inbox/bill.pdf")
     assert "HOME DEPOT" in _pdftext(f"{ROOT}/Inbox/receipt.pdf")
     assert not os.path.exists(f"{ROOT}/Inbox/receipt.jpg")
@@ -68,41 +68,41 @@ def test_inbox_makes_scans_searchable_and_restores(hub):
     assert not os.path.exists(f"{ROOT}/_originals/Inbox/letter.pdf")      # already had text
     assert not [d for d in os.listdir(f"{ROOT}/Inbox") if d.startswith(".onenas-")]
     # indexed right away, without waiting for the hourly scan; originals and new files ignored
-    paths = {r["path"]: r for r in hub.execute("SELECT path, ocr_state FROM items")}
+    paths = {r["path"]: r for r in nas.execute("SELECT path, ocr_state FROM items")}
     assert set(paths) == {"Inbox/bill.pdf", "Inbox/receipt.pdf", "Inbox/letter.pdf", "Inbox/notes.txt", "Inbox/copying.pdf"}
     assert paths["Inbox/bill.pdf"]["ocr_state"] == "done"
-    assert hub.execute("SELECT count(*) AS n FROM conversions WHERE item_id IS NOT NULL").fetchone()["n"] == 2
-    assert intake.process_inbox(hub) == 0                                   # nothing new
+    assert nas.execute("SELECT count(*) AS n FROM conversions WHERE item_id IS NOT NULL").fetchone()["n"] == 2
+    assert intake.process_inbox(nas) == 0                                   # nothing new
     _age(f"{ROOT}/Inbox/copying.pdf")
-    assert intake.process_inbox(hub) == 1                                   # now it's settled (fails OCR, kept)
+    assert intake.process_inbox(nas) == 1                                   # now it's settled (fails OCR, kept)
     assert os.path.isfile(f"{ROOT}/Inbox/copying.pdf")
-    assert intake.process_inbox(hub) == 0                                   # failure not retried forever
+    assert intake.process_inbox(nas) == 0                                   # failure not retried forever
 
     # restore the original photo; the PDF version goes to _to_delete, never deleted
-    cid = hub.execute("SELECT id FROM conversions WHERE path='Inbox/receipt.pdf'").fetchone()["id"]
-    assert intake.restore(hub, cid) == "Inbox/receipt.jpg"
+    cid = nas.execute("SELECT id FROM conversions WHERE path='Inbox/receipt.pdf'").fetchone()["id"]
+    assert intake.restore(nas, cid) == "Inbox/receipt.jpg"
     assert os.path.isfile(f"{ROOT}/Inbox/receipt.jpg") and os.path.isfile(f"{ROOT}/_to_delete/Inbox/receipt.pdf")
-    assert hub.execute("SELECT ext, status FROM items WHERE path='Inbox/receipt.jpg'").fetchone() == {"ext": ".jpg", "status": "new"}
+    assert nas.execute("SELECT ext, status FROM items WHERE path='Inbox/receipt.jpg'").fetchone() == {"ext": ".jpg", "status": "new"}
 
 
 @pytest.mark.skipif(not HAS_OCR, reason="OCRmyPDF/Tesseract/Ghostscript not installed")
-def test_queue_from_web_and_api(hub):
+def test_queue_from_web_and_api(nas):
     from fastapi.testclient import TestClient
-    from hub import api, intake, scanner
+    from onenas import api, intake, scanner
     os.makedirs(f"{ROOT}/Taxes")
     _scan_image(f"{ROOT}/Taxes/w2.pdf", "FORM W-2 WAGE AND TAX STATEMENT")
     _text_pdf(f"{ROOT}/Taxes/1099.pdf", "Form 1099 with a real text layer, lots of letters here.")
     open(f"{ROOT}/Taxes/sheet.xlsx", "wb").write(b"x")
-    scanner.scan(hub)
+    scanner.scan(nas)
     cl = client()
-    ids = {r["path"]: r["id"] for r in hub.execute("SELECT id, path FROM items")}
+    ids = {r["path"]: r["id"] for r in nas.execute("SELECT id, path FROM items")}
     assert cl.post(f"/api/items/{ids['Taxes/sheet.xlsx']}/searchable").status_code == 400
     assert cl.post(f"/api/items/{ids['Taxes/w2.pdf']}/searchable").json() == {"ok": True}
     assert cl.post("/api/searchable/all").json() == {"queued": 1}            # 1099; w2 already queued
     assert cl.get("/api/intake").json()["ocr"] == {"queued": 2}
-    while intake.process_queue(hub):
+    while intake.process_queue(nas):
         pass
-    st = {r["path"]: r["ocr_state"] for r in hub.execute("SELECT path, ocr_state FROM items WHERE ext='.pdf'")}
+    st = {r["path"]: r["ocr_state"] for r in nas.execute("SELECT path, ocr_state FROM items WHERE ext='.pdf'")}
     assert st == {"Taxes/w2.pdf": "done", "Taxes/1099.pdf": "skipped"}
     assert "W-2" in _pdftext(f"{ROOT}/Taxes/w2.pdf")
     it = cl.get(f"/api/items/{ids['Taxes/w2.pdf']}").json()
@@ -112,20 +112,20 @@ def test_queue_from_web_and_api(hub):
     assert cl.post(f"/api/conversions/{it['conversion']['id']}/restore").status_code == 409
 
 
-def test_auto_file_only_when_sure(hub):
-    from hub import config, intake, scanner
+def test_auto_file_only_when_sure(nas):
+    from onenas import config, intake, scanner
     for n in ("a.txt", "b.txt"):
         open(f"{ROOT}/Inbox/{n}", "w").write(n)
-    scanner.scan(hub)
-    ids = {r["path"]: r["id"] for r in hub.execute("SELECT id, path FROM items")}
+    scanner.scan(nas)
+    ids = {r["path"]: r["id"] for r in nas.execute("SELECT id, path FROM items")}
     for p, conf in (("Inbox/a.txt", 0.95), ("Inbox/b.txt", 0.8)):
-        hub.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s,%s,%s,%s)",
+        nas.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s,%s,%s,%s)",
                     (ids[p], p, "Rentals/" + p.split("/")[1], conf))
-    assert intake.auto_file(hub) == 0                                       # off by default
+    assert intake.auto_file(nas) == 0                                       # off by default
     config.AUTO_FILE = True
-    assert intake.auto_file(hub) == 1
+    assert intake.auto_file(nas) == 1
     assert os.path.isfile(f"{ROOT}/Rentals/a.txt") and os.path.isfile(f"{ROOT}/Inbox/b.txt")
-    assert hub.execute("SELECT count(*) AS n FROM moves").fetchone()["n"] == 1   # undoable from History
+    assert nas.execute("SELECT count(*) AS n FROM moves").fetchone()["n"] == 1   # undoable from History
 
 
 class FakeIMAP:
@@ -171,15 +171,15 @@ def _mail(frm, subject, attach=(), mid=None):
 
 
 def _mail_config(**kw):
-    from hub import config
+    from onenas import config
     config.MAIL_ENABLED, config.MAIL_HOST, config.MAIL_USER, config.MAIL_PASSWORD = True, "imap.test", "u", "p"
     config.MAIL_FOLDER, config.MAIL_ONLY_UNREAD, config.MAIL_FROM, config.MAIL_AFTER = "INBOX", True, [], "read"
     for k, v in kw.items():
         setattr(config, k, v)
 
 
-def test_email_import(hub):
-    from hub import db, mail
+def test_email_import(nas):
+    from onenas import db, mail
     _mail_config()
     pdf = b"%PDF-1.4 bill " + b"x" * 500
     logo = b"\x89PNG" + b"0" * 2000
@@ -192,32 +192,32 @@ def test_email_import(hub):
         _mail("friend@example.com", "Hi", []),
     ]
     imap = FakeIMAP(msgs)
-    assert mail.run(hub, client=imap) == 2
+    assert mail.run(nas, client=imap) == 2
     files = sorted(os.listdir(f"{ROOT}/Inbox"))
     assert files == ["2026-12-15 Duke Energy - bill.pdf", "2026-12-15 Homedepot - etc receipt photo.jpg"]
     assert open(f"{ROOT}/Inbox/2026-12-15 Duke Energy - bill.pdf", "rb").read() == pdf
     assert imap.flags[b"1"] == {"\\Seen"} and imap.flags[b"3"] == set()     # no attachments: left unread
-    assert mail.run(hub, client=FakeIMAP(msgs)) == 0                        # same emails: not imported twice
-    assert db.get_state(hub, "mail_error") == ""
+    assert mail.run(nas, client=FakeIMAP(msgs)) == 0                        # same emails: not imported twice
+    assert db.get_state(nas, "mail_error") == ""
 
     # sender filter + move after import (falls back to "mark read" without MOVE support)
     _mail_config(MAIL_FROM=["duke-energy"], MAIL_AFTER="move", MAIL_MOVE_TO="OneNAS")
     new = [_mail('"Duke Energy" <billing@duke-energy.com>', "January bill", [("jan.pdf", pdf, "application/pdf")]),
            _mail("spam@shop.com", "Deal", [("deal.pdf", pdf, "application/pdf")])]
     imap = FakeIMAP(new)
-    assert mail.run(hub, client=imap) == 1 and imap.moved == [b"1"] and imap.created == ['"OneNAS"']
+    assert mail.run(nas, client=imap) == 1 and imap.moved == [b"1"] and imap.created == ['"OneNAS"']
     assert imap.flags[b"2"] == set()
     imap = FakeIMAP([_mail("billing@duke-energy.com", "Feb", [("feb.pdf", pdf, "application/pdf")])], move_ok=False)
-    assert mail.run(hub, client=imap) == 1 and imap.flags[b"1"] == {"\\Seen"}
+    assert mail.run(nas, client=imap) == 1 and imap.flags[b"1"] == {"\\Seen"}
 
     _mail_config(MAIL_FOLDER="Bills")
-    assert mail.run(hub, client=FakeIMAP([])) == 0
-    assert "no mail folder" in db.get_state(hub, "mail_error")
+    assert mail.run(nas, client=FakeIMAP([])) == 0
+    assert "no mail folder" in db.get_state(nas, "mail_error")
 
 
-def test_settings_and_mail_test_endpoint(hub):
+def test_settings_and_mail_test_endpoint(nas):
     from fastapi.testclient import TestClient
-    from hub import api, config
+    from onenas import api, config
     cl = client()
     v = cl.get("/api/settings").json()["values"]
     assert v["inbox_folder"] == "Inbox" and v["mail_password"] == {"set": False} and v["mail_after"] == "read"

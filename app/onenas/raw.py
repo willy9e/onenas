@@ -11,7 +11,7 @@ import logging
 from datetime import datetime
 
 
-log = logging.getLogger("hub.raw")
+log = logging.getLogger("onenas.raw")
 
 try:
     import rawpy

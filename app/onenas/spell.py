@@ -8,7 +8,7 @@ using Postgres's built-in trigram and edit-distance functions. No extra service 
 import logging
 import re
 
-log = logging.getLogger("hub.spell")
+log = logging.getLogger("onenas.spell")
 
 BATCH = 400               # files added to the word list per step
 TEXT_CHARS = 50_000       # how much of each file's text is used for the word list

@@ -19,7 +19,7 @@ def _setup():
         z.writestr("zeros.bin", b"\0" * (20 * 1024 * 1024))
     open(f"{D}/thermostat manual.txt", "w").write("Honeywell thermostat installation guide and wiring diagram")
     reset_db()
-    from hub import config, db, extract, scanner
+    from onenas import config, db, extract, scanner
     db.init(); config.invalidate()
     c = db.connect(); scanner.scan(c)
     while extract.process_batch(c):
@@ -30,7 +30,7 @@ def _setup():
 def test_zip_contents_and_typo_search():
     c = _setup()
     from fastapi.testclient import TestClient
-    from hub import api, spell
+    from onenas import api, spell
     rows = {r["name"]: r for r in c.execute("SELECT name, kind, meta, text_content, error FROM items WHERE path LIKE 'Zips/%'")}
     z = rows["paperwork.zip"]
     assert z["error"] is None and z["kind"] == "archive"

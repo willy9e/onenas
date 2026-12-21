@@ -1,0 +1,33 @@
+#!/bin/sh
+# Brings an older OneNAS .env up to date. install.sh and the updater run it before every
+# (re)build, so it must be safe to run again and again. Usage: sh upgrade-env.sh /path/to/onenas
+#
+# - Settings named HUB_* before 0.1.0 are renamed to ONENAS_* (same value).
+# - The database: new installs create one called "onenas". An install whose database already
+#   exists keeps the name it was created with ("hub"), because Postgres only reads the name
+#   from docker-compose the first time it starts. Without this, an update couldn't connect.
+set -eu
+DIR=${1:-.}
+ENVF="$DIR/.env"
+[ -f "$ENVF" ] || exit 0
+
+has() { grep -q "^$1=" "$ENVF"; }
+get() { sed -n "s/^$1=//p" "$ENVF" | tail -1; }
+add() { printf '%s=%s\n' "$1" "$2" >> "$ENVF"; }
+
+for k in PORT BIND FOLDER URL; do
+  if has "HUB_$k"; then
+    has "ONENAS_$k" || add "ONENAS_$k" "$(get "HUB_$k")"
+    sed -i "/^HUB_$k=/d" "$ENVF"
+  fi
+done
+
+if ! has DB_USER && ! has DB_NAME; then
+  if [ -f "$DIR/postgres/PG_VERSION" ]; then
+    add DB_USER hub   # the database was made before 0.1.0: keep its name
+    add DB_NAME hub
+  else
+    add DB_USER onenas
+    add DB_NAME onenas
+  fi
+fi

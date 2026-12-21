@@ -19,7 +19,7 @@ import requests
 from . import config, db, extract
 from .connectors import immich
 
-log = logging.getLogger("hub.media_ai")
+log = logging.getLogger("onenas.media_ai")
 
 CAPTION_PROMPT = ("Describe this photo in one or two plain sentences so it can be found by searching later: "
                   "the main subject, setting, notable objects, any readable text or signs, and the kind of photo "

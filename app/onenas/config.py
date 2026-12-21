@@ -11,7 +11,7 @@ def _list(key, default):
     return [p.strip() for p in env(key, default).split(",") if p.strip()]
 
 
-DATABASE_URL = env("DATABASE_URL", "postgresql://hub:hub@db:5432/hub")
+DATABASE_URL = env("DATABASE_URL", "postgresql://onenas:onenas@db:5432/onenas")
 
 # Where the NAS share is mounted inside the containers
 DATA_ROOT = env("DATA_ROOT", "/data")
@@ -125,7 +125,7 @@ VOLUME_SCAN = env("VOLUME_SCAN", "true").lower() == "true"       # measure the w
 BACKUP_WARN_DAYS = int(env("BACKUP_WARN_DAYS", "3"))             # a backup older than this is "overdue"
 
 # ---- connections
-HUB_URL = env("HUB_URL", "").rstrip("/")            # the address you open OneNAS at (for links in alerts)
+ONENAS_URL = env("ONENAS_URL", env("HUB_URL", "")).rstrip("/")            # the address you open OneNAS at (for links in alerts)
 # Notifications: off | ntfy | pushover | telegram | webhook
 NOTIFY_PROVIDER = env("NOTIFY_PROVIDER", "off")
 NOTIFY_URL = env("NOTIFY_URL", "")                  # ntfy topic URL (https://ntfy.sh/your-topic) or a webhook URL
@@ -204,7 +204,7 @@ SETTINGS = {
     "media_tabs": ("MEDIA_TABS", lambda v: v if v in ("separate", "together") else "separate", False),
     "volume_scan": ("VOLUME_SCAN", _bool, False),
     "backup_warn_days": ("BACKUP_WARN_DAYS", lambda v: max(1, min(90, int(v))), False),
-    "hub_url": ("HUB_URL", _url, False),
+    "onenas_url": ("ONENAS_URL", _url, False),
     "notify_provider": ("NOTIFY_PROVIDER", lambda v: v if v in ("off", "ntfy", "pushover", "telegram", "webhook") else "off", False),
     "notify_url": ("NOTIFY_URL", lambda v: str(v or "").strip(), False),
     "notify_token": ("NOTIFY_TOKEN", str, True),
@@ -241,7 +241,7 @@ def apply(rows):
                 globals()[attr] = conv(value)
             except (TypeError, ValueError):
                 pass
-        elif key == "hub_password_hash":
+        elif key == "password_hash":
             AUTH["hash"] = value or None
         elif key == "secret_key":
             AUTH["secret"] = value

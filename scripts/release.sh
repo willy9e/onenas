@@ -7,7 +7,7 @@ V="${1:?usage: scripts/release.sh 0.3.1}"
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain)" ] || { echo "Commit or stash your changes first."; exit 1; }
 git rev-parse -q --verify "v$V" >/dev/null && { echo "v$V already exists."; exit 1; }
-perl -pi -e "s/^__version__ = \".*\"/__version__ = \"$V\"/" app/hub/__init__.py
+perl -pi -e "s/^__version__ = \".*\"/__version__ = \"$V\"/" app/onenas/__init__.py
 perl -0pi -e "s/## Unreleased\n/## Unreleased\n\n## $V - $(date +%F)\n/" CHANGELOG.md
 git commit -qam "Release v$V"
 git tag -a "v$V" -m "v$V"

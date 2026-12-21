@@ -24,3 +24,5 @@ First public release.
 - Security: a password is required from the first page of setup, sign-ins are kept on the server
   with a lockout after wrong guesses, and changes can only come from OneNAS's own page. The update
   source can only be set in `.env`.
+- Everything is called OneNAS now: the code (`onenas`), the database and the `ONENAS_*` settings in
+  `.env`. A test install from before this release is converted when `install.sh` runs, and keeps its data.

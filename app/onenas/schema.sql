@@ -2,7 +2,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
 
-CREATE OR REPLACE FUNCTION hub_tags_text(text[]) RETURNS text
+CREATE OR REPLACE FUNCTION tags_text(text[]) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$ SELECT coalesce(array_to_string($1, ' '), '') $$;
 
 CREATE TABLE IF NOT EXISTS items (
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS items (
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     tsv tsvector GENERATED ALWAYS AS (
         setweight(to_tsvector('english', coalesce(name, '')), 'A') ||
-        setweight(to_tsvector('english', coalesce(summary, '') || ' ' || hub_tags_text(tags)), 'B') ||
+        setweight(to_tsvector('english', coalesce(summary, '') || ' ' || tags_text(tags)), 'B') ||
         setweight(to_tsvector('english', left(coalesce(text_content, ''), 200000)), 'C')
     ) STORED,
     UNIQUE (path)

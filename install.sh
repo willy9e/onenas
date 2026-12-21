@@ -6,7 +6,7 @@
 #
 # Works on Synology, UGREEN, QNAP, Unraid, TrueNAS SCALE, Asustor, TerraMaster and plain Linux.
 # Safe to run again at any time: it updates the code and keeps your settings, database and index.
-# Answers can be given ahead of time as environment variables (NAS_ROOT, APPDATA, HUB_PORT, …);
+# Answers can be given ahead of time as environment variables (NAS_ROOT, APPDATA, ONENAS_PORT, …);
 # NONINTERACTIVE=1 accepts every default.
 set -euo pipefail
 
@@ -49,10 +49,10 @@ else PLATFORM="Linux"; DEF_APP=/opt; fi
 bold "OneNAS installer ($PLATFORM)"
 
 ask APPDATA "Folder for app data (OneNAS's database and settings go in an onenas folder inside it)" "$DEF_APP"
-HUB_FOLDER=onenas
-HUB="$APPDATA/$HUB_FOLDER"
-ENVF="$HUB/.env"
-[ -f "$ENVF" ] && bold "Existing install found at $HUB: updating it (settings and index are kept)."
+ONENAS_FOLDER=onenas
+DIR="$APPDATA/$ONENAS_FOLDER"
+ENVF="$DIR/.env"
+[ -f "$ENVF" ] && bold "Existing install found at $DIR: updating it (settings and index are kept)."
 
 DEF_ROOT=$(envget NAS_ROOT "$ENVF")
 if [ -z "$DEF_ROOT" ]; then
@@ -63,7 +63,7 @@ echo "OneNAS needs one folder to organize. It reads everything inside it, and mo
 echo "when you approve a suggestion. Pick your main share or home folder (you can skip subfolders later)."
 ask NAS_ROOT "Folder to organize" "${DEF_ROOT:-/}"
 [ -d "$NAS_ROOT" ] || die "$NAS_ROOT doesn't exist."
-ask HUB_PORT "Port for the web page" "$(envget HUB_PORT "$ENVF" | grep . || echo 8484)"
+ask ONENAS_PORT "Port for the web page" "$( { envget ONENAS_PORT "$ENVF"; envget HUB_PORT "$ENVF"; } | grep . | head -1 || echo 8484)"   # HUB_PORT: before 0.1.0
 
 # The volume that folder lives on, for Analytics (read-only, sizes and dates only)
 DEF_VOL=$(df -P "$NAS_ROOT" 2>/dev/null | awk 'NR==2{print $6}')
@@ -79,35 +79,36 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fetch "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" | tar -xz --strip-components=1 -C "$TMP" \
   || die "Couldn't download OneNAS from GitHub."
-mkdir -p "$HUB"
-cp -R "$TMP/." "$HUB/"
-echo "Version: $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$HUB/app/hub/__init__.py")"
+mkdir -p "$DIR"
+cp -R "$TMP/." "$DIR/"
+echo "Version: $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$DIR/app/onenas/__init__.py")"
 
 # ---------------------------------------------------------------- settings
 if [ ! -f "$ENVF" ]; then
-  cp "$HUB/.env.example" "$ENVF"
+  cp "$DIR/.env.example" "$ENVF"
   setkv DB_PASSWORD "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$ENVF"   # only on first install
 fi
+sh "$DIR/scripts/upgrade-env.sh" "$DIR"   # older .env files and databases
 chmod 600 "$ENVF"
 setkv NAS_ROOT "$NAS_ROOT" "$ENVF"
 setkv APPDATA "$APPDATA" "$ENVF"
-setkv HUB_PORT "$HUB_PORT" "$ENVF"
+setkv ONENAS_PORT "$ONENAS_PORT" "$ENVF"
 setkv VOLUME_ROOT "$VOLUME_ROOT" "$ENVF"
 setkv TZ "$TZ" "$ENVF"
-setkv HUB_FOLDER "$HUB_FOLDER" "$ENVF"
-setkv COMPOSE_PROJECT_NAME "$HUB_FOLDER" "$ENVF"
-mkdir -p "$HUB/postgres" "$HUB/cache" "$HUB/state"
+setkv ONENAS_FOLDER "$ONENAS_FOLDER" "$ENVF"
+setkv COMPOSE_PROJECT_NAME "$ONENAS_FOLDER" "$ENVF"
+mkdir -p "$DIR/postgres" "$DIR/cache" "$DIR/state"
 # Running as the share's owner (PUID/PGID in .env): let that user write OneNAS's cache and state
 PUID=$(envget PUID "$ENVF"); PGID=$(envget PGID "$ENVF")
-if [ -n "$PUID" ]; then chown -R "$PUID:${PGID:-$PUID}" "$HUB/cache" "$HUB/state"; fi
+if [ -n "$PUID" ]; then chown -R "$PUID:${PGID:-$PUID}" "$DIR/cache" "$DIR/state"; fi
 
 # ---------------------------------------------------------------- start
 say "Building and starting (the first build takes 5-15 minutes on a NAS)"
-(cd "$HUB" && $DC up -d --build)
+(cd "$DIR" && $DC up -d --build)
 
 say "Waiting for OneNAS to answer"
 for _ in $(seq 1 90); do
-  if fetch "http://127.0.0.1:$HUB_PORT/api/health" >/dev/null 2>&1; then OK=1; break; fi
+  if fetch "http://127.0.0.1:$ONENAS_PORT/api/health" >/dev/null 2>&1; then OK=1; break; fi
   sleep 2
 done
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
@@ -115,8 +116,8 @@ IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 if [ "${OK:-}" = "1" ]; then
   bold "OneNAS is running."
   echo
-  echo "  Open  http://${IP:-your-nas}:$HUB_PORT  in a browser. A short setup wizard connects the AI,"
+  echo "  Open  http://${IP:-your-nas}:$ONENAS_PORT  in a browser. A short setup wizard connects the AI,"
   echo "  Immich and anything else you want. Updates install from Settings > Updates after this."
 else
-  echo "OneNAS didn't answer yet. Check the logs with:  cd \"$HUB\" && $DC logs --tail 50 web"
+  echo "OneNAS didn't answer yet. Check the logs with:  cd \"$DIR\" && $DC logs --tail 50 web"
 fi

@@ -54,7 +54,7 @@ def changelog_since(repo, ref, current):
 
 
 def check(conn):
-    """A release is a commit on the update branch whose app/hub/__init__.py has a higher version."""
+    """A release is a commit on the update branch whose app/onenas/__init__.py has a higher version."""
     repo, branch = config.UPDATE_REPO, config.UPDATE_BRANCH
     now = datetime.now(timezone.utc).isoformat()
     if not repo:
@@ -68,7 +68,7 @@ def check(conn):
             return {"ok": False, "message": msg}
         c.raise_for_status()
         sha = c.json()["sha"]
-        v = _raw(repo, "app/hub/__init__.py", sha)
+        v = _raw(repo, "app/onenas/__init__.py", sha)
         v.raise_for_status()
     except requests.RequestException as e:
         db.set_state(conn, "update_error", f"Couldn't reach GitHub ({type(e).__name__})")

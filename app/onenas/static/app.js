@@ -9,7 +9,8 @@ const snip = s => esc(s).replace(/&lt;mark&gt;/g, "<mark>").replace(/&lt;\/mark&
 const fmtBytes = b => { b = Number(b) || 0; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i ? 1 : 0) + " " + u[i]; };
 const fmtDate = d => d ? new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
 const isPhone = () => matchMedia("(max-width:820px)").matches;
-const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem("hub." + k); localStorage.setItem("hub." + k, v); } catch { return null; } };
+// Saved in the browser. Before 0.1.0 the keys started with "hub.", so those are still read.
+const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem("onenas." + k) ?? localStorage.getItem("hub." + k); localStorage.setItem("onenas." + k, v); } catch { return null; } };
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const dirOf = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
 
@@ -1107,7 +1108,7 @@ function alertsHTML() {
     <div class="field"><label>Tell me about</label><div class="checks" data-k="notify_events" data-list="checks">${EVENTS.map(([k, l]) => `<label class="chk"><input type="checkbox" value="${k}" ${ev.includes(k) ? "checked" : ""}> ${l}</label>`).join("")}</div></div>
     <div class="grid2"><div class="field"><label>Daily summary at (hour, 0–23, NAS time)</label><input type="number" min="0" max="23" data-k="notify_digest_hour" data-num="1" value="${V("notify_digest_hour") ?? 8}"></div>
       <div class="field"><label>"Coming due" means within (days)</label><input type="number" min="1" max="90" data-k="notify_due_days" data-num="1" value="${V("notify_due_days") ?? 7}"></div></div>
-    <div class="field"><label>Address you open OneNAS at (for tap-to-open links)</label><input data-k="hub_url" value="${esc(V("hub_url") || "")}" placeholder="${esc(location.origin)}"></div>
+    <div class="field"><label>Address you open OneNAS at (for tap-to-open links)</label><input data-k="onenas_url" value="${esc(V("onenas_url") || "")}" placeholder="${esc(location.origin)}"></div>
     <div class="row wrap"><button data-act="notifyTest">Send a test</button><span id="ntMsg" class="small">${S.conn && S.conn.notify_error ? `<span class="err">Last error: ${esc(S.conn.notify_error)}</span>` : ""}</span></div>`;
 }
 function copyBox(id, text, rotate) {

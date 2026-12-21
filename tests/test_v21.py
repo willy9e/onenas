@@ -14,7 +14,7 @@ def test_v21_features():
     Image.new("RGB", (900, 600), (40, 120, 200)).save("/tmp/nas2/Photos/2025/IMG_2.jpg")
 
     reset_db()
-    from hub import ai, api, config, db, extract, scanner
+    from onenas import ai, api, config, db, extract, scanner
     from fastapi.testclient import TestClient
     db.init()
     config.AUTH["hash"] = None; config.SETUP_DONE = False; config.invalidate()

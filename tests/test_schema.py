@@ -11,7 +11,7 @@ def _cols(c):
 
 def test_new_database_has_no_source_column():
     reset_db()
-    from hub import db
+    from onenas import db
     db.init(); db.init()
     with db.connect() as c:
         assert "source" not in _cols(c) and "external_url" not in _cols(c)
@@ -20,7 +20,7 @@ def test_new_database_has_no_source_column():
 def test_upgrade_from_an_old_schema_drops_source_and_keeps_files():
     reset_db()
     import psycopg
-    from hub import config, db, scanner
+    from onenas import config, db, scanner
     old = open(os.path.join(ROOT, "tests", "fixtures", "schema_old.sql")).read().replace("{EMBED_DIM}", "768")
     with psycopg.connect(config.DATABASE_URL, autocommit=True) as pc:
         pc.execute(old)
@@ -38,3 +38,22 @@ def test_upgrade_from_an_old_schema_drops_source_and_keeps_files():
     db.init()                                             # running it again changes nothing
     with db.connect() as c:
         assert c.execute("SELECT count(*) AS n FROM items").fetchone()["n"] == 1
+
+
+def test_settings_saved_before_the_rename_keep_working():
+    """The password and the "open OneNAS at" address were saved as hub_* before 0.1.0."""
+    reset_db()
+    import psycopg
+    from psycopg.types.json import Jsonb
+    from onenas import auth, config, db
+    db.init()
+    h = auth.hash_password("Correct-Horse-42-Battery")
+    with psycopg.connect(config.DATABASE_URL, autocommit=True) as pc:
+        pc.execute("DELETE FROM settings WHERE key IN ('password_hash', 'onenas_url')")
+        pc.execute("INSERT INTO settings (key, value) VALUES ('hub_password_hash', %s), ('hub_url', %s)",
+                   (Jsonb(h), Jsonb("http://nas.local:8484")))
+    db.init(); db.init()
+    with db.connect() as c:
+        keys = {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM settings")}
+    assert keys["password_hash"] == h and keys["onenas_url"] == "http://nas.local:8484"
+    assert "hub_password_hash" not in keys and "hub_url" not in keys

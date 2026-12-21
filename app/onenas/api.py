@@ -1,4 +1,4 @@
-"""Web UI + JSON API. Run with `uvicorn hub.api:app --host 0.0.0.0 --port 8080`."""
+"""Web UI + JSON API. Run with `uvicorn onenas.api:app --host 0.0.0.0 --port 8080`."""
 import json
 import os
 import time
@@ -16,7 +16,7 @@ from . import __version__, ai, analytics, auth, ask, connections, media_ai, conf
 from .connectors import immich
 
 import logging
-log = logging.getLogger("hub.api")
+log = logging.getLogger("onenas.api")
 
 @asynccontextmanager
 async def lifespan(app):
@@ -518,7 +518,7 @@ def _nas_file(item_id):
 @app.get("/api/file/{item_id}")
 def open_file(item_id: int, download: bool = False):
     full, name = _nas_file(item_id)
-    # Never render HTML/SVG from the share inline: they could run scripts in the hub's page
+    # Never render HTML/SVG from the share inline: they could run scripts in OneNAS's page
     risky = os.path.splitext(name)[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
     return FileResponse(full, filename=name,
                         content_disposition_type="attachment" if (download or risky) else "inline",
