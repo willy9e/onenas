@@ -37,7 +37,7 @@ def build_target(item, result):
 
 
 def propose(conn, item, result):
-    if result["confidence"] < config.SUGGEST_MIN_CONFIDENCE:
+    if result["confidence"] < config.SUGGEST_MIN_CONFIDENCE or config.in_library(item["path"]):
         return None
     target = build_target(item, result)
     if not target or target == item["path"]:
@@ -93,6 +93,8 @@ def approve(conn, suggestion_id, to_path=None):
     target = safe_rel(to_path) if to_path else s["to_path"]
     if not target:
         raise MoveError("invalid target path")
+    if config.in_library(s["from_path"]) or config.in_library(target):
+        raise MoveError("that's part of an app library (like a Lightroom catalog); moving it would break the app")
     if s["current_path"] != s["from_path"]:
         raise MoveError("file has moved since this suggestion was made")
     try:

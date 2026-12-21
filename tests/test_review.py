@@ -121,3 +121,66 @@ def test_bulk_undo():
     assert cl.post("/api/suggestions/undo", json={"ids": ["1; drop"]}).status_code == 400
     assert cl.post("/api/suggestions/undo", json={"filter": {"status": "pending"}}).status_code == 400
     assert cl.post("/api/suggestions/undo", json={"ids": list(range(5001))}).status_code == 400
+
+
+def test_app_libraries_left_alone():
+    from onenas import config, scanner, organize
+    assert config.in_library("T9/Master Catalog Previews.lrdata/D/DDF3/x_1188")
+    assert config.in_library("T9/Master Catalog.lrcat-data/000023.blob")
+    assert config.in_library("T9/Master Catalog.lrcat")                         # the catalog file itself
+    assert config.in_library("Pics/Photos Library.photoslibrary/originals/A/IMG.HEIC")
+    assert config.in_library("code/app/node_modules/x/index.js") and config.in_library("repo/.git/HEAD")
+    assert not config.in_library("T9/Master Picture Folder/IMG_1.jpg") and not config.in_library("Bills/lrdata-notes.txt")
+    c = _setup()
+    # an older version indexed inside a catalog, with suggestions waiting and rejected
+    lib = "Rv/Master Catalog Previews.lrdata/0/0D44/0D44-_1028"
+    os.makedirs(os.path.dirname(f"{NAS}/{lib}"), exist_ok=True); open(f"{NAS}/{lib}", "w").write("x")
+    iid = c.execute("INSERT INTO items (path, name, ext, status) VALUES (%s, '0D44-_1028', NULL, 'done') RETURNING id", (lib,)).fetchone()["id"]
+    c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, %s, 'Rv/0D44.jpg', 0.9, 'x')", (iid, lib))
+    assert scanner.forget_libraries(c) == 1
+    assert c.execute("SELECT count(*) AS n FROM suggestions WHERE from_path=%s", (lib,)).fetchone()["n"] == 0
+    # scanning doesn't index it again, and nothing inside one is ever suggested or moved
+    scanner.scan(c)
+    assert not c.execute("SELECT 1 FROM items WHERE path=%s", (lib,)).fetchone()
+    assert organize.propose(c, {"id": 1, "path": "Rv/x.lrcat", "name": "x.lrcat"}, {"confidence": 1, "suggested_folder": "Rv/Bills"}) is None
+
+
+def test_filters_views_and_rules_from_review():
+    c = _setup()
+    cl = client()
+    os.makedirs(f"{NAS}/Rv/Bills", exist_ok=True)
+    os.makedirs(f"{NAS}/Rv/Inbox", exist_ok=True); open(f"{NAS}/Rv/Inbox/pic.jpg", "w").write("x")
+    iid = c.execute("INSERT INTO items (path, name, ext, status) VALUES ('Rv/Inbox/pic.jpg', 'pic.jpg', '.jpg', 'done') RETURNING id").fetchone()["id"]
+    c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, 'Rv/Inbox/pic.jpg', 'Rv/Photos/pic.jpg', 0.4, 'x')", (iid,))
+    g = lambda q: {x["key"]: x["n"] for x in cl.get("/api/suggestions/groups?by=to&" + q).json()["groups"]}
+    assert g("kind=image") == {"Rv/Photos": 1} and g("kind=document") == {"Rv/Bills/Duke": 3, "Rv/Taxes/2025": 2}
+    assert g("max_conf=0.7") == {"Rv/Bills/Duke": 1, "Rv/Taxes/2025": 1, "Rv/Photos": 1}      # under 70%
+    assert g("src=inbox") == {"Rv/Photos": 1} and g("q=a.pdf") == {"Rv/Bills/Duke": 1}
+    assert len(cl.get("/api/suggestions?kind=document&max_conf=0.7").json()) == 2
+    assert cl.get("/api/suggestions/groups?kind=bogus").status_code == 400
+    # a group action only touches what the filters show
+    r = cl.post("/api/suggestions/bulk", json={"action": "reject", "group": {"all": True, "kind": "image"}}).json()
+    assert len(r["done"]) == 1 and cl.get("/api/suggestions/groups").json()["total"] == 5
+
+    # saved views
+    assert cl.get("/api/review/views").json() == []
+    v = cl.put("/api/review/views", json=[{"name": "Unsure docs", "kind": "document", "max": 0.7, "evil": "x"}]).json()
+    assert v == [{"name": "Unsure docs", "kind": "document", "max": 0.7}] and cl.get("/api/review/views").json() == v
+    assert cl.put("/api/review/views", json=[{"name": ""}]).status_code == 400
+    assert cl.put("/api/review/views", json=[{"name": "x", "by": "i.path"}]).status_code == 400
+
+    # a correction becomes a rule: matched on the sender the AI found, else the folder it came from
+    c.execute("UPDATE items SET correspondent='Duke Energy', text_content='Duke Energy statement' WHERE name IN ('a.pdf', 'c.pdf')")
+    sid = {s["from_path"]: s["id"] for s in cl.get("/api/suggestions").json()}
+    p = cl.get(f"/api/suggestions/{sid['Rv/Downloads/a.pdf']}/rule?folder=Rv/Bills/Utilities").json()
+    assert p["describe"] == "files from Duke Energy" and p["waiting"] == 1                  # c.pdf
+    r = cl.post(f"/api/suggestions/{sid['Rv/Downloads/a.pdf']}/rule", json={"folder": "Rv/Bills/Utilities"}).json()
+    assert r["name"] == "Duke Energy → Rv/Bills/Utilities" and r["retargeted"] == 2
+    s = {x["from_path"]: x for x in cl.get("/api/suggestions").json()}
+    assert s["Rv/Downloads/c.pdf"]["to_path"] == "Rv/Bills/Utilities/c.pdf" and s["Rv/Downloads/c.pdf"]["reason"].startswith("Rule: ")
+    assert s["Rv/Downloads/b.pdf"]["to_path"] == "Rv/Bills/Duke/b.pdf"                     # not from Duke Energy
+    assert cl.get(f"/api/suggestions/{sid['Rv/Downloads/b.pdf']}/rule?folder=Rv/Bills").status_code == 400   # Downloads: too broad
+    c.execute("UPDATE suggestions SET from_path='Rv/Scans/Ally/b.pdf' WHERE id=%s", (sid['Rv/Downloads/b.pdf'],))
+    assert cl.get(f"/api/suggestions/{sid['Rv/Downloads/b.pdf']}/rule?folder=Rv/Bills").json()["describe"] == "files in Rv/Scans/Ally"
+    assert cl.get(f"/api/suggestions/{sid['Rv/Downloads/b.pdf']}/rule?folder=../etc").status_code == 400
+    assert cl.get(f"/api/suggestions/{sid['Rv/Downloads/b.pdf']}/rule?folder=Nope/x").status_code == 400

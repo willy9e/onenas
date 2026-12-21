@@ -76,6 +76,44 @@ RAW_EXT = {
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp"} | RAW_EXT
 MEDIA_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp", ".aiff",
              ".mp3", ".m4a", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma"}
+# App libraries: folders an app owns and keeps in step with its own database (a Lightroom catalog's
+# previews, an Apple Photos library, a git repo). Moving one file inside breaks the app, so OneNAS
+# doesn't index inside them, and never suggests moving the catalog files that sit beside them.
+LIBRARY_DIR_SUFFIXES = (".lrdata", ".lrcat-data", ".lrlibrary", ".photoslibrary", ".photolibrary", ".aplibrary",
+                        ".migratedphotolibrary", ".fcpbundle", ".imovielibrary", ".tvlibrary", ".musiclibrary",
+                        ".logicx", ".band", ".dvdmedia", ".app", ".bundle", ".framework", ".sparsebundle",
+                        ".backupbundle", ".backupdb", ".cocatalog", ".cosessiondb", ".darktable", ".photoslibrary-wal")
+LIBRARY_DIR_NAMES = {".git", ".svn", ".hg", "node_modules", ".venv", "venv", "__pycache__", "@eaDir", "#recycle",
+                     "#snapshot", ".@__thumb", ".AppleDouble", ".Spotlight-V100", ".fseventsd", ".Trashes",
+                     ".TemporaryItems", "Backups.backupdb", "Lightroom Catalog Previews.lrdata", "Capture One Catalog"}
+LIBRARY_FILE_EXT = {".lrcat", ".lrcat-wal", ".lrcat-shm", ".lrcat-journal", ".lrcat.lock", ".cocatalogdb",
+                    ".photoslibrary", ".dtbase2", ".aplib"}
+_LIB_RE = None
+
+
+def library_dir(name):
+    """Whether a folder name is an app library that OneNAS leaves alone."""
+    low = name.lower()
+    return name in LIBRARY_DIR_NAMES or low.endswith(LIBRARY_DIR_SUFFIXES)
+
+
+def in_library(rel):
+    """Whether a path (relative to DATA_ROOT) is an app library's catalog file, or sits inside a library."""
+    parts = rel.replace("\\", "/").split("/")
+    if any(library_dir(p) for p in parts[:-1]):
+        return True
+    low = parts[-1].lower()
+    return any(low.endswith(e) for e in LIBRARY_FILE_EXT)
+
+
+def library_sql_regex():
+    """The same folders as a Postgres regex on a relative path, to clear what was indexed before."""
+    import re
+    names = "|".join(re.escape(n) for n in sorted(LIBRARY_DIR_NAMES))
+    sufs = "|".join(re.escape(s) for s in LIBRARY_DIR_SUFFIXES)
+    return f"(^|/)(({names})|[^/]*({sufs}))/"
+
+
 BINARY_SKIP_EXT = {".iso", ".img", ".dmg", ".vmdk", ".qcow2", ".vdi", ".bin", ".dat",
                    ".db", ".sqlite", ".sqlite3", ".pyc", ".o", ".so", ".dll", ".exe"}
 

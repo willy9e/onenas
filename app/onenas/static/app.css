@@ -456,6 +456,18 @@ pre.yaml{font:11.5px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);borde
 .rvtabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 12px}
 .rvtabs a{padding:8px 14px;border-bottom:2px solid transparent;color:var(--muted);text-decoration:none;display:flex;gap:6px;align-items:center}
 .rvtabs a.on{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.rvviews{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 12px}
+.rvviews .chip{display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:13px;padding:5px 11px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.rvviews .chip a{color:inherit}
+.rvviews .chip.on{background:var(--soft);border-color:transparent;color:var(--accent);font-weight:600}
+.rvviews .chip .x{border:0;background:none;padding:0 0 0 4px;color:var(--muted);font-size:15px;line-height:1}
+.rvviews .chip.add{border-style:dashed;color:var(--muted)}
+.rvfilters input[type=search]{width:170px}
+.rvwhy{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-top:8px;font-size:13px}
+.rvsrc{font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:1px 6px;border-radius:5px;background:var(--field);color:var(--muted)}
+.rvsrc.rule{background:var(--soft);color:var(--accent)}
+.rvconf{font-size:12px;color:var(--muted);margin-left:auto}.rvconf.low{color:var(--warn)}
+.it.rvlearn{background:var(--soft);border-color:transparent;align-items:center}
 .rvbulk{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--card)}
 .rvbulk label{display:flex;gap:6px;align-items:center;margin-right:auto;cursor:pointer}
 .rvck{flex:none;width:16px;height:16px;margin:4px 0 0;cursor:pointer}

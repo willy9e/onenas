@@ -19,7 +19,7 @@ def excluded(name):
 
 def walk(root):
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not excluded(d)]
+        dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
         for f in filenames:
             if excluded(f):
                 continue
@@ -47,6 +47,15 @@ ON CONFLICT (path) DO UPDATE SET
     mtime = EXCLUDED.mtime,
     updated_at = now()
 """
+
+
+def forget_libraries(conn):
+    """Drop what an older version indexed inside app libraries, with the filing suggestions for those
+    files (pending and rejected; approved ones were moved out, so they stay). Runs at every start."""
+    n = conn.execute("DELETE FROM items WHERE path ~* %s", (config.library_sql_regex(),)).rowcount
+    if n:
+        log.info("forgot %d files inside app libraries (Lightroom catalogs, Photos libraries, ...)", n)
+    return n
 
 
 def scan(conn, sub=None):
@@ -84,7 +93,7 @@ def list_folders(root=None, depth=2, limit=300):
     root = root or config.DATA_ROOT
     out = []
     for dirpath, dirnames, _ in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not excluded(d) and not d.startswith("."))
+        dirnames[:] = sorted(d for d in dirnames if not excluded(d) and not d.startswith(".") and not config.library_dir(d))
         rel = os.path.relpath(dirpath, root)
         level = 0 if rel == "." else rel.count(os.sep) + 1
         if level >= depth:

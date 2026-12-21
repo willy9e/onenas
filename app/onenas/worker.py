@@ -73,6 +73,10 @@ def main():
             log.info("waiting for database (%s)", e)
             time.sleep(2)
     conn = db.connect()
+    try:
+        scanner.forget_libraries(conn)
+    except Exception as e:
+        log.warning("couldn't clear app libraries from the index: %s", e)
     threading.Thread(target=analytics_loop, name="analytics", daemon=True).start()
     threading.Thread(target=connections_loop, name="connections", daemon=True).start()
     last_scan = 0.0

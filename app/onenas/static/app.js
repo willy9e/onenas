@@ -710,18 +710,51 @@ function rvhBulk(body, n, rows) {
     S.rvh.offset = 0; S.rvh.sel = new Set(); viewReviewHistory();
   });
 }
+// Review's filters, as sent to the API (a saved view stores the same things)
+const RV_SURE = [["0-1", "Any confidence"], ["0.7-1", "70%+ sure"], ["0.8-1", "80%+ sure"], ["0.9-1", "90%+ sure"], ["0-0.7", "Under 70% sure"], ["0-0.5", "Under 50% sure"]];
+const RV_KIND = [["", "All types"], ["document", "Documents"], ["image", "Photos"], ["video", "Videos"], ["other", "Other"]];
+const rvFilt = () => ({ min_conf: S.rv.min, max_conf: S.rv.max, kind: S.rv.kind, src: S.rv.src, q: S.rv.q });
+const rvQS = (by = true) => Object.entries({ ...(by ? { by: S.rv.by } : {}), ...rvFilt() }).map(([k, v]) => `${k}=${encodeURIComponent(v ?? "")}`).join("&");
+const rvFiltered = () => S.rv.min > 0 || S.rv.max < 1 || S.rv.kind || S.rv.src || S.rv.q;
+const rvViewMatch = v => (v.by || "to") === S.rv.by && (v.min || 0) === S.rv.min && (v.max ?? 1) === S.rv.max && (v.kind || "") === S.rv.kind && (v.src || "") === S.rv.src && (v.q || "") === S.rv.q;
+function rvWhy(s) {
+  const rule = /^Rule: /.test(s.reason || "");
+  const facts = [s.correspondent, s.doc_type].filter(Boolean).map(esc).join(" · ");
+  return `<div class="rvwhy"><span class="rvsrc ${rule ? "rule" : ""}">${rule ? "Rule" : "AI"}</span>
+    <span>${rule ? `Matched rule <a href="#/rules">${esc(s.reason.slice(6))}</a>` : esc(s.reason || "No reason given")}${!rule && facts ? ` <span class="muted">(${facts})</span>` : ""}</span>
+    <span class="rvconf ${s.confidence < 0.7 ? "low" : ""}">${(s.confidence * 100).toFixed(0)}% sure</span></div>`;
+}
+// "Always file files like this in <folder>?" shown in place of a Review row
+async function rvRulePrompt(id, folder, row, done) {
+  if (!row) return;
+  let p;
+  try { p = await api(`/api/suggestions/${id}/rule?folder=${encodeURIComponent(folder)}`); }
+  catch (e) { if (done) row.remove(); else toast(e.message); return; }
+  row.classList.add("rvlearn"); if (done) row.dataset.done = "1";
+  row.innerHTML = `<div class="grow">${done ? "<b>Moved.</b> " : ""}Always file <b>${esc(p.describe)}</b> in <b>${esc(p.folder)}</b>?
+      <div class="small muted">${p.waiting ? `${p.waiting.toLocaleString()} more waiting in Review would go there too. ` : ""}You can change or delete it in Rules.</div></div>
+    <div class="row"><button class="sm primary" data-act="rvMakeRule" data-id="${id}" data-folder="${esc(p.folder)}">Make a rule</button><button class="sm" data-act="rvLearnNo">${done ? "No thanks" : "Cancel"}</button></div>`;
+}
 async function viewReview() {
-  S.rv = S.rv || { by: "to", min: 0, key: null, tab: "queue" };
+  S.rv = { by: "to", min: 0, max: 1, kind: "", src: "", q: "", key: null, tab: "queue", ...(S.rv || {}) };
   if (S.rv.tab === "history") return viewReviewHistory();
-  const q = `by=${S.rv.by}&min_conf=${S.rv.min}`;
-  const [g, rows] = await Promise.all([api(`/api/suggestions/groups?${q}`),
-    api(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?min_conf=${S.rv.min}&limit=200`)]);
+  const q = rvQS();
+  const [g, rows, views] = await Promise.all([api(`/api/suggestions/groups?${q}`),
+    api(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?${rvQS(false)}&limit=200`),
+    S.rvViews ? Promise.resolve(S.rvViews) : api("/api/review/views")]);
+  S.rvViews = views;
   S.pending = g.total; renderNav("review");
-  const shown = g.groups.reduce((t, x) => t + x.n, 0);
+  const shown = g.groups.reduce((t, x) => t + x.n, 0), active = views.find(rvViewMatch);
   view().innerHTML = `<h2>Review</h2>${rvTabs("queue", g.total)}
-    <div class="toolbar"><label class="small">Group by <select data-act="rvBy">${Object.entries(RV_BY).map(([k, v]) => `<option value="${k}" ${k === S.rv.by ? "selected" : ""}>${v}</option>`).join("")}</select></label>
-      <label class="small">Show <select data-act="rvMin">${[[0, "all"], [0.7, "70%+ sure"], [0.8, "80%+ sure"], [0.9, "90%+ sure"]].map(([v, l]) => `<option value="${v}" ${v === S.rv.min ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      <span class="muted small">${g.total.toLocaleString()} waiting${S.rv.min ? ` · ${shown.toLocaleString()} at this confidence` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
+    <div class="rvviews"><button class="chip ${!rvFiltered() && S.rv.by === "to" ? "on" : ""}" data-act="rvView" data-i="-1">Everything</button>
+      ${views.map((v, i) => `<span class="chip ${v === active ? "on" : ""}"><a href="javascript:void 0" data-act="rvView" data-i="${i}">${esc(v.name)}</a><button class="x" data-act="rvViewDel" data-i="${i}" aria-label="Delete view ${esc(v.name)}">×</button></span>`).join("")}
+      ${rvFiltered() && !active ? `<button class="chip add" data-act="rvViewSave">+ Save this view</button>` : ""}</div>
+    <div class="toolbar rvfilters"><label class="small">Group by <select data-act="rvBy">${Object.entries(RV_BY).map(([k, v]) => `<option value="${k}" ${k === S.rv.by ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <select data-act="rvSure" aria-label="Confidence">${RV_SURE.map(([v, l]) => `<option value="${v}" ${v === `${S.rv.min}-${S.rv.max}` ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <select data-act="rvKind" aria-label="Type">${RV_KIND.map(([v, l]) => `<option value="${v}" ${v === S.rv.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input type="search" data-act="rvSrc" placeholder="In folder…" value="${esc(S.rv.src)}" aria-label="Only files in a folder">
+      <input type="search" data-act="rvQ" placeholder="Name contains…" value="${esc(S.rv.q)}" aria-label="Only names containing"></div>
+    <div class="toolbar"><span class="muted small">${g.total.toLocaleString()} waiting${rvFiltered() ? ` · ${shown.toLocaleString()} match these filters` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
       ${shown ? `<button class="sm right" data-act="rvEverything">Approve all ${shown.toLocaleString()} shown</button>` : ""}</div>
     ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(x => `<tr class="${x.key === S.rv.key ? "on" : ""}">
         <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key)}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
@@ -737,9 +770,10 @@ async function viewReview() {
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc(s.from_path.split("/").pop())}</a></div>
           ${s.summary ? `<div class="sum">${esc(s.summary)}</div>` : ""}
           <div class="path" style="margin-top:6px">From ${esc(s.from_path)}</div>
-          <div class="row" style="margin-top:4px"><span class="small muted">To</span><input class="grow rvto" data-id="${s.id}" value="${esc(s.to_path)}" list="folderlist"></div>
-          <div class="snip">${esc(s.reason || "")} · ${(s.confidence * 100).toFixed(0)}% sure</div></div>
-        <div class="row wrap" style="flex-direction:column"><button class="sm primary" data-act="rvOne" data-v="approve" data-id="${s.id}">Approve</button><button class="sm" data-act="rvOne" data-v="reject" data-id="${s.id}">Reject</button></div>
+          <div class="row" style="margin-top:4px"><span class="small muted">To</span><input class="grow rvto" data-id="${s.id}" data-orig="${esc(s.to_path)}" value="${esc(s.to_path)}" list="folderlist"></div>
+          ${rvWhy(s)}</div>
+        <div class="row wrap" style="flex-direction:column"><button class="sm primary" data-act="rvOne" data-v="approve" data-id="${s.id}">Approve</button><button class="sm" data-act="rvOne" data-v="reject" data-id="${s.id}">Reject</button>
+          <button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button></div>
       </div>`).join("") : `<div class="empty">Nothing waiting for review.</div>`}</div>`;
   ensureFolderList();
 }
@@ -1201,6 +1235,7 @@ const WZ = {
       <input type="range" min="0.5" max="0.98" step="0.01" data-k="suggest_min_confidence" data-num="1" value="${V("suggest_min_confidence")}" oninput="document.getElementById('confv').textContent=Math.round(this.value*100)+'%'"></div>
     <div class="field"><label>Skip these folders and files (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
       ${(S.st.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to skip it:</div><div class="chips">${S.st.top_folders.map(f => `<button class="chip" data-act="addExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
+    <p class="small muted" style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
     <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
       <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>`,
   inbox: () => inboxHTML(),
@@ -1668,10 +1703,10 @@ const A = {
   rvShow: el => { S.rv.key = el.dataset.k === "__all__" || S.rv.key === el.dataset.k ? null : el.dataset.k; viewReview(); },
   rvGroup: async el => {
     const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k;
-    const what = `${n.toLocaleString()} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${S.rv.min ? ` (${Math.round(S.rv.min * 100)}%+ sure)` : ""}`;
+    const what = `${n.toLocaleString()} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${rvFiltered() ? " (matching your filters)" : ""}`;
     if (!confirm(v === "approve" ? `Move ${what} to their suggested locations? You can undo each move in History.` : `Reject the suggestions for ${what}?`)) return;
     await guard(async () => {
-      const r = await api("/api/suggestions/bulk", { method: "POST", body: { action: v, group: { by: S.rv.by, key: k, min_conf: S.rv.min } } });
+      const r = await api("/api/suggestions/bulk", { method: "POST", body: { action: v, group: { by: S.rv.by, key: k, ...rvFilt() } } });
       toast(`${v === "approve" ? "Moved" : "Rejected"} ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
       if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.slice(0, 20).map(f => f.error).join("\n"));
       if (S.rv.key === k) S.rv.key = null;
@@ -1680,9 +1715,9 @@ const A = {
   },
   rvEverything: async () => {
     const n = $$(".rvgroups [data-act=rvGroup][data-v=approve]").reduce((t, b) => t + Number(b.dataset.n), 0);
-    if (!confirm(`Move all ${n.toLocaleString()} files shown${S.rv.min ? ` (${Math.round(S.rv.min * 100)}%+ sure)` : ""} to their suggested locations? You can undo each move in History.`)) return;
+    if (!confirm(`Move all ${n.toLocaleString()} files shown${rvFiltered() ? " (matching your filters)" : ""} to their suggested locations? You can undo each move in History.`)) return;
     await guard(async () => {
-      const r = await api("/api/suggestions/bulk", { method: "POST", body: { action: "approve", group: { all: true, min_conf: S.rv.min } } });
+      const r = await api("/api/suggestions/bulk", { method: "POST", body: { action: "approve", group: { all: true, ...rvFilt() } } });
       toast(`Moved ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
       S.rv.key = null; viewReview();
     });
@@ -1690,12 +1725,40 @@ const A = {
   rvOne: async el => {
     const id = el.dataset.id, v = el.dataset.v;
     await guard(async () => {
-      if (v === "approve") await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path: $(`.rvto[data-id="${id}"]`).value } });
+      const to = $(`.rvto[data-id="${id}"]`), dir = p => p.replace(/\/?[^/]*$/, "");
+      if (v === "approve") await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path: to.value } });
       else await api(`/api/suggestions/${id}/reject`, { method: "POST" });
-      $(`[data-sid="${id}"]`)?.remove(); S.pending = Math.max(0, S.pending - 1); renderNav("review");
+      S.pending = Math.max(0, S.pending - 1); renderNav("review");
       toast(v === "approve" ? "Moved" : "Rejected");
+      // a corrected folder: offer to make it a rule, so the next ones go there by themselves
+      const row = $(`[data-sid="${id}"]`);
+      if (v === "approve" && dir(to.value) !== dir(to.dataset.orig)) await rvRulePrompt(id, dir(to.value), row, true);
+      else row?.remove();
     });
   },
+  rvRule: el => guard(() => rvRulePrompt(el.dataset.id, $(`.rvto[data-id="${el.dataset.id}"]`).value.replace(/\/?[^/]*$/, ""), $(`[data-sid="${el.dataset.id}"]`), false)),
+  rvMakeRule: el => guard(async () => {
+    const r = await api(`/api/suggestions/${el.dataset.id}/rule`, { method: "POST", body: { folder: el.dataset.folder } });
+    toast(`Rule made: ${r.name}.${r.retargeted ? ` ${r.retargeted.toLocaleString()} waiting now go there too.` : ""}`, 5000);
+    viewReview();
+  }),
+  rvLearnNo: el => { const row = el.closest(".it"); if (row.dataset.done) row.remove(); else viewReview(); },
+  rvView: el => {
+    const i = Number(el.dataset.i), v = i < 0 ? {} : S.rvViews[i];
+    S.rv = { ...S.rv, by: v.by || "to", min: v.min || 0, max: v.max ?? 1, kind: v.kind || "", src: v.src || "", q: v.q || "", key: null };
+    viewReview();
+  },
+  rvViewSave: () => guard(async () => {
+    const name = (prompt("Name this view", [RV_KIND.find(k => k[0] === S.rv.kind && k[0])?.[1], S.rv.src && `in ${S.rv.src}`, S.rv.max < 1 && `under ${Math.round(S.rv.max * 100)}%`, S.rv.min > 0 && `${Math.round(S.rv.min * 100)}%+`, S.rv.q && `"${S.rv.q}"`].filter(Boolean).join(" ") || "My view") || "").trim();
+    if (!name) return;
+    S.rvViews = await api("/api/review/views", { method: "PUT", body: [...S.rvViews, { name, by: S.rv.by, min: S.rv.min, max: S.rv.max, kind: S.rv.kind, src: S.rv.src, q: S.rv.q }] });
+    viewReview();
+  }),
+  rvViewDel: el => guard(async () => {
+    const v = S.rvViews[Number(el.dataset.i)]; if (!confirm(`Delete the view "${v.name}"? Nothing waiting changes.`)) return;
+    S.rvViews = await api("/api/review/views", { method: "PUT", body: S.rvViews.filter(x => x !== v) });
+    viewReview();
+  }),
   rvBulk: async el => {
     const ids = $$(".rvck:checked").map(c => Number(c.value)); if (!ids.length) return;
     if (el.dataset.v === "approve" && !confirm(`Move ${ids.length} file(s) to their suggested locations?`)) return;
@@ -1764,7 +1827,9 @@ document.addEventListener("change", e => {
   if (act === "rvhQ") { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
   if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
   if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
-  if (act === "rvMin") { S.rv.min = Number(el.value); S.rv.key = null; viewReview(); }
+  if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
+  if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }
+  if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
 });
 $("#qform").addEventListener("submit", e => {
