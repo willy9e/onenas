@@ -3,8 +3,9 @@
 #   bash scripts/release.sh 0.3.1 "short summary of what's new"
 #
 # main is protected, so a release goes in like any other change: through a pull request that
-# CI has checked. After it merges, publish it on GitHub (Releases > Draft a new release, tag
-# vX.Y.Z on main, notes from CHANGELOG.md). Installs see the new version within a few hours.
+# CI has checked. After it merges, CI tags vX.Y.Z on main (extras are downloaded from that tag);
+# publish release notes on GitHub from CHANGELOG.md if you like. Installs see the new version
+# within a few hours.
 set -euo pipefail
 V="${1:?usage: scripts/release.sh 0.3.1 \"short summary\"}"
 SUMMARY="${2:?usage: scripts/release.sh 0.3.1 \"short summary\"}"
@@ -20,6 +21,8 @@ awk '/^## Unreleased/{f=1;next} /^## /{exit} f && /[^[:space:]]/{n++} END{exit !
 git switch -c "release/v$V"
 perl -pi -e "s/^__version__ = \".*\"/__version__ = \"$V\"/" app/onenas/__init__.py
 perl -0pi -e "s/## Unreleased\n/## Unreleased\n\n## $V - $(date +%F)\n/" CHANGELOG.md
+python3 scripts/build_extras.py >/dev/null      # the extras carry the version they're for
+git add -A plugins
 git commit -qam "v$V: $SUMMARY"
 git push -u origin "release/v$V"
 echo

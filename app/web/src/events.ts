@@ -1,11 +1,10 @@
 import type { Action, ActEl, Actions } from "./types";
 import { actions as itemsActions } from "./items";
-import { actions as bankActions } from "./bank";
 import { actions as safetyActions } from "./safety";
+import { actions as extrasPageActions } from "./extras-page";
 import { actions as searchActions } from "./search";
 import { actions as browseActions } from "./browse";
 import { actions as trashActions } from "./trash";
-import { actions as inventoryActions } from "./inventory";
 import { actions as similarActions } from "./similar";
 import { actions as photosActions } from "./photos";
 import { actions as previewActions } from "./preview";
@@ -17,7 +16,6 @@ import { actions as homeActions } from "./home";
 import { actions as securityActions } from "./security";
 import { actions as scanActions } from "./scan";
 import { actions as musicActions } from "./music";
-import { actions as propertiesActions } from "./properties";
 import { actions as deadlinesActions } from "./deadlines";
 import { actions as settingsActions } from "./settings";
 import { actions as connectionsActions } from "./connections";
@@ -32,7 +30,8 @@ import { closePalette, openPalette, paletteKey } from "./palette";
 import { applyTileSize } from "./photos";
 import { closePreview } from "./preview";
 import { rvhBar, viewReview, viewReviewHistory } from "./review";
-import { MORE, go, navItems, parseHash, setParams } from "./router";
+import { go, more, navItems, parseHash, setParams } from "./router";
+import { XA, extraChange } from "./extras";
 import { scanUpload } from "./scan";
 import { closeFacets } from "./search";
 import { actReload, cfgPreview, offsiteHTML } from "./security";
@@ -48,7 +47,7 @@ export function rerenderItems() {
 document.addEventListener("click", e => {
   const el = (e.target as Element).closest<ActEl>("[data-act]");
   if (!el || el.tagName === "SELECT" || (el.tagName === "INPUT" && el.dataset.act !== "pick")) return;
-  const fn: Action | undefined = (A as Actions)[el.dataset.act ?? ""]; if (!fn) return;
+  const fn: Action | undefined = (A as Actions)[el.dataset.act ?? ""] ?? XA[el.dataset.act ?? ""]; if (!fn) return;
   if (el.tagName === "A" && el.getAttribute("href") === "javascript:void 0") e.preventDefault();
   if (el.dataset.act === "open" && S.selecting && el.classList.contains("it")) { const ck = $<HTMLInputElement>(".ck", el); ck.checked = !ck.checked; return A.pick(ck, e); }
   fn(el, e);
@@ -80,7 +79,6 @@ document.addEventListener("change", e => {
   if ((el.id === "scanCam" || el.id === "scanPick") && el.files?.length) { const fs = [...el.files]; el.value = ""; guard(() => scanUpload(fs)); }
   if (el.id === "scanName" && S.scan) S.scan.name = el.value;
   if (el.id === "scanColor" && S.scan) S.scan.color = el.value === "1";
-  if (act === "taxYear") go("taxes", { year: el.value });
   if (act === "offKind" && S.st) { S.st.values.offsite_kind = el.value; const b = $maybe("#offbox"); if (b) b.outerHTML = offsiteHTML(); }
   if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
   const file = el.id === "cfgFile" ? el.files?.[0] : undefined;
@@ -91,11 +89,11 @@ document.addEventListener("change", e => {
   }
   if (el.name === "cfgMode" && S.cfgFile) { S.cfgFile.replace = el.value === "replace"; cfgPreview(); }
   if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); S.act.offset = 0; guard(() => actReload()); }
-  if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id ?? "");
   if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
   if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }
   if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
+  if (act) extraChange(act, el);
 });
 
 $("#qform").addEventListener("submit", e => {
@@ -114,7 +112,7 @@ document.addEventListener("keydown", e => {
 
 // What this page's buttons and links do (see events.ts)
 export const A = {
-  ...itemsActions, ...bankActions, ...safetyActions, ...searchActions, ...browseActions, ...trashActions, ...inventoryActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...propertiesActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
+  ...itemsActions, ...safetyActions, ...extrasPageActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
   closePv: () => closePreview(),
   // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
   copyText: el => {
@@ -128,7 +126,7 @@ export const A = {
   scan: () => guard(async () => { await api("/api/scan", { method: "POST" }); toast("Scan queued; the worker picks it up within a minute."); }),
   moreMenu: () => {
     const bg = document.createElement("div"); bg.className = "modal-bg";
-    bg.innerHTML = `<div class="modal"><div class="nav">${navItems().filter(([r]) => MORE.includes(r)).map(([r, l, ic]) => `<a href="#/${r}">${icon(ic)}${l}</a>`).join("")}</div>
+    bg.innerHTML = `<div class="modal"><div class="nav">${navItems().filter(([r]) => more().includes(r)).map(([r, l, ic]) => `<a href="#/${r}">${icon(ic)}${l}</a>`).join("")}</div>
       <h3>Saved searches</h3><div class="saved">${S.saved.map(s => `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}${esc(s.name)}</a>`).join("") || '<div class="muted small">None yet.</div>'}</div></div>`;
     bg.onclick = e => { if (e.target === bg || tgtEl(e).closest("a[href]")) bg.remove(); };
     document.body.appendChild(bg);

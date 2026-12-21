@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
-from . import activity, config, db
+from onenas import activity, config, db
 
 router = APIRouter()
 TEXT = ("name", "category", "room", "brand", "model", "serial", "notes")
@@ -120,7 +120,7 @@ def from_receipt(item_id: int):
     text = r["text_content"] or ""
     serial = re.search(r"(?:serial(?: number| no\.?)?|s/n)[:#\s]+([A-Z0-9-]{5,30})", text, re.I)
     model = re.search(r"(?:model(?: number| no\.?)?)[:#\s]+([A-Z0-9-]{3,30})", text, re.I)
-    from . import expiry
+    from onenas import expiry
     warranty = r["expires"] if r["expires"] and expiry.kind_of({"title": title, "name": r["name"]})[0] == "warranty" else None
     return {"name": name[:200], "brand": (r["correspondent"] or "")[:200], "price": r["amount"], "purchased": r["doc_date"],
             "serial": serial.group(1) if serial else "", "model": model.group(1) if model else "", "warranty_until": warranty, "files": [r["id"]]}
@@ -167,3 +167,14 @@ def claim_zip():
                     z.write(full, f"{safe(r['name'])} ({r['id']})/{safe(f['name'])}")
     return FileResponse(tmp, media_type="application/zip", filename=f"Home inventory {date.today()}.zip",
                         background=BackgroundTask(_remove, tmp))
+
+
+def coming_up(conn, days, past):
+    """Warranties ending, for Coming up."""
+    out = []
+    for r in conn.execute("""SELECT id, name, brand, model, warranty_until, files FROM inventory
+                             WHERE warranty_until BETWEEN current_date - %s::int AND current_date + %s::int""", (past, days)):
+        out.append({"id": None, "inventory_id": r["id"], "title": f"{r['name']}" + (f" ({r['brand']} {r['model']})".replace(" )", ")") if r["brand"] or r["model"] else ""),
+                    "name": r["name"], "expires": r["warranty_until"], "source": "inventory", "what": "warranty", "label": "Warranty ends",
+                    "warn_days": 30, "path": "", "file_id": (r["files"] or [None])[0], "link": "#/inventory", "icon": "box"})
+    return out

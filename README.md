@@ -19,7 +19,7 @@ notification service.
   documents with links to the sources.
 - **AI filing that waits for you**: summaries, tags, categories, key details (title, sender, amount,
   dates) and suggested folders. Files only move when you approve, and every move can be undone.
-- **Coming up**: renewals, due dates, lease ends and warranties found in your documents, as a page,
+- **Coming up**: renewals, due dates and warranties found in your documents, as a page,
   as a calendar feed for your phone, and in a daily summary.
 - **Inbox, email and searchable PDFs**: drop scans in `Inbox` or pull attachments from email; scans
   become searchable PDFs, and the original is always kept.
@@ -35,6 +35,11 @@ notification service.
 - **Connections**: phone notifications (ntfy, Pushover, Telegram or a webhook), Home Assistant
   sensors, Google Drive / Dropbox / OneDrive copied onto the NAS, and speech-to-text.
 - **Updates from the web page**, eight themes with light and dark modes, and it works on a phone.
+
+**Extras** add pages for particular jobs, only if you want them (Settings → Extras, or during
+setup): **Rentals** (properties, leases and rent roll, bank transactions matched to receipts,
+Schedule E), **Taxes** (each year's tax documents in one zip) and **Home inventory** (what you own,
+for an insurance claim). See [Extras](#extras).
 
 ## What you need
 
@@ -200,13 +205,28 @@ once per content. Open or put back a version from a file's details; a damaged fi
 from one. Settings → Backups shows the space used; `VERSIONS=off` stops it. These copies are on the
 same disk, so they aren't a backup.
 
-## Bank transactions
+## Extras
 
-Save your bank's exports (OFX, QFX, QBO, or the bank's CSV) anywhere on the NAS and OneNAS reads
-them. **Bank** lists each transaction with a property, a Schedule E line and its receipt, and fills
-what it can: a payee you tagged before, an account that's all one property's, or a property's
-street address in the payee. Money out for a property with no receipt is listed under **No
-receipt**. Each property's page shows the year from the bank, with a spreadsheet to download.
+OneNAS's core is what everyone needs. Extras add pages for particular jobs; add them in
+**Settings → Extras** (or during setup) and remove them the same way.
+
+| Extra | What it adds |
+| --- | --- |
+| Rentals | A page for each property (documents by year, units and leases, rent received by month, income and expenses by Schedule E line), and **Bank**: your bank's exports (OFX, QFX, QBO or CSV) read, each transaction tagged to a property and line and paired with its receipt. Leases ending show in Coming up. |
+| Taxes | Each year's tax documents in one list and one zip for your accountant, with what came last year but not yet this year (and each rental's year, with Rentals). |
+| Home inventory | What you own, with receipts, photos and serial numbers, and a claim pack to download. Warranties ending show in Coming up. |
+
+An extra is downloaded from the same GitHub repository and version as OneNAS itself (the
+`UPDATE_REPO` in `.env`, at tag `v<version>`), and each file is checked against the SHA-256 in its
+list before it's used. It updates when OneNAS does. Removing one hides its pages and keeps what you
+entered, unless you choose to delete that too; your files are never touched. A NAS that was set up
+before extras existed gets the ones it already has data for (Rentals and Taxes if you have
+properties, Home inventory if you have items in it) the first time it starts after updating.
+
+Each lives in `plugins/<id>`: its Python package (`extra_<id>`, with its routes, tables and the
+hooks it uses, such as dates for Coming up), its browser code (`web/`, built to `web.js`, which
+reaches the core's modules as `@core/...`), and `about.json`. After changing one, run
+`cd app/web && node build.mjs` and `python3 scripts/build_extras.py`; CI checks both are current.
 
 ## Drive health
 

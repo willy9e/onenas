@@ -1,0 +1,6 @@
+{
+  "name": "Rentals",
+  "icon": "house",
+  "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
+  "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up."
+}

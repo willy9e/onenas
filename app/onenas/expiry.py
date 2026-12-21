@@ -5,7 +5,7 @@ a week before.
 
 The AI already reads an "expires" date off documents. For documents it read before that existed,
 or without the AI, a pattern pass looks for "Expires 03/14/2029", "EXP 03/2029", "Valid thru…",
-"Warranty until…" in the text. Home inventory warranties and lease ends join the same list."""
+"Warranty until…" in the text. Extras add their own dates (warranties, lease ends) to the same list."""
 import calendar
 import re
 from datetime import date
@@ -101,7 +101,7 @@ def backfill(conn, limit=300):
 
 # ---------------------------------------------------------------- one list for Coming up and alerts
 def upcoming(conn, days=120, past=60):
-    """Dated things from documents, inventory warranties and leases, soonest first."""
+    """Dated things from documents and from extras (warranties, leases), soonest first."""
     today = date.today()
     out = []
     for r in conn.execute("""SELECT id, path, name, title, doc_type, correspondent, amount, doc_date, expires, category, ext, kind
@@ -109,16 +109,9 @@ def upcoming(conn, days=120, past=60):
                              ORDER BY expires""", (past, days)):
         k, lbl, lead = kind_of(r)
         out.append({**r, "source": "document", "what": k, "label": lbl, "warn_days": lead})
-    for r in conn.execute("""SELECT id, name, brand, model, warranty_until, files FROM inventory
-                             WHERE warranty_until BETWEEN current_date - %s::int AND current_date + %s::int""", (past, days)):
-        out.append({"id": None, "inventory_id": r["id"], "title": f"{r['name']}" + (f" ({r['brand']} {r['model']})".replace(" )", ")") if r["brand"] or r["model"] else ""),
-                    "name": r["name"], "expires": r["warranty_until"], "source": "inventory", "what": "warranty", "label": "Warranty ends",
-                    "warn_days": 30, "path": "", "file_id": (r["files"] or [None])[0]})
-    from . import units
-    for u in units.ending(conn, days):
-        out.append({"id": None, "unit_id": u["id"], "property_id": u["property_id"], "title": f"{u['property']} · {u['name']}" + (f" ({u['tenant']})" if u["tenant"] else ""),
-                    "name": u["name"], "expires": u["lease_end"], "source": "lease", "what": "lease", "label": "Lease ends", "warn_days": units.NOTICE_DAYS,
-                    "path": "", "amount": u["rent"], "file_id": u["lease_item_id"]})
+    from . import extras
+    for rows in extras.call_all("coming_up", conn, days, past):   # warranties, leases (from extras)
+        out += rows
     out = [x for x in out if x["expires"] and (x["expires"] - today).days >= -past]
     for x in out:
         x["days_left"] = (x["expires"] - today).days
@@ -138,6 +131,6 @@ def alerts(conn):
         key = f"expiry:{x['source']}:{x.get('id') or x.get('inventory_id') or x.get('unit_id')}:{x['expires']}:{stage}"
         if notify._once(conn, key, 24 * 400):
             when = "today" if left == 0 else "tomorrow" if left == 1 else f"in {left} days"
-            link = f"#/properties/{x['property_id']}" if x["source"] == "lease" else "#/inventory" if x["source"] == "inventory" else "#/deadlines"
+            link = x.get("link") or "#/deadlines"
             msgs.append((f"{x['label']} {when}", f"{x['title'] or x['name']}: {x['expires']:%b %-d, %Y}", link, "due", "default"))
     return msgs

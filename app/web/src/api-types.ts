@@ -57,7 +57,7 @@ export interface Item {
   expires?: string | null;
 }
 
-/** A dated thing in Coming up: a document's date, a warranty or a lease ending. Warranties and leases aren't files, so their id is null (open them by inventory_id or property_id). */
+/** A dated thing in Coming up: a document's date, or one from an extra (a warranty or a lease ending). Those aren't files, so their id is null; they open at their link. */
 export interface Due {
   ext?: string | null;
   kind?: string | null;
@@ -105,7 +105,7 @@ export interface Due {
   name: string;
   path: string;
   expires: string;
-  source: "document" | "inventory" | "lease";
+  source: string;
   what: string;
   label: string;
   warn_days: number;
@@ -114,6 +114,8 @@ export interface Due {
   unit_id?: number;
   property_id?: number;
   file_id?: number | null;
+  link?: string;
+  icon?: string;
 }
 
 export interface Copy {
@@ -641,66 +643,6 @@ export interface Analytics {
   groups: string[];
 }
 
-export interface Property {
-  id: number;
-  name: string;
-  address: string | null;
-  folders: string[];
-  keywords: string[];
-  created_at?: string;
-  n?: number;
-  year_total?: number;
-  next_date?: string | null;
-  year?: number;
-}
-
-export interface PropertyYear {
-  year: number;
-  n: number;
-  total: number;
-  by: Record<string, number>;
-}
-
-export interface PropertyBucket {
-  key: string;
-  label: string;
-  n: number;
-  total: number;
-  items: Item[];
-}
-
-/** A property's documents for a year, sorted into buckets. */
-export interface PropertyDetail {
-  property: Property;
-  year: number | null;
-  years: PropertyYear[];
-  buckets: PropertyBucket[];
-  upcoming: Item[];
-  total: number;
-  labels: Record<string, string>;
-}
-
-export interface ReportLine {
-  line: string;
-  label: string;
-  kind: "income" | "expense";
-  total: number;
-  items: Item[];
-}
-
-/** A property's year by Schedule E line. */
-export interface PropertyReport {
-  property: Property;
-  year: number;
-  lines: ReportLine[];
-  income: number;
-  expenses: number;
-  net: number;
-  no_amount: Item[];
-  unsorted: Item[];
-  documents: number;
-}
-
 export interface Playlist {
   id: number;
   name: string;
@@ -735,95 +677,6 @@ export interface Artist {
   n: number;
   albums: number;
   cover: number | null;
-}
-
-/** A transaction from a bank export. Money out is negative. */
-export interface BankTxn {
-  id: number;
-  account: string;
-  posted: string;
-  amount: number;
-  payee: string;
-  memo: string;
-  property_id: number | null;
-  property: string | null;
-  line: string | null;
-  line_label: string | null;
-  tagged_by: "auto" | "you" | null;
-  receipt_id: number | null;
-  receipt_by: "auto" | "you" | null;
-  receipt: string | null;
-  no_receipt: boolean;
-  needs_receipt: boolean;
-  file_id: number | null;
-}
-
-export interface BankAccount {
-  account: string;
-  n: number;
-  first: string;
-  last: string;
-  property_id: number | null;
-}
-
-export interface BankLine {
-  line: string;
-  label: string;
-  kind: "income" | "expense" | "skip";
-}
-
-export interface BankCounts {
-  all: number;
-  untagged: number;
-  receipt: number;
-}
-
-export interface BankList {
-  rows: BankTxn[];
-  total: number;
-  counts: BankCounts;
-  accounts: BankAccount[];
-  lines: BankLine[];
-  files: number;
-}
-
-export interface BankUpdate {
-  txn: BankTxn;
-  also: number;
-}
-
-export interface ReceiptCandidate {
-  id: number;
-  path: string;
-  name: string;
-  title: string | null;
-  correspondent: string | null;
-  amount: number;
-  doc_date: string;
-  ext: string | null;
-  kind: string | null;
-  score: number;
-}
-
-export interface BankReportLine {
-  line: string;
-  label: string;
-  kind: "income" | "expense";
-  total: number;
-  txns: BankTxn[];
-}
-
-/** A property's year by Schedule E line, from its bank transactions. */
-export interface BankReport {
-  property: Property;
-  year: number;
-  lines: BankReportLine[];
-  income: number;
-  expenses: number;
-  net: number;
-  untagged: BankTxn[];
-  missing_receipts: BankTxn[];
-  txns: number;
 }
 
 /** A file whose contents changed while its size and date stayed the same. */
@@ -862,4 +715,22 @@ export interface VersionsSummary {
   on: boolean;
   keep: number;
   max_mb: number;
+}
+
+/** An extra you can add (Settings → Extras), and whether it's here. */
+export interface ExtraInfo {
+  id: string;
+  name: string;
+  summary: string;
+  description: string;
+  icon: string;
+  installed: boolean;
+  running: boolean;
+  problem: string;
+}
+
+export interface Extras {
+  extras: ExtraInfo[];
+  error: string;
+  pending: string[];
 }

@@ -32,6 +32,7 @@ def ts(t) -> str:
     if t is bool:
         return "boolean"
     if _is_typeddict(t):
+        USED.add(t)
         return t.__name__
     if origin in (typing.Union, types.UnionType):
         parts = [ts(a) for a in args]
@@ -49,11 +50,17 @@ def ts(t) -> str:
     raise SystemExit(f"no TypeScript for {t!r}")
 
 
-def render() -> str:
+USED: set[type] = set()      # TypedDicts the rendered types name (an extra's may be the core's)
+
+
+def render(schemas=None, source="app/onenas/schemas.py") -> str:
     sys.path.insert(0, APP)
-    from onenas import schemas
-    out = ["// Made by app/web/tools/gen_api_types.py from app/onenas/schemas.py. Don't edit by hand:",
+    if schemas is None:
+        from onenas import schemas
+    USED.clear()
+    out = [f"// Made by app/web/tools/gen_api_types.py from {source}. Don't edit by hand:",
            "// change schemas.py and run the script. The tests check real replies against the same shapes.", ""]
+    body_at = len(out)
     for name, t in vars(schemas).items():
         if not _is_typeddict(t) or t.__module__ != schemas.__name__ or name.startswith("_"):
             continue
@@ -66,10 +73,28 @@ def render() -> str:
             opt = "?" if field in t.__optional_keys__ else ""
             out.append(f"  {field}{opt}: {ts(ft)};")
         out += ["}", ""]
+    core = sorted(t.__name__ for t in USED if t.__module__ != schemas.__name__)
+    if core:
+        out[body_at:body_at] = [f'import type {{ {", ".join(core)} }} from "@core/types";', ""]
     return "\n".join(out)
 
 
+def extras() -> dict[str, str]:
+    """Each extra's api-types.ts (plugins/<id>/web/api-types.ts), from its extra_<id>/schemas.py."""
+    import importlib
+    root = os.path.join(os.path.dirname(APP), "plugins")
+    out = {}
+    for xid in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        if os.path.exists(os.path.join(root, xid, f"extra_{xid}", "schemas.py")):
+            sys.path.insert(0, os.path.join(root, xid))
+            mod = importlib.import_module(f"extra_{xid}.schemas")
+            out[os.path.join(root, xid, "web", "api-types.ts")] = render(mod, f"plugins/{xid}/extra_{xid}/schemas.py")
+    return out
+
+
 if __name__ == "__main__":
-    with open(OUT, "w") as f:
-        f.write(render())
-    print(f"wrote {os.path.relpath(OUT)}")
+    files = {OUT: render(), **extras()}
+    for path, text in files.items():
+        with open(path, "w") as f:
+            f.write(text)
+        print(f"wrote {os.path.relpath(path)}")

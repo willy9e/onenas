@@ -1,0 +1,6 @@
+{
+  "name": "Taxes",
+  "icon": "taxes",
+  "summary": "Each year's tax documents in one list and one zip for your accountant.",
+  "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too."
+}

@@ -1,4 +1,5 @@
 // Element lookups. $ is for elements the page always has once it's drawn (a missing one is a bug, as
+import { XICONS } from "./extras";
 // before); $maybe is for ones that may not be there, and makes the caller check.
 export const $ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E => r.querySelector(s) as E;
 export const $maybe = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E | null => r.querySelector<E>(s);
@@ -101,7 +102,7 @@ export const ICONS: Record<string, string> = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
 };
 
-export const icon = (n: string) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ""}</svg>`;
+export const icon = (n: string) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || XICONS[n] || ""}</svg>`;
 
 export const KIND_LABEL: Record<string, string> = { image: "Images", video: "Videos", audio: "Audio", pdf: "PDFs", document: "Documents", spreadsheet: "Spreadsheets", presentation: "Presentations", archive: "Archives", code: "Code & config", email: "Email", model3d: "3D & CAD", design: "Design files", ebook: "E-books", calendar: "Calendars", contact: "Contacts", track: "GPS tracks", finance: "Bank exports", sidecar: "Photo sidecars", other: "Other" };
 

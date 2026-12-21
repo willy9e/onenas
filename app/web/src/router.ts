@@ -1,16 +1,14 @@
 import type { Params, Sidebar } from "./types";
 import { viewAnalytics } from "./analytics";
 import { viewAsk } from "./ask";
-import { viewBank } from "./bank";
 import { viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
 import { $, api, esc, fmtBytes, guard, icon } from "./dom";
+import { extraNav, extraPages, extraRoles } from "./extras";
 import { viewHome } from "./home";
-import { viewInventory } from "./inventory";
 import { updateBulk } from "./items";
 import { viewMusic } from "./music";
 import { viewMap, viewPhotos } from "./photos";
-import { viewProperties } from "./properties";
 import { viewDupes, viewReview, viewRules } from "./review";
 import { viewScan } from "./scan";
 import { closeFacets, viewSearch } from "./search";
@@ -19,34 +17,36 @@ import { viewSettings } from "./settings";
 import { viewSimilar } from "./similar";
 import { S } from "./state";
 import { viewHistory, viewStatus } from "./status";
-import { viewTaxes } from "./taxes";
 import { viewTrash } from "./trash";
 import { refreshUpdatePill } from "./updates";
 
 export const NAV = [
   ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
-  ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["bank", "Bank", "bank"], ["taxes", "Taxes", "taxes"], ["inventory", "Inventory", "box"], ["review", "Review", "review"],
+  ["deadlines", "Coming up", "cal"], ["review", "Review", "review"],
   ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["history", "History", "history"], ["trash", "Trash", "trash"],
   ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
 ];
 
-export const MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "bank", "taxes", "inventory", "dupes", "similar", "rules", "history", "trash", "analytics", "status"];
+const CORE_MORE = ["home", "photos", "videos", "map", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status"];
+/** What the More menu (phones) lists: the core's, and every extra's */
+export const more = () => [...CORE_MORE, ...extraNav().map(n => n[0])];
 
 // Photos/Videos/Map depend on settings, so the menu is built from these.
-export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory"],
-  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory", "review", "dupes", "similar", "history", "trash"] };
+export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines"],
+  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "music", "deadlines", "review", "dupes", "similar", "history", "trash"] };
 
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
 export function navItems() {
   const role = meRole();
-  return navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r));
+  return navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && extraRoles(role).includes(r)));
 }
 
 export function navAll() {
   const out = [];
   for (const n of NAV) {
     out.push(n);
+    if (n[0] === "deadlines") out.push(...extraNav());
     if (n[0] === "photos") {
       if (S.cfg.media_tabs !== "together") out.push(["videos", "Videos", "video"]);
       out.push(["map", "Map", "map"]);
@@ -98,7 +98,7 @@ export function renderNav(route: string) {
     `<a href="#/${r}" class="${r === route || (r === "settings" && route === "setup") ? "on" : ""}">${icon(ic)}${label}${r === "review" && S.pending ? `<span class="badge">${S.pending}</span>` : ""}${r === "deadlines" && S.due ? `<span class="badge">${S.due}</span>` : ""}</a>`).join("");
   const tabs = [["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["review", "Review", "review"], ["more", "More", "more"]];
   $("#tabbar").innerHTML = tabs.map(([r, label, ic]) => {
-    const on = r === route || (r === "more" && MORE.includes(route));
+    const on = r === route || (r === "more" && more().includes(route));
     return `<a href="${r === "more" ? "javascript:void 0" : "#/" + r}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${label}${r === "review" && S.pending ? `<span class="badge">${S.pending}</span>` : ""}</a>`;
   }).join("");
   $("#filterBtn").innerHTML = icon("filter");
@@ -125,7 +125,7 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { me: viewMe, bank: viewBank, scan: viewScan, trash: viewTrash, taxes: viewTaxes, inventory: viewInventory, similar: viewSimilar, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   await guard(() => fn(params, rest));
 }

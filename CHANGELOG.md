@@ -5,6 +5,19 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Extras. OneNAS's core is now what everyone needs (files, photos, music, search, Review, Coming
+  up, sharing, backups). Rentals (properties, leases and rent roll, bank transactions, Schedule E),
+  Taxes and Home inventory are extras you add in Settings → Extras or during setup, and can remove
+  again (keeping or deleting what you entered). Extras download from the same GitHub repository
+  and version as OneNAS, each file checked against its SHA-256, and update with it.
+- A NAS that already has properties or inventory items gets those extras automatically the first
+  time it starts after this update, so nothing disappears.
+
+### Changed
+- The worker container sees OneNAS's state folder read-only (for the extras' code).
+- CI tags each version on main (`vX.Y.Z`); extras are downloaded from that tag.
+
 ## 0.12.0 - 2026-12-21
 
 ### New

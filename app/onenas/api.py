@@ -17,29 +17,25 @@ from . import (
     ask,
     auth,
     backups,
-    bank,
     capture,
     config,
     configbackup,
     connections,
     db,
+    extras,
     files,
     health,
     integrity,
-    inventory,
     locked,
     music,
     offsite,
     passkeys,
-    properties,
     rename,
     reset,
     responses,
     setup,
     shares,
     similar,
-    taxes,
-    units,
     updates,
     versions,
 )
@@ -50,6 +46,8 @@ log = logging.getLogger("onenas.api")
 @asynccontextmanager
 async def lifespan(app):
     db.init()          # create or update the schema (safe to run every start)
+    with db.connect() as c:
+        await run_in_threadpool(extras.start, c)    # the extras added here, fetched if needed and turned on
     if not os.environ.get("ONENAS_TESTS"):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
@@ -68,7 +66,6 @@ app.include_router(ask.router)
 app.include_router(updates.router)
 app.include_router(backups.router)
 app.include_router(connections.router)
-app.include_router(properties.router)
 app.include_router(health.router)
 app.include_router(rename.router)
 app.include_router(music.router)
@@ -82,13 +79,10 @@ app.include_router(offsite.router)
 app.include_router(reset.router)
 app.include_router(files.router)
 app.include_router(locked.router)
-app.include_router(taxes.router)
-app.include_router(units.router)
-app.include_router(inventory.router)
 app.include_router(similar.router)
-app.include_router(bank.router)
 app.include_router(integrity.router)
 app.include_router(versions.router)
+app.include_router(extras.router)
 app.include_router(status.router)
 app.include_router(search.router)
 app.include_router(items.router)
@@ -96,6 +90,7 @@ app.include_router(photos.router)
 app.include_router(review.router)
 app.include_router(duplicates.router)
 app.include_router(filing_rules.router)
+extras.attach(app)          # extras' routes join as they're loaded
 
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
@@ -143,14 +138,18 @@ ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
     ("PUT", r"^/api/rules/(\d+)$", "settings", "Changed a filing rule (#{0})"),
     ("DELETE", r"^/api/rules/(\d+)$", "settings", "Deleted a filing rule (#{0})"),
     ("POST", r"^/api/suggestions/(\d+)/rule$", "settings", "Made a filing rule from Review"),
-    ("POST", r"^/api/properties$", "settings", "Added a property"),
-    ("DELETE", r"^/api/properties/(\d+)$", "settings", "Deleted a property (#{0})"),
-    ("GET", r"^/api/properties/(\d+)/export$", "download", "Exported a property's documents (#{0})"),
     ("POST", r"^/api/updates/apply$", "system", "Started an update"),
     ("POST", r"^/api/backups/run$", "system", "Started a backup"),
     ("POST", r"^/api/backups/verify$", "system", "Started a restore check"),
     ("POST", r"^/api/music/organize$", "system", "Looked for where music belongs"),
 )]
+
+
+def add_activity(rows):
+    """An extra's changes worth a line in History (extras.py)."""
+    ACTIVITY.extend((m, _re.compile(p), k, d) for m, p, k, d in rows)
+
+
 FILE_PATH = _re.compile(r"^/api/file/(\d+)$")
 SHARE_FILE = _re.compile(r"^/s/[\w-]+/f/\d+$")
 

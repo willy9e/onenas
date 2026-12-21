@@ -1,10 +1,14 @@
-import type { InventoryState } from "./state";
-import type { Actions, InventoryItem, Item, SearchResult } from "./types";
-import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "./dom";
-import { money, thumbHTML } from "./items";
-import { closePreview } from "./preview";
-import { go } from "./router";
-import { S, view } from "./state";
+import type { Actions, Item, SearchResult } from "@core/types";
+import type { InventoryItem, InventoryState } from "./types";
+import { canManage } from "@core/browse";
+import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { money, thumbHTML } from "@core/items";
+import { closePreview } from "@core/preview";
+import { go } from "@core/router";
+import { view } from "@core/state";
+
+/** This page's own state */
+const S: { inv?: InventoryState; invDraft?: Partial<InventoryItem> | null; ivFiles: number[] } = { ivFiles: [] };
 
 export async function viewInventory() {
   const d = await api<InventoryState>("/api/inventory"); S.inv = d;
@@ -55,3 +59,7 @@ export const actions = {
   invDelete: el => guard(async () => { if (!confirm("Remove this from the inventory? Its files stay where they are.")) return; await api(`/api/inventory/${el.dataset.id}`, { method: "DELETE" }); viewInventory(); }),
   invFrom: el => guard(async () => { const pre = await api<Partial<InventoryItem>>(`/api/inventory/from/${el.dataset.id}`); closePreview(); S.invDraft = pre; go("inventory"); }),
 } satisfies Actions;
+
+/** "Add to inventory" in a receipt's details */
+export const drawerButton = (it: Item) => canManage() && (it.amount || /receipt|invoice|order/i.test(`${it.doc_type || ""} ${it.title || ""}`))
+  ? `<button data-act="invFrom" data-id="${it.id}">${icon("box")} Add to inventory</button>` : "";

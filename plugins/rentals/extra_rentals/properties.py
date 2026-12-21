@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from . import config, db, organize
+from onenas import config, db, organize
 
 router = APIRouter()
 
@@ -329,3 +329,24 @@ def report(pid: int, year: int = Query(..., ge=1900, le=2200), format: str = "js
     from fastapi.responses import Response
     return Response("\ufeff" + buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{safe} {year} income and expenses.csv"'})
+
+
+def tax_rentals(c, year):
+    """The tax pack's rental section: each property with income or costs that year."""
+    out = []
+    for p in c.execute("SELECT * FROM properties ORDER BY lower(name)").fetchall():
+        rep = report_rows(c, p, year)
+        if rep["lines"]:
+            out.append({"id": p["id"], "name": p["name"], "income": rep["income"], "expenses": rep["expenses"], "net": rep["net"]})
+    return out
+
+
+def tax_zip(c, year):
+    """Files for the tax pack's zip: each property's income and expenses, as a spreadsheet."""
+    out = []
+    for r in tax_rentals(c, year):
+        body = report(r["id"], year=year, format="csv").body
+        safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", str(r["name"])).strip(" .")[:120] or "file"
+        out.append((f"Rental property/{safe} {year} income and expenses.csv", bytes(body),
+                    f"Rental: {r['name']}: income ${r['income']:,.2f}, expenses ${r['expenses']:,.2f}, net ${r['net']:,.2f}"))
+    return out
