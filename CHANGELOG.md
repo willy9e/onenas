@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-21
+
 ### New
 - Review History: undo many decisions at once. Tick rows (or Select all shown) and Undo selected,
   or Undo all for everything matching. A new box filters History by folder or file name, such as
