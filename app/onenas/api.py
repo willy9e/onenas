@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, activity, ai, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, activity, ai, configbackup, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -23,6 +23,8 @@ log = logging.getLogger("onenas.api")
 @asynccontextmanager
 async def lifespan(app):
     db.init()          # create or update the schema (safe to run every start)
+    if not os.environ.get("ONENAS_TESTS"):
+        configbackup.start_snapshots()       # a settings file for each database backup
     yield
 
 
@@ -39,6 +41,7 @@ app.include_router(health.router)
 app.include_router(rename.router)
 app.include_router(music.router)
 app.include_router(activity.router)
+app.include_router(configbackup.router)
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state"}
@@ -893,6 +896,13 @@ def review_views():
 @app.put("/api/review/views")
 def save_review_views(body: list = Body(...)):
     """The named filter sets shown above Review (at most 30)."""
+    out = clean_review_views(body)
+    with conn() as c:
+        db.set_state(c, "review_views", json.dumps(out))
+    return out
+
+
+def clean_review_views(body):
     out = []
     for v in body[:30]:
         if not isinstance(v, dict) or not str(v.get("name") or "").strip():
@@ -910,8 +920,6 @@ def save_review_views(body: list = Body(...)):
             if k in view:
                 view[k] = min(1.0, max(0.0, view[k]))
         out.append(view)
-    with conn() as c:
-        db.set_state(c, "review_views", json.dumps(out))
     return out
 
 

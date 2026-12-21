@@ -40,7 +40,8 @@ def listing():
         except OSError:
             continue
         out.append({"file": n, "day": m.group(1), "time": f"{m.group(2)}:{m.group(3)}", "bytes": size,
-                    "env": os.path.exists(os.path.join(BACKUP_DIR, n[:-5] + ".env"))})
+                    "env": os.path.exists(os.path.join(BACKUP_DIR, n[:-5] + ".env")),
+                    "settings": os.path.exists(os.path.join(BACKUP_DIR, n[:-5] + ".settings.json"))})
     return sorted(out, key=lambda b: b["file"], reverse=True)
 
 

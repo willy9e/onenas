@@ -55,6 +55,7 @@ const ICONS = {
   star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
   music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   prev: '<path d="M19 20 9 12l10-8z" fill="currentColor" stroke="none"/><path d="M5 19V5"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   shuffle: '<path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>',
   next: '<path d="m5 4 10 8-10 8z" fill="currentColor" stroke="none"/><path d="M19 5v14"/>',
   home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
@@ -1227,6 +1228,30 @@ function showCodes(codes) {
   document.body.appendChild(bg);
 }
 
+// ---------------------------------------------------------------- settings file
+const CFG_LABEL = { settings: "Settings", rules: "Filing rules", saved_searches: "Saved searches", properties: "Properties", playlists: "Playlists", review_views: "Review views", play_positions: "Places in audiobooks and podcasts" };
+const browserPrefs = () => { const o = {}; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith("onenas.")) o[k] = localStorage.getItem(k); } } catch { } return o; };
+async function cfgPreview() {
+  const box = $("#cfgPlan"), c = S.cfg; if (!box || !c) return;
+  const body = { file: c.text, replace: c.replace, passphrase: c.phrase || undefined };
+  let p;
+  try { p = await api("/api/config-backup/preview", { method: "POST", body }); }
+  catch (e) { box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(e.message)}</div>`; if (c.phrase) { c.phrase = ""; } return; }
+  c.plan = p;
+  const row = (k, v) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? (v.change.length ? `${v.change.length} will change` : "same as now") : "none chosen (defaults)") + (v.skipped.length ? `, ${v.skipped.length} not used here` : "")
+    : v.add !== undefined ? (v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here") : c.replace ? "replace what's here" : "added if missing"}</td></tr>` : "";
+  box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
+    <div class="small muted">${esc(c.name)} · made ${p.made ? new Date(p.made).toLocaleString() : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
+    <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map(k => row(k, p[k])).join("")}
+      ${p.browser ? `<tr><td>Look and feel</td><td></td><td class="muted">this browser</td></tr>` : ""}</table>
+    ${p.files_found.of ? `<div class="small muted">${p.files_found.found} of ${p.files_found.of} songs in playlists and audiobooks are on this NAS; the rest are skipped.</div>` : ""}
+    ${p.has_secrets ? (p.secrets_opened ? `<div class="small" style="margin-top:8px">🔓 Passwords and keys will be loaded too.</div>`
+      : `<div class="field" style="margin-top:10px"><label>This file has passwords and keys. Its passphrase, to load them too (optional):</label><div class="row"><input id="cfgOpen" type="password" maxlength="256"><button class="sm" data-act="cfgUnlock">Unlock</button></div></div>`) : ""}
+    <div class="row wrap" style="margin-top:10px"><label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="merge" ${c.replace ? "" : "checked"}> Add what's missing, keep what's here</label>
+      <label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="replace" ${c.replace ? "checked" : ""}> Replace rules, searches, properties and playlists with the file's</label></div>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="sm" data-act="cfgCancel">Cancel</button><button class="primary sm" data-act="cfgLoad">Load it</button></div></div>`;
+}
+
 // ---------------------------------------------------------------- music
 const MU_TABS = [["albums", "Albums"], ["recent", "Recently added"], ["artists", "Artists"], ["songs", "Songs"], ["playlists", "Playlists"]];
 const shuffled = a => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
@@ -1477,13 +1502,13 @@ const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["org
 const SET_GROUPS = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
   ["security", "Security", ["twofa", "sessions", "activity"]],
-  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups"]]];
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "cfgfile"]]];
 const GROUP_SUB = { general: "About you and your files, your password, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
   backups: "OneNAS's own backups and the health of your drives.",
   security: "Two-step sign-in, the browsers signed in to OneNAS, and everything that happened." };
-const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"]]);
+const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"]]);
 SET_SUB.music = "A Music page, and where music and recordings get filed.";
 const groupOf = k => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 const wzPart = k => $(`#ws-${k}`) || $("#wz");
@@ -1631,6 +1656,14 @@ const WZ = {
   },
   backups: () => `${S.bk ? backupCard(S.bk) : '<div class="card muted small">Backups aren\'t reachable right now.</div>'}${S.hl ? drivesCard(S.hl) : ""}
     <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
+  cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
+    <div class="card" style="padding:16px">
+      <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
+      <div id="cfgPhrase" hidden style="margin-top:10px"><div class="field"><label>Passphrase for this file (8+ characters; you'll need it to load them)</label><input id="cfgP1" type="password" autocomplete="new-password" maxlength="256"></div>
+        <div class="field"><label>Type it again</label><input id="cfgP2" type="password" autocomplete="new-password" maxlength="256"></div></div>
+      <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="cfgExport">${icon("download")} Download settings file</button>
+        <button class="sm" data-act="cfgPick">Load a settings file…</button><input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
+      <div id="cfgPlan"></div></div>`,
   updates: () => updatesHTML(),
   done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`,
 };
@@ -2133,6 +2166,33 @@ const A = {
     toast(r.suggested ? `${r.suggested.toLocaleString()} suggestion${r.suggested === 1 ? "" : "s"} waiting in Review. Nothing moves until you approve.` : "Your audio files are already where they belong.", 5000);
     if (r.suggested) refreshPending();
   }),
+  cfgExport: () => guard(async () => {
+    const body = { browser: browserPrefs() };
+    if ($("#cfgSecrets").checked) {
+      const p1 = $("#cfgP1").value, p2 = $("#cfgP2").value;
+      if (p1.length < 8) { toast("Use a passphrase of at least 8 characters"); $("#cfgP1").focus(); return; }
+      if (p1 !== p2) { toast("The passphrases don't match"); $("#cfgP2").focus(); return; }
+      const pw = askPassword("Include passwords and keys in the file"); if (!pw) return;
+      Object.assign(body, { passphrase: p1, password: pw });
+    }
+    const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) { let m = "Couldn't make the file"; try { m = (await r.json()).detail || m; } catch { } throw new Error(m); }
+    const blob = await r.blob(), a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "onenas-settings.json";
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    $("#cfgP1").value = $("#cfgP2").value = ""; toast(body.passphrase ? "Downloaded. Keep the passphrase with it, somewhere else." : "Downloaded");
+  }),
+  cfgPick: () => $("#cfgFile").click(),
+  cfgUnlock: () => { S.cfg.phrase = $("#cfgOpen").value; cfgPreview(); },
+  cfgCancel: () => { S.cfg = null; $("#cfgPlan").innerHTML = ""; },
+  cfgLoad: () => guard(async () => {
+    const c = S.cfg; if (!c) return;
+    if (c.replace && !confirm("Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?")) return;
+    const pw = askPassword("Load this settings file"); if (!pw) return;
+    const r = await api("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
+    if (r.browser) for (const [k, v] of Object.entries(r.browser)) { try { if (k.startsWith("onenas.")) localStorage.setItem(k, v); } catch { } }
+    S.cfg = null; toast("Settings loaded"); setTimeout(() => location.reload(), 700);
+  }),
   tfStart: () => guard(async () => {
     const pw = askPassword("Turn on two-step sign-in"); if (!pw) return;
     const r = await api("/api/security/2fa/start", { method: "POST", body: { password: pw } });
@@ -2318,6 +2378,13 @@ document.addEventListener("change", e => {
   if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
   if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
   if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
+  if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
+  if (el.id === "cfgFile" && el.files[0]) {
+    const f = el.files[0]; el.value = "";
+    if (f.size > 5e6) { toast("That file is too big to be a OneNAS settings file"); return; }
+    f.text().then(text => { S.cfg = { text, name: f.name, replace: false }; cfgPreview(); });
+  }
+  if (el.name === "cfgMode" && S.cfg) { S.cfg.replace = el.value === "replace"; cfgPreview(); }
   if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); S.act.offset = 0; guard(() => actReload()); }
   if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id);
   if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }

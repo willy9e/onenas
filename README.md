@@ -158,6 +158,13 @@ Every 30 days the newest backup is also restored into a scratch database and rea
 know it would work (`BACKUP_VERIFY_DAYS`, 0 to stop). Status shows when it last passed and has a
 **Test a restore now** button; a failed check sends an alert.
 
+### Settings file
+
+Settings → Backups → Settings file downloads your settings, filing rules, saved searches, Review
+views, properties and playlists as one file, and loads one back in (for example into a fresh
+install). Passwords and keys go in only if you choose, encrypted with a passphrase. Each backup also
+keeps a copy without them, as `onenas-<date>.settings.json`.
+
 ## Drive health
 
 The `health` service reads each drive's SMART data once an hour with `smartctl` and shows it in

@@ -5,6 +5,17 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Settings file (Settings → Backups): one file with your settings, filing rules, saved searches,
+  Review views, properties, playlists, places in audiobooks and podcasts, and how OneNAS looks in
+  your browser. Download it to keep, or load it into a new or rebuilt OneNAS: it shows what would
+  change first, then either adds what's missing or replaces what's there. Passwords and keys
+  (mail, Immich, GitHub, calendar and Home Assistant links) are left out unless you choose to
+  include them, and then they're encrypted with a passphrase you pick. The sign-in password and
+  two-step secret are never in it. Loading one needs your OneNAS password.
+- Every backup now keeps a settings file too (`onenas-<date>.settings.json`, without passwords and
+  keys), next to the database backup.
+
 ## 0.6.0 - 2026-12-21
 
 ### New
