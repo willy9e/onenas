@@ -1,52 +1,56 @@
-import type { Actions } from "./types";
-import { $, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, toast } from "./dom";
+import type { Actions, Analytics, FoundBackup, SqlNum } from "./types";
+import { $, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, toast } from "./dom";
 import { parseHash, renderNav } from "./router";
 import { S, view } from "./state";
 
 // Charts follow one rule set: single-hue ranked bars, a segmented bar for "what's using the space"
 // (fixed color per group), values in text ink beside the marks, hover tooltips, and a table view.
-export const GROUP_SLOT = { "Your files": 1, "Photo library": 2, "Backups": 3, "Apps (Docker)": 4, "Recycle bin": 5, "System & other": 6 };
+export const GROUP_SLOT: Record<string, number> = { "Your files": 1, "Photo library": 2, "Backups": 3, "Apps (Docker)": 4, "Recycle bin": 5, "System & other": 6 };
 
-export const ago = t => { if (!t) return "never"; const s = (Date.now() - (typeof t === "number" ? t * 1000 : new Date(t))) / 1000;
+/** How long ago: a Unix time in seconds, or a date string */
+export const ago = (t: number | string | null | undefined) => { if (!t) return "never"; const s = (Date.now() - (typeof t === "number" ? t * 1000 : new Date(t).getTime())) / 1000;
   return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : Math.round(s / 86400) === 1 ? "1 day ago" : `${Math.round(s / 86400)} days ago`; };
 
-export const pct = (a, b) => b ? (a / b * 100) : 0;
+export const pct = (a: number, b: number) => b ? (a / b * 100) : 0;
 
-export function vizCard(title, sub, body, tableRows, cols) {
+/** A chart card; with table rows, a Table button shows the same numbers as a table */
+export function vizCard(title: string, sub: string, body: string, tableRows?: (string | number)[][] | null, cols: string[] = []) {
   const id = "t" + Math.random().toString(36).slice(2, 8);
   return `<div class="card viz"><div class="viz-head"><div><b>${title}</b>${sub ? `<div class="small muted">${sub}</div>` : ""}</div>
     ${tableRows ? `<button class="sm ghost" data-act="vizTable" data-t="${id}">Table</button>` : ""}</div>${body}
     ${tableRows ? `<div class="viz-table hidden" id="${id}"><table><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr>${tableRows.map(r => `<tr>${r.map((v, i) => `<td class="${i ? "num" : ""}">${v}</td>`).join("")}</tr>`).join("")}</table></div>` : ""}</div>`;
 }
 
-export function hbars(rows, opts = {}) {
+/** One ranked bar */
+export interface BarRow { label: string; value: number; text: string; tip?: string; href?: string }
+export function hbars(rows: BarRow[]) {
   const max = Math.max(1, ...rows.map(r => Number(r.value)));
   return `<div class="hbars">${rows.map(r => `<div class="hb" tabindex="0" data-tip="${esc(r.tip || "")}">
       <div class="hb-l" title="${esc(r.label)}">${r.href ? `<a href="${r.href}">${esc(r.label)}</a>` : esc(r.label)}</div>
       <div class="hb-t"><i style="width:${Math.max(0.6, Number(r.value) / max * 100)}%"></i><span>${esc(r.text)}</span></div></div>`).join("")}</div>`;
 }
 
-export function segbar(groups, total) {
+export function segbar(groups: { name: string; bytes: number }[], total: number) {
   const parts = groups.filter(g => g.bytes > 0);
-  const free = Math.max(0, total - parts.reduce((t, g) => t + g.bytes, 0));
-  const all = [...parts, ...(free ? [{ name: "Free", bytes: free, free: true }] : [])];
+  const free = Math.max(0, total - parts.reduce((t: number, g) => t + g.bytes, 0));
+  const all: { name: string; bytes: number; free?: boolean }[] = [...parts, ...(free ? [{ name: "Free", bytes: free, free: true }] : [])];
   return `<div class="segbar">${all.map(g => { const p = pct(g.bytes, total);
       return `<i class="${g.free ? "free" : "s" + GROUP_SLOT[g.name]}" style="flex-grow:${g.bytes}" tabindex="0" data-tip="${esc(`${g.name}: ${fmtBytes(g.bytes)} (${p.toFixed(1)}%)`)}">${p >= 9 ? `<span>${Math.round(p)}%</span>` : ""}</i>`; }).join("")}</div>
     <div class="seglegend">${all.map(g => `<span><b class="sw ${g.free ? "free" : "s" + GROUP_SLOT[g.name]}"></b>${esc(g.name)} <span class="muted">${fmtBytes(g.bytes)}</span></span>`).join("")}</div>`;
 }
 
-export function columns(rows) {
+export function columns(rows: { label: string; value: number; tip: string }[]) {
   const max = Math.max(1, ...rows.map(r => r.value));
   const every = Math.ceil(rows.length / 12);
   return `<div class="cols">${rows.map((r, i) => `<div class="col" tabindex="0" data-tip="${esc(r.tip)}"><div class="col-t"><i style="height:${Math.max(1, r.value / max * 100)}%"></i></div>
     <div class="col-l">${i % every === 0 || i === rows.length - 1 ? esc(r.label) : ""}</div></div>`).join("")}</div>`;
 }
 
-export function lineChart(points) {   // points: [{x: Date, y: bytes}]
+export function lineChart(points: { x: Date; y: number }[]) {
   const W = 600, H = 180, P = { l: 52, r: 12, t: 10, b: 22 };
   const xs = points.map(p => +p.x), ys = points.map(p => p.y);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y1 = Math.max(...ys) * 1.05, y0 = 0;
-  const X = v => P.l + (v - x0) / Math.max(1, x1 - x0) * (W - P.l - P.r), Y = v => H - P.b - (v - y0) / Math.max(1, y1 - y0) * (H - P.t - P.b);
+  const X = (v: number) => P.l + (v - x0) / Math.max(1, x1 - x0) * (W - P.l - P.r), Y = (v: number) => H - P.b - (v - y0) / Math.max(1, y1 - y0) * (H - P.t - P.b);
   const d = points.map((p, i) => `${i ? "L" : "M"}${X(+p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join("");
   const ticks = [0, 0.5, 1].map(f => y0 + f * (y1 - y0));
   return `<svg class="line" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" data-pts='${JSON.stringify(points.map(p => [X(+p.x), Y(p.y), p.x.toLocaleDateString(), fmtBytes(p.y)]))}'>
@@ -56,18 +60,18 @@ export function lineChart(points) {   // points: [{x: Date, y: bytes}]
     <line class="xh hidden" y1="${P.t}" y2="${H - P.b}"/><circle class="dot hidden" r="4.5"/></svg>`;
 }
 
-export function statusChip(b) {
+export function statusChip(b: FoundBackup) {
   if (!b.status) return `<span class="small muted">changed ${ago(b.last)}</span>`;
-  const [ic, word] = { good: ["✓", "Up to date"], warning: ["!", "Getting old"], serious: ["✕", "Overdue"] }[b.status];
+  const [ic, word] = ({ good: ["✓", "Up to date"], warning: ["!", "Getting old"], serious: ["✕", "Overdue"] } as const)[b.status];
   return `<span class="chipst ${b.status}"><b>${ic}</b>${word} · last ${ago(b.last)}</span>`;
 }
 
-export const BACKUP_ICON = { "Time Machine": "🕘", "Windows File History": "🪟", "Windows system image": "🪟", "iPhone / iPad": "📱", "Carbon Copy Cloner": "🧬", "Folder backup": "🗂️" };
+export const BACKUP_ICON: Record<string, string> = { "Time Machine": "🕘", "Windows File History": "🪟", "Windows system image": "🪟", "iPhone / iPad": "📱", "Carbon Copy Cloner": "🧬", "Folder backup": "🗂️" };
 
 export async function viewAnalytics() {
   renderNav("analytics");
   view().innerHTML = `<div class="empty">Crunching numbers…</div>`;
-  const a = await api("/api/analytics");
+  const a = await api<Analytics>("/api/analytics");
   const ix = a.index, v = a.volume, t = ix.totals;
   const disk = v && v.disk;
   const hero = disk ? (() => { const used = pct(disk.used, disk.total);
@@ -89,7 +93,7 @@ export async function viewAnalytics() {
     ["Indexed files", Number(t.files).toLocaleString(), fmtBytes(t.bytes)],
     ["Duplicates", fmtBytes(c.duplicates.bytes), `${Number(c.duplicates.files).toLocaleString()} extra copies`, "#/dupes"],
     ["Recycle bin", v ? fmtBytes(v.recycle) : "–", "deleted, not yet emptied"],
-    ["Backups", v ? String(v.backups.length) : "–", v && v.backups.length ? fmtBytes(v.backups.reduce((s, b) => s + b.bytes, 0)) : "none found"],
+    ["Backups", v ? String(v.backups.length) : "–", v && v.backups.length ? fmtBytes(v.backups.reduce((s: number, b) => s + b.bytes, 0)) : "none found"],
   ].map(([k, val, sub, href]) => `<div class="card stat"><div class="muted">${k}</div><div class="v">${val}</div><div class="muted small">${href ? `<a href="${href}">${sub}</a>` : sub}</div></div>`).join("");
 
   const backups = v && v.backups.length ? `<div class="card viz"><div class="viz-head"><div><b>Backups</b><div class="small muted">Found on the NAS. Scheduled backups older than ${a.backup_warn_days} days are flagged.</div></div></div>
@@ -97,14 +101,15 @@ export async function viewAnalytics() {
         <div class="small muted ellip" title="${esc(b.path)}">${esc(b.path)}</div></div><div style="text-align:right"><div><b>${fmtBytes(b.bytes)}</b></div>${statusChip(b)}</div></div>`).join("")}</div>`
     : v ? `<div class="card viz"><b>Backups</b><div class="small muted" style="margin-top:4px">No backups found on this NAS. Mac Time Machine, Windows File History, iPhone backups and folders named "Backup" show up here automatically. To back up a Mac: on the NAS, turn on Time Machine for a shared folder; on the Mac, System Settings → General → Time Machine → Add Backup Disk.</div></div>` : "";
 
-  const cleanup = [
+  const cleanup: [bytes: number, title: string, sub: string, href: string, cta: string][] = ([
     [c.duplicates.bytes, "Duplicate files", `${Number(c.duplicates.files).toLocaleString()} extra copies of files you already have`, "#/dupes", "Review duplicates"],
     [v ? v.recycle : 0, "Recycle bin", "Files deleted over the network but still taking space", "", ""],
     [c.installers.bytes, "Installers and disk images", `${Number(c.installers.files).toLocaleString()} .dmg, .exe, .iso and similar files`, "#/search?ext=" + encodeURIComponent(".dmg,.pkg,.exe,.msi,.iso"), "Show them"],
     [c.big_videos.bytes, "Large videos (over 1 GB)", `${Number(c.big_videos.files).toLocaleString()} videos`, "#/search?kind=video&sort=size", "Show them"],
     [c.old.bytes, "Not changed in 5+ years", `${Number(c.old.files).toLocaleString()} files: good candidates for an archive drive`, "", ""],
     [v ? v.thumb_cache : 0, "Thumbnail caches", "Made by the NAS's own apps; safe, rebuilt if removed", "", ""],
-  ].filter(r => r[0] > 0).sort((x, y) => y[0] - x[0]);
+  ] as [SqlNum, string, string, string, string][]).map(([b, ...rest]): [number, string, string, string, string] => [Number(b), ...rest])
+    .filter(r => r[0] > 0).sort((x, y) => y[0] - x[0]);
   const cleanupCard = cleanup.length ? `<div class="card viz"><div class="viz-head"><div><b>Where you could free space</b><div class="small muted">Nothing is deleted from here; this just points the way.</div></div></div>
     ${cleanup.map(([b, title, sub, href, cta]) => `<div class="bk"><div class="grow" style="min-width:0"><b>${title}</b><div class="small muted">${sub}</div></div><div style="text-align:right"><b>${fmtBytes(b)}</b>${href ? `<div class="small"><a href="${href}">${cta}</a></div>` : ""}</div></div>`).join("")}</div>` : "";
 
@@ -134,19 +139,20 @@ export async function viewAnalytics() {
 }
 
 export function wireViz() {
-  let tip = $("#vtip"); if (!tip) { tip = document.createElement("div"); tip.id = "vtip"; tip.className = "vtip hidden"; document.body.appendChild(tip); }
-  const show = (el, x, y) => { const t = el.dataset.tip; if (!t) return; tip.textContent = t; tip.classList.remove("hidden");
+  let tip = $maybe("#vtip"); if (!tip) { tip = document.createElement("div"); tip.id = "vtip"; tip.className = "vtip hidden"; document.body.appendChild(tip); }
+  const show = (el: HTMLElement, x: number, y: number) => { const t = el.dataset.tip; if (!t) return; tip.textContent = t; tip.classList.remove("hidden");
     const r = tip.getBoundingClientRect(); tip.style.left = Math.min(innerWidth - r.width - 8, x + 12) + "px"; tip.style.top = Math.max(8, y - r.height - 12) + "px"; };
-  view().querySelectorAll("[data-tip]").forEach(el => {
+  view().querySelectorAll<HTMLElement>("[data-tip]").forEach(el => {
     el.onmousemove = e => show(el, e.clientX, e.clientY);
     el.onmouseleave = el.onblur = () => tip.classList.add("hidden");
     el.onfocus = () => { const r = el.getBoundingClientRect(); show(el, r.left + r.width / 2, r.top); };
   });
-  view().querySelectorAll("svg.line").forEach(svg => {
-    const pts = JSON.parse(svg.dataset.pts), xh = svg.querySelector(".xh"), dot = svg.querySelector(".dot");
+  view().querySelectorAll<SVGSVGElement>("svg.line").forEach(svg => {
+    const pts = JSON.parse(svg.dataset.pts ?? "[]") as [x: number, y: number, day: string, used: string][];
+    const xh = svg.querySelector(".xh"), dot = svg.querySelector(".dot"); if (!xh || !dot || !pts.length) return;
     svg.onmousemove = e => { const b = svg.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 600;
       const p = pts.reduce((m, q) => Math.abs(q[0] - x) < Math.abs(m[0] - x) ? q : m);
-      xh.setAttribute("x1", p[0]); xh.setAttribute("x2", p[0]); dot.setAttribute("cx", p[0]); dot.setAttribute("cy", p[1]);
+      xh.setAttribute("x1", String(p[0])); xh.setAttribute("x2", String(p[0])); dot.setAttribute("cx", String(p[0])); dot.setAttribute("cy", String(p[1]));
       xh.classList.remove("hidden"); dot.classList.remove("hidden"); tip.textContent = `${p[2]}: ${p[3]} used`; tip.classList.remove("hidden");
       tip.style.left = Math.min(innerWidth - 180, e.clientX + 12) + "px"; tip.style.top = (e.clientY - 40) + "px"; };
     svg.onmouseleave = () => { xh.classList.add("hidden"); dot.classList.add("hidden"); tip.classList.add("hidden"); };

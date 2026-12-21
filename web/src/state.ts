@@ -1,8 +1,5 @@
 import { $, ls } from "./dom";
-import type {
-  Account, ActivityRow, ChatMsg, Config, InventoryItem, Item, Passkey, Photo, Property, SavedSearch, Session, SettingsState, Share,
-  SimilarGroup, Suggestion, TrashEntry, Unit,
-} from "./types";
+import type { Account, ActivityRow, Backups, ChatMsg, Config, DriveHealth, InventoryItem, Item, Passkey, Photo, Property, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, Suggestion, TrashEntry, Unit } from "./types";
 
 // Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
 
@@ -66,7 +63,7 @@ export interface State {
   rvViews: { name: string; [k: string]: unknown }[];
   dupes?: Record<string, { hash: string; files: Item[]; [k: string]: unknown }>;
   rules?: Record<number, { id: number; name: string; [k: string]: unknown }>;
-  rulesList: { id: number; name: string; [k: string]: unknown }[];
+  rulesList: Rule[];
   st?: SettingsState;
   step?: string;
   wizard?: boolean;
@@ -75,8 +72,8 @@ export interface State {
   updPct?: number;
   updLogOpen?: boolean;
   conn?: ConnectionsState;
-  bk?: Record<string, unknown>;
-  hl?: Record<string, unknown>;
+  bk?: Backups | null;
+  hl?: DriveHealth | null;
   photoList: Photo[];
   chat: ChatMsg[];
   asking?: boolean;

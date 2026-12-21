@@ -121,7 +121,11 @@ export interface Photo {
 
 /** A setting's value as /api/settings sends it: secrets come as {set: true}, never their text. */
 export type SettingValue = string | number | boolean | null | string[] | { set: boolean };
-export interface SettingsState { values: SettingValues; top_folders?: string[]; [k: string]: unknown }
+/** /api/settings */
+export interface SettingsState {
+  values: SettingValues; setup_done: boolean; has_password: boolean; version: string; data_root: string; embed_dim: number;
+  doc_types: string[]; top_folders: string[];
+}
 
 export interface Property {
   id: number; name: string; address?: string | null; folders: string[]; keywords: string[];
@@ -223,3 +227,29 @@ export interface PropertyReport {
 export interface MapPhoto { id: string; lat: number; lon: number; place: string }
 export interface MapFile { id: number; lat: number; lon: number; name: string; kind: string; folder: string; track?: [number, number][] }
 export interface MapPoints { immich: MapPhoto[]; files: MapFile[]; immich_error: string | null }
+/** A count or byte total straight from SQL (a big sum can arrive as a string) */
+export type SqlNum = number | string;
+/** /api/analytics */
+export interface FoundBackup { kind: string; name: string; path: string; bytes: number; files: number; last: number | null; snapshots?: number; status: "good" | "warning" | "serious" | null }
+export interface VolumeScan {
+  at: string; seconds: number; whole_volume: boolean; truncated: boolean; disk: { total: number; free: number; used: number } | null;
+  groups: { name: string; bytes: number }[]; folders: { path: string; bytes: number; files: number }[]; backups: FoundBackup[];
+  recycle: number; thumb_cache: number; files: number;
+}
+export interface FilesBytes { files: SqlNum; bytes: SqlNum }
+export interface IndexStats {
+  totals: FilesBytes; kinds: (FilesBytes & { kind: string })[]; exts: (FilesBytes & { ext: string })[];
+  folders: (FilesBytes & { path: string })[]; subfolders: (FilesBytes & { path: string })[]; years: (FilesBytes & { year: number })[];
+  largest: { id: number; path: string; name: string; kind: string; size: number }[]; categories: (FilesBytes & { category: string })[];
+  cameras: (FilesBytes & { camera: string; raw: SqlNum })[];
+  cleanup: { duplicates: FilesBytes; old: FilesBytes; installers: FilesBytes; big_videos: FilesBytes };
+  history: { day: string; used: SqlNum; total: SqlNum }[];
+}
+export interface Analytics { index: IndexStats; volume: VolumeScan | null; running: boolean; backup_warn_days: number; groups: string[] }
+/** Downloading a model onto the Ollama computer */
+export interface ModelPull { status: string; pct: number; error: string | null; done: boolean }
+/** A filing rule (/api/rules) */
+export interface Rule {
+  id: number; name: string; enabled: boolean; field: "any" | "name" | "path" | "text"; match_type: "contains" | "regex" | "ext"; pattern: string;
+  set_category: string | null; add_tags: string[]; target_folder: string | null; priority: number; created_at: ISOTime;
+}

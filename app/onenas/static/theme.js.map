@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../../../web/src/theme-early.ts"],
+  "sourcesContent": ["// @ts-nocheck\n(function () {  // apply the saved mode and accent before the page paints (no flash); app.js keeps them up to date\n  var d = document.documentElement, m = \"auto\", a = null;\n  try { m = localStorage.getItem(\"onenas.mode\") || localStorage.getItem(\"hub.mode\") || m; a = JSON.parse(localStorage.getItem(\"onenas.accentCss\") || \"null\"); } catch (e) {}\n  if (m === \"auto\") m = matchMedia(\"(prefers-color-scheme: dark)\").matches ? \"dark\" : \"light\";\n  d.dataset.mode = m;\n  if (a && /^#[0-9a-f]{6}$/i.test(a[m] || \"\")) { d.style.setProperty(\"--accent\", a[m]); d.style.setProperty(\"--accent-ink\", m === \"dark\" ? \"#0d0d0f\" : \"#ffffff\"); }\n  else if (m === \"dark\") { d.style.setProperty(\"--accent\", \"#a2b2fd\"); d.style.setProperty(\"--accent-ink\", \"#0d0d0f\"); }\n})();\n"],
+  "mappings": ";;;;AACA,GAAC,WAAY;AACX,QAAI,IAAI,SAAS,iBAAiB,IAAI,QAAQ,IAAI;AAClD,QAAI;AAAE,UAAI,aAAa,QAAQ,aAAa,KAAK,aAAa,QAAQ,UAAU,KAAK;AAAG,UAAI,KAAK,MAAM,aAAa,QAAQ,kBAAkB,KAAK,MAAM;AAAA,IAAG,SAAS,GAAG;AAAA,IAAC;AACzK,QAAI,MAAM,OAAQ,KAAI,WAAW,8BAA8B,EAAE,UAAU,SAAS;AACpF,MAAE,QAAQ,OAAO;AACjB,QAAI,KAAK,kBAAkB,KAAK,EAAE,CAAC,KAAK,EAAE,GAAG;AAAE,QAAE,MAAM,YAAY,YAAY,EAAE,CAAC,CAAC;AAAG,QAAE,MAAM,YAAY,gBAAgB,MAAM,SAAS,YAAY,SAAS;AAAA,IAAG,WACxJ,MAAM,QAAQ;AAAE,QAAE,MAAM,YAAY,YAAY,SAAS;AAAG,QAAE,MAAM,YAAY,gBAAgB,SAAS;AAAA,IAAG;AAAA,EACvH,GAAG;",
+  "names": []
+}
