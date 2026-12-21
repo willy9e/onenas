@@ -174,7 +174,7 @@ def watch_alerts(conn):
     watched = conn.execute("SELECT id, name, params, watch_last_id FROM saved_searches WHERE watch").fetchall()
     if not watched:
         return out
-    from . import api
+    from .routes import search as search_routes
     top = conn.execute("SELECT coalesce(max(id), 0) AS m FROM items").fetchone()["m"]
     for s in watched:
         last = s["watch_last_id"]
@@ -183,7 +183,7 @@ def watch_alerts(conn):
             continue
         p = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}
         try:
-            res = api._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
+            res = search_routes._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
         except Exception as e:
             log.info("watched search %s failed: %s", s["id"], e)
             continue

@@ -272,7 +272,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
                 have.add(name.lower()); n += 1
         done["saved_searches"] = n
     if "review_views" in parts and isinstance(f.get("review_views"), list):
-        from . import api
+        from .routes import review as review_routes
         cur = []
         if not replace:
             try:
@@ -282,7 +282,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
         names = {str(v.get("name", "")).lower() for v in cur if isinstance(v, dict)}
         merged = cur + [v for v in f["review_views"] if isinstance(v, dict) and str(v.get("name", "")).lower() not in names]
         try:
-            clean = api.clean_review_views(merged)
+            clean = review_routes.clean_review_views(merged)
         except HTTPException:
             clean = []
         db.set_state(conn, "review_views", json.dumps(clean))
