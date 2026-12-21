@@ -9,8 +9,24 @@ from pgvector.psycopg import register_vector
 from . import config
 
 
+PLACEHOLDER_PASSWORDS = {"change-me", "changeme", "password"}
+
+
+def check_password():
+    """Refuse to run with the example database password from .env.example."""
+    from urllib.parse import urlsplit, unquote
+    pw = unquote(urlsplit(config.DATABASE_URL).password or "")
+    if pw.lower() in PLACEHOLDER_PASSWORDS:
+        raise SystemExit(
+            "DB_PASSWORD in .env is still the example value. Set it to a long random value, for example "
+            "the output of: openssl rand -hex 32. If the database was already created with the example "
+            "password, change it there too: docker compose exec db psql -U <DB_USER> -c "
+            "\"ALTER USER <DB_USER> PASSWORD '<the new value>'\"")
+
+
 def init():
     """Create the schema (safe to run every start)."""
+    check_password()
     sql = (Path(__file__).parent / "schema.sql").read_text()
     sql = sql.replace("{EMBED_DIM}", str(config.EMBED_DIM))
     with psycopg.connect(config.DATABASE_URL, autocommit=True) as conn:

@@ -1077,7 +1077,7 @@ function inboxHTML() {
       <div class="field"><label>App password</label><input type="password" data-k="mail_password" autocomplete="off" placeholder="${pw ? "Saved. Leave blank to keep it" : "Paste it here"}"></div>
       <div class="field"><label>Mail folder to read</label><input data-k="mail_folder" value="${esc(V("mail_folder") || "INBOX")}"></div>
       <div class="field"><label>Which emails</label>${yesNo("mail_only_unread", "Unread only", "Everything from the last 30 days")}</div></div>
-    <div class="field"><label>Only from these senders (optional, comma separated: names, addresses or domains)</label><input data-k="mail_from" value="${esc((V("mail_from") || []).join(", "))}" placeholder="power-company.com, Insurance Co, statements@"></div>
+    <div class="field"><label>Only from these senders (optional, comma separated: addresses, domains, or a word in the address)</label><input data-k="mail_from" value="${esc((V("mail_from") || []).join(", "))}" placeholder="power-company.com, statements@bank.com, duke"><div class="muted small">Matched against the sender\'s address, not their name, and only when your mail provider has verified the sender, so a fake look-alike can\'t get attachments in.</div></div>
     <div class="grid2"><div class="field"><label>After importing an email</label><select data-k="mail_after">
         ${[["read", "Mark it as read"], ["move", "Move it to a folder"], ["none", "Leave it alone"]].map(([v, l]) => `<option value="${v}" ${V("mail_after") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div class="field"><label>Folder to move it to</label><input data-k="mail_move_to" value="${esc(V("mail_move_to") || "OneNAS")}"></div>

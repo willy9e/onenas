@@ -52,7 +52,8 @@ def transcribe_file(path, url=None, model=None, key=None, max_min=None):
         if r.returncode or not os.path.exists(audio) or os.path.getsize(audio) < 1000:
             raise TranscribeError("no audio track" if "does not contain any stream" in r.stderr or not r.stderr.strip()
                                   else f"couldn't read the audio: {r.stderr.strip()[-160:]}")
-        headers = {"Authorization": f"Bearer {key or config.TRANSCRIBE_KEY}"} if (key or config.TRANSCRIBE_KEY) else {}
+        k = config.TRANSCRIBE_KEY if key is None else key      # None: the saved key; "": none
+        headers = {"Authorization": f"Bearer {k}"} if k else {}
         try:
             with open(audio, "rb") as f:
                 resp = requests.post(_endpoint(url), headers=headers, timeout=3600,

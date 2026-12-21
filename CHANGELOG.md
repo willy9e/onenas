@@ -5,6 +5,15 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Security
+- The setup page's Test buttons only send a saved key or password to the address it was saved
+  for. Testing a new address needs its key typed in. Cloud metadata addresses (169.254.x.x) and
+  addresses with a user name or password in them are refused, and redirects aren't followed.
+- "Only from these senders" for email import matches the sender's address, not the display
+  name, and only imports mail your provider verified (DMARC, or DKIM/SPF for that domain). A
+  look-alike name or a forged From line no longer gets attachments in.
+- OneNAS won't start with the example database password from `.env.example`.
+
 ### Fixes
 - `install.sh` replaces the code instead of copying over it, so files removed from OneNAS no longer
   linger. Settings, the database, cache, state and a `docker-compose.override.yml` are kept.

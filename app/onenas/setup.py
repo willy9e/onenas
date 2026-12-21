@@ -7,7 +7,7 @@ import requests
 from fastapi import APIRouter, Body, HTTPException, Request, Response
 from psycopg.types.json import Jsonb
 
-from . import __version__, auth, config, db, mail, scanner
+from . import __version__, auth, config, db, mail, scanner, targets
 
 router = APIRouter()
 log = logging.getLogger("onenas.setup")
@@ -199,7 +199,7 @@ def complete():
 
 # ---------------------------------------------------------------- connection tests
 def _get(url, **kw):
-    return requests.get(url, timeout=kw.pop("timeout", 6), **kw)
+    return requests.get(url, timeout=kw.pop("timeout", 6), allow_redirects=False, **kw)
 
 
 @router.post("/api/setup/test")
@@ -207,20 +207,32 @@ def test(body: dict = Body(...)):
     svc = body.get("service")
     url = config._url(body.get("url"))
     try:
+        targets.check(body.get("host") if svc == "mail" else url)
+    except targets.BadTarget as e:
+        return {"ok": False, "message": str(e)}
+    try:
         if svc == "ollama":
             r = _get(f"{url}/api/tags"); r.raise_for_status()
             models = sorted(m["name"] for m in r.json().get("models", []))
             return {"ok": True, "models": models, "message": f"Connected: {len(models)} models installed"}
         if svc == "immich":
-            key = body.get("token") or config.IMMICH_API_KEY
+            # The saved key only goes to the saved address; a new address needs its key typed in.
+            key = body.get("token") or (config.IMMICH_API_KEY if targets.same(url, config.IMMICH_URL) else None)
+            if not key:
+                return {"ok": False, "message": "Enter the API key to test this address"}
             r = requests.post(f"{url}/api/search/metadata", json={"page": 1, "size": 1},
-                              headers={"x-api-key": key}, timeout=6)
+                              headers={"x-api-key": key}, timeout=6, allow_redirects=False)
             if r.status_code in (401, 403):
                 return {"ok": False, "message": "Immich answered, but the API key was refused"}
             r.raise_for_status()
             return {"ok": True, "message": "Connected to Immich"}
         if svc == "mail":
-            pw = body.get("token") or config.MAIL_PASSWORD
+            # The saved password only goes to the saved server and account
+            saved = (str(body.get("host") or "").strip().lower() == config.MAIL_HOST.strip().lower()
+                     and str(body.get("user") or "").strip() == config.MAIL_USER.strip())
+            pw = body.get("token") or (config.MAIL_PASSWORD if saved else None)
+            if not pw:
+                return {"ok": False, "message": "Enter the password to test this server or account"}
             try:
                 n = mail.test(body.get("host"), body.get("port") or 993, body.get("user"), pw, body.get("folder"))
             except mail.MailError as e:
@@ -277,6 +289,10 @@ def pull(body: dict = Body(...)):
     url = config._url(body.get("url") or config.OLLAMA_URL)
     if not model:
         raise HTTPException(400, "model required")
+    try:
+        targets.check(url)
+    except targets.BadTarget as e:
+        raise HTTPException(400, str(e))
     if model in PULLS and not PULLS[model]["done"]:
         return PULLS[model]
     threading.Thread(target=_pull, args=(url, model), daemon=True).start()
@@ -294,6 +310,10 @@ def test_embed(body: dict = Body(...)):
     """Embedding models must produce EMBED_DIM numbers to fit the index."""
     url = config._url(body.get("url") or config.OLLAMA_URL)
     model = body.get("model") or config.EMBED_MODEL
+    try:
+        targets.check(url)
+    except targets.BadTarget as e:
+        return {"ok": False, "message": str(e)}
     try:
         r = requests.post(f"{url}/api/embed", json={"model": model, "input": "test"}, timeout=60)
         r.raise_for_status()
