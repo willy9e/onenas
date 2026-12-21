@@ -849,14 +849,27 @@ def sidebar():
     return {"disk": disk, "backup": backup, "ai_ok": ollama_ok != "0", "version": __version__}
 
 
-@app.get("/api/suggestions/history")
-def suggestion_history(status: str = "", limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
-    """Decisions made in Review, newest first, each with whether it can be undone."""
-    if status not in ("", "approved", "rejected", "failed"):
+HISTORY_STATUSES = ("", "approved", "rejected", "failed")
+
+
+def _history_where(status, q):
+    """The WHERE clause for Review's History: a status (or every decision) and text in either path."""
+    if status not in HISTORY_STATUSES:
         raise HTTPException(400, "unknown status")
+    where, params = ["s.status = %s" if status else "s.status <> 'pending'"], [status] if status else []
+    if q.strip():
+        like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append("(s.from_path ILIKE %s OR s.to_path ILIKE %s)")
+        params += [like, like]
+    return " AND ".join(where), params
+
+
+@app.get("/api/suggestions/history")
+def suggestion_history(status: str = "", q: str = Query("", max_length=300),
+                       limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
+    """Decisions made in Review, newest first, each with whether it can be undone."""
     with conn() as c:
-        where = "s.status = %s" if status else "s.status <> 'pending'"
-        params = [status] if status else []
+        where, params = _history_where(status, q)
         rows = c.execute(
             f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
                        i.ext, i.kind, m.id AS move_id, m.undone_at,
@@ -867,9 +880,43 @@ def suggestion_history(status: str = "", limit: int = Query(200, ge=1, le=1000),
             (*params, limit, offset)).fetchall()
         counts = {r["status"]: r["n"] for r in c.execute(
             "SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending' GROUP BY status")}
+        total = c.execute(f"SELECT count(*) AS n FROM suggestions s WHERE {where}", params).fetchone()["n"]
     for r in rows:
         r["can_undo"] = not r["has_pending"] and r["item_id"] is not None
-    return {"rows": rows, "counts": counts}
+    return {"rows": rows, "counts": counts, "total": total}
+
+
+BULK_UNDO_MAX = 5000
+
+
+@app.post("/api/suggestions/undo")
+def undo_decisions(body: dict = Body(...)):
+    """Undo many Review decisions: {"ids": [...]} or {"filter": {"status", "q"}} (everything History
+    shows for that filter). Newest first; one that can't be undone is skipped, not fatal."""
+    ids, flt = body.get("ids"), body.get("filter")
+    with conn() as c:
+        if isinstance(ids, list) and ids and not flt:
+            if len(ids) > BULK_UNDO_MAX or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+                raise HTTPException(400, f"ids must be up to {BULK_UNDO_MAX} numbers")
+            order = c.execute("""SELECT id FROM suggestions WHERE id = ANY(%s) AND status <> 'pending'
+                                 ORDER BY decided_at DESC NULLS LAST, id DESC""", (ids,)).fetchall()
+        elif isinstance(flt, dict) and not ids:
+            where, params = _history_where(str(flt.get("status") or ""), str(flt.get("q") or "")[:300])
+            order = c.execute(f"""SELECT s.id FROM suggestions s WHERE {where}
+                                  ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s""",
+                              (*params, BULK_UNDO_MAX)).fetchall()
+        else:
+            raise HTTPException(400, "send ids or a filter")
+        done = moved = 0
+        skipped = []
+        for r in order:
+            try:
+                if organize.reopen(c, r["id"]).startswith("moved back"):
+                    moved += 1
+                done += 1
+            except (organize.MoveError, OSError) as e:
+                skipped.append({"id": r["id"], "reason": str(e)})
+    return {"ok": True, "done": done, "moved_back": moved, "skipped": len(skipped), "why": skipped[:5]}
 
 
 @app.post("/api/suggestions/{sid}/undo")

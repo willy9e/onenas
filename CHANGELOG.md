@@ -5,6 +5,11 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Review History: undo many decisions at once. Tick rows (or Select all shown) and Undo selected,
+  or Undo all for everything matching. A new box filters History by folder or file name, such as
+  `Lightroom`. Approved files move back; any that can't be undone are skipped and counted.
+
 ## 0.2.0 - 2026-12-20
 
 ### New
