@@ -16,9 +16,12 @@ class OllamaDown(Exception):
 
 
 def _post(path, payload, timeout=600):
+    if not (config.OLLAMA_URL or "").strip():
+        raise OllamaDown("no AI address set")      # AI not set up: search falls back to keywords
     try:
         r = requests.post(f"{config.OLLAMA_URL}{path}", json=payload, timeout=timeout)
-    except (requests.ConnectionError, requests.Timeout) as e:
+    except (requests.ConnectionError, requests.Timeout, requests.exceptions.InvalidURL,
+            requests.exceptions.MissingSchema, requests.exceptions.InvalidSchema) as e:
         raise OllamaDown(str(e)) from e
     r.raise_for_status()
     return r.json()

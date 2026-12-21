@@ -168,6 +168,14 @@ def _save(conn, row, out):
     params += [out["digest"], out["text"], json.dumps(out["meta"], default=str), out["mime"],
                "done" if out["done"] else "extracted"]
     conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=%s", [*params, row["id"]])
+    if (row["ext"] or "").lower() in formats.AUDIO_EXT:
+        from . import music
+        it = conn.execute("SELECT id, path, name, mtime FROM items WHERE id=%s", (row["id"],)).fetchone()
+        if it:
+            try:
+                music.suggest(conn, it, out.get("meta") or {})
+            except Exception as e:      # a filing suggestion is a nicety: never fail the file over it
+                log.info("music suggestion skipped for %s: %s", row["path"], e)
     if (row["ext"] or "").lower() == ".xmp":
         _requeue_photos_for_sidecar(conn, row["path"])
 

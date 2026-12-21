@@ -5,6 +5,24 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Previews for more files. PDFs are drawn with pdfium (Chrome's PDF engine), with poppler and
+  Ghostscript as fallbacks, so PDFs that showed only a "PDF" badge get a picture of their first
+  page. Text files and scripts (.txt, .md, .sh, .py, .json, .csv and more) show their first lines,
+  and Word, Excel, PowerPoint and other documents show their own preview, or their text as a page.
+  A file that can't be drawn isn't retried on every view, and `/api/thumb/<id>?why=1` says why.
+- Music: a new Music page with albums (covers from the files' own artwork), artists and songs,
+  sorted by the tags in the files, and a player that keeps playing while you move around OneNAS
+  (with next and previous, and your phone's lock-screen controls).
+- Audio files get filing suggestions: tagged music goes to `Music/Artist/Album/01 Title.mp3`, and
+  recordings with no tags (voice memos) to `Audio/Recordings/<year>`. Files already in the music
+  folder, or in iTunes or Apple Music's library, are never moved, and every suggestion waits in
+  Review. "Find where music belongs" on the Music page does it for audio already indexed. Turn
+  either off, or change the folders, in Settings → Rules → Music & audio.
+
+### Fixes
+- Search didn't work when the AI wasn't set up; it now falls back to keyword search.
+
 ## 0.4.1 - 2026-12-21
 
 ### New
