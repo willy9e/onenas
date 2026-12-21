@@ -64,7 +64,7 @@ services:
       # Shared with the updater: update requests and progress
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
       # OneNAS's own backups, read-only (listed in Status)
-      - ${BACKUP_DIR:-./backups}:/backups:ro
+      - ${BACKUP_DIR:-/volume1/docker/onenas/backups}:/backups:ro
     ports:
       # ONENAS_BIND=127.0.0.1 keeps it off the network (for a reverse proxy on the same NAS)
       - "${ONENAS_BIND:-0.0.0.0}:${ONENAS_PORT:-8484}:8080"
@@ -117,10 +117,10 @@ services:
       BACKUP_HOUR: ${BACKUP_HOUR:-3}
       TZ: ${TZ:-UTC}
     volumes:
-      - ./backup/backup.sh:/backup.sh:ro
-      - ./.env:/app.env:ro
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/backup/backup.sh:/backup.sh:ro
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/.env:/app.env:ro
       # Put this on another disk or share (BACKUP_DIR in .env) to survive a failed drive
-      - ${BACKUP_DIR:-./backups}:/backups
+      - ${BACKUP_DIR:-/volume1/docker/onenas/backups}:/backups
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
     depends_on:
       db: { condition: service_healthy }

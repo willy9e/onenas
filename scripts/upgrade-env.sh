@@ -6,6 +6,11 @@
 # - The database: new installs create one called "onenas". An install whose database already
 #   exists keeps the name it was created with ("hub"), because Postgres only reads the name
 #   from docker-compose the first time it starts. Without this, an update couldn't connect.
+# - BACKUP_DIR is written out in full (APPDATA/onenas/backups unless it's set). docker-compose
+#   paths must be absolute: the in-app updater runs compose from inside its own container, where
+#   a relative path would point somewhere else on the NAS.
+# - Run by the in-app updater of an install from before 0.2.0, it also starts the backup
+#   service, which that updater doesn't know about.
 set -eu
 DIR=${1:-.}
 ENVF="$DIR/.env"
@@ -30,4 +35,14 @@ if ! has DB_USER && ! has DB_NAME; then
     add DB_USER onenas
     add DB_NAME onenas
   fi
+fi
+
+APPDATA_V=$(get APPDATA)
+if ! has BACKUP_DIR && [ -n "$APPDATA_V" ]; then
+  FOLDER=$(get ONENAS_FOLDER); add BACKUP_DIR "$APPDATA_V/${FOLDER:-onenas}/backups"
+fi
+
+# Inside the updater container (OneNAS's folder is mounted at /app, with Docker's socket)
+if [ "$DIR" = /app ] && [ -S /var/run/docker.sock ] && command -v docker >/dev/null 2>&1; then
+  (cd "$DIR" && docker compose up -d --no-deps backup) || echo "Couldn't start the backup service; run install.sh to start it."
 fi

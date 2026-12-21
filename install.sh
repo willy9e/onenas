@@ -95,7 +95,6 @@ if [ ! -f "$ENVF" ]; then
   cp "$DIR/.env.example" "$ENVF"
   setkv DB_PASSWORD "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$ENVF"   # only on first install
 fi
-sh "$DIR/scripts/upgrade-env.sh" "$DIR"   # older .env files and databases
 chmod 600 "$ENVF"
 setkv NAS_ROOT "$NAS_ROOT" "$ENVF"
 setkv APPDATA "$APPDATA" "$ENVF"
@@ -104,7 +103,8 @@ setkv VOLUME_ROOT "$VOLUME_ROOT" "$ENVF"
 setkv TZ "$TZ" "$ENVF"
 setkv ONENAS_FOLDER "$ONENAS_FOLDER" "$ENVF"
 setkv COMPOSE_PROJECT_NAME "$ONENAS_FOLDER" "$ENVF"
-mkdir -p "$DIR/postgres" "$DIR/cache" "$DIR/state" "$DIR/backups"
+sh "$DIR/scripts/upgrade-env.sh" "$DIR"   # older .env files and databases; BACKUP_DIR
+mkdir -p "$DIR/postgres" "$DIR/cache" "$DIR/state" "$(envget BACKUP_DIR "$ENVF")"
 # Running as the share's owner (PUID/PGID in .env): let that user write OneNAS's cache and state
 PUID=$(envget PUID "$ENVF"); PGID=$(envget PGID "$ENVF")
 if [ -n "$PUID" ]; then chown -R "$PUID:${PGID:-$PUID}" "$DIR/cache" "$DIR/state"; fi
