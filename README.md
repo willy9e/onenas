@@ -187,6 +187,27 @@ rclone copy safe: ./restore --include 'onenas-2026-12-21_0300.*'
 
 Then restore the `.dump` and `.env` as described above. Without the passphrase they can't be read.
 
+## Bit-rot check and earlier versions
+
+Every 30 days each file is re-read, slowly (about 30 MB/s, in short turns), and compared with the
+checksum OneNAS took when it first read it. A file whose contents changed while its size and date
+didn't was damaged on the disk, not edited; it shows on Status and Home and sends an alert
+(Settings → Alerts → Disk). `INTEGRITY_DAYS` changes how often, 0 stops it.
+
+OneNAS also keeps a copy of each version of your PDFs and Office documents (`VERSIONS_KEEP`, 10
+per file; files up to `VERSIONS_MAX_MB`, 25 MB) in `.onenas-versions` in your files folder, stored
+once per content. Open or put back a version from a file's details; a damaged file can be put back
+from one. Settings → Backups shows the space used; `VERSIONS=off` stops it. These copies are on the
+same disk, so they aren't a backup.
+
+## Bank transactions
+
+Save your bank's exports (OFX, QFX, QBO, or the bank's CSV) anywhere on the NAS and OneNAS reads
+them. **Bank** lists each transaction with a property, a Schedule E line and its receipt, and fills
+what it can: a payee you tagged before, an account that's all one property's, or a property's
+street address in the payee. Money out for a property with no receipt is listed under **No
+receipt**. Each property's page shows the year from the bank, with a spreadsheet to download.
+
 ## Drive health
 
 The `health` service reads each drive's SMART data once an hour with `smartctl` and shows it in
