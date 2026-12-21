@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-21
+
 ### New
 - Trash: everything deleted, every duplicate set aside and every original OneNAS replaced, in one
   place. Put things back where they were (a folder comes back whole), delete for good, or empty
