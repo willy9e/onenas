@@ -102,6 +102,20 @@ services:
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}:/app
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
 
+  health:
+    # Drive health: smartctl reads each drive's SMART data once an hour for Status, Home and
+    # alerts. Privileged only so smartctl can reach the disks; it has no network at all.
+    # DRIVE_HEALTH=off in .env turns it off.
+    build: ./health
+    restart: unless-stopped
+    privileged: true
+    network_mode: none
+    environment:
+      DRIVE_HEALTH: ${DRIVE_HEALTH:-on}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
+
   backup:
     # Nightly copy of OneNAS's own data (the database and .env) into BACKUP_DIR, keeping the
     # newest BACKUP_KEEP. Uses the database's own image, so pg_dump always matches it.
@@ -115,6 +129,7 @@ services:
       PGDATABASE: ${DB_NAME:-onenas}
       BACKUP_KEEP: ${BACKUP_KEEP:-14}
       BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      BACKUP_VERIFY_DAYS: ${BACKUP_VERIFY_DAYS:-30}
       TZ: ${TZ:-UTC}
     volumes:
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/backup/backup.sh:/backup.sh:ro

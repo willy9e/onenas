@@ -27,6 +27,10 @@ jobs:
           python-version: "3.12"
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng ghostscript pngquant ffmpeg librsvg2-bin
+      - name: Postgres 16 client tools (to match the database, for the backup restore test)
+        run: |
+          sudo apt-get install -y postgresql-client-16 || { sudo install -d /usr/share/postgresql-common/pgdg && sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list && sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Python packages
         run: pip install -r app/requirements.txt pytest httpx2 reportlab
       - name: Syntax checks
@@ -35,6 +39,8 @@ jobs:
           node --check app/onenas/static/app.js
           for f in install.sh scripts/*.sh; do bash -n "$f"; done
           sh -n updater/updater.sh
+          sh -n backup/backup.sh
+          sh -n health/health.sh
       - name: Tests
         env:
           DATABASE_URL: postgresql://onenas:onenas@localhost:5432/onenas
@@ -49,6 +55,8 @@ jobs:
         run: docker build -t onenas:ci app
       - name: Build the updater image
         run: docker build -t onenas-updater:ci updater
+      - name: Build the drive health image
+        run: docker build -t onenas-health:ci health
       - name: Images in docker-compose.yml exist
         run: |
           for img in $(sed -n 's/^ *image: *//p' docker-compose.yml); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done

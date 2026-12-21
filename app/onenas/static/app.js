@@ -53,6 +53,11 @@ const ICONS = {
   palette: '<path d="M12 21a9 9 0 1 1 9-9c0 2.5-2 3.5-3.5 3.5H15a2 2 0 0 0-1.4 3.4c.4.4.4 1.1 0 1.5-.4.4-1 .6-1.6.6z"/><circle cx="7.5" cy="10.5" r="1.2"/><circle cx="12" cy="7.5" r="1.2"/><circle cx="16.5" cy="10.5" r="1.2"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
+  house: '<path d="M3 21h18"/><path d="M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/><path d="M10 10h4"/>',
+  bolt: '<path d="M13 3 4 14h7l-1 7 9-11h-7z"/>',
+  drive: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13 7.5 5h9L19 13"/><path d="M16 16.5h.01"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
 };
 const icon = n => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ""}</svg>`;
 
@@ -65,11 +70,11 @@ const view = () => $("#view");
 
 // ---------------------------------------------------------------- routing
 const NAV = [
-  ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["photos", "Photos", "photo"],
-  ["deadlines", "Coming up", "cal"], ["review", "Review", "review"], ["dupes", "Duplicates", "dupes"], ["rules", "Rules", "rules"],
+  ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["photos", "Photos", "photo"],
+  ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["review", "Review", "review"], ["dupes", "Duplicates", "dupes"], ["rules", "Rules", "rules"],
   ["history", "History", "history"], ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
 ];
-const MORE = ["photos", "videos", "map", "deadlines", "dupes", "rules", "history", "analytics", "status"];
+const MORE = ["home", "photos", "videos", "map", "deadlines", "properties", "dupes", "rules", "history", "analytics", "status"];
 // Photos/Videos/Map depend on settings, so the menu is built from these.
 function navItems() {
   const out = [];
@@ -85,8 +90,8 @@ function navItems() {
 function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
   const [path, qs] = h.split("?");
-  const parts = (path || "search").split("/");
-  return { route: parts[0] || "search", rest: decodeURIComponent(parts.slice(1).join("/")), params: Object.fromEntries(new URLSearchParams(qs || "")) };
+  const parts = (path || "home").split("/");
+  return { route: parts[0] || "home", rest: decodeURIComponent(parts.slice(1).join("/")), params: Object.fromEntries(new URLSearchParams(qs || "")) };
 }
 function go(route, params = {}, rest = "") {
   const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null)).toString();
@@ -140,7 +145,7 @@ async function render() {
   renderNav(route);
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
-  const fn = { search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
+  const fn = { home: viewHome, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
   await guard(() => fn(params, rest));
 }
 
@@ -638,7 +643,7 @@ function updateBulk() {
   let bar = $(".bulkbar");
   if (!S.sel.size) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement("div"); bar.className = "bulkbar"; document.body.appendChild(bar); }
-  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
+  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button><button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
 }
 async function bulkEdit(body) {
   await guard(async () => {
@@ -857,12 +862,24 @@ function ruleForm(r = {}) {
 // ---------------------------------------------------------------- history & status
 async function viewHistory() {
   const rows = await api("/api/moves");
-  view().innerHTML = `<h2>History</h2>${rows.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${rows.map(m => `
+  // a bulk rename shows as one row that can be undone at once
+  const seen = new Set(), list = [];
+  for (const m of rows) {
+    if (!m.batch) { list.push(m); continue; }
+    if (seen.has(m.batch)) continue;
+    seen.add(m.batch);
+    const all = rows.filter(x => x.batch === m.batch);
+    list.push({ ...m, group: all, open: all.filter(x => !x.undone_at).length });
+  }
+  view().innerHTML = `<h2>History</h2>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map(m => m.group ? `
+    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small" colspan="2"><b>Renamed ${m.group.length.toLocaleString()} file${m.group.length === 1 ? "" : "s"}</b>, e.g. ${esc(m.from_path.split("/").pop())} → ${esc(m.to_path.split("/").pop())}
+      <details class="small"><summary class="muted">show all</summary>${m.group.map(x => `<div>${esc(x.from_path)} → ${esc(x.to_path.split("/").pop())}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
+    <td>${m.open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${m.open}">Undo all ${m.open.toLocaleString()}</button>` : '<span class="muted small">undone</span>'}</td></tr>` : `
     <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small">${esc(m.from_path)}</td><td class="small">${esc(m.to_path)}</td>
     <td>${m.undone_at ? '<span class="muted small">undone</span>' : `<button class="sm" data-act="undo" data-id="${m.id}">Undo</button>`}</td></tr>`).join("")}</table></div>` : `<div class="empty">No files moved yet.</div>`}`;
 }
 async function viewStatus() {
-  const [s, ib, bk] = await Promise.all([api("/api/stats"), api("/api/intake").catch(() => null), api("/api/backups").catch(() => null)]);
+  const [s, ib, bk, hl] = await Promise.all([api("/api/stats"), api("/api/intake").catch(() => null), api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]);
   const by = Object.fromEntries(s.status.map(x => [x.status, x.n]));
   const total = s.status.reduce((t, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
   const maxK = Math.max(1, ...s.kinds.map(k => Number(k.bytes)));
@@ -876,6 +893,7 @@ async function viewStatus() {
     </div>
     <div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>
     ${ib ? intakeCard(ib) : ""}
+    ${hl ? drivesCard(hl) : ""}
     ${bk ? backupCard(bk) : ""}
     <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
       <div class="small" style="margin-top:4px">${s.due_30 ? `<a href="#/deadlines">${s.due_30} things due or ending in the next 30 days</a> · ` : ""}${s.missing_details ? `${s.missing_details.toLocaleString()} documents were read before key details existed. <button class="sm" data-act="reprocess" data-scope="missing_details">Extract them now</button>` : "All documents have key details."}
@@ -898,7 +916,24 @@ function backupCard(b) {
     <div class="small" style="margin-top:4px">${last
       ? `Last: <b>${esc(last.day)} ${esc(last.time)}</b> (${fmtBytes(last.bytes)})${age > 2 ? ' <span class="err">· more than 2 days old</span>' : ""} · ${b.count} kept (newest ${b.keep}), ${fmtBytes(b.total_bytes)} in all`
       : "No backups yet."} ${b.online ? '<button class="sm" data-act="backupNow">Back up now</button>' : ""}</div>
+    ${last ? `<div class="small" style="margin-top:6px">${b.verify ? (b.verify.ok
+        ? `<span class="chip">restore checked</span> ${esc(b.verify.file)} restored into a scratch database on ${when(b.verify.at)}, with ${Number(b.verify.items).toLocaleString()} file records.`
+        : `<span class="chip due over">restore check failed</span> ${esc(b.verify.message || "")} (${when(b.verify.at)})`)
+      : "The newest backup hasn't been test-restored yet."} ${b.online ? '<button class="sm" data-act="verifyNow">Test a restore now</button>' : ""}
+      <span class="muted">Checked by itself every ${b.verify_days || 30} days.</span></div>` : ""}
     <div class="muted small" style="margin-top:4px">Every night at ${esc(String(b.hour))}:00: OneNAS's database (tags, summaries, filing history, settings) and its <code>.env</code>, into ${esc(b.dir)}. Your files aren't copied. Set <code>BACKUP_DIR</code> in <code>.env</code> to another disk so a failed drive can't take them too.${st.at && st.state === "done" ? ` Last run ${when(st.at)}.` : ""}</div></div>`;
+}
+
+// Each drive's SMART health, read by the health container
+function drivesCard(h) {
+  const st = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
+  return `<div class="card"><div class="row"><b class="grow">Drives</b>${h.online ? '<button class="sm" data-act="healthNow">Check now</button>' : ""}</div>
+    ${h.drives.length ? `<div class="list" style="margin-top:8px">${h.drives.map(d => `<div class="it drive"><div class="tn">${icon("drive")}</div><div class="grow">
+        <div class="name">${esc(d.name)} <span class="chip ${st[d.status][1]}">${st[d.status][0]}</span></div>
+        <div class="path">${[d.device, d.size && fmtBytes(d.size), d.serial && `serial …${d.serial}`, d.temp != null && `${d.temp}°C`, d.hours != null && `${Math.round(d.hours / 24).toLocaleString()} days powered on`, d.wear != null && `${d.wear}% worn`].filter(Boolean).map(esc).join(" · ")}</div>
+        ${d.notes.length ? `<div class="small ${d.status === "fail" ? "err" : "muted"}" style="margin-top:4px">${d.notes.map(esc).join(" · ")}</div>` : ""}</div></div>`).join("")}</div>`
+      : `<div class="small muted" style="margin-top:4px">${esc(h.note || "No drive reports yet.")}</div>`}
+    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${new Date(h.checked).toLocaleString()}. ` : ""}Read once an hour. A drive that needs attention or is failing sends an alert if "Disk" alerts are on.</div></div>`;
 }
 
 function intakeCard(ib) {
@@ -1073,6 +1108,15 @@ function fmtAnswer(m) {
   if (m.error) h += `<div class="err small">${esc(m.error)}</div>`;
   return h;
 }
+// The total Ask worked out for a "how much" question, with every document it counted
+function totalsHTML(t) {
+  if (!t.n) return `<div class="asktot muted small">No documents with an amount mention ${esc(t.words.join(" and "))}${t.years.length ? ` in ${t.years.join(", ")}` : ""}.</div>`;
+  const yrs = Object.entries(t.by_year);
+  return `<details class="asktot"><summary><b>${money(t.sum)}</b> across ${t.n.toLocaleString()} document${t.n === 1 ? "" : "s"} mentioning ${esc(t.words.join(" and "))}${t.years.length ? ` in ${t.years.join(", ")}` : ""}${t.capped ? " (first 500)" : ""}
+      ${yrs.length > 1 ? `<span class="muted small"> · ${yrs.map(([y, v]) => `${y === "null" ? "no date" : y}: ${money(v)}`).join(" · ")}</span>` : ""}</summary>
+    <table class="small">${t.items.map(i => `<tr><td>${i.date ? fmtDate(i.date + "T00:00:00") : ""}</td><td><a href="javascript:void 0" data-act="open" data-id="${i.id}">${esc(i.title)}</a></td><td class="num">${money(i.amount)}</td></tr>`).join("")}
+    ${t.n > t.items.length ? `<tr><td colspan="3" class="muted">…and ${t.n - t.items.length} more</td></tr>` : ""}</table></details>`;
+}
 function renderChat() {
   const log = $("#chatlog"); if (!log) return;
   if (!S.chat.length) {
@@ -1081,7 +1125,7 @@ function renderChat() {
     return;
   }
   log.innerHTML = S.chat.map(m => m.role === "user" ? `<div class="msg me">${esc(m.content)}</div>`
-    : `<div class="msg ai">${fmtAnswer(m)}${m.sources && m.sources.length ? `<div class="srcs">${m.sources.map(s => `<a href="javascript:void 0" class="src" data-act="open" data-id="${s.id}"><b>${s.n}</b> ${esc(s.title)}</a>`).join("")}</div>` : ""}</div>`).join("")
+    : `<div class="msg ai">${fmtAnswer(m)}${m.totals ? totalsHTML(m.totals) : ""}${m.sources && m.sources.length ? `<div class="srcs">${m.sources.map(s => `<a href="javascript:void 0" class="src" data-act="open" data-id="${s.id}"><b>${s.n}</b> ${esc(s.title)}</a>`).join("")}</div>` : ""}</div>`).join("")
     + `<div class="row" style="justify-content:center"><button class="sm ghost" data-act="askClear">New conversation</button></div>`;
   window.scrollTo(0, document.body.scrollHeight);
 }
@@ -1102,13 +1146,104 @@ async function sendAsk(text) {
         while ((i = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line.trim()) continue;
           const d = JSON.parse(line);
-          if (d.sources) a.sources = d.sources; if (d.t) a.content += d.t; if (d.error) a.error = d.error;
+          if (d.sources) a.sources = d.sources; if (d.totals) a.totals = d.totals; if (d.t) a.content += d.t; if (d.error) a.error = d.error;
           if (parseHash().route === "ask") renderChat();
         }
       }
     }
   } catch (e) { a.error = e.message; }
   a.pending = false; S.asking = false; if (parseHash().route === "ask") renderChat();
+}
+
+// ---------------------------------------------------------------- home
+async function viewHome() {
+  const [side, g, due, recent, props, health] = await Promise.all([api("/api/sidebar").catch(() => null), api("/api/suggestions/groups?by=to").catch(() => ({ total: 0, groups: [] })),
+    api("/api/deadlines?days=60&past=0").catch(() => []), api("/api/search?sort=newest&limit=12").catch(() => ({ results: [] })),
+    api("/api/properties").catch(() => []), api("/api/drives").catch(() => null)]);
+  S.pending = g.total; renderNav("home");
+  const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
+  const drives = health && health.drives || [], badDrives = drives.filter(d => d.status !== "ok");
+  const b = side && side.backup;
+  const card = (title, href, body, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
+  view().innerHTML = `<div class="home"><div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>
+    <div class="hgrid">
+    ${card("Review", "#/review", g.total ? `<div class="hbig">${g.total.toLocaleString()}<span>filing suggestion${g.total === 1 ? "" : "s"} waiting</span></div>
+        <div class="hlist">${g.groups.slice(0, 3).map(x => `<a href="#/review" data-act="homeGroup" data-k="${esc(x.key)}"><span class="grow">${esc(rvKeyLabel(x.key))}</span><span class="muted small">${x.n.toLocaleString()} · ${Math.round(x.avg_conf * 100)}% sure</span></a>`).join("")}</div>`
+      : `<div class="hempty">${icon("review")}<span>All caught up. New files get a suggestion as the AI reads them.</span></div>`)}
+    ${card("Coming up", "#/deadlines", due.length ? `<div class="hlist">${due.slice(0, 4).map(r => `<a href="javascript:void 0" data-act="open" data-id="${r.id}"><span class="hdate"><b>${new Date(r.expires + "T00:00:00").getDate()}</b>${new Date(r.expires + "T00:00:00").toLocaleDateString(undefined, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>`
+      : `<div class="hempty">${icon("cal")}<span>Nothing in the next 60 days.</span></div>`)}
+    ${card("Storage &amp; backups", "#/status", `<div class="hstore">
+        ${side && side.disk ? `<div><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">${fmtBytes(side.disk.used)} of ${fmtBytes(side.disk.total)}</span></div><span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></div>` : ""}
+        ${b ? `<div class="hrow">${icon(b.state === "off" || b.state === "failed" ? "cloudoff" : "cloud")}<span class="grow">${esc(b.label)}</span>${b.verified ? `<span class="chip ${b.verified.ok ? "" : "due over"}">${b.verified.ok ? "restore checked" : "restore check failed"}</span>` : ""}</div>` : ""}
+        ${drives.length ? `<div class="hrow">${icon("drive")}<span class="grow">${badDrives.length ? `<b class="warnt">${badDrives.length} drive${badDrives.length === 1 ? "" : "s"} need${badDrives.length === 1 ? "s" : ""} attention</b>` : `${drives.length} drive${drives.length === 1 ? "" : "s"} healthy`}</span></div>`
+          : health && health.note ? `<div class="hrow muted small">${icon("drive")}<span class="grow">${esc(health.note)}</span></div>` : ""}
+      </div>`, badDrives.length ? "warn" : "")}
+    ${props.length ? card("Properties", "#/properties", `<div class="hlist">${props.slice(0, 4).map(p => `<a href="#/properties/${p.id}"><span class="grow">${esc(p.name)}</span><span class="muted small">${p.n.toLocaleString()} docs${p.year_total ? ` · ${money(p.year_total)} in ${p.year}` : ""}</span></a>`).join("")}</div>`) : ""}
+    </div>
+    <section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
+      ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`
+        : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>
+    <p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p></div>`;
+  (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => S.byId.set(r.id, r));
+}
+
+// ---------------------------------------------------------------- properties
+async function viewProperties(params, rest) {
+  if (rest) return viewProperty(Number(rest), params);
+  const list = await api("/api/properties");
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Properties</h2><button class="sm primary right" data-act="propNew">Add a property</button></div>
+    <p class="muted small">A rental, your home or a vacation place: its leases, rent, repairs, insurance and taxes in one page, totals by year, and a zip of a year's documents for your accountant. Files stay where they are.</p>
+    <div id="propform"></div>
+    ${list.length ? `<div class="propgrid">${list.map(p => `<a class="card propcard" href="#/properties/${p.id}"><div class="row">${icon("house")}<b class="grow">${esc(p.name)}</b></div>
+        ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ""}
+        <div class="propstats"><span><b>${p.n.toLocaleString()}</b> documents</span><span><b>${money(p.year_total)}</b> in ${p.year}</span>${p.next_date ? `<span>next date <b>${fmtDate(p.next_date + "T00:00:00")}</b></span>` : ""}</div></a>`).join("")}</div>`
+      : `<div class="empty">No properties yet. Add one and point it at the folder its documents are in, or a word they all mention, like the street address.</div>`}`;
+  if (params.add) A.propNew();
+}
+function propFormHTML(p = {}) {
+  return `<form class="card propedit" data-id="${p.id || ""}"><h3 style="margin-top:0">${p.id ? "Edit property" : "Add a property"}</h3>
+    <div class="grid2"><div class="field"><label>Name</label><input name="name" required maxlength="80" value="${esc(p.name || "")}" placeholder="Gastonia duplex"></div>
+      <div class="field"><label>Address</label><input name="address" maxlength="200" value="${esc(p.address || "")}" placeholder="412 Oak St, Gastonia, NC"></div></div>
+    <div class="field"><label>Folders its documents are in (comma separated)</label><input name="folders" list="folderlist" value="${esc((p.folders || []).join(", "))}" placeholder="Properties/Gastonia"></div>
+    <div class="field"><label>Words its documents mention, from anywhere on the NAS (comma separated)</label><input name="keywords" value="${esc((p.keywords || []).join(", "))}" placeholder="412 Oak St, Unit B">
+      <div class="small muted" style="margin-top:4px">Leave it empty and the street part of the address is used.</div></div>
+    <div class="row"><button class="primary" type="submit">${p.id ? "Save" : "Add property"}</button><button type="button" data-act="propCancel">Cancel</button>
+      ${p.id ? `<button type="button" class="ghost right" data-act="propDel" data-id="${p.id}">Delete property</button>` : ""}</div></form>`;
+}
+document.addEventListener("submit", e => {
+  const f = e.target.closest(".propedit"); if (!f) return;
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(f)), id = f.dataset.id;
+  guard(async () => {
+    const p = await api(id ? `/api/properties/${id}` : "/api/properties", { method: id ? "PUT" : "POST", body });
+    toast(id ? "Saved" : "Property added"); go("properties", {}, String(p.id));
+  });
+});
+async function viewProperty(id, params) {
+  const year = params.year ? Number(params.year) : null;
+  const d = await api(`/api/properties/${id}${year ? `?year=${year}` : ""}`), p = d.property;
+  d.buckets.forEach(b => b.items.forEach(r => S.byId.set(r.id, r)));
+  const yrs = d.years, cur = d.year || (yrs[0] && yrs[0].year);
+  const keys = [...new Set(yrs.flatMap(y => Object.keys(y.by)))];
+  view().innerHTML = `<div class="toolbar"><a href="#/properties" class="small">‹ Properties</a></div>
+    <div class="toolbar"><h2 style="margin:0">${esc(p.name)}</h2>${p.address ? `<span class="muted">${esc(p.address)}</span>` : ""}
+      <span class="right row"><button class="sm" data-act="propEdit">Edit</button>
+      ${cur ? `<a class="btn sm primary" href="/api/properties/${id}/export?year=${cur}" download>Export ${cur} for taxes</a>` : ""}</span></div>
+    <div id="propform"></div>
+    <p class="muted small">${d.total.toLocaleString()} documents, from ${[...(p.folders || []).map(f => `<code>${esc(f)}</code>`), ...(p.keywords || []).map(k => `"${esc(k)}"`)].join(", ")}. The export is a zip with a folder for each kind and a summary.csv of dates and amounts.</p>
+    ${yrs.length ? `<div class="card proptot"><h3 style="margin-top:0">Amounts found on documents, by year</h3><div class="tablewrap"><table class="small"><tr><th>Year</th>${keys.map(k => `<th class="num">${esc(d.labels[k])}</th>`).join("")}<th class="num">All</th><th></th></tr>
+      ${yrs.map(y => `<tr class="${y.year === d.year ? "on" : ""}"><td><a href="#/properties/${id}?year=${y.year}">${y.year}</a></td>${keys.map(k => `<td class="num">${y.by[k] ? money(y.by[k]) : ""}</td>`).join("")}<td class="num"><b>${money(y.total)}</b></td><td class="muted">${y.n} doc${y.n === 1 ? "" : "s"}</td></tr>`).join("")}</table></div>
+      <div class="small muted" style="margin-top:6px">These add up every amount the AI read off a document, income and spending alike, so check them before you rely on them.</div></div>` : ""}
+    ${d.upcoming.length ? `<h3>Coming up</h3><div class="list">${d.upcoming.map(dlRow).join("")}</div>` : ""}
+    <div class="toolbar" style="margin-top:18px"><h3 style="margin:0">${d.year ? `Documents from ${d.year}` : "All documents"}</h3>
+      <select data-act="propYear" data-id="${id}" aria-label="Year"><option value="">All years</option>${yrs.map(y => `<option value="${y.year}" ${y.year === d.year ? "selected" : ""}>${y.year}</option>`).join("")}</select></div>
+    ${d.buckets.length ? d.buckets.map(b => `<details class="card propb" ${d.buckets.length <= 3 ? "open" : ""}><summary><b>${esc(b.label)}</b><span class="muted small">${b.n.toLocaleString()} · ${money(b.total)}</span></summary>
+        <div class="list">${b.items.map(r => `<div class="it" data-act="open" data-id="${r.id}"><div class="tn">${thumbHTML(r)}</div><div class="grow"><div class="name">${esc(r.title || r.name)}</div>
+          <div class="path">${[r.doc_date && fmtDate(r.doc_date + "T00:00:00"), r.correspondent, r.doc_type, r.amount != null && money(r.amount)].filter(Boolean).map(esc).join(" · ")}</div></div></div>`).join("")}
+        ${b.n > b.items.length ? `<div class="muted small">…and ${b.n - b.items.length} more</div>` : ""}</div></details>`).join("")
+      : `<div class="empty">No documents found yet. Check the folders and words in Edit.</div>`}`;
+  S.prop = p;
 }
 
 // ---------------------------------------------------------------- coming up (deadlines)
@@ -1147,7 +1282,8 @@ async function viewDeadlines(params) {
   const groups = [["Ended or overdue", r => r.days_left < 0], ["Next 30 days", r => r.days_left >= 0 && r.days_left <= 30],
     ["31–90 days", r => r.days_left > 30 && r.days_left <= 90], ["Later", r => r.days_left > 90]];
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
-      <select data-act="ddays" aria-label="Range">${[60, 120, 365].map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select></div>
+      <select data-act="ddays" aria-label="Range">${[60, 120, 365].map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>
+      <button class="sm right" data-act="calSub">${icon("cal")} Add to my calendar</button></div>
     <p class="muted small">Lease ends, renewals, due dates and warranties found in your documents. Fix any date in the file's preview.</p>
     <div id="calbox">${calendarHTML(cal)}</div>
     ${rows.length ? groups.map(([label, f]) => { const g = rows.filter(f); return g.length ? `<h3>${label}</h3><div class="list">${g.map(dlRow).join("")}</div>` : ""; }).join("")
@@ -1680,9 +1816,43 @@ const A = {
   cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api("/api/connections"); $("#wz").innerHTML = cloudHTML(); }),
   vizTable: el => { const t = $("#" + el.dataset.t); t.classList.toggle("hidden"); el.classList.toggle("on", !t.classList.contains("hidden")); },
   mapPhoto: el => { S.photoList = [{ id: el.dataset.id, url: `${S.cfg.immich_url}/photos/${el.dataset.id}` }]; lightbox(el.dataset.id); },
+  verifyNow: () => guard(async () => { await api("/api/backups/verify", { method: "POST" }); toast("Restoring the newest backup into a scratch database. It takes a minute or so."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); }, 20000); }),
+  healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); }, 45000); }),
   backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); }, 8000); }),
   rvAll: () => $$(".rvck").forEach(c => c.checked = true),
   rvTab: el => { S.rv.tab = el.dataset.v; if (S.rvh) S.rvh.offset = 0; viewReview(); },
+  calSub: () => guard(async () => {
+    const c = await api("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
+    const local = /\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|[^/]*\.local\b|[^/.:]+[:/])/.test(url);
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal" style="max-width:520px"><h3 style="margin-top:0">Add Coming up to your calendar</h3>
+      <p class="muted small">Your calendar app checks OneNAS for new dates by itself, every few hours. The link has a private key in it, so share it only with people who may see these dates.</p>
+      <div class="col" style="gap:8px;margin:14px 0">
+        <a class="btn primary" href="${esc(web)}">Open in Apple Calendar (Mac, iPhone, iPad)</a>
+        <button data-act="copyText" data-v="${esc(url)}">Copy the link, for Outlook, Thunderbird or anything else</button>
+        <a class="btn" href="https://calendar.google.com/calendar/r?cid=${encodeURIComponent(web)}" target="_blank" rel="noopener">Add to Google Calendar</a></div>
+      ${local ? `<p class="small warn-note">Google and Outlook.com fetch the calendar from their own servers, so they can only use it if OneNAS is reachable from the internet. On your home network or Tailscale, use Apple Calendar or a desktop app instead.</p>` : ""}
+      <p class="small muted">A new private link can be made in Settings → Connections.</p>
+      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Done</button></div></div>`;
+    bg.onclick = e => { if (e.target === bg) bg.remove(); };
+    document.body.appendChild(bg);
+  }),
+  copyText: el => { navigator.clipboard.writeText(el.dataset.v).then(() => toast("Copied"), () => prompt("Copy this:", el.dataset.v)); },
+  closeModal: el => el.closest(".modal-bg")?.remove(),
+  bulkRename: () => openRename([...S.sel]),
+  undoBatch: el => guard(async () => {
+    if (!confirm(`Put the ${el.dataset.n} renamed files back to their old names?`)) return;
+    const r = await api(`/api/moves/batch/${encodeURIComponent(el.dataset.b)}/undo`, { method: "POST" });
+    toast(`${r.done.toLocaleString()} back to their old names${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5000); viewHistory();
+  }),
+  propNew: () => { $("#propform").innerHTML = propFormHTML(); ensureFolderList(); $("#propform input").focus(); },
+  propEdit: () => { $("#propform").innerHTML = propFormHTML(S.prop); ensureFolderList(); },
+  propCancel: () => { $("#propform").innerHTML = ""; },
+  propDel: el => guard(async () => {
+    if (!confirm("Delete this property? Its documents stay exactly where they are.")) return;
+    await api(`/api/properties/${el.dataset.id}`, { method: "DELETE" }); toast("Deleted"); go("properties");
+  }),
+  homeGroup: el => { S.rv = { ...(S.rv || {}), by: "to", key: el.dataset.k, tab: "queue" }; },
   calNav: el => {
     const d = Number(el.dataset.d), now = new Date(), c = S.cal || { y: now.getFullYear(), m: now.getMonth() };
     const t = d ? new Date(c.y, c.m + d, 1) : now;
@@ -1827,6 +1997,7 @@ document.addEventListener("change", e => {
   if (act === "rvhQ") { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
   if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
   if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
+  if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id);
   if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
   if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }
   if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
@@ -1838,10 +2009,111 @@ $("#qform").addEventListener("submit", e => {
   route === "search" ? setParams({ q, sort: "", exact: "" }) : go("search", q ? { q } : {});
 });
 document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); $(".palette") ? closePalette() : openPalette(); return; }
+  if ($(".palette")) return paletteKey(e);
   if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) { e.preventDefault(); $("#q").focus(); }
   if (e.key === "Escape" && $(".themepop")) { $(".themepop").remove(); return; }
   if (e.key === "Escape") { if ($(".modal-bg")) $(".modal-bg").remove(); else if ($("#pv").classList.contains("open")) closePreview(); else closeFacets(); }
 });
+
+// ---------------------------------------------------------------- bulk rename
+const RENAME_PRESETS = ["{date} {from} {type}", "{date} {title}", "{year}-{month} {name}", "{folder} {n:3}"];
+function openRename(ids) {
+  if (!ids.length) return;
+  const bg = document.createElement("div"); bg.className = "modal-bg";
+  bg.innerHTML = `<div class="modal rnm" style="max-width:820px"><h3 style="margin-top:0">Rename ${ids.length.toLocaleString()} file${ids.length === 1 ? "" : "s"}</h3>
+    <div class="field"><label>New name</label><input id="rnpat" value="${esc(ls("renamePattern") || RENAME_PRESETS[0])}" autocomplete="off" spellcheck="false">
+      <div class="small muted" style="margin-top:4px">Files stay in their folders and keep their extension. Click to add:</div>
+      <div class="chips" id="rntok" style="margin-top:6px"></div>
+      <div class="small muted" style="margin-top:8px">Or start from: ${RENAME_PRESETS.map(p => `<a href="javascript:void 0" data-p="${esc(p)}" class="rnpre">${esc(p)}</a>`).join(" · ")}</div></div>
+    <div id="rnprev" class="rnprev"><div class="muted small">Working out the new names…</div></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button data-act="closeModal">Cancel</button><button class="primary" id="rngo" disabled>Rename</button></div></div>`;
+  bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  document.body.appendChild(bg);
+  const pat = $("#rnpat");
+  let t, last;
+  const refresh = () => { clearTimeout(t); t = setTimeout(async () => {
+    const p = pat.value; last = p;
+    try {
+      const r = await api("/api/rename/preview", { method: "POST", body: { ids, pattern: p } });
+      if (p !== last) return;
+      $("#rntok").innerHTML = Object.entries(r.tokens).map(([k, d]) => `<button class="chip" data-tok="${k}" title="${esc(d)}">{${k}}</button>`).join("");
+      $("#rnprev").innerHTML = `<div class="small" style="margin-bottom:6px"><b>${r.changes.toLocaleString()}</b> of ${r.rows.length.toLocaleString()} will change${r.rows.some(x => x.error) ? `, ${r.rows.filter(x => x.error).length} skipped` : ""}. You can undo the whole rename in History.</div>
+        <div class="tablewrap"><table class="small"><tr><th>Now</th><th>Becomes</th></tr>${r.rows.slice(0, 200).map(x => `<tr><td>${esc(x.from.split("/").pop())}</td><td>${x.error ? `<span class="muted">skipped: ${esc(x.error)}</span>` : x.same ? '<span class="muted">no change</span>' : `<b>${esc(x.to.split("/").pop())}</b>`}</td></tr>`).join("")}</table></div>
+        ${r.rows.length > 200 ? `<div class="muted small">…and ${r.rows.length - 200} more</div>` : ""}`;
+      $("#rngo").disabled = !r.changes; $("#rngo").textContent = r.changes ? `Rename ${r.changes.toLocaleString()}` : "Rename";
+    } catch (e) { $("#rnprev").innerHTML = `<div class="err small">${esc(e.message)}</div>`; $("#rngo").disabled = true; }
+  }, 200); };
+  pat.oninput = refresh;
+  bg.addEventListener("click", e => {
+    const tok = e.target.closest("[data-tok]"), pre = e.target.closest(".rnpre");
+    if (tok) { const i = pat.selectionStart ?? pat.value.length; pat.value = pat.value.slice(0, i) + `{${tok.dataset.tok}}` + pat.value.slice(pat.selectionEnd ?? i); pat.focus(); refresh(); }
+    if (pre) { pat.value = pre.dataset.p; refresh(); }
+  });
+  $("#rngo").onclick = () => guard(async () => {
+    const r = await api("/api/rename/apply", { method: "POST", body: { ids, pattern: pat.value } });
+    ls("renamePattern", pat.value); bg.remove();
+    toast(`Renamed ${r.done.toLocaleString()}${r.skipped.length ? `, ${r.skipped.length} skipped` : ""}. Undo it in History.`, 5000);
+    S.sel.clear(); updateBulk(); render();
+  });
+  refresh(); pat.focus(); pat.select();
+}
+
+// ---------------------------------------------------------------- command palette (Ctrl/⌘ K)
+const ACTIONS = [
+  ["Back up OneNAS now", "bolt", () => A.backupNow()],
+  ["Check for updates", "bolt", () => guard(async () => { const u = await api("/api/updates/check", { method: "POST" }); S.cfg = await api("/api/config"); refreshUpdatePill();
+    toast(u.available ? `OneNAS ${u.latest} is available: Settings → Updates` : u.check && !u.check.ok ? u.check.message : "OneNAS is up to date", 4000); })],
+  ["Look for new files now", "bolt", () => A.scan()],
+  ["Switch to dark mode", "bolt", () => { ls("mode", "dark"); refreshAppearance(); }, () => document.documentElement.dataset.mode !== "dark"],
+  ["Switch to light mode", "bolt", () => { ls("mode", "light"); refreshAppearance(); }, () => document.documentElement.dataset.mode === "dark"],
+  ["Add a property", "house", () => go("properties", { add: 1 })],
+  ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse")],
+  ["Review history (undo)", "history", () => { S.rv = { ...(S.rv || {}), tab: "history" }; go("review"); }],
+];
+function paletteItems(q) {
+  const t = q.trim().toLowerCase(), has = x => !t || x.toLowerCase().includes(t);
+  const out = [];
+  navItems().forEach(([r, l, ic]) => has(l) && out.push({ label: l, hint: "Go to", ic, run: () => go(r) }));
+  STEPS.filter(s => s[0] !== "done").forEach(([k, l]) => has(`settings ${l}`) && out.push({ label: `Settings › ${l}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, k) }));
+  ACTIONS.forEach(([l, ic, run, when]) => (!when || when()) && has(l) && out.push({ label: l, hint: "Action", ic, run }));
+  if (t) {
+    out.push({ label: `Search files for “${q.trim()}”`, hint: "Search", ic: "search", run: () => go("search", { q: q.trim() }) });
+    out.push({ label: `Ask: ${q.trim()}`, hint: "Ask", ic: "ask", run: () => { go("ask"); setTimeout(() => sendAsk(q.trim()), 50); } });
+  }
+  return out.slice(0, 40);
+}
+function openPalette() {
+  const bg = document.createElement("div"); bg.className = "modal-bg palette";
+  bg.innerHTML = `<div class="pal" role="dialog" aria-label="Jump to or run"><div class="palq">${icon("search")}<input id="palq" placeholder="Go to a page, run an action, or find a file…" autocomplete="off" aria-label="Command"></div>
+    <div class="pallist" id="pallist" role="listbox"></div><div class="palfoot muted small"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></div></div>`;
+  bg.onclick = e => { if (e.target === bg) closePalette(); };
+  document.body.appendChild(bg);
+  S.pal = { i: 0, items: [], files: [], q: "" };
+  const inp = $("#palq");
+  inp.oninput = () => { S.pal.q = inp.value; S.pal.i = 0; drawPalette(); clearTimeout(S.pal.t);
+    S.pal.t = setTimeout(async () => { const q = inp.value.trim(); if (q.length < 2) { S.pal.files = []; return drawPalette(); }
+      const r = await api(`/api/search?q=${encodeURIComponent(q)}&limit=6`).catch(() => ({ results: [] }));
+      if (inp.value.trim() === q) { S.pal.files = r.results || []; r.results.forEach(x => S.byId.set(x.id, x)); drawPalette(); } }, 180); };
+  drawPalette(); inp.focus();
+}
+function drawPalette() {
+  const p = S.pal, files = p.files.map(f => ({ label: f.title || f.name, sub: f.path, hint: "File", ic: "folder", run: () => openPreview(f.id) }));
+  p.items = [...paletteItems(p.q).slice(0, p.q ? 8 : 40), ...files];
+  if (p.q) p.items.push(...paletteItems(p.q).slice(8));
+  p.i = Math.min(p.i, Math.max(0, p.items.length - 1));
+  $("#pallist").innerHTML = p.items.length ? p.items.map((x, i) => `<div class="palit ${i === p.i ? "on" : ""}" role="option" aria-selected="${i === p.i}" data-i="${i}">${icon(x.ic)}<span class="grow">${esc(x.label)}${x.sub ? `<span class="muted small"> ${esc(x.sub)}</span>` : ""}</span><span class="muted small">${x.hint}</span></div>`).join("")
+    : `<div class="muted small" style="padding:14px">Nothing matches.</div>`;
+  $$("#pallist .palit").forEach(el => { el.onmousemove = () => { if (p.i !== +el.dataset.i) { p.i = +el.dataset.i; drawPalette(); } }; el.onclick = () => runPalette(+el.dataset.i); });
+  $("#pallist .palit.on")?.scrollIntoView({ block: "nearest" });
+}
+function runPalette(i) { const x = S.pal.items[i]; closePalette(); if (x) x.run(); }
+function closePalette() { $(".palette")?.remove(); S.pal = null; }
+function paletteKey(e) {
+  if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = S.pal.items.length; if (n) { S.pal.i = (S.pal.i + (e.key === "ArrowDown" ? 1 : n - 1)) % n; drawPalette(); } }
+  else if (e.key === "Enter") { e.preventDefault(); runPalette(S.pal.i); }
+}
 
 // ---------------------------------------------------------------- boot
 async function loadSaved() { S.saved = await api("/api/saved").catch(() => []); renderSaved(); }

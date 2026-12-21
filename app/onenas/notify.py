@@ -108,6 +108,18 @@ def alerts(conn):
         pct = d["used"] / d["total"] * 100 if d["total"] else 0
         if pct >= 90 and _once(conn, "disk:90", 24):
             out.append(("NAS almost full", f"{pct:.0f}% used, {analytics_fmt(d['free'])} free.", "#/analytics", "disk", "high"))
+    if "disk" in ev:
+        from . import health
+        for d in health.info()["drives"]:
+            if d["status"] in ("warn", "fail") and _once(conn, f"drive:{d['serial'] or d['device']}:{d['status']}", 24 * 7 if d["status"] == "warn" else 24):
+                what = "is failing" if d["status"] == "fail" else "needs attention"
+                out.append((f"Drive {what}: {d['name']}", "; ".join(d["notes"])[:300] or "See Status for details.",
+                            "#/status", "disk", "high" if d["status"] == "fail" else "default"))
+    if "backup" in ev:
+        from . import backups
+        v = backups.info().get("verify")
+        if v and v.get("ok") is False and _once(conn, f"verify:{v.get('at')}", 24 * 30):
+            out.append(("A backup didn't restore", v.get("message") or "See Status → Backups.", "#/status", "backup", "high"))
     if "update" in ev:
         latest = db.get_state(conn, "update_latest") or ""
         from . import updates, __version__

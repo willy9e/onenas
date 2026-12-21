@@ -51,7 +51,13 @@ def info():
     except ValueError:
         status = None
     files = listing()
+    try:
+        verify = json.loads(_read("backup-verify.json") or "null")
+    except ValueError:
+        verify = None
     return {
+        "verify": verify if isinstance(verify, dict) else None,
+        "verify_days": int(os.environ["BACKUP_VERIFY_DAYS"]) if os.environ.get("BACKUP_VERIFY_DAYS", "").isdigit() else 30,
         "online": alive.isdigit() and time.time() - int(alive) < 180,
         "status": status if isinstance(status, dict) else None,
         "files": files[:30],
@@ -66,6 +72,20 @@ def info():
 @router.get("/api/backups")
 def get_backups():
     return info()
+
+
+@router.post("/api/backups/verify")
+def verify_now():
+    """Ask the backup container to restore the newest backup into a scratch database and read it back."""
+    st = info()
+    if not st["online"]:
+        raise HTTPException(409, "The backup service isn't running on the NAS. Run install.sh on the NAS once to add it.")
+    if not st["files"]:
+        raise HTTPException(409, "There's no backup to check yet.")
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, "verify-request"), "w") as f:
+        f.write(datetime.now(timezone.utc).isoformat())
+    return {"ok": True}
 
 
 @router.post("/api/backups/run")

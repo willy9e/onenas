@@ -1,0 +1,6 @@
+# OneNAS drive health: reads each drive's SMART data with smartctl and leaves it in /state for
+# the web page. It has no network; it needs to be privileged only so smartctl can reach the disks.
+FROM alpine:3.20
+RUN apk add --no-cache smartmontools
+COPY health.sh /health.sh
+ENTRYPOINT ["sh", "/health.sh"]

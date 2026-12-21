@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS moves (
     undone_at      TIMESTAMPTZ
 );
 
+ALTER TABLE moves ADD COLUMN IF NOT EXISTS batch TEXT;   -- one bulk rename's moves share it
+
 CREATE TABLE IF NOT EXISTS state (
     key    TEXT PRIMARY KEY,
     value  TEXT
@@ -117,6 +119,15 @@ CREATE TABLE IF NOT EXISTS rules (
     target_folder TEXT,
     priority      INT NOT NULL DEFAULT 100,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS properties (
+    id         BIGSERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    address    TEXT NOT NULL DEFAULT '',
+    folders    TEXT[] NOT NULL DEFAULT '{}',   -- relative paths whose files belong to it
+    keywords   TEXT[] NOT NULL DEFAULT '{}',   -- words in its documents (street address, unit)
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS saved_searches (

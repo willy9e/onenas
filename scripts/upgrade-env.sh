@@ -44,5 +44,5 @@ fi
 
 # Inside the updater container (OneNAS's folder is mounted at /app, with Docker's socket)
 if [ "$DIR" = /app ] && [ -S /var/run/docker.sock ] && command -v docker >/dev/null 2>&1; then
-  (cd "$DIR" && docker compose up -d --no-deps backup) || echo "Couldn't start the backup service; run install.sh to start it."
+  (cd "$DIR" && docker compose up -d --build --no-deps backup health) || echo "Couldn't start the backup or drive health service; run install.sh to start them."
 fi
