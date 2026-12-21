@@ -662,23 +662,53 @@ const rvKeyLabel = k => k === "" ? (S.rv.by === "category" ? "(no category)" : "
 const rvTabs = (tab, n) => `<div class="tabs rvtabs"><a href="javascript:void 0" data-act="rvTab" data-v="queue" class="${tab === "queue" ? "on" : ""}">Waiting${n != null ? ` <span class="badge">${n.toLocaleString()}</span>` : ""}</a><a href="javascript:void 0" data-act="rvTab" data-v="history" class="${tab === "history" ? "on" : ""}">History</a></div>`;
 const RV_STATUS = { approved: "Approved", rejected: "Rejected", failed: "Failed" };
 async function viewReviewHistory() {
-  S.rvh = S.rvh || { status: "", rows: [], offset: 0 };
-  const d = await api(`/api/suggestions/history?status=${S.rvh.status}&limit=100&offset=${S.rvh.offset}`);
+  S.rvh = S.rvh || { status: "", q: "", rows: [], offset: 0 };
+  if (!S.rvh.offset || !S.rvh.sel) S.rvh.sel = new Set();
+  const d = await api(`/api/suggestions/history?status=${S.rvh.status}&q=${encodeURIComponent(S.rvh.q || "")}&limit=100&offset=${S.rvh.offset}`);
   S.rvh.rows = S.rvh.offset ? S.rvh.rows.concat(d.rows) : d.rows;
+  S.rvh.total = d.total;
   const c = d.counts, all = Object.values(c).reduce((t, n) => t + n, 0);
+  const undoable = S.rvh.rows.filter(r => r.can_undo), filtered = S.rvh.status || S.rvh.q;
   view().innerHTML = `<h2>Review</h2>${rvTabs("history", S.pending)}
     <div class="toolbar"><label class="small">Show <select data-act="rvhStatus">${[["", `All (${all.toLocaleString()})`], ["approved", `Approved (${(c.approved || 0).toLocaleString()})`], ["rejected", `Rejected (${(c.rejected || 0).toLocaleString()})`], ["failed", `Failed (${(c.failed || 0).toLocaleString()})`]].map(([v, l]) => `<option value="${v}" ${v === S.rvh.status ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <input type="search" class="rvhq" data-act="rvhQ" placeholder="Filter by folder or name" value="${esc(S.rvh.q || "")}" aria-label="Filter History by folder or name">
       <span class="muted small">Undo an approval to move the file back; undo a rejection to see the suggestion again.</span></div>
+    ${undoable.length ? `<div class="rvbulk"><label class="small"><input type="checkbox" data-act="rvhAll" ${S.rvh.sel.size && undoable.every(r => S.rvh.sel.has(r.id)) ? "checked" : ""}> Select all shown</label>
+      <button class="sm" data-act="rvhUndoSel" ${S.rvh.sel.size ? "" : "disabled"}>Undo selected${S.rvh.sel.size ? ` (${S.rvh.sel.size.toLocaleString()})` : ""}</button>
+      <button class="sm" data-act="rvhUndoAll">Undo all ${d.total.toLocaleString()}${filtered ? " matching" : ""}</button></div>` : ""}
     <div class="list">${S.rvh.rows.length ? S.rvh.rows.map(s => `
       <div class="it" data-hid="${s.id}">
+        ${s.can_undo ? `<input type="checkbox" class="rvck" data-act="rvhPick" data-id="${s.id}" aria-label="Select" ${S.rvh.sel.has(s.id) ? "checked" : ""}>` : `<span class="rvck"></span>`}
         <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext })}</div>
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc((s.status === "approved" && !s.undone_at ? s.to_path : s.from_path).split("/").pop())}</a></div>
           <div class="path"><span class="rvst ${s.status}">${RV_STATUS[s.status] || esc(s.status)}</span> ${s.decided_at ? new Date(s.decided_at).toLocaleString() : ""}${s.undone_at ? ` · <span class="muted">moved back ${new Date(s.undone_at).toLocaleString()}</span>` : ""}</div>
           <div class="path" style="margin-top:4px">${esc(s.from_path)} → ${esc(s.to_path)}</div>
           ${s.error ? `<div class="err small">${esc(s.error)}</div>` : ""}</div>
         <div>${s.can_undo ? `<button class="sm" data-act="rvUndo" data-id="${s.id}" data-st="${s.status}" data-moved="${s.status === "approved" && !s.undone_at ? 1 : 0}">${s.status === "approved" && !s.undone_at ? "Undo move" : "Back to Review"}</button>` : `<span class="muted small">${s.has_pending ? "Has a newer suggestion" : ""}</span>`}</div>
-      </div>`).join("") : `<div class="empty">No decisions yet.</div>`}</div>
+      </div>`).join("") : `<div class="empty">${filtered ? "Nothing matches." : "No decisions yet."}</div>`}</div>
     ${d.rows.length === 100 ? `<div class="toolbar"><button class="sm" data-act="rvhMore">Show more</button></div>` : ""}`;
+}
+function rvhBar() {
+  const b = $('[data-act="rvhUndoSel"]'); if (!b) return;
+  const n = S.rvh.sel.size; b.disabled = !n; b.textContent = `Undo selected${n ? ` (${n.toLocaleString()})` : ""}`;
+}
+// Undo many History decisions at once. rows: the ones picked (null: everything matching the filter).
+function rvhBulk(body, n, rows) {
+  return guard(async () => {
+    if (!n) return;
+    const moves = rows ? rows.filter(r => r.status === "approved" && !r.undone_at).length
+      : S.rvh.status === "approved" || !S.rvh.status ? -1 : 0;
+    const what = `${n.toLocaleString()} decision${n === 1 ? "" : "s"}`;
+    const msg = moves > 0 ? `Undo ${what}? ${moves.toLocaleString()} file${moves === 1 ? "" : "s"} will move back where ${moves === 1 ? "it was" : "they were"}, and everything goes back in Review.`
+      : moves < 0 ? `Undo ${what}? Approved files move back where they were, and everything goes back in Review.`
+      : `Put ${what} back in Review?`;
+    if (!confirm(msg)) return;
+    toast("Undoing…");
+    const r = await api("/api/suggestions/undo", { method: "POST", body: JSON.stringify(body) });
+    toast(`${r.done.toLocaleString()} back in Review${r.moved_back ? `, ${r.moved_back.toLocaleString()} moved back` : ""}${r.skipped ? `. ${r.skipped.toLocaleString()} skipped (${r.why[0].reason})` : ""}.`);
+    S.pending = (S.pending || 0) + r.done; renderNav("review");
+    S.rvh.offset = 0; S.rvh.sel = new Set(); viewReviewHistory();
+  });
 }
 async function viewReview() {
   S.rv = S.rv || { by: "to", min: 0, key: null, tab: "queue" };
@@ -1526,6 +1556,8 @@ const A = {
   rvAll: () => $$(".rvck").forEach(c => c.checked = true),
   rvTab: el => { S.rv.tab = el.dataset.v; if (S.rvh) S.rvh.offset = 0; viewReview(); },
   rvhMore: () => { S.rvh.offset += 100; viewReviewHistory(); },
+  rvhUndoSel: () => rvhBulk({ ids: [...S.rvh.sel] }, S.rvh.sel.size, S.rvh.rows.filter(r => S.rvh.sel.has(r.id))),
+  rvhUndoAll: () => rvhBulk({ filter: { status: S.rvh.status, q: S.rvh.q || "" } }, S.rvh.total, null),
   rvUndo: el => guard(async () => {
     const moved = el.dataset.moved === "1";
     if (moved && !confirm("Move this file back where it was and put the suggestion back in Review?")) return;
@@ -1624,6 +1656,9 @@ document.addEventListener("change", e => {
   if (act === "ddays") go("deadlines", { days: el.value });
   if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
   if (act === "rvhStatus") { S.rvh.status = el.value; S.rvh.offset = 0; viewReviewHistory(); }
+  if (act === "rvhQ") { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
+  if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
+  if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
   if (act === "rvMin") { S.rv.min = Number(el.value); S.rv.key = null; viewReview(); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
 });

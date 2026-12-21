@@ -87,3 +87,37 @@ def test_review_history_and_undo():
     assert row["id"] == a and row["undone_at"]
     assert cl.post(f"/api/suggestions/{a}/undo").json()["result"] == "back in Review"
     assert os.path.exists(f"{NAS}/Rv/Downloads/a.pdf")
+
+
+def test_bulk_undo():
+    c = _setup()
+    cl = client()
+    sid = {s["to_path"]: s["id"] for s in cl.get("/api/suggestions").json()}
+    a, b = sid["Rv/Bills/Duke/a.pdf"], sid["Rv/Bills/Duke/b.pdf"]
+    for k in ("Rv/Bills/Duke/a.pdf", "Rv/Bills/Duke/b.pdf"):
+        assert cl.post(f"/api/suggestions/{sid[k]}/approve").status_code == 200
+    for k in ("Rv/Bills/Duke/c.pdf", "Rv/Taxes/2025/d.pdf", "Rv/Taxes/2025/e.pdf"):
+        assert cl.post(f"/api/suggestions/{sid[k]}/reject").status_code == 200
+    # filter History by text in either path; % and _ are matched literally
+    h = cl.get("/api/suggestions/history?q=taxes").json()
+    assert h["total"] == 2 and {r["id"] for r in h["rows"]} == {sid["Rv/Taxes/2025/d.pdf"], sid["Rv/Taxes/2025/e.pdf"]}
+    assert cl.get("/api/suggestions/history?q=%25").json()["total"] == 0
+    assert cl.get("/api/suggestions/history").json()["total"] == 5
+
+    # undo the picked ones: the approval moves back, the rejection just waits again
+    r = cl.post("/api/suggestions/undo", json={"ids": [a, sid["Rv/Bills/Duke/c.pdf"]]}).json()
+    assert (r["done"], r["moved_back"], r["skipped"]) == (2, 1, 0)
+    assert os.path.exists(f"{NAS}/Rv/Downloads/a.pdf") and os.path.exists(f"{NAS}/Rv/Bills/Duke/b.pdf")
+    # everything matching a filter: only the rejected Taxes ones
+    r = cl.post("/api/suggestions/undo", json={"filter": {"status": "rejected", "q": "Taxes"}}).json()
+    assert (r["done"], r["moved_back"]) == (2, 0)
+    assert cl.get("/api/suggestions/history").json()["total"] == 1                  # b is still approved
+    # one that can't be undone is skipped, not fatal: a file now sits where b came from
+    open(f"{NAS}/Rv/Downloads/b.pdf", "w").write("new")
+    r = cl.post("/api/suggestions/undo", json={"filter": {}}).json()
+    assert (r["done"], r["skipped"]) == (0, 1) and "already exists" in r["why"][0]["reason"]
+    # bad requests
+    assert cl.post("/api/suggestions/undo", json={}).status_code == 400
+    assert cl.post("/api/suggestions/undo", json={"ids": ["1; drop"]}).status_code == 400
+    assert cl.post("/api/suggestions/undo", json={"filter": {"status": "pending"}}).status_code == 400
+    assert cl.post("/api/suggestions/undo", json={"ids": list(range(5001))}).status_code == 400
