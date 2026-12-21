@@ -5,6 +5,20 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- App libraries are left alone: OneNAS no longer indexes inside Lightroom catalogs and their
+  previews, Apple Photos, Final Cut and Capture One libraries, `.git` and `node_modules` folders or
+  Time Machine backups, and never suggests moving a catalog file (`.lrcat`). Files an older version
+  indexed in them, and their suggestions, are cleared when OneNAS starts.
+- Review shows why each suggestion was made: the rule it matched (with a link), or the AI's reason
+  with the sender and document type it found, and how sure it is.
+- Change a suggestion's folder and approve it, and Review offers to make a rule for files like it
+  (from the same sender, or from the same folder unless that's a catch-all like Downloads). The rule
+  also redirects the other matching suggestions waiting. Any row has a "Make a rule" button too.
+- Review filters: confidence (including "under 70% sure"), type (documents, photos, videos), the
+  folder a file is in now, and text in its name. Save a set of filters as a view, shown as a chip
+  above Review; group actions only touch what the filters show.
+
 ## 0.3.1 - 2026-12-21
 
 ### New

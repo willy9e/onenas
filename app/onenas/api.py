@@ -1,6 +1,7 @@
 """Web UI + JSON API. Run with `uvicorn onenas.api:app --host 0.0.0.0 --port 8080`."""
 import json
 import os
+import posixpath
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
@@ -729,9 +730,47 @@ GROUP_BY = {
 }
 
 
-def _group_filter(by, key, min_conf):
+KINDS = ("document", "image", "video", "other")
+KIND_GROUPS = {"document": ["pdf", "document", "spreadsheet", "presentation", "finance", "ebook", "email", "calendar", "contact"],
+               "image": ["image", "design"], "video": ["video"]}
+
+
+def _view_filter(f):
+    """Review's extra filters, from a saved view or the query string: max_conf, kind, src (text in the
+    folder it's in now) and q (text in the file name). Returns SQL and parameters."""
+    sql, params = "", []
+    try:
+        mx = float(f.get("max_conf") if f.get("max_conf") not in (None, "") else 1)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "bad max_conf")
+    if mx < 1:
+        sql += " AND s.confidence < %s - 1e-6"
+        params.append(max(0.0, mx))
+    kind = f.get("kind") or ""
+    if kind:
+        if kind not in KINDS:
+            raise HTTPException(400, "unknown kind")
+        if kind == "other":
+            sql += " AND coalesce(i.kind, '') <> ALL(%s)"
+            params.append([k for g in KIND_GROUPS.values() for k in g])
+        else:
+            sql += " AND i.kind = ANY(%s)"
+            params.append(KIND_GROUPS[kind])
+    for k, col in (("src", "regexp_replace(s.from_path, '/?[^/]*$', '')"), ("q", "regexp_replace(s.from_path, '^.*/', '')")):
+        v = str(f.get(k) or "").strip()[:200]
+        if v:
+            sql += f" AND {col} ILIKE %s"
+            params.append("%" + v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+    return sql, params
+
+
+def _group_filter(by, key, min_conf, extra=None):
     """SQL and parameters for "pending suggestions in this group" (by must be a GROUP_BY key)."""
     sql, params = "s.status = 'pending' AND s.confidence >= %s - 1e-6", [min_conf]   # REAL: 0.9 is 0.8999…
+    if extra:
+        x, xp = _view_filter(extra)
+        sql += x
+        params += xp
     if by:
         if by not in GROUP_BY:
             raise HTTPException(400, "unknown grouping")
@@ -743,33 +782,136 @@ def _group_filter(by, key, min_conf):
 
 @app.get("/api/suggestions")
 def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000),
-                by: str = "", key: str | None = None, min_conf: float = Query(0, ge=0, le=1)):
+                by: str = "", key: str | None = None, min_conf: float = Query(0, ge=0, le=1),
+                max_conf: float = Query(1, ge=0, le=1), kind: str = "", src: str = Query("", max_length=200),
+                q: str = Query("", max_length=200)):
+    extra = {"max_conf": max_conf, "kind": kind, "src": src, "q": q}
     with conn() as c:
-        if by or min_conf:
-            where, params = _group_filter(by, key, min_conf)
+        if by or min_conf or any(extra[k] for k in ("kind", "src", "q")) or max_conf < 1:
+            where, params = _group_filter(by, key, min_conf, extra)
         else:
             where, params = "s.status = %s", [status]
         return c.execute(
-            f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind
+            f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind, i.correspondent, i.doc_type
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where} ORDER BY s.confidence DESC, s.created_at DESC LIMIT %s""",
             (*params, limit)).fetchall()
 
 
 @app.get("/api/suggestions/groups")
-def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1)):
+def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), max_conf: float = Query(1, ge=0, le=1),
+                      kind: str = "", src: str = Query("", max_length=200), q: str = Query("", max_length=200)):
     """Pending suggestions grouped, so a whole group can be approved or rejected at once."""
     if by not in GROUP_BY:
         raise HTTPException(400, "unknown grouping")
+    where, params = _group_filter("", None, min_conf, {"max_conf": max_conf, "kind": kind, "src": src, "q": q})
     with conn() as c:
         groups = c.execute(
             f"""SELECT {GROUP_BY[by]} AS key, count(*) AS n, round(avg(s.confidence)::numeric, 2)::float AS avg_conf,
                        (array_agg(regexp_replace(s.from_path, '^.*/', '') ORDER BY s.confidence DESC))[1:3] AS examples
                 FROM suggestions s JOIN items i ON i.id = s.item_id
-                WHERE s.status = 'pending' AND s.confidence >= %s - 1e-6
-                GROUP BY 1 ORDER BY n DESC, key LIMIT 200""", (min_conf,)).fetchall()
+                WHERE {where}
+                GROUP BY 1 ORDER BY n DESC, key LIMIT 200""", params).fetchall()
         total = c.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
     return {"total": total, "groups": groups}
+
+
+# ---------------------------------------------------------------- saved Review views
+VIEW_KEYS = {"by": str, "min": float, "max": float, "kind": str, "src": str, "q": str}
+
+
+@app.get("/api/review/views")
+def review_views():
+    with conn() as c:
+        raw = db.get_state(c, "review_views")
+    try:
+        return json.loads(raw) if raw else []
+    except ValueError:
+        return []
+
+
+@app.put("/api/review/views")
+def save_review_views(body: list = Body(...)):
+    """The named filter sets shown above Review (at most 30)."""
+    out = []
+    for v in body[:30]:
+        if not isinstance(v, dict) or not str(v.get("name") or "").strip():
+            raise HTTPException(400, "each view needs a name")
+        view = {"name": str(v["name"]).strip()[:60]}
+        for k, t in VIEW_KEYS.items():
+            if v.get(k) not in (None, ""):
+                try:
+                    view[k] = t(v[k]) if t is float else str(v[k])[:200]
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"bad {k}")
+        if view.get("by", "to") not in GROUP_BY or view.get("kind", "") not in ("", *KINDS):
+            raise HTTPException(400, "bad grouping or kind")
+        for k in ("min", "max"):
+            if k in view:
+                view[k] = min(1.0, max(0.0, view[k]))
+        out.append(view)
+    with conn() as c:
+        db.set_state(c, "review_views", json.dumps(out))
+    return out
+
+
+# ---------------------------------------------------------------- rules from Review
+# Folders everything lands in: "every file in here goes to X" would be wrong
+CATCH_ALL = {"downloads", "download", "desktop", "inbox", "scans", "scan", "scanned", "documents", "docs", "misc",
+             "unsorted", "temp", "tmp", "new folder", "camera uploads", "dcim", "camera roll", "uploads", "_inbox", "to sort"}
+
+
+def _rule_from(c, sid, folder):
+    """A rule that files files like this suggestion's into `folder`, matched on the sender the AI
+    found or else the folder the file is in now. Returns (rule, description)."""
+    s = c.execute("""SELECT s.*, i.correspondent, i.name FROM suggestions s JOIN items i ON i.id = s.item_id
+                     WHERE s.id = %s""", (sid,)).fetchone()
+    if not s:
+        raise HTTPException(404, "no such suggestion")
+    folder = organize.safe_rel(folder or posixpath.dirname(s["to_path"]))
+    if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
+        raise HTTPException(400, "pick a folder inside an existing top-level folder")
+    who = (s["correspondent"] or "").strip()
+    src = posixpath.dirname(s["from_path"])
+    if len(who) >= 3:
+        rule = {"name": f"{who} → {folder}", "field": "any", "match_type": "contains", "pattern": who[:200]}
+        describe = f"files from {who}"
+    elif src and posixpath.basename(src).lower() not in CATCH_ALL:
+        rule = {"name": f"{src} → {folder}", "field": "path", "match_type": "contains", "pattern": (src + "/")[:200]}
+        describe = f"files in {src}"
+    else:
+        raise HTTPException(400, "this file has no sender to match on, and it's in a catch-all folder, so a rule "
+                                 "would catch too much. Make one in Rules instead")
+    rule.update(target_folder=folder, enabled=True, priority=100, add_tags=[], set_category=None)
+    return rule, describe
+
+
+@app.get("/api/suggestions/{sid}/rule")
+def rule_preview(sid: int, folder: str = Query("", max_length=500)):
+    with conn() as c:
+        rule, describe = _rule_from(c, sid, folder)
+        where, params = rules.sql_where(rule)
+        n = c.execute(f"""SELECT count(*) AS n FROM suggestions WHERE status = 'pending' AND id <> %s
+                          AND item_id IN (SELECT id FROM items WHERE {where})""", (sid, *params)).fetchone()["n"]
+    return {"rule": rule, "describe": describe, "folder": rule["target_folder"], "waiting": n}
+
+
+@app.post("/api/suggestions/{sid}/rule")
+def rule_create(sid: int, body: dict = Body(default={})):
+    """Make the rule, and point the other waiting suggestions it matches at its folder."""
+    with conn() as c:
+        rule, _ = _rule_from(c, sid, str(body.get("folder") or ""))
+        rules.validate(rule)
+        rid = c.execute("""INSERT INTO rules (name, field, match_type, pattern, target_folder, priority)
+                           VALUES (%(name)s, %(field)s, %(match_type)s, %(pattern)s, %(target_folder)s, %(priority)s)
+                           RETURNING id""", rule).fetchone()["id"]
+        rules.invalidate()
+        where, params = rules.sql_where(rule)
+        moved = c.execute(f"""UPDATE suggestions SET to_path = %s || '/' || regexp_replace(to_path, '^.*/', ''),
+                                     reason = %s, confidence = 1.0
+                              WHERE status = 'pending' AND item_id IN (SELECT id FROM items WHERE {where})""",
+                          (rule["target_folder"], f"Rule: {rule['name']}", *params)).rowcount
+    return {"id": rid, "name": rule["name"], "retargeted": moved}
 
 
 @app.post("/api/suggestions/{sid}/approve")
@@ -804,7 +946,8 @@ def bulk(body: dict = Body(...)):
                 raise HTTPException(400, "bad min_conf")
             if g.get("key") is None and not g.get("all"):
                 raise HTTPException(400, "pick a group")
-            where, params = _group_filter(g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf)
+            where, params = _group_filter(g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf,
+                                          {k: g.get(k) for k in ("max_conf", "kind", "src", "q")})
             ids = [r["id"] for r in c.execute(
                 f"SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where} "
                 "ORDER BY s.confidence DESC LIMIT 5000", params)]
