@@ -74,7 +74,7 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false
 -- New file types (RAW, 3D, design, …); rebuild 'kind' once if it predates them
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'kind'
-             AND generation_expression NOT LIKE '%.rmvb%') THEN   -- marker: the newest list
+             AND generation_expression NOT LIKE '%.m4b%') THEN   -- marker: the newest list
     ALTER TABLE items DROP COLUMN kind;
   END IF;
 END $$;
@@ -82,7 +82,7 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS kind TEXT GENERATED ALWAYS AS (
     CASE
       WHEN ext IN ('.jpg','.jpeg','.png','.heic','.heif','.gif','.webp','.tif','.tiff','.bmp','.svg','.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr') THEN 'image'
       WHEN ext IN ('.mp4','.mov','.m4v','.mkv','.avi','.wmv','.webm','.mts','.m2ts','.3gp','.3g2','.mpg','.mpeg','.mpe','.m1v','.m2v','.mpv','.flv','.f4v','.vob','.ogv','.ogm','.mxf','.asf','.divx','.xvid','.dv','.rm','.rmvb','.qt','.mod','.tod','.wtv','.insv','.lrv','.360','.hevc','.h264','.y4m','.avchd') THEN 'video'
-      WHEN ext IN ('.mp3','.m4a','.flac','.wav','.aac','.ogg','.opus','.wma','.aiff','.alac') THEN 'audio'
+      WHEN ext IN ('.mp3','.m4a','.m4b','.flac','.wav','.aac','.ogg','.opus','.wma','.aiff','.alac') THEN 'audio'
       WHEN ext IN ('.3mf','.stl','.obj','.step','.stp','.gcode','.bgcode') THEN 'model3d'
       WHEN ext IN ('.psd','.psb','.ai','.afdesign','.afphoto','.afpub','.sketch') THEN 'design'
       WHEN ext IN ('.epub','.mobi','.azw','.azw3') THEN 'ebook'
@@ -261,6 +261,46 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at  TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS ip TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent TEXT;
+
+-- ---- what happened, and from where: sign-ins, downloads, moves, settings (kept a year) ----
+CREATE TABLE IF NOT EXISTS activity (
+    id      BIGSERIAL PRIMARY KEY,
+    at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    kind    TEXT NOT NULL,          -- signin | signin_failed | signout | security | download | move | delete | settings | system
+    detail  TEXT NOT NULL DEFAULT '',
+    ip      TEXT,
+    agent   TEXT
+);
+CREATE INDEX IF NOT EXISTS activity_at_idx ON activity (at DESC);
+
+-- ---- music: playlists, and where you stopped in long audio (audiobooks, podcasts) ----
+CREATE TABLE IF NOT EXISTS playlists (
+    id         BIGSERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS playlist_items (
+    playlist_id BIGINT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    pos         INT NOT NULL,
+    PRIMARY KEY (playlist_id, item_id)
+);
+CREATE TABLE IF NOT EXISTS play_positions (
+    item_id    BIGINT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    position   REAL NOT NULL,
+    duration   REAL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---- audiobooks (.m4b) are audio now: read their tags once ----
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_m4b_v06') THEN
+    UPDATE items SET status = 'new' WHERE ext = '.m4b';
+    INSERT INTO state (key, value) VALUES ('migrated_m4b_v06', '1');
+  END IF;
+END $$;
 
 -- ---- every indexed file is on the NAS: drop the `source` column left from the old
 -- paperless connector (it was always 'nas'), and `external_url`, which nothing wrote ----

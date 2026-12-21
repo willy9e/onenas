@@ -35,7 +35,7 @@ from . import config
 log = logging.getLogger("onenas.formats")
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp", ".3g2", ".mpg", ".mpeg", ".mpe", ".m1v", ".m2v", ".mpv", ".flv", ".f4v", ".vob", ".ogv", ".ogm", ".mxf", ".asf", ".divx", ".xvid", ".dv", ".rm", ".rmvb", ".qt", ".mod", ".tod", ".wtv", ".insv", ".lrv", ".360", ".hevc", ".h264", ".y4m", ".avchd"}   # all ffmpeg reads; keep in step with schema.sql
-AUDIO_EXT = {".mp3", ".m4a", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".alac"}
+AUDIO_EXT = {".mp3", ".m4a", ".m4b", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".alac"}
 DESIGN_EXT = {".psd", ".psb", ".ai", ".afdesign", ".afphoto", ".afpub", ".sketch", ".svg"}
 IWORK_EXT = {".pages", ".numbers", ".key"}
 OFFICE_EXT = {".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm"}

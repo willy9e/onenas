@@ -100,11 +100,11 @@ def _digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def new_session(conn):
-    """A fresh random session token (stored only as its hash)."""
+def new_session(conn, ip=None, agent=None):
+    """A fresh random session token (stored only as its hash), with where it signed in from."""
     token = secrets.token_urlsafe(32)
-    conn.execute("INSERT INTO sessions (token_hash, expires_at) VALUES (%s, now() + %s * interval '1 day')",
-                 (_digest(token), SESSION_DAYS))
+    conn.execute("INSERT INTO sessions (token_hash, expires_at, ip, agent) VALUES (%s, now() + %s * interval '1 day', %s, %s)",
+                 (_digest(token), SESSION_DAYS, ip, agent))
     conn.execute("DELETE FROM sessions WHERE expires_at < now()")
     return token
 

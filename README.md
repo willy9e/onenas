@@ -189,6 +189,10 @@ and restore as above.
   WireGuard). Don't forward it to the internet.
 - Sign-ins last 30 days. Signing out, or changing the password (which needs the current one),
   ends them on the server. After 5 wrong passwords, that address waits 15 minutes.
+- Two-step sign-in (Settings → Security) adds a code from an authenticator app, with recovery
+  codes for a lost phone. The same page lists the signed-in browsers and an activity log of
+  sign-ins, opened files, moves and setting changes. Passkeys need an https address (for example
+  Tailscale's HTTPS names), so they aren't offered while OneNAS is reached over plain http.
 - Changes can only come from OneNAS's own page: requests from other websites are refused.
 - The calendar feed and Home Assistant links contain a private token, because those apps can't sign
   in. Anyone with the link can read what they show. Make a new link in Settings → Connections if

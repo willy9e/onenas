@@ -55,6 +55,7 @@ const ICONS = {
   star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
   music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   prev: '<path d="M19 20 9 12l10-8z" fill="currentColor" stroke="none"/><path d="M5 19V5"/>',
+  shuffle: '<path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>',
   next: '<path d="m5 4 10 8-10 8z" fill="currentColor" stroke="none"/><path d="M19 5v14"/>',
   home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
   house: '<path d="M3 21h18"/><path d="M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/><path d="M10 10h4"/>',
@@ -1192,14 +1193,83 @@ async function viewHome() {
   (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => S.byId.set(r.id, r));
 }
 
+// ---------------------------------------------------------------- security: activity log
+const ACT_KINDS = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
+  ["download", "Files opened"], ["move", "Moves"], ["delete", "Deletions"], ["settings", "Settings"], ["system", "Updates & backups"]];
+const ACT_LABEL = { signin: "Signed in", signin_failed: "Failed sign-in", signout: "Signed out", security: "Security", download: "Opened", move: "Moved", delete: "Deleted", settings: "Settings", system: "System" };
+const actURL = () => `/api/activity?kind=${encodeURIComponent(S.act.kind)}&q=${encodeURIComponent(S.act.q)}&limit=100&offset=${S.act.offset}`;
+function actHTML() {
+  const d = S.act.d || { rows: [], total: 0, failed_7d: 0 };
+  return `<div id="actbox">${d.failed_7d ? `<p class="small warn-note">${d.failed_7d} failed sign-in${d.failed_7d === 1 ? "" : "s"} in the last 7 days. <a href="javascript:void 0" data-act="actFails">Show them</a></p>` : ""}
+    <div class="toolbar"><select data-act="actKind" aria-label="Show">${ACT_KINDS.map(([k, l]) => `<option value="${k}" ${k === S.act.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input type="search" data-act="actQ" placeholder="Filter by file, address or browser" value="${esc(S.act.q)}" style="flex:1 1 220px;max-width:360px">
+      <span class="muted small right">${d.total.toLocaleString()} event${d.total === 1 ? "" : "s"} · kept for a year</span></div>
+    ${d.rows.length ? `<div class="card tablewrap acttab"><table class="small">${d.rows.map(r => `<tr class="${r.kind === "signin_failed" ? "bad" : ""}"><td class="nowrap">${new Date(r.at).toLocaleString()}</td>
+      <td><span class="chip ${r.kind === "signin_failed" ? "due over" : ""}">${ACT_LABEL[r.kind] || esc(r.kind)}</span></td><td class="wrap">${esc(r.detail)}</td><td class="muted nowrap">${esc(r.agent || "")}<br>${esc(r.ip || "")}</td></tr>`).join("")}</table></div>
+      ${d.total > S.act.offset + d.rows.length ? `<div class="row" style="justify-content:center"><button class="sm" data-act="actMore">Show older</button></div>` : ""}`
+      : `<div class="empty small">Nothing yet.</div>`}</div>`;
+}
+async function actReload(more) {
+  const d = await api(actURL());
+  S.act.d = more ? { ...d, rows: [...S.act.d.rows, ...d.rows] } : d;
+  const b = $("#actbox"); if (b) b.outerHTML = actHTML();
+}
+async function secReload() { S.sec = await api("/api/security"); const a = $("#ws-twofa"), b = $("#ws-sessions");
+  if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, WZ.twofa()) : WZ.twofa();
+  if (b) { const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || ""; b.innerHTML = h + sub + WZ.sessions(); } }
+function askPassword(why) { return prompt(`${why}\n\nType your OneNAS password:`); }
+function showCodes(codes) {
+  const bg = document.createElement("div"); bg.className = "modal-bg";
+  bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Save your recovery codes</h3>
+    <p class="small muted">If you lose your phone, each of these lets you sign in once. Keep them somewhere safe, like your password manager. They won't be shown again.</p>
+    <pre class="codes">${codes.map(esc).join("\n")}</pre>
+    <div class="row" style="justify-content:flex-end"><button data-act="copyText" data-v="${esc(codes.join("\n"))}">Copy</button><button class="primary" data-act="closeModal">I've saved them</button></div></div>`;
+  document.body.appendChild(bg);
+}
+
 // ---------------------------------------------------------------- music
-const MU_TABS = [["albums", "Albums"], ["artists", "Artists"], ["songs", "Songs"]];
+const MU_TABS = [["albums", "Albums"], ["recent", "Recently added"], ["artists", "Artists"], ["songs", "Songs"], ["playlists", "Playlists"]];
+const shuffled = a => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+const playBtns = (n, i = 0) => n ? `<button class="primary" data-act="muPlay" data-i="${i}">${icon("play")} Play</button><button data-act="muShuffle">${icon("shuffle")} Shuffle</button>` : "";
+const albumCards = list => `<div class="mugrid">${list.map(a => `<a href="#/music?artist=${encodeURIComponent(a.artist)}&album=${encodeURIComponent(a.album)}" class="mucard">${coverHTML(a.cover)}
+      <b>${esc(a.album)}</b><span class="muted small">${esc(a.artist)}${a.year ? ` · ${esc(a.year)}` : ""}</span></a>`).join("")}</div>`;
+const hms = s => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h} h ${m} min` : `${m} min`; };
+function continueHTML(c) {
+  if (!c.length) return "";
+  S.muCont = c;
+  return `<h3 style="margin:6px 0 10px">Continue listening</h3><div class="mucont">${c.map((x, i) => `<a href="javascript:void 0" class="card mucontc" data-act="muResume" data-i="${i}">${coverHTML(x.id)}
+    <div class="grow"><b>${esc(x.title || x.name.replace(/\.[^.]+$/, ""))}</b><div class="muted small">${esc(x.track_artist || x.artist || x.album || "")}</div>
+    <div class="mubar"><i style="width:${x.duration ? Math.min(100, x.position / x.duration * 100).toFixed(1) : 0}%"></i></div>
+    <div class="muted small">${x.duration ? `${hms(x.duration - x.position)} left` : `at ${hms(x.position)}`}</div></div></a>`).join("")}</div>`;
+}
 const coverHTML = (id, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>` : `<span class="mucover ${cls}">${icon("music")}</span>`;
 async function viewMusic(params) {
   const tab = params.tab || "albums", q = params.q || "", artist = params.artist, album = params.album;
   const head = n => `<div class="toolbar"><h2 style="margin:0">Music</h2>${n}
       <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" aria-label="Search music" style="max-width:260px">
       <button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button></div>`;
+  if (params.playlist) {
+    const pl = await api(`/api/music/playlists/${Number(params.playlist)}`), t = pl.tracks;
+    S.muList = t; S.muPl = pl;
+    view().innerHTML = `${head("")}<a class="small" href="#/music?tab=playlists">‹ Playlists</a>
+      <div class="mualbum">${coverHTML(t[0] && t[0].id, "big")}<div><div class="muted small">Playlist</div><h2 style="margin:4px 0">${esc(pl.name)}</h2>
+        <div class="muted">${t.length} song${t.length === 1 ? "" : "s"}</div>
+        <div class="row wrap" style="margin-top:14px">${playBtns(t.length)}<button class="sm" data-act="plRename">Rename</button><button class="sm" data-act="plDelete">Delete playlist</button></div></div></div>
+      ${t.length ? tracksHTML(t, true, true) : `<div class="empty">Empty. Add songs with the + next to any song.</div>`}`;
+    return;
+  }
+  if (tab === "playlists") {
+    const pls = await api("/api/music/playlists");
+    view().innerHTML = `${head("")}${muTabs(tab, q)}<div class="row" style="margin-bottom:12px"><button class="sm primary" data-act="plNew">New playlist</button></div>
+      ${pls.length ? `<div class="mugrid">${pls.map(p => `<a href="#/music?playlist=${p.id}" class="mucard">${coverHTML(p.cover)}<b>${esc(p.name)}</b><span class="muted small">${p.n} song${p.n === 1 ? "" : "s"}</span></a>`).join("")}</div>`
+        : `<div class="empty">No playlists yet. Make one here, or press + next to any song.</div>`}`;
+    return;
+  }
+  if (tab === "recent") {
+    const [rec, cont] = await Promise.all([api("/api/music/recent?limit=48"), api("/api/music/continue")]);
+    view().innerHTML = `${head("")}${muTabs(tab, q)}${continueHTML(cont)}${rec.length ? `<h3 style="margin:18px 0 10px">Newest albums</h3>${albumCards(rec)}` : muEmpty("")}`;
+    return;
+  }
   if (album !== undefined) {
     const t = await api(`/api/music/tracks?artist=${encodeURIComponent(artist || "")}&album=${encodeURIComponent(album)}`);
     S.muList = t;
@@ -1207,14 +1277,14 @@ async function viewMusic(params) {
     view().innerHTML = `${head("")}<a class="small" href="#/music${artist ? `?tab=albums&artist=${encodeURIComponent(artist)}` : ""}">‹ ${artist ? esc(artist) : "Albums"}</a>
       <div class="mualbum">${coverHTML(t[0] && t[0].id, "big")}<div><div class="muted small">Album</div><h2 style="margin:4px 0">${esc(album)}</h2>
         <div><a href="#/music?artist=${encodeURIComponent(artist || "")}">${esc(artist || "")}</a>${year ? ` · ${esc(year)}` : ""} · ${t.length} song${t.length === 1 ? "" : "s"}</div>
-        <button class="primary" data-act="muPlay" data-i="0" style="margin-top:14px">${icon("play")} Play</button></div></div>
+        <div class="row" style="margin-top:14px">${playBtns(t.length)}</div></div></div>
       ${tracksHTML(t, false)}`;
     return;
   }
   if (tab === "songs") {
     const t = await api(`/api/music/tracks?q=${encodeURIComponent(q)}&limit=1000`);
     S.muList = t;
-    view().innerHTML = `${head(`<span class="muted small">${t.length.toLocaleString()} song${t.length === 1 ? "" : "s"}${t.length === 1000 ? " (first 1,000)" : ""}</span>`)}${muTabs(tab, q)}${t.length ? tracksHTML(t, true) : muEmpty(q)}`;
+    view().innerHTML = `${head(`<span class="muted small">${t.length.toLocaleString()} song${t.length === 1 ? "" : "s"}${t.length === 1000 ? " (first 1,000)" : ""}</span>`)}${muTabs(tab, q)}${t.length ? `<div class="row" style="margin-bottom:12px">${playBtns(t.length)}</div>${tracksHTML(t, true)}` : muEmpty(q)}`;
     return;
   }
   if (tab === "artists" && !artist) {
@@ -1224,17 +1294,17 @@ async function viewMusic(params) {
         <div class="path">${x.albums} album${x.albums === 1 ? "" : "s"} · ${x.n} song${x.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>` : muEmpty(q)}`;
     return;
   }
-  const d = await api(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`);
+  const [d, cont] = await Promise.all([api(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`), artist || q ? [] : api("/api/music/continue")]);
   view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} songs · ${d.artists.toLocaleString()} artists</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
-    ${d.albums.length ? `<div class="mugrid">${d.albums.map(a => `<a href="#/music?artist=${encodeURIComponent(a.artist)}&album=${encodeURIComponent(a.album)}" class="mucard">${coverHTML(a.cover)}
-      <b>${esc(a.album)}</b><span class="muted small">${esc(a.artist)}${a.year ? ` · ${esc(a.year)}` : ""}</span></a>`).join("")}</div>` : muEmpty(q)}`;
+    ${continueHTML(cont)}${d.albums.length ? albumCards(d.albums) : muEmpty(q)}`;
 }
 const muTabs = (tab, q) => `<div class="rvtabs" role="tablist">${MU_TABS.map(([k, l]) => `<a href="#/music?tab=${k}${q ? `&q=${encodeURIComponent(q)}` : ""}" class="${k === tab ? "on" : ""}">${l}</a>`).join("")}</div>`;
 const muEmpty = q => `<div class="empty">${q ? "Nothing matches." : "No music yet. OneNAS shows audio files here as it finds them (MP3, M4A, FLAC, WAV and more), sorted by the artist and album in their tags."}</div>`;
-function tracksHTML(t, showAlbum) {
+function tracksHTML(t, showAlbum, inPl) {
   return `<div class="card mutracks"><table>${t.map((x, i) => `<tr data-act="muPlay" data-i="${i}" class="${S.player && S.player.cur && S.player.cur.id === x.id ? "on" : ""}">
     <td class="num muted">${(x.track || "").replace(/\/.*/, "") || "·"}</td><td><b>${esc(x.title || x.name.replace(/\.[^.]+$/, ""))}</b>${showAlbum || (x.track_artist && x.track_artist !== x.artist) ? `<div class="muted small">${esc([x.track_artist || x.artist, showAlbum && x.album].filter(Boolean).join(" · "))}</div>` : ""}</td>
-    <td class="num muted">${esc(x.length || "")}</td><td class="rvact"><a href="javascript:void 0" data-act="open" data-id="${x.id}" class="small" title="Details">⋯</a></td></tr>`).join("")}</table></div>`;
+    <td class="num muted">${esc(x.length || "")}</td><td class="rvact nowrap">${inPl ? `<a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="-1" class="small" title="Move up">↑</a> <a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="1" class="small" title="Move down">↓</a> <a href="javascript:void 0" data-act="plRemove" data-i="${i}" class="small" title="Remove from playlist">✕</a>`
+      : `<a href="javascript:void 0" data-act="plAdd" data-id="${x.id}" class="small" title="Add to a playlist">+</a>`} <a href="javascript:void 0" data-act="open" data-id="${x.id}" class="small" title="Details">⋯</a></td></tr>`).join("")}</table></div>`;
 }
 // The player stays at the bottom while you move around OneNAS
 function playQueue(list, i) {
@@ -1244,15 +1314,27 @@ function playQueue(list, i) {
   if (!bar) {
     bar = document.createElement("div"); bar.id = "player"; bar.className = "player";
     bar.innerHTML = `<span class="pcov"></span><div class="pmeta"><b></b><span class="muted small"></span></div>
-      <div class="pbtns"><button class="iconbtn" data-act="muPrev" aria-label="Previous">${icon("prev")}</button><button class="iconbtn" data-act="muNext" aria-label="Next">${icon("next")}</button></div>
+      <div class="pbtns"><button class="iconbtn" data-act="muShufToggle" aria-label="Shuffle" aria-pressed="false" title="Shuffle">${icon("shuffle")}</button><button class="iconbtn" data-act="muPrev" aria-label="Previous">${icon("prev")}</button><button class="iconbtn" data-act="muNext" aria-label="Next">${icon("next")}</button></div>
       <audio controls preload="metadata"></audio><button class="iconbtn" data-act="muClose" aria-label="Close player">${icon("x")}</button>`;
     document.body.appendChild(bar); document.body.classList.add("hasplayer");
-    bar.querySelector("audio").addEventListener("ended", () => A.muNext());
+    const a0 = bar.querySelector("audio");
+    a0.addEventListener("ended", () => { savePos(true); A.muNext(); });
+    a0.addEventListener("pause", () => savePos());
+    a0.addEventListener("timeupdate", () => { if (Date.now() - (S.player?.saved || 0) > 15000) savePos(); });
+    a0.addEventListener("loadedmetadata", () => {
+      const p = S.player; if (!p || !p.cur) return;
+      p.long = isLong(p.cur, a0.duration);
+      if (p.long && p.resumeAt == null) api(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
+      else if (p.resumeAt) a0.currentTime = p.resumeAt;
+      p.resumeAt = null;
+    });
   }
+  bar.querySelector('[data-act="muShufToggle"]').setAttribute("aria-pressed", S.player.shuffle ? "true" : "false");
   const x = S.player.cur, au = bar.querySelector("audio");
   bar.querySelector(".pcov").innerHTML = coverHTML(x.id);
   bar.querySelector(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
   bar.querySelector(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
+  S.player.saved = Date.now();
   au.src = `/api/file/${x.id}`; au.play().catch(() => {});
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
@@ -1260,6 +1342,25 @@ function playQueue(list, i) {
     navigator.mediaSession.setActionHandler("previoustrack", () => A.muPrev());
   }
   $$(".mutracks tr").forEach(tr => tr.classList.toggle("on", S.muList && S.muList[+tr.dataset.i] && S.muList[+tr.dataset.i].id === x.id));
+}
+
+// Audiobooks, podcasts and other long audio pick up where you stopped
+const LONG_GENRES = /audiobook|podcast|spoken|lecture|speech/i;
+const isLong = (x, dur) => /\.m4b$/i.test(x.name || "") || LONG_GENRES.test(x.genre || "") || dur >= 20 * 60;
+function savePos(done) {
+  const p = S.player, au = $("#player audio"); if (!p || !p.cur || !au || !p.long) return;
+  p.saved = Date.now();
+  api(`/api/music/position/${p.cur.id}`, { method: "PUT", body: { position: done ? au.duration : au.currentTime, duration: au.duration || null } }).catch(() => {});
+}
+function pickPlaylist(ids) {
+  return api("/api/music/playlists").then(pls => {
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal" style="max-width:380px"><h3 style="margin-top:0">Add to a playlist</h3>
+      <div class="list">${pls.map(p => `<a class="it" href="javascript:void 0" data-act="plPick" data-id="${p.id}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="path">${p.n} song${p.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>
+      <div class="field" style="margin-top:12px"><label>Or a new playlist</label><div class="row"><input id="plname" placeholder="Name" maxlength="80"><button class="primary" data-act="plPick" data-id="new">Make</button></div></div>
+      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Cancel</button></div></div>`;
+    S.plPending = ids; document.body.appendChild(bg);
+  });
 }
 
 // ---------------------------------------------------------------- properties
@@ -1375,12 +1476,14 @@ const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["org
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 const SET_GROUPS = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
+  ["security", "Security", ["twofa", "sessions", "activity"]],
   ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups"]]];
 const GROUP_SUB = { general: "About you and your files, your password, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
-  backups: "OneNAS's own backups and the health of your drives." };
-const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["backups", "Backups"]]);
+  backups: "OneNAS's own backups and the health of your drives.",
+  security: "Two-step sign-in, the browsers signed in to OneNAS, and everything that happened." };
+const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"]]);
 SET_SUB.music = "A Music page, and where music and recordings get filed.";
 const groupOf = k => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 const wzPart = k => $(`#ws-${k}`) || $("#wz");
@@ -1427,9 +1530,11 @@ async function viewSettingsGroup(rest) {
   if (parts.includes("updates")) loads.push(api("/api/updates").then(v => { S.upd = v; }));
   if (parts.some(p => ["alerts", "connect", "cloud"].includes(p))) loads.push(api("/api/connections").then(v => { S.conn = v; }));
   if (parts.includes("myrules")) loads.push(api("/api/rules").then(v => { S.rulesList = v; }).catch(() => { S.rulesList = []; }));
+  if (parts.includes("twofa")) loads.push(api("/api/security").then(v => { S.sec = v; }));
+  if (parts.includes("activity")) { S.act = { kind: "", q: "", offset: 0, ...(S.act || {}), offset: 0 }; loads.push(api(actURL()).then(v => { S.act.d = v; })); }
   if (parts.includes("backups")) loads.push(Promise.all([api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
-  const multi = parts.length > 1, saves = !["appearance", "backups"].includes(gk);
+  const multi = parts.length > 1, saves = !["appearance", "backups", "security"].includes(gk);
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
       ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
@@ -1499,6 +1604,23 @@ const WZ = {
         <div class="field"><label>Recordings folder</label><input data-k="recordings_folder" value="${esc(V("recordings_folder") || "Audio/Recordings")}" list="folderlist"></div></div>
       <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
   },
+  twofa: () => {
+    const s = S.sec || {};
+    return `<div id="twofa">${s.twofa
+      ? `<p><span class="chip">On</span> Signing in needs your password and a code from your authenticator app. ${s.recovery_left} recovery code${s.recovery_left === 1 ? "" : "s"} left.</p>
+         <div class="row wrap"><button class="sm" data-act="tfRecovery">New recovery codes</button><button class="sm" data-act="tfOff">Turn off</button></div>`
+      : `<p class="small muted">Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in.</p>
+         <button class="primary sm" data-act="tfStart">Turn on two-step sign-in</button>`}
+      <p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (for example through Tailscale's HTTPS names), so they aren't offered on <code>${esc(location.host)}</code>.</p></div>`;
+  },
+  sessions: () => {
+    const ss = (S.sec || {}).sessions || [];
+    return `<div class="list">${ss.map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
+        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${new Date(x.last_seen).toLocaleString()}</div></div>
+        ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
+      ${ss.filter(x => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
+  },
+  activity: () => actHTML(),
   myrules: () => {
     const r = S.rulesList || [];
     return `${r.length ? `<div class="list">${r.slice(0, 12).map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.enabled ? "" : ' <span class="chip lock">off</span>'}</div>
@@ -1977,6 +2099,33 @@ const A = {
   }),
   muPlay: el => { if (S.muList && S.muList.length) playQueue(S.muList, Number(el.dataset.i) || 0); },
   muNext: () => { const p = S.player; if (p && p.i + 1 < p.queue.length) playQueue(p.queue, p.i + 1); },
+  muShuffle: () => { if (S.muList && S.muList.length) { const q = shuffled(S.muList); playQueue(q, 0); S.player.shuffle = true; S.player.orig = S.muList; $('#player [data-act="muShufToggle"]').setAttribute("aria-pressed", "true"); } },
+  muShufToggle: el => { const p = S.player; if (!p) return;
+    p.shuffle = !p.shuffle; el.setAttribute("aria-pressed", p.shuffle ? "true" : "false");
+    if (p.shuffle) { p.orig = p.queue; p.queue = [p.cur, ...shuffled(p.queue.filter(x => x !== p.cur))]; p.i = 0; }
+    else if (p.orig) { p.queue = p.orig; p.i = Math.max(0, p.queue.findIndex(x => x.id === p.cur.id)); }
+    toast(p.shuffle ? "Shuffle on" : "Shuffle off", 1400); },
+  muResume: el => { const x = S.muCont[Number(el.dataset.i)]; playQueue([x], 0); S.player.resumeAt = x.position; },
+  plAdd: el => guard(() => pickPlaylist([Number(el.dataset.id)])),
+  plPick: el => guard(async () => {
+    let id = el.dataset.id, name;
+    if (id === "new") { name = ($("#plname").value || "").trim(); if (!name) { $("#plname").focus(); return; }
+      await api("/api/music/playlists", { method: "POST", body: { name, ids: S.plPending } }); }
+    else { const r = await api(`/api/music/playlists/${id}/add`, { method: "POST", body: { ids: S.plPending } }); name = el.querySelector(".name").textContent;
+      if (!r.added) { $(".modal-bg")?.remove(); toast(`Already in ${name}`); return; } }
+    $(".modal-bg")?.remove(); toast(`Added to ${name}`);
+  }),
+  plNew: () => guard(async () => { const n = prompt("Name the playlist"); if (!n || !n.trim()) return;
+    const p = await api("/api/music/playlists", { method: "POST", body: { name: n.trim() } }); location.hash = `#/music?playlist=${p.id}`; }),
+  plRename: () => guard(async () => { const n = prompt("Rename the playlist", S.muPl.name); if (!n || !n.trim()) return;
+    await api(`/api/music/playlists/${S.muPl.id}`, { method: "PUT", body: { name: n.trim() } }); render(); }),
+  plDelete: () => guard(async () => { if (!confirm(`Delete the playlist "${S.muPl.name}"? The songs stay where they are.`)) return;
+    await api(`/api/music/playlists/${S.muPl.id}`, { method: "DELETE" }); location.hash = "#/music?tab=playlists"; }),
+  plMove: el => guard(async () => { const ids = S.muList.map(x => x.id), i = Number(el.dataset.i), j = i + Number(el.dataset.d);
+    if (j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api(`/api/music/playlists/${S.muPl.id}`, { method: "PUT", body: { ids } }); render(); }),
+  plRemove: el => guard(async () => { const ids = S.muList.map(x => x.id).filter((_, k) => k !== Number(el.dataset.i));
+    await api(`/api/music/playlists/${S.muPl.id}`, { method: "PUT", body: { ids } }); render(); }),
   muPrev: () => { const p = S.player; if (!p) return; const au = $("#player audio"); if (au && au.currentTime > 3) au.currentTime = 0; else if (p.i > 0) playQueue(p.queue, p.i - 1); },
   muClose: () => { const b = $("#player"); if (b) { b.querySelector("audio").pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
   muOrganize: () => guard(async () => {
@@ -1984,6 +2133,38 @@ const A = {
     toast(r.suggested ? `${r.suggested.toLocaleString()} suggestion${r.suggested === 1 ? "" : "s"} waiting in Review. Nothing moves until you approve.` : "Your audio files are already where they belong.", 5000);
     if (r.suggested) refreshPending();
   }),
+  tfStart: () => guard(async () => {
+    const pw = askPassword("Turn on two-step sign-in"); if (!pw) return;
+    const r = await api("/api/security/2fa/start", { method: "POST", body: { password: pw } });
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
+      <div class="qr">${r.qr || ""}</div>
+      <p class="small muted">Can't scan? Add an account by hand with this key: <code class="selectable">${esc(r.secret.replace(/(.{4})/g, "$1 ").trim())}</code></p>
+      <div class="field"><label>Then type the 6-digit code it shows</label><input id="tfcode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="letter-spacing:.2em;font-size:18px"></div>
+      <div class="err small" id="tferr"></div>
+      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Cancel</button><button class="primary" data-act="tfConfirm">Turn on</button></div></div>`;
+    document.body.appendChild(bg); $("#tfcode").focus();
+    $("#tfcode").onkeydown = e => { if (e.key === "Enter") A.tfConfirm(); };
+  }),
+  tfConfirm: async () => {
+    try {
+      const r = await api("/api/security/2fa/confirm", { method: "POST", body: { code: $("#tfcode").value } });
+      $(".modal-bg")?.remove(); showCodes(r.recovery_codes); toast("Two-step sign-in is on"); secReload(); actReload();
+    } catch (e) { $("#tferr").textContent = e.message; }
+  },
+  tfRecovery: () => guard(async () => {
+    const pw = askPassword("Make new recovery codes? The old ones stop working."); if (!pw) return;
+    const r = await api("/api/security/2fa/recovery", { method: "POST", body: { password: pw } }); showCodes(r.recovery_codes); secReload(); actReload();
+  }),
+  tfOff: () => guard(async () => {
+    const pw = askPassword("Turn off two-step sign-in? Signing in will need only your password."); if (!pw) return;
+    await api("/api/security/2fa/disable", { method: "POST", body: { password: pw } }); toast("Two-step sign-in is off"); secReload(); actReload();
+  }),
+  sesEnd: el => guard(async () => { await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" }); toast("Signed out"); secReload(); actReload(); }),
+  sesOthers: () => guard(async () => { if (!confirm("Sign out every other browser and phone? They'll need the password again.")) return;
+    const r = await api("/api/security/sessions/others/end", { method: "POST" }); toast(`Signed out ${r.ended}`); secReload(); actReload(); }),
+  actMore: () => guard(async () => { S.act.offset += 100; await actReload(true); }),
+  actFails: () => guard(async () => { S.act.kind = "signin_failed"; S.act.offset = 0; await actReload(); }),
   propNew: () => { $("#propform").innerHTML = propFormHTML(); ensureFolderList(); $("#propform input").focus(); },
   propEdit: () => { $("#propform").innerHTML = propFormHTML(S.prop); ensureFolderList(); },
   propCancel: () => { $("#propform").innerHTML = ""; },
@@ -2137,6 +2318,7 @@ document.addEventListener("change", e => {
   if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
   if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
   if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
+  if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); S.act.offset = 0; guard(() => actReload()); }
   if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id);
   if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
   if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }

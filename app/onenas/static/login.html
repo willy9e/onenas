@@ -34,6 +34,9 @@
     </div>
     <div id="signin" hidden>
       <div class="field"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" maxlength="1024"></div>
+      <div class="field" id="codebox" hidden><label for="code">Code from your authenticator app</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" placeholder="123456" style="letter-spacing:.12em;font-variant-numeric:tabular-nums">
+        <div class="small muted" style="margin-top:4px">Lost your phone? Type one of your recovery codes instead.</div></div>
     </div>
     <div class="err small" id="e" role="alert"></div>
     <div class="actions" style="justify-content:flex-end"><button class="primary" id="go">Sign in</button></div>
@@ -53,7 +56,7 @@
   $("n1").oninput = () => { const w = weak($("n1").value); $("hint").textContent = w || "Looks good"; };
   $("f").onsubmit = async e => {
     e.preventDefault(); $("e").textContent = "";
-    let url = "/api/login", body = { password: $("pw").value };
+    let url = "/api/login", body = { password: $("pw").value, code: $("code").value.trim() || undefined };
     if (creating) {
       const p1 = $("n1").value, p2 = $("n2").value;
       if (weak(p1)) { $("e").textContent = weak(p1); return; }
@@ -64,8 +67,14 @@
     try {
       const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (r.ok) { location.href = creating ? "/#/setup" : "/"; return; }
-      let m = r.status === 401 ? "Wrong password" : "Something went wrong";
-      try { m = (await r.json()).detail || m; } catch (e) {}
+      let m = r.status === 401 ? "Wrong password" : "Something went wrong", d = {};
+      try { d = await r.json(); m = d.detail || m; } catch (e) {}
+      if (d.needs_code) {          // the password was right: now the second step
+        const first = $("codebox").hidden;
+        $("codebox").hidden = false; $("pw").closest(".field").hidden = true; $("code").focus();
+        $("go").textContent = "Verify"; $("go").disabled = false;
+        if (first) return;           // just asking for the code, not an error yet
+      }
       if (r.status === 409) { location.reload(); return; }
       $("e").textContent = m;
     } catch (err) { $("e").textContent = "Couldn't reach OneNAS"; }
