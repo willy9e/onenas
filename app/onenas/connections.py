@@ -16,7 +16,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import Response
 from psycopg.types.json import Jsonb
 
-from . import __version__, cloud, config, db, media_ai, notify, updates
+from . import __version__, cloud, config, db, media_ai, notify, targets, updates
 
 router = APIRouter()
 
@@ -175,12 +175,18 @@ def transcribe_test(body: dict = Body(default={})):
     url = config._url(body.get("url")) or config.TRANSCRIBE_URL
     if not url:
         raise HTTPException(400, "Enter the speech-to-text server's address first.")
+    try:
+        targets.check(url)
+    except targets.BadTarget as e:
+        return {"ok": False, "message": str(e)}
+    # The saved key only goes to the saved server; "" means send no key
+    key = body.get("key") or (config.TRANSCRIBE_KEY if targets.same(url, config.TRANSCRIBE_URL) else "")
     with tempfile.TemporaryDirectory() as td:
         clip = os.path.join(td, "t.wav")
         subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-y", clip], timeout=30)
         t0 = time.time()
         try:
-            media_ai.transcribe_file(clip, url=url, model=body.get("model") or None, key=body.get("key") or None)
+            media_ai.transcribe_file(clip, url=url, model=body.get("model") or None, key=key)
         except media_ai.TranscribeError as e:
             return {"ok": False, "message": str(e)}
     return {"ok": True, "message": f"Connected: the server answered in {time.time() - t0:.1f}s"}

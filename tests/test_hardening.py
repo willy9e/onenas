@@ -42,3 +42,36 @@ def test_app_starts_through_lifespan_and_errors_stay_vague():
         assert r["error"].startswith("Couldn't search Immich") and "10.255" not in r["error"]
     finally:
         config.IMMICH_URL = old
+
+
+def test_saved_keys_only_go_to_their_saved_servers(monkeypatch):
+    """The Test buttons can reach any machine on the network, but a saved key or password is only
+    sent to the address it was saved for, and cloud metadata addresses are refused."""
+    reset_db()
+    from onenas import config
+    cl = client()
+    for k, v in {"IMMICH_URL": "http://127.0.0.1:2283", "IMMICH_API_KEY": "saved-key", "MAIL_HOST": "imap.saved",
+                 "MAIL_USER": "me", "MAIL_PASSWORD": "saved-pw"}.items():
+        monkeypatch.setattr(config, k, v)
+    t = lambda **b: cl.post("/api/setup/test", json=b).json()
+    assert t(service="immich", url="http://127.0.0.1:2283")["ok"]                       # saved address
+    other = t(service="immich", url="http://localhost:2283")
+    assert not other["ok"] and "API key" in other["message"]                              # no saved key
+    assert t(service="immich", url="http://localhost:2283", token="typed-key")["ok"]       # typed key is fine
+    for bad in ("http://169.254.169.254", "http://metadata.google.internal", "file:///etc/passwd",
+                "http://user:pw@127.0.0.1:2283"):
+        assert not t(service="ollama", url=bad)["ok"], bad
+    m = t(service="mail", host="imap.attacker.example", port=993, user="me")
+    assert not m["ok"] and "password" in m["message"]
+    assert cl.post("/api/setup/test-embed", json={"url": "http://169.254.169.254"}).json()["ok"] is False
+    assert cl.post("/api/setup/pull", json={"model": "x", "url": "http://169.254.169.254"}).status_code == 400
+
+
+def test_example_database_password_is_refused(monkeypatch):
+    import pytest
+    from onenas import config, db
+    monkeypatch.setattr(config, "DATABASE_URL", "postgresql://onenas:change-me@db:5432/onenas")
+    with pytest.raises(SystemExit, match="example value"):
+        db.check_password()
+    monkeypatch.setattr(config, "DATABASE_URL", "postgresql://onenas:9f8e7d6c5b4a@db:5432/onenas")
+    db.check_password()

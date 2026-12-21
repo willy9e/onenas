@@ -158,8 +158,10 @@ class FakeIMAP:
             self.moved.append(uid); return "OK", []
 
 
-def _mail(frm, subject, attach=(), mid=None):
+def _mail(frm, subject, attach=(), mid=None, auth=None):
     m = EmailMessage()
+    if auth:                         # what the receiving provider adds at the top
+        m["Authentication-Results"] = auth
     m["From"], m["To"], m["Subject"] = frm, "will@example.com", subject
     m["Date"] = "Tue, 15 Dec 2026 09:30:00 -0500"
     m["Message-ID"] = mid or f"<{abs(hash(subject))}@example.com>"
@@ -202,12 +204,12 @@ def test_email_import(nas):
 
     # sender filter + move after import (falls back to "mark read" without MOVE support)
     _mail_config(MAIL_FROM=["duke-energy"], MAIL_AFTER="move", MAIL_MOVE_TO="OneNAS")
-    new = [_mail('"Duke Energy" <billing@duke-energy.com>', "January bill", [("jan.pdf", pdf, "application/pdf")]),
+    new = [_mail('"Duke Energy" <billing@duke-energy.com>', "January bill", [("jan.pdf", pdf, "application/pdf")], auth="mx.google.com; dkim=pass header.i=@duke-energy.com; spf=pass smtp.mailfrom=bounce.duke-energy.com; dmarc=pass header.from=duke-energy.com"),
            _mail("spam@shop.com", "Deal", [("deal.pdf", pdf, "application/pdf")])]
     imap = FakeIMAP(new)
     assert mail.run(nas, client=imap) == 1 and imap.moved == [b"1"] and imap.created == ['"OneNAS"']
     assert imap.flags[b"2"] == set()
-    imap = FakeIMAP([_mail("billing@duke-energy.com", "Feb", [("feb.pdf", pdf, "application/pdf")])], move_ok=False)
+    imap = FakeIMAP([_mail("billing@duke-energy.com", "Feb", [("feb.pdf", pdf, "application/pdf")], auth="mx.google.com; dkim=pass header.i=@duke-energy.com; spf=pass smtp.mailfrom=bounce.duke-energy.com; dmarc=pass header.from=duke-energy.com")], move_ok=False)
     assert mail.run(nas, client=imap) == 1 and imap.flags[b"1"] == {"\\Seen"}
 
     _mail_config(MAIL_FOLDER="Bills")
@@ -227,7 +229,31 @@ def test_settings_and_mail_test_endpoint(nas):
     v = cl.get("/api/settings").json()["values"]
     assert v["mail_from"] == ["duke", "Home Depot"] and v["mail_password"] == {"set": True}
     assert config.OCR_LANG == "eng"     # junk rejected
-    t = cl.post("/api/setup/test", json={"service": "mail", "host": "127.0.0.1", "port": 1, "user": "u"}).json()
+    t = cl.post("/api/setup/test", json={"service": "mail", "host": "127.0.0.1", "port": 1, "user": "u", "token": "pw"}).json()
     assert t["ok"] is False and "Couldn't reach" in t["message"]
     assert cl.get("/api/intake").json()["online"] is False
     assert cl.post("/api/mail/check").json() == {"ok": True}
+
+
+def test_sender_filter_cant_be_fooled():
+    """A look-alike name or a forged From line doesn't pass the sender list."""
+    from onenas import mail
+    _mail_config(MAIL_FROM=["duke-energy.com", "statements@", "alerts@bank.com", "homedepot"])
+    ok = "mx.google.com; dkim=pass header.d=duke-energy.com; spf=pass smtp.mailfrom=duke-energy.com; dmarc=pass"
+    good = lambda frm, auth=ok: mail.wanted(_mail(frm, "x", auth=auth))
+    assert good('"Duke Energy" <billing@duke-energy.com>')
+    assert good("billing@mail.duke-energy.com", "mx; dkim=pass header.d=duke-energy.com")       # aligned subdomain
+    assert good("statements@duke-energy.com")
+    assert good("orders@homedepot.com", "mx; dmarc=pass")
+    assert not good('"Duke Energy" <billing@duke-energy.com.evil.io>', "mx; dmarc=pass")      # look-alike domain
+    assert not good('"Duke Energy" <pay@evil.io>', "mx; dmarc=pass")                         # name only
+    assert not good("billing@duke-energy.com", None)                                         # nothing verified it
+    assert not good("billing@duke-energy.com", "mx; spf=fail smtp.mailfrom=evil.io; dmarc=fail")
+    assert not good("billing@duke-energy.com", "mx; dkim=pass header.d=evil.io; spf=pass smtp.mailfrom=evil.io")
+    assert not good("alerts@bank.com.evil.io", "mx; dmarc=pass")
+    # a forged "pass" lower down doesn't count: only the provider's header at the top does
+    m = _mail("billing@duke-energy.com", "x", auth="mx.google.com; dmarc=fail")
+    m["Authentication-Results"] = "forged; dmarc=pass"
+    assert not mail.wanted(m)
+    _mail_config(MAIL_FROM=[])
+    assert mail.wanted(_mail("anyone@example.com", "x"))                                    # no list: everything

@@ -84,11 +84,73 @@ def sender_label(from_header):
     return clean_name(dom.split(".")[-2] if dom.count(".") >= 1 else dom, 40).title() or "Email"
 
 
+def _domain_of(v):
+    v = (v or "").strip().strip("<>").lower()
+    return v.rsplit("@", 1)[-1] if "@" in v else v
+
+
+def _aligned(d, frm_domain):
+    """d is frm_domain or a parent of it (mail.duke-energy.com is aligned with duke-energy.com)."""
+    d = (d or "").strip(".").lower()
+    return bool(d) and (frm_domain == d or frm_domain.endswith("." + d) or d.endswith("." + frm_domain))
+
+
+def sender_verified(msg):
+    """Whether your mail server checked that the From address is real (DMARC, or DKIM/SPF for the
+    same domain). Only the top Authentication-Results header counts: it's the one your provider
+    added. Anything lower could have been written by the sender."""
+    _, addr = parseaddr(msg.get("From") or "")
+    frm_domain = _domain_of(addr)
+    if not frm_domain:
+        return False
+    res = (msg.get_all("Authentication-Results") or [None])[0]
+    if not res:
+        return False
+    res = str(res).lower()
+    if re.search(r"\bdmarc=pass\b", res):
+        return True
+    if re.search(r"\bdmarc=fail\b", res):
+        return False
+    for m in re.finditer(r"\bdkim=pass\b[^;]*?header\.(?:d|i)=@?([a-z0-9.-]+)", res):
+        if _aligned(m.group(1), frm_domain):
+            return True
+    for m in re.finditer(r"\bspf=pass\b[^;]*?smtp\.mailfrom=([^\s;]+)", res):
+        if _aligned(_domain_of(m.group(1)), frm_domain):
+            return True
+    return False
+
+
 def wanted(msg):
+    """With a sender list set, import only mail whose From address matches it AND that your mail
+    server verified, so a look-alike name or a forged From line can't get attachments in."""
     if not config.MAIL_FROM:
         return True
-    frm = (msg.get("From") or "").lower()
-    return any(f.lower() in frm for f in config.MAIL_FROM)
+    _, addr = parseaddr(msg.get("From") or "")
+    addr = addr.lower()
+    if "@" not in addr:
+        return False
+    local, dom = addr.rsplit("@", 1)
+    match = False
+    for f in config.MAIL_FROM:
+        f = f.strip().lower()
+        if not f:
+            continue
+        if "@" in f and not f.endswith("@"):          # a full address
+            match = addr == f.lstrip("<").rstrip(">")
+        elif f.endswith("@"):                           # the part before @, e.g. statements@
+            match = local == f[:-1]
+        elif "." in f:                                  # a domain
+            match = dom == f.lstrip("@.") or dom.endswith("." + f.lstrip("@."))
+        else:                                           # a word, e.g. duke: part of the address
+            match = f.replace(" ", "") in addr
+        if match:
+            break
+    if not match:
+        return False
+    if not sender_verified(msg):
+        log.info("skipped mail from %s: your mail server didn't verify the sender", addr)
+        return False
+    return True
 
 
 def attachments(msg):
