@@ -216,6 +216,9 @@ and restore as above.
   characters, not a common one). The first person to open a new install creates it, so open it
   yourself right after installing. Keep the port on your home network or a VPN (Tailscale,
   WireGuard). Don't forward it to the internet.
+- Forgot the password? Set up Settings → Security → Password reset by email beforehand, then use
+  "Forgot password?" on the sign-in page. Or, in the OneNAS folder on the NAS, run
+  `docker compose exec web python -m onenas.reset_password`.
 - Sign-ins last 30 days. Signing out, or changing the password (which needs the current one),
   ends them on the server. After 5 wrong passwords, that address waits 15 minutes.
 - Two-step sign-in (Settings → Security) adds a code from an authenticator app, with recovery

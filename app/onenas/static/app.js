@@ -1339,6 +1339,27 @@ function passkeysHTML() {
 }
 async function pkReload() { S.pk = await api("/api/passkeys"); const b = $("#pkbox"); if (b) b.outerHTML = passkeysHTML(); }
 
+// ---------------------------------------------------------------- password reset by email
+function resetHTML() {
+  const r = S.rs || {}, sm = r.smtp || {};
+  const saved = V("smtp_password") && V("smtp_password").set;
+  return `<div id="rsbox"><p class="small muted">If you forget your password, "Forgot password?" on the sign-in page emails a one-time code to the address below. ${r.twofa ? "Because two-step sign-in is on, a reset also needs your authenticator app or a recovery code." : "Turn on two-step sign-in too: then someone who gets into your email still can't reset it."} Every browser is signed out after a reset, and you're told by email${S.cfg.alerts ? " and on your phone" : ""}.</p>
+    <div class="card" style="padding:14px 16px;margin-bottom:12px"><b class="small">Sending email</b>
+      <p class="small muted" style="margin:4px 0 10px">Any email account can send the codes. Gmail, iCloud and Outlook need an <i>app password</i>, not your normal one.${V("mail_user") ? " Blank fields use your email-import account." : ""}</p>
+      <div class="grid2"><div class="field"><label>Server</label><input data-k="smtp_host" value="${esc(V("smtp_host") || "")}" placeholder="${esc(sm.host || "smtp.gmail.com")}"></div>
+        <div class="field"><label>Port</label><input data-k="smtp_port" value="${esc(V("smtp_port") || 587)}" placeholder="587"></div></div>
+      <div class="grid2"><div class="field"><label>User name</label><input data-k="smtp_user" value="${esc(V("smtp_user") || "")}" placeholder="${esc(sm.user || "you@gmail.com")}" autocomplete="off"></div>
+        <div class="field"><label>App password</label><input type="password" data-k="smtp_password" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : r.can_send ? "Using the email-import password" : "Paste it here"}"></div></div>
+      <div class="field"><label>Send as (optional)</label><input data-k="smtp_from" value="${esc(V("smtp_from") || "")}" placeholder="${esc(sm.from || "same as the user name")}"></div>
+      <button class="sm" data-act="wzSave">Save</button></div>
+    ${r.email ? `<p><span class="chip">On</span> Reset codes go to <b>${esc(r.email)}</b>. <a href="javascript:void 0" data-act="rsRemove">Turn off</a></p>` : ""}
+    <div class="field"><label>${r.email ? "Use a different address" : "Recovery email address"}</label><div class="row"><input id="rsEmail" type="email" placeholder="you@example.com" value="${esc(r.pending || "")}" autocomplete="email">
+      <button class="sm ${r.email ? "" : "primary"}" data-act="rsSend" ${r.can_send ? "" : "disabled title='Set up sending email first'"}>Send a confirmation code</button></div>
+      <div class="small muted" style="margin-top:4px">Pick one only you can read, ideally not the same account OneNAS sends from.</div></div>
+    <div id="rsConfirm" ${r.pending ? "" : "hidden"} class="field"><label>Code from that email</label><div class="row"><input id="rsCode" inputmode="numeric" maxlength="12" placeholder="1234 5678" autocomplete="one-time-code"><button class="primary sm" data-act="rsConfirm">Confirm</button></div></div></div>`;
+}
+async function rsReload() { S.rs = await api("/api/reset/setup"); const b = $("#rsbox"); if (b) b.outerHTML = resetHTML(); }
+
 // ---------------------------------------------------------------- accounts
 const ROLE_LABEL = { viewer: "Can look", editor: "Can look and file" };
 function accountsHTML() {
@@ -1703,16 +1724,16 @@ const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["org
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 const SET_GROUPS = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
-  ["security", "Security", ["twofa", "passkeys", "sessions", "activity"]],
+  ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
   ["people", "People & sharing", ["accounts", "links"]],
   ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "cfgfile"]]];
-const GROUP_SUB = { general: "About you and your files, your password, and the AI that reads them.", appearance: SET_SUB.appearance,
+const GROUP_SUB = { general: "About you and your files, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
   backups: "OneNAS's own backups and the health of your drives.",
-  security: "Two-step sign-in, passkeys, the browsers signed in to OneNAS, and everything that happened.",
+  security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
   people: "Accounts for family or friends, and links that share a file or folder with anyone." };
-const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["passkeys", "Passkeys"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
+const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
 SET_SUB.music = "A Music page, and where music and recordings get filed.";
 const groupOf = k => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 const wzPart = k => $(`#ws-${k}`) || $("#wz");
@@ -1761,6 +1782,7 @@ async function viewSettingsGroup(rest) {
   if (parts.includes("myrules")) loads.push(api("/api/rules").then(v => { S.rulesList = v; }).catch(() => { S.rulesList = []; }));
   if (parts.includes("twofa")) loads.push(api("/api/security").then(v => { S.sec = v; }));
   if (parts.includes("passkeys")) loads.push(api("/api/passkeys").then(v => { S.pk = v; }));
+  if (parts.includes("reset")) loads.push(api("/api/reset/setup").then(v => { S.rs = v; }));
   if (parts.includes("accounts")) loads.push(api("/api/accounts").then(v => { S.accts = v; }));
   if (parts.includes("links")) loads.push(api("/api/shares").then(v => { S.links = v; }));
   if (parts.includes("offsite")) loads.push(api("/api/offsite").then(v => { S.off = v; }));
@@ -1795,12 +1817,12 @@ const WZ = {
   welcome: () => `<h3 style="margin-top:0">About your files</h3>
     <div class="field"><label>Describe yourself and what's on this NAS. The AI uses this to file things the way you think.</label>
       <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
-    <h3>Password</h3>
-    ${parseHash().route === "setup" ? `<p class="small">✓ Your password is set. You can change it later in Settings.</p>`
-    : `<p class="small">A password protects OneNAS. Changing it signs out every other browser. <button class="sm" data-act="signOut">Sign out</button></p>
+    ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
+  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
       <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
       <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
-      <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>`}`,
+      <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
+      <div class="row wrap"><button class="primary sm" data-act="pwChange">Change password</button><button class="sm" data-act="signOut">Sign out</button></div></div>`,
   ai: () => `<p class="muted small">Optional, but it's what makes filing, summaries, key details and Ask work. OneNAS uses <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>, running on this NAS (if it has enough memory) or on another computer: a Mac with Apple Silicon or a PC with a GPU works best. On that computer, install Ollama and let it listen on your network (<code>scripts/setup-ollama.sh</code> in the OneNAS repo does both). Nothing leaves your network.</p>
     <div class="field"><label>Ollama address</label><div class="row"><input class="grow" data-k="ollama_url" value="${esc(V("ollama_url"))}" placeholder="http://192.168.1.20:11434"><button data-act="testOllama">Test</button></div></div>
     <div id="ollamaMsg" class="small" style="margin-bottom:8px"></div><div id="models"></div>
@@ -1838,6 +1860,7 @@ const WZ = {
       <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
   },
   passkeys: () => passkeysHTML(),
+  reset: () => resetHTML(),
   accounts: () => accountsHTML(),
   links: () => linksHTML(S.links || []),
   offsite: () => offsiteHTML(),
@@ -2394,6 +2417,24 @@ const A = {
       S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000); viewScan();
     } finally { if (el.isConnected) { el.disabled = false; el.textContent = "Save PDF"; } }
   }),
+  pwChange: () => guard(async () => {
+    const p0 = $("#pw0").value, p1 = $("#pw1").value, p2 = $("#pw2").value;
+    if (!p0) throw new Error("Enter your current password");
+    if (!p1) throw new Error("Enter a new password");
+    if (p1 !== p2) throw new Error("The new passwords don't match");
+    await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } });
+    ["#pw0", "#pw1", "#pw2"].forEach(k => { $(k).value = ""; }); toast("Password changed. Other browsers are signed out.", 4000);
+  }),
+  rsSend: () => guard(async () => {
+    const email = $("#rsEmail").value.trim(); if (!email) { $("#rsEmail").focus(); return; }
+    const pw = askPassword("Set the recovery email"); if (!pw) return;
+    const r = await api("/api/reset/email", { method: "POST", body: { email, password: pw } });
+    await rsReload(); $("#rsConfirm").hidden = false; $("#rsCode").focus(); toast(`Code sent to ${r.sent_to}. Check spam if it isn't there in a minute.`, 4500);
+  }),
+  rsConfirm: () => guard(async () => { const r = await api("/api/reset/email/confirm", { method: "POST", body: { code: $("#rsCode").value } });
+    toast(`Password reset by email is on, to ${r.email}`, 4000); rsReload(); }),
+  rsRemove: () => guard(async () => { const pw = askPassword("Turn off password reset by email"); if (!pw) return;
+    await api("/api/reset/email/remove", { method: "POST", body: { password: pw } }); toast("Password reset by email is off"); rsReload(); }),
   myPw: () => guard(async () => {
     if ($("#mp1").value !== $("#mp2").value) throw new Error("The new passwords don't match");
     await api("/api/me/password", { method: "POST", body: { current_password: $("#mp0").value, password: $("#mp1").value } });

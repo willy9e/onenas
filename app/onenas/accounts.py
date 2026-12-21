@@ -207,7 +207,7 @@ def me():
 def my_password(request: Request, body: dict = Body(...)):
     u = CURRENT.get()
     if u["role"] == "owner":
-        raise HTTPException(400, "Change the owner's password in Settings → General")
+        raise HTTPException(400, "Change the owner's password in Settings → Security")
     addr = request.client.host if request.client else "?"
     if auth.locked_for(addr):
         raise HTTPException(429, "Too many wrong passwords. Try again later.")
