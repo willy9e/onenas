@@ -8,11 +8,11 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("DATABASE_URL", "postgresql://onenas:onenas@localhost:5432/onenas")
 os.environ.update(
-    DATA_ROOT="/tmp/nas2", TIKA_URL="http://127.0.0.1:9998", CACHE_DIR="/tmp/hubcache",
+    DATA_ROOT="/tmp/nas2", TIKA_URL="http://127.0.0.1:9998", CACHE_DIR="/tmp/onenas-cache",
     OLLAMA_URL="http://127.0.0.1:11434", SUGGEST_MIN_CONFIDENCE="0.7",
     IMMICH_URL="http://127.0.0.1:2283", IMMICH_API_KEY="k",
     NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
-    GITHUB_API="http://127.0.0.1:8777", STATE_DIR="/tmp/hubstate", UPDATE_REPO="willy9e/onenas",
+    GITHUB_API="http://127.0.0.1:8777", STATE_DIR="/tmp/onenas-state", UPDATE_REPO="willy9e/onenas",
 )
 sys.path.insert(0, os.path.join(ROOT, "app"))
 

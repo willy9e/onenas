@@ -4,7 +4,7 @@ from conftest import SOON, reset_db, client
 
 
 def test_v21_features():
-    shutil.rmtree("/tmp/nas2", ignore_errors=True); shutil.rmtree("/tmp/hubcache", ignore_errors=True)
+    shutil.rmtree("/tmp/nas2", ignore_errors=True); shutil.rmtree("/tmp/onenas-cache", ignore_errors=True)
     for d in ["Downloads", "Scans", "Photos/2025", "Rentals/Main St"]:
         os.makedirs(f"/tmp/nas2/{d}", exist_ok=True)
     open("/tmp/nas2/Downloads/duke_bill.txt", "w").write("Duke Energy Progress bill account 1234 amount due $1,234.50")

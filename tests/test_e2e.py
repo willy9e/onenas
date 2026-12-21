@@ -8,7 +8,7 @@ from conftest import PIC, reset_db, client
 
 def test_end_to_end():
     # ---- test tree
-    shutil.rmtree("/tmp/nas2", ignore_errors=True); shutil.rmtree("/tmp/hubcache", ignore_errors=True)
+    shutil.rmtree("/tmp/nas2", ignore_errors=True); shutil.rmtree("/tmp/onenas-cache", ignore_errors=True)
     for d in ["Rentals/Main St", "Downloads", "Photos/2025", "Taxes", "Bills/Utilities"]:
         os.makedirs(f"/tmp/nas2/{d}", exist_ok=True)
     open("/tmp/nas2/Downloads/scan0001.txt", "w").write("Lease agreement 123 Main St Springfield. Dated 2025-03-01")
