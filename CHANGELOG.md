@@ -5,6 +5,29 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Review in groups: group what's waiting by where files would go, where they are now, or category,
+  and approve or reject a whole group at once, optionally only the ones it's 70/80/90%+ sure about.
+  The count is no longer capped at 200.
+- Review has a History tab: every approval and rejection, each with Undo. Undoing an approval
+  moves the file back; undoing a rejection puts the suggestion back in the queue.
+- Photos and Videos: hover a photo to see when and where it was taken, who's in it, the camera
+  and settings, its description and size. A slider sets the thumbnail size (kept per browser).
+- Videos play muted while you hover them, in Photos/Videos and in search results.
+- Live Photos everywhere: in search, on the map, and for iPhone exports on the NAS (a photo with a
+  same-named .MOV next to it).
+- Every common video format is a video now (.mpg, .flv, .vob, .ogv, .mxf, .insv, .lrv, camcorder
+  .mod/.tod, .rmvb and more), with length, details and a thumbnail. Those files are read again once.
+- Video thumbnails show a frame a tenth of the way in and skip black frames. When Immich has no
+  thumbnail for a video, OneNAS makes one from the original.
+- Nightly backups of OneNAS itself (its database and `.env`), keeping the newest 14, with Back up
+  now on the Status page. Set `BACKUP_DIR` to put them on another disk. See Backups in the README.
+
+### Fixes
+- Photos and Videos: a page of photos that continued the same month went outside the grid and
+  showed huge, uneven thumbnails. Exact copies of a photo (and repeats across pages) show once.
+- "90%+ sure" filters kept suggestions that were exactly 90%.
+
 ### Security
 - The setup page's Test buttons only send a saved key or password to the address it was saved
   for. Testing a new address needs its key typed in. Cloud metadata addresses (169.254.x.x) and

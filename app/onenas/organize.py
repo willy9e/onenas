@@ -137,6 +137,30 @@ def undo(conn, move_id):
     return final
 
 
+def reopen(conn, suggestion_id):
+    """Undo a decision from Review and put the suggestion back in the queue.
+    Approved: the file moves back where it was (unless History already did that).
+    Rejected or failed: it just waits in Review again. Returns what happened."""
+    s = conn.execute("SELECT * FROM suggestions WHERE id=%s", (suggestion_id,)).fetchone()
+    if not s or s["status"] == "pending":
+        raise MoveError("nothing to undo: this suggestion is already waiting in Review")
+    if conn.execute("SELECT 1 FROM suggestions WHERE item_id=%s AND status='pending' AND id<>%s",
+                    (s["item_id"], suggestion_id)).fetchone():
+        raise MoveError("this file already has another suggestion waiting in Review")
+    from_path, what = s["from_path"], "back in Review"
+    if s["status"] == "approved":
+        m = conn.execute("SELECT * FROM moves WHERE suggestion_id=%s ORDER BY id DESC LIMIT 1",
+                         (suggestion_id,)).fetchone()
+        if m and not m["undone_at"]:
+            from_path = undo(conn, m["id"])
+            what = "moved back and back in Review"
+        elif not conn.execute("SELECT 1 FROM items WHERE id=%s AND path=%s", (s["item_id"], s["from_path"])).fetchone():
+            raise MoveError("the file isn't where it was before this move any more")
+    conn.execute("UPDATE suggestions SET status='pending', decided_at=NULL, error=NULL, from_path=%s WHERE id=%s",
+                 (from_path, suggestion_id))
+    return what
+
+
 QUARANTINE = "_to_delete"
 
 

@@ -34,7 +34,7 @@ from . import config
 
 log = logging.getLogger("onenas.formats")
 
-VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp", ".3g2", ".mpg", ".mpeg", ".mpe", ".m1v", ".m2v", ".mpv", ".flv", ".f4v", ".vob", ".ogv", ".ogm", ".mxf", ".asf", ".divx", ".xvid", ".dv", ".rm", ".rmvb", ".qt", ".mod", ".tod", ".wtv", ".insv", ".lrv", ".360", ".hevc", ".h264", ".y4m", ".avchd"}   # all ffmpeg reads; keep in step with schema.sql
 AUDIO_EXT = {".mp3", ".m4a", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".alac"}
 DESIGN_EXT = {".psd", ".psb", ".ai", ".afdesign", ".afphoto", ".afpub", ".sketch", ".svg"}
 IWORK_EXT = {".pages", ".numbers", ".key"}
@@ -515,21 +515,65 @@ def _hms_s(s):
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
-def video_frame(full, size=512):
+def _video_seconds(full, headers=None, timeout=30):
+    try:
+        r = subprocess.run(["ffprobe", "-v", "quiet", *(["-headers", headers] if headers else []),
+                            "-show_entries", "format=duration", "-of", "csv=p=0", full],
+                           capture_output=True, text=True, timeout=timeout)
+        return float(r.stdout.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def _too_dark(im):
+    """A fade-in, a black title card or a lens cap: almost every pixel is near black."""
+    h = im.convert("L").resize((32, 32)).histogram()        # 256 counts, one per brightness
+    n = sum(h)
+    mean = sum(i * c for i, c in enumerate(h)) / n
+    return mean < 18 or sum(h[41:]) < n * 0.05
+
+
+def video_frame(full, size=512, headers=None, timeout=90):
+    """A frame that shows what the video is: about a tenth of the way in (skipping the black
+    frames many videos start with), falling back to earlier frames for very short clips.
+    full can be a file or a URL (headers: "Name: value\r\n" for it); ffmpeg seeks, so a URL
+    that supports ranges is read only around the frame, not downloaded whole."""
     from PIL import Image
     if not shutil.which("ffmpeg"):
         return None
+    dur = _video_seconds(full, headers, min(timeout, 30)) if shutil.which("ffprobe") else 0.0
+    if dur > 3:
+        times = [max(1.0, min(dur * 0.1, 30.0)), dur * 0.25, dur * 0.5, 1.0, 0.0]
+    elif dur > 0:
+        times = [1.0, 0.0]
+    else:                               # length unknown (some formats, read over the network)
+        times = [3.0, 10.0, 1.0, 0.0]
+    fallback = None
     with tempfile.TemporaryDirectory() as td:
         out = os.path.join(td, "f.jpg")
-        for ss in ("1", "0"):
-            subprocess.run(["ffmpeg", "-v", "quiet", "-ss", ss, "-i", full, "-frames:v", "1",
-                            "-vf", f"scale='min({size * 2},iw)':-2", "-y", out], timeout=90,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for ss in dict.fromkeys(round(t, 2) for t in times if dur == 0 or t < dur):
+            if os.path.exists(out):
+                os.remove(out)
+            hdr = ["-headers", headers] if headers else []
+            # Jump to the time (fast). A server that can't serve ranges breaks the jump, so for a
+            # URL also try reading up to that point instead.
+            tries = [[*hdr, "-ss", str(ss), "-i", full], *([[*hdr, "-i", full, "-ss", str(ss)]] if "://" in full else [])]
+            for args in tries:
+                try:
+                    subprocess.run(["ffmpeg", "-v", "quiet", *args, "-frames:v", "1",
+                                    "-vf", f"scale='min({size * 2},iw)':-2", "-y", out], timeout=timeout,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except subprocess.TimeoutExpired:
+                    pass
+                if os.path.exists(out) and os.path.getsize(out):
+                    break
             if os.path.exists(out) and os.path.getsize(out):
                 im = Image.open(out)
                 im.load()
-                return im
-    return None
+                if not _too_dark(im):
+                    return im
+                fallback = fallback or im
+    return fallback
 
 
 def read_audio(full):

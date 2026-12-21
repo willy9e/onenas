@@ -72,14 +72,14 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false
 -- New file types (RAW, 3D, design, …); rebuild 'kind' once if it predates them
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'kind'
-             AND generation_expression NOT LIKE '%.3mf%') THEN
+             AND generation_expression NOT LIKE '%.rmvb%') THEN   -- marker: the newest list
     ALTER TABLE items DROP COLUMN kind;
   END IF;
 END $$;
 ALTER TABLE items ADD COLUMN IF NOT EXISTS kind TEXT GENERATED ALWAYS AS (
     CASE
       WHEN ext IN ('.jpg','.jpeg','.png','.heic','.heif','.gif','.webp','.tif','.tiff','.bmp','.svg','.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr') THEN 'image'
-      WHEN ext IN ('.mp4','.mov','.m4v','.mkv','.avi','.wmv','.webm','.mts','.m2ts','.3gp') THEN 'video'
+      WHEN ext IN ('.mp4','.mov','.m4v','.mkv','.avi','.wmv','.webm','.mts','.m2ts','.3gp','.3g2','.mpg','.mpeg','.mpe','.m1v','.m2v','.mpv','.flv','.f4v','.vob','.ogv','.ogm','.mxf','.asf','.divx','.xvid','.dv','.rm','.rmvb','.qt','.mod','.tod','.wtv','.insv','.lrv','.360','.hevc','.h264','.y4m','.avchd') THEN 'video'
       WHEN ext IN ('.mp3','.m4a','.flac','.wav','.aac','.ogg','.opus','.wma','.aiff','.alac') THEN 'audio'
       WHEN ext IN ('.3mf','.stl','.obj','.step','.stp','.gcode','.bgcode') THEN 'model3d'
       WHEN ext IN ('.psd','.psb','.ai','.afdesign','.afphoto','.afpub','.sketch') THEN 'design'
@@ -265,3 +265,14 @@ DO $$ BEGIN
   END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS items_path_key ON items (path);
+
+-- ---- every common video format is a video (thumbnails, length, playback); read those once ----
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_video_exts_v02') THEN
+    UPDATE items SET status = 'new', error = NULL
+     WHERE ext IN ('.3g2','.mpg','.mpeg','.mpe','.m1v','.m2v','.mpv','.flv','.f4v','.vob','.ogv','.ogm','.mxf','.asf',
+                   '.divx','.xvid','.dv','.rm','.rmvb','.qt','.mod','.tod','.wtv','.insv','.lrv','.360','.hevc','.h264',
+                   '.y4m','.avchd') AND status IN ('done', 'extracted', 'error');
+    INSERT INTO state (key, value) VALUES ('migrated_video_exts_v02', '1');
+  END IF;
+END $$;

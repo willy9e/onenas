@@ -63,6 +63,8 @@ services:
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/cache:/cache
       # Shared with the updater: update requests and progress
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
+      # OneNAS's own backups, read-only (listed in Status)
+      - ${BACKUP_DIR:-./backups}:/backups:ro
     ports:
       # ONENAS_BIND=127.0.0.1 keeps it off the network (for a reverse proxy on the same NAS)
       - "${ONENAS_BIND:-0.0.0.0}:${ONENAS_PORT:-8484}:8080"
@@ -99,3 +101,27 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}:/app
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
+
+  backup:
+    # Nightly copy of OneNAS's own data (the database and .env) into BACKUP_DIR, keeping the
+    # newest BACKUP_KEEP. Uses the database's own image, so pg_dump always matches it.
+    image: pgvector/pgvector:pg16
+    entrypoint: ["sh", "/backup.sh"]
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: ${DB_USER:-onenas}
+      PGPASSWORD: ${DB_PASSWORD}
+      PGDATABASE: ${DB_NAME:-onenas}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./backup/backup.sh:/backup.sh:ro
+      - ./.env:/app.env:ro
+      # Put this on another disk or share (BACKUP_DIR in .env) to survive a failed drive
+      - ${BACKUP_DIR:-./backups}:/backups
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
+    depends_on:
+      db: { condition: service_healthy }
+
