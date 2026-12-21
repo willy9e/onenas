@@ -1,0 +1,43 @@
+import type { Actions, DriveHealth, Item, Property, SearchResult, Sidebar, SuggestionGroups } from "./types";
+import { api, esc, fmtBytes, icon } from "./dom";
+import { dueChip, money, thumbHTML } from "./items";
+import { rvKeyLabel } from "./review";
+import { renderNav } from "./router";
+import { S, view } from "./state";
+
+export async function viewHome() {
+  const [side, g, due, recent, props, health] = await Promise.all([api<Sidebar>("/api/sidebar").catch(() => null), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
+    api<Item[]>("/api/deadlines?days=60&past=0").catch((): Item[] => []), api<SearchResult>("/api/search?sort=newest&limit=12").catch((): Pick<SearchResult, "results"> => ({ results: [] })),
+    api<Property[]>("/api/properties").catch((): Property[] => []), api<DriveHealth>("/api/drives").catch(() => null)]);
+  S.pending = g.total; renderNav("home");
+  const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
+  const drives = health && health.drives || [], badDrives = drives.filter(d => d.status !== "ok");
+  const b = side && side.backup;
+  const card = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
+  view().innerHTML = `<div class="home"><div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>
+    <div class="hgrid">
+    ${card("Review", "#/review", g.total ? `<div class="hbig">${g.total.toLocaleString()}<span>filing suggestion${g.total === 1 ? "" : "s"} waiting</span></div>
+        <div class="hlist">${g.groups.slice(0, 3).map(x => `<a href="#/review" data-act="homeGroup" data-k="${esc(x.key)}"><span class="grow">${esc(rvKeyLabel(x.key))}</span><span class="muted small">${x.n.toLocaleString()} · ${Math.round(x.avg_conf * 100)}% sure</span></a>`).join("")}</div>`
+      : `<div class="hempty">${icon("review")}<span>All caught up. New files get a suggestion as the AI reads them.</span></div>`)}
+    ${card("Coming up", "#/deadlines", due.length ? `<div class="hlist">${due.slice(0, 4).map(r => `<a href="javascript:void 0" data-act="open" data-id="${r.id}"><span class="hdate"><b>${new Date(r.expires + "T00:00:00").getDate()}</b>${new Date(r.expires + "T00:00:00").toLocaleDateString(undefined, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>`
+      : `<div class="hempty">${icon("cal")}<span>Nothing in the next 60 days.</span></div>`)}
+    ${card("Storage &amp; backups", "#/status", `<div class="hstore">
+        ${side && side.disk ? `<div><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">${fmtBytes(side.disk.used)} of ${fmtBytes(side.disk.total)}</span></div><span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></div>` : ""}
+        ${b ? `<div class="hrow">${icon(b.state === "off" || b.state === "failed" ? "cloudoff" : "cloud")}<span class="grow">${esc(b.label)}</span>${b.verified ? `<span class="chip ${b.verified.ok ? "" : "due over"}">${b.verified.ok ? "restore checked" : "restore check failed"}</span>` : ""}</div>` : ""}
+        ${drives.length ? `<div class="hrow">${icon("drive")}<span class="grow">${badDrives.length ? `<b class="warnt">${badDrives.length} drive${badDrives.length === 1 ? "" : "s"} need${badDrives.length === 1 ? "s" : ""} attention</b>` : `${drives.length} drive${drives.length === 1 ? "" : "s"} healthy`}</span></div>`
+          : health && health.note ? `<div class="hrow muted small">${icon("drive")}<span class="grow">${esc(health.note)}</span></div>` : ""}
+      </div>`, badDrives.length ? "warn" : "")}
+    ${props.length ? card("Properties", "#/properties", `<div class="hlist">${props.slice(0, 4).map(p => `<a href="#/properties/${p.id}"><span class="grow">${esc(p.name)}</span><span class="muted small">${(p.n ?? 0).toLocaleString()} docs${p.year_total ? ` · ${money(p.year_total)} in ${p.year}` : ""}</span></a>`).join("")}</div>`) : ""}
+    </div>
+    <section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
+      ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`
+        : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>
+    <p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p></div>`;
+  (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => S.byId.set(r.id, r));
+}
+
+// What this page's buttons and links do (see events.ts)
+export const actions = {
+  homeGroup: el => { S.rv = { ...S.rv, by: "to", key: el.dataset.k ?? null, tab: "queue" }; },
+} satisfies Actions;

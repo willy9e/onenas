@@ -6,16 +6,7 @@
 <meta name="theme-color" content="#f4f4f2">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>OneNAS</title>
-<script>
-(function () {  // apply the saved mode and accent before the page paints (no flash); app.js keeps them up to date
-  var d = document.documentElement, m = "auto", a = null;
-  try { m = localStorage.getItem("onenas.mode") || localStorage.getItem("hub.mode") || m; a = JSON.parse(localStorage.getItem("onenas.accentCss") || "null"); } catch (e) {}
-  if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  d.dataset.mode = m;
-  if (a && /^#[0-9a-f]{6}$/i.test(a[m] || "")) { d.style.setProperty("--accent", a[m]); d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff"); }
-  else if (m === "dark") { d.style.setProperty("--accent", "#a2b2fd"); d.style.setProperty("--accent-ink", "#0d0d0f"); }
-})();
-</script>
+<script src="/static/theme.js"></script>
 <link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/static/brand/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">

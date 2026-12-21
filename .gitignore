@@ -18,3 +18,10 @@ __pycache__/
 .DS_Store
 *.tgz
 *.tar.gz
+
+# Built from app/web by esbuild (npm run build there); the Docker image builds it too
+app/onenas/static/app.js
+app/onenas/static/login.js
+app/onenas/static/theme.js
+app/onenas/static/*.js.map
+app/web/node_modules/

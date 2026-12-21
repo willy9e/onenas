@@ -1,0 +1,110 @@
+import type { Actions, Backups, DriveHealth, Intake, Move, Stats } from "./types";
+import { KIND_LABEL, api, esc, fmtBytes, guard, icon, toast } from "./dom";
+import { parseHash, renderNav, renderSideFoot } from "./router";
+import { viewSettingsGroup } from "./settings";
+import { S, view } from "./state";
+
+export async function viewHistory() {
+  const rows = await api<Move[]>("/api/moves");
+  // a bulk rename shows as one row that can be undone at once
+  const seen = new Set<string>(), list: (Move & { group?: Move[]; open?: number })[] = [];
+  for (const m of rows) {
+    if (!m.batch) { list.push(m); continue; }
+    if (seen.has(m.batch)) continue;
+    seen.add(m.batch);
+    const all = rows.filter(x => x.batch === m.batch);
+    list.push({ ...m, group: all, open: all.filter(x => !x.undone_at).length });
+  }
+  view().innerHTML = `<h2>History</h2>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map(m => m.group ? `
+    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small" colspan="2"><b>Renamed ${m.group.length.toLocaleString()} file${m.group.length === 1 ? "" : "s"}</b>, e.g. ${esc(m.from_path.split("/").pop())} → ${esc(m.to_path.split("/").pop())}
+      <details class="small"><summary class="muted">show all</summary>${m.group.map(x => `<div>${esc(x.from_path)} → ${esc(x.to_path.split("/").pop())}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
+    <td>${m.open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${m.open}">Undo all ${m.open.toLocaleString()}</button>` : '<span class="muted small">undone</span>'}</td></tr>` : `
+    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small">${esc(m.from_path)}</td><td class="small">${esc(m.to_path)}</td>
+    <td>${m.undone_at ? '<span class="muted small">undone</span>' : `<button class="sm" data-act="undo" data-id="${m.id}">Undo</button>`}</td></tr>`).join("")}</table></div>` : `<div class="empty">No files moved yet.</div>`}`;
+}
+
+export async function viewStatus() {
+  const [s, ib, bk, hl] = await Promise.all([api<Stats>("/api/stats"), api<Intake>("/api/intake").catch(() => null), api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]);
+  const by = Object.fromEntries(s.status.map(x => [x.status, x.n]));
+  const total = s.status.reduce((t: number, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
+  const maxK = Math.max(1, ...s.kinds.map(k => Number(k.bytes)));
+  S.pending = s.pending; renderNav("status");
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Status</h2><button class="primary right" data-act="scan">Scan now</button></div>
+    <div class="stats">
+      <div class="card stat"><div class="muted">Indexed</div><div class="v">${total.toLocaleString()}</div><div class="muted">${fmtBytes(bytes)}</div></div>
+      <div class="card stat"><div class="muted">Fully processed</div><div class="v">${(by.done || 0).toLocaleString()}</div><div class="muted">${(by.new || 0).toLocaleString()} to extract · ${(by.extracted || 0).toLocaleString()} to tag</div></div>
+      <div class="card stat"><div class="muted">Waiting for review</div><div class="v">${s.pending}</div><div class="muted"><a href="#/review">Review now</a></div></div>
+      <div class="card stat"><div class="muted">AI (Ollama)</div><div class="v">${s.state.ollama_ok === "0" ? '<span class="err">Offline</span>' : "OK"}</div><div class="muted small">Last scan ${s.state.last_scan ? new Date(s.state.last_scan).toLocaleString() : "never"}${s.state.scan_running === "1" ? " · scanning" : ""}</div></div>
+    </div>
+    <div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>
+    ${ib ? intakeCard(ib) : ""}
+    ${hl ? drivesCard(hl) : ""}
+    ${bk ? backupCard(bk) : ""}
+    <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
+      <div class="small" style="margin-top:4px">${s.due_30 ? `<a href="#/deadlines">${s.due_30} things due or ending in the next 30 days</a> · ` : ""}${s.missing_details ? `${s.missing_details.toLocaleString()} documents were read before key details existed. <button class="sm" data-act="reprocess" data-scope="missing_details">Extract them now</button>` : "All documents have key details."}
+      ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>
+    <div class="card"><b>Storage by type</b>${s.kinds.map(k => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind] || k.kind)}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>
+    <div class="card"><b>Categories</b><table>${s.categories.map(c => `<tr><td><a href="#/search?category=${encodeURIComponent(c.category === "(untagged)" ? "__none__" : c.category)}">${esc(c.category)}</a></td><td>${c.n.toLocaleString()}</td></tr>`).join("")}</table></div>
+    ${s.errors.length ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map(e => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
+}
+
+// OneNAS's own backups (the database and .env), made by the backup container
+export function backupCard(b: Backups) {
+  const st = b.status || {}, last = b.files[0];
+  const when = (d: string) => new Date(d).toLocaleString();
+  const head = !b.online ? '<span class="err small">· backup service not running (run install.sh on the NAS once to add it)</span>'
+    : st.state === "running" ? '<span class="small muted">· backing up now…</span>'
+    : st.state === "failed" ? `<span class="err small">· last backup failed: ${esc(st.message || "")}</span>` : "";
+  const age = last ? (Date.now() - new Date(`${last.day}T${last.time}`).getTime()) / 864e5 : null;
+  return `<div class="card"><b>Backups of OneNAS</b> ${head}
+    <div class="small" style="margin-top:4px">${last
+      ? `Last: <b>${esc(last.day)} ${esc(last.time)}</b> (${fmtBytes(last.bytes)})${age !== null && age > 2 ? ' <span class="err">· more than 2 days old</span>' : ""} · ${b.count} kept (newest ${b.keep}), ${fmtBytes(b.total_bytes)} in all`
+      : "No backups yet."} ${b.online ? '<button class="sm" data-act="backupNow">Back up now</button>' : ""}</div>
+    ${last ? `<div class="small" style="margin-top:6px">${b.verify ? (b.verify.ok
+        ? `<span class="chip">restore checked</span> ${esc(b.verify.file)} restored into a scratch database on ${when(b.verify.at)}, with ${Number(b.verify.items).toLocaleString()} file records.`
+        : `<span class="chip due over">restore check failed</span> ${esc(b.verify.message || "")} (${when(b.verify.at)})`)
+      : "The newest backup hasn't been test-restored yet."} ${b.online ? '<button class="sm" data-act="verifyNow">Test a restore now</button>' : ""}
+      <span class="muted">Checked by itself every ${b.verify_days || 30} days.</span></div>` : ""}
+    <div class="muted small" style="margin-top:4px">Every night at ${esc(String(b.hour))}:00: OneNAS's database (tags, summaries, filing history, settings) and its <code>.env</code>, into ${esc(b.dir)}. Your files aren't copied. Set <code>BACKUP_DIR</code> in <code>.env</code> to another disk so a failed drive can't take them too.${st.at && st.state === "done" ? ` Last run ${when(st.at)}.` : ""}</div></div>`;
+}
+
+// Each drive's SMART health, read by the health container
+export function drivesCard(h: DriveHealth) {
+  const st: Record<string, [string, string]> = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
+  return `<div class="card"><div class="row"><b class="grow">Drives</b>${h.online ? '<button class="sm" data-act="healthNow">Check now</button>' : ""}</div>
+    ${h.drives.length ? `<div class="list" style="margin-top:8px">${h.drives.map(d => `<div class="it drive"><div class="tn">${icon("drive")}</div><div class="grow">
+        <div class="name">${esc(d.name)} <span class="chip ${st[d.status][1]}">${st[d.status][0]}</span></div>
+        <div class="path">${[d.device, d.size && fmtBytes(d.size), d.serial && `serial …${d.serial}`, d.temp != null && `${d.temp}°C`, d.hours != null && `${Math.round(d.hours / 24).toLocaleString()} days powered on`, d.wear != null && `${d.wear}% worn`].filter(Boolean).map(esc).join(" · ")}</div>
+        ${d.notes.length ? `<div class="small ${d.status === "fail" ? "err" : "muted"}" style="margin-top:4px">${d.notes.map(esc).join(" · ")}</div>` : ""}</div></div>`).join("")}</div>`
+      : `<div class="small muted" style="margin-top:4px">${esc(h.note || "No drive reports yet.")}</div>`}
+    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${new Date(h.checked).toLocaleString()}. ` : ""}Read once an hour. A drive that needs attention or is failing sends an alert if "Disk" alerts are on.</div></div>`;
+}
+
+export function intakeCard(ib: Intake) {
+  const o = ib.ocr || {};
+  const inbox = ib.inbox ? `<a href="#/browse/${ib.inbox.split("/").map(encodeURIComponent).join("/")}">${esc(ib.inbox)}</a>: ${ib.in_inbox.toLocaleString()} file${ib.in_inbox === 1 ? "" : "s"} waiting${ib.auto_file ? " · auto-filing on" : ""}` : '<span class="muted">Inbox off</span>';
+  const mail = !ib.mail_enabled ? '<span class="muted">Email import off</span>'
+    : `Email: ${ib.mail_files.toLocaleString()} attachment${ib.mail_files === 1 ? "" : "s"} from ${ib.mail_emails.toLocaleString()} email${ib.mail_emails === 1 ? "" : "s"} · ${ib.mail_last ? "checked " + new Date(ib.mail_last).toLocaleString() : "not checked yet"} <button class="sm" data-act="mailCheck">Check now</button>${ib.mail_error ? `<div class="err small">${esc(ib.mail_error)}</div>` : ""}`;
+  const pdf = `Searchable PDFs: ${(o.done || 0).toLocaleString()} made${o.queued ? ` · ${o.queued.toLocaleString()} in line` : ""}${o.failed ? ` · <span class="err">${o.failed} failed</span>` : ""}${ib.pdf_unchecked ? ` · <button class="sm" data-act="searchableAll">Check ${ib.pdf_unchecked.toLocaleString()} PDFs for scans</button>` : ""}`;
+  return `<div class="card"><b>Inbox</b> ${ib.online ? "" : '<span class="err small">· intake container not running</span>'}
+    <div class="small" style="margin-top:4px;line-height:1.9">${inbox}<br>${mail}<br>${pdf}</div></div>`;
+}
+
+// What this page's buttons and links do (see events.ts)
+export const actions = {
+  searchableAll: () => guard(async () => {
+    if (!confirm("Check every PDF and turn scans into searchable PDFs? Files that already have text are left alone. Each original is kept in _originals/. This runs in the background and can take hours on a big NAS.")) return;
+    const r = await api<{ queued: number }>("/api/searchable/all", { method: "POST" }); toast(`${r.queued.toLocaleString()} PDFs queued`); viewStatus();
+  }),
+  mailCheck: () => guard(async () => { await api("/api/mail/check", { method: "POST" }); toast("Checking email…"); setTimeout(() => parseHash().route === "status" && viewStatus(), 8000); }),
+  reprocess: el => guard(async () => { const r = await api<{ queued: number }>("/api/reprocess", { method: "POST", body: { scope: el.dataset.scope } }); toast(`Queued ${r.queued.toLocaleString()} files`); viewStatus(); }),
+  verifyNow: () => guard(async () => { await api("/api/backups/verify", { method: "POST" }); toast("Restoring the newest backup into a scratch database. It takes a minute or so."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 20000); }),
+  healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 45000); }),
+  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 8000); }),
+  undoBatch: el => guard(async () => {
+    if (!confirm(`Put the ${el.dataset.n} renamed files back to their old names?`)) return;
+    const r = await api<{ done: number; skipped: { id: number; reason: string }[] }>(`/api/moves/batch/${encodeURIComponent(el.dataset.b ?? "")}/undo`, { method: "POST" });
+    toast(`${r.done.toLocaleString()} back to their old names${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5000); viewHistory();
+  }),
+  undo: el => guard(async () => { await api(`/api/moves/${el.dataset.id}/undo`, { method: "POST" }); toast("Undone"); viewHistory(); }),
+} satisfies Actions;

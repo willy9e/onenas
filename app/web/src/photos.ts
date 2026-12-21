@@ -1,0 +1,272 @@
+import type { Actions, MapPoints, Params, Photo, PhotoPage, PhotoSearch } from "./types";
+import { $, api, errText, esc, fmtBytes, icon, isPhone, ls } from "./dom";
+import { go, renderNav } from "./router";
+import { S, view } from "./state";
+
+export async function viewPhotos(params: Params) {
+  const kind = params.kind || "";             // "photos" | "videos" | "" (both)
+  const together = S.cfg.media_tabs === "together";
+  const what = kind === "videos" ? "videos" : kind === "photos" ? "photos" : "photos and videos";
+  const base = kind === "videos" && !together ? "videos" : "photos";
+  renderNav(base);
+  if (!S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. Add it in Settings → Immich.</div>`; return; }
+  const q = params.q || "";
+  const seg = together ? `<div class="segl">${[["", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, l]) =>
+    `<a href="#/photos${k || q ? "?" + new URLSearchParams({ ...(k ? { kind: k } : {}), ...(q ? { q } : {}) }) : ""}" class="${kind === k ? "on" : ""}">${l}</a>`).join("")}</div>` : "";
+  view().innerHTML = `<div class="row wrap" style="margin-bottom:12px;gap:10px"><form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="Search ${what}: beach, birthday, a person's name…" value="${esc(q)}"><button class="primary">Search</button></form>${seg}
+    ${q ? `<a href="#/${base}${together && kind ? "?kind=" + kind : ""}" class="small">Back to timeline</a>` : ""}
+    <label class="psize small muted" title="Thumbnail size">${icon("grid")}<input type="range" min="70" max="340" step="10" value="${tileSize()}" data-act="ptile" aria-label="Thumbnail size"></label></div><div id="pbody"></div><div id="psent" style="height:40px"></div>`;
+  applyTileSize();
+  $("#pform").onsubmit = e => { e.preventDefault(); const v = String(new FormData(e.target as HTMLFormElement).get("q") ?? "").trim(); go(base, { ...(together && kind ? { kind } : {}), ...(v ? { q: v } : {}) }); };
+  S.photoList = [];
+  const k = kind ? "&kind=" + kind : "";
+  if (q) {
+    const r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q) + k);
+    const seenQ = new Set<string>();
+    S.photoList = (r.results || []).filter(a => { const key = a.checksum || a.id; if (seenQ.has(key)) return false; seenQ.add(key); return true; });
+    $("#pbody").innerHTML = S.photoList.length ? `<div class="pgrid">${S.photoList.map(photoTile).join("")}</div>` : `<div class="empty">${esc(r.error || `No ${what} matched.`)}</div>`;
+    return;
+  }
+  let page = 1, lastMonth = "", loading = false, done = false, grid: HTMLElement | null = null;
+  const body = $("#pbody"), seen = new Set();
+  const load = async () => {
+    if (loading || done) return; loading = true;
+    const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`).catch((e): PhotoPage => ({ items: [], error: errText(e) }));
+    if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
+    for (const a of r.items) {
+      // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once
+      const key = a.checksum || a.id;
+      if (seen.has(a.id) || seen.has(key)) continue;
+      seen.add(a.id); seen.add(key);
+      const m = a.taken ? new Date(a.taken).toLocaleDateString(undefined, { year: "numeric", month: "long" }) : "Undated";
+      // Each month gets one grid, and a page that continues the month adds to that same grid
+      if (m !== lastMonth || !grid) {
+        body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`);
+        grid = body.lastElementChild as HTMLElement; lastMonth = m;
+      }
+      grid.insertAdjacentHTML("beforeend", photoTile(a));
+      S.photoList.push(a);
+    }
+    if (page === 1 && !r.items.length && !r.error) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
+    if (r.next) page = r.next; else done = true;
+    loading = false;
+  };
+  await load();
+  const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && load(), { rootMargin: "800px" });
+  io.observe($("#psent"));
+  S.cleanup = () => io.disconnect();
+}
+
+/** A map pin that remembers its thumbnail, so a group of pins can show one */
+type ThumbMarkerOptions = import("leaflet").MarkerOptions & { thumb: string };
+
+export function loadMapLib() {
+  if (window.L && "markerClusterGroup" in window.L) return Promise.resolve();
+  const V = "/static/vendor/leaflet/";
+  for (const f of ["leaflet.css", "MarkerCluster.css", "MarkerCluster.Default.css"])
+    if (!document.querySelector(`link[href="${V + f}"]`)) document.head.insertAdjacentHTML("beforeend", `<link rel="stylesheet" href="${V + f}">`);
+  const js = (src: string) => new Promise<void>((ok, bad) => { const s = document.createElement("script"); s.src = src; s.onload = () => ok(); s.onerror = () => bad(new Error("Couldn't load the map")); document.head.appendChild(s); });
+  return (window.L ? Promise.resolve() : js(V + "leaflet.js")).then(() => js(V + "leaflet.markercluster.js"));
+}
+
+export async function viewMap(params: Params) {
+  renderNav("map");
+  const show = params.show || "all";
+  view().innerHTML = `<div class="toolbar wrap"><h2 style="margin:0">Map</h2>
+      <div class="segl" id="mapseg">${[["all", "Everything"], ["media", "Photos & videos"], ["files", "Files"]].map(([k, l]) => `<a href="#/map${k === "all" ? "" : "?show=" + k}" class="${show === k ? "on" : ""}">${l}</a>`).join("")}</div>
+      <span id="mapinfo" class="small muted"></span></div>
+    <div id="map" class="mapbox"><div class="empty">Loading map…</div></div>`;
+  let pts: MapPoints;
+  try { [, pts] = await Promise.all([loadMapLib(), api<MapPoints>("/api/map/points")]); }
+  catch (e) { $("#map").innerHTML = `<div class="empty">${esc(errText(e))}</div>`; return; }
+  if (!$("#map")) return;
+  $("#map").innerHTML = "";
+  const map = L.map("map", { worldCopyJump: true, zoomControl: !isPhone() });
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
+  // Pins are little photo thumbnails; a group shows one of its photos with a count badge.
+  const thumbHTML = (src: string, cls: string, n?: number) => `<div class="mthumb ${cls}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
+  const pin = (src: string, cls: string) => L.divIcon({ html: thumbHTML(src, cls), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
+  const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 60, chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
+    iconCreateFunction: c => {
+      const first = c.getAllChildMarkers()[0];
+      return L.divIcon({ html: thumbHTML((first.options as ThumbMarkerOptions).thumb, cls, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
+    } });
+  const bounds: [number, number][] = [];
+  const media = (show !== "files" ? pts.immich : []), files = (show !== "media" ? pts.files : []);
+  if (media.length) {
+    const g = cluster("media");
+    for (const p of media) {
+      const thumb = `/api/immich/thumb/${encodeURIComponent(p.id)}`;
+      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "media"), thumb } as ThumbMarkerOptions);
+      m.bindPopup(() => `<div class="mpop"><img src="/api/immich/thumb/${esc(p.id)}" alt="" onerror="this.remove()"><div class="small">${esc(p.place || "")}</div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="mapPhoto" data-id="${esc(p.id)}">View</button>${S.cfg.immich_url ? `<a href="${esc(S.cfg.immich_url)}/photos/${esc(p.id)}" target="_blank" rel="noopener"><button class="sm">Open in Immich</button></a>` : ""}</div></div>`, { minWidth: 180 });
+      g.addLayer(m); bounds.push([p.lat, p.lon]);
+    }
+    map.addLayer(g);
+  }
+  if (files.length) {
+    const g = cluster("files");
+    for (const p of files) {
+      if (p.track) {
+        const line = L.polyline(p.track, { color: "#e0892b", weight: 3, opacity: .9 }).addTo(map);
+        line.bindPopup(`<div class="mpop"><b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
+          <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`);
+        p.track.forEach(pt => bounds.push(pt));
+        const m = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: "mtrack", iconSize: [14, 14] }) });
+        m.on("click", () => line.openPopup());
+        g.addLayer(m); bounds.push([p.lat, p.lon]);
+        continue;
+      }
+      const thumb = `/api/thumb/${p.id}`;
+      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "files"), thumb } as ThumbMarkerOptions);
+      m.bindPopup(() => `<div class="mpop"><img src="/api/thumb/${p.id}" alt="" onerror="this.remove()"><b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`, { minWidth: 180 });
+      g.addLayer(m); bounds.push([p.lat, p.lon]);
+    }
+    map.addLayer(g);
+  }
+  if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 }); else map.setView([30, -40], 2);
+  $("#mapinfo").innerHTML = [
+    pts.immich.length ? `<span class="mkey media"></span>${pts.immich.length.toLocaleString()} photos & videos` : "",
+    pts.files.length ? `<span class="mkey files"></span>${pts.files.length.toLocaleString()} files` : "",
+    pts.immich_error ? `<span class="err">${esc(pts.immich_error)}</span>` : "",
+    !bounds.length && !pts.immich_error ? "Nothing with a location yet. Photos from a phone usually have one; Immich needs to finish reading them first." : "",
+  ].filter(Boolean).join(" · ");
+  S.cleanup = () => map.remove();
+}
+
+// A thumbnail Immich hasn't made yet shows a clean placeholder instead of a broken image.
+// Photo and video thumbnail size, from the slider (kept in this browser)
+export const tileSize = () => { const n = Number(ls("ptile")); return n >= 70 && n <= 340 ? n : 130; };
+
+export const applyTileSize = () => document.documentElement.style.setProperty("--ptile", tileSize() + "px");
+
+// What a photo's hover card shows: when, where, with what, and what's in it
+export function photoInfo(a: Photo) {
+  const d = a.taken ? new Date(a.taken.replace(/Z$|[+-]\d\d:\d\d$/, "")) : null;   // Immich's local time
+  const when = d && !isNaN(d.getTime()) ? d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+  const lines = [
+    `<b>${esc(when || a.name || "")}</b>${a.type === "VIDEO" && a.duration ? ` · ${esc(a.duration)}` : ""}${a.live ? " · Live" : ""}`,
+    a.place && `${icon("map")}${esc(a.place)}`,
+    a.people && `${esc(a.people.join(", "))}`,
+    (a.camera || a.settings) && `${esc([a.camera, a.settings].filter(Boolean).join(" · "))}`,
+    a.caption && `<span class="pcap">${esc(a.caption)}</span>`,
+    `<span class="pdim">${esc([a.name, a.dims, a.bytes ? fmtBytes(a.bytes) : ""].filter(Boolean).join(" · "))}</span>`,
+  ].filter(Boolean);
+  return `<span class="pinfo">${lines.map(l => `<span>${l}</span>`).join("")}</span>`;
+}
+
+export const photoTile = (a: Photo) => `<a href="javascript:void 0" data-act="lightbox" data-id="${esc(a.id)}" data-url="${esc(a.url)}" class="${a.type === "VIDEO" ? "isvid hoverplay" : ""}${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : a.type === "VIDEO" ? `data-live-src="/api/immich/video/${esc(a.id)}"` : ""} aria-label="${esc([a.caption || a.name, a.place].filter(Boolean).join(", "))}">
+  <img loading="lazy" src="/api/immich/thumb/${esc(a.id)}${a.type === "VIDEO" ? "?kind=video" : ""}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">
+  ${a.type === "VIDEO" ? `<span class="vid">${icon("play")}${a.duration ? esc(a.duration) : ""}</span>` : ""}${a.live ? `<span class="livebadge">LIVE</span>` : ""}${photoInfo(a)}</a>`;
+
+// Live Photos, like on an iPhone: hover a tile (or press and hold on a phone) to play its motion.
+// The clip loads only then, so a grid of Live Photos costs nothing until you look at one.
+export function livePlay(el: HTMLElement | null, sound: boolean) {
+  const src = el && (el.dataset.liveSrc || (el.dataset.live && `/api/immich/video/${el.dataset.live}`));
+  if (!src || el.querySelector("video.livevid")) return;
+  const v = Object.assign(document.createElement("video"), { className: "livevid", muted: !sound, playsInline: true, src });
+  v.setAttribute("playsinline", ""); v.onerror = () => liveStop(el);
+  if (el.classList.contains("hoverplay")) v.loop = true; else v.onended = () => liveStop(el);
+  el.appendChild(v); el.classList.add("liveon");
+  v.play().catch(() => { v.muted = true; v.play().catch(() => liveStop(el)); });
+}
+
+export function liveStop(el: HTMLElement | null) {
+  const v = el && el.querySelector<HTMLVideoElement>("video.livevid");
+  if (v) { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); }
+  if (el) el.classList.remove("liveon");
+}
+
+(function liveEvents() {
+  const hover = matchMedia("(hover: hover)").matches;
+  if (hover) {
+    // A short pause before playing, so sweeping the mouse across the grid doesn't load every video
+    let hoverT: ReturnType<typeof setTimeout> | undefined;
+    document.addEventListener("mouseover", e => { const el = (e.target as Element).closest<HTMLElement>(".islive:not(.lbmedia), .hoverplay"); if (el && !el.contains(e.relatedTarget as Node | null)) { clearTimeout(hoverT); hoverT = setTimeout(() => livePlay(el, false), 220); } });
+    document.addEventListener("mouseout", e => { const el = (e.target as Element).closest<HTMLElement>(".islive:not(.lbmedia), .hoverplay"); if (el && !el.contains(e.relatedTarget as Node | null)) { clearTimeout(hoverT); liveStop(el); } });
+  }
+  // Press and hold (touch, or a mouse held down in the lightbox): plays with sound until released.
+  let timer: ReturnType<typeof setTimeout> | undefined, held: HTMLElement | null = null;
+  document.addEventListener("pointerdown", e => {
+    const el = (e.target as Element).closest<HTMLElement>(".islive, .hoverplay");
+    if (!el || (hover && !el.matches(".lbmedia") && e.pointerType === "mouse")) return;
+    timer = setTimeout(() => { held = el; liveStop(el); livePlay(el, true); }, 280);
+  });
+  const up = () => { clearTimeout(timer); if (held) { const el = held; setTimeout(() => { liveStop(el); if (held === el) held = null; }, 0); } };
+  document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
+  // A long press shouldn't also open the photo or the phone's image menu.
+  document.addEventListener("click", e => { if (held && held.contains(e.target as Node)) { e.preventDefault(); e.stopPropagation(); held = null; } }, true);
+  document.addEventListener("contextmenu", e => { if ((e.target as Element).closest(".islive, .hoverplay")) e.preventDefault(); });
+})();
+
+// Details read from special formats (3D prints, video, music, calendars, tracks, bank exports, …)
+export const DETAIL_KEYS = ["Format", "Title", "Designer", "Printer", "Plates", "Objects", "Filament types", "Filament", "Print time",
+  "Layer height", "Nozzle", "Slicer", "Triangles", "Size", "Name", "Author", "Organization", "Made with", "Parts", "Description",
+  "Length", "Resolution", "Frame rate", "Video codec", "Audio codec", "Artist", "Album", "Album artist", "Year", "Genre", "Track",
+  "Bitrate", "Events", "First event", "Last event", "Contacts", "Distance", "Points", "Start", "End", "Institution", "Account",
+  "Period", "Ending balance", "Transactions", "Messages", "Publisher", "Published", "Language", "Rating", "Label", "Keywords", "Caption"];
+
+export function detailRows(m: Record<string, unknown> | null | undefined) {
+  if (!m) return "";
+  return DETAIL_KEYS.filter(k => m[k] !== undefined && m[k] !== "" && !(k === "Format" && m["RAW format"])).map(k => {
+    let v = m[k];
+    if (k === "Rating") v = typeof v === "number" ? "★".repeat(v) + "☆".repeat(5 - v) : v;
+    if (k === "Description" || k === "Parts") v = String(v).slice(0, 200);
+    return `<div>${k === "Size" ? "Size (model units)" : k}</div><div>${esc(String(v))}${k === "Distance" ? ' · <a href="#/map?show=files">show on map</a>' : ""}</div>`;
+  }).join("");
+}
+
+// Camera details for photos (RAW files and JPEGs that carry EXIF)
+export function cameraRows(m: Record<string, unknown> | null | undefined) {
+  if (!m) return "";
+  const g = (...ks: string[]) => { for (const k of ks) if (m[k]) return String(m[k]); return ""; };
+  const make = g("Make", "tiff:Make", "exif:Make"), model = g("Model", "tiff:Model", "exif:Model");
+  const camera = model && make && !model.toLowerCase().startsWith(make.toLowerCase().split(" ")[0]) ? `${make} ${model}` : model || make;
+  const exp = g("ExposureTime", "exif:ExposureTime");
+  const settings = [g("FNumber"), exp && (exp.includes("/") || Number(exp) >= 1 ? exp + "s" : "1/" + Math.round(1 / Number(exp)) + "s"), g("ISO", "exif:IsoSpeedRatings") && "ISO " + g("ISO", "exif:IsoSpeedRatings"), g("FocalLength")].filter(Boolean).join(" · ");
+  const taken = g("DateTimeOriginal", "exif:DateTimeOriginal");
+  const rows = [["Format", g("RAW format")], ["Camera", camera], ["Lens", g("Lens")], ["Settings", settings],
+    ["Taken", taken && !isNaN(new Date(taken).getTime()) ? new Date(taken).toLocaleString() : taken],
+    ["GPS", m["geo:lat"] ? `<a href="#/map">${Number(m["geo:lat"]).toFixed(4)}, ${Number(m["geo:long"]).toFixed(4)}</a>` : ""]];
+  return rows.filter(r => r[1]).map(([k, v]) => `<div>${k}</div><div>${k === "GPS" ? v : esc(v)}</div>`).join("");
+}
+
+export function lightbox(id: string) {
+  const list = S.photoList || [];
+  let i = Math.max(0, list.findIndex(a => a.id === id));
+  const lb = document.createElement("div"); lb.className = "lightbox";
+  const show = () => {
+    const a: Photo = list[i] || { id, url: "#" };
+    // Opened from the map, a photo arrives without its details: fetch them once (Live or not)
+    if (a.live === undefined && a.type === undefined && a.id) {
+      a.live = null;
+      api<Partial<Photo>>(`/api/immich/asset/${encodeURIComponent(a.id)}`).then(d => { Object.assign(a, d); if (list[i] === a && document.body.contains(lb)) show(); }).catch(() => {});
+    }
+    const media = a.type === "VIDEO"
+      ? `<video controls autoplay playsinline preload="metadata" poster="/api/immich/thumb/${esc(a.id)}?size=preview" src="/api/immich/video/${esc(a.id)}"></video>`
+      : `<div class="lbmedia${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\'t made a preview for this yet.'}))">${a.live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
+    lb.innerHTML = `${media}${a.caption ? `<div class="lb-cap">${esc(a.caption)}</div>` : ""}<div class="bar">
+      <button data-lb="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button><a class="primary" href="${esc(a.url)}" target="_blank" rel="noopener"><button class="primary">Open in Immich</button></a>
+      <button data-lb="next" ${i >= list.length - 1 ? "disabled" : ""}>Next ›</button>${a.live ? `<button data-lb="live" title="Or press and hold the photo">Play Live</button>` : ""}<button data-lb="close">Close</button></div>`;
+    // Like the iPhone: a Live Photo moves once, quietly, when you land on it.
+    if (a.live) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);
+  };
+  lb.onclick = e => {
+    const b = (e.target as Element).closest<HTMLElement>("[data-lb]");
+    if (e.target === lb || (b && b.dataset.lb === "close")) return close();
+    if (b && b.dataset.lb === "prev" && i > 0) { i--; show(); }
+    if (b && b.dataset.lb === "next" && i < list.length - 1) { i++; show(); }
+    if (b && b.dataset.lb === "live") { const m = lb.querySelector<HTMLElement>(".lbmedia"); liveStop(m); livePlay(m, true); }
+  };
+  const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); if (e.key === "ArrowLeft" && i > 0) { i--; show(); } if (e.key === "ArrowRight" && i < list.length - 1) { i++; show(); } };
+  const close = () => { lb.remove(); document.removeEventListener("keydown", key); };
+  document.addEventListener("keydown", key);
+  show(); document.body.appendChild(lb);
+}
+
+// What this page's buttons and links do (see events.ts)
+export const actions = {
+  lightbox: el => lightbox(el.dataset.id ?? ""),
+  mapPhoto: el => { const id = el.dataset.id ?? ""; S.photoList = [{ id, url: `${S.cfg.immich_url}/photos/${id}` }]; lightbox(id); },
+} satisfies Actions;

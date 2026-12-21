@@ -1,0 +1,5 @@
+# Not needed inside the image (the web stage installs its own node_modules)
+web/node_modules
+**/__pycache__
+**/*.pyc
+onenas/static/*.js.map

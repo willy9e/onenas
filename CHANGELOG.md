@@ -5,6 +5,16 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- The browser code is now TypeScript with strict type checks, split from one 3,100-line file
+  into a module per page (`app/web`). The Docker image compiles it, so installing and updating
+  work as before. CI checks the types on every push.
+
+### Fixed
+- The Copy buttons for the calendar link and the Home Assistant setup copied "undefined".
+- Loading a settings file replaced the app's settings in the page with the file's text until
+  the next reload.
+
 ## 0.10.0 - 2026-12-21
 
 ### New

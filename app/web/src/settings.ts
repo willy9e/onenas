@@ -1,0 +1,305 @@
+import type { ActivityState, ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
+import type { SecretSetting, SettingKey, SettingValues } from "./settings-types";
+import type { Account, Actions, Backups, DriveHealth, ModelPull, Params, Rule, SettingsState, Share, TestResult } from "./types";
+import { appearanceHTML } from "./appearance";
+import { alertsHTML, cloudHTML, connectHTML } from "./connections";
+import { $, $$, $maybe, api, errText, esc, fmtDate, guard, icon, need, toast } from "./dom";
+import { A } from "./events";
+import { parseHash } from "./router";
+import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
+import { S, view } from "./state";
+import { backupCard, drivesCard } from "./status";
+import { pollUpdate, updatesHTML } from "./updates";
+
+// One line under each page's title in Settings
+export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "The local AI that reads, tags and files your documents.",
+  immich: "Show your Immich library in Photos, Videos and Map.", organize: "Where things go, and which folders to leave alone.",
+  inbox: "A drop folder, scans to searchable PDFs, and attachments from email.", alerts: "Notifications on your phone or anywhere else.",
+  connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
+  appearance: "Make OneNAS yours. Changes apply right away on this browser.", updates: "New versions of OneNAS, and how often to look for them." };
+
+export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
+
+// Settings, grouped (the setup wizard still walks STEPS one at a time)
+export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
+  ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
+  ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
+  ["people", "People & sharing", ["accounts", "links"]],
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "cfgfile"]]];
+
+export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and the AI that reads them.", appearance: SET_SUB.appearance,
+  connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
+  rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
+  backups: "OneNAS's own backups and the health of your drives.",
+  security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
+  people: "Accounts for family or friends, and links that share a file or folder with anyone." };
+
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
+
+SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
+
+export const groupOf = (k: string) => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
+
+export const wzPart = (k: string) => $maybe(`#ws-${k}`) || $("#wz");
+
+export const RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
+
+/** A setting's current value, typed by name (see settings-types.ts) */
+export const V = <K extends SettingKey>(k: K): SettingValues[K] => need(S.st, "Settings").values[k];
+/** Whether a secret setting has been filled in */
+export const isSet = (k: SettingKey): boolean => { const v: unknown = need(S.st, "Settings").values[k]; return typeof v === "object" && v !== null && (v as SecretSetting).set === true; };
+
+export async function viewSettings(params: Params, rest?: string) {
+  if (parseHash().route === "settings") return viewSettingsGroup(rest);
+  S.st = await api<SettingsState>("/api/settings");
+  const wizard = parseHash().route === "setup";
+  S.step = rest || "welcome";
+  if (S.step === "updates") S.upd = await api<UpdateState>("/api/updates");
+  if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api<ConnectionsState>("/api/connections");
+  const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
+  const i = Math.max(0, steps.findIndex(s => s[0] === S.step));
+  const base = wizard ? "setup" : "settings";
+  const buttons = S.step === "appearance" ? "" : `<div class="row wrap setbtns">
+      ${wizard && i > 0 ? `<button data-act="wzGo" data-to="${steps[i - 1][0]}">Back</button>` : ""}
+      <span class="right row">
+        ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
+        ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>`
+          : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
+      </span></div>`;
+  view().innerHTML = wizard ? `<div class="wizard">
+    <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
+    <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
+    <div class="card wz" id="wz">${WZ[S.step]()}</div>${buttons}</div>`
+    : `<div class="setwrap">
+    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${steps.map(([k, l]) => `<a href="#/settings/${k}" class="${k === S.step ? "on" : ""}" ${k === S.step ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
+    <div class="setmain"><h2>${steps[i][1]}</h2>${SET_SUB[S.step] ? `<p class="muted setsub">${SET_SUB[S.step]}</p>` : ""}
+      <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
+  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  if (S.step === "ai" && V("ollama_url")) A.testOllama();
+  if (S.step === "done") doneChecks();
+  if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
+  if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate();
+}
+
+// Settings: one page per group, its sections one under another, saved together
+export async function viewSettingsGroup(rest?: string) {
+  const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
+  S.step = gk; S.wizard = false;
+  const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
+  if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
+  if (parts.some(p => ["alerts", "connect", "cloud"].includes(p))) loads.push(api<ConnectionsState>("/api/connections").then(v => { S.conn = v; }));
+  if (parts.includes("myrules")) loads.push(api<Rule[]>("/api/rules").then(v => { S.rulesList = v; }).catch(() => { S.rulesList = []; }));
+  if (parts.includes("twofa")) loads.push(api<SecurityState>("/api/security").then(v => { S.sec = v; }));
+  if (parts.includes("passkeys")) loads.push(api<PasskeyState>("/api/passkeys").then(v => { S.pk = v; }));
+  if (parts.includes("reset")) loads.push(api<ResetSetup>("/api/reset/setup").then(v => { S.rs = v; }));
+  if (parts.includes("accounts")) loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }));
+  if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
+  if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
+  if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
+  if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
+  await Promise.all(loads);
+  const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);
+  view().innerHTML = `<div class="setwrap">
+    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
+    <div class="setmain"><h2>${label}</h2><p class="muted setsub">${GROUP_SUB[gk]}</p>
+      ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
+      <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
+      ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
+  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  if (jump) { const sec = $(`#ws-${jump}`); if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30); }
+  if (parts.includes("ai") && V("ollama_url")) A.testOllama();
+  if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
+    if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); }
+}
+
+export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", kt: "immich_api_key", label: string, help: string, port: number) {
+  const saved = V(kt).set;
+  return `<p class="muted small">Optional. Shows your Immich photos on the Photos page.</p>
+    <div class="row wrap" style="margin-bottom:8px"><button data-act="detect" data-svc="${svc}" data-port="${port}">Find it on this NAS</button><span id="detectMsg" class="small muted"></span></div>
+    <div class="field"><label>Address OneNAS uses to reach it</label><input data-k="${ku}" value="${esc(V(ku))}" placeholder="http://host.docker.internal:${port}"></div>
+    <div class="field"><label>Address you open in your browser (for links)</label><input data-k="${kp}" value="${esc(V(kp))}" placeholder="${esc(location.protocol + "//" + location.hostname + ":" + port)}"></div>
+    <div class="field"><label>${label}</label><input type="password" data-k="${kt}" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste it here"}"><div class="small muted" style="margin-top:4px">${help}</div></div>
+    <div class="row wrap"><button data-act="testSvc" data-svc="${svc}">Test connection</button><span id="svcMsg" class="small"></span></div>`;
+}
+
+export const WZ: Record<string, () => string> = {
+  welcome: () => `<h3 style="margin-top:0">About your files</h3>
+    <div class="field"><label>Describe yourself and what's on this NAS. The AI uses this to file things the way you think.</label>
+      <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
+    ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
+  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
+      <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
+      <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
+      <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
+      <div class="row wrap"><button class="primary sm" data-act="pwChange">Change password</button><button class="sm" data-act="signOut">Sign out</button></div></div>`,
+  ai: () => `<p class="muted small">Optional, but it's what makes filing, summaries, key details and Ask work. OneNAS uses <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>, running on this NAS (if it has enough memory) or on another computer: a Mac with Apple Silicon or a PC with a GPU works best. On that computer, install Ollama and let it listen on your network (<code>scripts/setup-ollama.sh</code> in the OneNAS repo does both). Nothing leaves your network.</p>
+    <div class="field"><label>Ollama address</label><div class="row"><input class="grow" data-k="ollama_url" value="${esc(V("ollama_url"))}" placeholder="http://192.168.1.20:11434"><button data-act="testOllama">Test</button></div></div>
+    <div id="ollamaMsg" class="small" style="margin-bottom:8px"></div><div id="models"></div>
+    <div class="grid2">
+      <div class="field"><label>Model for filing & summaries</label><input data-k="ollama_model" list="modellist" value="${esc(V("ollama_model"))}"></div>
+      <div class="field"><label>Model for smart search</label><input data-k="embed_model" list="modellist" value="${esc(V("embed_model"))}"></div>
+      <div class="field"><label>Model for reading scans</label><input data-k="vision_model" list="modellist" value="${esc(V("vision_model") || "")}" placeholder="same as filing model"></div>
+      <div class="field"><label>Read scans & document photos with AI</label><select data-k="vision_mode"><option value="scans" ${V("vision_mode") === "scans" ? "selected" : ""}>On, when normal OCR finds little text</option><option value="off" ${V("vision_mode") === "off" ? "selected" : ""}>Off</option></select></div>
+    </div>
+    <div class="field"><label>Photo folders (left to Immich, never read by the AI)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
+    <datalist id="modellist"></datalist>`,
+  immich: () => svcStep("immich", "immich_url", "immich_public_url", "immich_api_key", "API key", "In Immich: profile icon → Account Settings → API Keys → New API Key.", 2283)
+    + `<h3>Photos and videos</h3><div class="field"><label>Show them as</label><select data-k="media_tabs">
+        <option value="separate" ${V("media_tabs") !== "together" ? "selected" : ""}>Separate Photos and Videos tabs</option>
+        <option value="together" ${V("media_tabs") === "together" ? "selected" : ""}>One Photos tab with both (filter with All / Photos / Videos)</option></select></div>`,
+  organize: () => `<div class="field"><label>Categories the AI can use (one per line)</label><textarea data-k="categories" data-list="lines" rows="8">${esc((V("categories") || []).join("\n"))}</textarea></div>
+    <div class="field"><label>Only suggest moves when the AI is at least <b id="confv">${Math.round(V("suggest_min_confidence") * 100)}%</b> sure</label>
+      <input type="range" min="0.5" max="0.98" step="0.01" data-k="suggest_min_confidence" data-num="1" value="${V("suggest_min_confidence")}" oninput="document.getElementById('confv').textContent=Math.round(this.value*100)+'%'"></div>
+    <div class="field"><label>Skip these folders and files (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
+      ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to skip it:</div><div class="chips">${(S.st?.top_folders ?? []).map(f => `<button class="chip" data-act="addExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
+    <p class="small muted" style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
+    <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
+      <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>
+    <div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>`,
+  inbox: () => inboxHTML(),
+  alerts: () => alertsHTML(),
+  connect: () => connectHTML(),
+  cloud: () => cloudHTML(),
+  appearance: () => appearanceHTML(true),
+  music: () => {
+    const yn = (k: "music_menu" | "music_organize", on: string, off: string) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${on}</option><option value="false" ${V(k) ? "" : "selected"}>${off}</option></select>`;
+    return `<div class="grid2"><div class="field"><label>Music page</label>${yn("music_menu", "Show Music in the menu", "Hide it")}</div>
+        <div class="field"><label>File music and recordings</label>${yn("music_organize", "Suggest where they go, in Review", "Leave audio files alone")}</div></div>
+      <div class="grid2"><div class="field"><label>Music folder</label><input data-k="music_folder" value="${esc(V("music_folder") || "Music")}" list="folderlist"></div>
+        <div class="field"><label>Recordings folder</label><input data-k="recordings_folder" value="${esc(V("recordings_folder") || "Audio/Recordings")}" list="folderlist"></div></div>
+      <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
+  },
+  passkeys: () => passkeysHTML(),
+  reset: () => resetHTML(),
+  accounts: () => accountsHTML(),
+  links: () => linksHTML(S.links, false),
+  offsite: () => offsiteHTML(),
+  twofa: () => {
+    const s: Partial<SecurityState> = S.sec || {};
+    return `<div id="twofa">${s.twofa
+      ? `<p><span class="chip">On</span> Signing in needs your password and a code from your authenticator app. ${s.recovery_left} recovery code${s.recovery_left === 1 ? "" : "s"} left.</p>
+         <div class="row wrap"><button class="sm" data-act="tfRecovery">New recovery codes</button><button class="sm" data-act="tfOff">Turn off</button></div>`
+      : `<p class="small muted">Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in.</p>
+         <button class="primary sm" data-act="tfStart">Turn on two-step sign-in</button>`}
+      <p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (for example through Tailscale's HTTPS names), so they aren't offered on <code>${esc(location.host)}</code>.</p></div>`;
+  },
+  sessions: () => {
+    const ss = S.sec?.sessions || [];
+    return `<div class="list">${ss.map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
+        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${new Date(x.last_seen).toLocaleString()}</div></div>
+        ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
+      ${ss.filter(x => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
+  },
+  activity: () => actHTML(),
+  myrules: () => {
+    const r = S.rulesList || [];
+    return `${r.length ? `<div class="list">${r.slice(0, 12).map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.enabled ? "" : ' <span class="chip lock">off</span>'}</div>
+        <div class="path">${esc(({ any: "Name, folder or text", name: "Name", path: "Folder", text: "Text" } as Record<string, string>)[x.field] || x.field)} ${x.match_type === "ext" ? "is" : x.match_type === "regex" ? "matches" : "contains"} “${esc(x.pattern)}”${x.target_folder ? ` → ${esc(x.target_folder)}` : ""}${x.set_category ? ` · category ${esc(x.set_category)}` : ""}</div></div></div>`).join("")}</div>
+        ${r.length > 12 ? `<div class="muted small">…and ${r.length - 12} more</div>` : ""}`
+      : `<p class="muted small">No filing rules yet. Make one here, or from a correction in Review.</p>`}
+      <a class="btn sm" href="#/rules" style="margin-top:10px">Manage rules</a>`;
+  },
+  backups: () => `${S.bk ? backupCard(S.bk) : '<div class="card muted small">Backups aren\'t reachable right now.</div>'}${S.hl ? drivesCard(S.hl) : ""}
+    <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
+  cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
+    <div class="card" style="padding:16px">
+      <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
+      <div id="cfgPhrase" hidden style="margin-top:10px"><div class="field"><label>Passphrase for this file (8+ characters; you'll need it to load them)</label><input id="cfgP1" type="password" autocomplete="new-password" maxlength="256"></div>
+        <div class="field"><label>Type it again</label><input id="cfgP2" type="password" autocomplete="new-password" maxlength="256"></div></div>
+      <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="cfgExport">${icon("download")} Download settings file</button>
+        <button class="sm" data-act="cfgPick">Load a settings file…</button><input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
+      <div id="cfgPlan"></div></div>`,
+  updates: () => updatesHTML(),
+  done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`,
+};
+
+/** Every setting on the page, read from its field (data-k names the setting; data-list, data-num and data-bool say how to read it) */
+export function wzCollect() {
+  const o: Partial<Record<SettingKey, string | number | boolean | string[]>> = {};
+  $$<HTMLInputElement>("#wz [data-k]").forEach(el => {
+    const raw = el.value;
+    let v: string | number | boolean | string[] = raw;
+    if (el.dataset.list === "lines") v = raw.split("\n").map(x => x.trim()).filter(Boolean);
+    else if (el.dataset.list === "checks") v = [...el.querySelectorAll<HTMLInputElement>("input:checked")].map(i => i.value);
+    else if (el.dataset.num) v = Number(raw);
+    else if (el.dataset.bool) v = raw === "true";
+    o[el.dataset.k as SettingKey] = v;
+  });
+  return o;
+}
+
+export async function doneChecks() {
+  const out: string[] = [];
+  const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: "ollama", url: V("ollama_url") } }).catch((e): TestResult => ({ ok: false, message: errText(e) }));
+  out.push(`AI (Ollama): ${t.ok ? "✓ " + esc(t.message) : `<span class="err">${esc(t.message)}</span>`}`);
+  out.push(`Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`);
+  const el = $("#doneChecks"); if (el) el.innerHTML = out.map(x => `<div class="small" style="margin:4px 0">${x}</div>`).join("");
+}
+
+export async function pollPulls() {
+  const st = await api<Record<string, ModelPull>>("/api/setup/pull").catch((): Record<string, ModelPull> => ({}));
+  const el = $("#pulls");
+  if (el) el.innerHTML = Object.entries(st).map(([m, p]) => `<div class="small">${esc(m)}: ${p.error ? `<span class="err">${esc(p.error)}</span>` : p.done ? "✓ downloaded" : `${esc(p.status)} ${p.pct}%`}</div>`).join("");
+  if (Object.values(st).some(p => !p.done)) setTimeout(pollPulls, 2000); else if (Object.keys(st).length && parseHash().rest === "ai") A.testOllama();
+}
+
+export const yesNo = (k: SettingKey, yes: string, no: string) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${yes}</option><option value="false" ${V(k) ? "" : "selected"}>${no}</option></select>`;
+
+export function inboxHTML() {
+  const pw = V("mail_password").set;
+  return `<p class="muted small">Drop anything into the inbox folder: scans from your scanner, phone photos of receipts, downloads. OneNAS reads it, suggests where it belongs in Review, and turns scans into searchable PDFs.</p>
+    <div class="grid2"><div class="field"><label>Inbox folder (inside your NAS folder)</label><input data-k="inbox_folder" value="${esc(V("inbox_folder") || "")}" placeholder="Inbox"><div class="small muted" style="margin-top:4px">Leave blank to turn the inbox off. Created if it doesn't exist.</div></div>
+      <div class="field"><label>Turn scans into searchable PDFs</label>${yesNo("ocr_inbox", "Yes (original kept in _originals)", "No")}</div></div>
+    <div class="grid2"><div class="field"><label>File inbox items without asking</label>${yesNo("auto_file", "Yes, when the AI is sure enough", "No, wait for me in Review")}</div>
+      <div class="field"><label>…when the AI is at least <b id="afv">${Math.round((V("auto_file_min") || 0.9) * 100)}%</b> sure</label>
+        <input type="range" min="0.75" max="0.99" step="0.01" data-k="auto_file_min" data-num="1" value="${V("auto_file_min") || 0.9}" oninput="document.getElementById('afv').textContent=Math.round(this.value*100)+'%'"></div></div>
+    <h3>Email import</h3>
+    <p class="muted small">Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: <code>imap.gmail.com</code> with an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. iCloud: <code>imap.mail.me.com</code> with an app-specific password. Email is never deleted.</p>
+    <div class="field"><label>Import email attachments</label>${yesNo("mail_enabled", "On", "Off")}</div>
+    <div class="grid2"><div class="field"><label>Mail server (IMAP)</label><input data-k="mail_host" value="${esc(V("mail_host") || "")}" placeholder="imap.gmail.com"></div>
+      <div class="field"><label>Port</label><input type="number" data-k="mail_port" data-num="1" value="${V("mail_port") || 993}"></div>
+      <div class="field"><label>Email address / username</label><input data-k="mail_user" autocomplete="off" value="${esc(V("mail_user") || "")}"></div>
+      <div class="field"><label>App password</label><input type="password" data-k="mail_password" autocomplete="off" placeholder="${pw ? "Saved. Leave blank to keep it" : "Paste it here"}"></div>
+      <div class="field"><label>Mail folder to read</label><input data-k="mail_folder" value="${esc(V("mail_folder") || "INBOX")}"></div>
+      <div class="field"><label>Which emails</label>${yesNo("mail_only_unread", "Unread only", "Everything from the last 30 days")}</div></div>
+    <div class="field"><label>Only from these senders (optional, comma separated: addresses, domains, or a word in the address)</label><input data-k="mail_from" value="${esc((V("mail_from") || []).join(", "))}" placeholder="power-company.com, statements@bank.com, duke"><div class="muted small">Matched against the sender\'s address, not their name, and only when your mail provider has verified the sender, so a fake look-alike can\'t get attachments in.</div></div>
+    <div class="grid2"><div class="field"><label>After importing an email</label><select data-k="mail_after">
+        ${[["read", "Mark it as read"], ["move", "Move it to a folder"], ["none", "Leave it alone"]].map(([v, l]) => `<option value="${v}" ${V("mail_after") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="field"><label>Folder to move it to</label><input data-k="mail_move_to" value="${esc(V("mail_move_to") || "OneNAS")}"></div>
+      <div class="field"><label>Check every (minutes)</label><input type="number" min="2" data-k="mail_interval_min" data-num="1" value="${V("mail_interval_min") || 10}"></div></div>
+    <div class="row wrap"><button data-act="testMail">Test connection</button><span id="mailMsg" class="small"></span></div>`;
+}
+
+// What this page's buttons and links do (see events.ts)
+export const actions = {
+  testOllama: () => guard(async () => {
+    const url = $maybe<HTMLInputElement>('[data-k="ollama_url"]')?.value.trim(); if (!url) return;
+    const msg = $("#ollamaMsg"); if (msg) msg.innerHTML = '<span class="muted">Testing…</span>';
+    const t = await api<TestResult & { models?: string[] }>("/api/setup/test", { method: "POST", body: { service: "ollama", url } });
+    if (!msg) return;
+    msg.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span> Is that computer awake, and is Ollama set to listen on the network?`;
+    if (!t.ok) return;
+    const models = t.models ?? [];
+    $("#modellist").innerHTML = models.map(m => `<option value="${esc(m)}">`).join("");
+    const has = (m: string) => models.some(x => x === m || x === m + ":latest");
+    const want = [...new Set([...RECOMMENDED, $<HTMLInputElement>('[data-k="ollama_model"]').value, $<HTMLInputElement>('[data-k="embed_model"]').value].filter(Boolean))];
+    const missing = want.filter(m => !has(m));
+    $("#models").innerHTML = (missing.length ? `<div class="note small">Not downloaded on the Ollama computer yet: ${missing.map(m => `<b>${esc(m)}</b> <button class="sm" data-act="pull" data-m="${esc(m)}">Download</button>`).join(" ")}</div>` : `<div class="small">✓ Recommended models are installed.</div>`) + '<div id="pulls"></div>';
+    const e = await api<TestResult>("/api/setup/test-embed", { method: "POST", body: { url, model: $<HTMLInputElement>('[data-k="embed_model"]').value } }).catch(() => null);
+    if (e && !e.ok && has($<HTMLInputElement>('[data-k="embed_model"]').value)) $("#models").insertAdjacentHTML("beforeend", `<div class="err small">${esc(e.message)}</div>`);
+  }),
+  pull: el => guard(async () => { await api("/api/setup/pull", { method: "POST", body: { model: el.dataset.m, url: $<HTMLInputElement>('[data-k="ollama_url"]').value.trim() } }); el.disabled = true; el.textContent = "Downloading…"; pollPulls(); }),
+  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),
+  cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim();
+    $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
+    await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } });
+    const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" });
+    S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
+    if (t.ok) await api("/api/cloud/sync", { method: "POST" }); }),
+  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
+  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
+} satisfies Actions;

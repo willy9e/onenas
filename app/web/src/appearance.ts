@@ -1,0 +1,98 @@
+import type { Actions } from "./types";
+import { $, ls, tgt } from "./dom";
+
+// Any accent color works: tameAccent keeps its hue, fixes its lightness for the mode and caps its
+// chroma (OKLCH), so a loud pick still reads as calm and passes contrast in light and dark.
+export const ACCENTS = [["Indigo", "#4f5bd5"], ["Sage", "#3f7d6b"], ["Ocean", "#2f7fa8"], ["Plum", "#8a5a9e"], ["Clay", "#b86a4b"],
+  ["Rose", "#b23a6b"], ["Sand", "#8a6a1f"], ["Nord", "#5e81ac"], ["Graphite", "#3a3a40"]];
+
+export const OLD_THEMES: Record<string, string> = { forest: "#3f7d6b", ocean: "#2f7fa8", sunset: "#b86a4b", lavender: "#8a5a9e", rose: "#b23a6b", sand: "#8a6a1f", nord: "#5e81ac", graphite: "#3a3a40" };
+
+export const HEX = /^#[0-9a-f]{6}$/i;
+
+export const accentPick = () => { const a = ls("accent"); return a && HEX.test(a) ? a.toLowerCase() : OLD_THEMES[ls("theme") ?? ""] || ACCENTS[0]![1]; };
+
+export function tameAccent(hex: string, dark: boolean) {
+  const lin = (c: number) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  const n = parseInt(hex.slice(1), 16), r = lin(n >> 16 & 255), g = lin(n >> 8 & 255), b = lin(n & 255);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b),
+    m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b),
+    s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  const L = dark ? 0.78 : 0.5, h = Math.atan2(B, A);
+  for (let C = Math.min(Math.hypot(A, B), 0.12); ; C -= 0.004) {
+    const a = C * Math.cos(h), bb = C * Math.sin(h);
+    const l3 = (L + 0.3963377774 * a + 0.2158037573 * bb) ** 3, m3 = (L - 0.1055613458 * a - 0.0638541728 * bb) ** 3,
+      s3 = (L - 0.0894841775 * a - 1.2914855480 * bb) ** 3;
+    const rgb = [4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3, -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+      -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3];
+    if (C <= 0.004 || rgb.every(v => v >= -1e-4 && v <= 1.0001))
+      return "#" + rgb.map(v => { v = Math.min(1, Math.max(0, v)); v = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055; return Math.round(v * 255).toString(16).padStart(2, "0"); }).join("");
+  }
+}
+
+export function applyTheme() {
+  let m = ls("mode") || "auto";
+  if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const pick = accentPick(), light = tameAccent(pick, false), dark = tameAccent(pick, true), d = document.documentElement;
+  ls("accentCss", JSON.stringify({ light, dark }));      // read before first paint by index.html
+  d.dataset.mode = m;
+  d.style.setProperty("--accent", m === "dark" ? dark : light);
+  d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff");
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]'); if (meta) meta.content = m === "dark" ? "#0d0d0f" : "#f4f4f2";
+}
+
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if ((ls("mode") || "auto") === "auto") applyTheme(); });
+
+export function appearanceHTML(full?: boolean) {
+  const mode = ls("mode") || "auto", pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), dark = document.documentElement.dataset.mode === "dark";
+  if (full) return `<div class="appear full"><div class="appear-controls">
+    <h5>Mode</h5><div class="seg">${[["light", "Light"], ["dark", "Dark"], ["auto", "System"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
+    <h5>Accent color</h5>
+    <p class="appear-note" style="margin:0 0 12px">Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud pick stays calm.</p>
+    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
+      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
+    <div class="appear-chips"><span><i style="background:${pick}"></i>You picked ${pick.toUpperCase()}</span><span><i style="background:var(--accent)"></i>OneNAS uses this</span></div>
+  </div>
+  <div class="appear-preview" aria-hidden="true"><div class="small muted" style="margin-bottom:8px">Preview</div>
+    <div class="apv">
+      <div class="apv-brand"><span class="apv-logo"></span>OneNAS</div>
+      <div class="apv-nav on">Photos<span>18k</span></div>
+      <div class="apv-nav">Review<span>12</span></div>
+      <div class="apv-card"><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">34%</span></div><div class="apv-bar"><i></i></div></div>
+      <div class="row"><button class="primary grow" tabindex="-1">Approve 8</button><button class="grow" tabindex="-1">Not now</button></div>
+      <a class="small" style="font-weight:500">View history →</a>
+    </div></div></div>`;
+  return `<div class="appear">
+    <h5>Mode</h5><div class="seg">${[["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
+    <h5>Accent color</h5>
+    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
+      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
+    <p class="appear-note">${full ? "Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud color stays calm. Saved in this browser." : `Any color works; OneNAS keeps it calm. <a href="#/settings/appearance">More in Settings</a>`}</p>
+    ${full ? `<div class="preview"><button class="primary">Approve</button><button>Not now</button><span class="chip">Bills</span><span class="badge" style="background:var(--soft);color:var(--accent);border-radius:99px;padding:1px 8px;font-size:12px;font-weight:600">12</span><a href="javascript:void 0">A link</a></div>` : ""}
+  </div>`;
+}
+
+export function refreshAppearance() {
+  applyTheme();
+  const pop = $(".themepop"); if (pop) pop.innerHTML = appearanceHTML(false);
+  const wz = $("#wz .appear"); if (wz) wz.outerHTML = appearanceHTML(true);
+}
+
+export function themeMenu() {
+  const old = $(".themepop"); if (old) { old.remove(); $("#themeBtn").classList.remove("on"); return; }
+  const pop = document.createElement("div"); pop.className = "themepop";
+  pop.innerHTML = appearanceHTML(false);
+  $(".top-actions").appendChild(pop); $("#themeBtn").classList.add("on");
+}
+
+document.addEventListener("click", e => {
+  if ($(".themepop") && !tgt(e).closest(".themepop") && !tgt(e).closest("#themeBtn")) { $(".themepop").remove(); $("#themeBtn").classList.remove("on"); }
+});
+
+// What this page's buttons and links do (see events.ts)
+export const actions = {
+  themeMenu: () => themeMenu(),
+  setMode: el => { ls("mode", el.dataset.mode ?? "auto"); refreshAppearance(); },
+  setAccent: el => { if (el.dataset.hex) ls("accent", el.dataset.hex); refreshAppearance(); },
+} satisfies Actions;
