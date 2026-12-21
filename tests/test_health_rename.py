@@ -39,8 +39,9 @@ def test_drive_health(tmp_path, monkeypatch):
 
 def test_backup_restore_check(tmp_path):
     """backup.sh's verify(): restore the newest dump into a scratch database and count its files."""
+    import pytest, re as _re
     if not shutil.which("pg_restore"):
-        import pytest; pytest.skip("no Postgres client tools")
+        pytest.skip("no Postgres client tools")
     reset_db()
     from onenas import db
     db.init()
@@ -52,11 +53,17 @@ def test_backup_restore_check(tmp_path):
     u = urlparse(os.environ["DATABASE_URL"])
     env = {**os.environ, "OUT": str(out), "ST": str(st), "ONCE": "1", "PGHOST": u.hostname, "PGPORT": str(u.port or 5432),
            "PGUSER": u.username, "PGPASSWORD": u.password or "", "PGDATABASE": u.path.lstrip("/"), "BACKUP_HOUR": "99", "ENVF": "/nonexistent"}
+    # On the NAS the backup runs in the database's own image, so its tools always match the server.
+    # Here they must match too: a newer pg_dump writes settings an older server can't restore.
+    server = c.execute("SHOW server_version_num").fetchone()["server_version_num"][:2]
+    tools = _re.search(r"(\d+)", subprocess.run(["pg_restore", "--version"], capture_output=True, text=True).stdout).group(1)
+    if tools != server:
+        pytest.skip(f"Postgres tools {tools} don't match the server ({server})")
     subprocess.run(["pg_dump", "-Fc", "-f", str(out / "onenas-2026-12-21_0300.dump")], env=env, check=True)
     (st / "verify-request").write_text("1")
     subprocess.run(["sh", "backup/backup.sh"], env=env, check=True, timeout=120)
     v = json.loads((st / "backup-verify.json").read_text())
-    assert v["ok"] is True and v["items"] == 2 and v["file"] == "onenas-2026-12-21_0300.dump"
+    assert v["ok"] is True and v["items"] == 2 and v["file"] == "onenas-2026-12-21_0300.dump", v
     # a broken dump is reported, not trusted
     (out / "onenas-2026-12-22_0300.dump").write_text("not a dump")
     (st / "verify-request").write_text("1")
