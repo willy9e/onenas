@@ -43,7 +43,7 @@ export async function viewStatus() {
     <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
       <div class="small" style="margin-top:4px">${s.due_30 ? `<a href="#/deadlines">${s.due_30} things due or ending in the next 30 days</a> · ` : ""}${s.missing_details ? `${s.missing_details.toLocaleString()} documents were read before key details existed. <button class="sm" data-act="reprocess" data-scope="missing_details">Extract them now</button>` : "All documents have key details."}
       ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>
-    <div class="card"><b>Storage by type</b>${s.kinds.map(k => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind] || k.kind)}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>
+    <div class="card"><b>Storage by type</b>${s.kinds.map(k => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind ?? ""] || k.kind || "(none)")}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>
     <div class="card"><b>Categories</b><table>${s.categories.map(c => `<tr><td><a href="#/search?category=${encodeURIComponent(c.category === "(untagged)" ? "__none__" : c.category)}">${esc(c.category)}</a></td><td>${c.n.toLocaleString()}</td></tr>`).join("")}</table></div>
     ${s.errors.length ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map(e => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
 }
@@ -61,8 +61,8 @@ export function backupCard(b: Backups) {
       ? `Last: <b>${esc(last.day)} ${esc(last.time)}</b> (${fmtBytes(last.bytes)})${age !== null && age > 2 ? ' <span class="err">· more than 2 days old</span>' : ""} · ${b.count} kept (newest ${b.keep}), ${fmtBytes(b.total_bytes)} in all`
       : "No backups yet."} ${b.online ? '<button class="sm" data-act="backupNow">Back up now</button>' : ""}</div>
     ${last ? `<div class="small" style="margin-top:6px">${b.verify ? (b.verify.ok
-        ? `<span class="chip">restore checked</span> ${esc(b.verify.file)} restored into a scratch database on ${when(b.verify.at)}, with ${Number(b.verify.items).toLocaleString()} file records.`
-        : `<span class="chip due over">restore check failed</span> ${esc(b.verify.message || "")} (${when(b.verify.at)})`)
+        ? `<span class="chip">restore checked</span> ${esc(b.verify.file)} restored into a scratch database on ${when(b.verify.at ?? "")}, with ${Number(b.verify.items).toLocaleString()} file records.`
+        : `<span class="chip due over">restore check failed</span> ${esc(b.verify.message || "")} (${when(b.verify.at ?? "")})`)
       : "The newest backup hasn't been test-restored yet."} ${b.online ? '<button class="sm" data-act="verifyNow">Test a restore now</button>' : ""}
       <span class="muted">Checked by itself every ${b.verify_days || 30} days.</span></div>` : ""}
     <div class="muted small" style="margin-top:4px">Every night at ${esc(String(b.hour))}:00: OneNAS's database (tags, summaries, filing history, settings) and its <code>.env</code>, into ${esc(b.dir)}. Your files aren't copied. Set <code>BACKUP_DIR</code> in <code>.env</code> to another disk so a failed drive can't take them too.${st.at && st.state === "done" ? ` Last run ${when(st.at)}.` : ""}</div></div>`;

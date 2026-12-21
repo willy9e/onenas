@@ -1,0 +1,123 @@
+"""Helpers the API's route files share: a database connection, item columns, and search filters."""
+import logging
+import os
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+
+from .. import accounts, db, organize, spell
+
+log = logging.getLogger("onenas.api")
+
+
+
+@contextmanager
+def conn():
+    c = db.connect()
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+ITEM_COLS = ("id, path, name, ext, kind, size, mtime, summary, category, tags, "
+             "status, hash, locked, title, doc_type, correspondent, amount, doc_date, expires, ocr_source")
+DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
+
+SORTS = {
+    "added": "id DESC",
+    "newest": "mtime DESC NULLS LAST",
+    "oldest": "mtime ASC NULLS LAST",
+    "largest": "size DESC NULLS LAST",
+    "smallest": "size ASC NULLS LAST",
+    "name": "lower(name) ASC",
+}
+
+
+def _csv(v):
+    return [x for x in (v or "").split(",") if x.strip()]
+
+
+def _like_prefix(p):
+    return p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+
+
+def build_where(f, skip=()):
+    """Filters -> (sql, params). `skip` leaves out one facet's own filter."""
+    sql, params = [], []
+    if f.get("kind") and "kind" not in skip:
+        sql.append("kind = ANY(%s)"); params.append(_csv(f["kind"]))
+    if f.get("category") and "category" not in skip:
+        cats = _csv(f["category"])
+        if "__none__" in cats:
+            sql.append("(category IS NULL OR category = ANY(%s))")
+        else:
+            sql.append("category = ANY(%s)")
+        params.append([c for c in cats if c != "__none__"])
+    if f.get("tag") and "tag" not in skip:
+        sql.append("tags @> %s::text[]"); params.append(_csv(f["tag"]))
+    if f.get("doc_type") and "doc_type" not in skip:
+        sql.append("doc_type = ANY(%s)"); params.append(_csv(f["doc_type"]))
+    if f.get("correspondent") and "correspondent" not in skip:
+        sql.append("correspondent = ANY(%s)"); params.append(_csv(f["correspondent"]))
+    if f.get("folder"):
+        folder = organize.safe_rel(f["folder"])
+        if folder:
+            sql.append("path LIKE %s"); params.append(_like_prefix(folder))
+    if f.get("ext"):
+        e = f["ext"].lower()
+        sql.append("ext = %s"); params.append(e if e.startswith(".") else "." + e)
+    if f.get("date_from"):
+        sql.append("mtime >= %s"); params.append(f["date_from"])
+    if f.get("date_to"):
+        sql.append("mtime < %s")
+        params.append((datetime.fromisoformat(f["date_to"]) + timedelta(days=1)).isoformat())
+    if f.get("size_min"):
+        sql.append("size >= %s"); params.append(int(float(f["size_min"]) * 1024 * 1024))
+    if f.get("size_max"):
+        sql.append("size <= %s"); params.append(int(float(f["size_max"]) * 1024 * 1024))
+    if f.get("q") and f.get("_kw_filter"):
+        sql.append("(tsv @@ websearch_to_tsquery('english', %s) OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s)")
+        params += [f["q"], f["q"], f"%{f['q']}%"]
+    sc, sp = accounts.scope_sql()          # an account limited to some folders sees only those
+    return ("".join(" AND " + s for s in sql)) + sc, params + sp
+
+
+def _filters(**kw):
+    return {k: v for k, v in kw.items() if v not in (None, "")}
+
+
+def _spellfix(c, q):
+    """When nothing matches the words as typed, the query with typos fixed (or None)."""
+    def hit(qq):
+        return c.execute("SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s) "
+                         "OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s LIMIT 1",
+                         (qq, qq, f"%{qq}%")).fetchone()
+    if hit(q):
+        return None
+    try:
+        fixed = spell.correct(c, q)
+    except Exception as e:   # never let spelling help break search
+        log.info("spelling fix failed for %r: %s", q, e)
+        return None
+    return fixed if fixed and hit(fixed) else None   # the word list can hold words from deleted files
+
+
+LIVE_STILL = {".heic", ".heif", ".jpg", ".jpeg"}
+LIVE_MOTION = (".mov", ".MOV", ".mp4", ".MP4")
+
+
+def _live_pairs(c, rows):
+    """Mark photos that are Live Photos on the NAS: a still with a short video of the same name
+    next to it (IMG_0068.HEIC + IMG_0068.MOV, the way iPhones export them)."""
+    stills = [r for r in rows if (r.get("ext") or "").lower() in LIVE_STILL and r.get("path")]
+    if not stills:
+        return rows
+    want = {}
+    for r in stills:
+        stem = os.path.splitext(r["path"])[0]
+        for e in LIVE_MOTION:
+            want[stem + e] = r
+    for m in c.execute("SELECT id, path FROM items WHERE path = ANY(%s) AND (size IS NULL OR size < 50000000)",
+                       (list(want),)):
+        want[m["path"]].setdefault("live_id", m["id"])
+    return rows

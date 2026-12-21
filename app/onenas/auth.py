@@ -149,7 +149,7 @@ def has_password():
 
 
 # ---------------------------------------------------------------- sign-in limits
-_fails = {}
+_fails: dict[str, list[float]] = {}
 _lock = threading.Lock()
 
 

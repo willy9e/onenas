@@ -1,0 +1,222 @@
+"""One file: its details and edits, opening it, its thumbnail, reading it again; and the inbox."""
+import os
+import time
+
+from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+
+from .. import accounts, ai, config, db, intake, organize, thumbs
+from .common import ITEM_COLS, _live_pairs, conn
+
+router = APIRouter()
+
+@router.get("/api/items/{item_id}")
+def item(item_id: int):
+    with conn() as c:
+        row = c.execute(
+            f"SELECT {ITEM_COLS}, meta, error, mime, ocr_state, ocr_error, left(text_content, 8000) AS text_preview, "
+            "length(text_content) AS text_len FROM items WHERE id=%s", (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404)
+        accounts.check_path(row["path"])
+        row["copies"] = []
+        if row["hash"]:
+            sc, sp = accounts.scope_sql()
+            row["copies"] = c.execute(
+                f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc} LIMIT 10",
+                (row["hash"], item_id, *sp)).fetchall()
+        row["conversion"] = c.execute(
+            "SELECT id, original, at FROM conversions WHERE item_id=%s AND restored_at IS NULL ORDER BY id DESC LIMIT 1",
+            (item_id,)).fetchone()
+        row["suggestion"] = c.execute(
+            "SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'",
+            (item_id,)).fetchone()
+        _live_pairs(c, [row])
+    row["has_thumb"] = thumbs.can_thumb(row)
+    return row
+
+
+@router.patch("/api/items/{item_id}")
+def edit_item(item_id: int, body: dict = Body(...)):
+    sets, params = [], []
+    if "category" in body:
+        cat = body["category"] or None
+        if cat and cat not in config.CATEGORIES:
+            raise HTTPException(400, "unknown category")
+        sets.append("category=%s"); params.append(cat)
+    if "tags" in body:
+        tags = sorted({str(t).strip().lower()[:40] for t in body["tags"] if str(t).strip()})
+        sets.append("tags=%s"); params.append(tags)
+    if "summary" in body:
+        sets.append("summary=%s"); params.append((body["summary"] or "")[:1000] or None)
+    for f in ("title", "correspondent"):
+        if f in body:
+            sets.append(f"{f}=%s"); params.append((str(body[f] or "")).strip()[:160] or None)
+    if "doc_type" in body:
+        dt = body["doc_type"] or None
+        if dt and dt not in config.DOC_TYPES:
+            raise HTTPException(400, "unknown document type")
+        sets.append("doc_type=%s"); params.append(dt)
+    if "amount" in body:
+        a = ai._amount(body["amount"])
+        if body["amount"] not in (None, "") and a is None:
+            raise HTTPException(400, "amount must be a number")
+        sets.append("amount=%s"); params.append(a)
+    for f in ("doc_date", "expires"):
+        if f in body:
+            d = ai._date(body[f]) if body[f] else None
+            if body[f] and not d:
+                raise HTTPException(400, f"{f} must be a date (YYYY-MM-DD)")
+            sets.append(f"{f}=%s"); params.append(d)
+    if not sets:
+        raise HTTPException(400, "nothing to change")
+    with conn() as c:
+        c.execute(f"UPDATE items SET {', '.join(sets)}, locked=true, updated_at=now() WHERE id=%s",
+                  [*params, item_id])
+    return item(item_id)
+
+
+@router.post("/api/items/bulk")
+def bulk_edit(body: dict = Body(...)):
+    ids = [int(i) for i in body.get("ids") or []][:5000]
+    if not ids:
+        raise HTTPException(400, "no ids")
+    add = [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()]
+    remove = [str(t).strip().lower() for t in body.get("remove_tags") or [] if str(t).strip()]
+    with conn() as c:
+        if add or remove:
+            c.execute("UPDATE items SET tags = (SELECT coalesce(array_agg(DISTINCT t ORDER BY t), '{}') "
+                      "FROM unnest(tags || %s::text[]) t WHERE NOT t = ANY(%s::text[])), "
+                      "locked=true, updated_at=now() WHERE id = ANY(%s)", (add, remove, ids))
+        if "category" in body:
+            cat = body["category"] or None
+            if cat and cat not in config.CATEGORIES:
+                raise HTTPException(400, "unknown category")
+            c.execute("UPDATE items SET category=%s, locked=true, updated_at=now() WHERE id = ANY(%s)",
+                      (cat, ids))
+    return {"updated": len(ids)}
+
+
+@router.post("/api/items/{item_id}/vision")
+def request_vision(item_id: int):
+    with conn() as c:
+        row = c.execute("SELECT kind, ext FROM items WHERE id=%s", (item_id,)).fetchone()
+        if not row or row["kind"] not in ("pdf", "image"):
+            raise HTTPException(400, "Only PDFs and images on the NAS can be read with vision")
+        if (row.get("ext") or "") in config.RAW_EXT:
+            raise HTTPException(400, "RAW photos aren't documents, so they aren't read with vision")
+        c.execute("UPDATE items SET vision_requested=true, ocr_source=NULL, status='extracted' WHERE id=%s", (item_id,))
+    return {"ok": True}
+
+
+@router.post("/api/items/{item_id}/searchable")
+def request_searchable(item_id: int):
+    with conn() as c:
+        row = c.execute("SELECT ext FROM items WHERE id=%s", (item_id,)).fetchone()
+        if not row or row["ext"] != ".pdf":
+            raise HTTPException(400, "Only PDFs on the NAS can be made searchable")
+        c.execute("UPDATE items SET ocr_state='queued', ocr_error=NULL WHERE id=%s", (item_id,))
+    return {"ok": True}
+
+
+@router.post("/api/searchable/all")
+def searchable_all():
+    """Queue every PDF not checked yet. The intake container skips the ones that already have text."""
+    with conn() as c:
+        n = c.execute("UPDATE items SET ocr_state='queued' WHERE ext='.pdf' AND ocr_state IS NULL "
+                      "AND path NOT LIKE '\\_%%'").rowcount
+    return {"queued": n}
+
+
+@router.post("/api/conversions/{cid}/restore")
+def restore_conversion(cid: int):
+    with conn() as c:
+        try:
+            final = intake.restore(c, cid)
+        except (organize.MoveError, OSError) as e:
+            raise HTTPException(409, str(e))
+    return {"ok": True, "path": final}
+
+
+@router.get("/api/intake")
+def intake_status():
+    with conn() as c:
+        st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last", "mail_error")}
+        q = {r["ocr_state"]: r["n"] for r in c.execute(
+            "SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1")}
+        unchecked = c.execute("SELECT count(*) AS n FROM items WHERE ext='.pdf' "
+                              "AND ocr_state IS NULL").fetchone()["n"]
+        recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall()
+        mail_total = c.execute("SELECT count(*) AS n, coalesce(sum(jsonb_array_length(files)),0) AS files "
+                               "FROM mail_imports").fetchone()
+        inbox = intake.inbox_rel()
+        waiting = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s",
+                            ((inbox or "\0") + "/%",)).fetchone()["n"] if inbox else 0
+    alive = st["intake_alive"] and time.time() - int(st["intake_alive"]) < 120
+    return {"online": bool(alive), "inbox": inbox, "in_inbox": waiting, "auto_file": config.AUTO_FILE,
+            "mail_enabled": config.MAIL_ENABLED, "mail_last": st["mail_last"], "mail_error": st["mail_error"],
+            "mail_recent": recent, "mail_emails": mail_total["n"], "mail_files": int(mail_total["files"]),
+            "ocr": q, "pdf_unchecked": unchecked}
+
+
+@router.post("/api/mail/check")
+def mail_check():
+    with conn() as c:
+        db.set_state(c, "mail_requested", "1")
+    return {"ok": True}
+
+
+@router.post("/api/reprocess")
+def reprocess(body: dict = Body(default={})):
+    """Queue files for another AI pass (e.g. to extract key details from older files)."""
+    scope = body.get("scope", "missing_details")
+    docs = "kind IN ('pdf','document','spreadsheet','presentation','email')"
+    where = {"missing_details": f"status='done' AND doc_type IS NULL AND {docs}",
+             "documents": f"status='done' AND {docs}",
+             "errors": "status='error'"}.get(scope)
+    if not where:
+        raise HTTPException(400, "unknown scope")
+    with conn() as c:
+        n = c.execute(f"UPDATE items SET status='extracted', error=NULL WHERE {where}").rowcount
+    return {"queued": n}
+
+
+# ---------------------------------------------------------------- files & previews
+def _nas_file(item_id):
+    with conn() as c:
+        row = c.execute("SELECT path, name FROM items WHERE id=%s", (item_id,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    accounts.check_path(row["path"])
+    root = os.path.realpath(config.DATA_ROOT)
+    full = os.path.realpath(os.path.join(root, row["path"]))
+    if not full.startswith(root + os.sep) or not os.path.isfile(full):
+        raise HTTPException(404)
+    return full, row["name"]
+
+
+@router.get("/api/file/{item_id}")
+def open_file(item_id: int, download: bool = False):
+    full, name = _nas_file(item_id)
+    # Never render HTML/SVG from the share inline: they could run scripts in OneNAS's page
+    risky = os.path.splitext(name)[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+    return FileResponse(full, filename=name,
+                        content_disposition_type="attachment" if (download or risky) else "inline",
+                        headers={"X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/api/thumb/{item_id}")
+def thumb(item_id: int, size: str = "", why: str = ""):
+    with conn() as c:
+        row = c.execute("SELECT id, path, ext, mtime, kind, title, left(text_content, 6000) AS text FROM items WHERE id=%s",
+                        (item_id,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    accounts.check_path(row["path"])
+    px = thumbs.LARGE if size == "large" else thumbs.SIZE
+    out = thumbs.get(row, px)
+    if not out:
+        if why:     # what went wrong, for a person checking (the file's own name isn't in it)
+            return JSONResponse({"thumbnail": False, "type_supported": thumbs.can_thumb(row), "why": thumbs.why(row, px)}, status_code=404)
+        raise HTTPException(404)
+    return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})

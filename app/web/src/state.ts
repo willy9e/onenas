@@ -1,3 +1,4 @@
+import type { Due } from "./api-types";
 import { $, ls } from "./dom";
 import type { Account, ActivityRow, Backups, ChatMsg, Config, ConfigPlan, DriveHealth, DupeGroup, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry, Unit } from "./types";
 
@@ -95,7 +96,7 @@ export interface State {
   cfgFile?: ConfigFileState | null;
   scan?: ScanState | null;
   cal?: { y: number; m: number };
-  calEvents: Item[];
+  calEvents: Due[];
   anPoll?: ReturnType<typeof setTimeout>;
   prop?: Property;
   propId?: number;

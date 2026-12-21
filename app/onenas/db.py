@@ -2,19 +2,18 @@ import secrets
 from pathlib import Path
 
 import psycopg
+from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pgvector.psycopg import register_vector
 
 from . import config
-
 
 PLACEHOLDER_PASSWORDS = {"change-me", "changeme", "password"}
 
 
 def check_password():
     """Refuse to run with the example database password from .env.example."""
-    from urllib.parse import urlsplit, unquote
+    from urllib.parse import unquote, urlsplit
     pw = unquote(urlsplit(config.DATABASE_URL).password or "")
     if pw.lower() in PLACEHOLDER_PASSWORDS:
         raise SystemExit(

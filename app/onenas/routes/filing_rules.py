@@ -1,0 +1,102 @@
+"""Filing rules: make, change, test and apply them."""
+
+import psycopg
+from fastapi import APIRouter, Body, HTTPException
+
+from .. import config, organize, rules
+from .common import conn
+
+router = APIRouter()
+
+# ---------------------------------------------------------------- rules
+RULE_FIELDS = ("name", "enabled", "field", "match_type", "pattern", "set_category",
+               "add_tags", "target_folder", "priority")
+
+
+def _rule_body(body):
+    r = {
+        "name": (body.get("name") or "").strip()[:100] or "Untitled rule",
+        "enabled": bool(body.get("enabled", True)),
+        "field": body.get("field") or "any",
+        "match_type": body.get("match_type") or "contains",
+        "pattern": (body.get("pattern") or "").strip(),
+        "set_category": body.get("set_category") or None,
+        "add_tags": [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()],
+        "target_folder": organize.safe_rel(body.get("target_folder") or "") or None,
+        "priority": int(body.get("priority") or 100),
+    }
+    if r["set_category"] and r["set_category"] not in config.CATEGORIES:
+        raise HTTPException(400, "unknown category")
+    try:
+        rules.validate(r)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return r
+
+
+@router.get("/api/rules")
+def list_rules():
+    with conn() as c:
+        return c.execute("SELECT * FROM rules ORDER BY priority, id").fetchall()
+
+
+@router.post("/api/rules")
+def create_rule(body: dict = Body(...)):
+    r = _rule_body(body)
+    with conn() as c:
+        row = c.execute(
+            f"INSERT INTO rules ({', '.join(RULE_FIELDS)}) VALUES ({', '.join(['%s'] * len(RULE_FIELDS))}) "
+            "RETURNING *", [r[k] for k in RULE_FIELDS]).fetchone()
+    rules.invalidate()
+    return row
+
+
+@router.put("/api/rules/{rid}")
+def update_rule(rid: int, body: dict = Body(...)):
+    r = _rule_body(body)
+    with conn() as c:
+        row = c.execute(
+            f"UPDATE rules SET {', '.join(k + '=%s' for k in RULE_FIELDS)} WHERE id=%s RETURNING *",
+            [*[r[k] for k in RULE_FIELDS], rid]).fetchone()
+    rules.invalidate()
+    if not row:
+        raise HTTPException(404)
+    return row
+
+
+@router.delete("/api/rules/{rid}")
+def delete_rule(rid: int):
+    with conn() as c:
+        c.execute("DELETE FROM rules WHERE id=%s", (rid,))
+    rules.invalidate()
+    return {"ok": True}
+
+
+@router.post("/api/rules/test")
+def test_rule(body: dict = Body(...)):
+    r = _rule_body(body)
+    where, params = rules.sql_where(r)
+    with conn() as c:
+        try:
+            with c.transaction():
+                c.execute("SET LOCAL statement_timeout = '15s'")     # a slow pattern can't tie up the database
+                n = c.execute(f"SELECT count(*) AS n FROM items WHERE {where}", params).fetchone()["n"]
+                sample = c.execute(f"SELECT id, path, name FROM items WHERE {where} "
+                                   "ORDER BY mtime DESC NULLS LAST LIMIT 8", params).fetchall()
+        except psycopg.errors.QueryCanceled:
+            raise HTTPException(400, "That pattern took too long to check. Make it simpler")
+    return {"matched": n, "sample": sample}
+
+
+@router.post("/api/rules/{rid}/apply")
+def apply_rule(rid: int):
+    with conn() as c:
+        r = c.execute("SELECT * FROM rules WHERE id=%s", (rid,)).fetchone()
+        if not r:
+            raise HTTPException(404)
+        try:
+            with c.transaction():
+                c.execute("SET LOCAL statement_timeout = '60s'")
+                return rules.apply_now(c, r)
+        except psycopg.errors.QueryCanceled:
+            raise HTTPException(400, "That rule took too long to apply. Make its pattern simpler")

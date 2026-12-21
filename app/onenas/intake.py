@@ -13,10 +13,9 @@ import posixpath
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
-
-import threading
 
 from . import cloud, config, db, mail, organize, scanner
 
@@ -105,9 +104,9 @@ def _image_to_png(src, tmpdir):
         register_heif_opener()
     except ImportError:
         pass
-    with Image.open(src) as im:
-        dpi = im.info.get("dpi") or (300, 300)
-        im = ImageOps.exif_transpose(im).convert("RGB")
+    with Image.open(src) as opened:
+        dpi = opened.info.get("dpi") or (300, 300)
+        im = ImageOps.exif_transpose(opened).convert("RGB")
         out = os.path.join(tmpdir, "page.png")
         im.save(out, dpi=tuple(int(max(72, d)) for d in dpi[:2]))
     return out

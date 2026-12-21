@@ -5,6 +5,15 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- On Home and the Coming up calendar, clicking a warranty or a lease ending tried to open a file
+  that doesn't exist. It now opens the inventory or the property, as the Coming up list does.
+
+### Changed
+- The shape of each reply the web page uses is declared once on the server; the browser's types
+  are made from it and the tests check every reply against it.
+- The Python is type checked in CI, and the API's routes are split into a file per feature.
+
 ## 0.11.0 - 2026-12-21
 
 ### Changed

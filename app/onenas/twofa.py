@@ -50,6 +50,7 @@ def uri(secret, label="OneNAS"):
 def qr_svg(text):
     try:
         import io
+
         import segno
         out = io.BytesIO()
         segno.make(text, error="m").save(out, kind="svg", scale=5, border=2, dark="#18181b", light="#ffffff", xmldecl=False, svgns=True)

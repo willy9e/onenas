@@ -1,0 +1,355 @@
+"""Review: filing suggestions, saved views, rules made from a correction, History and undo."""
+import json
+import os
+import posixpath
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Query
+
+from .. import config, db, organize, rules
+from .common import conn
+
+router = APIRouter()
+
+# ---------------------------------------------------------------- review queue
+# How Review can group pending suggestions. Only these fixed SQL expressions are ever used.
+GROUP_BY = {
+    "to": "regexp_replace(s.to_path, '/?[^/]*$', '')",          # the folder they'd move to
+    "from": "regexp_replace(s.from_path, '/?[^/]*$', '')",      # the folder they're in now
+    "category": "coalesce(nullif(i.category, ''), '(no category)')",
+}
+
+
+KINDS = ("document", "image", "video", "other")
+KIND_GROUPS = {"document": ["pdf", "document", "spreadsheet", "presentation", "finance", "ebook", "email", "calendar", "contact"],
+               "image": ["image", "design"], "video": ["video"]}
+
+
+def _view_filter(f):
+    """Review's extra filters, from a saved view or the query string: max_conf, kind, src (text in the
+    folder it's in now) and q (text in the file name). Returns SQL and parameters."""
+    sql = ""
+    params: list[Any] = []
+    try:
+        mx = float(f.get("max_conf") if f.get("max_conf") not in (None, "") else 1)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "bad max_conf")
+    if mx < 1:
+        sql += " AND s.confidence < %s - 1e-6"
+        params.append(max(0.0, mx))
+    kind = f.get("kind") or ""
+    if kind:
+        if kind not in KINDS:
+            raise HTTPException(400, "unknown kind")
+        if kind == "other":
+            sql += " AND coalesce(i.kind, '') <> ALL(%s)"
+            params.append([k for g in KIND_GROUPS.values() for k in g])
+        else:
+            sql += " AND i.kind = ANY(%s)"
+            params.append(KIND_GROUPS[kind])
+    for k, col in (("src", "regexp_replace(s.from_path, '/?[^/]*$', '')"), ("q", "regexp_replace(s.from_path, '^.*/', '')")):
+        v = str(f.get(k) or "").strip()[:200]
+        if v:
+            sql += f" AND {col} ILIKE %s"
+            params.append("%" + v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+    return sql, params
+
+
+def _group_filter(by, key, min_conf, extra=None):
+    """SQL and parameters for "pending suggestions in this group" (by must be a GROUP_BY key)."""
+    sql: str
+    params: list[Any]
+    sql, params = "s.status = 'pending' AND s.confidence >= %s - 1e-6", [min_conf]   # REAL: 0.9 is 0.8999…
+    if extra:
+        x, xp = _view_filter(extra)
+        sql += x
+        params += xp
+    if by:
+        if by not in GROUP_BY:
+            raise HTTPException(400, "unknown grouping")
+        if key is not None:
+            sql += f" AND {GROUP_BY[by]} = %s"
+            params.append(key)
+    return sql, params
+
+
+@router.get("/api/suggestions")
+def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000),
+                by: str = "", key: str | None = None, min_conf: float = Query(0, ge=0, le=1),
+                max_conf: float = Query(1, ge=0, le=1), kind: str = "", src: str = Query("", max_length=200),
+                q: str = Query("", max_length=200)):
+    extra = {"max_conf": max_conf, "kind": kind, "src": src, "q": q}
+    with conn() as c:
+        if by or min_conf or any(extra[k] for k in ("kind", "src", "q")) or max_conf < 1:
+            where, params = _group_filter(by, key, min_conf, extra)
+        else:
+            where, params = "s.status = %s", [status]
+        return c.execute(
+            f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind, i.correspondent, i.doc_type
+                FROM suggestions s JOIN items i ON i.id = s.item_id
+                WHERE {where} ORDER BY s.confidence DESC, s.created_at DESC LIMIT %s""",
+            (*params, limit)).fetchall()
+
+
+@router.get("/api/suggestions/groups")
+def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), max_conf: float = Query(1, ge=0, le=1),
+                      kind: str = "", src: str = Query("", max_length=200), q: str = Query("", max_length=200)):
+    """Pending suggestions grouped, so a whole group can be approved or rejected at once."""
+    if by not in GROUP_BY:
+        raise HTTPException(400, "unknown grouping")
+    where, params = _group_filter("", None, min_conf, {"max_conf": max_conf, "kind": kind, "src": src, "q": q})
+    with conn() as c:
+        groups = c.execute(
+            f"""SELECT {GROUP_BY[by]} AS key, count(*) AS n, round(avg(s.confidence)::numeric, 2)::float AS avg_conf,
+                       (array_agg(regexp_replace(s.from_path, '^.*/', '') ORDER BY s.confidence DESC))[1:3] AS examples
+                FROM suggestions s JOIN items i ON i.id = s.item_id
+                WHERE {where}
+                GROUP BY 1 ORDER BY n DESC, key LIMIT 200""", params).fetchall()
+        total = c.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
+    return {"total": total, "groups": groups}
+
+
+# ---------------------------------------------------------------- saved Review views
+VIEW_KEYS = {"by": str, "min": float, "max": float, "kind": str, "src": str, "q": str}
+
+
+@router.get("/api/review/views")
+def review_views():
+    with conn() as c:
+        raw = db.get_state(c, "review_views")
+    try:
+        return json.loads(raw) if raw else []
+    except ValueError:
+        return []
+
+
+@router.put("/api/review/views")
+def save_review_views(body: list = Body(...)):
+    """The named filter sets shown above Review (at most 30)."""
+    out = clean_review_views(body)
+    with conn() as c:
+        db.set_state(c, "review_views", json.dumps(out))
+    return out
+
+
+def clean_review_views(body):
+    out = []
+    for v in body[:30]:
+        if not isinstance(v, dict) or not str(v.get("name") or "").strip():
+            raise HTTPException(400, "each view needs a name")
+        view: dict[str, Any] = {"name": str(v["name"]).strip()[:60]}
+        for k, t in VIEW_KEYS.items():
+            if v.get(k) not in (None, ""):
+                try:
+                    view[k] = t(v[k]) if t is float else str(v[k])[:200]
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"bad {k}")
+        if view.get("by", "to") not in GROUP_BY or view.get("kind", "") not in ("", *KINDS):
+            raise HTTPException(400, "bad grouping or kind")
+        for k in ("min", "max"):
+            if k in view:
+                view[k] = min(1.0, max(0.0, view[k]))
+        out.append(view)
+    return out
+
+
+# ---------------------------------------------------------------- rules from Review
+# Folders everything lands in: "every file in here goes to X" would be wrong
+CATCH_ALL = {"downloads", "download", "desktop", "inbox", "scans", "scan", "scanned", "documents", "docs", "misc",
+             "unsorted", "temp", "tmp", "new folder", "camera uploads", "dcim", "camera roll", "uploads", "_inbox", "to sort"}
+
+
+def _rule_from(c, sid, folder):
+    """A rule that files files like this suggestion's into `folder`, matched on the sender the AI
+    found or else the folder the file is in now. Returns (rule, description)."""
+    s = c.execute("""SELECT s.*, i.correspondent, i.name FROM suggestions s JOIN items i ON i.id = s.item_id
+                     WHERE s.id = %s""", (sid,)).fetchone()
+    if not s:
+        raise HTTPException(404, "no such suggestion")
+    folder = organize.safe_rel(folder or posixpath.dirname(s["to_path"]))
+    if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
+        raise HTTPException(400, "pick a folder inside an existing top-level folder")
+    who = (s["correspondent"] or "").strip()
+    src = posixpath.dirname(s["from_path"])
+    if len(who) >= 3:
+        rule = {"name": f"{who} → {folder}", "field": "any", "match_type": "contains", "pattern": who[:200]}
+        describe = f"files from {who}"
+    elif src and posixpath.basename(src).lower() not in CATCH_ALL:
+        rule = {"name": f"{src} → {folder}", "field": "path", "match_type": "contains", "pattern": (src + "/")[:200]}
+        describe = f"files in {src}"
+    else:
+        raise HTTPException(400, "this file has no sender to match on, and it's in a catch-all folder, so a rule "
+                                 "would catch too much. Make one in Rules instead")
+    rule.update(target_folder=folder, enabled=True, priority=100, add_tags=[], set_category=None)
+    return rule, describe
+
+
+@router.get("/api/suggestions/{sid}/rule")
+def rule_preview(sid: int, folder: str = Query("", max_length=500)):
+    with conn() as c:
+        rule, describe = _rule_from(c, sid, folder)
+        where, params = rules.sql_where(rule)
+        n = c.execute(f"""SELECT count(*) AS n FROM suggestions WHERE status = 'pending' AND id <> %s
+                          AND item_id IN (SELECT id FROM items WHERE {where})""", (sid, *params)).fetchone()["n"]
+    return {"rule": rule, "describe": describe, "folder": rule["target_folder"], "waiting": n}
+
+
+@router.post("/api/suggestions/{sid}/rule")
+def rule_create(sid: int, body: dict = Body(default={})):
+    """Make the rule, and point the other waiting suggestions it matches at its folder."""
+    with conn() as c:
+        rule, _ = _rule_from(c, sid, str(body.get("folder") or ""))
+        rules.validate(rule)
+        rid = c.execute("""INSERT INTO rules (name, field, match_type, pattern, target_folder, priority)
+                           VALUES (%(name)s, %(field)s, %(match_type)s, %(pattern)s, %(target_folder)s, %(priority)s)
+                           RETURNING id""", rule).fetchone()["id"]
+        rules.invalidate()
+        where, params = rules.sql_where(rule)
+        moved = c.execute(f"""UPDATE suggestions SET to_path = %s || '/' || regexp_replace(to_path, '^.*/', ''),
+                                     reason = %s, confidence = 1.0
+                              WHERE status = 'pending' AND item_id IN (SELECT id FROM items WHERE {where})""",
+                          (rule["target_folder"], f"Rule: {rule['name']}", *params)).rowcount
+    return {"id": rid, "name": rule["name"], "retargeted": moved}
+
+
+@router.post("/api/suggestions/{sid}/approve")
+def approve(sid: int, body: dict = Body(default={})):
+    with conn() as c:
+        try:
+            return {"to_path": organize.approve(c, sid, body.get("to_path"))}
+        except (organize.MoveError, OSError) as e:
+            raise HTTPException(409, str(e))
+
+
+@router.post("/api/suggestions/{sid}/reject")
+def reject(sid: int):
+    with conn() as c:
+        organize.reject(c, sid)
+    return {"ok": True}
+
+
+@router.post("/api/suggestions/bulk")
+def bulk(body: dict = Body(...)):
+    """Approve or reject the given ids, or a whole group: {"group": {"by", "key", "min_conf"}}."""
+    action, ids = body.get("action"), body.get("ids") or []
+    if action not in ("approve", "reject"):
+        raise HTTPException(400, "action must be approve or reject")
+    done, failed = [], []
+    with conn() as c:
+        g = body.get("group")
+        if isinstance(g, dict):
+            try:
+                min_conf = min(1.0, max(0.0, float(g.get("min_conf") or 0)))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "bad min_conf")
+            if g.get("key") is None and not g.get("all"):
+                raise HTTPException(400, "pick a group")
+            where, params = _group_filter(g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf,
+                                          {k: g.get(k) for k in ("max_conf", "kind", "src", "q")})
+            ids = [r["id"] for r in c.execute(
+                f"SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where} "
+                "ORDER BY s.confidence DESC LIMIT 5000", params)]
+        for sid in ids:
+            try:
+                if action == "approve":
+                    organize.approve(c, int(sid))
+                elif action == "reject":
+                    organize.reject(c, int(sid))
+                done.append(sid)
+            except Exception as e:
+                failed.append({"id": sid, "error": str(e)})
+    return {"done": done, "failed": failed}
+
+
+HISTORY_STATUSES = ("", "approved", "rejected", "failed")
+
+
+def _history_where(status, q):
+    """The WHERE clause for Review's History: a status (or every decision) and text in either path."""
+    if status not in HISTORY_STATUSES:
+        raise HTTPException(400, "unknown status")
+    where, params = ["s.status = %s" if status else "s.status <> 'pending'"], [status] if status else []
+    if q.strip():
+        like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append("(s.from_path ILIKE %s OR s.to_path ILIKE %s)")
+        params += [like, like]
+    return " AND ".join(where), params
+
+
+@router.get("/api/suggestions/history")
+def suggestion_history(status: str = "", q: str = Query("", max_length=300),
+                       limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
+    """Decisions made in Review, newest first, each with whether it can be undone."""
+    with conn() as c:
+        where, params = _history_where(status, q)
+        rows = c.execute(
+            f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
+                       i.ext, i.kind, m.id AS move_id, m.undone_at,
+                       EXISTS (SELECT 1 FROM suggestions p WHERE p.item_id = s.item_id AND p.status = 'pending') AS has_pending
+                FROM suggestions s LEFT JOIN items i ON i.id = s.item_id
+                LEFT JOIN LATERAL (SELECT id, undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) m ON true
+                WHERE {where} ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s OFFSET %s""",
+            (*params, limit, offset)).fetchall()
+        counts = {r["status"]: r["n"] for r in c.execute(
+            "SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending' GROUP BY status")}
+        total = c.execute(f"SELECT count(*) AS n FROM suggestions s WHERE {where}", params).fetchone()["n"]
+    for r in rows:
+        r["can_undo"] = not r["has_pending"] and r["item_id"] is not None
+    return {"rows": rows, "counts": counts, "total": total}
+
+
+BULK_UNDO_MAX = 5000
+
+
+@router.post("/api/suggestions/undo")
+def undo_decisions(body: dict = Body(...)):
+    """Undo many Review decisions: {"ids": [...]} or {"filter": {"status", "q"}} (everything History
+    shows for that filter). Newest first; one that can't be undone is skipped, not fatal."""
+    ids, flt = body.get("ids"), body.get("filter")
+    with conn() as c:
+        if isinstance(ids, list) and ids and not flt:
+            if len(ids) > BULK_UNDO_MAX or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+                raise HTTPException(400, f"ids must be up to {BULK_UNDO_MAX} numbers")
+            order = c.execute("""SELECT id FROM suggestions WHERE id = ANY(%s) AND status <> 'pending'
+                                 ORDER BY decided_at DESC NULLS LAST, id DESC""", (ids,)).fetchall()
+        elif isinstance(flt, dict) and not ids:
+            where, params = _history_where(str(flt.get("status") or ""), str(flt.get("q") or "")[:300])
+            order = c.execute(f"""SELECT s.id FROM suggestions s WHERE {where}
+                                  ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s""",
+                              (*params, BULK_UNDO_MAX)).fetchall()
+        else:
+            raise HTTPException(400, "send ids or a filter")
+        done = moved = 0
+        skipped = []
+        for r in order:
+            try:
+                if organize.reopen(c, r["id"]).startswith("moved back"):
+                    moved += 1
+                done += 1
+            except (organize.MoveError, OSError) as e:
+                skipped.append({"id": r["id"], "reason": str(e)})
+    return {"ok": True, "done": done, "moved_back": moved, "skipped": len(skipped), "why": skipped[:5]}
+
+
+@router.post("/api/suggestions/{sid}/undo")
+def undo_decision(sid: int):
+    with conn() as c:
+        try:
+            return {"ok": True, "result": organize.reopen(c, sid)}
+        except (organize.MoveError, OSError) as e:
+            raise HTTPException(409, str(e))
+
+
+@router.get("/api/moves")
+def moves(limit: int = Query(300, ge=1, le=2000)):
+    with conn() as c:
+        return c.execute("SELECT * FROM moves ORDER BY moved_at DESC LIMIT %s", (limit,)).fetchall()
+
+
+@router.post("/api/moves/{mid}/undo")
+def undo(mid: int):
+    with conn() as c:
+        try:
+            return {"path": organize.undo(c, mid)}
+        except (organize.MoveError, OSError) as e:
+            raise HTTPException(409, str(e))

@@ -12,10 +12,19 @@ import secrets
 import time
 
 from fastapi import APIRouter, Body, HTTPException, Request, Response
-from webauthn import (generate_authentication_options, generate_registration_options, options_to_json,
-                      verify_authentication_response, verify_registration_response)
-from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyCredentialDescriptor,
-                                      ResidentKeyRequirement, UserVerificationRequirement)
+from webauthn import (
+    generate_authentication_options,
+    generate_registration_options,
+    options_to_json,
+    verify_authentication_response,
+    verify_registration_response,
+)
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria,
+    PublicKeyCredentialDescriptor,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
 
 from . import accounts, activity, auth, config, db
 
@@ -145,7 +154,7 @@ def register_finish(request: Request, body: dict = Body(...)):
         if d["user"] != u["id"] or d["rp"] != rp_id(request):
             raise HTTPException(400, "That passkey request ran out. Try again.")
         try:
-            v = verify_registration_response(credential=body.get("credential"), expected_challenge=_unb64(d["challenge"]),
+            v = verify_registration_response(credential=body.get("credential") or {}, expected_challenge=_unb64(d["challenge"]),
                                              expected_rp_id=d["rp"], expected_origin=origin(request), require_user_verification=True)
         except Exception as e:
             raise HTTPException(400, f"The passkey wasn't accepted ({type(e).__name__})")
@@ -195,7 +204,7 @@ def login_finish(request: Request, response: Response, body: dict = Body(...)):
             activity.log("signin_failed", "unknown passkey", request, conn=c, who="")
             raise HTTPException(401, "OneNAS doesn't know that passkey")
         try:
-            v = verify_authentication_response(credential=cred, expected_challenge=_unb64(d["challenge"]), expected_rp_id=d["rp"],
+            v = verify_authentication_response(credential=cred or {}, expected_challenge=_unb64(d["challenge"]), expected_rp_id=d["rp"],
                                                expected_origin=origin(request), credential_public_key=_unb64(row["public_key"]),
                                                credential_current_sign_count=row["sign_count"], require_user_verification=True)
         except Exception as e:

@@ -304,6 +304,15 @@ npm run check   # type check
 npm run build   # or: npm run watch, to rebuild on save
 ```
 
+What the server sends back is declared once, in `app/onenas/schemas.py`. The browser's types
+are made from it (`app/web/src/api-types.ts`), and while the tests run every reply is checked
+against it: a missing, extra or wrongly typed field fails the test that got it. After changing a
+reply, update `schemas.py` and run `python app/web/tools/gen_api_types.py`. Nothing is checked on
+the NAS itself.
+
+The Python is type checked too (`cd app && mypy`, also in CI). The API's routes are in
+`app/onenas/routes`, one file per feature.
+
 `app/web/src/settings-types.ts` lists every setting and its type. It's made from the server's
 settings table: after adding a setting in `app/onenas/config.py`, run
 `python app/web/tools/gen_settings.py`. A test fails if you forget.

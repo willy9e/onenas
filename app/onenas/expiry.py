@@ -8,9 +8,9 @@ or without the AI, a pattern pass looks for "Expires 03/14/2029", "EXP 03/2029",
 "Warranty until…" in the text. Home inventory warranties and lease ends join the same list."""
 import calendar
 import re
-from datetime import date, timedelta
+from datetime import date
 
-from . import config, db
+from . import config
 
 # (key, label, words, warn this many days ahead)
 KINDS = [

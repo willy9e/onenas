@@ -10,17 +10,16 @@ import io
 import logging
 from datetime import datetime
 
-
 log = logging.getLogger("onenas.raw")
 
 try:
     import rawpy
 except Exception:  # library missing: RAW files are still indexed, just without previews
-    rawpy = None
+    rawpy = None  # type: ignore[assignment]
 try:
     import exifread
 except Exception:
-    exifread = None
+    exifread = None  # type: ignore[assignment]
 
 # Brand for each RAW extension, for display ("Sony RAW")
 BRANDS = {
@@ -67,7 +66,7 @@ def preview(path):
                 return ImageOps.exif_transpose(im)
             return _rotate_for_flip(im, flip)
         if th is not None and th.format == rawpy.ThumbFormat.BITMAP:
-            return _rotate_for_flip(Image.fromarray(th.data), flip)
+            return _rotate_for_flip(Image.fromarray(th.data), flip)  # type: ignore[arg-type]  # a BITMAP thumbnail is an array
         # No embedded preview: decode the RAW itself (slower; half size is plenty for a preview)
         rgb = raw.postprocess(half_size=True, use_camera_wb=True, no_auto_bright=False, output_bps=8)
         return Image.fromarray(rgb)          # postprocess already applies the rotation

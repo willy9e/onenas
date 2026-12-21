@@ -1,4 +1,6 @@
-import type { Actions, DriveHealth, Item, Property, SearchResult, Sidebar, SuggestionGroups } from "./types";
+import { dueAct } from "./deadlines";
+import type { Due } from "./api-types";
+import type { Actions, DriveHealth, Property, SearchResult, Sidebar, SuggestionGroups } from "./types";
 import { api, esc, fmtBytes, icon } from "./dom";
 import { dueChip, money, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
@@ -7,7 +9,7 @@ import { S, view } from "./state";
 
 export async function viewHome() {
   const [side, g, due, recent, props, health] = await Promise.all([api<Sidebar>("/api/sidebar").catch(() => null), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
-    api<Item[]>("/api/deadlines?days=60&past=0").catch((): Item[] => []), api<SearchResult>("/api/search?sort=newest&limit=12").catch((): Pick<SearchResult, "results"> => ({ results: [] })),
+    api<Due[]>("/api/deadlines?days=60&past=0").catch((): Due[] => []), api<SearchResult>("/api/search?sort=newest&limit=12").catch((): Pick<SearchResult, "results"> => ({ results: [] })),
     api<Property[]>("/api/properties").catch((): Property[] => []), api<DriveHealth>("/api/drives").catch(() => null)]);
   S.pending = g.total; renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -20,7 +22,7 @@ export async function viewHome() {
     ${card("Review", "#/review", g.total ? `<div class="hbig">${g.total.toLocaleString()}<span>filing suggestion${g.total === 1 ? "" : "s"} waiting</span></div>
         <div class="hlist">${g.groups.slice(0, 3).map(x => `<a href="#/review" data-act="homeGroup" data-k="${esc(x.key)}"><span class="grow">${esc(rvKeyLabel(x.key))}</span><span class="muted small">${x.n.toLocaleString()} · ${Math.round(x.avg_conf * 100)}% sure</span></a>`).join("")}</div>`
       : `<div class="hempty">${icon("review")}<span>All caught up. New files get a suggestion as the AI reads them.</span></div>`)}
-    ${card("Coming up", "#/deadlines", due.length ? `<div class="hlist">${due.slice(0, 4).map(r => `<a href="javascript:void 0" data-act="open" data-id="${r.id}"><span class="hdate"><b>${new Date(r.expires + "T00:00:00").getDate()}</b>${new Date(r.expires + "T00:00:00").toLocaleDateString(undefined, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>`
+    ${card("Coming up", "#/deadlines", due.length ? `<div class="hlist">${due.slice(0, 4).map(r => `<a href="javascript:void 0" ${dueAct(r)}><span class="hdate"><b>${new Date(r.expires + "T00:00:00").getDate()}</b>${new Date(r.expires + "T00:00:00").toLocaleDateString(undefined, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>`
       : `<div class="hempty">${icon("cal")}<span>Nothing in the next 60 days.</span></div>`)}
     ${card("Storage &amp; backups", "#/status", `<div class="hstore">
         ${side && side.disk ? `<div><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">${fmtBytes(side.disk.used)} of ${fmtBytes(side.disk.total)}</span></div><span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></div>` : ""}
@@ -34,7 +36,7 @@ export async function viewHome() {
       ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`
         : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>
     <p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p></div>`;
-  (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => S.byId.set(r.id, r));
+  (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
 }
 
 // What this page's buttons and links do (see events.ts)

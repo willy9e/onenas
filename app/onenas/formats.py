@@ -28,6 +28,7 @@ import subprocess
 import tempfile
 import zipfile
 from datetime import date, datetime
+from typing import Any
 from xml.etree import ElementTree as ET
 
 from . import config
@@ -97,7 +98,8 @@ def _zip_read(z, *names):
 
 
 def read_3mf(full):
-    meta, text = {"Format": "3MF project"}, []
+    meta: dict[str, Any] = {"Format": "3MF project"}
+    text: list[str] = []
     with zipfile.ZipFile(full) as z:
         model = _zip_read(z, "3D/3dmodel.model")
         if model:
@@ -200,6 +202,7 @@ def read_gcode(full, ext):
 def gcode_thumbnail(full):
     """Slicers (Bambu, Orca, Prusa, Cura plugins) embed base64 PNG/JPG previews at the top."""
     import base64
+
     from PIL import Image
     head, _ = _gcode_head_tail(full, head=2 * 1024 * 1024, tail=0)
     best = None
@@ -276,9 +279,9 @@ def _obj_triangles(full):
     if not verts or not faces:
         return None, 0
     v = np.array(verts, dtype=np.float32)
-    f = np.array(faces, dtype=np.int64)
-    f = f[(f >= 0).all(1) & (f < len(v)).all(1)]
-    tri = v[f]
+    tris = np.array(faces, dtype=np.int64)
+    tris = tris[(tris >= 0).all(1) & (tris < len(v)).all(1)]
+    tri = v[tris]
     n = len(tri)
     if n > MAX_STL_TRIANGLES:
         tri = tri[np.linspace(0, n - 1, MAX_STL_TRIANGLES).astype(int)]
@@ -332,7 +335,7 @@ def render_mesh(full, ext, size=512):
         c = tuple(int(x) for x in np.clip(base * (0.35 + 0.75 * shade[i]), 0, 255))
         poly = [((x - cx) * scale * 2 + S / 2, (cy - y) * scale * 2 + S / 2) for x, y in xy[i]]
         dr.polygon(poly, fill=c)
-    return im.resize((size, size), Image.LANCZOS)
+    return im.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def read_step(full):
@@ -370,7 +373,7 @@ def parse_xmp(data):
         root = ET.fromstring(m.group(0))
     except ET.ParseError:
         return {}
-    out = {}
+    out: dict[str, Any] = {}
     for d in root.iter("{%s}Description" % XMP_NS["rdf"]):
         for attr, name in (("{%s}Rating" % XMP_NS["xmp"], "Rating"), ("{%s}Label" % XMP_NS["xmp"], "Label")):
             if d.get(attr):
@@ -378,12 +381,12 @@ def parse_xmp(data):
         for tag, name in (("{%s}Rating" % XMP_NS["xmp"], "Rating"), ("{%s}Label" % XMP_NS["xmp"], "Label")):
             el = d.find(tag)
             if el is not None and (el.text or "").strip():
-                out[name] = el.text.strip()
+                out[name] = (el.text or "").strip()
         for tag, name in (("{%s}subject" % XMP_NS["dc"], "Keywords"), ("{%s}hierarchicalSubject" % XMP_NS["lr"], "Keyword paths"),
                           ("{%s}title" % XMP_NS["dc"], "Title"), ("{%s}description" % XMP_NS["dc"], "Caption")):
             el = d.find(tag)
             if el is not None:
-                vals = [li.text.strip() for li in el.iter("{%s}li" % XMP_NS["rdf"]) if (li.text or "").strip()]
+                vals = [(li.text or "").strip() for li in el.iter("{%s}li" % XMP_NS["rdf"]) if (li.text or "").strip()]
                 if vals:
                     out[name] = vals if name in ("Keywords", "Keyword paths") else vals[0]
     try:
@@ -456,7 +459,7 @@ def _iso6709(s):
 
 
 def read_video(full):
-    meta = {}
+    meta: dict[str, Any] = {}
     if not shutil.which("ffprobe"):
         return Result(None, meta, category=_cat("Media"))
     try:
@@ -582,7 +585,7 @@ def read_audio(full):
         f = mutagen.File(full, easy=True)
     except Exception:
         f = None
-    meta = {}
+    meta: dict[str, Any] = {}
     if f is not None:
         tags = f.tags or {}
         for k, name in (("title", "Title"), ("artist", "Artist"), ("albumartist", "Album artist"), ("album", "Album"),
@@ -593,9 +596,9 @@ def read_audio(full):
         if "Year" in meta:
             meta["Year"] = meta["Year"][:4]
         info = getattr(f, "info", None)
-        if info is not None and getattr(info, "length", 0):
+        if info is not None and getattr(info, "length", None):
             meta["Length"] = _hms_s(info.length)
-        if info is not None and getattr(info, "bitrate", 0):
+        if info is not None and getattr(info, "bitrate", None):
             meta["Bitrate"] = f"{int(info.bitrate / 1000)} kbps"
     text = " · ".join(meta[k] for k in ("Artist", "Title", "Album", "Year", "Genre") if meta.get(k)) or None
     title = " - ".join(meta[k] for k in ("Artist", "Title") if meta.get(k)) or None
@@ -603,8 +606,8 @@ def read_audio(full):
 
 
 def audio_cover(full):
-    from PIL import Image
     import mutagen
+    from PIL import Image
     f = mutagen.File(full)
     if f is None:
         return None
@@ -621,6 +624,7 @@ def audio_cover(full):
             data = bytes(tags["covr"][0])
         elif "metadata_block_picture" in tags:               # Ogg / Opus
             import base64
+
             from mutagen.flac import Picture
             data = Picture(base64.b64decode(tags["metadata_block_picture"][0])).data
     if not data:
@@ -652,7 +656,8 @@ def _ics_date(v):
 def read_ics(full):
     with open(full, "r", errors="ignore") as f:
         lines = _unfold(f.read(5 * 1024 * 1024))
-    events, cur = [], None
+    events: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
     for line in lines:
         if line == "BEGIN:VEVENT":
             cur = {}
@@ -688,7 +693,8 @@ def read_ics(full):
 def read_vcf(full):
     with open(full, "r", errors="ignore") as f:
         lines = _unfold(f.read(5 * 1024 * 1024))
-    cards, cur = [], None
+    cards: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
     for line in lines:
         u = line.upper()
         if u == "BEGIN:VCARD":
@@ -793,7 +799,7 @@ def epub_info(full):
             return {}, None
         opf_name = opf_path.group(1).decode()
         opf = _member(z, opf_name).decode("utf-8", "ignore")
-        meta = {}
+        meta: dict[str, Any] = {}
         for tag, name in (("title", "Title"), ("creator", "Author"), ("publisher", "Publisher"), ("date", "Published"),
                           ("language", "Language")):
             m = re.search(rf"<dc:{tag}[^>]*>([^<]+)</dc:{tag}>", opf)

@@ -113,7 +113,7 @@ export async function viewAnalytics() {
   const cleanupCard = cleanup.length ? `<div class="card viz"><div class="viz-head"><div><b>Where you could free space</b><div class="small muted">Nothing is deleted from here; this just points the way.</div></div></div>
     ${cleanup.map(([b, title, sub, href, cta]) => `<div class="bk"><div class="grow" style="min-width:0"><b>${title}</b><div class="small muted">${sub}</div></div><div style="text-align:right"><b>${fmtBytes(b)}</b>${href ? `<div class="small"><a href="${href}">${cta}</a></div>` : ""}</div></div>`).join("")}</div>` : "";
 
-  const kinds = ix.kinds.filter(k => Number(k.bytes) > 0).map(k => ({ label: KIND_LABEL[k.kind] || k.kind, value: Number(k.bytes), text: fmtBytes(k.bytes), tip: `${KIND_LABEL[k.kind] || k.kind}: ${fmtBytes(k.bytes)} in ${Number(k.files).toLocaleString()} files`, href: `#/search?kind=${encodeURIComponent(k.kind)}` }));
+  const kinds = ix.kinds.filter(k => Number(k.bytes) > 0).map(k => ({ label: KIND_LABEL[k.kind ?? ""] || k.kind || "(none)", value: Number(k.bytes), text: fmtBytes(k.bytes), tip: `${KIND_LABEL[k.kind ?? ""] || k.kind || "(none)"}: ${fmtBytes(k.bytes)} in ${Number(k.files).toLocaleString()} files`, href: `#/search?kind=${encodeURIComponent(k.kind ?? "")}` }));
   const exts = ix.exts.map(e => ({ label: e.ext, value: Number(e.bytes), text: fmtBytes(e.bytes), tip: `${e.ext}: ${fmtBytes(e.bytes)} in ${Number(e.files).toLocaleString()} files` }));
   const volFolders = v ? v.folders.slice(0, 15) : null;
   const folders = (volFolders || ix.subfolders).map(f => ({ label: f.path, value: Number(f.bytes), text: fmtBytes(f.bytes), tip: `${f.path}: ${fmtBytes(f.bytes)} · ${Number(f.files).toLocaleString()} files` }));

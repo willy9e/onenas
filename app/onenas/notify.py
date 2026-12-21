@@ -13,6 +13,7 @@ Daily digest at NOTIFY_DIGEST_HOUR (only when there's something to say):
 import json
 import logging
 from datetime import datetime
+from typing import Any
 
 import requests
 
@@ -95,7 +96,7 @@ def _once(conn, key, every_hours):
 
 def alerts(conn):
     """Messages that go out as soon as something happens."""
-    out = []
+    out: list[Any] = []
     ev = set(config.NOTIFY_EVENTS)
     vol = db.get_state(conn, "analytics_volume")
     vol = json.loads(vol) if vol else None
@@ -130,7 +131,7 @@ def alerts(conn):
     out += watch_alerts(conn)
     if "update" in ev:
         latest = db.get_state(conn, "update_latest") or ""
-        from . import updates, __version__
+        from . import __version__, updates
         if latest and updates.ver(latest) and updates.ver(latest) > updates.ver(__version__) and _once(conn, f"update:{latest}", 24 * 365):
             out.append((f"OneNAS {latest} is available", "Install it from Settings → Updates.", "#/settings/updates", "update", "default"))
     return out
@@ -138,7 +139,7 @@ def alerts(conn):
 
 def signin_alerts(conn):
     """New browsers signing in, and runs of wrong passwords, since the last look."""
-    out = []
+    out: list[Any] = []
     last = int(db.get_state(conn, "notify_activity_id") or 0)
     top = conn.execute("SELECT coalesce(max(id), 0) AS m FROM activity").fetchone()["m"]
     if not last:                              # first run: start from now, don't replay history
@@ -170,20 +171,20 @@ WATCH_KEYS = ("q", "kind", "category", "tag", "doc_type", "correspondent", "fold
 
 def watch_alerts(conn):
     """Saved searches with the bell on: anything new that matches since the last look."""
-    out = []
+    out: list[Any] = []
     watched = conn.execute("SELECT id, name, params, watch_last_id FROM saved_searches WHERE watch").fetchall()
     if not watched:
         return out
-    from . import api
+    from .routes import search as search_routes
     top = conn.execute("SELECT coalesce(max(id), 0) AS m FROM items").fetchone()["m"]
     for s in watched:
         last = s["watch_last_id"]
         if last is None or last >= top:
             conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (top, s["id"]))
             continue
-        p = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}
+        p: dict[str, Any] = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}   # only text filters
         try:
-            res = api._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
+            res = search_routes._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
         except Exception as e:
             log.info("watched search %s failed: %s", s["id"], e)
             continue

@@ -7,6 +7,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
@@ -26,7 +27,7 @@ def _read(name):
 
 
 def listing():
-    out = []
+    out: list[dict[str, Any]] = []
     try:
         names = os.listdir(BACKUP_DIR)
     except OSError:

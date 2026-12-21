@@ -10,6 +10,7 @@ What each account may call is an allowlist: anything not listed is refused, so a
 closed to other accounts until it is added here."""
 import contextvars
 import re
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
@@ -17,7 +18,7 @@ from . import activity, auth, db
 
 router = APIRouter()
 
-OWNER = {"id": None, "name": "", "role": "owner", "folders": []}
+OWNER: dict[str, Any] = {"id": None, "name": "", "role": "owner", "folders": []}
 CURRENT = contextvars.ContextVar("onenas_user", default=OWNER)
 ROLES = ("viewer", "editor")
 NAME_OK = re.compile(r"^[\w .'-]{1,40}$", re.UNICODE)
@@ -98,7 +99,7 @@ def _owner_only():
 
 
 def _clean(body, new):
-    out = {}
+    out: dict[str, Any] = {}
     if new or "name" in body:
         name = str(body.get("name") or "").strip()
         if not NAME_OK.match(name):

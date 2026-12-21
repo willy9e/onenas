@@ -53,7 +53,10 @@ jobs:
           sudo apt-get install -y postgresql-client-16 || { sudo install -d /usr/share/postgresql-common/pgdg && sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list && sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Python packages
-        run: pip install -r app/requirements.txt pytest httpx2 reportlab
+        run: pip install -r app/requirements.txt pytest httpx2 reportlab mypy==2.5.0
+      - name: Python type check
+        working-directory: app
+        run: mypy
       - name: Syntax checks
         run: |
           python -m compileall -q app

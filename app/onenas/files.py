@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
@@ -240,7 +241,7 @@ def _when(full):
 def trash_entries(limit=5000):
     """Top-level things in the Trash: files, and folders that went in whole (with their size)."""
     root = _trash_root()
-    out = []
+    out: list[dict[str, Any]] = []
     if not os.path.isdir(root):
         return out
     moved = {}

@@ -3,6 +3,7 @@ import json
 import logging
 import threading
 import time
+from typing import Any
 
 import requests
 from fastapi import APIRouter, Body, HTTPException, Request, Response
@@ -420,7 +421,7 @@ def detect():
 
 
 # ---------------------------------------------------------------- model downloads (Ollama /api/pull)
-PULLS = {}
+PULLS: dict[str, dict[str, Any]] = {}
 
 
 def _pull(url, model):
