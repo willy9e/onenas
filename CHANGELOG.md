@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-21
+
 ### New
 - Settings is grouped into six pages, as in the design: General (about you, your password, the AI),
   Appearance, Connections (Immich, inbox and email, alerts, calendars and apps, cloud drives),
