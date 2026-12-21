@@ -1,12 +1,12 @@
 import { $, ls } from "./dom";
-import type { Account, ActivityRow, Backups, ChatMsg, Config, ConfigPlan, DriveHealth, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, Suggestion, TrashEntry, Unit } from "./types";
+import type { Account, ActivityRow, Backups, ChatMsg, Config, ConfigPlan, DriveHealth, DupeGroup, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry, Unit } from "./types";
 
 // Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
 
 export interface ReviewState {
   by: string; min: number; max: number; kind: string; src: string; q: string; key: string | null; tab: "queue" | "history";
 }
-export interface ReviewHistory { status: string; q: string; rows: Suggestion[]; offset: number; total?: number; sel?: Set<number> }
+export interface ReviewHistory { status: string; q: string; rows: HistoryRow[]; offset: number; total?: number; sel?: Set<number> }
 export interface PlayerState { queue: Item[]; i: number; cur?: Item; shuffle?: boolean; orig?: Item[]; saved?: number; long?: boolean; resumeAt?: number | null }
 export interface ScanPage { id: string; w: number; h: number; corners: [number, number][]; found: boolean; rotate: number }
 export interface ScanState { pages: ScanPage[]; cur: number; color: boolean; name?: string }
@@ -60,9 +60,9 @@ export interface State {
   // pages
   rv: ReviewState;
   rvh?: ReviewHistory;
-  rvViews: { name: string; [k: string]: unknown }[];
-  dupes?: Record<string, { hash: string; files: Item[]; [k: string]: unknown }>;
-  rules?: Record<number, { id: number; name: string; [k: string]: unknown }>;
+  rvViews?: ReviewView[];
+  dupes: Record<string, DupeGroup>;
+  rules: Record<string, Rule>;
   rulesList: Rule[];
   st?: SettingsState;
   step?: string;
@@ -115,7 +115,7 @@ export const S: State = {
   cfg: { categories: [] }, params: {}, results: [], total: 0, sel: new Set(), selecting: false, layout: ls("layout") || "list",
   saved: [], pending: 0, folders: null, byId: new Map(), photoList: [],
   chat: [], muList: [], muCont: [], plPending: [], links: [], accts: [], calEvents: [], unitSug: [], ivFiles: [], sim: [], trash: [], trashSel: new Set(),
-  rulesList: [], rvViews: [],
+  rulesList: [], dupes: {}, rules: {},
   act: { kind: "", q: "", offset: 0 },
   rv: { by: "to", min: 0, max: 1, kind: "", src: "", q: "", key: null, tab: "queue" },
 };

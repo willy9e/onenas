@@ -274,3 +274,18 @@ export interface CreationOptionsJSON extends Omit<PublicKeyCredentialCreationOpt
 export interface RequestOptionsJSON extends Omit<PublicKeyCredentialRequestOptions, "challenge" | "allowCredentials"> {
   challenge: B64; allowCredentials?: (Omit<PublicKeyCredentialDescriptor, "id"> & { id: B64 })[];
 }
+/** /api/suggestions: one waiting in Review, with what's known about its file */
+export interface QueueRow {
+  id: number; item_id: number; from_path: string; to_path: string; reason: string | null; confidence: number; status: string;
+  summary: string | null; category: string | null; tags: string[]; size: number | null; ext: string | null; kind: string | null; correspondent: string | null; doc_type: string | null;
+}
+/** /api/suggestions/history: a decision, and whether it can still be undone */
+export interface HistoryRow {
+  id: number; item_id: number; from_path: string; to_path: string; status: string; error: string | null; decided_at: ISOTime | null; confidence: number | null;
+  ext: string | null; kind: string | null; move_id: number | null; undone_at: ISOTime | null; has_pending: boolean; can_undo: boolean;
+}
+export interface BulkResult { done: number[]; failed: { id: number; error: string }[] }
+/** A saved Review view: the filters it sets */
+export interface ReviewView { name: string; by?: string; min?: number; max?: number; kind?: string; src?: string; q?: string }
+/** /api/duplicates */
+export interface DupeGroup { hash: string; copies: number; size: number; wasted: number; files: { id: number; path: string; mtime: ISOTime | null; ext: string | null; kind: string | null }[] }

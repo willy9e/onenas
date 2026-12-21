@@ -5,9 +5,11 @@ import { rerenderItems } from "./events";
 import { render } from "./router";
 import { S } from "./state";
 
-export function extBadge(it: Item) { return `<span class="badge-ext">${esc((it.ext || "").replace(".", "") || it.kind || "file").slice(0, 5)}</span>`; }
+export function extBadge(it: ThumbOf) { return `<span class="badge-ext">${esc((it.ext || "").replace(".", "") || it.kind || "file").slice(0, 5)}</span>`; }
 
-export function thumbHTML(it: Item) {
+/** A file's thumbnail, or a badge with its extension when it has none */
+export type ThumbOf = Pick<Item, "id" | "kind" | "ext">;
+export function thumbHTML(it: ThumbOf) {
   const tryThumb = it.kind === "image" || it.kind === "pdf" || (S.cfg.thumb_exts || []).includes((it.ext || "").toLowerCase());
   return tryThumb ? `<img loading="lazy" src="/api/thumb/${it.id}" alt="" data-fallback="${esc((it.ext || "").replace(".", "") || it.kind)}">` : extBadge(it);
 }
