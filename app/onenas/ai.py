@@ -8,7 +8,7 @@ import requests
 
 from . import config, organize, rules
 
-log = logging.getLogger("hub.ai")
+log = logging.getLogger("onenas.ai")
 
 
 class OllamaDown(Exception):

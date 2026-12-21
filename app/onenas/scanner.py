@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from . import config
 
-log = logging.getLogger("hub.scanner")
+log = logging.getLogger("onenas.scanner")
 
 
 ALWAYS_SKIP = {"_to_delete", "_originals"}

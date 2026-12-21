@@ -1,4 +1,4 @@
-"""Background loop: scan -> extract -> AI tag/suggest. Run with `python -m hub.worker`."""
+"""Background loop: scan -> extract -> AI tag/suggest. Run with `python -m onenas.worker`."""
 import logging
 import time
 from datetime import datetime, timezone
@@ -8,7 +8,7 @@ import threading
 from . import ai, analytics, config, db, extract, media_ai, notify, scanner, spell, updates
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-log = logging.getLogger("hub.worker")
+log = logging.getLogger("onenas.worker")
 
 
 def analytics_loop():

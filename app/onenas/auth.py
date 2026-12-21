@@ -14,7 +14,7 @@ import time
 
 from . import config
 
-COOKIE = "hub_session"
+COOKIE = "onenas_session"
 SESSION_DAYS = 30
 MIN_LEN = 12
 MAX_LEN = 128                     # scrypt cost grows with input; nobody needs more than this

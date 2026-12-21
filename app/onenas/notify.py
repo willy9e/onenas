@@ -16,7 +16,7 @@ import requests
 
 from . import analytics, config, db
 
-log = logging.getLogger("hub.notify")
+log = logging.getLogger("onenas.notify")
 
 
 class NotifyError(Exception):
@@ -37,7 +37,7 @@ def enabled():
 
 
 def _link(path=""):
-    return f"{config.HUB_URL}/{path.lstrip('/')}" if config.HUB_URL else None
+    return f"{config.ONENAS_URL}/{path.lstrip('/')}" if config.ONENAS_URL else None
 
 
 def send(title, body, path="", event="test", priority="default"):

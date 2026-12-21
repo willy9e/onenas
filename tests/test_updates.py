@@ -6,7 +6,7 @@ from conftest import ROOT, reset_db, client
 def test_update_check_and_request():
     shutil.rmtree("/tmp/hubstate", ignore_errors=True)
     reset_db()
-    from hub import api, config, db
+    from onenas import api, config, db
     from fastapi.testclient import TestClient
     db.init(); config.AUTH["hash"] = None; config.invalidate()
     cl = client()
@@ -93,7 +93,7 @@ def test_updater_script_installs_and_rolls_back(tmp_path):
 def test_update_source_cant_be_set_from_the_page():
     import psycopg
     from psycopg.types.json import Jsonb
-    from hub import config, db
+    from onenas import config, db
     cl = client()
     r = cl.put("/api/settings", json={"update_repo": "evil/repo"})
     assert r.status_code == 400 and "update_repo" in r.json()["detail"]

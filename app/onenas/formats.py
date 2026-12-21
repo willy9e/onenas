@@ -32,7 +32,7 @@ from xml.etree import ElementTree as ET
 
 from . import config
 
-log = logging.getLogger("hub.formats")
+log = logging.getLogger("onenas.formats")
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp"}
 AUDIO_EXT = {".mp3", ".m4a", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".alac"}

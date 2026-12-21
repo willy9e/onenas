@@ -16,7 +16,7 @@ from datetime import date, datetime, timezone
 
 from . import config, db
 
-log = logging.getLogger("hub.analytics")
+log = logging.getLogger("onenas.analytics")
 
 VOLUME = os.environ.get("VOLUME_MOUNT", "/volume")          # the whole volume, read-only
 VOLUME_HOST = os.environ.get("VOLUME_ROOT", "/volume1")      # the same path on the NAS itself

@@ -1,4 +1,4 @@
-# The Docker project and its folder inside APPDATA are both called onenas (HUB_FOLDER in .env).
+# The Docker project and its folder inside APPDATA are both called onenas (ONENAS_FOLDER in .env).
 name: ${COMPOSE_PROJECT_NAME:-onenas}
 
 services:
@@ -6,13 +6,13 @@ services:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
-      POSTGRES_USER: hub
+      POSTGRES_USER: ${DB_USER:-onenas}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: hub
+      POSTGRES_DB: ${DB_NAME:-onenas}
     volumes:
-      - ${APPDATA}/${HUB_FOLDER:-onenas}/postgres:/var/lib/postgresql/data
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hub"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-onenas}"]
       interval: 10s
       retries: 10
 
@@ -24,13 +24,13 @@ services:
 
   worker:
     build: ./app
-    command: ["python", "-m", "hub.worker"]
+    command: ["python", "-m", "onenas.worker"]
     restart: unless-stopped
     # Root by default so every file can be read. Set PUID/PGID in .env to run as the share's owner.
     user: "${PUID:-0}:${PGID:-0}"
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://hub:${DB_PASSWORD}@db:5432/hub
+      DATABASE_URL: postgresql://${DB_USER:-onenas}:${DB_PASSWORD}@db:5432/${DB_NAME:-onenas}
       DATA_ROOT: /data
       TIKA_URL: http://tika:9998
       TZ: ${TZ:-UTC}
@@ -52,7 +52,7 @@ services:
     user: "${PUID:-0}:${PGID:-0}"
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://hub:${DB_PASSWORD}@db:5432/hub
+      DATABASE_URL: postgresql://${DB_USER:-onenas}:${DB_PASSWORD}@db:5432/${DB_NAME:-onenas}
       DATA_ROOT: /data
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -60,12 +60,12 @@ services:
       # Read-write only so moves you approve in the Review tab can happen
       - ${NAS_ROOT}:/data
       # Thumbnail cache (safe to delete; rebuilt on demand)
-      - ${APPDATA}/${HUB_FOLDER:-onenas}/cache:/cache
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/cache:/cache
       # Shared with the updater: update requests and progress
-      - ${APPDATA}/${HUB_FOLDER:-onenas}/state:/state
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
     ports:
-      # HUB_BIND=127.0.0.1 keeps it off the network (for a reverse proxy on the same NAS)
-      - "${HUB_BIND:-0.0.0.0}:${HUB_PORT:-8484}:8080"
+      # ONENAS_BIND=127.0.0.1 keeps it off the network (for a reverse proxy on the same NAS)
+      - "${ONENAS_BIND:-0.0.0.0}:${ONENAS_PORT:-8484}:8080"
     depends_on:
       db: { condition: service_healthy }
 
@@ -74,12 +74,12 @@ services:
     # to your files: it saves attachments into the inbox, swaps scans for searchable PDFs (the
     # original goes to _originals/), and files inbox items if you turned on auto-filing.
     build: ./app
-    command: ["python", "-m", "hub.intake"]
+    command: ["python", "-m", "onenas.intake"]
     restart: unless-stopped
     user: "${PUID:-0}:${PGID:-0}"
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://hub:${DB_PASSWORD}@db:5432/hub
+      DATABASE_URL: postgresql://${DB_USER:-onenas}:${DB_PASSWORD}@db:5432/${DB_NAME:-onenas}
       DATA_ROOT: /data
     volumes:
       - ${NAS_ROOT}:/data
@@ -97,5 +97,5 @@ services:
       UPDATE_BRANCH: ${UPDATE_BRANCH:-main}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${APPDATA}/${HUB_FOLDER:-onenas}:/app
-      - ${APPDATA}/${HUB_FOLDER:-onenas}/state:/state
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}:/app
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state

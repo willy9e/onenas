@@ -33,7 +33,7 @@ def _check(c, key, given):
 
 
 def _base(request):
-    return config.HUB_URL or str(request.base_url).rstrip("/")
+    return config.ONENAS_URL or str(request.base_url).rstrip("/")
 
 
 # ---------------------------------------------------------------- calendar feed

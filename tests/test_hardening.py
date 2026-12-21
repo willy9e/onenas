@@ -31,7 +31,7 @@ def test_rule_patterns_that_could_hang_are_refused():
 
 def test_app_starts_through_lifespan_and_errors_stay_vague():
     from fastapi.testclient import TestClient
-    from hub import api, config
+    from onenas import api, config
     with TestClient(api.app) as tc:                # runs the lifespan (creates the schema)
         assert tc.get("/api/health").json()["ok"] is True
     cl = client()

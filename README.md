@@ -1,4 +1,4 @@
-<p align="center"><img src="app/hub/static/brand/mark.svg" width="96" alt=""></p>
+<p align="center"><img src="app/onenas/static/brand/mark.svg" width="96" alt=""></p>
 
 <h1 align="center">OneNAS</h1>
 
@@ -164,18 +164,14 @@ larger than this).
 ```bash
 pip install -r app/requirements.txt pytest httpx reportlab
 # needs Postgres with pgvector, plus poppler, tesseract, ghostscript, ffmpeg, librsvg
-ONENAS_TESTS=1 DATABASE_URL=postgresql://hub:hub@localhost:5432/hub pytest -q tests   # wipes that database
+ONENAS_TESTS=1 DATABASE_URL=postgresql://onenas:onenas@localhost:5432/onenas pytest -q tests   # wipes that database
 ```
 
 The tests use fake Tika, Ollama, Immich, GitHub, IMAP and speech-to-text servers, so they run
 offline. CI runs them on every push. The app is FastAPI + psycopg on the back end, and plain
-JavaScript with no build step on the front end (`app/hub/static`). The map uses
+JavaScript with no build step on the front end (`app/onenas/static`). The map uses
 [Leaflet](https://leafletjs.com) (BSD-2) and Leaflet.markercluster (MIT), bundled in
-`app/hub/static/vendor`. Map tiles © OpenStreetMap contributors.
-
-## About the name
-
-The Python package is called `hub`, so you'll see that name in the code and the database.
+`app/onenas/static/vendor`. Map tiles © OpenStreetMap contributors.
 
 ## License
 

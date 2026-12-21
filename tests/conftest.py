@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("DATABASE_URL", "postgresql://hub:hub@localhost:5432/hub")
+os.environ.setdefault("DATABASE_URL", "postgresql://onenas:onenas@localhost:5432/onenas")
 os.environ.update(
     DATA_ROOT="/tmp/nas2", TIKA_URL="http://127.0.0.1:9998", CACHE_DIR="/tmp/hubcache",
     OLLAMA_URL="http://127.0.0.1:11434", SUGGEST_MIN_CONFIDENCE="0.7",
@@ -75,7 +75,7 @@ class Fake(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/repos/willy9e/onenas/commits/main"):
             return self._send({"sha": "a" * 40})
-        if self.path.startswith("/repos/willy9e/onenas/contents/app/hub/__init__.py"):
+        if self.path.startswith("/repos/willy9e/onenas/contents/app/onenas/__init__.py"):
             return self._send(b'__version__ = "9.9.9"\n', "text/plain")
         if self.path.startswith("/repos/willy9e/onenas/contents/CHANGELOG.md"):
             return self._send(b"# Changelog\n\n## Unreleased\n\n## 9.9.9 - 2027-01-01\n- **Big** new thing\n\n## 0.1.0 - 2026-12-20\n- old\n", "text/plain")
@@ -169,7 +169,7 @@ def client():
     """A TestClient signed in with TEST_PASSWORD. Creates the password on a fresh database
     (OneNAS always needs one now), or signs in if it's already set."""
     from fastapi.testclient import TestClient
-    from hub import api, auth, config, db
+    from onenas import api, auth, config, db
     db.init()
     auth.reset_limits()
     config.AUTH["hash"] = None

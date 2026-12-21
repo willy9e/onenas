@@ -11,7 +11,7 @@ import requests
 
 from . import config, formats, raw
 
-log = logging.getLogger("hub.extract")
+log = logging.getLogger("onenas.extract")
 
 CHUNK = 4 * 1024 * 1024
 FULL_HASH_LIMIT = 64 * 1024 * 1024

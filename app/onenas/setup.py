@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 from . import __version__, auth, config, db, mail, scanner
 
 router = APIRouter()
-log = logging.getLogger("hub.setup")
+log = logging.getLogger("onenas.setup")
 COOKIE = auth.COOKIE
 
 
@@ -36,7 +36,7 @@ def is_authed(request: Request):
 
 def local_host(host):
     """First-run setup is allowed only at addresses that can only be this NAS: an IP, a LAN or
-    VPN name, or HUB_URL. This stops a web page you visit from setting the password through a
+    VPN name, or ONENAS_URL. This stops a web page you visit from setting the password through a
     DNS trick (DNS rebinding) before you do."""
     import ipaddress
     from urllib.parse import urlsplit
@@ -49,7 +49,7 @@ def local_host(host):
         return True
     except ValueError:
         pass
-    if config.HUB_URL and h == (urlsplit(config.HUB_URL).hostname or "").lower():
+    if config.ONENAS_URL and h == (urlsplit(config.ONENAS_URL).hostname or "").lower():
         return True
     return "." not in h or h.endswith((".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net"))
 
@@ -74,7 +74,7 @@ def create_password(request: Request, response: Response, body: dict = Body(...)
         raise HTTPException(403, "Open OneNAS at its IP address (for example http://192.168.1.10:8484) to create the password")
     with db.connect() as c:
         # Only the first one wins, even if two browsers try at the same moment
-        made = c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('hub_password_hash', %s, now()) "
+        made = c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('password_hash', %s, now()) "
                          "ON CONFLICT (key) DO NOTHING", (Jsonb(auth.hash_password(pw)),)).rowcount
         _reload(c)
         if not made:
@@ -180,7 +180,7 @@ def change_password(request: Request, response: Response, body: dict = Body(...)
     except auth.PasswordError as e:
         raise HTTPException(400, str(e))
     with db.connect() as c:
-        _save(c, "hub_password_hash", auth.hash_password(pw))
+        _save(c, "password_hash", auth.hash_password(pw))
         _reload(c)
         auth.end_all_sessions(c)
         token = auth.new_session(c)

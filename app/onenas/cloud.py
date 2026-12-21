@@ -24,7 +24,7 @@ from psycopg.types.json import Jsonb
 
 from . import config, db, organize
 
-log = logging.getLogger("hub.cloud")
+log = logging.getLogger("onenas.cloud")
 
 TYPES = {"drive": "Google Drive", "dropbox": "Dropbox", "onedrive": "OneDrive"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,30}$")

@@ -21,7 +21,7 @@ def test_end_to_end():
 
 
     reset_db()
-    from hub import db, scanner, extract, ai, api
+    from onenas import db, scanner, extract, ai, api
     from fastapi.testclient import TestClient
 
     db.init(); db.init()
