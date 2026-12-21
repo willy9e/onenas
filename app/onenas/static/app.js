@@ -1298,9 +1298,21 @@ const SET_SUB = { welcome: "What OneNAS should know about you and your files.", 
   connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
   appearance: "Make OneNAS yours. Changes apply right away on this browser.", updates: "New versions of OneNAS, and how often to look for them." };
 const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
+// Settings, grouped (the setup wizard still walks STEPS one at a time)
+const SET_GROUPS = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
+  ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "myrules"]],
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups"]]];
+const GROUP_SUB = { general: "About you and your files, your password, and the AI that reads them.", appearance: SET_SUB.appearance,
+  connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
+  rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
+  backups: "OneNAS's own backups and the health of your drives." };
+const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["myrules", "Filing rules"], ["backups", "Backups"]]);
+const groupOf = k => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
+const wzPart = k => $(`#ws-${k}`) || $("#wz");
 const RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
 const V = k => S.st.values[k];
 async function viewSettings(params, rest) {
+  if (parseHash().route === "settings") return viewSettingsGroup(rest);
   S.st = await api("/api/settings");
   const wizard = parseHash().route === "setup";
   S.step = rest || "welcome";
@@ -1331,6 +1343,31 @@ async function viewSettings(params, rest) {
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
   if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state)) pollUpdate();
+}
+// Settings: one page per group, its sections one under another, saved together
+async function viewSettingsGroup(rest) {
+  const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
+  S.step = gk; S.wizard = false;
+  const loads = [api("/api/settings").then(v => { S.st = v; })];
+  if (parts.includes("updates")) loads.push(api("/api/updates").then(v => { S.upd = v; }));
+  if (parts.some(p => ["alerts", "connect", "cloud"].includes(p))) loads.push(api("/api/connections").then(v => { S.conn = v; }));
+  if (parts.includes("myrules")) loads.push(api("/api/rules").then(v => { S.rulesList = v; }).catch(() => { S.rulesList = []; }));
+  if (parts.includes("backups")) loads.push(Promise.all([api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
+  await Promise.all(loads);
+  const multi = parts.length > 1, saves = !["appearance", "backups"].includes(gk);
+  view().innerHTML = `<div class="setwrap">
+    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st.version)}</div></nav>
+    <div class="setmain"><h2>${label}</h2><p class="muted setsub">${GROUP_SUB[gk]}</p>
+      ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
+      <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
+      ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
+  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  if (jump) { const sec = $(`#ws-${jump}`); if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30); }
+  if (parts.includes("ai") && V("ollama_url")) A.testOllama();
+  if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
+    if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state)) pollUpdate(); }
 }
 function svcStep(svc, ku, kp, kt, label, help, port) {
   const saved = V(kt) && V(kt).set;
@@ -1379,6 +1416,16 @@ const WZ = {
   connect: () => connectHTML(),
   cloud: () => cloudHTML(),
   appearance: () => appearanceHTML(true),
+  myrules: () => {
+    const r = S.rulesList || [];
+    return `${r.length ? `<div class="list">${r.slice(0, 12).map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.enabled ? "" : ' <span class="chip lock">off</span>'}</div>
+        <div class="path">${esc({ any: "Name, folder or text", name: "Name", path: "Folder", text: "Text" }[x.field] || x.field)} ${x.match_type === "ext" ? "is" : x.match_type === "regex" ? "matches" : "contains"} “${esc(x.pattern)}”${x.target_folder ? ` → ${esc(x.target_folder)}` : ""}${x.set_category ? ` · category ${esc(x.set_category)}` : ""}</div></div></div>`).join("")}</div>
+        ${r.length > 12 ? `<div class="muted small">…and ${r.length - 12} more</div>` : ""}`
+      : `<p class="muted small">No filing rules yet. Make one here, or from a correction in Review.</p>`}
+      <a class="btn sm" href="#/rules" style="margin-top:10px">Manage rules</a>`;
+  },
+  backups: () => `${S.bk ? backupCard(S.bk) : '<div class="card muted small">Backups aren\'t reachable right now.</div>'}${S.hl ? drivesCard(S.hl) : ""}
+    <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
   updates: () => updatesHTML(),
   done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`,
 };
@@ -1601,7 +1648,7 @@ async function pollUpdate() {
     S.upd = u;
     const busy = u.status && ["queued", "running"].includes(u.status.state);
     if ($("#updStatus")) renderUpdStatus(u);
-    else if (parseHash().rest === "updates") { const wz = $("#wz"); if (wz) wz.innerHTML = updatesHTML(); }
+    else if (parseHash().rest === "updates") { const wz = wzPart("updates"); if (wz) wz.innerHTML = updatesHTML(); }
     if (!busy) { S.updStart = null; S.updPct = 0; return; }
   }
 }
@@ -1697,7 +1744,7 @@ const A = {
     if (!confirm(`Install ${S.upd.latest}? OneNAS will be unavailable for a few minutes while it rebuilds. Your settings and index are kept.`)) return;
     await api("/api/updates/apply", { method: "POST" });
     S.updStart = Date.now(); S.updPct = 0; S.updLogOpen = false;
-    S.upd = await api("/api/updates"); $("#wz").innerHTML = updatesHTML(); pollUpdate();
+    S.upd = await api("/api/updates"); wzPart("updates").innerHTML = updatesHTML(); pollUpdate();
   }),
   searchable: () => guard(async () => { await api(`/api/items/${S.current.id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); openPreview(S.current.id); }),
   restoreOrig: el => guard(async () => {
@@ -1804,21 +1851,21 @@ const A = {
     const t = await api("/api/transcribe/test", { method: "POST", body: { url: g("transcribe_url"), model: g("transcribe_model"), key: $('[data-k="transcribe_key"]').value } });
     $("#sttMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`; }),
   copyText: el => { const t = $("#" + el.dataset.t); const v = t.value !== undefined && t.tagName === "INPUT" ? t.value : t.textContent; navigator.clipboard?.writeText(v).then(() => toast("Copied"), () => { if (t.select) t.select(); toast("Press Cmd/Ctrl+C to copy"); }); },
-  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api("/api/connections"); $("#wz").innerHTML = connectHTML(); toast("New link made"); }),
+  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),
   cloudAdd: () => guard(async () => { const name = $("#cdName").value.trim();
     $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
     await api("/api/cloud", { method: "POST", body: { name, type: $("#cdType").value, folder: $("#cdFolder").value, dest: $("#cdDest").value || "", token: $("#cdTok").value } });
     const t = await api(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" });
-    S.conn = await api("/api/connections"); $("#wz").innerHTML = cloudHTML(); toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
+    S.conn = await api("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
     if (t.ok) await api("/api/cloud/sync", { method: "POST" }); }),
   cloudTest: el => guard(async () => { const t = await api(`/api/cloud/${encodeURIComponent(el.dataset.n)}/test`, { method: "POST" }); toast(t.ok ? t.message : "Failed: " + t.message, 5000); }),
-  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n)}`, { method: "DELETE" }); S.conn = await api("/api/connections"); $("#wz").innerHTML = cloudHTML(); }),
-  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api("/api/connections"); $("#wz").innerHTML = cloudHTML(); }),
+  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n)}`, { method: "DELETE" }); S.conn = await api("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
+  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
   vizTable: el => { const t = $("#" + el.dataset.t); t.classList.toggle("hidden"); el.classList.toggle("on", !t.classList.contains("hidden")); },
   mapPhoto: el => { S.photoList = [{ id: el.dataset.id, url: `${S.cfg.immich_url}/photos/${el.dataset.id}` }]; lightbox(el.dataset.id); },
-  verifyNow: () => guard(async () => { await api("/api/backups/verify", { method: "POST" }); toast("Restoring the newest backup into a scratch database. It takes a minute or so."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); }, 20000); }),
-  healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); }, 45000); }),
-  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); }, 8000); }),
+  verifyNow: () => guard(async () => { await api("/api/backups/verify", { method: "POST" }); toast("Restoring the newest backup into a scratch database. It takes a minute or so."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 20000); }),
+  healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 45000); }),
+  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 8000); }),
   rvAll: () => $$(".rvck").forEach(c => c.checked = true),
   rvTab: el => { S.rv.tab = el.dataset.v; if (S.rvh) S.rvh.offset = 0; viewReview(); },
   calSub: () => guard(async () => {
@@ -2075,7 +2122,10 @@ function paletteItems(q) {
   const t = q.trim().toLowerCase(), has = x => !t || x.toLowerCase().includes(t);
   const out = [];
   navItems().forEach(([r, l, ic]) => has(l) && out.push({ label: l, hint: "Go to", ic, run: () => go(r) }));
-  STEPS.filter(s => s[0] !== "done").forEach(([k, l]) => has(`settings ${l}`) && out.push({ label: `Settings › ${l}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, k) }));
+  SET_GROUPS.forEach(([g, gl, parts]) => {
+    if (has(`settings ${gl}`)) out.push({ label: `Settings › ${gl}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, g) });
+    if (parts.length > 1) parts.forEach(p => has(`settings ${STEP_LABEL[p]}`) && !has(`settings ${gl}`) && out.push({ label: `Settings › ${gl} › ${STEP_LABEL[p]}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, p) }));
+  });
   ACTIONS.forEach(([l, ic, run, when]) => (!when || when()) && has(l) && out.push({ label: l, hint: "Action", ic, run }));
   if (t) {
     out.push({ label: `Search files for “${q.trim()}”`, hint: "Search", ic: "search", run: () => go("search", { q: q.trim() }) });
