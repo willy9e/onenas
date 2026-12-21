@@ -1,3 +1,4 @@
+import { damagedHTML, versionsHTML } from "./safety";
 import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
 import { $, $$, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, icon, isPhone, need, tgt, toast } from "./dom";
@@ -53,6 +54,7 @@ export async function openPreview(id: number) {
         ${cameraRows(it.meta)}${detailRows(it.meta)}
         <div>Status</div><div>${esc(it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
       </div>
+      ${damagedHTML(it)}${versionsHTML(it)}
       ${it.copies && it.copies.length ? `<h3>Identical copies (${it.copies.length})</h3>${it.copies.map(c => `<div class="small"><a href="javascript:void 0" data-act="open" data-id="${c.id}">${esc(c.path)}</a></div>`).join("")}` : ""}
       ${media && it.text_preview ? `<h3>Extracted text</h3><pre>${esc(it.text_preview)}${(it.text_len ?? 0) > 8000 ? "\n…" : ""}</pre>` : ""}
     </div>`;

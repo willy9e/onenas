@@ -1,5 +1,6 @@
 import type { UnitsState } from "./state";
 import type { Actions, Params, Property, PropertyDetail, PropertyReport, ReportLine, Unit } from "./types";
+import { bankCardHTML } from "./bank";
 import { canManage } from "./browse";
 import { dlRow } from "./deadlines";
 import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "./dom";
@@ -50,6 +51,7 @@ export async function viewProperty(id: number, params: Params) {
   const yrs = d.years, cur = d.year || (yrs[0] && yrs[0].year);
   const keys = [...new Set(yrs.flatMap(y => Object.keys(y.by)))];
   const rep = cur ? await api<PropertyReport>(`/api/properties/${id}/report?year=${cur}`).catch(() => null) : null;
+  const bankCard = await bankCardHTML(id, cur || new Date().getFullYear());
   S.propId = id; S.unitYear = cur || new Date().getFullYear();
   setTimeout(() => unitsLoad(), 0);
   view().innerHTML = `<div class="toolbar"><a href="#/properties" class="small">‹ Properties</a></div>
@@ -63,6 +65,7 @@ export async function viewProperty(id: number, params: Params) {
       <div class="small muted" style="margin-top:6px">These add up every amount the AI read off a document, income and spending alike, so check them before you rely on them.</div></div>` : ""}
     <div id="unitbox"></div>
     ${rep ? repHTML(rep, id) : ""}
+    ${bankCard}
     ${d.upcoming.length ? `<h3>Coming up</h3><div class="list">${d.upcoming.map(dlRow).join("")}</div>` : ""}
     <div class="toolbar" style="margin-top:18px"><h3 style="margin:0">${d.year ? `Documents from ${d.year}` : "All documents"}</h3>
       <select data-act="propYear" data-id="${id}" aria-label="Year"><option value="">All years</option>${yrs.map(y => `<option value="${y.year}" ${y.year === d.year ? "selected" : ""}>${y.year}</option>`).join("")}</select></div>

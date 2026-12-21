@@ -427,3 +427,69 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS px INTEGER;                       -- 
 ALTER TABLE items ADD COLUMN IF NOT EXISTS expiry_checked BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE items ADD COLUMN IF NOT EXISTS added_at TIMESTAMPTZ;     -- when OneNAS first saw it (NULL for files from before 0.10)
 ALTER TABLE items ALTER COLUMN added_at SET DEFAULT now();
+
+-- Bank transactions, read from bank exports (.ofx .qfx .qbo, and bank .csv files)
+CREATE TABLE IF NOT EXISTS bank_files (
+    item_id  BIGINT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    hash     TEXT,                         -- the file as it was read (read again when it changes)
+    account  TEXT,
+    txns     INTEGER NOT NULL DEFAULT 0,
+    read_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS bank_txns (
+    id          BIGSERIAL PRIMARY KEY,
+    item_id     BIGINT REFERENCES items(id) ON DELETE SET NULL,      -- the export it came from
+    account     TEXT NOT NULL,                                      -- "Chase checking ending 1234"
+    fitid       TEXT NOT NULL,                                      -- the bank's id, or one made from the row
+    posted      DATE NOT NULL,
+    amount      NUMERIC(14,2) NOT NULL,                             -- money out is negative
+    payee       TEXT NOT NULL DEFAULT '',
+    memo        TEXT NOT NULL DEFAULT '',
+    property_id BIGINT REFERENCES properties(id) ON DELETE SET NULL,
+    line        TEXT,                                               -- Schedule E line, or 'personal' / 'transfer'
+    tagged_by   TEXT,                                               -- 'auto' or 'you'
+    receipt_id  BIGINT REFERENCES items(id) ON DELETE SET NULL,
+    receipt_by  TEXT,                                               -- 'auto' or 'you'
+    no_receipt  BOOLEAN NOT NULL DEFAULT false,                     -- you said it doesn't need one
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (account, fitid)
+);
+CREATE INDEX IF NOT EXISTS bank_txns_property_idx ON bank_txns (property_id, posted);
+CREATE INDEX IF NOT EXISTS bank_txns_posted_idx ON bank_txns (posted DESC);
+CREATE TABLE IF NOT EXISTS bank_payees (                           -- what you chose for a payee, used for the next ones
+    payee_key   TEXT PRIMARY KEY,
+    property_id BIGINT REFERENCES properties(id) ON DELETE CASCADE,
+    line        TEXT,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS bank_accounts (                         -- an account that's all one property's (an LLC's account)
+    account     TEXT PRIMARY KEY,
+    property_id BIGINT REFERENCES properties(id) ON DELETE CASCADE
+);
+
+-- The bit-rot check: when each file's contents were last confirmed unchanged, and what it found
+ALTER TABLE items ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS integrity_issues (
+    id        BIGSERIAL PRIMARY KEY,
+    item_id   BIGINT REFERENCES items(id) ON DELETE CASCADE,
+    path      TEXT NOT NULL,
+    expected  TEXT NOT NULL,                 -- the checksum from when it was read
+    found     TEXT NOT NULL,                 -- the checksum now, with the same size and date
+    size      BIGINT,
+    found_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved  TEXT,                          -- 'restored', 'accepted' (you changed it) or 'gone'
+    resolved_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS integrity_open_idx ON integrity_issues (item_id) WHERE resolved IS NULL;
+
+-- Earlier versions of documents (the copies are in .onenas-versions/ on the share, stored once per content)
+CREATE TABLE IF NOT EXISTS file_versions (
+    id        BIGSERIAL PRIMARY KEY,
+    item_id   BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    hash      TEXT NOT NULL,
+    size      BIGINT NOT NULL,
+    mtime     TIMESTAMPTZ,                  -- the file's date when this version was saved
+    saved_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (item_id, hash)
+);
+CREATE INDEX IF NOT EXISTS file_versions_hash_idx ON file_versions (hash);

@@ -1,6 +1,7 @@
 import type { Params, Sidebar } from "./types";
 import { viewAnalytics } from "./analytics";
 import { viewAsk } from "./ask";
+import { viewBank } from "./bank";
 import { viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
 import { $, api, esc, fmtBytes, guard, icon } from "./dom";
@@ -24,12 +25,12 @@ import { refreshUpdatePill } from "./updates";
 
 export const NAV = [
   ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
-  ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["taxes", "Taxes", "taxes"], ["inventory", "Inventory", "box"], ["review", "Review", "review"],
+  ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["bank", "Bank", "bank"], ["taxes", "Taxes", "taxes"], ["inventory", "Inventory", "box"], ["review", "Review", "review"],
   ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["history", "History", "history"], ["trash", "Trash", "trash"],
   ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
 ];
 
-export const MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory", "dupes", "similar", "rules", "history", "trash", "analytics", "status"];
+export const MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "bank", "taxes", "inventory", "dupes", "similar", "rules", "history", "trash", "analytics", "status"];
 
 // Photos/Videos/Map depend on settings, so the menu is built from these.
 export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory"],
@@ -124,7 +125,7 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { me: viewMe, scan: viewScan, trash: viewTrash, taxes: viewTaxes, inventory: viewInventory, similar: viewSimilar, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { me: viewMe, bank: viewBank, scan: viewScan, trash: viewTrash, taxes: viewTaxes, inventory: viewInventory, similar: viewSimilar, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   await guard(() => fn(params, rest));
 }

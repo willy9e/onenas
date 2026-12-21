@@ -57,6 +57,8 @@ class _ItemFields(TypedDict, total=False):
     conversion: "Conversion | None"  # the searchable PDF OneNAS made, and where the original went
     suggestion: Suggestion | None
     has_thumb: bool
+    versions: int                   # earlier versions kept (a file's details)
+    damaged: bool                   # the bit-rot check found it changed without being saved
     bucket: str                     # a property's page: which bucket it went in
     # music
     artist: str | None
@@ -715,6 +717,135 @@ class Artist(TypedDict):
     cover: int | None
 
 
+# ---------------------------------------------------------------- bank transactions
+class BankTxn(TypedDict):
+    """A transaction from a bank export. Money out is negative."""
+    id: int
+    account: str
+    posted: ISODate
+    amount: float
+    payee: str
+    memo: str
+    property_id: int | None
+    property: str | None
+    line: str | None                # a Schedule E line, or "personal" / "transfer"
+    line_label: str | None
+    tagged_by: Literal["auto", "you"] | None
+    receipt_id: int | None
+    receipt_by: Literal["auto", "you"] | None
+    receipt: str | None
+    no_receipt: bool
+    needs_receipt: bool
+    file_id: int | None             # the export it came from
+
+
+class BankAccount(TypedDict):
+    account: str
+    n: int
+    first: ISODate
+    last: ISODate
+    property_id: int | None
+
+
+class BankLine(TypedDict):
+    line: str
+    label: str
+    kind: Literal["income", "expense", "skip"]
+
+
+class BankCounts(TypedDict):
+    all: int
+    untagged: int
+    receipt: int
+
+
+class BankList(TypedDict):
+    rows: list[BankTxn]
+    total: int
+    counts: BankCounts
+    accounts: list[BankAccount]
+    lines: list[BankLine]
+    files: int
+
+
+class BankUpdate(TypedDict):
+    txn: BankTxn
+    also: int                       # other transactions of the same payee tagged with it
+
+
+class ReceiptCandidate(TypedDict):
+    id: int
+    path: str
+    name: str
+    title: str | None
+    correspondent: str | None
+    amount: float
+    doc_date: ISODate
+    ext: str | None
+    kind: str | None
+    score: int
+
+
+class BankReportLine(TypedDict):
+    line: str
+    label: str
+    kind: Literal["income", "expense"]
+    total: float
+    txns: list[BankTxn]
+
+
+class BankReport(TypedDict):
+    """A property's year by Schedule E line, from its bank transactions."""
+    property: Property
+    year: int
+    lines: list[BankReportLine]
+    income: float
+    expenses: float
+    net: float
+    untagged: list[BankTxn]
+    missing_receipts: list[BankTxn]
+    txns: int
+
+
+# ---------------------------------------------------------------- bit-rot check and versions
+class IntegrityIssue(TypedDict):
+    """A file whose contents changed while its size and date stayed the same."""
+    id: int
+    item_id: int | None
+    path: str
+    size: int | None
+    found_at: ISOTime
+    has_good_copy: bool             # an earlier version has the contents it should have
+
+
+class Integrity(TypedDict):
+    on: bool
+    days: int
+    files: int
+    checked: int                    # checked in the last `days` days
+    due: int
+    last: str | None
+    issues: list[IntegrityIssue]
+    resolved: int
+
+
+class FileVersion(TypedDict):
+    id: int
+    size: int
+    mtime: ISOTime | None
+    saved_at: ISOTime
+    current: bool                   # the file is like this now
+
+
+class VersionsSummary(TypedDict):
+    versions: int
+    files: int
+    bytes: int
+    on: bool
+    keep: int
+    max_mb: int
+
+
 # ---------------------------------------------------------------- the browser's own route table
 # (method, path as the route declares it) -> what it sends back
 ROUTES: dict[tuple[str, str], Any] = {
@@ -754,4 +885,11 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/music/tracks"): list[Item],
     ("GET", "/api/music/continue"): list[Item],
     ("GET", "/api/deadlines"): list[Due],
+    ("GET", "/api/bank"): BankList,
+    ("POST", "/api/bank/{tid}"): BankUpdate,
+    ("GET", "/api/bank/{tid}/receipts"): list[ReceiptCandidate],
+    ("GET", "/api/bank/report"): BankReport,
+    ("GET", "/api/integrity"): Integrity,
+    ("GET", "/api/items/{item_id}/versions"): list[FileVersion],
+    ("GET", "/api/versions"): VersionsSummary,
 }

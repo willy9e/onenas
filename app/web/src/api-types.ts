@@ -39,6 +39,8 @@ export interface Item {
   conversion?: Conversion | null;
   suggestion?: Suggestion | null;
   has_thumb?: boolean;
+  versions?: number;
+  damaged?: boolean;
   bucket?: string;
   artist?: string | null;
   album?: string | null;
@@ -87,6 +89,8 @@ export interface Due {
   conversion?: Conversion | null;
   suggestion?: Suggestion | null;
   has_thumb?: boolean;
+  versions?: number;
+  damaged?: boolean;
   bucket?: string;
   artist?: string | null;
   album?: string | null;
@@ -731,4 +735,131 @@ export interface Artist {
   n: number;
   albums: number;
   cover: number | null;
+}
+
+/** A transaction from a bank export. Money out is negative. */
+export interface BankTxn {
+  id: number;
+  account: string;
+  posted: string;
+  amount: number;
+  payee: string;
+  memo: string;
+  property_id: number | null;
+  property: string | null;
+  line: string | null;
+  line_label: string | null;
+  tagged_by: "auto" | "you" | null;
+  receipt_id: number | null;
+  receipt_by: "auto" | "you" | null;
+  receipt: string | null;
+  no_receipt: boolean;
+  needs_receipt: boolean;
+  file_id: number | null;
+}
+
+export interface BankAccount {
+  account: string;
+  n: number;
+  first: string;
+  last: string;
+  property_id: number | null;
+}
+
+export interface BankLine {
+  line: string;
+  label: string;
+  kind: "income" | "expense" | "skip";
+}
+
+export interface BankCounts {
+  all: number;
+  untagged: number;
+  receipt: number;
+}
+
+export interface BankList {
+  rows: BankTxn[];
+  total: number;
+  counts: BankCounts;
+  accounts: BankAccount[];
+  lines: BankLine[];
+  files: number;
+}
+
+export interface BankUpdate {
+  txn: BankTxn;
+  also: number;
+}
+
+export interface ReceiptCandidate {
+  id: number;
+  path: string;
+  name: string;
+  title: string | null;
+  correspondent: string | null;
+  amount: number;
+  doc_date: string;
+  ext: string | null;
+  kind: string | null;
+  score: number;
+}
+
+export interface BankReportLine {
+  line: string;
+  label: string;
+  kind: "income" | "expense";
+  total: number;
+  txns: BankTxn[];
+}
+
+/** A property's year by Schedule E line, from its bank transactions. */
+export interface BankReport {
+  property: Property;
+  year: number;
+  lines: BankReportLine[];
+  income: number;
+  expenses: number;
+  net: number;
+  untagged: BankTxn[];
+  missing_receipts: BankTxn[];
+  txns: number;
+}
+
+/** A file whose contents changed while its size and date stayed the same. */
+export interface IntegrityIssue {
+  id: number;
+  item_id: number | null;
+  path: string;
+  size: number | null;
+  found_at: string;
+  has_good_copy: boolean;
+}
+
+export interface Integrity {
+  on: boolean;
+  days: number;
+  files: number;
+  checked: number;
+  due: number;
+  last: string | null;
+  issues: IntegrityIssue[];
+  resolved: number;
+}
+
+export interface FileVersion {
+  id: number;
+  size: number;
+  mtime: string | null;
+  saved_at: string;
+  current: boolean;
+}
+
+export interface VersionsSummary {
+  versions: number;
+  files: number;
+  bytes: number;
+  on: boolean;
+  keep: number;
+  max_mb: number;
 }

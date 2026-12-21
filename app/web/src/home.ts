@@ -1,5 +1,6 @@
+import { integrityHomeRow } from "./safety";
 import { dueAct } from "./deadlines";
-import type { Due } from "./api-types";
+import type { Due, Integrity } from "./api-types";
 import type { Actions, DriveHealth, Property, SearchResult, Sidebar, SuggestionGroups } from "./types";
 import { api, esc, fmtBytes, icon } from "./dom";
 import { dueChip, money, thumbHTML } from "./items";
@@ -11,6 +12,7 @@ export async function viewHome() {
   const [side, g, due, recent, props, health] = await Promise.all([api<Sidebar>("/api/sidebar").catch(() => null), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
     api<Due[]>("/api/deadlines?days=60&past=0").catch((): Due[] => []), api<SearchResult>("/api/search?sort=newest&limit=12").catch((): Pick<SearchResult, "results"> => ({ results: [] })),
     api<Property[]>("/api/properties").catch((): Property[] => []), api<DriveHealth>("/api/drives").catch(() => null)]);
+  const ig = await api<Integrity>("/api/integrity").catch(() => null);
   S.pending = g.total; renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
@@ -29,7 +31,8 @@ export async function viewHome() {
         ${b ? `<div class="hrow">${icon(b.state === "off" || b.state === "failed" ? "cloudoff" : "cloud")}<span class="grow">${esc(b.label)}</span>${b.verified ? `<span class="chip ${b.verified.ok ? "" : "due over"}">${b.verified.ok ? "restore checked" : "restore check failed"}</span>` : ""}</div>` : ""}
         ${drives.length ? `<div class="hrow">${icon("drive")}<span class="grow">${badDrives.length ? `<b class="warnt">${badDrives.length} drive${badDrives.length === 1 ? "" : "s"} need${badDrives.length === 1 ? "s" : ""} attention</b>` : `${drives.length} drive${drives.length === 1 ? "" : "s"} healthy`}</span></div>`
           : health && health.note ? `<div class="hrow muted small">${icon("drive")}<span class="grow">${esc(health.note)}</span></div>` : ""}
-      </div>`, badDrives.length ? "warn" : "")}
+        ${integrityHomeRow(ig)}
+      </div>`, badDrives.length || ig?.issues.length ? "warn" : "")}
     ${props.length ? card("Properties", "#/properties", `<div class="hlist">${props.slice(0, 4).map(p => `<a href="#/properties/${p.id}"><span class="grow">${esc(p.name)}</span><span class="muted small">${(p.n ?? 0).toLocaleString()} docs${p.year_total ? ` · ${money(p.year_total)} in ${p.year}` : ""}</span></a>`).join("")}</div>`) : ""}
     </div>
     <section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>

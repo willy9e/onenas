@@ -30,7 +30,7 @@ READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analyti
         r"/api/music/.*", r"/api/properties(/\d+)?(/(export|report))?$", r"/api/saved$", r"/api/review/views$",
         r"/api/rules$", r"/api/suggestions/\d+/rule$", r"/api/me$", r"/api/auth/state$", r"/api/shares$", r"/api/passkeys$",
         r"/api/trash$", r"/api/taxes/\d+(/zip)?$", r"/api/properties/\d+/units$", r"/api/inventory(/export\.csv|/claim\.zip|/from/\d+)?$",
-        r"/api/similar$"]
+        r"/api/similar$", r"/api/items/\d+/versions(/\d+/file)?$"]
 # Changes every account may make
 ALWAYS = [r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 # Changes an editor may make
@@ -39,9 +39,9 @@ EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestio
         r"/api/duplicates/resolve$", r"/api/music/playlists(/\d+(/add)?)?$", r"/api/saved(/\d+(/watch)?)?$",
         r"/api/review/views$", r"/api/capture(/.*)?$", r"/api/shares$", r"/api/shares/\d+/(end)$",
         r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/properties/\d+/units(/find)?$", r"/api/units/\d+$",
-        r"/api/inventory(/\d+)?$", r"/api/similar/keep$"]
+        r"/api/inventory(/\d+)?$", r"/api/similar/keep$", r"/api/items/\d+/versions/\d+/restore$"]
 # All a folder-limited account can do
-LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys)$", r"/api/(items|file|thumb)/\d+$"]
+LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$"]
 LIMITED_WRITE = [r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 
 _rx = lambda pats: re.compile("|".join(f"(?:{p})" for p in pats))

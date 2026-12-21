@@ -1,3 +1,5 @@
+import { integrityCard } from "./safety";
+import type { Integrity } from "./api-types";
 import type { Actions, Backups, DriveHealth, Intake, Move, Stats } from "./types";
 import { KIND_LABEL, api, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { parseHash, renderNav, renderSideFoot } from "./router";
@@ -24,7 +26,8 @@ export async function viewHistory() {
 }
 
 export async function viewStatus() {
-  const [s, ib, bk, hl] = await Promise.all([api<Stats>("/api/stats"), api<Intake>("/api/intake").catch(() => null), api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]);
+  const [s, ib, bk, hl, ig] = await Promise.all([api<Stats>("/api/stats"), api<Intake>("/api/intake").catch(() => null), api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null),
+    api<Integrity>("/api/integrity").catch(() => null)]);
   const by = Object.fromEntries(s.status.map(x => [x.status, x.n]));
   const total = s.status.reduce((t: number, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
   const maxK = Math.max(1, ...s.kinds.map(k => Number(k.bytes)));
@@ -38,6 +41,7 @@ export async function viewStatus() {
     </div>
     <div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>
     ${ib ? intakeCard(ib) : ""}
+    ${ig ? integrityCard(ig) : ""}
     ${hl ? drivesCard(hl) : ""}
     ${bk ? backupCard(bk) : ""}
     <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>

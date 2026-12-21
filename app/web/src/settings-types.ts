@@ -79,6 +79,10 @@ export interface SettingValues {
   photo_captions: boolean;
   cloud_interval_hours: number;
   mail_interval_min: number;
+  integrity_days: number;
+  versions: boolean;
+  versions_keep: number;
+  versions_max_mb: number;
 }
 
 export type SettingKey = keyof SettingValues;

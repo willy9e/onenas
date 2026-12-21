@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from . import (
     ai,
     analytics,
+    bank,
     config,
     db,
     expiry,
+    integrity,
     extract,
     media_ai,
     notify,
@@ -63,6 +65,7 @@ def connections_loop():
             worked += min(1, spell.index_words(conn))
             worked += min(1, expiry.backfill(conn))
             worked += min(1, similar.compute_batch(conn))
+            worked += min(1, bank.backfill(conn))
             try:
                 notify.weekly(conn)
             except Exception as e:
@@ -97,6 +100,7 @@ def main():
         log.warning("couldn't clear app libraries from the index: %s", e)
     threading.Thread(target=analytics_loop, name="analytics", daemon=True).start()
     threading.Thread(target=connections_loop, name="connections", daemon=True).start()
+    threading.Thread(target=integrity.loop, name="integrity", daemon=True).start()
     last_scan = 0.0
     folders = []
     ollama_retry_at = 0.0
