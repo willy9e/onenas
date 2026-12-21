@@ -182,9 +182,15 @@ CREATE TABLE IF NOT EXISTS conversions (
     restored_at TIMESTAMPTZ
 );
 
--- ---- camera RAW files are photos; retry the ones that failed as "documents" ----
-UPDATE items SET status = 'new', error = NULL
- WHERE status = 'error' AND ext IN ('.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr');
+-- ---- camera RAW files are photos; retry the ones that failed as "documents", once ----
+-- (It used to run on every start, so a RAW file that really can't be read was retried forever.)
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_raw_v07') THEN
+    UPDATE items SET status = 'new', error = NULL
+     WHERE status = 'error' AND ext IN ('.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr');
+    INSERT INTO state (key, value) VALUES ('migrated_raw_v07', '1');
+  END IF;
+END $$;
 
 -- ---- analytics (one row per day: used space on the volume) ----
 CREATE TABLE IF NOT EXISTS storage_history (

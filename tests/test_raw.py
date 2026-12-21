@@ -30,6 +30,7 @@ def test_raw_files_indexed_as_photos_with_previews():
     scanner.scan(c)
     # an ARW that failed as a "document" in older versions gets retried on upgrade
     c.execute("UPDATE items SET status='error', error='ai: cannot identify image file' WHERE ext='.arw'")
+    c.execute("DELETE FROM state WHERE key = 'migrated_raw_v07'")   # as if upgrading from before it
     db.init()
     assert c.execute("SELECT status FROM items WHERE ext='.arw'").fetchone()["status"] == "new"
 

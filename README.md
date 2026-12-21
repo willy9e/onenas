@@ -132,6 +132,9 @@ When a new version is pushed here, an **Update** button appears at the top of On
 Updates shows what changed and installs it. If the new version fails to build, it rolls back. You
 can also re-run `install.sh`. Versions are listed in [CHANGELOG.md](CHANGELOG.md).
 
+Installed a test version before 0.1.0 (it showed 0.2 to 0.12)? Those numbers came before a restart, so
+Settings → Updates won't offer 0.1.0 or later. Run `install.sh` once; your settings and index are kept.
+
 Running your own fork? Set `UPDATE_REPO=you/your-fork` (and `UPDATE_BRANCH` if it isn't `main`) in
 `.env` and run `docker compose up -d`. The update source can only be set there, not in the web page,
 so a signed-in session can't point the updater at someone else's code. A private repository needs a
@@ -162,7 +165,7 @@ larger than this).
 ## Development
 
 ```bash
-pip install -r app/requirements.txt pytest httpx reportlab
+pip install -r app/requirements.txt pytest httpx2 reportlab
 # needs Postgres with pgvector, plus poppler, tesseract, ghostscript, ffmpeg, librsvg
 ONENAS_TESTS=1 DATABASE_URL=postgresql://onenas:onenas@localhost:5432/onenas pytest -q tests   # wipes that database
 ```

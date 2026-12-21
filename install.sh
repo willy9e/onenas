@@ -80,6 +80,13 @@ trap 'rm -rf "$TMP"' EXIT
 fetch "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" | tar -xz --strip-components=1 -C "$TMP" \
   || die "Couldn't download OneNAS from GitHub."
 mkdir -p "$DIR"
+# Replace the code, so files removed from OneNAS don't linger. Your settings (.env), database,
+# cache, state, a docker-compose.override.yml and the updater's git folder are kept. Only done
+# in a folder that is clearly a OneNAS install, never anything else that happens to be there.
+if [ -f "$DIR/docker-compose.yml" ] && [ -d "$DIR/app" ]; then
+  find "$DIR" -mindepth 1 -maxdepth 1 ! -name .env ! -name postgres ! -name cache ! -name state \
+    ! -name .git ! -name docker-compose.override.yml ! -name backups -exec rm -rf {} +
+fi
 cp -R "$TMP/." "$DIR/"
 echo "Version: $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$DIR/app/onenas/__init__.py")"
 
