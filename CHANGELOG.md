@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-21
+
 ### Changed
 - The browser code is now TypeScript with strict type checks, split from one 3,100-line file
   into a module per page (`app/web`). The Docker image compiles it, so installing and updating
