@@ -97,6 +97,11 @@ def info(conn):
         status = json.loads(_read("update-status.json") or "null")
     except ValueError:
         status = None
+    # A finished update for another version is left over from an older install (for example one
+    # from before a reinstall): showing it next to the installed version would contradict it.
+    if isinstance(status, dict) and status.get("state") == "done" and \
+            str(status.get("tag") or "").lstrip("v") not in ("", __version__):
+        status = None
     log = (_read("update.log") or "")[-20000:]
     return {
         "current": __version__, "latest": latest,

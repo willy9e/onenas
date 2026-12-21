@@ -4,7 +4,7 @@ from conftest import ROOT, reset_db, client
 
 
 def test_update_check_and_request():
-    shutil.rmtree("/tmp/hubstate", ignore_errors=True)
+    shutil.rmtree("/tmp/onenas-state", ignore_errors=True)
     reset_db()
     from onenas import api, config, db
     from fastapi.testclient import TestClient
@@ -15,14 +15,21 @@ def test_update_check_and_request():
     assert cl.get("/api/config").json()["update_available"] is True
     r = cl.post("/api/updates/apply")
     assert r.status_code == 409 and "updater" in r.json()["detail"]          # updater not running
-    os.makedirs("/tmp/hubstate", exist_ok=True)
-    import time; open("/tmp/hubstate/updater-alive", "w").write(str(int(time.time())))
+    os.makedirs("/tmp/onenas-state", exist_ok=True)
+    import time; open("/tmp/onenas-state/updater-alive", "w").write(str(int(time.time())))
     assert cl.post("/api/updates/apply").json() == {"ok": True, "tag": "v9.9.9"}
-    req = "/tmp/hubstate/update-request.json"
+    req = "/tmp/onenas-state/update-request.json"
     assert stat.S_IMODE(os.stat(req).st_mode) == 0o600
     d = json.load(open(req))
     assert d["sha"] == "a" * 40 and d["repo"] == "willy9e/onenas" and d["branch"] == "main"
     assert cl.get("/api/updates").json()["status"]["state"] == "queued"
+    # a finished update for another version (left from an older install) isn't shown
+    from onenas import __version__
+    done = lambda tag: json.dump({"state": "done", "tag": tag, "message": "Updated"}, open("/tmp/onenas-state/update-status.json", "w"))
+    done("v0.12.0"); assert cl.get("/api/updates").json()["status"] is None
+    done("v" + __version__); assert cl.get("/api/updates").json()["status"]["state"] == "done"
+    json.dump({"state": "failed", "tag": "v9.9.9", "message": "x"}, open("/tmp/onenas-state/update-status.json", "w"))
+    assert cl.get("/api/updates").json()["status"]["state"] == "failed"     # failures still show
     # private repo without token -> friendly error
     old = config.GITHUB_API; config.GITHUB_API = "http://127.0.0.1:9"   # nothing listening
     assert cl.post("/api/updates/check").json()["check"]["ok"] is False
