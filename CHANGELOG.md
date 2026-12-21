@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-21
+
 ### New
 - Accounts for family and friends (Settings → People & sharing): their own name and password,
   either "can look" or "can look and file", optionally limited to some folders. Settings,
