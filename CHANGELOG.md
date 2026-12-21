@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-21
+
 ### New
 - Settings file (Settings → Backups): one file with your settings, filing rules, saved searches,
   Review views, properties, playlists, places in audiobooks and podcasts, and how OneNAS looks in
