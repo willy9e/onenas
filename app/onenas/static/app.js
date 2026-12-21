@@ -1082,20 +1082,51 @@ const dlRow = r => `<div class="it" data-act="open" data-id="${r.id}"><div class
   <div class="grow"><div class="name">${esc(r.title || r.name)}</div>
   <div class="path">${[r.doc_type, r.correspondent, r.amount != null ? money(r.amount) : ""].filter(Boolean).map(esc).join(" · ")}</div>
   <div class="chips" style="margin-top:6px">${dueChip(r.expires)}<span class="chip lock">${fmtDate(r.expires + "T00:00:00")}</span></div></div></div>`;
+// A month calendar of the dates found in documents. It shows even before there are any.
+function calendarHTML(events) {
+  const now = new Date(), c = S.cal || (S.cal = { y: now.getFullYear(), m: now.getMonth() });
+  const first = new Date(c.y, c.m, 1), start = new Date(c.y, c.m, 1 - first.getDay());
+  const key = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const today = key(now), by = {};
+  events.forEach(r => (by[r.expires] = by[r.expires] || []).push(r));
+  const weeks = Math.ceil((first.getDay() + new Date(c.y, c.m + 1, 0).getDate()) / 7);
+  const cells = Array.from({ length: weeks * 7 }, (_, i) => {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), k = key(d), ev = by[k] || [];
+    return `<div class="calday ${d.getMonth() !== c.m ? "out" : ""} ${k === today ? "today" : ""} ${ev.length ? "has" : ""}">
+      <span class="caln" ${k === today ? 'aria-current="date"' : ""}>${d.getDate()}</span>
+      ${ev.slice(0, 2).map(r => `<a href="javascript:void 0" class="calev ${r.days_left < 0 ? "past" : r.days_left <= 30 ? "soon" : ""}" data-act="open" data-id="${r.id}" title="${esc(r.title || r.name)}">${esc(r.title || r.name)}</a>`).join("")}
+      ${ev.length > 2 ? `<span class="calmore">+${ev.length - 2} more</span>` : ""}</div>`;
+  }).join("");
+  const wd = Array.from({ length: 7 }, (_, i) => new Date(2026, 1, i + 1).toLocaleDateString(undefined, { weekday: "short" }));  // Feb 1, 2026 is a Sunday
+  const inMonth = events.filter(r => r.expires.startsWith(`${c.y}-${String(c.m + 1).padStart(2, "0")}`)).length;
+  return `<div class="cal"><div class="calbar"><b>${first.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</b>
+      <span class="muted small">${inMonth ? `${inMonth} date${inMonth === 1 ? "" : "s"}` : "Nothing this month"}</span>
+      <span class="right row"><button class="sm" data-act="calNav" data-d="0">Today</button>
+      <button class="sm" data-act="calNav" data-d="-1" aria-label="Previous month">‹</button><button class="sm" data-act="calNav" data-d="1" aria-label="Next month">›</button></span></div>
+    <div class="calgrid">${wd.map(w => `<div class="calwd">${w}</div>`).join("")}${cells}</div></div>`;
+}
 async function viewDeadlines(params) {
   const days = Number(params.days || 120);
-  const rows = await api("/api/deadlines?days=" + days);
-  rows.forEach(r => S.byId.set(r.id, r));
+  const [rows, cal] = await Promise.all([api("/api/deadlines?days=" + days), api("/api/deadlines?days=730&past=365")]);
+  rows.forEach(r => S.byId.set(r.id, r)); cal.forEach(r => S.byId.set(r.id, r));
+  S.calEvents = cal;
   const groups = [["Ended or overdue", r => r.days_left < 0], ["Next 30 days", r => r.days_left >= 0 && r.days_left <= 30],
     ["31–90 days", r => r.days_left > 30 && r.days_left <= 90], ["Later", r => r.days_left > 90]];
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
       <select data-act="ddays" aria-label="Range">${[60, 120, 365].map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select></div>
     <p class="muted small">Lease ends, renewals, due dates and warranties found in your documents. Fix any date in the file's preview.</p>
+    <div id="calbox">${calendarHTML(cal)}</div>
     ${rows.length ? groups.map(([label, f]) => { const g = rows.filter(f); return g.length ? `<h3>${label}</h3><div class="list">${g.map(dlRow).join("")}</div>` : ""; }).join("")
-      : `<div class="empty">Nothing coming up yet. Dates appear as the AI reads your documents. On the Status page you can queue older documents for key details.</div>`}`;
+      : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents; on the Status page you can queue older documents for key details.</div>`}`;
 }
 
 // ---------------------------------------------------------------- setup wizard & settings
+// One line under each page's title in Settings
+const SET_SUB = { welcome: "What OneNAS should know about you and your files.", ai: "The local AI that reads, tags and files your documents.",
+  immich: "Show your Immich library in Photos, Videos and Map.", organize: "Where things go, and which folders to leave alone.",
+  inbox: "A drop folder, scans to searchable PDFs, and attachments from email.", alerts: "Notifications on your phone or anywhere else.",
+  connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
+  appearance: "Make OneNAS yours. Changes apply right away on this browser.", updates: "New versions of OneNAS, and how often to look for them." };
 const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 const RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
 const V = k => S.st.values[k];
@@ -1108,17 +1139,24 @@ async function viewSettings(params, rest) {
   const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
   const i = Math.max(0, steps.findIndex(s => s[0] === S.step));
   const base = wizard ? "setup" : "settings";
-  view().innerHTML = `<div class="wizard">
-    ${wizard ? `<h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>` : `<div class="toolbar"><h2 style="margin:0">Settings</h2><span class="right muted small">OneNAS v${esc(S.st.version)}</span></div>`}
-    <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${wizard && j < i ? "done" : ""}"><span class="num">${wizard && j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
-    <div class="card wz" id="wz">${WZ[S.step]()}</div>
-    <div class="row wrap" style="margin-top:12px">
+  const buttons = S.step === "appearance" ? "" : `<div class="row wrap setbtns">
       ${wizard && i > 0 ? `<button data-act="wzGo" data-to="${steps[i - 1][0]}">Back</button>` : ""}
       <span class="right row">
         ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
         ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>`
           : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
-      </span></div></div>`;
+      </span></div>`;
+  view().innerHTML = wizard ? `<div class="wizard">
+    <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
+    <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
+    <div class="card wz" id="wz">${WZ[S.step]()}</div>${buttons}</div>`
+    : `<div class="setwrap">
+    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${steps.map(([k, l]) => `<a href="#/settings/${k}" class="${k === S.step ? "on" : ""}" ${k === S.step ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st.version)}</div></nav>
+    <div class="setmain"><h2>${steps[i][1]}</h2>${SET_SUB[S.step] ? `<p class="muted setsub">${SET_SUB[S.step]}</p>` : ""}
+      <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
+  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   if (S.step === "ai" && V("ollama_url")) A.testOllama();
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
@@ -1169,7 +1207,7 @@ const WZ = {
   alerts: () => alertsHTML(),
   connect: () => connectHTML(),
   cloud: () => cloudHTML(),
-  appearance: () => `<h3 style="margin-top:0">Appearance</h3>${appearanceHTML(true)}`,
+  appearance: () => appearanceHTML(true),
   updates: () => updatesHTML(),
   done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`,
 };
@@ -1437,6 +1475,23 @@ function applyTheme() {
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if ((ls("mode") || "auto") === "auto") applyTheme(); });
 function appearanceHTML(full) {
   const mode = ls("mode") || "auto", pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), dark = document.documentElement.dataset.mode === "dark";
+  if (full) return `<div class="appear full"><div class="appear-controls">
+    <h5>Mode</h5><div class="seg">${[["light", "Light"], ["dark", "Dark"], ["auto", "System"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
+    <h5>Accent color</h5>
+    <p class="appear-note" style="margin:0 0 12px">Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud pick stays calm.</p>
+    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
+      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
+    <div class="appear-chips"><span><i style="background:${pick}"></i>You picked ${pick.toUpperCase()}</span><span><i style="background:var(--accent)"></i>OneNAS uses this</span></div>
+  </div>
+  <div class="appear-preview" aria-hidden="true"><div class="small muted" style="margin-bottom:8px">Preview</div>
+    <div class="apv">
+      <div class="apv-brand"><span class="apv-logo"></span>OneNAS</div>
+      <div class="apv-nav on">Photos<span>18k</span></div>
+      <div class="apv-nav">Review<span>12</span></div>
+      <div class="apv-card"><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">34%</span></div><div class="apv-bar"><i></i></div></div>
+      <div class="row"><button class="primary grow" tabindex="-1">Approve 8</button><button class="grow" tabindex="-1">Not now</button></div>
+      <a class="small" style="font-weight:500">View history →</a>
+    </div></div></div>`;
   return `<div class="appear">
     <h5>Mode</h5><div class="seg">${[["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
     <h5>Accent color</h5>
@@ -1593,6 +1648,12 @@ const A = {
   backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); }, 8000); }),
   rvAll: () => $$(".rvck").forEach(c => c.checked = true),
   rvTab: el => { S.rv.tab = el.dataset.v; if (S.rvh) S.rvh.offset = 0; viewReview(); },
+  calNav: el => {
+    const d = Number(el.dataset.d), now = new Date(), c = S.cal || { y: now.getFullYear(), m: now.getMonth() };
+    const t = d ? new Date(c.y, c.m + d, 1) : now;
+    S.cal = { y: t.getFullYear(), m: t.getMonth() };
+    $("#calbox").innerHTML = calendarHTML(S.calEvents || []);
+  },
   rvhMore: () => { S.rvh.offset += 100; viewReviewHistory(); },
   rvhUndoSel: () => rvhBulk({ ids: [...S.rvh.sel] }, S.rvh.sel.size, S.rvh.rows.filter(r => S.rvh.sel.has(r.id))),
   rvhUndoAll: () => rvhBulk({ filter: { status: S.rvh.status, q: S.rvh.q || "" } }, S.rvh.total, null),
@@ -1686,7 +1747,10 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => {
   if (e.target.dataset.act === "ptile") { ls("ptile", e.target.value); applyTileSize(); }
   // live while the picker is open; the swatches redraw on "change", when it closes
-  if (e.target.dataset.act === "accentPick" && HEX.test(e.target.value)) { ls("accent", e.target.value.toLowerCase()); applyTheme(); }
+  if (e.target.dataset.act === "accentPick" && HEX.test(e.target.value)) {
+    ls("accent", e.target.value.toLowerCase()); applyTheme();
+    const c = $(".appear-chips span:first-child"); if (c) c.innerHTML = `<i style="background:${e.target.value}"></i>You picked ${e.target.value.toUpperCase()}`;
+  }
 });
 document.addEventListener("change", e => {
   const el = e.target, act = el.dataset.act;
