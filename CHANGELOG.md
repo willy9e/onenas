@@ -29,6 +29,14 @@ to setup or data, MINOR for new features, PATCH for fixes.
 - Photos and Videos: a page of photos that continued the same month went outside the grid and
   showed huge, uneven thumbnails. Exact copies of a photo (and repeats across pages) show once.
 - "90%+ sure" filters kept suggestions that were exactly 90%.
+- `install.sh` replaces the code instead of copying over it, so files removed from OneNAS no longer
+  linger. Settings, the database, cache, state and a `docker-compose.override.yml` are kept.
+- Camera RAW files that failed to read are retried once after an update, not on every start.
+- The release script makes a release branch for a pull request, with the commit message
+  `vX.Y.Z: summary`.
+- Tests use `httpx2`, which Starlette now asks for.
+- Updating from Settings starts the new backup service too, and its folders are written as full
+  paths so the updater finds them on the NAS.
 
 ### Security
 - The setup page's Test buttons only send a saved key or password to the address it was saved
@@ -38,14 +46,6 @@ to setup or data, MINOR for new features, PATCH for fixes.
   name, and only imports mail your provider verified (DMARC, or DKIM/SPF for that domain). A
   look-alike name or a forged From line no longer gets attachments in.
 - OneNAS won't start with the example database password from `.env.example`.
-
-### Fixes
-- `install.sh` replaces the code instead of copying over it, so files removed from OneNAS no longer
-  linger. Settings, the database, cache, state and a `docker-compose.override.yml` are kept.
-- Camera RAW files that failed to read are retried once after an update, not on every start.
-- The release script makes a release branch for a pull request, with the commit message
-  `vX.Y.Z: summary`.
-- Tests use `httpx2`, which Starlette now asks for.
 
 ## 0.1.0 - 2026-12-20
 First public release.
