@@ -1,6 +1,7 @@
 import type { Actions, Config, SavedSearch } from "./types";
 import "./analytics";
 import "./ask";
+import "./bank";
 import "./browse";
 import "./connections";
 import "./deadlines";
@@ -13,6 +14,7 @@ import "./palette";
 import "./photos";
 import "./properties";
 import "./rename";
+import "./safety";
 import "./review";
 import "./scan";
 import "./search";

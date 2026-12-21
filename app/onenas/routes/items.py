@@ -32,6 +32,8 @@ def item(item_id: int):
             "SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'",
             (item_id,)).fetchone()
         _live_pairs(c, [row])
+        row["versions"] = c.execute("SELECT count(*) AS n FROM file_versions WHERE item_id = %s", (item_id,)).fetchone()["n"]
+        row["damaged"] = bool(c.execute("SELECT 1 FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (item_id,)).fetchone())
     row["has_thumb"] = thumbs.can_thumb(row)
     return row
 

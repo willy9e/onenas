@@ -5,6 +5,22 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Bank: transactions from your bank's exports on the NAS (OFX, QFX, QBO, or the bank's CSV),
+  tagged to a property and a Schedule E line and paired with their receipts. OneNAS tags what it
+  can: a payee you tagged before (tagging one payment tags the payee's others), an account that's
+  all one property's, or a property's street address in the payee or memo. It pairs a payment with
+  a receipt of the same amount from a few days before. "No receipt" lists money out for a property
+  without one. Each property's page shows its year from the bank next to the one from documents,
+  with a spreadsheet for your accountant.
+- Bit-rot check: every file is re-read every 30 days, slowly, and compared with how it was when
+  OneNAS first read it. A file whose contents changed while its size and date didn't was damaged
+  (a failing disk, cable or memory). It's reported on Status and Home and as an alert, with the
+  good copy offered back when OneNAS kept one.
+- Earlier versions of documents: a copy of each version of PDFs and Office documents (up to
+  25 MB; the newest 10 per file) in `.onenas-versions` on your NAS folder, stored once per
+  content. Open or put back a version from the file's details. Settings → Backups.
+
 ## 0.11.1 - 2026-12-21
 
 ### Fixed

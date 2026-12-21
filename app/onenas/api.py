@@ -17,6 +17,7 @@ from . import (
     ask,
     auth,
     backups,
+    bank,
     capture,
     config,
     configbackup,
@@ -24,6 +25,7 @@ from . import (
     db,
     files,
     health,
+    integrity,
     inventory,
     locked,
     music,
@@ -39,6 +41,7 @@ from . import (
     taxes,
     units,
     updates,
+    versions,
 )
 from .routes import duplicates, filing_rules, items, photos, review, search, status
 
@@ -51,6 +54,7 @@ async def lifespan(app):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
         files.start()                        # empty the Trash of old things
+        versions.start()                     # keep earlier versions of documents
     yield
 
 
@@ -82,6 +86,9 @@ app.include_router(taxes.router)
 app.include_router(units.router)
 app.include_router(inventory.router)
 app.include_router(similar.router)
+app.include_router(bank.router)
+app.include_router(integrity.router)
+app.include_router(versions.router)
 app.include_router(status.router)
 app.include_router(search.router)
 app.include_router(items.router)

@@ -201,6 +201,10 @@ NOTIFY_URL = env("NOTIFY_URL", "")                  # ntfy topic URL (https://nt
 NOTIFY_TOKEN = env("NOTIFY_TOKEN", "")              # ntfy access token / Pushover app token / Telegram bot token
 NOTIFY_USER = env("NOTIFY_USER", "")                # Pushover user key / Telegram chat id
 NOTIFY_EVENTS = _list("NOTIFY_EVENTS", "due,backup,disk,review,update,signin")
+INTEGRITY_DAYS = int(env("INTEGRITY_DAYS", "30") or 30)       # re-check each file's contents this often; 0 = never
+VERSIONS = env("VERSIONS", "true").lower() not in ("0", "false", "no", "off")   # keep earlier versions of documents
+VERSIONS_KEEP = int(env("VERSIONS_KEEP", "10") or 10)          # versions kept per file
+VERSIONS_MAX_MB = int(env("VERSIONS_MAX_MB", "25") or 25)      # bigger documents aren't versioned
 NOTIFY_DIGEST_HOUR = int(env("NOTIFY_DIGEST_HOUR", "8"))
 NOTIFY_DUE_DAYS = int(env("NOTIFY_DUE_DAYS", "7"))
 # Speech to text: any OpenAI-compatible server (speaches, whisper.cpp server, LocalAI, OpenAI)
@@ -345,6 +349,10 @@ SETTINGS = {
     "photo_captions": ("PHOTO_CAPTIONS", _bool, False),
     "cloud_interval_hours": ("CLOUD_INTERVAL_HOURS", lambda v: max(1, min(168, int(v))), False),
     "mail_interval_min": ("MAIL_INTERVAL_MIN", lambda v: max(2, int(v)), False),
+    "integrity_days": ("INTEGRITY_DAYS", lambda v: max(0, min(365, int(v if v not in (None, "") else 30))), False),
+    "versions": ("VERSIONS", _bool, False),
+    "versions_keep": ("VERSIONS_KEEP", lambda v: max(1, min(100, int(v or 10))), False),
+    "versions_max_mb": ("VERSIONS_MAX_MB", lambda v: max(1, min(500, int(v or 25))), False),
 }
 AUTH: dict[str, Any] = {"hash": None, "secret": None, "totp": None, "recovery": []}
 SETUP_DONE = False

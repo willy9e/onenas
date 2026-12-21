@@ -118,6 +118,15 @@ def alerts(conn):
                 what = "is failing" if d["status"] == "fail" else "needs attention"
                 out.append((f"Drive {what}: {d['name']}", "; ".join(d["notes"])[:300] or "See Status for details.",
                             "#/status", "disk", "high" if d["status"] == "fail" else "default"))
+    if "disk" in ev:
+        from . import integrity
+        seen = int(db.get_state(conn, "integrity_alerted") or 0)
+        new = integrity.new_issues(conn, seen)
+        if new:
+            db.set_state(conn, "integrity_alerted", str(new[-1]["id"]))
+            what = new[0]["path"] if len(new) == 1 else f"{len(new)} files, starting with {new[0]['path']}"
+            out.append(("A file changed by itself", f"{what} changed without being saved (same size and date). "
+                        "That's a sign of a failing disk or memory. See Status.", "#/status", "disk", "high"))
     if "backup" in ev:
         from . import backups
         v = backups.info().get("verify")

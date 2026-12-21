@@ -1,6 +1,6 @@
 import type { Due } from "./api-types";
 import { $, ls } from "./dom";
-import type { Account, ActivityRow, Backups, ChatMsg, Config, ConfigPlan, DriveHealth, DupeGroup, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry, Unit } from "./types";
+import type { Account, ActivityRow, Backups, ChatMsg, VersionsSummary, Config, ConfigPlan, DriveHealth, DupeGroup, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry, Unit } from "./types";
 
 // Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
 
@@ -74,6 +74,7 @@ export interface State {
   updLogOpen?: boolean;
   conn?: ConnectionsState;
   bk?: Backups | null;
+  verSum?: VersionsSummary | null;
   hl?: DriveHealth | null;
   photoList: Photo[];
   chat: ChatMsg[];

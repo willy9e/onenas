@@ -1,3 +1,5 @@
+import { safetyHTML } from "./safety";
+import type { VersionsSummary } from "./api-types";
 import type { ActivityState, ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
 import type { SecretSetting, SettingKey, SettingValues } from "./settings-types";
 import type { Account, Actions, Backups, DriveHealth, ModelPull, Params, Rule, SettingsState, Share, TestResult } from "./types";
@@ -25,18 +27,19 @@ export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
   ["people", "People & sharing", ["accounts", "links"]],
-  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "cfgfile"]]];
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "safety", "cfgfile"]]];
 
 export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
-  backups: "OneNAS's own backups and the health of your drives.",
+  backups: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
   security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
   people: "Accounts for family or friends, and links that share a file or folder with anyone." };
 
-export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
 
 SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
+SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
 
 export const groupOf = (k: string) => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 
@@ -98,6 +101,7 @@ export async function viewSettingsGroup(rest?: string) {
   if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
   if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
   if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
+  if (parts.includes("safety")) loads.push(api<VersionsSummary>("/api/versions").then(v => { S.verSum = v; }).catch(() => { S.verSum = null; }));
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
   const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);
@@ -205,6 +209,7 @@ export const WZ: Record<string, () => string> = {
   },
   backups: () => `${S.bk ? backupCard(S.bk) : '<div class="card muted small">Backups aren\'t reachable right now.</div>'}${S.hl ? drivesCard(S.hl) : ""}
     <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
+  safety: () => safetyHTML(S.verSum ?? null),
   cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
     <div class="card" style="padding:16px">
       <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>

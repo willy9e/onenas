@@ -1,5 +1,7 @@
 import type { Action, ActEl, Actions } from "./types";
 import { actions as itemsActions } from "./items";
+import { actions as bankActions } from "./bank";
+import { actions as safetyActions } from "./safety";
 import { actions as searchActions } from "./search";
 import { actions as browseActions } from "./browse";
 import { actions as trashActions } from "./trash";
@@ -112,7 +114,7 @@ document.addEventListener("keydown", e => {
 
 // What this page's buttons and links do (see events.ts)
 export const A = {
-  ...itemsActions, ...searchActions, ...browseActions, ...trashActions, ...inventoryActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...propertiesActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
+  ...itemsActions, ...bankActions, ...safetyActions, ...searchActions, ...browseActions, ...trashActions, ...inventoryActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...propertiesActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
   closePv: () => closePreview(),
   // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
   copyText: el => {
