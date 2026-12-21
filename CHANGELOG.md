@@ -5,6 +5,11 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- PDFs show in the preview drawer again. The clickjacking guard from 0.1.0 stopped every page,
+  even OneNAS's own, from showing files in a frame, so the drawer's PDF stayed blank. Files can
+  now be framed by OneNAS itself; other websites still can't.
+
 ## 0.7.0 - 2026-12-21
 
 ### New
