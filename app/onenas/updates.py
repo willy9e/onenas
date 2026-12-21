@@ -53,6 +53,20 @@ def changelog_since(repo, ref, current):
     return "\n\n".join(out)[:8000]
 
 
+def due(conn, now=None):
+    """Whether the automatic check should run: never when it's off, else once per period since the
+    last check (kept in the database, so restarts don't check again early)."""
+    every = config.UPDATE_EVERY.get(config.UPDATE_CHECK)
+    if not every:
+        return False
+    last = db.get_state(conn, "update_checked")
+    try:
+        last = datetime.fromisoformat(last).timestamp() if last else 0
+    except ValueError:
+        last = 0
+    return (now if now is not None else time.time()) - last >= every
+
+
 def check(conn):
     """A release is a commit on the update branch whose app/onenas/__init__.py has a higher version."""
     repo, branch = config.UPDATE_REPO, config.UPDATE_BRANCH

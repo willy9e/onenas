@@ -5,6 +5,16 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Coming up starts with a month calendar, shown even before any dates are found. Dates sit on
+  their day (overdue ones struck through, ones within 30 days in amber); click one to open the file.
+  Today, ‹ and › move between months.
+- Settings has a side menu (the same sections, in the same order) with a title and a line about
+  each page. Appearance shows a live preview of your mode and accent color.
+- Settings → Updates: look for new versions once a day (the default), once a week, once a month,
+  or never, instead of every 6 hours. The time is counted from the last check, so restarts don't
+  check early. A saved "Yes" becomes once a day.
+
 ## 0.3.0 - 2026-12-21
 
 ### New

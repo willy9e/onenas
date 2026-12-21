@@ -130,7 +130,9 @@ read-only access to your files), `intake` (inbox, email, searchable PDFs, cloud 
 
 When a new version is pushed here, an **Update** button appears at the top of OneNAS. Settings →
 Updates shows what changed and installs it. If the new version fails to build, it rolls back. You
-can also re-run `install.sh`. Versions are listed in [CHANGELOG.md](CHANGELOG.md).
+can also re-run `install.sh`. Versions are listed in [CHANGELOG.md](CHANGELOG.md). OneNAS looks for a
+new version once a day by default; Settings → Updates can make that once a week, once a month or
+never. It only tells you; nothing installs until you click Update.
 
 Installed a test version before 0.1.0 (it showed 0.2 to 0.12)? Those numbers came before a restart, so
 Settings → Updates won't offer 0.1.0 or later. Run `install.sh` once; your settings and index are kept.
