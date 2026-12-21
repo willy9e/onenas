@@ -201,8 +201,9 @@ The tests use fake Tika, Ollama, Immich, GitHub, IMAP and speech-to-text servers
 offline. CI runs them on every push. The app is FastAPI + psycopg on the back end, and plain
 JavaScript with no build step on the front end (`app/onenas/static`). The map uses
 [Leaflet](https://leafletjs.com) (BSD-2) and Leaflet.markercluster (MIT), bundled in
-`app/onenas/static/vendor`. Map tiles © OpenStreetMap contributors.
+`app/onenas/static/vendor`. Map tiles © OpenStreetMap contributors. The
+[Inter](https://rsms.me/inter/) typeface (SIL Open Font License 1.1) is bundled in `app/onenas/static/fonts`.
 
 ## License
 
-[MIT](LICENSE). Bundled Leaflet (BSD-2-Clause) and Leaflet.markercluster (MIT) keep their own licenses.
+[MIT](LICENSE). Bundled Leaflet (BSD-2-Clause), Leaflet.markercluster (MIT) and Inter (OFL-1.1) keep their own licenses.

@@ -5,6 +5,14 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- A new look: quiet neutral surfaces, the page on a raised panel beside the sidebar, the Inter
+  typeface (bundled, nothing loads from the internet), softer buttons, fields and focus rings, in
+  light and dark. Everything is where it was.
+- Settings has an Appearance page (also under the palette button): System, Light or Dark, and an
+  accent color. Pick a preset or any color at all; OneNAS keeps its brightness and strength in a
+  range that reads well in both modes. A theme picked before 0.3.0 carries over as its color.
+
 ## 0.2.1 - 2026-12-21
 
 ### New

@@ -5,11 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in · OneNAS</title>
 <script>
-(function () {  // apply the saved theme before the page paints (no flash)
-  var d = document.documentElement, t = "forest", m = "auto";
-  try { t = localStorage.getItem("onenas.theme") || localStorage.getItem("hub.theme") || t; m = localStorage.getItem("onenas.mode") || localStorage.getItem("hub.mode") || m; } catch (e) {}
+(function () {  // apply the saved mode and accent before the page paints (no flash); app.js keeps them up to date
+  var d = document.documentElement, m = "auto", a = null;
+  try { m = localStorage.getItem("onenas.mode") || localStorage.getItem("hub.mode") || m; a = JSON.parse(localStorage.getItem("onenas.accentCss") || "null"); } catch (e) {}
   if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  d.dataset.theme = t; d.dataset.mode = m;
+  d.dataset.mode = m;
+  if (a && /^#[0-9a-f]{6}$/i.test(a[m] || "")) { d.style.setProperty("--accent", a[m]); d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff"); }
+  else if (m === "dark") { d.style.setProperty("--accent", "#a2b2fd"); d.style.setProperty("--accent-ink", "#0d0d0f"); }
 })();
 </script>
 <link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
@@ -20,8 +22,8 @@
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<div class="modal-bg" style="background:transparent">
-  <form class="modal" id="f" style="max-width:400px" novalidate>
+<div class="modal-bg" style="background:transparent;backdrop-filter:none">
+  <form class="modal" id="f" style="max-width:400px;padding:28px;box-shadow:var(--ring),var(--shadow)" novalidate>
     <div class="brand" style="padding:0 0 12px"><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect x="4" y="4" width="56" height="56" rx="15"/><path d="M15 19c9 0 12 13 21 13M15 32h21M15 45c9 0 12-13 21-13"/><circle cx="44" cy="32" r="7"/></svg><span>OneNAS</span></div>
     <div id="create" hidden>
       <h2>Create your password</h2>
