@@ -3,6 +3,7 @@ import type { PaletteEntry, PaletteState, UpdateState } from "./state";
 import { refreshAppearance } from "./appearance";
 import { sendAsk } from "./ask";
 import { $, $$, api, esc, guard, icon, ls, toast } from "./dom";
+import { extraPalette } from "./extras";
 import { A } from "./events";
 import { openPreview } from "./preview";
 import { openRename } from "./rename";
@@ -19,7 +20,6 @@ export const ACTIONS: [label: string, icon: string, run: () => unknown, when?: (
   ["Look for new files now", "bolt", () => A.scan()],
   ["Switch to dark mode", "bolt", () => { ls("mode", "dark"); refreshAppearance(); }, () => document.documentElement.dataset.mode !== "dark"],
   ["Switch to light mode", "bolt", () => { ls("mode", "light"); refreshAppearance(); }, () => document.documentElement.dataset.mode === "dark"],
-  ["Add a property", "house", () => go("properties", { add: 1 })],
   ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse")],
   ["Review history (undo)", "history", () => { S.rv = { ...S.rv, tab: "history" }; go("review"); }],
 ];
@@ -33,6 +33,7 @@ export function paletteItems(q: string): PaletteEntry[] {
     if (parts.length > 1) parts.forEach(p => has(`settings ${STEP_LABEL[p]}`) && !has(`settings ${gl}`) && out.push({ label: `Settings › ${gl} › ${STEP_LABEL[p]}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, p) }));
   });
   ACTIONS.forEach(([l, ic, run, when]) => (!when || when()) && has(l) && out.push({ label: l, hint: "Action", ic, run }));
+  extraPalette().forEach(([l, ic, run]) => has(l) && out.push({ label: l, hint: "Action", ic, run }));
   if (t) {
     out.push({ label: `Search files for “${q.trim()}”`, hint: "Search", ic: "search", run: () => go("search", { q: q.trim() }) });
     out.push({ label: `Ask: ${q.trim()}`, hint: "Ask", ic: "ask", run: () => { go("ask"); setTimeout(() => sendAsk(q.trim()), 50); } });

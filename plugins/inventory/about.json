@@ -1,0 +1,6 @@
+{
+  "name": "Home inventory",
+  "icon": "box",
+  "summary": "What you own, with receipts, photos and serial numbers, for an insurance claim.",
+  "description": "List what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with “Add to inventory”. Warranties ending show in Coming up."
+}

@@ -1,24 +1,28 @@
 import { integrityHomeRow } from "./safety";
 import { dueAct } from "./deadlines";
 import type { Due, Integrity } from "./api-types";
-import type { Actions, DriveHealth, Property, SearchResult, Sidebar, SuggestionGroups } from "./types";
+import type { Actions, DriveHealth, SearchResult, Sidebar, SuggestionGroups } from "./types";
+import { extraHome } from "./extras";
 import { api, esc, fmtBytes, icon } from "./dom";
-import { dueChip, money, thumbHTML } from "./items";
+import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
 import { renderNav } from "./router";
 import { S, view } from "./state";
 
+/** A card on Home (extras use it for theirs) */
+export const homeCard = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
+
 export async function viewHome() {
-  const [side, g, due, recent, props, health] = await Promise.all([api<Sidebar>("/api/sidebar").catch(() => null), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
+  const [side, g, due, recent, extraCards, health] = await Promise.all([api<Sidebar>("/api/sidebar").catch(() => null), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
     api<Due[]>("/api/deadlines?days=60&past=0").catch((): Due[] => []), api<SearchResult>("/api/search?sort=newest&limit=12").catch((): Pick<SearchResult, "results"> => ({ results: [] })),
-    api<Property[]>("/api/properties").catch((): Property[] => []), api<DriveHealth>("/api/drives").catch(() => null)]);
+    extraHome(), api<DriveHealth>("/api/drives").catch(() => null)]);
   const ig = await api<Integrity>("/api/integrity").catch(() => null);
   S.pending = g.total; renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
   const drives = health && health.drives || [], badDrives = drives.filter(d => d.status !== "ok");
   const b = side && side.backup;
-  const card = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
+  const card = homeCard;
   view().innerHTML = `<div class="home"><div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>
     <div class="hgrid">
     ${card("Review", "#/review", g.total ? `<div class="hbig">${g.total.toLocaleString()}<span>filing suggestion${g.total === 1 ? "" : "s"} waiting</span></div>
@@ -33,7 +37,7 @@ export async function viewHome() {
           : health && health.note ? `<div class="hrow muted small">${icon("drive")}<span class="grow">${esc(health.note)}</span></div>` : ""}
         ${integrityHomeRow(ig)}
       </div>`, badDrives.length || ig?.issues.length ? "warn" : "")}
-    ${props.length ? card("Properties", "#/properties", `<div class="hlist">${props.slice(0, 4).map(p => `<a href="#/properties/${p.id}"><span class="grow">${esc(p.name)}</span><span class="muted small">${(p.n ?? 0).toLocaleString()} docs${p.year_total ? ` · ${money(p.year_total)} in ${p.year}` : ""}</span></a>`).join("")}</div>`) : ""}
+    ${extraCards}
     </div>
     <section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
       ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`

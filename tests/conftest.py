@@ -14,6 +14,7 @@ os.environ.update(
     ONENAS_CHECK_RESPONSES="1",     # check every API reply against app/onenas/schemas.py
     NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
     GITHUB_API="http://127.0.0.1:8777", STATE_DIR="/tmp/onenas-state", UPDATE_REPO="willy9e/onenas",
+    EXTRAS_DIR="/tmp/onenas-extras", ONENAS_EXTRAS_SRC=os.path.join(ROOT, "plugins"),   # extras from this checkout
 )
 sys.path.insert(0, os.path.join(ROOT, "app"))
 
@@ -34,6 +35,7 @@ LIVE = "cccccccc-0000-4000-8000-000000000003"   # a Live Photo's hidden video ha
 SEARCHES = []       # bodies sent to the fake Immich metadata search
 IMMICH_OLD = False  # True: act like an Immich that refuses the "visibility" field
 SOON = (date.today() + timedelta(days=12)).isoformat()
+GH_EXTRAS = {"tag": True, "tamper": "", "index_version": ""}   # the fake GitHub: whether v<version> is tagged; a file to corrupt
 
 
 def classify_reply(prompt):
@@ -74,6 +76,23 @@ class Fake(BaseHTTPRequestHandler):
         self._send([{"Content-Type": "text/plain", "X-TIKA:content": body[:2000]}])
 
     def do_GET(self):
+        if self.path.startswith("/repos/willy9e/onenas/contents/plugins/"):     # extras, as GitHub serves them
+            from urllib.parse import parse_qs, urlsplit
+            u = urlsplit(self.path)
+            ref = parse_qs(u.query).get("ref", [""])[0]
+            sys.path.insert(0, os.path.join(ROOT, "app"))
+            from onenas import __version__
+            ok = ref == "a" * 40 or (GH_EXTRAS["tag"] and ref == f"v{__version__}")
+            rel = u.path.split("/contents/plugins/", 1)[1]
+            full = os.path.realpath(os.path.join(ROOT, "plugins", rel))
+            if not ok or not full.startswith(os.path.join(ROOT, "plugins") + os.sep) or not os.path.isfile(full):
+                return self._send({"message": "Not Found"}, code=404)
+            body = open(full, "rb").read()
+            if GH_EXTRAS["index_version"] and rel == "index.json":
+                body = json.dumps({**json.loads(body), "version": GH_EXTRAS["index_version"]}).encode()
+            if GH_EXTRAS["tamper"] and rel.endswith(GH_EXTRAS["tamper"]):
+                body += b"\n// changed"
+            return self._send(body, "application/octet-stream")
         if self.path.startswith("/repos/willy9e/onenas/commits/main"):
             return self._send({"sha": "a" * 40})
         if self.path.startswith("/repos/willy9e/onenas/contents/app/onenas/__init__.py"):
@@ -170,14 +189,28 @@ def reset_db():
     import psycopg
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as pc:
         pc.execute("DROP TABLE IF EXISTS moves, suggestions, rules, saved_searches, state, settings, intake_seen, mail_imports, conversions, storage_history, photo_captions, notify_log, sessions, properties, activity, playlists, playlist_items, play_positions, shares, passkeys, users, units, inventory, bank_files, bank_txns, bank_payees, bank_accounts, integrity_issues, file_versions, items CASCADE")
+    if "onenas.extras" in sys.modules:          # the list of added extras lived in the tables just dropped
+        sys.modules["onenas.extras"]._cache = (0.0, {})
 
 
 TEST_PASSWORD = "Correct-Horse-42-Battery"
 
 
-def client():
+ALL_EXTRAS = ("rentals", "taxes", "inventory")
+
+
+def add_extras(names=ALL_EXTRAS):
+    """Add extras from this checkout's plugins/ (after db.init())."""
+    from onenas import db, extras
+    with db.connect() as c:
+        for xid in names:
+            extras.install(c, xid)
+
+
+def client(extras=ALL_EXTRAS):
     """A TestClient signed in with TEST_PASSWORD. Creates the password on a fresh database
-    (OneNAS always needs one now), or signs in if it's already set."""
+    (OneNAS always needs one now), or signs in if it's already set. The extras named are added
+    (from this checkout's plugins/), the way an owner adds them in Settings → Extras."""
     from fastapi.testclient import TestClient
     from onenas import api, auth, config, db
     db.init()
@@ -192,6 +225,7 @@ def client():
     else:
         r = cl.post("/api/login", json={"password": TEST_PASSWORD})
     assert r.status_code == 200, r.text
+    add_extras(extras)
     return cl
 
 

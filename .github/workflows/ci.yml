@@ -22,12 +22,16 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Type check (strict)
         run: npx tsc --noEmit -p .
+      - name: Type check the extras (plugins/*/web)
+        run: npx tsc --noEmit -p tsconfig.extras.json
       - name: No any, no ts-nocheck
-        run: "! grep -rnE ':\\s*any\\b|as any\\b|<any>|@ts-nocheck|@ts-ignore' src/"
+        run: "! grep -rnE ':\\s*any\\b|as any\\b|<any>|@ts-nocheck|@ts-ignore' src/ ../../plugins/*/web/"
       - name: Build
         run: node build.mjs
       - name: The built files parse
-        run: for f in ../onenas/static/app.js ../onenas/static/login.js ../onenas/static/theme.js; do node --check "$f"; done
+        run: for f in ../onenas/static/app.js ../onenas/static/login.js ../onenas/static/theme.js ../../plugins/*/web.js; do node --check "$f"; done
+      - name: The extras' web.js in the repo is what their source builds (a NAS downloads that file)
+        run: git diff --exit-code -- ../../plugins
 
   test:
     runs-on: ubuntu-latest
@@ -64,6 +68,8 @@ jobs:
           sh -n updater/updater.sh
           sh -n backup/backup.sh
           sh -n health/health.sh
+      - name: The extras' lists (extra.json, index.json) match their files
+        run: python scripts/build_extras.py --check
       - name: Tests
         env:
           DATABASE_URL: postgresql://onenas:onenas@localhost:5432/onenas
@@ -83,3 +89,18 @@ jobs:
       - name: Images in docker-compose.yml exist
         run: |
           for img in $(sed -n 's/^ *image: *//p' docker-compose.yml); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done
+
+  tag:
+    # Each version gets its tag on main, so a NAS downloads extras from exactly its own version
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [web, test, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+      - name: Tag v<version> if it isn't yet
+        run: |
+          V=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' app/onenas/__init__.py)
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then echo "v$V is tagged"; exit 0; fi
+          git tag "v$V" && git push origin "v$V"

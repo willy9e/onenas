@@ -4,17 +4,17 @@ import { $, api, esc, fmtDate, icon } from "./dom";
 import { dueChip, money, thumbHTML } from "./items";
 import { S, view } from "./state";
 
-/** A Coming up entry, or a dated document (a property's page lists those the same way) */
+/** A Coming up entry, or a dated document (extras list theirs the same way) */
 export type DueRow = Pick<Item, "title" | "name" | "correspondent" | "amount" | "expires" | "kind" | "ext"> & {
-  id: number | null; source?: Due["source"]; property_id?: number; label?: string; warn_days?: number; days_left?: number;
+  id: number | null; source?: Due["source"]; link?: string; icon?: string; label?: string; warn_days?: number; days_left?: number;
 };
 
-/** Where a Coming up entry goes when clicked: its file, or (a warranty or lease, which aren't files) its page */
-export const dueAct = (r: DueRow) => r.id ? `data-act="open" data-id="${r.id}"` : r.source === "lease" ? `data-act="goto" data-to="#/properties/${r.property_id}"` : `data-act="goto" data-to="#/inventory"`;
+/** Where a Coming up entry goes when clicked: its file, or (an extra's entry, like a warranty or a lease) its link */
+export const dueAct = (r: DueRow) => r.id ? `data-act="open" data-id="${r.id}"` : `data-act="goto" data-to="${esc(r.link || "#/deadlines")}"`;
 
 export const dlRow = (r: DueRow) => {
   const act = dueAct(r);
-  const tn = r.id ? thumbHTML({ ...r, id: r.id }) : `<span class="tnicon">${icon(r.source === "lease" ? "house" : "box")}</span>`;
+  const tn = r.id ? thumbHTML({ ...r, id: r.id }) : `<span class="tnicon">${icon(r.icon || "cal")}</span>`;
   return `<div class="it" ${act}><div class="tn">${tn}</div>
   <div class="grow"><div class="name">${esc(r.title || r.name)}</div>
   <div class="path">${[r.label, r.correspondent, r.amount != null ? money(r.amount) : ""].filter(Boolean).map(esc).join(" · ")}</div>

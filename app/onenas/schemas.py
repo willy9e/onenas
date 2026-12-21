@@ -81,13 +81,13 @@ class Item(_ItemFields):
 
 
 class Due(_ItemFields):
-    """A dated thing in Coming up: a document's date, a warranty or a lease ending.
-    Warranties and leases aren't files, so their id is null (open them by inventory_id or property_id)."""
+    """A dated thing in Coming up: a document's date, or one from an extra (a warranty or a lease ending).
+    Those aren't files, so their id is null; they open at their link."""
     id: int | None
     name: str
     path: str
     expires: ISODate
-    source: Literal["document", "inventory", "lease"]
+    source: str                         # "document", or the extra's kind ("inventory", "lease")
     what: str
     label: str
     warn_days: int
@@ -96,6 +96,8 @@ class Due(_ItemFields):
     unit_id: NotRequired[int]
     property_id: NotRequired[int]
     file_id: NotRequired[int | None]
+    link: NotRequired[str]             # where an extra's entry opens (#/inventory)
+    icon: NotRequired[str]
 
 
 class Copy(TypedDict):
@@ -618,68 +620,6 @@ class Analytics(TypedDict):
     groups: list[str]
 
 
-# ---------------------------------------------------------------- properties
-class Property(TypedDict):
-    id: int
-    name: str
-    address: str | None
-    folders: list[str]
-    keywords: list[str]
-    created_at: NotRequired[ISOTime]
-    # the list adds what it found
-    n: NotRequired[int]
-    year_total: NotRequired[float]
-    next_date: NotRequired[ISODate | None]
-    year: NotRequired[int]
-
-
-class PropertyYear(TypedDict):
-    year: int
-    n: int
-    total: float
-    by: dict[str, float]
-
-
-class PropertyBucket(TypedDict):
-    key: str
-    label: str
-    n: int
-    total: float
-    items: list[Item]
-
-
-class PropertyDetail(TypedDict):
-    """A property's documents for a year, sorted into buckets."""
-    property: Property
-    year: int | None
-    years: list[PropertyYear]
-    buckets: list[PropertyBucket]
-    upcoming: list[Item]
-    total: int
-    labels: dict[str, str]
-
-
-class ReportLine(TypedDict):
-    line: str
-    label: str
-    kind: Literal["income", "expense"]
-    total: float
-    items: list[Item]
-
-
-class PropertyReport(TypedDict):
-    """A property's year by Schedule E line."""
-    property: Property
-    year: int
-    lines: list[ReportLine]
-    income: float
-    expenses: float
-    net: float
-    no_amount: list[Item]
-    unsorted: list[Item]
-    documents: int
-
-
 # ---------------------------------------------------------------- music
 class Playlist(TypedDict):
     id: int
@@ -715,96 +655,6 @@ class Artist(TypedDict):
     n: int
     albums: int
     cover: int | None
-
-
-# ---------------------------------------------------------------- bank transactions
-class BankTxn(TypedDict):
-    """A transaction from a bank export. Money out is negative."""
-    id: int
-    account: str
-    posted: ISODate
-    amount: float
-    payee: str
-    memo: str
-    property_id: int | None
-    property: str | None
-    line: str | None                # a Schedule E line, or "personal" / "transfer"
-    line_label: str | None
-    tagged_by: Literal["auto", "you"] | None
-    receipt_id: int | None
-    receipt_by: Literal["auto", "you"] | None
-    receipt: str | None
-    no_receipt: bool
-    needs_receipt: bool
-    file_id: int | None             # the export it came from
-
-
-class BankAccount(TypedDict):
-    account: str
-    n: int
-    first: ISODate
-    last: ISODate
-    property_id: int | None
-
-
-class BankLine(TypedDict):
-    line: str
-    label: str
-    kind: Literal["income", "expense", "skip"]
-
-
-class BankCounts(TypedDict):
-    all: int
-    untagged: int
-    receipt: int
-
-
-class BankList(TypedDict):
-    rows: list[BankTxn]
-    total: int
-    counts: BankCounts
-    accounts: list[BankAccount]
-    lines: list[BankLine]
-    files: int
-
-
-class BankUpdate(TypedDict):
-    txn: BankTxn
-    also: int                       # other transactions of the same payee tagged with it
-
-
-class ReceiptCandidate(TypedDict):
-    id: int
-    path: str
-    name: str
-    title: str | None
-    correspondent: str | None
-    amount: float
-    doc_date: ISODate
-    ext: str | None
-    kind: str | None
-    score: int
-
-
-class BankReportLine(TypedDict):
-    line: str
-    label: str
-    kind: Literal["income", "expense"]
-    total: float
-    txns: list[BankTxn]
-
-
-class BankReport(TypedDict):
-    """A property's year by Schedule E line, from its bank transactions."""
-    property: Property
-    year: int
-    lines: list[BankReportLine]
-    income: float
-    expenses: float
-    net: float
-    untagged: list[BankTxn]
-    missing_receipts: list[BankTxn]
-    txns: int
 
 
 # ---------------------------------------------------------------- bit-rot check and versions
@@ -848,6 +698,25 @@ class VersionsSummary(TypedDict):
 
 # ---------------------------------------------------------------- the browser's own route table
 # (method, path as the route declares it) -> what it sends back
+# ---------------------------------------------------------------- extras
+class ExtraInfo(TypedDict):
+    """An extra you can add (Settings → Extras), and whether it's here."""
+    id: str
+    name: str
+    summary: str
+    description: str
+    icon: str
+    installed: bool
+    running: bool
+    problem: str
+
+
+class Extras(TypedDict):
+    extras: list[ExtraInfo]
+    error: str                       # why the list couldn't be fetched (offline), or ""
+    pending: list[str]               # extras for data already here that couldn't be added yet
+
+
 ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/search"): SearchResult,
     ("GET", "/api/facets"): Facets,
@@ -874,9 +743,6 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/drives"): DriveHealth,
     ("POST", "/api/setup/test"): TestResult,
     ("GET", "/api/analytics"): Analytics,
-    ("GET", "/api/properties"): list[Property],
-    ("GET", "/api/properties/{pid}"): PropertyDetail,
-    ("GET", "/api/properties/{pid}/report"): PropertyReport,
     ("GET", "/api/music/playlists"): list[Playlist],
     ("GET", "/api/music/playlists/{pid}"): PlaylistDetail,
     ("GET", "/api/music/albums"): Albums,
@@ -885,11 +751,10 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/music/tracks"): list[Item],
     ("GET", "/api/music/continue"): list[Item],
     ("GET", "/api/deadlines"): list[Due],
-    ("GET", "/api/bank"): BankList,
-    ("POST", "/api/bank/{tid}"): BankUpdate,
-    ("GET", "/api/bank/{tid}/receipts"): list[ReceiptCandidate],
-    ("GET", "/api/bank/report"): BankReport,
     ("GET", "/api/integrity"): Integrity,
     ("GET", "/api/items/{item_id}/versions"): list[FileVersion],
     ("GET", "/api/versions"): VersionsSummary,
+    ("GET", "/api/extras"): Extras,
+    ("POST", "/api/extras/{xid}"): Extras,
+    ("DELETE", "/api/extras/{xid}"): Extras,
 }

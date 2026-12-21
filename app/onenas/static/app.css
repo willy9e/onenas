@@ -639,3 +639,10 @@ pre.yaml{font:11.5px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);borde
 .bkaccts{margin-bottom:12px;padding:10px 14px}.bkaccts summary{cursor:pointer}
 /* Bit-rot check and earlier versions */
 .intg{border-left:3px solid var(--bad,#c0392b)}.verlist .it{padding:8px 4px}
+
+/* Settings → Extras */
+.xlist { display: grid; gap: 10px; }
+.xcard { padding: 14px 16px; }
+.xcard.on { border-color: var(--accent); }
+.xcard .xic { display: inline-flex; width: 34px; height: 34px; align-items: center; justify-content: center; border-radius: 9px; background: var(--chip, rgba(127,127,127,.12)); margin-right: 10px; }
+.xcard .row { align-items: center; }

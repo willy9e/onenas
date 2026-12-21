@@ -12,6 +12,7 @@ from .. import (
     backups,
     config,
     db,
+    extras,
     notify,
     thumbs,
     updates,
@@ -105,7 +106,7 @@ def get_config():
             "categories": config.CATEGORIES,
             "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU,
             "thumb_exts": thumbs.thumb_exts(), "me": accounts.me(), "inbox": config.INBOX_FOLDER or "Scans",
-            "alerts": notify.enabled()}
+            "alerts": notify.enabled(), "extras": extras.for_config()}
 
 
 @router.get("/api/stats")

@@ -1,6 +1,6 @@
 """More people on one OneNAS: the owner (the first password) plus accounts the owner makes.
 
-  editor   sees everything and can file things (Review, moves, renames, playlists, properties)
+  editor   sees everything and can file things (Review, moves, renames, playlists, and what extras allow)
   viewer   sees everything, changes nothing
   folders  either role can be limited to some folders; then only search, browse and opening
            files work, and only inside those folders
@@ -24,13 +24,12 @@ ROLES = ("viewer", "editor")
 NAME_OK = re.compile(r"^[\w .'-]{1,40}$", re.UNICODE)
 
 # Reads every signed-in account may make (unless limited to folders)
-READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake)$",
+READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|extras)$",
         r"/api/(search|browse|photos|photos/timeline|duplicates|moves|suggestions|suggestions/groups|suggestions/history)$",
         r"/api/(items|file|thumb)/\d+$", r"/api/immich/(asset|thumb|video)/[\w-]+$",
-        r"/api/music/.*", r"/api/properties(/\d+)?(/(export|report))?$", r"/api/saved$", r"/api/review/views$",
+        r"/api/music/.*", r"/api/saved$", r"/api/review/views$",
         r"/api/rules$", r"/api/suggestions/\d+/rule$", r"/api/me$", r"/api/auth/state$", r"/api/shares$", r"/api/passkeys$",
-        r"/api/trash$", r"/api/taxes/\d+(/zip)?$", r"/api/properties/\d+/units$", r"/api/inventory(/export\.csv|/claim\.zip|/from/\d+)?$",
-        r"/api/similar$", r"/api/items/\d+/versions(/\d+/file)?$"]
+        r"/api/trash$", r"/api/similar$", r"/api/items/\d+/versions(/\d+/file)?$"]
 # Changes every account may make
 ALWAYS = [r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 # Changes an editor may make
@@ -38,14 +37,21 @@ EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestio
         r"/api/moves/batch/[\w-]+/undo$", r"/api/items/bulk$", r"/api/items/\d+$", r"/api/rename/(preview|apply)$",
         r"/api/duplicates/resolve$", r"/api/music/playlists(/\d+(/add)?)?$", r"/api/saved(/\d+(/watch)?)?$",
         r"/api/review/views$", r"/api/capture(/.*)?$", r"/api/shares$", r"/api/shares/\d+/(end)$",
-        r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/properties/\d+/units(/find)?$", r"/api/units/\d+$",
-        r"/api/inventory(/\d+)?$", r"/api/similar/keep$", r"/api/items/\d+/versions/\d+/restore$"]
+        r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/similar/keep$", r"/api/items/\d+/versions/\d+/restore$"]
 # All a folder-limited account can do
 LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$"]
 LIMITED_WRITE = [r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 
 _rx = lambda pats: re.compile("|".join(f"(?:{p})" for p in pats))
 R_READ, R_ALWAYS, R_EDIT, R_LIMITED, R_LIMITED_W = map(_rx, (READ, ALWAYS, EDIT, LIMITED, LIMITED_WRITE))
+
+
+def add_paths(read=(), edit=(), limited=()):
+    """An extra's own paths (extras.py): what viewers may read and editors may change."""
+    global R_READ, R_EDIT, R_LIMITED
+    for lst, add in ((READ, read), (EDIT, edit), (LIMITED, limited)):
+        lst.extend(p for p in add if p not in lst)
+    R_READ, R_EDIT, R_LIMITED = _rx(READ), _rx(EDIT), _rx(LIMITED)
 
 
 def allowed(user, method, path):

@@ -1,14 +1,18 @@
-import type { UnitsState } from "./state";
-import type { Actions, Params, Property, PropertyDetail, PropertyReport, ReportLine, Unit } from "./types";
+import type { Actions, Params } from "@core/types";
+import type { Property, PropertyDetail, PropertyReport, ReportLine } from "./api-types";
+import type { Unit, UnitsState } from "./types";
 import { bankCardHTML } from "./bank";
-import { canManage } from "./browse";
-import { dlRow } from "./deadlines";
-import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "./dom";
-import { A } from "./events";
-import { money, thumbHTML } from "./items";
-import { go } from "./router";
-import { ensureFolderList } from "./search";
-import { S, view } from "./state";
+import { canManage } from "@core/browse";
+import { dlRow } from "@core/deadlines";
+import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { homeCard } from "@core/home";
+import { money, thumbHTML } from "@core/items";
+import { go } from "@core/router";
+import { ensureFolderList } from "@core/search";
+import { S, view } from "@core/state";
+
+/** This page's own state */
+const R: { prop?: Property; propId?: number; units?: UnitsState; unitYear?: number; unitSug: Unit[] } = { unitSug: [] };
 
 export async function viewProperties(params: Params, rest?: string) {
   if (rest) return viewProperty(Number(rest), params);
@@ -20,7 +24,7 @@ export async function viewProperties(params: Params, rest?: string) {
         ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ""}
         <div class="propstats"><span><b>${(p.n ?? 0).toLocaleString()}</b> documents</span><span><b>${money(p.year_total)}</b> in ${p.year}</span>${p.next_date ? `<span>next date <b>${fmtDate(p.next_date + "T00:00:00")}</b></span>` : ""}</div></a>`).join("")}</div>`
       : `<div class="empty">No properties yet. Add one and point it at the folder its documents are in, or a word they all mention, like the street address.</div>`}`;
-  if (params.add) A.propNew();
+  if (params.add) actions.propNew();
 }
 
 export function propFormHTML(p: Partial<Property> = {}) {
@@ -52,7 +56,7 @@ export async function viewProperty(id: number, params: Params) {
   const keys = [...new Set(yrs.flatMap(y => Object.keys(y.by)))];
   const rep = cur ? await api<PropertyReport>(`/api/properties/${id}/report?year=${cur}`).catch(() => null) : null;
   const bankCard = await bankCardHTML(id, cur || new Date().getFullYear());
-  S.propId = id; S.unitYear = cur || new Date().getFullYear();
+  R.propId = id; R.unitYear = cur || new Date().getFullYear();
   setTimeout(() => unitsLoad(), 0);
   view().innerHTML = `<div class="toolbar"><a href="#/properties" class="small">‹ Properties</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(p.name)}</h2>${p.address ? `<span class="muted">${esc(p.address)}</span>` : ""}
@@ -74,12 +78,12 @@ export async function viewProperty(id: number, params: Params) {
           <div class="path">${[r.doc_date && fmtDate(r.doc_date + "T00:00:00"), r.correspondent, r.doc_type, r.amount != null && money(r.amount)].filter(Boolean).map(esc).join(" · ")}</div></div></div>`).join("")}
         ${b.n > b.items.length ? `<div class="muted small">…and ${b.n - b.items.length} more</div>` : ""}</div></details>`).join("")
       : `<div class="empty">No documents found yet. Check the folders and words in Edit.</div>`}`;
-  S.prop = p;
+  R.prop = p;
 }
 
 export async function unitsLoad() {
   const box = $("#unitbox"); if (!box) return;
-  const d = await api<UnitsState>(`/api/properties/${S.propId}/units?year=${S.unitYear}`); S.units = d;
+  const d = await api<UnitsState>(`/api/properties/${R.propId}/units?year=${R.unitYear}`); R.units = d;
   const M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], roll = d.rent_roll;
   const row = (label: string, arr: number[]) => `<tr><td>${esc(label)}</td>${arr.map(v => `<td class="num ${v ? "" : "muted"}">${v ? money(v).replace(".00", "") : "–"}</td>`).join("")}<td class="num"><b>${money(arr.reduce((a: number, b) => a + b, 0)).replace(".00", "")}</b></td></tr>`;
   box.innerHTML = `<div class="card proprep"><div class="row"><h3 style="margin:0" class="grow">Units and leases</h3>
@@ -126,26 +130,32 @@ export function repHTML(r: PropertyReport, id: number) {
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   unitNew: () => unitForm(null),
-  unitEdit: el => unitForm(S.units?.units.find(u => u.id === Number(el.dataset.id))),
+  unitEdit: el => unitForm(R.units?.units.find(u => u.id === Number(el.dataset.id))),
   unitCancel: () => { $("#unitform").innerHTML = ""; },
   unitSave: el => guard(async () => {
     const body = { name: $<HTMLInputElement>("#unName").value, tenant: $<HTMLInputElement>("#unTenant").value, rent: $<HTMLInputElement>("#unRent").value, deposit: $<HTMLInputElement>("#unDep").value,
       lease_start: $<HTMLInputElement>("#unStart").value || null, lease_end: $<HTMLInputElement>("#unEnd").value || null, notes: $<HTMLInputElement>("#unNotes").value, ...(el.dataset.lease ? { lease_item_id: Number(el.dataset.lease) } : {}) };
-    if (el.dataset.id) await api(`/api/units/${el.dataset.id}`, { method: "PUT", body }); else await api(`/api/properties/${S.propId}/units`, { method: "POST", body });
+    if (el.dataset.id) await api(`/api/units/${el.dataset.id}`, { method: "PUT", body }); else await api(`/api/properties/${R.propId}/units`, { method: "POST", body });
     toast("Saved"); unitsLoad(); }),
   unitDelete: el => guard(async () => { if (!confirm("Delete this unit? The lease and rent documents stay where they are.")) return; await api(`/api/units/${el.dataset.id}`, { method: "DELETE" }); unitsLoad(); }),
   unitFind: el => guard(async () => { el.disabled = true; el.textContent = "Reading leases…";
-    try { const r = await api<{ suggestions: Unit[]; used_ai: boolean; leases_found: number }>(`/api/properties/${S.propId}/units/find`, { method: "POST" }); S.unitSug = r.suggestions;
+    try { const r = await api<{ suggestions: Unit[]; used_ai: boolean; leases_found: number }>(`/api/properties/${R.propId}/units/find`, { method: "POST" }); R.unitSug = r.suggestions;
       $("#unitform").innerHTML = r.suggestions.length ? `<div class="card" style="padding:12px;margin-top:10px"><b class="small">Found ${r.suggestions.length} lease${r.suggestions.length === 1 ? "" : "s"}${r.used_ai ? "" : " (set up the AI to read tenants and rent off them too)"}</b>
         <div class="list">${r.suggestions.map((x, i) => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.tenant ? ` · ${esc(x.tenant)}` : ""}</div><div class="path">${esc(x.document)}${x.lease_end ? ` · ends ${x.lease_end}` : ""}${x.rent ? ` · ${money(x.rent)}` : ""}</div></div>
         <button class="sm" data-act="unitUse" data-i="${i}">Check and add</button></div>`).join("")}</div></div>` : `<div class="small muted" style="margin-top:8px">No new leases found in this property's folders.</div>`;
     } finally { el.disabled = false; el.textContent = "Find leases"; } }),
-  unitUse: el => unitForm({ ...S.unitSug[Number(el.dataset.i)], id: undefined }, true),
+  unitUse: el => unitForm({ ...R.unitSug[Number(el.dataset.i)], id: undefined }, true),
   propNew: () => { $("#propform").innerHTML = propFormHTML(); ensureFolderList(); $("#propform input").focus(); },
-  propEdit: () => { $("#propform").innerHTML = propFormHTML(S.prop); ensureFolderList(); },
+  propEdit: () => { $("#propform").innerHTML = propFormHTML(R.prop); ensureFolderList(); },
   propCancel: () => { $("#propform").innerHTML = ""; },
   propDel: el => guard(async () => {
     if (!confirm("Delete this property? Its documents stay exactly where they are.")) return;
     await api(`/api/properties/${el.dataset.id}`, { method: "DELETE" }); toast("Deleted"); go("properties");
   }),
 } satisfies Actions;
+
+/** The Home card: up to four properties with this year's documents and amounts */
+export async function propertiesHome(): Promise<string> {
+  const props = await api<Property[]>("/api/properties").catch((): Property[] => []);
+  return props.length ? homeCard("Properties", "#/properties", `<div class="hlist">${props.slice(0, 4).map(p => `<a href="#/properties/${p.id}"><span class="grow">${esc(p.name)}</span><span class="muted small">${(p.n ?? 0).toLocaleString()} docs${p.year_total ? ` · ${money(p.year_total)} in ${p.year}` : ""}</span></a>`).join("")}</div>`) : "";
+}

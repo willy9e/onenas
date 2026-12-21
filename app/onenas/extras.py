@@ -1,0 +1,515 @@
+"""Extras: features only some people need (rental properties, the tax pack, a home inventory),
+kept out of the core and added from Settings → Extras or at first setup.
+
+An extra is a folder (plugins/<id> in the repository) holding:
+  extra.json     its name, what it does, its tables, and the SHA-256 of each of its files
+  extra_<id>/    a Python package whose EXTRA (an Extra, below) has its routes, tables and hooks
+  web.js         its pages in the browser (built from web/ by esbuild; it calls OneNAS.register)
+
+OneNAS downloads an extra from the same GitHub repository and version as itself (UPDATE_REPO at
+tag v<version>; the branch's newest commit if that version has no tag yet), so an extra always
+matches the OneNAS running it and comes from the source you already trust for updates. Each
+file's SHA-256 is checked against extra.json, and extra.json's against plugins/index.json.
+
+Installing writes the files to EXTRAS_DIR (inside the state folder, which the worker sees
+read-only), creates the extra's tables and turns its routes on; nothing restarts. Removing turns
+it off and deletes its files; its data stays unless you ask for it to go too. After OneNAS is
+updated, the web container fetches the matching version of each installed extra when it starts.
+For development and the tests, ONENAS_EXTRAS_SRC points at a local plugins/ folder instead.
+"""
+import hashlib
+import importlib
+import json
+import logging
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import requests
+from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi.responses import FileResponse
+
+from . import __version__, accounts, config, db
+
+log = logging.getLogger("onenas.extras")
+router = APIRouter()
+
+ID_RE = re.compile(r"^[a-z][a-z0-9]{1,30}$")
+FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$")
+MAX_FILE = 5 * 1024 * 1024
+
+
+def extras_dir() -> Path:
+    return Path(config.env("EXTRAS_DIR") or os.path.join(config.env("STATE_DIR", "/state"), "extras"))
+
+
+def source_dir() -> Path | None:
+    s = config.env("ONENAS_EXTRAS_SRC")
+    return Path(s) if s else None
+
+
+@dataclass
+class Extra:
+    """What an extra's Python package hands OneNAS (its EXTRA)."""
+    id: str
+    routers: list[APIRouter] = field(default_factory=list)
+    schema: Path | None = None                      # its CREATE TABLE IF NOT EXISTS … (safe to run every start)
+    tables: list[str] = field(default_factory=list)  # dropped by "Remove and delete its data"
+    read: list[str] = field(default_factory=list)    # paths viewers and editors may read (accounts.py)
+    edit: list[str] = field(default_factory=list)    # changes editors may make
+    limited: list[str] = field(default_factory=list)  # reads a folder-limited account may make
+    activity: list[tuple[str, str, str, str]] = field(default_factory=list)   # (method, path regex, kind, text) for History
+    routes: dict[tuple[str, str], Any] = field(default_factory=dict)          # reply shapes (schemas.ROUTES)
+    hooks: dict[str, Callable[..., Any]] = field(default_factory=dict)
+    # Hooks OneNAS calls (each optional):
+    #   coming_up(conn, days, past) -> list of Due rows      (Coming up, the calendar feed, alerts)
+    #   worker(conn) -> int                                   (background work; how much it did)
+    #   tax_rentals(conn, year) -> list of rental totals      (the tax pack's rental section)
+    #   settings_file -> {"key", "label", "export"(conn), "import"(conn, rows, replace) -> int, "names"(conn)}
+
+
+LOADED: dict[str, Extra] = {}           # code loaded into this process
+FAILED: dict[str, str] = {}             # why an installed extra couldn't be loaded here
+_lock = threading.RLock()
+_cache: tuple[float, dict[str, Any]] = (0.0, {})
+_app: Any = None                         # the FastAPI app, once api.py hands it over
+
+
+# ---------------------------------------------------------------- what's installed
+def installed(conn=None, max_age: float = 5.0) -> dict[str, Any]:
+    """{id: {"version", "at"}} for each installed extra (read from the database, which both
+    containers share; cached a few seconds)."""
+    global _cache
+    if time.time() - _cache[0] < max_age:
+        return _cache[1]
+    try:
+        if conn is None:
+            with db.connect() as c:
+                raw = db.get_state(c, "extras")
+        else:
+            raw = db.get_state(conn, "extras")
+        val = json.loads(raw) if raw else {}
+    except Exception:
+        return _cache[1]
+    _cache = (time.time(), val if isinstance(val, dict) else {})
+    return _cache[1]
+
+
+def _save_installed(conn, val: dict[str, Any]) -> None:
+    global _cache
+    db.set_state(conn, "extras", json.dumps(val))
+    _cache = (time.time(), val)
+
+
+def on(xid: str) -> bool:
+    """Installed and its code is running in this process."""
+    return xid in installed() and xid in LOADED
+
+
+def active() -> list[Extra]:
+    ids = installed()
+    return [x for i, x in LOADED.items() if i in ids]
+
+
+def hooks(name: str) -> list[Callable[..., Any]]:
+    return [x.hooks[name] for x in active() if name in x.hooks]
+
+
+def call_all(name: str, *args: Any) -> list[Any]:
+    """Each active extra's hook, skipping one that fails (an extra never breaks the core)."""
+    out = []
+    for fn in hooks(name):
+        try:
+            out.append(fn(*args))
+        except Exception as e:
+            log.warning("extra hook %s failed: %s", name, e)
+    return out
+
+
+# ---------------------------------------------------------------- loading code
+def _gate(xid: str) -> Callable[[], None]:
+    def check() -> None:
+        if xid not in installed():
+            raise HTTPException(404, "This extra isn't installed. Add it in Settings → Extras.")
+    return check
+
+
+def attach(app: Any) -> None:
+    """api.py: include the routes of extras loaded now and later."""
+    global _app
+    _app = app
+    for x in LOADED.values():
+        _include(x)
+
+
+_included: set[str] = set()
+
+
+def _include(x: Extra) -> None:
+    if _app is None or x.id in _included:
+        return
+    for r in x.routers:
+        _app.include_router(r, dependencies=[Depends(_gate(x.id))])
+    _included.add(x.id)
+
+
+def _manifest(d: Path) -> dict[str, Any]:
+    return json.loads((d / "extra.json").read_text())
+
+
+def load(xid: str, conn=None) -> Extra | None:
+    """Load an installed extra's code into this process (once), make its tables, add its routes."""
+    with _lock:
+        if xid in LOADED:
+            return LOADED[xid]
+        d = extras_dir() / xid
+        try:
+            man = _manifest(d)
+            if man.get("version") != __version__:
+                raise RuntimeError(f"its files are for OneNAS {man.get('version')}, this is {__version__}")
+            if str(d) not in sys.path:
+                sys.path.insert(0, str(d))
+            mod = importlib.import_module(f"extra_{xid}")
+            x: Extra = mod.EXTRA
+            if x.id != xid:
+                raise RuntimeError("its id doesn't match its folder")
+        except Exception as e:
+            if FAILED.get(xid) != str(e):          # said once, not on every retry
+                log.warning("extra %s not loaded: %s", xid, e)
+            FAILED[xid] = str(e)
+            return None
+        _register(x)
+        make_tables(x, conn)
+        LOADED[xid] = x
+        FAILED.pop(xid, None)
+        _include(x)
+        return x
+
+
+def make_tables(x: Extra, conn=None) -> None:
+    if not x.schema:
+        return
+    sql = x.schema.read_text().replace("{EMBED_DIM}", str(config.EMBED_DIM))
+    if conn is None:
+        with db.connect() as c:
+            c.execute(sql)
+    else:
+        conn.execute(sql)
+
+
+def _register(x: Extra) -> None:
+    from . import schemas
+    accounts.add_paths(read=x.read, edit=x.edit, limited=x.limited)
+    if x.activity:
+        from . import api
+        api.add_activity(x.activity)
+    if x.routes:
+        from pydantic import ConfigDict
+        for t in x.routes.values():
+            for c in [t, *getattr(t, "__mro__", [])]:
+                if isinstance(c, type) and hasattr(c, "__annotations__") and hasattr(c, "__total__"):
+                    c.__pydantic_config__ = ConfigDict(extra="forbid", strict=True)  # type: ignore[attr-defined]
+        schemas.ROUTES.update(x.routes)
+
+
+def load_installed(conn=None) -> None:
+    """Load every installed extra whose files are here (both containers, at start and now and then)."""
+    for xid in list(installed(conn, max_age=0)):
+        if xid not in LOADED and ID_RE.fullmatch(xid):
+            load(xid, conn)
+
+
+# ---------------------------------------------------------------- the catalog and downloading
+def _hash(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+class Source:
+    """Where extras come from: a local folder (development, tests) or GitHub."""
+
+    def __init__(self) -> None:
+        self.local = source_dir()
+        self.ref = ""
+
+    def _gh(self, path: str, ref: str) -> requests.Response:
+        from . import updates
+        return updates._raw(config.UPDATE_REPO, path, ref)
+
+    def get(self, path: str) -> bytes:
+        if self.local:
+            p = (self.local / path).resolve()
+            if not str(p).startswith(str(self.local.resolve()) + os.sep):
+                raise HTTPException(400, "bad path")
+            return p.read_bytes()
+        r = self._gh(f"plugins/{path}", self.ref)
+        if r.status_code != 200:
+            raise HTTPException(502, f"GitHub didn't send {path} (HTTP {r.status_code})")
+        if len(r.content) > MAX_FILE:
+            raise HTTPException(502, f"{path} is too large")
+        return r.content
+
+    def index(self) -> dict[str, Any]:
+        if self.local:
+            return json.loads(self.get("index.json"))
+        tag = f"v{__version__}"
+        try:
+            r = self._gh("plugins/index.json", tag)
+            if r.status_code == 200:
+                self.ref = tag
+                return r.json()
+            # No tag for this version yet: the branch's newest commit, if it's still this version
+            from . import updates
+            c = requests.get(f"{config.GITHUB_API}/repos/{config.UPDATE_REPO}/commits/{config.UPDATE_BRANCH}",
+                             headers=updates._headers(), timeout=15)
+            if c.status_code != 200:
+                raise HTTPException(502, "Couldn't reach GitHub to get extras. Check the NAS's internet connection"
+                                    + ("" if config.GITHUB_TOKEN else ", or set GITHUB_TOKEN for a private repository") + ".")
+            self.ref = c.json()["sha"]
+            r = self._gh("plugins/index.json", self.ref)
+        except requests.RequestException:
+            raise HTTPException(502, "Couldn't reach GitHub to get extras. Check the NAS's internet connection.")
+        if r.status_code != 200:
+            raise HTTPException(502, "This version of OneNAS has no extras on GitHub. Update OneNAS first.")
+        idx = r.json()
+        if idx.get("version") != __version__:
+            raise HTTPException(409, f"Extras on GitHub are for OneNAS {idx.get('version')}. Update OneNAS (Settings → Updates) first.")
+        return idx
+
+
+_catalog: tuple[float, list[dict[str, Any]], str] = (0.0, [], "")
+
+
+def catalog(fresh: bool = False) -> tuple[list[dict[str, Any]], str]:
+    """The extras you can add, and an error to show if they couldn't be listed."""
+    global _catalog
+    if not fresh and time.time() - _catalog[0] < 600 and _catalog[1]:
+        return _catalog[1], ""
+    try:
+        idx = Source().index()
+        items = [{k: e.get(k, "") for k in ("id", "name", "summary", "description", "icon")} for e in idx.get("extras", [])
+                 if ID_RE.fullmatch(str(e.get("id", "")))]
+    except HTTPException as e:
+        return _catalog[1], str(e.detail)
+    except Exception as e:
+        return _catalog[1], f"Couldn't list extras: {e}"
+    _catalog = (time.time(), items, "")
+    return items, ""
+
+
+def _download(xid: str) -> Path:
+    """Fetch and check an extra's files into a new folder beside where it goes. Returns that folder."""
+    src = Source()
+    idx = src.index()
+    entry = next((e for e in idx.get("extras", []) if e.get("id") == xid), None)
+    if not entry:
+        raise HTTPException(404, "No such extra")
+    raw = src.get(f"{xid}/extra.json")
+    if _hash(raw) != entry.get("sha256"):
+        raise HTTPException(502, "The extra's files don't match the list of extras (extra.json changed). Try again later.")
+    man = json.loads(raw)
+    if man.get("version") != __version__ or man.get("id") != xid:
+        raise HTTPException(409, "That extra is for a different version of OneNAS")
+    base = extras_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    tmp = base / f".{xid}.new"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
+    (tmp / "extra.json").write_bytes(raw)
+    for rel, sha in (man.get("files") or {}).items():
+        if not FILE_RE.fullmatch(rel) or ".." in rel.split("/"):
+            raise HTTPException(502, f"bad file name in extra: {rel}")
+        b = src.get(f"{xid}/{rel}")
+        if _hash(b) != sha:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise HTTPException(502, f"{rel} doesn't match its checksum. Try again later.")
+        out = tmp / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b)
+    return tmp
+
+
+def _place(xid: str, tmp: Path) -> None:
+    dest = extras_dir() / xid
+    old = extras_dir() / f".{xid}.old"
+    shutil.rmtree(old, ignore_errors=True)
+    if dest.exists():
+        dest.rename(old)
+    tmp.rename(dest)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def install(conn, xid: str) -> dict[str, Any]:
+    if not ID_RE.fullmatch(xid):
+        raise HTTPException(400, "bad extra")
+    with _lock:
+        have = dict(installed(conn, max_age=0))
+        here = extras_dir() / xid / "extra.json"
+        if xid in have and xid in LOADED and here.exists():
+            return {"ok": True, "id": xid}
+        if xid not in LOADED or not here.exists():   # its code may still be loaded (removed, then added back)
+            _place(xid, _download(xid))
+        x = load(xid, conn)
+        if x is None:
+            raise HTTPException(500, f"The extra was downloaded but didn't start: {FAILED.get(xid, '')}")
+        make_tables(x, conn)
+        have[xid] = {"version": __version__, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        _save_installed(conn, have)
+    return {"ok": True, "id": xid}
+
+
+def remove(conn, xid: str, delete_data: bool = False) -> dict[str, Any]:
+    with _lock:
+        have = dict(installed(conn, max_age=0))
+        if xid not in have:
+            raise HTTPException(404, "That extra isn't installed")
+        x = LOADED.get(xid)
+        have.pop(xid)
+        _save_installed(conn, have)
+        if delete_data and x and x.tables:
+            conn.execute("DROP TABLE IF EXISTS " + ", ".join(t for t in x.tables if re.fullmatch(r"[a-z_]+", t)) + " CASCADE")
+        shutil.rmtree(extras_dir() / xid, ignore_errors=True)
+    return {"ok": True, "id": xid}
+
+
+def sync(conn) -> None:
+    """At start (web container): fetch each installed extra again if its files are missing or
+    for another version (OneNAS was updated), then load them all. Failures are kept for the
+    Extras page; the rest of OneNAS starts either way."""
+    for xid in list(installed(conn, max_age=0)):
+        d = extras_dir() / xid
+        try:
+            if not d.exists() or _manifest(d).get("version") != __version__:
+                _place(xid, _download(xid))
+        except Exception as e:
+            FAILED[xid] = getattr(e, "detail", None) or str(e)
+            log.warning("couldn't fetch extra %s: %s", xid, FAILED[xid])
+            continue
+        load(xid, conn)
+
+
+# What an existing NAS already uses, so updating to a OneNAS with extras keeps it on screen
+USED = {"rentals": "SELECT 1 FROM properties LIMIT 1", "inventory": "SELECT 1 FROM inventory LIMIT 1"}
+WITH = {"rentals": ["taxes"]}
+
+
+def adopt(conn) -> None:
+    """Once, on a NAS set up before extras existed: install the extras for what it already has."""
+    if db.get_state(conn, "extras_adopted"):
+        return
+    want = []
+    if conn.execute("SELECT 1 FROM settings WHERE key = 'setup_done'").fetchone() or \
+            conn.execute("SELECT 1 FROM items LIMIT 1").fetchone():
+        for xid, q in USED.items():
+            try:
+                if conn.execute(q).fetchone():
+                    want += [xid, *WITH.get(xid, [])]
+            except Exception:
+                pass
+    left = []
+    for xid in dict.fromkeys(want):
+        try:
+            install(conn, xid)
+        except Exception as e:
+            left.append(xid)
+            log.warning("couldn't add extra %s for data already here: %s", xid, e)
+    if left:
+        db.set_state(conn, "extras_pending", ",".join(left))     # tried again next start; shown on the Extras page
+    else:
+        db.set_state(conn, "extras_pending", None)
+        db.set_state(conn, "extras_adopted", "1")
+
+
+def start(conn) -> None:
+    """Web container start: the extras that should be here, fetched and loaded."""
+    try:
+        sync(conn)
+        if config.env("ONENAS_TESTS") != "1":
+            adopt(conn)
+    except Exception as e:
+        log.warning("extras: %s", e)
+
+
+# ---------------------------------------------------------------- API
+def _owner() -> None:
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can add or remove extras")
+
+
+def _list(conn) -> dict[str, Any]:
+    items, err = catalog()
+    have = installed(conn, max_age=0)
+    known = {x["id"] for x in items}
+    rows = []
+    for x in items:
+        rows.append({**x, "installed": x["id"] in have, "running": x["id"] in LOADED and x["id"] in have,
+                     "problem": FAILED.get(x["id"], "") if x["id"] in have else ""})
+    for xid in have:
+        if xid not in known:     # installed but not in the list (offline): still shown so it can be removed
+            man: dict[str, Any] = {}
+            try:
+                man = _manifest(extras_dir() / xid)
+            except Exception:
+                pass
+            rows.append({"id": xid, "name": man.get("name", xid), "summary": man.get("summary", ""), "description": man.get("description", ""),
+                         "icon": man.get("icon", "box"), "installed": True, "running": xid in LOADED, "problem": FAILED.get(xid, "")})
+    pend = db.get_state(conn, "extras_pending") or ""
+    return {"extras": rows, "error": err, "pending": [p for p in pend.split(",") if p]}
+
+
+@router.get("/api/extras")
+def list_extras(fresh: bool = False):
+    if fresh:
+        catalog(fresh=True)
+    with db.connect() as c:
+        return _list(c)
+
+
+@router.post("/api/extras/{xid}")
+def add_extra(xid: str):
+    _owner()
+    with db.connect() as c:
+        install(c, xid)
+        from . import activity
+        activity.log("settings", f"Added the extra “{xid}”")
+        return _list(c)
+
+
+@router.delete("/api/extras/{xid}")
+def remove_extra(xid: str, body: dict = Body(default={})):
+    _owner()
+    with db.connect() as c:
+        remove(c, xid, delete_data=bool((body or {}).get("delete_data")))
+        from . import activity
+        activity.log("settings", f"Removed the extra “{xid}”" + (" and its data" if (body or {}).get("delete_data") else ""))
+        return _list(c)
+
+
+@router.get("/extras/{xid}/web.js")
+def web_js(xid: str):
+    """An installed extra's browser code (loaded by the page after sign-in)."""
+    if not ID_RE.fullmatch(xid) or xid not in installed() or xid not in LOADED:
+        raise HTTPException(404, "not installed")
+    f = extras_dir() / xid / "web.js"
+    if not f.is_file():
+        raise HTTPException(404, "no web code")
+    return FileResponse(f, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
+def for_config() -> list[dict[str, Any]]:
+    """Installed, running extras, for the page to load (/api/config)."""
+    out = []
+    for x in active():
+        try:
+            man = _manifest(extras_dir() / x.id)
+        except Exception:
+            man = {}
+        out.append({"id": x.id, "name": man.get("name", x.id), "version": __version__})
+    return out

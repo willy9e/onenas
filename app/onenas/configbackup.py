@@ -42,6 +42,11 @@ def _secret_keys():
     return {k for k, (_, _, s) in config.SETTINGS.items() if s} | set(EXTRA_SECRETS)
 
 
+def _table(conn, name):
+    """Whether a table is there (properties belong to the Rentals extra, made when it's added)."""
+    return conn.execute("SELECT to_regclass(%s) AS t", (name,)).fetchone()["t"] is not None
+
+
 # ---------------------------------------------------------------- export
 def gather(conn):
     rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
@@ -51,7 +56,8 @@ def gather(conn):
     rules = conn.execute("""SELECT name, enabled, field, match_type, pattern, set_category, add_tags, target_folder, priority
                             FROM rules ORDER BY priority, id""").fetchall()
     saved = conn.execute("SELECT name, params FROM saved_searches ORDER BY id").fetchall()
-    props = conn.execute("SELECT name, address, folders, keywords FROM properties ORDER BY id").fetchall()
+    props = conn.execute("SELECT name, address, folders, keywords FROM properties ORDER BY id").fetchall() \
+        if _table(conn, "properties") else []          # the Rentals extra's (when it has been added)
     pls = []
     for p in conn.execute("SELECT id, name FROM playlists ORDER BY id").fetchall():
         paths = [r["path"] for r in conn.execute("SELECT i.path FROM playlist_items pi JOIN items i ON i.id = pi.item_id "
@@ -209,7 +215,7 @@ def plan(conn, f, secret=None, replace=False):
         "settings": {"in_file": len(settings), "change": changed, "skipped": skipped},
         "rules": count("rules", rules_have, rule_key),
         "saved_searches": count("saved_searches", names("SELECT name FROM saved_searches")),
-        "properties": count("properties", names("SELECT name FROM properties")),
+        "properties": count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set()),
         "playlists": count("playlists", names("SELECT name FROM playlists")),
         "review_views": {"in_file": len(views)},
         "play_positions": {"in_file": len(_list(f, "play_positions"))},
@@ -286,7 +292,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             clean = []
         db.set_state(conn, "review_views", json.dumps(clean))
         done["review_views"] = len(clean)
-    if "properties" in parts:
+    if "properties" in parts and _table(conn, "properties"):
         if replace:
             conn.execute("DELETE FROM properties")
         have = {r["name"].lower() for r in conn.execute("SELECT name FROM properties")}

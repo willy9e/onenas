@@ -1,18 +1,16 @@
 import type { Actions, Config, SavedSearch } from "./types";
 import "./analytics";
 import "./ask";
-import "./bank";
 import "./browse";
 import "./connections";
 import "./deadlines";
+import "./extras-page";
 import "./events";
 import "./home";
-import "./inventory";
 import "./items";
 import "./music";
 import "./palette";
 import "./photos";
-import "./properties";
 import "./rename";
 import "./safety";
 import "./review";
@@ -22,11 +20,22 @@ import "./security";
 import "./settings";
 import "./similar";
 import "./status";
-import "./taxes";
 import "./trash";
 import "./updates";
 
+import * as browse from "./browse";
+import * as deadlines from "./deadlines";
+import * as dom from "./dom";
+import * as events from "./events";
+import * as extras from "./extras";
+import * as home from "./home";
+import * as items from "./items";
+import * as preview from "./preview";
+import * as router from "./router";
+import * as search from "./search";
+import * as state from "./state";
 import { applyTheme } from "./appearance";
+import { loadExtras } from "./extras";
 import { $, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
 import { meRole, parseHash, render, renderNav, renderSaved, renderSideFoot } from "./router";
@@ -38,9 +47,13 @@ export async function refreshPending() { const s = await api<{ pending: number; 
 
 window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop").remove(); $("#themeBtn").classList.remove("on"); } if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
 
+// What extras' web.js may use (their "@core/<name>" imports; see app/web/build.mjs)
+(window as unknown as { OneNAS: unknown }).OneNAS = { mods: { browse, deadlines, dom, events, extras, home, items, preview, router, search, state }, register: extras.register };
+
 (async () => {
   applyTheme();   // also moves an older saved theme to the new accent colors
   S.cfg = await api<Config>("/api/config").catch(() => S.cfg);
+  await loadExtras(S.cfg.extras);
   if (meRole() === "owner") S.locked = await api<{ folders: string[] }>("/api/locked").then(v => v.folders).catch((): string[] => []);
   loadSaved(); refreshPending(); renderSideFoot();   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();

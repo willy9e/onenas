@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 from . import (
     ai,
     analytics,
-    bank,
     config,
     db,
     expiry,
+    extras,
     integrity,
     extract,
     media_ai,
@@ -59,13 +59,14 @@ def connections_loop():
         worked = 0
         try:
             config.refresh(conn)
+            extras.load_installed(conn)              # extras added (or brought up to date) in the web page
             if time.time() >= next_notify:
                 next_notify = time.time() + 300
                 notify.run(conn)
             worked += min(1, spell.index_words(conn))
             worked += min(1, expiry.backfill(conn))
             worked += min(1, similar.compute_batch(conn))
-            worked += min(1, bank.backfill(conn))
+            worked += sum(min(1, n or 0) for n in extras.call_all("worker", conn))
             try:
                 notify.weekly(conn)
             except Exception as e:

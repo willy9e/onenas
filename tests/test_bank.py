@@ -38,7 +38,8 @@ def _file(rel, body=b"x", **cols):
 def test_bank_transactions():
     reset_db()
     cl = client()
-    from onenas import bank, db
+    from onenas import db
+    from extra_rentals import bank
     pid = cl.post("/api/properties", json={"name": "Gastonia", "address": "412 Oak St, Gastonia, NC", "keywords": ""}).json()["id"]
     receipt = _file("Bank/receipts/home-depot.pdf", b"%PDF hd", title="Home Depot receipt", correspondent="Home Depot",
                     amount=54.20, doc_date=date(2026, 1, 9), doc_type="receipt")
@@ -108,7 +109,7 @@ def test_bank_transactions():
 
 
 def test_csv_shapes():
-    from onenas import bank
+    from extra_rentals import bank
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "x.csv")

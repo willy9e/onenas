@@ -19,7 +19,8 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from . import activity, config, db, formats, properties
+from onenas import activity, config, db, formats
+from . import properties
 
 log = logging.getLogger("onenas.bank")
 router = APIRouter()

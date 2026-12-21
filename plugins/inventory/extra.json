@@ -1,0 +1,14 @@
+{
+  "id": "inventory",
+  "version": "0.12.0",
+  "name": "Home inventory",
+  "icon": "box",
+  "summary": "What you own, with receipts, photos and serial numbers, for an insurance claim.",
+  "description": "List what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Warranties ending show in Coming up.",
+  "files": {
+    "extra_inventory/__init__.py": "58f82becf94aa964bf93b7c44f1cac74a80c3c0cbe6e06be58329d783001bbcb",
+    "extra_inventory/inventory.py": "82d91fe65b3c5380ff2500216d780bb50d28e132b0c6a9deb1056e9d67dcafde",
+    "extra_inventory/schema.sql": "be8b367a1390e0278a9d762f812b793dc26f13d2e1753be6e0e1f61fed5734dc",
+    "web.js": "6841b34f6259bb67f2bfa897ccf993357c2fafb7bcd1242da76ae8a3ba6b6b38"
+  }
+}

@@ -1,5 +1,4 @@
 import type { SettingValues } from "./settings-types";
-import type { Item } from "./api-types";
 // Types the browser code shares. The shapes of the server's main replies come from
 // app/onenas/schemas.py (generated into api-types.ts, and checked against real replies in the
 // tests). The rest below are replies not yet in schemas.py, and the page's own types.
@@ -28,6 +27,8 @@ export interface Config {
   me?: Me;
   inbox?: string;
   alerts?: boolean;
+  /** Installed extras, whose web.js the page loads */
+  extras?: { id: string; name: string; version: string }[];
 }
 
 
@@ -42,18 +43,6 @@ export interface SettingsState {
   doc_types: string[]; top_folders: string[];
 }
 
-
-export interface Unit {
-  id: number; property_id: number; name: string; tenant: string; rent: number | string | null; deposit: number | string | null;
-  lease_start: ISODate | null; lease_end: ISODate | null; lease_item_id: number | null; notes: string;
-  days_left?: number | null; ending?: boolean; document?: string; path?: string;
-}
-
-export interface InventoryItem {
-  id: number; name: string; category: string; room: string; brand: string; model: string; serial: string;
-  purchased: ISODate | null; price: number | string | null; warranty_until: ISODate | null; notes: string;
-  files: number[]; file_rows: Item[];
-}
 
 export interface Account { id: number; name: string; role: "viewer" | "editor"; folders: string[]; disabled: boolean; created_at: ISOTime; last_login: ISOTime | null; signed_in?: number }
 export interface Share { id: number; url: string | null; path: string; is_dir: boolean; note: string; download: boolean; created_at: ISOTime; created_by: string; expires_at: ISOTime | null; revoked_at: ISOTime | null; views: number; last_used: ISOTime | null; live: boolean }

@@ -1,9 +1,10 @@
 // Bank: transactions read from bank exports on the NAS, tagged to properties and paired with receipts
-import type { Actions, BankList, BankReport, BankTxn, BankUpdate, Params, Property, ReceiptCandidate } from "./types";
-import { $, $maybe, api, esc, fmtDate, guard, icon, qs, tgt, toast } from "./dom";
-import { money } from "./items";
-import { go, parseHash } from "./router";
-import { view } from "./state";
+import type { Actions, Params } from "@core/types";
+import type { BankList, BankReport, BankTxn, BankUpdate, Property, ReceiptCandidate } from "./api-types";
+import { $, $maybe, api, esc, fmtDate, guard, icon, qs, tgt, toast } from "@core/dom";
+import { money } from "@core/items";
+import { go, parseHash } from "@core/router";
+import { view } from "@core/state";
 
 const SHOW: [string, string][] = [["all", "All"], ["untagged", "Needs a property or line"], ["receipt", "No receipt"]];
 

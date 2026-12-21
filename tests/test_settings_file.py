@@ -3,7 +3,7 @@ into another install (adding what's missing, or replacing)."""
 import json
 
 import pytest
-from conftest import reset_db
+from conftest import reset_db, add_extras
 
 GOOD = "Correct-Horse-42-Battery"
 
@@ -12,7 +12,7 @@ GOOD = "Correct-Horse-42-Battery"
 def cl():
     reset_db()
     from onenas import auth, config, db
-    db.init(); auth.reset_limits()
+    db.init(); add_extras(); auth.reset_limits()
     config.AUTH.update({"hash": None, "totp": None, "recovery": []})
     config.SETUP_DONE = False; config.invalidate()
     with db.connect() as c:
@@ -77,7 +77,7 @@ def test_loading_into_a_fresh_install(cl):
     # a new install: empty, different password
     reset_db()
     from onenas import auth, config, db
-    db.init(); auth.reset_limits(); config.AUTH.update({"hash": None}); config.invalidate()
+    db.init(); add_extras(); auth.reset_limits(); config.AUTH.update({"hash": None}); config.invalidate()
     with db.connect() as c:
         config.refresh(c, max_age=0)
     from fastapi.testclient import TestClient

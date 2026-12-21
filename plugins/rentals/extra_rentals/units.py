@@ -11,7 +11,8 @@ from datetime import date
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import activity, ai, config, db, properties
+from onenas import activity, ai, config, db
+from . import properties
 
 router = APIRouter()
 FIELDS = ("name", "tenant", "rent", "deposit", "lease_start", "lease_end", "lease_item_id", "notes")
@@ -183,3 +184,11 @@ def ending(conn, days=NOTICE_DAYS):
     """Leases ending in the next `days` days, for Coming up and alerts."""
     return conn.execute("""SELECT u.*, p.name AS property FROM units u JOIN properties p ON p.id = u.property_id
                            WHERE u.lease_end BETWEEN current_date - 30 AND current_date + %s ORDER BY u.lease_end""", (days,)).fetchall()
+
+
+def coming_up(conn, days, past):
+    """Leases ending, for Coming up."""
+    return [{"id": None, "unit_id": u["id"], "property_id": u["property_id"], "title": f"{u['property']} · {u['name']}" + (f" ({u['tenant']})" if u["tenant"] else ""),
+             "name": u["name"], "expires": u["lease_end"], "source": "lease", "what": "lease", "label": "Lease ends", "warn_days": NOTICE_DAYS,
+             "path": "", "amount": u["rent"], "file_id": u["lease_item_id"], "link": f"#/properties/{u['property_id']}", "icon": "house"}
+            for u in ending(conn, days)]

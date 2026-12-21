@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from . import config, db, properties
+from onenas import config, db, extras
 
 router = APIRouter()
 MAX_ZIP = 4 * 1024 ** 3
@@ -109,12 +109,7 @@ def tax_year(year: int):
         raise HTTPException(400, "bad year")
     with db.connect() as c:
         found, missing = checklist(c, year)
-        props = c.execute("SELECT * FROM properties ORDER BY lower(name)").fetchall()
-        rentals = []
-        for p in props:
-            rep = properties.report_rows(c, p, year)
-            if rep["lines"]:
-                rentals.append({"id": p["id"], "name": p["name"], "income": rep["income"], "expenses": rep["expenses"], "net": rep["net"]})
+        rentals = [r for rows in extras.call_all("tax_rentals", c, year) for r in rows]   # the Rentals extra, if added
     groups = [{"kind": k, "label": KIND[k][0], "docs": [{x: r[x] for x in ("id", "path", "name", "title", "correspondent", "amount", "doc_date")}
                                                        for r in docs]} for k, docs in found.items() if docs]
     return {"year": year, "groups": groups, "missing": missing, "rentals": rentals,
@@ -155,11 +150,10 @@ def tax_zip(year: int):
                     arc, n = f"{base} ({n}){ext}", n + 1
                 used.add(arc)
                 z.write(full, arc)
-        for p in data["rentals"]:
-            prop = c.execute("SELECT * FROM properties WHERE id = %s", (p["id"],)).fetchone()
-            resp = properties.report(p["id"], year=year, format="csv")
-            z.writestr(f"Rental property/{_safe(prop['name'])} {year} income and expenses.csv", resp.body)
-            lines.append(f"Rental: {prop['name']}: income ${p['income']:,.2f}, expenses ${p['expenses']:,.2f}, net ${p['net']:,.2f}")
+        for files in extras.call_all("tax_zip", c, year):          # the Rentals extra: each property's year
+            for name, body, line in files:
+                z.writestr(name, body)
+                lines.append(line)
         if data["missing"]:
             lines += ["", "Came last year but not found for this year yet:"]
             lines += [f"- {m['label']}" + (f" from {m['from']}" if m["from"] else "") for m in data["missing"]]

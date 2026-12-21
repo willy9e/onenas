@@ -42,6 +42,8 @@ services:
       - ${NAS_ROOT}:/data:ro
       # Read-only view of the whole volume, for Analytics (sizes and dates only; nothing is indexed)
       - ${VOLUME_ROOT:-/volume1}:/volume:ro
+      # Read-only: the extras you added (Settings → Extras), which the web container downloads
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state:ro
     depends_on:
       db: { condition: service_healthy }
       tika: { condition: service_started }
@@ -61,7 +63,7 @@ services:
       - ${NAS_ROOT}:/data
       # Thumbnail cache (safe to delete; rebuilt on demand)
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/cache:/cache
-      # Shared with the updater: update requests and progress
+      # Shared with the updater: update requests and progress; and the extras you add (state/extras)
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
       # OneNAS's own backups, read-only (listed in Status)
       - ${BACKUP_DIR:-/volume1/docker/onenas/backups}:/backups:ro

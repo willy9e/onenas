@@ -1,6 +1,7 @@
 import type { Due } from "./api-types";
 import { $, ls } from "./dom";
-import type { Account, ActivityRow, Backups, ChatMsg, VersionsSummary, Config, ConfigPlan, DriveHealth, DupeGroup, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry, Unit } from "./types";
+import type { Extras } from "./api-types";
+import type { Account, ActivityRow, Backups, ChatMsg, VersionsSummary, Config, ConfigPlan, DriveHealth, DupeGroup, Item, Passkey, Photo, PlaylistDetail, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry } from "./types";
 
 // Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
 
@@ -25,8 +26,6 @@ export interface SecurityState { twofa: boolean; recovery_left: number; sessions
 export interface PasskeyState { usable: boolean; here: string; passkeys: Passkey[] }
 export interface ResetSetup { email: string; pending: string | null; can_send: boolean; smtp: { host: string; port: number; user: string; from: string }; twofa: boolean }
 export interface OffsiteState { configured: boolean; kind: string; status: { state: string; message: string; at: string; kept?: number } | null; last: string | null; kinds: Record<string, string>; newest_local: string | null }
-export interface UnitsState { units: Unit[]; rent_roll: { year: number; units: Record<string, number[]>; other: number[]; total: number }; monthly_rent: number }
-export interface InventoryState { items: InventoryItem[]; total: number; categories: string[]; missing_receipts: number }
 export interface ConfigFileState { text: string; name: string; replace: boolean; phrase?: string; plan?: ConfigPlan }
 /** A cloud drive OneNAS copies onto the NAS, and how its last copy went */
 export interface CloudDrive {
@@ -75,6 +74,7 @@ export interface State {
   conn?: ConnectionsState;
   bk?: Backups | null;
   verSum?: VersionsSummary | null;
+  xs?: Extras | null;
   hl?: DriveHealth | null;
   photoList: Photo[];
   chat: ChatMsg[];
@@ -99,14 +99,6 @@ export interface State {
   cal?: { y: number; m: number };
   calEvents: Due[];
   anPoll?: ReturnType<typeof setTimeout>;
-  prop?: Property;
-  propId?: number;
-  units?: UnitsState;
-  unitYear?: number;
-  unitSug: Unit[];
-  inv?: InventoryState;
-  invDraft?: Partial<InventoryItem> | null;
-  ivFiles: number[];
   sim: SimilarGroup[];
   trash: TrashEntry[];
   trashSel: Set<number>;
@@ -116,7 +108,7 @@ export interface State {
 export const S: State = {
   cfg: { categories: [] }, params: {}, results: [], total: 0, sel: new Set(), selecting: false, layout: ls("layout") || "list",
   saved: [], pending: 0, folders: null, byId: new Map(), photoList: [],
-  chat: [], muList: [], muCont: [], plPending: [], links: [], accts: [], calEvents: [], unitSug: [], ivFiles: [], sim: [], trash: [], trashSel: new Set(),
+  chat: [], muList: [], muCont: [], plPending: [], links: [], accts: [], calEvents: [],  sim: [], trash: [], trashSel: new Set(),
   rulesList: [], dupes: {}, rules: {},
   act: { kind: "", q: "", offset: 0 },
   rv: { by: "to", min: 0, max: 1, kind: "", src: "", q: "", key: null, tab: "queue" },
