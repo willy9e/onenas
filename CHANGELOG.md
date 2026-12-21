@@ -5,6 +5,42 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Trash: everything deleted, every duplicate set aside and every original OneNAS replaced, in one
+  place. Put things back where they were (a folder comes back whole), delete for good, or empty
+  it. Things older than 30 days are deleted by themselves (Settings → Rules; 0 keeps everything).
+- Manage files in Browse: new folder, upload (button, or drop files on the page), and from a
+  folder's ⋯ menu or the selection bar: rename, move to another folder, delete to the Trash. Every
+  move can be undone from History. Uploads never overwrite. Empty folders now show in Browse.
+- Taxes: a year's W-2s, 1099s, 1098s, K-1s, property tax bills, donations and more on one page,
+  with each rental's income and expenses, and a checklist of forms that came last year but not
+  yet this year ("1099 from Vanguard"). Download it all as a zip for your accountant. A starting
+  point, not tax advice.
+- Leases and rent roll, on each property: units with tenant, rent, deposit and lease dates. "Find
+  leases" reads the leases in the property's folders and suggests units (with the AI, tenants and
+  rent too). The rent roll shows rent received month by month for each unit. Leases ending within
+  60 days show in Coming up and send an alert.
+- Expiry and warranty reminders: passports (6 months ahead), licenses and leases (60 days),
+  registrations, insurance policies, warranties and cards (30 days), memberships (2 weeks), with
+  another alert a week before. Expiry dates are also found in text the AI didn't date
+  ("EXP 03/2029", "Valid thru…", "Warranty ends…").
+- Home inventory: what you own with its receipt, photos, serial number, price and warranty, and
+  a claim pack (a spreadsheet plus every file) for an insurer. "Add to inventory" on a receipt
+  fills one in.
+- Locked folders: lock a folder from its ⋯ menu in Browse. OneNAS forgets everything it indexed
+  inside, stops indexing it, ends its share links and asks for your password to open it (for 10
+  minutes in that browser). Only the owner sees locked folders.
+- Ask about one folder: "Ask" in Browse, or "Ask about one folder…" on the Ask page, keeps the
+  answer and any totals to that folder ("what did I spend on the roof?" in Properties/Gastonia).
+- Weekly email (Settings → Connections → Alerts): Monday morning, the week's new files, what got
+  filed, what's waiting in Review, what's coming up, backups, drives and free space.
+- Similar photos: bursts and near-copies, not just identical files, grouped with the sharpest
+  marked. Keeping it moves the others to the Trash.
+
+### Changed
+- Coming up includes home inventory warranties and lease ends, says what each date is, and how far
+  ahead it reminds you.
+
 ## 0.9.0 - 2026-12-21
 
 ### New

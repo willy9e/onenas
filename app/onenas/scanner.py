@@ -17,9 +17,15 @@ def excluded(name):
     return name in ALWAYS_SKIP or name.startswith(".onenas-") or any(fnmatch.fnmatch(name, p) for p in config.EXCLUDE)
 
 
-def walk(root):
+def walk(root, skip_paths=()):
+    """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
+    locked folders."""
+    base = config.DATA_ROOT
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
+        if skip_paths:
+            rel = os.path.relpath(dirpath, base)
+            dirnames[:] = [d for d in dirnames if os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") not in skip_paths]
         for f in filenames:
             if excluded(f):
                 continue
@@ -64,8 +70,12 @@ def scan(conn, sub=None):
     root = config.DATA_ROOT
     top = os.path.join(root, sub) if sub else root
     batch, count = [], 0
+    from . import locked
+    skip = set(locked.folders(conn))
+    if sub and locked.is_locked(conn, sub, skip):
+        return 0
     with conn.cursor() as cur:
-        for full, st in walk(top):
+        for full, st in walk(top, skip):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None

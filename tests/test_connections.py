@@ -50,8 +50,9 @@ def test_notifications_alerts_and_digest(nas):
     db.set_state(nas, "update_latest", "v99.0.0")
     HOOKS.clear()
     config.invalidate(); config.refresh(nas)
-    assert notify.run(nas, now=datetime(2026, 12, 21, 8, 5)) == 4
+    assert notify.run(nas, now=datetime(2026, 12, 21, 8, 5)) == 5        # 0.10: the lease also gets its own reminder
     msgs = {json.loads(h[2])["event"]: json.loads(h[2]) for h in HOOKS}
+    assert any(json.loads(h[2])["title"] == "Lease ends in 3 days" for h in HOOKS)
     assert "MacBook" in msgs["backup"]["title"] and msgs["disk"]["title"] == "NAS almost full"
     assert msgs["update"]["title"] == "OneNAS v99.0.0 is available"
     assert "Lease ends: 41 Main St" in msgs["digest"]["message"] and msgs["digest"]["url"] == "http://nas.local:8484/#/deadlines"

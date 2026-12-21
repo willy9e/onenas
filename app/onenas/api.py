@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, accounts, activity, ai, capture, notify, reset, configbackup, offsite, passkeys, shares, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, accounts, activity, ai, capture, files, inventory, locked, notify, reset, similar, taxes, units, configbackup, offsite, passkeys, shares, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -26,6 +26,7 @@ async def lifespan(app):
     if not os.environ.get("ONENAS_TESTS"):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
+        files.start()                        # empty the Trash of old things
     yield
 
 
@@ -49,6 +50,30 @@ app.include_router(shares.router)
 app.include_router(capture.router)
 app.include_router(offsite.router)
 app.include_router(reset.router)
+app.include_router(files.router)
+app.include_router(locked.router)
+app.include_router(taxes.router)
+app.include_router(units.router)
+app.include_router(inventory.router)
+app.include_router(similar.router)
+
+
+@app.get("/api/weekly/preview")
+def weekly_preview():
+    with conn() as c:
+        return {"text": notify.weekly_text(c)}
+
+
+@app.post("/api/weekly/send")
+def weekly_send(request: Request):
+    from . import mailer
+    with conn() as c:
+        try:
+            notify.weekly(c, force=True)
+        except mailer.SendError as e:
+            raise HTTPException(400, str(e))
+    activity.log("system", "Sent the weekly email now", request)
+    return {"ok": True}
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state", "/api/passkeys/login/start",
@@ -165,7 +190,7 @@ async def auth_and_settings(request: Request, call_next):
             resp = await call_next(request)
             if resp.status_code < 400:
                 await run_in_threadpool(_record, request, path)
-    if FILE_PATH.match(path) or SHARE_FILE.match(path):
+    if FILE_PATH.match(path) or SHARE_FILE.match(path) or path == "/api/locked/file":
         # The preview drawer shows PDFs in a frame on OneNAS's own page. Other sites still can't.
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
@@ -450,6 +475,25 @@ def browse(path: str = "", sort: str = "name"):
                 WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0
                 ORDER BY {order} LIMIT 3000""",
             (like, start)).fetchall()
+        lockd = locked.folders(c)
+    # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
+    have = {f["name"] for f in folders}
+    full = os.path.join(config.DATA_ROOT, folder) if folder else config.DATA_ROOT
+    try:
+        with os.scandir(full) as it:
+            for e in it:
+                if e.name not in have and e.is_dir(follow_symlinks=False) and not scanner.excluded(e.name) \
+                        and not config.library_dir(e.name) and not e.name.startswith("."):
+                    rel = f"{prefix}{e.name}"
+                    if locked.is_locked(None, rel, lockd) and not accounts.is_owner():
+                        continue
+                    folders.append({"name": e.name, "files": 0, "bytes": 0, "mtime": None})
+    except OSError:
+        pass
+    for f in folders:
+        f["locked"] = locked.is_locked(None, f"{prefix}{f['name']}", lockd)
+    folders = [f for f in folders if accounts.is_owner() or not f["locked"]]
+    folders.sort(key=lambda f: f["name"].lower())
     return {"path": folder, "folders": folders, "files": files}
 
 

@@ -384,3 +384,46 @@ DO $$ BEGIN
     INSERT INTO state (key, value) VALUES ('migrated_signin_alert_v08', '1');
   END IF;
 END $$;
+
+-- ---- 0.10: leases, home inventory, similar photos, locked folders ----
+CREATE TABLE IF NOT EXISTS units (
+    id            BIGSERIAL PRIMARY KEY,
+    property_id   BIGINT NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,                 -- "Unit A", "Upstairs", "412 Oak St"
+    tenant        TEXT NOT NULL DEFAULT '',
+    rent          NUMERIC(12,2),
+    deposit       NUMERIC(12,2),
+    lease_start   DATE,
+    lease_end     DATE,
+    lease_item_id BIGINT,                        -- the lease document, if OneNAS found it
+    notes         TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS units_property_idx ON units (property_id);
+
+CREATE TABLE IF NOT EXISTS inventory (
+    id             BIGSERIAL PRIMARY KEY,
+    name           TEXT NOT NULL,
+    category       TEXT NOT NULL DEFAULT '',
+    room           TEXT NOT NULL DEFAULT '',
+    brand          TEXT NOT NULL DEFAULT '',
+    model          TEXT NOT NULL DEFAULT '',
+    serial         TEXT NOT NULL DEFAULT '',
+    purchased      DATE,
+    price          NUMERIC(12,2),
+    warranty_until DATE,
+    notes          TEXT NOT NULL DEFAULT '',
+    files          BIGINT[] NOT NULL DEFAULT '{}',   -- receipts, photos, manuals (item ids)
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE items ADD COLUMN IF NOT EXISTS phash BIGINT;     -- what a photo looks like, for near-duplicates
+ALTER TABLE items ADD COLUMN IF NOT EXISTS sharp REAL;       -- how sharp it is, to pick the best of a burst
+CREATE INDEX IF NOT EXISTS items_phash_idx ON items (phash) WHERE phash IS NOT NULL;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS unlocked_until TIMESTAMPTZ;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS px INTEGER;                       -- width × height, for the best of a burst
+ALTER TABLE items ADD COLUMN IF NOT EXISTS expiry_checked BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS added_at TIMESTAMPTZ;     -- when OneNAS first saw it (NULL for files from before 0.10)
+ALTER TABLE items ALTER COLUMN added_at SET DEFAULT now();

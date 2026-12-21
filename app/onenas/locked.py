@@ -1,0 +1,185 @@
+"""Locked folders: for IDs, tax returns, medical papers. OneNAS doesn't index what's inside (so it
+isn't in search, Ask, the AI, alerts, Home or the database at all), nothing in them can be shared
+or moved by OneNAS, and opening one asks for the password again. It stays open in that browser for
+10 minutes. Only the owner sees them; other accounts don't.
+
+Locking a folder forgets everything OneNAS had indexed inside it, along with its thumbnails. The
+files themselves don't change, and other apps on the NAS (Immich, a file manager) still see them."""
+import json
+import mimetypes
+import os
+import posixpath
+import time
+
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+
+from . import accounts, activity, auth, config, db, organize
+
+router = APIRouter()
+OPEN_FOR = 10 * 60
+
+
+def folders(conn):
+    try:
+        v = json.loads(db.get_state(conn, "locked_folders") or "[]")
+    except ValueError:
+        v = []
+    return [f for f in v if isinstance(f, str)]
+
+
+def is_locked(conn, rel, lst=None):
+    rel = (rel or "").strip("/")
+    return any(rel == f or rel.startswith(f + "/") for f in (lst if lst is not None else folders(conn)))
+
+
+def _like(f):
+    return f.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+
+
+def forget(conn, f):
+    """Drop what was indexed inside a newly locked folder, and its thumbnails."""
+    from . import thumbs
+    rows = conn.execute("SELECT id, path, ext, mtime, kind FROM items WHERE path LIKE %s", (_like(f),)).fetchall()
+    for r in rows:
+        for size in (thumbs.SIZE, thumbs.LARGE):
+            try:
+                os.unlink(thumbs._cache_path(r, size))
+            except (OSError, Exception):
+                pass
+    conn.execute("DELETE FROM items WHERE path LIKE %s", (_like(f),))
+    conn.execute("UPDATE shares SET revoked_at = now() WHERE revoked_at IS NULL AND (path = %s OR path LIKE %s)", (f, _like(f)))
+    return len(rows)
+
+
+def _need_password(request, pw):
+    addr = request.client.host if request.client else "?"
+    if auth.locked_for(addr):
+        raise HTTPException(429, "Too many wrong passwords. Try again later.")
+    if not auth.check_password(pw, config.AUTH["hash"]):
+        auth.failed(addr)
+        raise HTTPException(403, "Your password isn't right")
+    auth.succeeded(addr)
+
+
+def _token(request):
+    from .setup import COOKIE
+    return request.cookies.get(COOKIE, "")
+
+
+def is_open(conn, request):
+    row = conn.execute("SELECT unlocked_until FROM sessions WHERE token_hash = %s", (auth._digest(_token(request)),)).fetchone()
+    return bool(row and row["unlocked_until"] and row["unlocked_until"].timestamp() > time.time())
+
+
+def _owner():
+    if not accounts.is_owner():
+        raise HTTPException(404, "not found")
+
+
+@router.get("/api/locked")
+def list_locked(request: Request):
+    _owner()
+    with db.connect() as c:
+        lst = folders(c)
+        op = is_open(c, request)
+    return {"folders": lst, "open": op}
+
+
+@router.post("/api/locked")
+def lock(request: Request, body: dict = Body(...)):
+    _owner()
+    rel = organize.safe_rel(str(body.get("path") or "").strip("/"))
+    if not rel or not os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
+        raise HTTPException(400, "Pick a folder inside OneNAS")
+    with db.connect() as c:
+        lst = folders(c)
+        if is_locked(c, rel, lst):
+            return {"folders": lst}
+        lst = [f for f in lst if not f.startswith(rel + "/")] + [rel]
+        db.set_state(c, "locked_folders", json.dumps(sorted(lst)))
+        n = forget(c, rel)
+    activity.log("security", f"Locked {rel} (forgot {n} indexed file{'s' if n != 1 else ''})", request)
+    return {"folders": sorted(lst), "forgot": n}
+
+
+@router.post("/api/locked/remove")
+def unlock_for_good(request: Request, body: dict = Body(...)):
+    _owner()
+    _need_password(request, body.get("password"))
+    rel = str(body.get("path") or "").strip("/")
+    with db.connect() as c:
+        lst = [f for f in folders(c) if f != rel]
+        db.set_state(c, "locked_folders", json.dumps(lst))
+        db.set_state(c, "scan_requested", "1")
+    activity.log("security", f"Stopped locking {rel}; OneNAS will index it again", request)
+    return {"folders": lst}
+
+
+@router.post("/api/locked/open")
+def open_locked(request: Request, body: dict = Body(...)):
+    """Enter the password to see locked folders in this browser for 10 minutes."""
+    _owner()
+    _need_password(request, body.get("password"))
+    with db.connect() as c:
+        c.execute("UPDATE sessions SET unlocked_until = now() + %s * interval '1 second' WHERE token_hash = %s",
+                  (OPEN_FOR, auth._digest(_token(request))))
+    activity.log("security", "Opened the locked folders", request)
+    return {"open_for": OPEN_FOR}
+
+
+@router.post("/api/locked/close")
+def close_locked(request: Request):
+    with db.connect() as c:
+        c.execute("UPDATE sessions SET unlocked_until = NULL WHERE token_hash = %s", (auth._digest(_token(request)),))
+    return {"ok": True}
+
+
+def _inside(conn, request, rel):
+    _owner()
+    rel = organize.safe_rel((rel or "").strip("/"))
+    if not rel or not is_locked(conn, rel):
+        raise HTTPException(404, "not found")
+    if not is_open(conn, request):
+        raise HTTPException(423, "Locked. Enter your password to open it.")
+    root = os.path.realpath(config.DATA_ROOT)
+    full = os.path.realpath(os.path.join(root, rel))
+    if not full.startswith(root + os.sep):
+        raise HTTPException(404, "not found")
+    return rel, full
+
+
+@router.get("/api/locked/list")
+def list_inside(request: Request, path: str = Query(..., max_length=4000)):
+    with db.connect() as c:
+        rel, full = _inside(c, request, path)
+    if not os.path.isdir(full):
+        raise HTTPException(404, "not found")
+    out = {"path": rel, "folders": [], "files": []}
+    with os.scandir(full) as it:
+        for e in sorted(it, key=lambda e: e.name.lower()):
+            if e.name.startswith("."):
+                continue
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if e.is_dir(follow_symlinks=False):
+                out["folders"].append({"name": e.name, "mtime": st.st_mtime})
+            elif e.is_file(follow_symlinks=False):
+                out["files"].append({"name": e.name, "path": posixpath.join(rel, e.name), "size": st.st_size, "mtime": st.st_mtime,
+                                     "ext": os.path.splitext(e.name)[1].lower()})
+    return out
+
+
+@router.get("/api/locked/file")
+def locked_file(request: Request, path: str = Query(..., max_length=4000), download: bool = False):
+    with db.connect() as c:
+        rel, full = _inside(c, request, path)
+    if not os.path.isfile(full):
+        raise HTTPException(404, "not found")
+    risky = os.path.splitext(full)[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+    activity.log("download", f"Opened {rel} (locked)", request, dedupe=600)
+    return FileResponse(full, filename=os.path.basename(full), media_type=mimetypes.guess_type(full)[0] or "application/octet-stream",
+                        content_disposition_type="attachment" if (download or risky) else "inline",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})

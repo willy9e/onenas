@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import threading
 
-from . import ai, analytics, config, db, extract, media_ai, notify, scanner, spell, updates
+from . import ai, analytics, config, db, expiry, extract, media_ai, notify, scanner, similar, spell, updates
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.worker")
@@ -49,6 +49,12 @@ def connections_loop():
                 next_notify = time.time() + 300
                 notify.run(conn)
             worked += min(1, spell.index_words(conn))
+            worked += min(1, expiry.backfill(conn))
+            worked += min(1, similar.compute_batch(conn))
+            try:
+                notify.weekly(conn)
+            except Exception as e:
+                log.info("weekly email not sent: %s", e)
             worked += media_ai.transcribe_next(conn)
             if db.get_state(conn, "ollama_ok") != "0":
                 worked += media_ai.captions_next(conn)
