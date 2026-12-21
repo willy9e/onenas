@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.11.1 - 2026-12-21
+
 ### Fixed
 - On Home and the Coming up calendar, clicking a warranty or a lease ending tried to open a file
   that doesn't exist. It now opens the inventory or the property, as the Coming up list does.
