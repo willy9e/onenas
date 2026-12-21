@@ -93,10 +93,12 @@ def main():
                 db.set_state(conn, "scan_running", "0")
                 db.set_state(conn, "last_scan", datetime.now(timezone.utc).isoformat())
 
-            if config.UPDATE_CHECK and time.time() >= next_update_check:
-                next_update_check = time.time() + 6 * 3600
+            # daily, weekly or monthly (Settings > Updates), counted from the last check
+            if time.time() >= next_update_check:
+                next_update_check = time.time() + 600
                 try:
-                    updates.check(conn)
+                    if updates.due(conn):
+                        updates.check(conn)
                 except Exception as e:
                     log.info("update check failed: %s", e)
 

@@ -96,7 +96,7 @@ DOC_TYPES = ["invoice", "receipt", "bill", "statement", "lease", "contract", "in
 UPDATE_REPO = env("UPDATE_REPO", "willy9e/onenas")
 UPDATE_BRANCH = env("UPDATE_BRANCH", "main")
 GITHUB_TOKEN = env("GITHUB_TOKEN", "")
-UPDATE_CHECK = env("UPDATE_CHECK", "true").lower() == "true"
+UPDATE_CHECK = env("UPDATE_CHECK", "daily").lower()   # daily, weekly, monthly or off (true/false from before 0.3.1)
 GITHUB_API = env("GITHUB_API", "https://api.github.com").rstrip("/")
 
 # ---- inbox, email import, searchable PDFs (all handled by the intake container)
@@ -163,9 +163,22 @@ def _bool(v):
     return v in (True, 1, "1", "true", "on", "yes")
 
 
+UPDATE_EVERY = {"daily": 86400, "weekly": 7 * 86400, "monthly": 30 * 86400}
+
+
+def _update_freq(v):
+    """How often to look for updates. Settings from before 0.3.1 were yes/no (yes = every 6 hours)."""
+    v = str(v).strip().lower() if v is not None else ""
+    if v in UPDATE_EVERY or v == "off":
+        return v
+    return "off" if v in ("false", "0", "no", "never") else "daily"
+
+
 def _url(v):
     return str(v or "").strip().rstrip("/")
 
+
+UPDATE_CHECK = _update_freq(UPDATE_CHECK)
 
 SETTINGS = {
     # key: (module attribute, converter, secret?)
@@ -185,7 +198,7 @@ SETTINGS = {
     "scan_interval_min": ("SCAN_INTERVAL_MIN", lambda v: max(5, int(v)), False),
     "extract_workers": ("EXTRACT_WORKERS", lambda v: max(1, min(16, int(v))), False),
     "github_token": ("GITHUB_TOKEN", str, True),
-    "update_check": ("UPDATE_CHECK", _bool, False),
+    "update_check": ("UPDATE_CHECK", _update_freq, False),
     "inbox_folder": ("INBOX_FOLDER", lambda v: str(v or "").strip().strip("/"), False),
     "auto_file": ("AUTO_FILE", _bool, False),
     "auto_file_min": ("AUTO_FILE_MIN", lambda v: min(1.0, max(0.5, float(v))), False),

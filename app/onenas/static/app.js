@@ -1180,7 +1180,7 @@ function wzCollect() {
     if (el.dataset.list === "lines") v = v.split("\n").map(x => x.trim()).filter(Boolean);
     else if (el.dataset.list === "checks") v = [...el.querySelectorAll("input:checked")].map(i => i.value);
     else if (el.dataset.num) v = Number(v);
-    else if (el.dataset.k === "update_check" || el.dataset.bool) v = v === "true";
+    else if (el.dataset.bool) v = v === "true";
     o[el.dataset.k] = v;
   });
   return o;
@@ -1330,7 +1330,8 @@ function updatesHTML() {
     <p class="small">Updates come from <code>${esc(u.repo || "")}</code>, branch <code>${esc(u.branch || "main")}</code>. For safety this can only be changed in <code>.env</code> on the NAS (<code>UPDATE_REPO</code>, <code>UPDATE_BRANCH</code>), not here.</p>
     <div class="field"><label>GitHub token (needed for a private repo)</label><input type="password" data-k="github_token" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste a read-only token"}">
       <div class="small muted" style="margin-top:4px">On GitHub: Settings → Developer settings → Fine-grained tokens → Generate. Repository access: only this repo. Permissions: Contents → Read-only.</div></div>
-    <div class="field"><label>Check for updates automatically</label><select data-k="update_check"><option value="true" ${V("update_check") ? "selected" : ""}>Yes, every 6 hours</option><option value="false" ${V("update_check") ? "" : "selected"}>No</option></select></div>`;
+    <div class="field"><label>Check for updates automatically</label><select data-k="update_check">${[["daily", "Once a day"], ["weekly", "Once a week"], ["monthly", "Once a month"], ["off", "Never (only when I click Check now)"]].map(([v, l]) => `<option value="${v}" ${V("update_check") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <div class="small muted" style="margin-top:4px">OneNAS only tells you about a new version; nothing installs until you click Update.</div></div>`;
 }
 // Progress is read from the updater's status and its build log, and never goes backwards.
 const UPD_STAGES = ["Download", "Build", "Restart", "Done"];

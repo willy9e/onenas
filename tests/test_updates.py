@@ -116,3 +116,28 @@ def test_update_source_cant_be_set_from_the_page():
     config.apply([("update_repo", "evil/repo")])
     assert config.UPDATE_REPO == "willy9e/onenas"
     assert cl.get("/api/updates").json()["repo"] == "willy9e/onenas"
+
+
+def test_update_check_frequency():
+    reset_db()
+    from datetime import datetime, timedelta, timezone
+    from onenas import config, db, updates
+    db.init(); config.invalidate()
+    f = config._update_freq
+    assert [f(v) for v in (True, "true", False, "false", "weekly", "MONTHLY", "off", "junk", None)] == \
+        ["daily", "daily", "off", "off", "weekly", "monthly", "off", "daily", "daily"]   # old yes/no still works
+    c = db.connect()
+    now = datetime.now(timezone.utc)
+    ago = lambda **kw: db.set_state(c, "update_checked", (now - timedelta(**kw)).isoformat())
+    try:
+        config.UPDATE_CHECK = "daily"
+        db.set_state(c, "update_checked", ""); assert updates.due(c)          # never checked
+        ago(hours=23); assert not updates.due(c)
+        ago(hours=25); assert updates.due(c)
+        config.UPDATE_CHECK = "weekly"; assert not updates.due(c)
+        ago(days=8); assert updates.due(c)
+        config.UPDATE_CHECK = "monthly"; assert not updates.due(c)
+        ago(days=31); assert updates.due(c)
+        config.UPDATE_CHECK = "off"; assert not updates.due(c)
+    finally:
+        config.UPDATE_CHECK = "daily"

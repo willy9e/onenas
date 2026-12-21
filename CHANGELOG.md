@@ -5,6 +5,11 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Settings → Updates: look for new versions once a day (the default), once a week, once a month,
+  or never, instead of every 6 hours. The time is counted from the last check, so restarts don't
+  check early. A saved "Yes" becomes once a day.
+
 ## 0.3.0 - 2026-12-21
 
 ### New
