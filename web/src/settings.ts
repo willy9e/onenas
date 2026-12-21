@@ -97,7 +97,7 @@ export async function viewSettingsGroup(rest?: string) {
   if (parts.includes("accounts")) loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }));
   if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
   if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
-  if (parts.includes("activity")) { const act: ActivityState = S.act = { kind: "", q: "", ...(S.act || {}), offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
+  if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
   const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);

@@ -1,5 +1,5 @@
 import { $, ls } from "./dom";
-import type { Account, ActivityRow, Backups, ChatMsg, Config, DriveHealth, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, Suggestion, TrashEntry, Unit } from "./types";
+import type { Account, ActivityRow, Backups, ChatMsg, Config, ConfigPlan, DriveHealth, InventoryItem, Item, Passkey, Photo, PlaylistDetail, Property, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, Suggestion, TrashEntry, Unit } from "./types";
 
 // Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
 
@@ -26,7 +26,7 @@ export interface ResetSetup { email: string; pending: string | null; can_send: b
 export interface OffsiteState { configured: boolean; kind: string; status: { state: string; message: string; at: string; kept?: number } | null; last: string | null; kinds: Record<string, string>; newest_local: string | null }
 export interface UnitsState { units: Unit[]; rent_roll: { year: number; units: Record<string, number[]>; other: number[]; total: number }; monthly_rent: number }
 export interface InventoryState { items: InventoryItem[]; total: number; categories: string[]; missing_receipts: number }
-export interface ConfigFileState { text: string; name: string; replace: boolean; phrase?: string; plan?: unknown }
+export interface ConfigFileState { text: string; name: string; replace: boolean; phrase?: string; plan?: ConfigPlan }
 /** A cloud drive OneNAS copies onto the NAS, and how its last copy went */
 export interface CloudDrive {
   name: string; type: string; folder: string | null; dest: string | null; label: string;
@@ -84,7 +84,7 @@ export interface State {
   muCont: Item[];
   plPending: number[];
   pal?: PaletteState | null;
-  act?: ActivityState;
+  act: ActivityState;
   sec?: SecurityState;
   pk?: PasskeyState;
   rs?: ResetSetup;
@@ -116,6 +116,7 @@ export const S: State = {
   saved: [], pending: 0, folders: null, byId: new Map(), photoList: [],
   chat: [], muList: [], muCont: [], plPending: [], links: [], accts: [], calEvents: [], unitSug: [], ivFiles: [], sim: [], trash: [], trashSel: new Set(),
   rulesList: [], rvViews: [],
+  act: { kind: "", q: "", offset: 0 },
   rv: { by: "to", min: 0, max: 1, kind: "", src: "", q: "", key: null, tab: "queue" },
 };
 

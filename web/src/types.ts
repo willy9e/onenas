@@ -258,3 +258,19 @@ export interface Rule {
 export interface Artist { artist: string; n: number; albums: number; cover: number | null }
 /** /api/music/playlists/{id} */
 export interface PlaylistDetail { id: number; name: string; tracks: Item[] }
+/** /api/config-backup/preview: what loading a settings file would do */
+export interface CfgCount { in_file: number; add?: number }
+export interface ConfigPlan {
+  made: string | null; onenas: string | null; replace: boolean; has_secrets: boolean; secrets_opened: boolean;
+  settings: { in_file: number; change: string[]; skipped: string[] };
+  rules: CfgCount; saved_searches: CfgCount; properties: CfgCount; playlists: CfgCount; review_views: CfgCount; play_positions: CfgCount;
+  files_found: { of: number; found: number }; browser: boolean;
+}
+/** A passkey ceremony's options as the server sends them: the binary parts are base64url text */
+export type B64 = string;
+export interface CreationOptionsJSON extends Omit<PublicKeyCredentialCreationOptions, "challenge" | "user" | "excludeCredentials"> {
+  challenge: B64; user: Omit<PublicKeyCredentialUserEntity, "id"> & { id: B64 }; excludeCredentials?: (Omit<PublicKeyCredentialDescriptor, "id"> & { id: B64 })[];
+}
+export interface RequestOptionsJSON extends Omit<PublicKeyCredentialRequestOptions, "challenge" | "allowCredentials"> {
+  challenge: B64; allowCredentials?: (Omit<PublicKeyCredentialDescriptor, "id"> & { id: B64 })[];
+}

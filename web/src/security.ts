@@ -1,14 +1,15 @@
-import type { Actions } from "./types";
-import { $, api, esc, fmtDate, guard, icon, toast } from "./dom";
-import { A } from "./events";
+import type { SettingKey } from "./settings-types";
+import type { ActivityState, OffsiteState, PasskeyState, ResetSetup, SecurityState, ShareTarget } from "./state";
+import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Me, SettingsState, Share } from "./types";
+import { $, $maybe, api, errText, esc, fmtDate, guard, icon, need, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
 import { V, WZ, viewSettings, wzCollect } from "./settings";
 import { S, view } from "./state";
 
-export const ACT_KINDS = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
+export const ACT_KINDS: [kinds: string, label: string][] = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
   ["download", "Files opened"], ["move", "Moves"], ["delete", "Deletions"], ["settings", "Settings"], ["system", "Updates & backups"]];
 
-export const ACT_LABEL = { signin: "Signed in", signin_failed: "Failed sign-in", signout: "Signed out", security: "Security", download: "Opened", move: "Moved", delete: "Deleted", settings: "Settings", system: "System" };
+export const ACT_LABEL: Record<string, string> = { signin: "Signed in", signin_failed: "Failed sign-in", signout: "Signed out", security: "Security", download: "Opened", move: "Moved", delete: "Deleted", settings: "Settings", system: "System" };
 
 export const actURL = () => `/api/activity?kind=${encodeURIComponent(S.act.kind)}&q=${encodeURIComponent(S.act.q)}&limit=100&offset=${S.act.offset}`;
 
@@ -24,19 +25,19 @@ export function actHTML() {
       : `<div class="empty small">Nothing yet.</div>`}</div>`;
 }
 
-export async function actReload(more) {
-  const d = await api(actURL());
-  S.act.d = more ? { ...d, rows: [...S.act.d.rows, ...d.rows] } : d;
+export async function actReload(more = false) {
+  const d = await api<NonNullable<ActivityState["d"]>>(actURL());
+  S.act.d = more ? { ...d, rows: [...(S.act.d?.rows ?? []), ...d.rows] } : d;
   const b = $("#actbox"); if (b) b.outerHTML = actHTML();
 }
 
-export async function secReload() { S.sec = await api("/api/security"); const a = $("#ws-twofa"), b = $("#ws-sessions");
-  if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, WZ.twofa()) : WZ.twofa();
-  if (b) { const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || ""; b.innerHTML = h + sub + WZ.sessions(); } }
+export async function secReload() { S.sec = await api<SecurityState>("/api/security"); const a = $("#ws-twofa"), b = $("#ws-sessions");
+  if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, need(WZ["twofa"])()) : need(WZ["twofa"])();
+  if (b) { const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || ""; b.innerHTML = h + sub + need(WZ["sessions"])(); } }
 
-export function askPassword(why) { return prompt(`${why}\n\nType your OneNAS password:`); }
+export function askPassword(why: string) { return prompt(`${why}\n\nType your OneNAS password:`); }
 
-export function showCodes(codes) {
+export function showCodes(codes: string[]) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Save your recovery codes</h3>
     <p class="small muted">If you lose your phone, each of these lets you sign in once. Keep them somewhere safe, like your password manager. They won't be shown again.</p>
@@ -46,9 +47,9 @@ export function showCodes(codes) {
 }
 
 export async function viewMe() {
-  const me = await api("/api/me");
-  S.pk = await api("/api/passkeys").catch(() => ({ passkeys: [] }));
-  const what = me.owner ? "the owner" : me.folders.length ? `${ROLE_LABEL[me.role].toLowerCase()}, in ${me.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : ROLE_LABEL[me.role].toLowerCase();
+  const me = await api<Me>("/api/me");
+  S.pk = await api<PasskeyState>("/api/passkeys").catch(() => undefined);
+  const what = me.owner ? "the owner" : me.folders.length ? `${(ROLE_LABEL[me.role] ?? me.role).toLowerCase()}, in ${me.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : (ROLE_LABEL[me.role] ?? me.role).toLowerCase();
   view().innerHTML = `<div style="max-width:640px"><h2>${esc(me.name)}</h2><p class="muted">Your account on this OneNAS: ${what}.</p>
     <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Password</h3>
       <div class="field"><label>Current password</label><input id="mp0" type="password" autocomplete="current-password"></div>
@@ -59,20 +60,22 @@ export async function viewMe() {
     <button data-act="signOut">Sign out</button></div>`;
 }
 
-export const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+export const b64u = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-export const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+export const unb64u = (s: B64) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
 
-export function credJSON(c) {
-  const r = c.response, out = { id: c.id, rawId: b64u(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {}, response: { clientDataJSON: b64u(r.clientDataJSON) } };
-  if (r.attestationObject) { out.response.attestationObject = b64u(r.attestationObject); if (r.getTransports) out.response.transports = r.getTransports(); }
-  if (r.authenticatorData) { out.response.authenticatorData = b64u(r.authenticatorData); out.response.signature = b64u(r.signature); if (r.userHandle) out.response.userHandle = b64u(r.userHandle); }
-  if (c.authenticatorAttachment) out.authenticatorAttachment = c.authenticatorAttachment;
-  return out;
+/** A new or used passkey, as JSON the server can check (a registration or a sign-in, whichever the browser made) */
+export function credJSON(c: PublicKeyCredential) {
+  const r = c.response as AuthenticatorResponse & Partial<AuthenticatorAttestationResponse & AuthenticatorAssertionResponse>;
+  const response: Record<string, B64 | string[]> = { clientDataJSON: b64u(r.clientDataJSON) };
+  if (r.attestationObject) { response.attestationObject = b64u(r.attestationObject); if (r.getTransports) response.transports = r.getTransports(); }
+  if (r.authenticatorData && r.signature) { response.authenticatorData = b64u(r.authenticatorData); response.signature = b64u(r.signature); if (r.userHandle) response.userHandle = b64u(r.userHandle); }
+  return { id: c.id, rawId: b64u(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {}, response,
+    ...(c.authenticatorAttachment ? { authenticatorAttachment: c.authenticatorAttachment } : {}) };
 }
 
 export function passkeysHTML() {
-  const p = S.pk || { passkeys: [] };
+  const p: Pick<PasskeyState, "passkeys"> & Partial<PasskeyState> = S.pk || { passkeys: [] };
   const list = p.passkeys.length ? `<div class="list">${p.passkeys.map(k => `<div class="it"><div class="grow"><div class="name">${esc(k.name || "Passkey")}</div>
       <div class="path">for ${esc(k.rp_id)} · added ${fmtDate(k.created_at)}${k.last_used ? ` · last used ${fmtDate(k.last_used)}` : ""}</div></div>
       <button class="sm" data-act="pkRemove" data-id="${k.id}">Remove</button></div>`).join("")}</div>` : "";
@@ -81,10 +84,10 @@ export function passkeysHTML() {
       : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. With Tailscale, run <code>tailscale serve --bg 8484</code> on the NAS and open the <code>https://….ts.net</code> address it prints; then add a passkey there. <a href="https://github.com/willy9e/onenas#https-with-tailscale" target="_blank" rel="noopener">How to set it up</a></div>`}</div>`;
 }
 
-export async function pkReload() { S.pk = await api("/api/passkeys"); const b = $("#pkbox"); if (b) b.outerHTML = passkeysHTML(); }
+export async function pkReload() { S.pk = await api<PasskeyState>("/api/passkeys"); const b = $("#pkbox"); if (b) b.outerHTML = passkeysHTML(); }
 
 export function resetHTML() {
-  const r = S.rs || {}, sm = r.smtp || {};
+  const r: Partial<ResetSetup> = S.rs || {}, sm: Partial<ResetSetup["smtp"]> = r.smtp || {};
   const saved = V("smtp_password").set;
   return `<div id="rsbox"><p class="small muted">If you forget your password, "Forgot password?" on the sign-in page emails a one-time code to the address below. ${r.twofa ? "Because two-step sign-in is on, a reset also needs your authenticator app or a recovery code." : "Turn on two-step sign-in too: then someone who gets into your email still can't reset it."} Every browser is signed out after a reset, and you're told by email${S.cfg.alerts ? " and on your phone" : ""}.</p>
     <div class="card" style="padding:14px 16px;margin-bottom:12px"><b class="small">Sending email</b>
@@ -102,9 +105,9 @@ export function resetHTML() {
     <div id="rsConfirm" ${r.pending ? "" : "hidden"} class="field"><label>Code from that email</label><div class="row"><input id="rsCode" inputmode="numeric" maxlength="12" placeholder="1234 5678" autocomplete="one-time-code"><button class="primary sm" data-act="rsConfirm">Confirm</button></div></div></div>`;
 }
 
-export async function rsReload() { S.rs = await api("/api/reset/setup"); const b = $("#rsbox"); if (b) b.outerHTML = resetHTML(); }
+export async function rsReload() { S.rs = await api<ResetSetup>("/api/reset/setup"); const b = $("#rsbox"); if (b) b.outerHTML = resetHTML(); }
 
-export const ROLE_LABEL = { viewer: "Can look", editor: "Can look and file" };
+export const ROLE_LABEL: Record<string, string> = { viewer: "Can look", editor: "Can look and file" };
 
 export function accountsHTML() {
   const a = S.accts || [];
@@ -116,9 +119,9 @@ export function accountsHTML() {
     <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
 }
 
-export function acctForm(u) {
-  const f = $("#acctform"); if (!f) return;
-  const isNew = !u; u = u || { name: "", role: "viewer", folders: [] };
+export function acctForm(acct: Account | null | undefined) {
+  const f = $maybe("#acctform"); if (!f) return;
+  const isNew = !acct, u: Pick<Account, "name" | "role" | "folders"> & Partial<Account> = acct || { name: "", role: "viewer", folders: [] };
   f.innerHTML = `<div class="card" style="padding:16px;margin-top:12px"><h4 style="margin-top:0">${isNew ? "New account" : `Edit ${esc(u.name)}`}</h4>
     <div class="grid2"><div class="field"><label>Name they sign in with</label><input id="acName" value="${esc(u.name)}" maxlength="40" autocomplete="off"></div>
       <div class="field"><label>What they can do</label><select id="acRole"><option value="viewer" ${u.role === "viewer" ? "selected" : ""}>Look at everything, change nothing</option>
@@ -133,11 +136,11 @@ export function acctForm(u) {
   $("#acName").focus();
 }
 
-export async function acctReload() { S.accts = await api("/api/accounts"); const b = $("#acctbox"); if (b) b.outerHTML = accountsHTML(); }
+export async function acctReload() { S.accts = await api<Account[]>("/api/accounts"); const b = $("#acctbox"); if (b) b.outerHTML = accountsHTML(); }
 
-export function linksHTML(list, compact) {
+export function linksHTML(list: Share[], compact: boolean) {
   const live = list.filter(x => x.live), old = list.filter(x => !x.live);
-  const row = x => `<div class="it"><div class="tn">${icon(x.is_dir ? "folder" : "link")}</div><div class="grow"><div class="name">${esc(x.path.split("/").pop())}${x.note ? ` <span class="muted small">· ${esc(x.note)}</span>` : ""}</div>
+  const row = (x: Share) => `<div class="it"><div class="tn">${icon(x.is_dir ? "folder" : "link")}</div><div class="grow"><div class="name">${esc(x.path.split("/").pop())}${x.note ? ` <span class="muted small">· ${esc(x.note)}</span>` : ""}</div>
     <div class="path">${x.live ? (x.expires_at ? `until ${fmtDate(x.expires_at)}` : "no end date") : x.revoked_at ? `turned off ${fmtDate(x.revoked_at)}` : `ended ${fmtDate(x.expires_at)}`}
       · opened ${x.views} time${x.views === 1 ? "" : "s"}${x.download ? "" : " · view only"}${x.created_by ? ` · by ${esc(x.created_by)}` : ""}${compact ? "" : ` · <code>${esc(x.path)}</code>`}</div></div>
     ${x.live ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button><button class="sm" data-act="linkEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
@@ -146,7 +149,7 @@ export function linksHTML(list, compact) {
     ${old.length && !compact ? `<details style="margin-top:10px"><summary class="small muted">${old.length} ended</summary><div class="list">${old.slice(0, 50).map(row).join("")}</div></details>` : ""}</div>`;
 }
 
-export function shareDialog(target) {     // target: {item_id} or {path}
+export function shareDialog(target: ShareTarget) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Share ${esc(target.label)}</h3>
     <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. You can turn it off any time in Settings → People &amp; sharing.</p>
@@ -163,9 +166,9 @@ export const accounts_owner = () => !S.cfg.me || S.cfg.me.owner;
 export const canShare = () => !S.cfg.me || S.cfg.me.owner || (S.cfg.me.role === "editor" && !S.cfg.me.folders.length);
 
 export function offsiteHTML() {
-  const o = S.off || {}, k = V("offsite_kind") || "", st = o.status;
-  const sec = (key, lbl, ph) => `<div class="field"><label>${lbl}</label><input type="password" data-k="${key}" autocomplete="off" placeholder="${V(key) && V(key).set ? "Saved. Leave blank to keep it" : ph}"></div>`;
-  const txt = (key, lbl, ph, extra = "") => `<div class="field"><label>${lbl}</label><input data-k="${key}" value="${esc(V(key) ?? "")}" placeholder="${ph}" ${extra}></div>`;
+  const o: Partial<OffsiteState> = S.off || {}, k = V("offsite_kind") || "", st = o.status;
+  const sec = (key: "offsite_secret" | "offsite_passphrase", lbl: string, ph: string) => `<div class="field"><label>${lbl}</label><input type="password" data-k="${key}" autocomplete="off" placeholder="${V(key).set ? "Saved. Leave blank to keep it" : ph}"></div>`;
+  const txt = (key: SettingKey, lbl: string, ph: string, extra = "") => `<div class="field"><label>${lbl}</label><input data-k="${key}" value="${esc(V(key) ?? "")}" placeholder="${ph}" ${extra}></div>`;
   return `<div id="offbox"><p class="small muted">Also send each night's backup somewhere that isn't this NAS, so a fire, theft or a failed array doesn't take the backups with it. Everything is encrypted with your passphrase before it leaves, so the storage company can't read it.</p>
     ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${new Date(st.at).toLocaleString()}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}
     <div class="field"><label>Send backups to</label><select data-k="offsite_kind" data-act="offKind"><option value="" ${!k ? "selected" : ""}>Nowhere (off)</option>
@@ -182,22 +185,23 @@ export function offsiteHTML() {
     <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="wzSave">Save</button>${o.configured ? `<button class="sm" data-act="offTest">Test it</button><button class="sm" data-act="offSend">Send the newest backup now</button>` : ""}</div></div>`;
 }
 
-export const CFG_LABEL = { settings: "Settings", rules: "Filing rules", saved_searches: "Saved searches", properties: "Properties", playlists: "Playlists", review_views: "Review views", play_positions: "Places in audiobooks and podcasts" };
+export const CFG_LABEL: Record<string, string> = { settings: "Settings", rules: "Filing rules", saved_searches: "Saved searches", properties: "Properties", playlists: "Playlists", review_views: "Review views", play_positions: "Places in audiobooks and podcasts" };
 
-export const browserPrefs = () => { const o = {}; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith("onenas.")) o[k] = localStorage.getItem(k); } } catch { } return o; };
+/** This browser's own choices (theme, layout…), which a settings file carries too */
+export const browserPrefs = () => { const o: Record<string, string> = {}; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k?.startsWith("onenas.")) o[k] = localStorage.getItem(k) ?? ""; } } catch { } return o; };
 
 export async function cfgPreview() {
   const box = $("#cfgPlan"), c = S.cfgFile; if (!box || !c) return;
   const body = { file: c.text, replace: c.replace, passphrase: c.phrase || undefined };
-  let p;
-  try { p = await api("/api/config-backup/preview", { method: "POST", body }); }
-  catch (e) { box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(e.message)}</div>`; if (c.phrase) { c.phrase = ""; } return; }
+  let p: ConfigPlan;
+  try { p = await api<ConfigPlan>("/api/config-backup/preview", { method: "POST", body }); }
+  catch (e) { box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(errText(e))}</div>`; if (c.phrase) { c.phrase = ""; } return; }
   c.plan = p;
-  const row = (k, v) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? (v.change.length ? `${v.change.length} will change` : "same as now") : "none chosen (defaults)") + (v.skipped.length ? `, ${v.skipped.length} not used here` : "")
+  const row = (k: string, v: (CfgCount & Partial<ConfigPlan["settings"]>) | undefined) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? ((v.change ?? []).length ? `${v.change?.length} will change` : "same as now") : "none chosen (defaults)") + ((v.skipped ?? []).length ? `, ${v.skipped?.length} not used here` : "")
     : v.add !== undefined ? (v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here") : c.replace ? "replace what's here" : "added if missing"}</td></tr>` : "";
   box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
     <div class="small muted">${esc(c.name)} · made ${p.made ? new Date(p.made).toLocaleString() : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
-    <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map(k => row(k, p[k])).join("")}
+    <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map(k => row(k, (p as unknown as Record<string, CfgCount | undefined>)[k])).join("")}
       ${p.browser ? `<tr><td>Look and feel</td><td></td><td class="muted">this browser</td></tr>` : ""}</table>
     ${p.files_found.of ? `<div class="small muted">${p.files_found.found} of ${p.files_found.of} songs in playlists and audiobooks are on this NAS; the rest are skipped.</div>` : ""}
     ${p.has_secrets ? (p.secrets_opened ? `<div class="small" style="margin-top:8px">🔓 Passwords and keys will be loaded too.</div>`
@@ -207,16 +211,24 @@ export async function cfgPreview() {
     <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="sm" data-act="cfgCancel">Cancel</button><button class="primary sm" data-act="cfgLoad">Load it</button></div></div>`;
 }
 
+/** Checks the code from the authenticator app and turns two-step sign-in on */
+export async function tfConfirm() {
+  try {
+    const r = await api<{ recovery_codes: string[] }>("/api/security/2fa/confirm", { method: "POST", body: { code: $<HTMLInputElement>("#tfcode").value } });
+    $maybe(".modal-bg")?.remove(); showCodes(r.recovery_codes); toast("Two-step sign-in is on"); secReload(); actReload();
+  } catch (e) { $("#tferr").textContent = errText(e); }
+}
+
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   wzGo: el => go(parseHash().route, {}, el.dataset.to),
-  wzSaveQuiet: async () => { const vals = wzCollect(); if (Object.keys(vals).length) S.st = await api("/api/settings", { method: "PUT", body: vals }); },
+  wzSaveQuiet: async () => { const vals = wzCollect(); if (Object.keys(vals).length) S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals }); },
   wzSave: el => guard(async () => {
     const vals = wzCollect();
-    const p0 = $("#pw0")?.value || "", p1 = $("#pw1")?.value || "", p2 = $("#pw2")?.value || "";
+    const p0 = $maybe<HTMLInputElement>("#pw0")?.value || "", p1 = $maybe<HTMLInputElement>("#pw1")?.value || "", p2 = $maybe<HTMLInputElement>("#pw2")?.value || "";
     if (p1 && p1 !== p2) throw new Error("The new passwords don't match");
     if (p1 && !p0) throw new Error("Enter your current password to change it");
-    if (Object.keys(vals).length) S.st = await api("/api/settings", { method: "PUT", body: vals });
+    if (Object.keys(vals).length) S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals });
     if (p1) { await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } }); ["#pw0", "#pw1", "#pw2"].forEach(k => { $<HTMLInputElement>(k).value = ""; }); toast("Password changed. Other browsers are signed out.", 4000); }
     S.cfg = await api("/api/config"); renderNav(parseHash().route);
     toast("Saved");
@@ -235,10 +247,10 @@ export const actions = {
   rsSend: () => guard(async () => {
     const email = $<HTMLInputElement>("#rsEmail").value.trim(); if (!email) { $("#rsEmail").focus(); return; }
     const pw = askPassword("Set the recovery email"); if (!pw) return;
-    const r = await api("/api/reset/email", { method: "POST", body: { email, password: pw } });
+    const r = await api<{ sent_to: string }>("/api/reset/email", { method: "POST", body: { email, password: pw } });
     await rsReload(); $("#rsConfirm").hidden = false; $("#rsCode").focus(); toast(`Code sent to ${r.sent_to}. Check spam if it isn't there in a minute.`, 4500);
   }),
-  rsConfirm: () => guard(async () => { const r = await api("/api/reset/email/confirm", { method: "POST", body: { code: $<HTMLInputElement>("#rsCode").value } });
+  rsConfirm: () => guard(async () => { const r = await api<{ email: string }>("/api/reset/email/confirm", { method: "POST", body: { code: $<HTMLInputElement>("#rsCode").value } });
     toast(`Password reset by email is on, to ${r.email}`, 4000); rsReload(); }),
   rsRemove: () => guard(async () => { const pw = askPassword("Turn off password reset by email"); if (!pw) return;
     await api("/api/reset/email/remove", { method: "POST", body: { password: pw } }); toast("Password reset by email is off"); rsReload(); }),
@@ -257,25 +269,26 @@ export const actions = {
     const b = el.getBoundingClientRect(); m.style.cssText = `position:fixed;top:${b.bottom + 4}px;left:${Math.min(b.left, innerWidth - 200)}px;z-index:60`;
     document.body.appendChild(m); setTimeout(() => addEventListener("click", () => m.remove(), { once: true }), 0);
   },
-  shareItem: el => shareDialog({ item_id: Number(el.dataset.id), label: el.dataset.name }),
-  shareFolder: el => shareDialog({ path: el.dataset.path, label: el.dataset.path.split("/").pop() }),
+  shareItem: el => shareDialog({ item_id: Number(el.dataset.id), label: el.dataset.name ?? "this file" }),
+  shareFolder: el => { const path = el.dataset.path ?? ""; shareDialog({ path, label: path.split("/").pop() || path }); },
   shMake: () => guard(async () => {
-    const t = S.shTarget, d = $<HTMLInputElement>("#shDays").value;
-    const r = await api("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } });
+    const t = need(S.shTarget, "The share"), d = $<HTMLInputElement>("#shDays").value;
+    const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } });
     $("#shOut").innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
       <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${new Date(r.expires_at).toLocaleString()}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network: set OneNAS's public address in Settings → Connections if you have one." : ""}</div></div>`;
-    $('[data-act="shMake"]').remove();
-    if (navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
+    $maybe('[data-act="shMake"]')?.remove();
+    if (r.url && navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
   }),
   linkEnd: el => guard(async () => { if (!confirm("Turn off this link? It stops working right away.")) return;
-    await api(`/api/shares/${el.dataset.id}/end`, { method: "POST" }); S.links = await api("/api/shares"); const b = $("#linkbox"); if (b) b.outerHTML = linksHTML(S.links); toast("Link turned off"); }),
+    await api(`/api/shares/${el.dataset.id}/end`, { method: "POST" }); S.links = await api<Share[]>("/api/shares"); const b = $maybe("#linkbox"); if (b) b.outerHTML = linksHTML(S.links, false); toast("Link turned off"); }),
   pkAdd: () => guard(async () => {
     if (!window.PublicKeyCredential) throw new Error("This browser can't make passkeys");
     const pw = askPassword("Add a passkey"); if (!pw) return;
-    const st = await api("/api/passkeys/register/start", { method: "POST", body: { password: pw } }), o = st.options;
-    o.challenge = unb64u(o.challenge); o.user.id = unb64u(o.user.id);
-    (o.excludeCredentials || []).forEach(c => { c.id = unb64u(c.id); });
-    const cred = await navigator.credentials.create({ publicKey: o });
+    const st = await api<{ handle: string; options: CreationOptionsJSON }>("/api/passkeys/register/start", { method: "POST", body: { password: pw } }), o = st.options;
+    const publicKey: PublicKeyCredentialCreationOptions = { ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
+      excludeCredentials: (o.excludeCredentials || []).map(c => ({ ...c, id: unb64u(c.id) })) };
+    const cred = await navigator.credentials.create({ publicKey }) as PublicKeyCredential | null;
+    if (!cred) return;
     await api("/api/passkeys/register/finish", { method: "POST", body: { handle: st.handle, credential: credJSON(cred) } });
     toast("Passkey added. Next time, choose “Sign in with a passkey”."); pkReload();
   }),
@@ -284,9 +297,9 @@ export const actions = {
   acctEdit: el => acctForm(S.accts.find(u => u.id === Number(el.dataset.id))),
   acctCancel: () => { $("#acctform").innerHTML = ""; },
   acctSave: el => guard(async () => {
-    const body = { name: $<HTMLInputElement>("#acName").value.trim(), role: $<HTMLInputElement>("#acRole").value, folders: $<HTMLInputElement>("#acFolders").value };
+    const body: { name: string; role: string; folders: string; password?: string; disabled?: boolean } = { name: $<HTMLInputElement>("#acName").value.trim(), role: $<HTMLInputElement>("#acRole").value, folders: $<HTMLInputElement>("#acFolders").value };
     if ($<HTMLInputElement>("#acPw").value) body.password = $<HTMLInputElement>("#acPw").value;
-    if ($("#acOff")) body.disabled = $<HTMLInputElement>("#acOff").checked;
+    if ($maybe("#acOff")) body.disabled = $<HTMLInputElement>("#acOff").checked;
     if (el.dataset.id) await api(`/api/accounts/${el.dataset.id}`, { method: "PUT", body });
     else await api("/api/accounts", { method: "POST", body });
     toast(el.dataset.id ? "Saved. They'll sign in again if their rights changed." : `Account made. ${body.name} signs in with their name and password.`, 4000); acctReload();
@@ -296,7 +309,7 @@ export const actions = {
   offTest: () => guard(async () => { toast("Testing…", 1500); await api("/api/offsite/test", { method: "POST" }); toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted."); }),
   offSend: () => guard(async () => { await api("/api/offsite/send", { method: "POST" }); toast("Sending. This page shows how it went when it's done.", 3500); }),
   cfgExport: () => guard(async () => {
-    const body = { browser: browserPrefs() };
+    const body: { browser: Record<string, string>; passphrase?: string; password?: string } = { browser: browserPrefs() };
     if ($<HTMLInputElement>("#cfgSecrets").checked) {
       const p1 = $<HTMLInputElement>("#cfgP1").value, p2 = $<HTMLInputElement>("#cfgP2").value;
       if (p1.length < 8) { toast("Use a passphrase of at least 8 characters"); $("#cfgP1").focus(); return; }
@@ -305,26 +318,26 @@ export const actions = {
       Object.assign(body, { passphrase: p1, password: pw });
     }
     const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    if (!r.ok) { let m = "Couldn't make the file"; try { m = (await r.json()).detail || m; } catch { } throw new Error(m); }
+    if (!r.ok) { let m = "Couldn't make the file"; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } throw new Error(m); }
     const blob = await r.blob(), a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "onenas-settings.json";
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     $<HTMLInputElement>("#cfgP1").value = $<HTMLInputElement>("#cfgP2").value = ""; toast(body.passphrase ? "Downloaded. Keep the passphrase with it, somewhere else." : "Downloaded");
   }),
   cfgPick: () => $("#cfgFile").click(),
-  cfgUnlock: () => { S.cfgFile!.phrase = $<HTMLInputElement>("#cfgOpen").value; cfgPreview(); },
+  cfgUnlock: () => { if (!S.cfgFile) return; S.cfgFile.phrase = $<HTMLInputElement>("#cfgOpen").value; cfgPreview(); },
   cfgCancel: () => { S.cfgFile = null; $("#cfgPlan").innerHTML = ""; },
   cfgLoad: () => guard(async () => {
     const c = S.cfgFile; if (!c) return;
     if (c.replace && !confirm("Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?")) return;
     const pw = askPassword("Load this settings file"); if (!pw) return;
-    const r = await api("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
+    const r = await api<{ done: Record<string, number>; browser: Record<string, string> | null }>("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
     if (r.browser) for (const [k, v] of Object.entries(r.browser)) { try { if (k.startsWith("onenas.")) localStorage.setItem(k, v); } catch { } }
     S.cfgFile = null; toast("Settings loaded"); setTimeout(() => location.reload(), 700);
   }),
   tfStart: () => guard(async () => {
     const pw = askPassword("Turn on two-step sign-in"); if (!pw) return;
-    const r = await api("/api/security/2fa/start", { method: "POST", body: { password: pw } });
+    const r = await api<{ qr: string; secret: string }>("/api/security/2fa/start", { method: "POST", body: { password: pw } });
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
       <div class="qr">${r.qr || ""}</div>
@@ -333,17 +346,12 @@ export const actions = {
       <div class="err small" id="tferr"></div>
       <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Cancel</button><button class="primary" data-act="tfConfirm">Turn on</button></div></div>`;
     document.body.appendChild(bg); $("#tfcode").focus();
-    $("#tfcode").onkeydown = e => { if (e.key === "Enter") A.tfConfirm(); };
+    $("#tfcode").onkeydown = e => { if (e.key === "Enter") tfConfirm(); };
   }),
-  tfConfirm: async () => {
-    try {
-      const r = await api("/api/security/2fa/confirm", { method: "POST", body: { code: $<HTMLInputElement>("#tfcode").value } });
-      $(".modal-bg")?.remove(); showCodes(r.recovery_codes); toast("Two-step sign-in is on"); secReload(); actReload();
-    } catch (e) { $("#tferr").textContent = e.message; }
-  },
+  tfConfirm: () => tfConfirm(),
   tfRecovery: () => guard(async () => {
     const pw = askPassword("Make new recovery codes? The old ones stop working."); if (!pw) return;
-    const r = await api("/api/security/2fa/recovery", { method: "POST", body: { password: pw } }); showCodes(r.recovery_codes); secReload(); actReload();
+    const r = await api<{ recovery_codes: string[] }>("/api/security/2fa/recovery", { method: "POST", body: { password: pw } }); showCodes(r.recovery_codes); secReload(); actReload();
   }),
   tfOff: () => guard(async () => {
     const pw = askPassword("Turn off two-step sign-in? Signing in will need only your password."); if (!pw) return;
@@ -351,7 +359,7 @@ export const actions = {
   }),
   sesEnd: el => guard(async () => { await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" }); toast("Signed out"); secReload(); actReload(); }),
   sesOthers: () => guard(async () => { if (!confirm("Sign out every other browser and phone? They'll need the password again.")) return;
-    const r = await api("/api/security/sessions/others/end", { method: "POST" }); toast(`Signed out ${r.ended}`); secReload(); actReload(); }),
+    const r = await api<{ ended: number }>("/api/security/sessions/others/end", { method: "POST" }); toast(`Signed out ${r.ended}`); secReload(); actReload(); }),
   actMore: () => guard(async () => { S.act.offset += 100; await actReload(true); }),
   actFails: () => guard(async () => { S.act.kind = "signin_failed"; S.act.offset = 0; await actReload(); }),
 } satisfies Actions;
