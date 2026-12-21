@@ -5,6 +5,14 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixes
+- `install.sh` replaces the code instead of copying over it, so files removed from OneNAS no longer
+  linger. Settings, the database, cache, state and a `docker-compose.override.yml` are kept.
+- Camera RAW files that failed to read are retried once after an update, not on every start.
+- The release script makes a release branch for a pull request, with the commit message
+  `vX.Y.Z: summary`.
+- Tests use `httpx2`, which Starlette now asks for.
+
 ## 0.1.0 - 2026-12-20
 First public release.
 - Search every file on the NAS by name, contents (with OCR for scans) or meaning, forgiving of

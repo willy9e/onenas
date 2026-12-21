@@ -57,3 +57,19 @@ def test_settings_saved_before_the_rename_keep_working():
         keys = {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM settings")}
     assert keys["password_hash"] == h and keys["onenas_url"] == "http://nas.local:8484"
     assert "hub_password_hash" not in keys and "hub_url" not in keys
+
+
+def test_failed_raw_files_are_retried_once_not_on_every_start():
+    reset_db()
+    from onenas import db
+    db.init()
+    with db.connect() as c:
+        c.execute("DELETE FROM state WHERE key = 'migrated_raw_v07'")
+        c.execute("INSERT INTO items (path, name, ext, status, error) VALUES ('Pics/a.cr3', 'a.cr3', '.cr3', 'error', 'x')")
+    db.init()                                                  # first start after the update: retried
+    with db.connect() as c:
+        assert c.execute("SELECT status FROM items WHERE path = 'Pics/a.cr3'").fetchone()["status"] == "new"
+        c.execute("UPDATE items SET status = 'error', error = 'still unreadable' WHERE path = 'Pics/a.cr3'")
+    db.init()                                                  # later starts leave it alone
+    with db.connect() as c:
+        assert c.execute("SELECT status FROM items WHERE path = 'Pics/a.cr3'").fetchone()["status"] == "error"
