@@ -307,6 +307,11 @@ kbd{font:500 11.5px Inter,system-ui,sans-serif;padding:1px 6px;border-radius:5px
 .setnav a.on{background:var(--soft);color:var(--accent);font-weight:600}
 .setnav-v{font-size:12px;color:var(--muted);padding:14px 10px 0}
 .setmain{min-width:0;max-width:980px}
+.setjump{display:flex;flex-wrap:wrap;gap:6px;margin:-12px 0 22px}
+.setjump a{font-size:12.5px;padding:4px 10px;border-radius:99px;background:var(--field);color:var(--ink)}
+.setjump a:hover{background:var(--soft);color:var(--accent);opacity:1}
+.wsec{scroll-margin-top:90px}.wsec+.wsec{margin-top:30px;padding-top:26px;border-top:1px solid var(--line)}
+.wsech{margin:0 0 2px;font-size:17px;color:var(--ink)}.wsecsub{margin:0 0 16px}
 .setmain>h2{margin:2px 0 4px;font-size:24px}
 .setsub{margin:0 0 24px}
 .setmain .wz{max-width:760px}

@@ -5,6 +5,13 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Settings is grouped into six pages, as in the design: General (about you, your password, the AI),
+  Appearance, Connections (Immich, inbox and email, alerts, calendars and apps, cloud drives),
+  Rules (organizing, plus your filing rules), Updates, and Backups (OneNAS's backups, test
+  restores and drive health). Each page saves all its sections at once, and has links to jump to
+  them; old links to a section still land on it. First-time setup still goes step by step.
+
 ## 0.4.0 - 2026-12-21
 
 ### New
