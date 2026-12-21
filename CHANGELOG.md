@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-21
+
 ### New
 - A new look: quiet neutral surfaces, the page on a raised panel beside the sidebar, the Inter
   typeface (bundled, nothing loads from the internet), softer buttons, fields and focus rings, in
