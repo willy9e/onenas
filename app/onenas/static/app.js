@@ -32,6 +32,8 @@ const ICONS = {
   photo: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   video: '<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3z"/>',
   map: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+  cloud: '<path d="M17.5 19H8a6 6 0 1 1 5.7-7.9A4.5 4.5 0 1 1 17.5 19z"/><path d="m9.5 14 2 2 3.5-3.5"/>',
+  cloudoff: '<path d="M17.5 19H8a6 6 0 0 1-3.9-10.6M9.3 5.2A6 6 0 0 1 13.7 11a4.5 4.5 0 0 1 6.6 5.4"/><path d="m3 3 18 18"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   play: '<path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/>',
   review: '<path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
@@ -93,6 +95,23 @@ function go(route, params = {}, rest = "") {
 }
 function setParams(patch) { go("search", { ...S.params, ...patch, }); }
 
+// Bottom of the sidebar: space used on the NAS, OneNAS's backups, and whether everything's up
+async function renderSideFoot() {
+  const el = $("#sidefoot"); if (!el) return;
+  const d = await api("/api/sidebar").catch(() => null);
+  if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
+  const b = d.backup, bad = b.state === "off" || b.state === "failed";
+  const ago = b.day ? (() => { const h = (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 36e5;
+    return h < 1 ? "just now" : h < 24 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`; })() : "";
+  const stale = b.day && (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 864e5 > 2;
+  const pct = d.disk ? Math.min(100, d.disk.used / d.disk.total * 100) : 0;
+  el.innerHTML = `${d.disk || b ? `<div class="sfcard">
+      ${d.disk ? `<a class="sfdisk" href="#/analytics"><b>Storage space</b><span>${fmtBytes(d.disk.used)} of ${fmtBytes(d.disk.total)} used</span>
+        <span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></a>` : ""}
+      <a class="sfbk ${bad || stale ? "warn" : ""}" href="#/status">${icon(bad || stale ? "cloudoff" : "cloud")}<span>${esc(b.label)}${ago ? ` <span class="muted">${ago}</span>` : ""}</span>${bad ? '<span class="sfgo">Set up ›</span>' : ""}</a>
+    </div>` : ""}
+    <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`;
+}
 function renderNav(route) {
   $("#nav").innerHTML = navItems().map(([r, label, ic]) =>
     `<a href="#/${r}" class="${r === route || (r === "settings" && route === "setup") ? "on" : ""}">${icon(ic)}${label}${r === "review" && S.pending ? `<span class="badge">${S.pending}</span>` : ""}${r === "deadlines" && S.due ? `<span class="badge">${S.due}</span>` : ""}</a>`).join("");
@@ -1503,7 +1522,7 @@ const A = {
   cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api("/api/connections"); $("#wz").innerHTML = cloudHTML(); }),
   vizTable: el => { const t = $("#" + el.dataset.t); t.classList.toggle("hidden"); el.classList.toggle("on", !t.classList.contains("hidden")); },
   mapPhoto: el => { S.photoList = [{ id: el.dataset.id, url: `${S.cfg.immich_url}/photos/${el.dataset.id}` }]; lightbox(el.dataset.id); },
-  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); }, 8000); }),
+  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); }, 8000); }),
   rvAll: () => $$(".rvck").forEach(c => c.checked = true),
   rvTab: el => { S.rv.tab = el.dataset.v; if (S.rvh) S.rvh.offset = 0; viewReview(); },
   rvhMore: () => { S.rvh.offset += 100; viewReviewHistory(); },
@@ -1625,8 +1644,8 @@ async function refreshPending() { const s = await api("/api/stats").catch(() => 
 window.addEventListener("hashchange", () => { if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
 (async () => {
   S.cfg = await api("/api/config").catch(() => S.cfg);
-  if (S.cfg.version) $(".brand").insertAdjacentHTML("beforeend", `<span class="muted small" style="margin-left:auto;font-weight:400">v${esc(S.cfg.version)}</span>`);
-  loadSaved(); refreshPending();
+  loadSaved(); refreshPending(); renderSideFoot();   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();
   setInterval(refreshPending, 60000);
+  setInterval(renderSideFoot, 120000);
 })();

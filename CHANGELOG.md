@@ -6,6 +6,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ## Unreleased
 
 ### New
+- The sidebar ends with a storage card (space used on the NAS volume), whether OneNAS is backed up,
+  and its status and version, like Immich's.
 - Review in groups: group what's waiting by where files would go, where they are now, or category,
   and approve or reject a whole group at once, optionally only the ones it's 70/80/90%+ sure about.
   The count is no longer capped at 200.

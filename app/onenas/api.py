@@ -820,6 +820,35 @@ def bulk(body: dict = Body(...)):
     return {"done": done, "failed": failed}
 
 
+@app.get("/api/sidebar")
+def sidebar():
+    """The sidebar's bottom card: space on the NAS volume, OneNAS's own backups, and status."""
+    with conn() as c:
+        raw = db.get_state(c, "analytics_volume")
+        ollama_ok = db.get_state(c, "ollama_ok")
+    disk = None
+    try:
+        d = (json.loads(raw) if raw else {}).get("disk") or {}
+        if d.get("total"):
+            disk = {"used": int(d.get("used") or 0), "total": int(d["total"])}
+    except (ValueError, TypeError, AttributeError):
+        pass
+    b = backups.info()
+    last = b["files"][0] if b["files"] else None
+    st = b["status"] or {}
+    if not b["online"] and not last:
+        backup = {"state": "off", "label": "Not backed up"}
+    elif st.get("state") == "running":
+        backup = {"state": "running", "label": "Backing up…"}
+    elif st.get("state") == "failed":
+        backup = {"state": "failed", "label": "Last backup failed"}
+    elif last:
+        backup = {"state": "ok", "label": "Backed up", "day": last["day"], "time": last["time"]}
+    else:
+        backup = {"state": "off", "label": "Not backed up yet"}
+    return {"disk": disk, "backup": backup, "ai_ok": ollama_ok != "0", "version": __version__}
+
+
 @app.get("/api/suggestions/history")
 def suggestion_history(status: str = "", limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
     """Decisions made in Review, newest first, each with whether it can be undone."""

@@ -70,3 +70,22 @@ def test_backups_api(tmp_path, monkeypatch):
     assert (tmp_path / "st" / "backup-request").exists()
     json.dump({"state": "running"}, open(tmp_path / "st" / "backup-status.json", "w"))
     assert cl.post("/api/backups/run").status_code == 409                      # one at a time
+
+
+def test_sidebar_summary(tmp_path, monkeypatch):
+    reset_db()
+    from onenas import backups, db
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path / "st"))
+    monkeypatch.setattr(backups, "BACKUP_DIR", str(tmp_path / "out"))
+    cl = client()
+    s = cl.get("/api/sidebar").json()
+    assert s["disk"] is None and s["backup"]["state"] == "off" and s["ai_ok"] is True and s["version"]
+    with db.connect() as c:
+        db.set_state(c, "analytics_volume", json.dumps({"disk": {"total": 10_000, "used": 2_800, "free": 7_200}}))
+        db.set_state(c, "ollama_ok", "0")
+    (tmp_path / "out").mkdir(); (tmp_path / "out" / "onenas-2026-12-20_0300.dump").write_text("x")
+    s = cl.get("/api/sidebar").json()
+    assert s["disk"] == {"used": 2800, "total": 10000} and s["ai_ok"] is False
+    assert s["backup"] == {"state": "ok", "label": "Backed up", "day": "2026-12-20", "time": "03:00"}
+    (tmp_path / "st").mkdir(); json.dump({"state": "failed"}, open(tmp_path / "st" / "backup-status.json", "w"))
+    assert cl.get("/api/sidebar").json()["backup"]["state"] == "failed"
