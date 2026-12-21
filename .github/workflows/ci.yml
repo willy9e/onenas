@@ -8,6 +8,27 @@ permissions:
   contents: read
 
 jobs:
+  web:
+    # The browser code: strict type check, then the build the Docker image also runs
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app/web
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: "22"
+      - run: npm ci --no-audit --no-fund
+      - name: Type check (strict)
+        run: npx tsc --noEmit -p .
+      - name: No any, no ts-nocheck
+        run: "! grep -rnE ':\\s*any\\b|as any\\b|<any>|@ts-nocheck|@ts-ignore' src/"
+      - name: Build
+        run: node build.mjs
+      - name: The built files parse
+        run: for f in ../onenas/static/app.js ../onenas/static/login.js ../onenas/static/theme.js; do node --check "$f"; done
+
   test:
     runs-on: ubuntu-latest
     services:
@@ -36,7 +57,6 @@ jobs:
       - name: Syntax checks
         run: |
           python -m compileall -q app
-          node --check app/onenas/static/app.js
           for f in install.sh scripts/*.sh; do bash -n "$f"; done
           sh -n updater/updater.sh
           sh -n backup/backup.sh

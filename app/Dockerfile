@@ -1,3 +1,11 @@
+# The browser code is TypeScript (app/web); it's compiled here, so the NAS needs no Node.
+FROM node:22-alpine AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npx tsc --noEmit -p . && node build.mjs
+
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 # poppler: PDF thumbnails and text checks. tesseract + ghostscript + pngquant: OCRmyPDF
@@ -12,5 +20,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY onenas ./onenas
+COPY --from=web /src/onenas/static/app.js /src/onenas/static/login.js /src/onenas/static/theme.js ./onenas/static/
 EXPOSE 8080
 CMD ["uvicorn", "onenas.api:app", "--host", "0.0.0.0", "--port", "8080"]

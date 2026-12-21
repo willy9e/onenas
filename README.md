@@ -287,8 +287,28 @@ ONENAS_TESTS=1 DATABASE_URL=postgresql://onenas:onenas@localhost:5432/onenas pyt
 ```
 
 The tests use fake Tika, Ollama, Immich, GitHub, IMAP and speech-to-text servers, so they run
-offline. CI runs them on every push. The app is FastAPI + psycopg on the back end, and plain
-JavaScript with no build step on the front end (`app/onenas/static`). The map uses
+offline. CI runs them on every push. The app is FastAPI + psycopg on the back end, and strict
+TypeScript on the front end.
+
+### The web code
+
+The browser code is in `app/web/src`, one module per page, written in TypeScript with strict
+checks (no `any`). esbuild bundles it into `app/onenas/static/app.js`, `login.js` and `theme.js`.
+Those files aren't in git: the Docker image builds them, so the NAS needs nothing extra.
+To work on it (Node 20 or newer):
+
+```bash
+cd app/web
+npm ci
+npm run check   # type check
+npm run build   # or: npm run watch, to rebuild on save
+```
+
+`app/web/src/settings-types.ts` lists every setting and its type. It's made from the server's
+settings table: after adding a setting in `app/onenas/config.py`, run
+`python app/web/tools/gen_settings.py`. A test fails if you forget.
+
+The map uses
 [Leaflet](https://leafletjs.com) (BSD-2) and Leaflet.markercluster (MIT), bundled in
 `app/onenas/static/vendor`. Map tiles © OpenStreetMap contributors. The
 [Inter](https://rsms.me/inter/) typeface (SIL Open Font License 1.1) is bundled in `app/onenas/static/fonts`.
