@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-21
+
 ### New
 - Extras. OneNAS's core is now what everyone needs (files, photos, music, search, Review, Coming
   up, sharing, backups). Rentals (properties, leases and rent roll, bank transactions, Schedule E),

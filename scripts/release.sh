@@ -26,5 +26,5 @@ git add -A plugins
 git commit -qam "v$V: $SUMMARY"
 git push -u origin "release/v$V"
 echo
-echo "Pushed release/v$V. Open a pull request for it, and once CI passes and it's merged, publish"
-echo "the release on GitHub: tag v$V on main, notes from the $V section of CHANGELOG.md."
+echo "Pushed release/v$V. Open a pull request for it. Once CI passes and it's merged, CI tags v$V"
+echo "on main (extras download from that tag); release notes are the $V section of CHANGELOG.md."
