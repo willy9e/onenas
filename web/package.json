@@ -1,0 +1,16 @@
+{
+  "name": "onenas-web",
+  "private": true,
+  "description": "OneNAS's browser code, in TypeScript. Built into app/onenas/static/ by esbuild.",
+  "scripts": {
+    "check": "tsc --noEmit -p .",
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "devDependencies": {
+    "@types/leaflet": "^1.9.23",
+    "@types/leaflet.markercluster": "^1.5.6",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0"
+  }
+}

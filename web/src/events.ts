@@ -1,0 +1,127 @@
+import type { Actions } from "./types";
+import { actions as itemsActions } from "./items";
+import { actions as searchActions } from "./search";
+import { actions as browseActions } from "./browse";
+import { actions as trashActions } from "./trash";
+import { actions as inventoryActions } from "./inventory";
+import { actions as similarActions } from "./similar";
+import { actions as photosActions } from "./photos";
+import { actions as previewActions } from "./preview";
+import { actions as reviewActions } from "./review";
+import { actions as statusActions } from "./status";
+import { actions as analyticsActions } from "./analytics";
+import { actions as askActions } from "./ask";
+import { actions as homeActions } from "./home";
+import { actions as securityActions } from "./security";
+import { actions as scanActions } from "./scan";
+import { actions as musicActions } from "./music";
+import { actions as propertiesActions } from "./properties";
+import { actions as deadlinesActions } from "./deadlines";
+import { actions as settingsActions } from "./settings";
+import { actions as connectionsActions } from "./connections";
+import { actions as updatesActions } from "./updates";
+import { actions as appearanceActions } from "./appearance";
+import { actions as renameActions } from "./rename";
+import { actions as mainActions } from "./main";
+import { HEX, applyTheme, refreshAppearance } from "./appearance";
+import { $, $$, api, esc, guard, icon, ls, toast } from "./dom";
+import { itemsHTML, layoutButtons } from "./items";
+import { closePalette, openPalette, paletteKey } from "./palette";
+import { applyTileSize } from "./photos";
+import { closePreview } from "./preview";
+import { rvhBar, viewReview, viewReviewHistory } from "./review";
+import { MORE, go, navItems, parseHash, setParams } from "./router";
+import { scanUpload } from "./scan";
+import { closeFacets } from "./search";
+import { actReload, cfgPreview, offsiteHTML } from "./security";
+import { S } from "./state";
+
+export function rerenderItems() {
+  const r = $("#results"); if (!r) return;
+  const { route } = parseHash();
+  if (route === "search" || route === "browse") { if (S.results.length) r.innerHTML = itemsHTML(S.results); }
+  $$(".toolbar .right").forEach(el => { const keep = [...el.children].filter(c => !["layout", "selecting"].includes(c.dataset.act)); el.innerHTML = layoutButtons(); keep.forEach(c => el.appendChild(c)); });
+}
+
+document.addEventListener("click", e => {
+  const el = e.target.closest("[data-act]");
+  if (!el || el.tagName === "SELECT" || (el.tagName === "INPUT" && el.dataset.act !== "pick")) return;
+  const fn = A[el.dataset.act]; if (!fn) return;
+  if (el.tagName === "A" && el.getAttribute("href") === "javascript:void 0") e.preventDefault();
+  if (el.dataset.act === "open" && S.selecting && el.classList.contains("it")) { const ck = $(".ck", el); ck.checked = !ck.checked; return A.pick(ck, e); }
+  fn(el, e);
+});
+
+document.addEventListener("input", e => {
+  if (e.target.dataset.act === "ptile") { ls("ptile", e.target.value); applyTileSize(); }
+  // live while the picker is open; the swatches redraw on "change", when it closes
+  if (e.target.dataset.act === "accentPick" && HEX.test(e.target.value)) {
+    ls("accent", e.target.value.toLowerCase()); applyTheme();
+    const c = $(".appear-chips span:first-child"); if (c) c.innerHTML = `<i style="background:${e.target.value}"></i>You picked ${e.target.value.toUpperCase()}`;
+  }
+});
+
+document.addEventListener("change", e => {
+  const el = e.target, act = el.dataset.act;
+  if (act === "sort") setParams({ sort: el.value === "relevance" ? "" : el.value });
+  if (act === "mode") setParams({ mode: el.value === "hybrid" ? "" : el.value });
+  if (act === "fin") setParams({ [el.dataset.k]: el.value.trim() });
+  if (act === "ddays") go("deadlines", { days: el.value });
+  if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
+  if (act === "accentPick") refreshAppearance();
+  if (act === "rvhStatus") { S.rvh.status = el.value; S.rvh.offset = 0; viewReviewHistory(); }
+  if (act === "rvhQ") { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
+  if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
+  if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
+  if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
+  if ((el.id === "scanCam" || el.id === "scanPick") && el.files.length) { const fs = [...el.files]; el.value = ""; guard(() => scanUpload(fs)); }
+  if (el.id === "scanName" && S.scan) S.scan.name = el.value;
+  if (el.id === "scanColor" && S.scan) S.scan.color = el.value === "1";
+  if (act === "taxYear") go("taxes", { year: el.value });
+  if (act === "offKind") { S.st.values.offsite_kind = el.value; const b = $("#offbox"); if (b) b.outerHTML = offsiteHTML(); }
+  if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
+  if (el.id === "cfgFile" && el.files[0]) {
+    const f = el.files[0]; el.value = "";
+    if (f.size > 5e6) { toast("That file is too big to be a OneNAS settings file"); return; }
+    f.text().then(text => { S.cfgFile = { text, name: f.name, replace: false }; cfgPreview(); });
+  }
+  if (el.name === "cfgMode" && S.cfgFile) { S.cfgFile.replace = el.value === "replace"; cfgPreview(); }
+  if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); S.act.offset = 0; guard(() => actReload()); }
+  if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id);
+  if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
+  if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }
+  if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
+  if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
+});
+
+$("#qform").addEventListener("submit", e => {
+  e.preventDefault(); $("#q").blur();
+  const q = $<HTMLInputElement>("#q").value.trim(); const { route } = parseHash();
+  route === "search" ? setParams({ q, sort: "", exact: "" }) : go("search", q ? { q } : {});
+});
+
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); $(".palette") ? closePalette() : openPalette(); return; }
+  if ($(".palette")) return paletteKey(e);
+  if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) { e.preventDefault(); $("#q").focus(); }
+  if (e.key === "Escape" && $(".themepop")) { $(".themepop").remove(); return; }
+  if (e.key === "Escape") { if ($(".modal-bg")) $(".modal-bg").remove(); else if ($("#pv").classList.contains("open")) closePreview(); else closeFacets(); }
+});
+
+// What this page's buttons and links do (see events.ts)
+export const A = {
+  ...itemsActions, ...searchActions, ...browseActions, ...trashActions, ...inventoryActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...propertiesActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
+  closePv: () => closePreview(),
+  copyText: el => { const t = $("#" + el.dataset.t); const v = t.value !== undefined && t.tagName === "INPUT" ? t.value : t.textContent; navigator.clipboard?.writeText(v).then(() => toast("Copied"), () => { if (t.select) t.select(); toast("Press Cmd/Ctrl+C to copy"); }); },
+  copyText: el => { navigator.clipboard.writeText(el.dataset.v).then(() => toast("Copied"), () => prompt("Copy this:", el.dataset.v)); },
+  closeModal: el => el.closest(".modal-bg")?.remove(),
+  goto: el => { location.hash = el.dataset.to; },
+  scan: () => guard(async () => { await api("/api/scan", { method: "POST" }); toast("Scan queued; the worker picks it up within a minute."); }),
+  moreMenu: () => {
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal"><div class="nav">${navItems().filter(([r]) => MORE.includes(r)).map(([r, l, ic]) => `<a href="#/${r}">${icon(ic)}${l}</a>`).join("")}</div>
+      <h3>Saved searches</h3><div class="saved">${S.saved.map(s => `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}${esc(s.name)}</a>`).join("") || '<div class="muted small">None yet.</div>'}</div></div>`;
+    bg.onclick = e => { if (e.target === bg || e.target.closest("a[href]")) bg.remove(); };
+    document.body.appendChild(bg);
+  },
+} satisfies Actions;

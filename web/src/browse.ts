@@ -1,0 +1,126 @@
+import type { Actions, BrowseResult, FsResult, LockedFile, LockedList, Params } from "./types";
+import { $, SORT_LABEL, api, esc, fmtBytes, guard, icon, ls, toast } from "./dom";
+import { rerenderItems } from "./events";
+import { itemsHTML, layoutButtons, updateBulk } from "./items";
+import { closePreview } from "./preview";
+import { go, meRole, render } from "./router";
+import { askPassword, canShare } from "./security";
+import { S, view } from "./state";
+
+export async function viewBrowse(params: Params, rest?: string) {
+  const path = rest || "";
+  const sort = params.sort || "name";
+  if (path && (S.locked || []).some(f => path === f || path.startsWith(f + "/"))) return viewLocked(path);
+  const d = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(path)}&sort=${sort}`);
+  S.results = d.files; S.browsePath = path;
+  const parts = path ? path.split("/") : [];
+  const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) =>
+    `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
+  view().innerHTML = `
+    <div class="crumbs">${icon("folder")}${crumbs}</div>
+    <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files</span>
+      <select data-act="bsort" aria-label="Sort">${["name", "newest", "oldest", "largest"].map(k => `<option value="${k}" ${sort === k ? "selected" : ""}>${SORT_LABEL[k]}</option>`).join("")}</select>
+      <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}${path && meRole() !== "limited" ? `<button class="sm" data-act="askHere" data-path="${esc(path)}">${icon("ask")}<span class="hide-sm">Ask</span></button>` : ""}${path && canShare() ? `<button class="sm" data-act="shareFolder" data-path="${esc(path)}">${icon("link")}<span class="hide-sm">Share</span></button>` : ""}${canManage() ? `<button class="sm" data-act="fsNewFolder">${icon("plus")}<span class="hide-sm">New folder</span></button><button class="sm" data-act="fsUpload">${icon("upload")}<span class="hide-sm">Upload</span></button>` : ""}</span></div>
+    ${d.folders.length ? `<div class="folders">${d.folders.map(f => {
+      const fp = (path ? path + "/" : "") + f.name;
+      return `<div class="folder ${f.locked ? "locked" : ""}" data-act="cd" data-path="${esc(fp)}">${icon(f.locked ? "lock" : "folder")}<div class="grow"><div>${esc(f.name)}</div><div class="meta">${f.locked ? "Locked" : `${f.files.toLocaleString()} files · ${fmtBytes(f.bytes)}`}</div></div>
+        ${canManage() ? `<button class="x fmenu" data-act="folderMenu" data-path="${esc(fp)}" data-locked="${f.locked ? 1 : ""}" aria-label="More for ${esc(f.name)}">⋯</button>` : ""}</div>`;
+    }).join("")}</div>` : ""}
+    <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">${canManage() ? "Nothing here yet. Drop files on this page to upload them." : "Nothing indexed here yet."}</div>`}</div>
+    <input type="file" id="fsFiles" multiple hidden>`;
+  if (canManage()) dropUpload(view(), () => S.browsePath || "");
+}
+
+// Upload: the Upload button, or files dropped anywhere on the Browse page
+export function dropUpload(el: HTMLElement, where: () => string) {
+  el.ondragover = e => { if ([...(e.dataTransfer?.types ?? [])].includes("Files")) { e.preventDefault(); el.classList.add("dropping"); } };
+  el.ondragleave = e => { if (e.target === el) el.classList.remove("dropping"); };
+  el.ondrop = e => { e.preventDefault(); el.classList.remove("dropping"); if (e.dataTransfer?.files.length) uploadFiles([...(e.dataTransfer?.files ?? [])], where()); };
+}
+
+export async function uploadFiles(fs: File[], path: string) {
+  let done = 0; const failed: string[] = [];
+  const t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t);
+  for (const f of fs) {
+    t.textContent = `Uploading ${done + 1} of ${fs.length}: ${f.name}`;
+    const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } });
+    if (r.ok) done++; else { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } failed.push(`${f.name}: ${m}`); }
+  }
+  t.remove();
+  toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}. They'll show up here once OneNAS reads them.`, 5000);
+  setTimeout(render, 2500);
+}
+
+export const canManage = () => ["owner", "editor"].includes(meRole());
+
+// A folder picker: type to filter every folder OneNAS knows
+type FolderEntry = string | { path?: string; name?: string };
+export async function pickFolder(title: string, start = ""): Promise<string | null> {
+  const all = await api<FolderEntry[] | { folders?: FolderEntry[] }>("/api/folders?depth=4");
+  const list = (Array.isArray(all) ? all : all.folders) || [];
+  const names = list.map(f => typeof f === "string" ? f : f.path || f.name || "").filter(Boolean);
+  return new Promise<string | null>(resolve => {
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal" style="max-width:480px"><h3 style="margin-top:0">${esc(title)}</h3>
+      <input id="pfq" placeholder="Type to find a folder" value="${esc(start)}" autocomplete="off"><div class="list pflist" id="pfl"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:10px"><button id="pfx">Cancel</button></div></div>`;
+    document.body.appendChild(bg);
+    const draw = () => { const q = $<HTMLInputElement>("#pfq").value.trim().toLowerCase();
+      const hits = ["", ...names].filter(n => !q || n.toLowerCase().includes(q)).slice(0, 60);
+      $("#pfl").innerHTML = hits.map(n => `<a class="it" href="javascript:void 0" data-p="${esc(n)}">${icon("folder")}<span class="grow">${esc(n || "Top of the NAS")}</span></a>`).join(""); };
+    draw(); $("#pfq").oninput = draw; $("#pfq").focus();
+    $("#pfl").onclick = e => { const a = (e.target as HTMLElement).closest<HTMLElement>("[data-p]"); if (!a) return; bg.remove(); resolve(a.dataset.p ?? ""); };
+    $("#pfx").onclick = () => { bg.remove(); resolve(null); };
+  });
+}
+
+export async function viewLocked(path: string) {
+  let d: LockedList;
+  try { d = await api<LockedList>(`/api/locked/list?path=${encodeURIComponent(path)}`); }
+  catch (e) {
+    view().innerHTML = `<div class="lockgate">${icon("lock")}<h2>${esc(path.split("/").pop())} is locked</h2>
+      <p class="muted">Enter your password to open locked folders in this browser for 10 minutes. What's inside isn't indexed, searched or shared.</p>
+      <form id="lkf" class="row" style="justify-content:center"><input type="password" id="lkpw" autocomplete="current-password" placeholder="Password" style="max-width:260px"><button class="primary">Open</button></form></div>`;
+    $("#lkpw").focus();
+    $("#lkf").onsubmit = ev => { ev.preventDefault(); guard(async () => { await api("/api/locked/open", { method: "POST", body: { password: $<HTMLInputElement>("#lkpw").value } }); viewLocked(path); }); };
+    return;
+  }
+  const parts = path.split("/");
+  const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) => `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
+  const url = (f: LockedFile) => `/api/locked/file?path=${encodeURIComponent(f.path)}`;
+  view().innerHTML = `<div class="crumbs">${icon("lock")}${crumbs}</div>
+    <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files · open for 10 minutes</span><span class="right"><button class="sm" data-act="lockClose">Lock now</button></span></div>
+    ${d.folders.length ? `<div class="folders">${d.folders.map(f => `<div class="folder" data-act="cd" data-path="${esc(path + "/" + f.name)}">${icon("folder")}<div class="grow">${esc(f.name)}</div></div>`).join("")}</div>` : ""}
+    <div class="list">${d.files.map(f => `<div class="it"><div class="grow"><a class="name" href="${url(f)}" target="_blank" rel="noopener">${esc(f.name)}</a><div class="path">${fmtBytes(f.size)} · ${new Date(f.mtime * 1000).toLocaleDateString()}</div></div>
+      <a class="small" href="${url(f)}&download=true">Download</a></div>`).join("") || `<div class="empty">Nothing here.</div>`}</div>`;
+}
+
+// What this page's buttons and links do (see events.ts)
+export const actions = {
+  layout: el => { S.layout = el.dataset.v || "list"; ls("layout", S.layout); rerenderItems(); },
+  cd: el => { closePreview(); go("browse", {}, el.dataset.path); },
+  searchHere: el => go("search", { folder: el.dataset.path }),
+  fsNewFolder: () => guard(async () => { const n = prompt("Name the new folder"); if (!n || !n.trim()) return;
+    await api("/api/fs/folder", { method: "POST", body: { path: S.browsePath || "", name: n.trim() } }); render(); }),
+  fsUpload: () => { const i = $<HTMLInputElement>("#fsFiles"); i.onchange = () => { const fs = [...(i.files ?? [])]; i.value = ""; if (fs.length) uploadFiles(fs, S.browsePath || ""); }; i.click(); },
+  fsRenameItem: el => guard(async () => { const n = prompt("Rename to", el.dataset.name); if (!n || n.trim() === el.dataset.name) return;
+    await api("/api/fs/rename", { method: "POST", body: { item_id: Number(el.dataset.id), name: n.trim() } }); toast("Renamed. Undo it from History."); closePreview(); render(); }),
+  fsRenameFolder: el => guard(async () => { const old = (el.dataset.path ?? "").split("/").pop(), n = prompt("Rename the folder to", old); if (!n || n.trim() === old) return;
+    await api("/api/fs/rename", { method: "POST", body: { path: el.dataset.path, name: n.trim() } }); render(); }),
+  fsMoveFolder: el => guard(async () => { const to = await pickFolder(`Move ${(el.dataset.path ?? "").split("/").pop()} to…`); if (to === null) return;
+    const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { folders: [el.dataset.path], to } }); toast(r.errors.length ? r.errors[0] : "Moved"); render(); }),
+  fsMoveSel: () => guard(async () => { const to = await pickFolder(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to…`, S.browsePath || ""); if (to === null) return;
+    const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { item_ids: [...S.sel], to } }); toast(`Moved ${r.moved}${r.errors.length ? `; ${r.errors.length} couldn't move` : ""}. Undo it from History.`, 4000); S.sel.clear(); updateBulk(); render(); }),
+  fsTrashItem: el => guard(async () => { if (!confirm("Move this file to the Trash? You can put it back from the Trash.")) return;
+    await api("/api/fs/trash", { method: "POST", body: { item_ids: [Number(el.dataset.id)] } }); toast("In the Trash"); closePreview(); render(); }),
+  fsTrashSel: () => guard(async () => { if (!confirm(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to the Trash? You can put them back from the Trash.`)) return;
+    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [...S.sel] } }); toast(`${r.trashed} in the Trash`); S.sel.clear(); updateBulk(); render(); }),
+  fsTrashFolder: el => guard(async () => { if (!confirm(`Move the folder ${el.dataset.path} and everything in it to the Trash? You can put it back from the Trash.`)) return;
+    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { folders: [el.dataset.path] } }); toast(r.errors.length ? r.errors[0] : "In the Trash"); render(); }),
+  lockFolder: el => guard(async () => {
+    if (!confirm(`Lock ${el.dataset.path}?\n\nOneNAS will forget everything it indexed inside it (it won't be in search, Ask, Home or alerts), turn off its share links, and ask for your password to open it. The files themselves don't change.`)) return;
+    const r = await api<{ folders: string[]; forgot: number }>("/api/locked", { method: "POST", body: { path: el.dataset.path } }); S.locked = r.folders; toast(`Locked. OneNAS forgot ${r.forgot} indexed file${r.forgot === 1 ? "" : "s"} inside.`, 4500); render(); }),
+  unlockFolder: el => guard(async () => { const pw = askPassword(`Stop locking ${el.dataset.path}? OneNAS will index it again.`); if (!pw) return;
+    const r = await api<{ folders: string[] }>("/api/locked/remove", { method: "POST", body: { path: el.dataset.path, password: pw } }); S.locked = r.folders; render(); }),
+  lockClose: () => guard(async () => { await api("/api/locked/close", { method: "POST" }); render(); }),
+} satisfies Actions;

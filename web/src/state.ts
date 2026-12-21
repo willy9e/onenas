@@ -1,0 +1,125 @@
+import { $, ls } from "./dom";
+import type {
+  Account, ActivityRow, ChatMsg, Config, InventoryItem, Item, Passkey, Photo, Property, SavedSearch, Session, SettingsState, Share,
+  SimilarGroup, Suggestion, TrashEntry, Unit,
+} from "./types";
+
+// Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
+
+export interface ReviewState {
+  by: string; min: number; max: number; kind: string; src: string; q: string; key: string | null; tab: "queue" | "history";
+}
+export interface ReviewHistory { status: string; q: string; rows: Suggestion[]; offset: number; total?: number; sel?: Set<number> }
+export interface PlayerState { queue: Item[]; i: number; cur?: Item; shuffle?: boolean; orig?: Item[]; saved?: number; long?: boolean; resumeAt?: number | null }
+export interface ScanPage { id: string; w: number; h: number; corners: [number, number][]; found: boolean; rotate: number }
+export interface ScanState { pages: ScanPage[]; cur: number; color: boolean; name?: string }
+export interface PaletteState { i: number; items: PaletteEntry[]; files: Item[]; q: string; t?: ReturnType<typeof setTimeout> }
+export interface PaletteEntry { label: string; sub?: string; hint: string; ic: string; run: () => unknown }
+export interface ActivityState { kind: string; q: string; offset: number; d?: { rows: ActivityRow[]; total: number; failed_7d: number } }
+/** /api/updates (and /api/updates/check, which adds `check`) */
+export interface UpdateState {
+  current?: string; latest?: string; available?: boolean; notes?: string; checked?: string | null; error?: string;
+  updater_online?: boolean; log?: string; repo?: string; branch?: string; auto_check?: string; deployed?: string;
+  status?: { state?: string; message?: string; tag?: string } | null;
+  check?: { ok: boolean; message?: string; latest?: string } | null;
+}
+export interface SecurityState { twofa: boolean; recovery_left: number; sessions: Session[] }
+export interface PasskeyState { usable: boolean; here: string; passkeys: Passkey[] }
+export interface ResetSetup { email: string; pending: string | null; can_send: boolean; smtp: { host: string; port: number; user: string; from: string }; twofa: boolean }
+export interface OffsiteState { configured: boolean; kind: string; status: { state: string; message: string; at: string; kept?: number } | null; last: string | null; kinds: Record<string, string>; newest_local: string | null }
+export interface UnitsState { units: Unit[]; rent_roll: { year: number; units: Record<string, number[]>; other: number[]; total: number }; monthly_rent: number }
+export interface InventoryState { items: InventoryItem[]; total: number; categories: string[]; missing_receipts: number }
+export interface ConfigFileState { text: string; name: string; replace: boolean; phrase?: string; plan?: unknown }
+/** A cloud drive OneNAS copies onto the NAS, and how its last copy went */
+export interface CloudDrive {
+  name: string; type: string; folder: string | null; dest: string | null; label: string;
+  status: { ok: boolean; at: string; copied?: number; error?: string } | null;
+}
+/** /api/connections */
+export interface ConnectionsState {
+  calendar_url: string; ha_url: string; ha_yaml: string; transcripts: Record<string, number>; captions: number;
+  cloud: CloudDrive[]; cloud_running: boolean; notify_error: string; notify_enabled: boolean; has_rclone: boolean; has_ffmpeg: boolean;
+}
+export interface ShareTarget { item_id?: number; path?: string; label: string }
+
+export interface State {
+  cfg: Config;
+  params: Record<string, string>;
+  results: Item[];
+  total: number;
+  offset?: number;
+  sel: Set<number>;
+  selecting: boolean;
+  layout: string;
+  saved: SavedSearch[];
+  pending: number;
+  due?: number;
+  folders: string[] | null;
+  byId: Map<number, Item>;
+  current?: Item;
+  cleanup?: (() => void) | null;
+  browsePath?: string;
+  locked?: string[];
+  // pages
+  rv: ReviewState;
+  rvh?: ReviewHistory;
+  rvViews: { name: string; [k: string]: unknown }[];
+  dupes?: Record<string, { hash: string; files: Item[]; [k: string]: unknown }>;
+  rules?: Record<number, { id: number; name: string; [k: string]: unknown }>;
+  rulesList: { id: number; name: string; [k: string]: unknown }[];
+  st?: SettingsState;
+  step?: string;
+  wizard?: boolean;
+  upd?: UpdateState;
+  updStart?: number;
+  updPct?: number;
+  updLogOpen?: boolean;
+  conn?: ConnectionsState;
+  bk?: Record<string, unknown>;
+  hl?: Record<string, unknown>;
+  photoList: Photo[];
+  chat: ChatMsg[];
+  asking?: boolean;
+  askFolder?: string;
+  player?: PlayerState | null;
+  muList: Item[];
+  muPl?: { id: number; name: string; tracks: Item[] };
+  muCont: Item[];
+  plPending: number[];
+  pal?: PaletteState | null;
+  act?: ActivityState;
+  sec?: SecurityState;
+  pk?: PasskeyState;
+  rs?: ResetSetup;
+  accts: Account[];
+  links: Share[];
+  shTarget?: ShareTarget;
+  off?: OffsiteState;
+  cfgFile?: ConfigFileState | null;
+  scan?: ScanState | null;
+  cal?: { y: number; m: number };
+  calEvents: Item[];
+  anPoll?: ReturnType<typeof setTimeout>;
+  prop?: Property;
+  propId?: number;
+  units?: UnitsState;
+  unitYear?: number;
+  unitSug: Unit[];
+  inv?: InventoryState;
+  invDraft?: Partial<InventoryItem> | null;
+  ivFiles: number[];
+  sim: SimilarGroup[];
+  trash: TrashEntry[];
+  trashSel: Set<number>;
+  [k: `_${string}`]: unknown;
+}
+
+export const S: State = {
+  cfg: { categories: [] }, params: {}, results: [], total: 0, sel: new Set(), selecting: false, layout: ls("layout") || "list",
+  saved: [], pending: 0, folders: null, byId: new Map(), photoList: [],
+  chat: [], muList: [], muCont: [], plPending: [], links: [], accts: [], calEvents: [], unitSug: [], ivFiles: [], sim: [], trash: [], trashSel: new Set(),
+  rulesList: [], rvViews: [],
+  rv: { by: "to", min: 0, max: 1, kind: "", src: "", q: "", key: null, tab: "queue" },
+};
+
+export const view = () => $("#view");
