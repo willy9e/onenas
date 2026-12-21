@@ -1,9 +1,15 @@
-// @ts-nocheck
-(function () {  // apply the saved mode and accent before the page paints (no flash); app.js keeps them up to date
-  var d = document.documentElement, m = "auto", a = null;
-  try { m = localStorage.getItem("onenas.mode") || localStorage.getItem("hub.mode") || m; a = JSON.parse(localStorage.getItem("onenas.accentCss") || "null"); } catch (e) {}
-  if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  d.dataset.mode = m;
-  if (a && /^#[0-9a-f]{6}$/i.test(a[m] || "")) { d.style.setProperty("--accent", a[m]); d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff"); }
-  else if (m === "dark") { d.style.setProperty("--accent", "#a2b2fd"); d.style.setProperty("--accent-ink", "#0d0d0f"); }
+// Runs in <head>, before the page paints, so it never flashes the wrong colors:
+// applies the saved light/dark mode and accent. The app keeps them up to date afterwards (appearance.ts).
+(function () {
+  const d = document.documentElement;
+  let mode = "auto", accent: Record<string, string> | null = null;
+  try {
+    mode = localStorage.getItem("onenas.mode") || localStorage.getItem("hub.mode") || mode;
+    accent = JSON.parse(localStorage.getItem("onenas.accentCss") || "null") as Record<string, string> | null;
+  } catch { /* storage blocked: use the defaults */ }
+  if (mode === "auto") mode = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  d.dataset.mode = mode;
+  const mine = accent?.[mode] ?? "";
+  if (/^#[0-9a-f]{6}$/i.test(mine)) { d.style.setProperty("--accent", mine); d.style.setProperty("--accent-ink", mode === "dark" ? "#0d0d0f" : "#ffffff"); }
+  else if (mode === "dark") { d.style.setProperty("--accent", "#a2b2fd"); d.style.setProperty("--accent-ink", "#0d0d0f"); }
 })();

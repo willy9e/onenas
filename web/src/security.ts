@@ -1,6 +1,7 @@
 import type { SettingKey } from "./settings-types";
 import type { ActivityState, OffsiteState, PasskeyState, ResetSetup, SecurityState, ShareTarget } from "./state";
 import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Me, SettingsState, Share } from "./types";
+import { b64u, unb64u } from "./b64";
 import { $, $maybe, api, errText, esc, fmtDate, guard, icon, need, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
 import { V, WZ, viewSettings, wzCollect } from "./settings";
@@ -59,10 +60,6 @@ export async function viewMe() {
     <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Passkeys</h3>${passkeysHTML()}</section>
     <button data-act="signOut">Sign out</button></div>`;
 }
-
-export const b64u = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-export const unb64u = (s: B64) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
 
 /** A new or used passkey, as JSON the server can check (a registration or a sign-in, whichever the browser made) */
 export function credJSON(c: PublicKeyCredential) {

@@ -3,11 +3,13 @@
 (() => {
   // src/dom.ts
   var $ = (s, r = document) => r.querySelector(s);
+  var $maybe = (s, r = document) => r.querySelector(s);
   var $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  var esc = (s) => (s ?? "").toString().replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  var ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  var esc = (s) => (s ?? "").toString().replace(/[&<>"']/g, (c) => ESC[c] ?? c);
   var snip = (s) => esc(s).replace(/&lt;mark&gt;/g, "<mark>").replace(/&lt;\/mark&gt;/g, "</mark>");
-  var fmtBytes = (b) => {
-    b = Number(b) || 0;
+  var fmtBytes = (v) => {
+    let b = Number(v) || 0;
     const u = ["B", "KB", "MB", "GB", "TB"];
     let i = 0;
     while (b >= 1024 && i < 4) {
@@ -18,14 +20,14 @@
   };
   var fmtDate = (d) => d ? new Date(d).toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" }) : "";
   var isPhone = () => matchMedia("(max-width:820px)").matches;
-  var ls = (k, v) => {
+  function ls(k, v) {
     try {
       if (v === void 0) return localStorage.getItem("onenas." + k) ?? localStorage.getItem("hub." + k);
       localStorage.setItem("onenas." + k, v);
     } catch {
       return null;
     }
-  };
+  }
   var debounce = (fn, ms) => {
     let t;
     return (...a) => {
@@ -35,7 +37,8 @@
   };
   var dirOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
   async function api(path, opts = {}) {
-    const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts, body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body });
+    const body = opts.body === void 0 ? void 0 : typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+    const r = await fetch(path, { method: opts.method ?? "GET", headers: { "Content-Type": "application/json", ...opts.headers }, ...body === void 0 ? {} : { body } });
     if (r.status === 401) {
       location.href = "/login";
       throw new Error("Please sign in");
@@ -48,8 +51,9 @@
       }
       throw new Error(m);
     }
-    return r.json();
+    return await r.json();
   }
+  var errText = (e) => e instanceof Error ? e.message : String(e);
   function toast(msg, ms = 2600) {
     const t = document.createElement("div");
     t.className = "toast";
@@ -61,7 +65,8 @@
     try {
       return await fn();
     } catch (e) {
-      toast(e.message || String(e), 4e3);
+      toast(errText(e) || String(e), 4e3);
+      return void 0;
     }
   }
   var ICONS = {
@@ -116,9 +121,46 @@
   var icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ""}</svg>`;
   var KIND_LABEL = { image: "Images", video: "Videos", audio: "Audio", pdf: "PDFs", document: "Documents", spreadsheet: "Spreadsheets", presentation: "Presentations", archive: "Archives", code: "Code & config", email: "Email", model3d: "3D & CAD", design: "Design files", ebook: "E-books", calendar: "Calendars", contact: "Contacts", track: "GPS tracks", finance: "Bank exports", sidecar: "Photo sidecars", other: "Other" };
   var SORT_LABEL = { relevance: "Best match", newest: "Newest", oldest: "Oldest", largest: "Largest", smallest: "Smallest", name: "Name" };
+  var tgt = (e) => e.target;
+  function need(v, what = "That") {
+    if (v === null || v === void 0) throw new Error(`${what} isn't loaded yet. Reload the page and try again.`);
+    return v;
+  }
+  var tgtEl = (e) => e.target;
+  var qs = (p) => new URLSearchParams(Object.entries(p).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)])).toString();
 
   // src/state.ts
-  var S = { cfg: { categories: [] }, params: {}, results: [], total: 0, sel: /* @__PURE__ */ new Set(), selecting: false, layout: ls("layout") || "list", saved: [], pending: 0, folders: null, byId: /* @__PURE__ */ new Map() };
+  var S = {
+    cfg: { categories: [] },
+    params: {},
+    results: [],
+    total: 0,
+    sel: /* @__PURE__ */ new Set(),
+    selecting: false,
+    layout: ls("layout") || "list",
+    saved: [],
+    pending: 0,
+    folders: null,
+    byId: /* @__PURE__ */ new Map(),
+    photoList: [],
+    chat: [],
+    muList: [],
+    muCont: [],
+    plPending: [],
+    links: [],
+    accts: [],
+    calEvents: [],
+    unitSug: [],
+    ivFiles: [],
+    sim: [],
+    trash: [],
+    trashSel: /* @__PURE__ */ new Set(),
+    rulesList: [],
+    dupes: {},
+    rules: {},
+    act: { kind: "", q: "", offset: 0 },
+    rv: { by: "to", min: 0, max: 1, kind: "", src: "", q: "", key: null, tab: "queue" }
+  };
   var view = () => $("#view");
 
   // src/items.ts
@@ -131,15 +173,16 @@
   }
   document.addEventListener("error", (e) => {
     const img = e.target;
+    if (!(img instanceof HTMLElement)) return;
     if (img.tagName === "IMG" && img.dataset.fallback !== void 0 && !img.dataset.failed) {
       img.dataset.failed = "1";
-      img.outerHTML = `<span class="badge-ext">${esc(img.dataset.fallback.slice(0, 5))}</span>`;
+      img.outerHTML = `<span class="badge-ext">${esc((img.dataset.fallback ?? "").slice(0, 5))}</span>`;
     }
   }, true);
   var money = (a) => a == null ? "" : (Number(a) < 0 ? "-$" : "$") + Math.abs(Number(a)).toLocaleString(void 0, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   function dueChip(exp) {
     if (!exp) return "";
-    const d = Math.round((/* @__PURE__ */ new Date(exp + "T00:00:00") - new Date((/* @__PURE__ */ new Date()).toDateString())) / 864e5);
+    const d = Math.round(((/* @__PURE__ */ new Date(exp + "T00:00:00")).getTime() - new Date((/* @__PURE__ */ new Date()).toDateString()).getTime()) / 864e5);
     const cls = d < 0 ? "chip due over" : d <= 30 ? "chip due soon" : "chip due";
     const label = d < 0 ? `ended ${fmtDate(exp + "T00:00:00")}` : d === 0 ? "due today" : d <= 60 ? `due in ${d}d` : `ends ${fmtDate(exp + "T00:00:00")}`;
     return `<span class="${cls}">${esc(label)}</span>`;
@@ -204,7 +247,7 @@
       bg.className = "modal-bg";
       bg.innerHTML = `<div class="modal"><h2>Set category</h2><select id="bcat" style="width:100%"><option value="">(none)</option>${S.cfg.categories.map((c) => `<option>${esc(c)}</option>`).join("")}</select><div class="actions" style="justify-content:flex-end"><button data-m="cancel">Cancel</button><button class="primary" data-m="ok">Apply</button></div></div>`;
       bg.onclick = (e) => {
-        const m = e.target.dataset.m;
+        const m = tgtEl(e).dataset.m;
         if (e.target === bg || m === "cancel") {
           bg.remove();
           res(null);
@@ -259,1422 +302,6 @@
     }
   };
 
-  // src/appearance.ts
-  var ACCENTS = [
-    ["Indigo", "#4f5bd5"],
-    ["Sage", "#3f7d6b"],
-    ["Ocean", "#2f7fa8"],
-    ["Plum", "#8a5a9e"],
-    ["Clay", "#b86a4b"],
-    ["Rose", "#b23a6b"],
-    ["Sand", "#8a6a1f"],
-    ["Nord", "#5e81ac"],
-    ["Graphite", "#3a3a40"]
-  ];
-  var OLD_THEMES = { forest: "#3f7d6b", ocean: "#2f7fa8", sunset: "#b86a4b", lavender: "#8a5a9e", rose: "#b23a6b", sand: "#8a6a1f", nord: "#5e81ac", graphite: "#3a3a40" };
-  var HEX = /^#[0-9a-f]{6}$/i;
-  var accentPick = () => {
-    const a = ls("accent");
-    return HEX.test(a || "") ? a.toLowerCase() : OLD_THEMES[ls("theme")] || ACCENTS[0][1];
-  };
-  function tameAccent(hex, dark) {
-    const lin = (c) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    const n = parseInt(hex.slice(1), 16), r = lin(n >> 16 & 255), g = lin(n >> 8 & 255), b = lin(n & 255);
-    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-    const A3 = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
-    const L2 = dark ? 0.78 : 0.5, h = Math.atan2(B, A3);
-    for (let C = Math.min(Math.hypot(A3, B), 0.12); ; C -= 4e-3) {
-      const a = C * Math.cos(h), bb = C * Math.sin(h);
-      const l3 = (L2 + 0.3963377774 * a + 0.2158037573 * bb) ** 3, m3 = (L2 - 0.1055613458 * a - 0.0638541728 * bb) ** 3, s3 = (L2 - 0.0894841775 * a - 1.291485548 * bb) ** 3;
-      const rgb = [
-        4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
-        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
-        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3
-      ];
-      if (C <= 4e-3 || rgb.every((v) => v >= -1e-4 && v <= 1.0001))
-        return "#" + rgb.map((v) => {
-          v = Math.min(1, Math.max(0, v));
-          v = v <= 31308e-7 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
-          return Math.round(v * 255).toString(16).padStart(2, "0");
-        }).join("");
-    }
-  }
-  function applyTheme() {
-    let m = ls("mode") || "auto";
-    if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-    const pick = accentPick(), light = tameAccent(pick, false), dark = tameAccent(pick, true), d = document.documentElement;
-    ls("accentCss", JSON.stringify({ light, dark }));
-    d.dataset.mode = m;
-    d.style.setProperty("--accent", m === "dark" ? dark : light);
-    d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff");
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = m === "dark" ? "#0d0d0f" : "#f4f4f2";
-  }
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    if ((ls("mode") || "auto") === "auto") applyTheme();
-  });
-  function appearanceHTML(full) {
-    const mode = ls("mode") || "auto", pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), dark = document.documentElement.dataset.mode === "dark";
-    if (full) return `<div class="appear full"><div class="appear-controls">
-    <h5>Mode</h5><div class="seg">${[["light", "Light"], ["dark", "Dark"], ["auto", "System"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
-    <h5>Accent color</h5>
-    <p class="appear-note" style="margin:0 0 12px">Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud pick stays calm.</p>
-    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
-      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    <div class="appear-chips"><span><i style="background:${pick}"></i>You picked ${pick.toUpperCase()}</span><span><i style="background:var(--accent)"></i>OneNAS uses this</span></div>
-  </div>
-  <div class="appear-preview" aria-hidden="true"><div class="small muted" style="margin-bottom:8px">Preview</div>
-    <div class="apv">
-      <div class="apv-brand"><span class="apv-logo"></span>OneNAS</div>
-      <div class="apv-nav on">Photos<span>18k</span></div>
-      <div class="apv-nav">Review<span>12</span></div>
-      <div class="apv-card"><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">34%</span></div><div class="apv-bar"><i></i></div></div>
-      <div class="row"><button class="primary grow" tabindex="-1">Approve 8</button><button class="grow" tabindex="-1">Not now</button></div>
-      <a class="small" style="font-weight:500">View history →</a>
-    </div></div></div>`;
-    return `<div class="appear">
-    <h5>Mode</h5><div class="seg">${[["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
-    <h5>Accent color</h5>
-    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
-      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    <p class="appear-note">${full ? "Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud color stays calm. Saved in this browser." : `Any color works; OneNAS keeps it calm. <a href="#/settings/appearance">More in Settings</a>`}</p>
-    ${full ? `<div class="preview"><button class="primary">Approve</button><button>Not now</button><span class="chip">Bills</span><span class="badge" style="background:var(--soft);color:var(--accent);border-radius:99px;padding:1px 8px;font-size:12px;font-weight:600">12</span><a href="javascript:void 0">A link</a></div>` : ""}
-  </div>`;
-  }
-  function refreshAppearance() {
-    applyTheme();
-    const pop = $(".themepop");
-    if (pop) pop.innerHTML = appearanceHTML(false);
-    const wz = $("#wz .appear");
-    if (wz) wz.outerHTML = appearanceHTML(true);
-  }
-  function themeMenu() {
-    const old = $(".themepop");
-    if (old) {
-      old.remove();
-      $("#themeBtn").classList.remove("on");
-      return;
-    }
-    const pop = document.createElement("div");
-    pop.className = "themepop";
-    pop.innerHTML = appearanceHTML(false);
-    $(".top-actions").appendChild(pop);
-    $("#themeBtn").classList.add("on");
-  }
-  document.addEventListener("click", (e) => {
-    if ($(".themepop") && !e.target.closest(".themepop") && !e.target.closest("#themeBtn")) {
-      $(".themepop").remove();
-      $("#themeBtn").classList.remove("on");
-    }
-  });
-  var actions2 = {
-    themeMenu: () => themeMenu(),
-    setMode: (el) => {
-      ls("mode", el.dataset.mode);
-      refreshAppearance();
-    },
-    setAccent: (el) => {
-      ls("accent", el.dataset.hex);
-      refreshAppearance();
-    }
-  };
-
-  // src/connections.ts
-  var NOTIFY_HELP = {
-    off: "",
-    ntfy: 'Free, no account needed. Install the <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> app on your phone, subscribe to a hard-to-guess topic name, and put <code>https://ntfy.sh/that-topic</code> below (or your own ntfy server).',
-    pushover: 'Create an application at <a href="https://pushover.net" target="_blank" rel="noopener">pushover.net</a>. Its API token goes in Token; your user key goes in User / chat.',
-    telegram: "Message <b>@BotFather</b> in Telegram to create a bot and get its token. Send your bot a message, then put your chat id in User / chat (message <b>@userinfobot</b> to see it).",
-    webhook: "OneNAS POSTs JSON <code>{title, message, event, url}</code> to this address. A Home Assistant webhook automation works well here."
-  };
-  var EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "A backup is overdue"], ["disk", "The NAS is almost full"], ["update", "A OneNAS update is out"], ["signin", "Someone signs in from a new browser, or keeps typing a wrong password"]];
-  function alertsHTML() {
-    const p = V("notify_provider") || "off", tok = V("notify_token") && V("notify_token").set, ev = V("notify_events") || [];
-    return `<p class="muted small">Get alerts on your phone, plus one short summary a day. Nothing is sent when there's nothing to say.</p>
-    <div class="field"><label>Send notifications with</label><select data-k="notify_provider" onchange="document.querySelectorAll('[data-for]').forEach(e=>e.classList.toggle('hidden',!e.dataset.for.split(' ').includes(this.value)));document.getElementById('nhelp').innerHTML=NOTIFY_HELP[this.value]">
-      ${[["off", "Off"], ["ntfy", "ntfy (free phone app)"], ["pushover", "Pushover"], ["telegram", "Telegram"], ["webhook", "Webhook (Home Assistant, Discord, …)"]].map(([v, l]) => `<option value="${v}" ${p === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <div class="small muted" id="nhelp" style="margin-top:6px">${NOTIFY_HELP[p]}</div></div>
-    <div class="grid2">
-      <div class="field ${["ntfy", "webhook"].includes(p) ? "" : "hidden"}" data-for="ntfy webhook"><label>Topic or webhook URL</label><input data-k="notify_url" value="${esc(V("notify_url") || "")}" placeholder="https://ntfy.sh/my-nas-8f3k2"></div>
-      <div class="field ${["ntfy", "pushover", "telegram"].includes(p) ? "" : "hidden"}" data-for="ntfy pushover telegram"><label>Token / API key</label><input type="password" data-k="notify_token" autocomplete="off" placeholder="${tok ? "Saved. Leave blank to keep it" : ""}"></div>
-      <div class="field ${["pushover", "telegram"].includes(p) ? "" : "hidden"}" data-for="pushover telegram"><label>User key / chat id</label><input data-k="notify_user" value="${esc(V("notify_user") || "")}"></div>
-    </div>
-    <div class="field"><label>Tell me about</label><div class="checks" data-k="notify_events" data-list="checks">${EVENTS.map(([k, l]) => `<label class="chk"><input type="checkbox" value="${k}" ${ev.includes(k) ? "checked" : ""}> ${l}</label>`).join("")}</div></div>
-    <div class="grid2"><div class="field"><label>Daily summary at (hour, 0–23, NAS time)</label><input type="number" min="0" max="23" data-k="notify_digest_hour" data-num="1" value="${V("notify_digest_hour") ?? 8}"></div>
-      <div class="field"><label>"Coming due" means within (days)</label><input type="number" min="1" max="90" data-k="notify_due_days" data-num="1" value="${V("notify_due_days") ?? 7}"></div></div>
-    <div class="field"><label>Address you open OneNAS at (for tap-to-open links)</label><input data-k="onenas_url" value="${esc(V("onenas_url") || "")}" placeholder="${esc(location.origin)}"></div>
-    <div class="row wrap"><button data-act="notifyTest">Send a test</button><span id="ntMsg" class="small">${S.conn && S.conn.notify_error ? `<span class="err">Last error: ${esc(S.conn.notify_error)}</span>` : ""}</span></div>
-    <h4 style="margin:22px 0 6px">Weekly email</h4>
-    <p class="small muted" style="margin-top:0">Monday morning: new files, what got filed, what's waiting in Review, what's coming up in the next two weeks, backups, drives and free space. It's sent with the email account in Settings → Security → Password reset by email.</p>
-    <label class="row" style="gap:8px"><input type="checkbox" data-k="weekly_email" ${V("weekly_email") ? "checked" : ""}> Send me the weekly email</label>
-    <div class="field" style="margin-top:8px"><label>Send it to</label><input data-k="weekly_email_to" type="email" value="${esc(V("weekly_email_to") || "")}" placeholder="Leave blank for the recovery address"></div>
-    <div class="row wrap"><button class="sm" data-act="weeklyPreview">Preview</button><button class="sm" data-act="weeklySend">Send one now</button></div><pre id="wkPrev" class="small wkprev" hidden></pre>`;
-  }
-  function copyBox(id, text, rotate) {
-    return `<div class="copybox"><input readonly id="${id}" value="${esc(text)}" onclick="this.select()"><button class="sm" data-act="copyText" data-t="${id}">Copy</button>${rotate ? `<button class="sm ghost" data-act="rotate" data-which="${rotate}" title="Make a new private link; the old one stops working">New link</button>` : ""}</div>`;
-  }
-  function connectHTML() {
-    const c = S.conn || {}, key = V("transcribe_key") && V("transcribe_key").set, tr = c.transcripts || {};
-    return `<h3 style="margin-top:0">Calendar feed</h3>
-    <p class="muted small">Everything in Coming up (lease ends, renewals, bills due) as a calendar you subscribe to. iPhone/Mac: Settings → Calendar → Accounts → Add Subscribed Calendar. Google Calendar: Other calendars → From URL. The link is private: anyone who has it can see these dates.</p>
-    ${copyBox("calurl", c.calendar_url || "", "calendar")}
-    <h3>Home Assistant</h3>
-    <p class="muted small">Adds sensors for Review, the inbox, things due, disk space and overdue backups. Paste this into <code>configuration.yaml</code> and restart Home Assistant. For instant events, point Alerts at a Home Assistant webhook.</p>
-    ${copyBox("haurl", c.ha_url || "", "ha")}
-    <details style="margin-top:8px"><summary class="small">Home Assistant YAML</summary><pre class="yaml" id="hayaml">${esc(c.ha_yaml || "")}</pre><button class="sm" data-act="copyText" data-t="hayaml">Copy YAML</button></details>
-    <h3>Speech to text</h3>
-    <p class="muted small">Voice memos, recorded calls and (optionally) videos get a transcript you can search and ask about. Use any OpenAI-compatible speech-to-text server, for example <a href="https://github.com/speaches-ai/speaches" target="_blank" rel="noopener">speaches</a> or whisper.cpp's server on a computer with a good CPU or GPU, or OpenAI itself. Music is skipped.</p>
-    <div class="grid2"><div class="field"><label>Server address (ending in /v1)</label><input data-k="transcribe_url" value="${esc(V("transcribe_url") || "")}" placeholder="http://192.168.1.20:8000/v1"></div>
-      <div class="field"><label>Model</label><input data-k="transcribe_model" value="${esc(V("transcribe_model") || "whisper-1")}"></div>
-      <div class="field"><label>API key (if the server needs one)</label><input type="password" data-k="transcribe_key" autocomplete="off" placeholder="${key ? "Saved. Leave blank to keep it" : ""}"></div>
-      <div class="field"><label>Transcribe</label><select data-k="transcribe_scope">${[["audio", "Audio recordings"], ["audio+video", "Audio and videos (not in photo folders)"], ["off", "Nothing"]].map(([v, l]) => `<option value="${v}" ${(V("transcribe_scope") || "audio") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-      <div class="field"><label>Longest recording to transcribe (minutes)</label><input type="number" min="1" max="600" data-k="transcribe_max_min" data-num="1" value="${V("transcribe_max_min") ?? 120}"></div></div>
-    <div class="row wrap"><button data-act="sttTest">Test connection</button><span id="sttMsg" class="small"></span></div>
-    <div class="small muted" style="margin-top:6px">${tr.done || 0} transcribed${tr.waiting ? ` · ${tr.waiting} waiting` : ""}${tr.failed ? ` · ${tr.failed} failed` : ""}</div>
-    <h3>Photo descriptions</h3>
-    <p class="muted small">Your vision model writes a sentence about each Immich photo ("water stain on a ceiling near a light fixture"), so you can find photos by what's in them. Descriptions are kept in OneNAS; Immich isn't changed. It works newest first, a few at a time, when the AI is free.</p>
-    <div class="field"><label>Describe photos</label><select data-k="photo_captions" data-bool="1"><option value="true" ${V("photo_captions") ? "selected" : ""}>On</option><option value="false" ${V("photo_captions") ? "" : "selected"}>Off</option></select>
-      <div class="small muted" style="margin-top:4px">${(c.captions || 0).toLocaleString()} photos described so far.</div></div>`;
-  }
-  function cloudHTML() {
-    const c = S.conn || {};
-    const list = (c.cloud || []).map((d) => {
-      const st = d.status;
-      return `<div class="bk"><div class="bk-i">☁️</div><div class="grow" style="min-width:0"><b>${esc(d.name)}</b> <span class="muted small">${esc(d.label)}${d.folder ? " · /" + esc(d.folder) : ""} → ${esc(d.dest)}</span>
-      <div class="small ${st && !st.ok ? "err" : "muted"}">${st ? st.ok ? `Last copy ${ago(st.at)}: ${st.copied} new or changed file${st.copied === 1 ? "" : "s"}` : `Last copy failed: ${esc(st.error || "")}` : "Not copied yet"}</div></div>
-      <div class="row" style="gap:6px"><button class="sm" data-act="cloudTest" data-n="${esc(d.name)}">Test</button><button class="sm ghost" data-act="cloudRemove" data-n="${esc(d.name)}">Remove</button></div></div>`;
-    }).join("");
-    return `<p class="muted small">Copy Google Drive, Dropbox or OneDrive onto the NAS so it's searched, filed and backed up with everything else. It's one-way: files are added and updated on the NAS, and nothing is ever deleted (on the NAS or in the cloud). Google Drive is connected read-only.</p>
-    ${!c.has_rclone ? `<div class="note small err">rclone isn't in this OneNAS image yet. Update OneNAS, then come back.</div>` : ""}
-    ${list || '<div class="small muted">No cloud drives yet.</div>'}
-    ${(c.cloud || []).length ? `<div class="row wrap" style="margin-top:8px"><button class="sm" data-act="cloudSync" ${c.cloud_running ? "disabled" : ""}>${c.cloud_running ? "Copying…" : "Copy now"}</button>
-      <span class="small muted">Copies every</span><input type="number" min="1" max="168" data-k="cloud_interval_hours" data-num="1" value="${V("cloud_interval_hours") ?? 6}" style="width:70px"><span class="small muted">hours</span></div>` : ""}
-    <h3>Add a cloud drive</h3>
-    <ol class="small steps-ol"><li>On any computer with a web browser, install <a href="https://rclone.org/install/" target="_blank" rel="noopener">rclone</a> (Mac: <code>brew install rclone</code>; Windows: <code>winget install Rclone.Rclone</code>).</li>
-      <li>In a terminal run <code>rclone authorize "drive"</code> (or <code>"dropbox"</code>, or <code>"onedrive"</code>) and sign in when the browser opens.</li>
-      <li>Copy the token it prints (it starts with <code>{</code>) and paste it below.</li></ol>
-    <div class="grid2"><div class="field"><label>Name</label><input id="cdName" placeholder="Google Drive"></div>
-      <div class="field"><label>Service</label><select id="cdType"><option value="drive">Google Drive</option><option value="dropbox">Dropbox</option><option value="onedrive">OneDrive</option></select></div>
-      <div class="field"><label>Only this folder in the cloud (optional)</label><input id="cdFolder" placeholder="everything"></div>
-      <div class="field"><label>Into this NAS folder</label><input id="cdDest" placeholder="Cloud/&lt;name&gt;"></div></div>
-    <div class="field"><label>Token from rclone</label><textarea id="cdTok" rows="3" placeholder='{"access_token":"…","token_type":"Bearer",…}' autocomplete="off" spellcheck="false"></textarea></div>
-    <div class="row wrap"><button class="primary" data-act="cloudAdd">Add cloud drive</button><span id="cdMsg" class="small"></span></div>`;
-  }
-  var actions3 = {
-    testMail: () => guard(async () => {
-      const g = (k) => $(`[data-k="${k}"]`).value.trim();
-      $("#mailMsg").innerHTML = '<span class="muted">Testing…</span>';
-      const t = await api("/api/setup/test", { method: "POST", body: { service: "mail", host: g("mail_host"), port: Number(g("mail_port")) || 993, user: g("mail_user"), token: $('[data-k="mail_password"]').value, folder: g("mail_folder") } });
-      $("#mailMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
-    }),
-    vision: () => guard(async () => {
-      await api(`/api/items/${S.current.id}/vision`, { method: "POST" });
-      toast("Queued: the AI will read this file next.");
-    }),
-    testSvc: (el) => guard(async () => {
-      const svc = el.dataset.svc, pre = "immich";
-      const tok = $('[data-k="immich_api_key"]').value.trim();
-      $("#svcMsg").innerHTML = '<span class="muted">Testing…</span>';
-      const t = await api("/api/setup/test", { method: "POST", body: { service: svc, url: $(`[data-k="${pre}_url"]`).value.trim(), token: tok } });
-      $("#svcMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
-    }),
-    notifyTest: () => guard(async () => {
-      await A2.wzSaveQuiet();
-      $("#ntMsg").innerHTML = '<span class="muted">Sending…</span>';
-      const t = await api("/api/notify/test", { method: "POST" });
-      $("#ntMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
-    }),
-    sttTest: () => guard(async () => {
-      const g = (k) => $(`[data-k="${k}"]`).value.trim();
-      $("#sttMsg").innerHTML = '<span class="muted">Testing… (a first run can take a minute while the server loads its model)</span>';
-      const t = await api("/api/transcribe/test", { method: "POST", body: { url: g("transcribe_url"), model: g("transcribe_model"), key: $('[data-k="transcribe_key"]').value } });
-      $("#sttMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
-    }),
-    cloudTest: (el) => guard(async () => {
-      const t = await api(`/api/cloud/${encodeURIComponent(el.dataset.n)}/test`, { method: "POST" });
-      toast(t.ok ? t.message : "Failed: " + t.message, 5e3);
-    }),
-    calSub: () => guard(async () => {
-      const c = await api("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
-      const local = /\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|[^/]*\.local\b|[^/.:]+[:/])/.test(url);
-      const bg = document.createElement("div");
-      bg.className = "modal-bg";
-      bg.innerHTML = `<div class="modal" style="max-width:520px"><h3 style="margin-top:0">Add Coming up to your calendar</h3>
-      <p class="muted small">Your calendar app checks OneNAS for new dates by itself, every few hours. The link has a private key in it, so share it only with people who may see these dates.</p>
-      <div class="col" style="gap:8px;margin:14px 0">
-        <a class="btn primary" href="${esc(web)}">Open in Apple Calendar (Mac, iPhone, iPad)</a>
-        <button data-act="copyText" data-v="${esc(url)}">Copy the link, for Outlook, Thunderbird or anything else</button>
-        <a class="btn" href="https://calendar.google.com/calendar/r?cid=${encodeURIComponent(web)}" target="_blank" rel="noopener">Add to Google Calendar</a></div>
-      ${local ? `<p class="small warn-note">Google and Outlook.com fetch the calendar from their own servers, so they can only use it if OneNAS is reachable from the internet. On your home network or Tailscale, use Apple Calendar or a desktop app instead.</p>` : ""}
-      <p class="small muted">A new private link can be made in Settings → Connections.</p>
-      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Done</button></div></div>`;
-      bg.onclick = (e) => {
-        if (e.target === bg) bg.remove();
-      };
-      document.body.appendChild(bg);
-    }),
-    weeklyPreview: () => guard(async () => {
-      const r = await api("/api/weekly/preview");
-      const p = $("#wkPrev");
-      p.textContent = r.text;
-      p.hidden = false;
-    }),
-    weeklySend: () => guard(async () => {
-      await api("/api/weekly/send", { method: "POST" });
-      toast("Sent. Check your inbox (and spam).");
-    })
-  };
-
-  // src/security.ts
-  var ACT_KINDS = [
-    ["", "Everything"],
-    ["signin,signin_failed,signout", "Sign-ins"],
-    ["signin_failed", "Failed sign-ins"],
-    ["security", "Security changes"],
-    ["download", "Files opened"],
-    ["move", "Moves"],
-    ["delete", "Deletions"],
-    ["settings", "Settings"],
-    ["system", "Updates & backups"]
-  ];
-  var ACT_LABEL = { signin: "Signed in", signin_failed: "Failed sign-in", signout: "Signed out", security: "Security", download: "Opened", move: "Moved", delete: "Deleted", settings: "Settings", system: "System" };
-  var actURL = () => `/api/activity?kind=${encodeURIComponent(S.act.kind)}&q=${encodeURIComponent(S.act.q)}&limit=100&offset=${S.act.offset}`;
-  function actHTML() {
-    const d = S.act.d || { rows: [], total: 0, failed_7d: 0 };
-    return `<div id="actbox">${d.failed_7d ? `<p class="small warn-note">${d.failed_7d} failed sign-in${d.failed_7d === 1 ? "" : "s"} in the last 7 days. <a href="javascript:void 0" data-act="actFails">Show them</a></p>` : ""}
-    <div class="toolbar"><select data-act="actKind" aria-label="Show">${ACT_KINDS.map(([k, l]) => `<option value="${k}" ${k === S.act.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <input type="search" data-act="actQ" placeholder="Filter by file, address or browser" value="${esc(S.act.q)}" style="flex:1 1 220px;max-width:360px">
-      <span class="muted small right">${d.total.toLocaleString()} event${d.total === 1 ? "" : "s"} · kept for a year</span></div>
-    ${d.rows.length ? `<div class="card tablewrap acttab"><table class="small">${d.rows.map((r) => `<tr class="${r.kind === "signin_failed" ? "bad" : ""}"><td class="nowrap">${new Date(r.at).toLocaleString()}</td>
-      <td><span class="chip ${r.kind === "signin_failed" ? "due over" : ""}">${ACT_LABEL[r.kind] || esc(r.kind)}</span></td><td class="wrap">${esc(r.detail)}</td><td class="muted nowrap">${esc(r.agent || "")}<br>${esc(r.ip || "")}</td></tr>`).join("")}</table></div>
-      ${d.total > S.act.offset + d.rows.length ? `<div class="row" style="justify-content:center"><button class="sm" data-act="actMore">Show older</button></div>` : ""}` : `<div class="empty small">Nothing yet.</div>`}</div>`;
-  }
-  async function actReload(more) {
-    const d = await api(actURL());
-    S.act.d = more ? { ...d, rows: [...S.act.d.rows, ...d.rows] } : d;
-    const b = $("#actbox");
-    if (b) b.outerHTML = actHTML();
-  }
-  async function secReload() {
-    S.sec = await api("/api/security");
-    const a = $("#ws-twofa"), b = $("#ws-sessions");
-    if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, WZ.twofa()) : WZ.twofa();
-    if (b) {
-      const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || "";
-      b.innerHTML = h + sub + WZ.sessions();
-    }
-  }
-  function askPassword(why) {
-    return prompt(`${why}
-
-Type your OneNAS password:`);
-  }
-  function showCodes(codes) {
-    const bg = document.createElement("div");
-    bg.className = "modal-bg";
-    bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Save your recovery codes</h3>
-    <p class="small muted">If you lose your phone, each of these lets you sign in once. Keep them somewhere safe, like your password manager. They won't be shown again.</p>
-    <pre class="codes">${codes.map(esc).join("\n")}</pre>
-    <div class="row" style="justify-content:flex-end"><button data-act="copyText" data-v="${esc(codes.join("\n"))}">Copy</button><button class="primary" data-act="closeModal">I've saved them</button></div></div>`;
-    document.body.appendChild(bg);
-  }
-  async function viewMe() {
-    const me = await api("/api/me");
-    S.pk = await api("/api/passkeys").catch(() => ({ passkeys: [] }));
-    const what = me.owner ? "the owner" : me.folders.length ? `${ROLE_LABEL[me.role].toLowerCase()}, in ${me.folders.map((f) => `<code>${esc(f)}</code>`).join(", ")}` : ROLE_LABEL[me.role].toLowerCase();
-    view().innerHTML = `<div style="max-width:640px"><h2>${esc(me.name)}</h2><p class="muted">Your account on this OneNAS: ${what}.</p>
-    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Password</h3>
-      <div class="field"><label>Current password</label><input id="mp0" type="password" autocomplete="current-password"></div>
-      <div class="grid2"><div class="field"><label>New password (12+ characters)</label><input id="mp1" type="password" autocomplete="new-password"></div>
-        <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div></div>
-      <button class="primary sm" data-act="myPw">Change password</button></section>
-    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Passkeys</h3>${passkeysHTML()}</section>
-    <button data-act="signOut">Sign out</button></div>`;
-  }
-  var b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  var unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
-  function credJSON(c) {
-    const r = c.response, out = { id: c.id, rawId: b64u(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {}, response: { clientDataJSON: b64u(r.clientDataJSON) } };
-    if (r.attestationObject) {
-      out.response.attestationObject = b64u(r.attestationObject);
-      if (r.getTransports) out.response.transports = r.getTransports();
-    }
-    if (r.authenticatorData) {
-      out.response.authenticatorData = b64u(r.authenticatorData);
-      out.response.signature = b64u(r.signature);
-      if (r.userHandle) out.response.userHandle = b64u(r.userHandle);
-    }
-    if (c.authenticatorAttachment) out.authenticatorAttachment = c.authenticatorAttachment;
-    return out;
-  }
-  function passkeysHTML() {
-    const p = S.pk || { passkeys: [] };
-    const list = p.passkeys.length ? `<div class="list">${p.passkeys.map((k) => `<div class="it"><div class="grow"><div class="name">${esc(k.name || "Passkey")}</div>
-      <div class="path">for ${esc(k.rp_id)} · added ${fmtDate(k.created_at)}${k.last_used ? ` · last used ${fmtDate(k.last_used)}` : ""}</div></div>
-      <button class="sm" data-act="pkRemove" data-id="${k.id}">Remove</button></div>`).join("")}</div>` : "";
-    return `<div id="pkbox"><p class="small muted">Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also stands in for the two-step code.</p>
-    ${list}${p.usable ? `<button class="primary sm" data-act="pkAdd" style="margin-top:10px">Add a passkey on this device</button>` : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. With Tailscale, run <code>tailscale serve --bg 8484</code> on the NAS and open the <code>https://….ts.net</code> address it prints; then add a passkey there. <a href="https://github.com/willy9e/onenas#https-with-tailscale" target="_blank" rel="noopener">How to set it up</a></div>`}</div>`;
-  }
-  async function pkReload() {
-    S.pk = await api("/api/passkeys");
-    const b = $("#pkbox");
-    if (b) b.outerHTML = passkeysHTML();
-  }
-  function resetHTML() {
-    const r = S.rs || {}, sm = r.smtp || {};
-    const saved = V("smtp_password") && V("smtp_password").set;
-    return `<div id="rsbox"><p class="small muted">If you forget your password, "Forgot password?" on the sign-in page emails a one-time code to the address below. ${r.twofa ? "Because two-step sign-in is on, a reset also needs your authenticator app or a recovery code." : "Turn on two-step sign-in too: then someone who gets into your email still can't reset it."} Every browser is signed out after a reset, and you're told by email${S.cfg.alerts ? " and on your phone" : ""}.</p>
-    <div class="card" style="padding:14px 16px;margin-bottom:12px"><b class="small">Sending email</b>
-      <p class="small muted" style="margin:4px 0 10px">Any email account can send the codes. Gmail, iCloud and Outlook need an <i>app password</i>, not your normal one.${V("mail_user") ? " Blank fields use your email-import account." : ""}</p>
-      <div class="grid2"><div class="field"><label>Server</label><input data-k="smtp_host" value="${esc(V("smtp_host") || "")}" placeholder="${esc(sm.host || "smtp.gmail.com")}"></div>
-        <div class="field"><label>Port</label><input data-k="smtp_port" value="${esc(V("smtp_port") || 587)}" placeholder="587"></div></div>
-      <div class="grid2"><div class="field"><label>User name</label><input data-k="smtp_user" value="${esc(V("smtp_user") || "")}" placeholder="${esc(sm.user || "you@gmail.com")}" autocomplete="off"></div>
-        <div class="field"><label>App password</label><input type="password" data-k="smtp_password" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : r.can_send ? "Using the email-import password" : "Paste it here"}"></div></div>
-      <div class="field"><label>Send as (optional)</label><input data-k="smtp_from" value="${esc(V("smtp_from") || "")}" placeholder="${esc(sm.from || "same as the user name")}"></div>
-      <button class="sm" data-act="wzSave">Save</button></div>
-    ${r.email ? `<p><span class="chip">On</span> Reset codes go to <b>${esc(r.email)}</b>. <a href="javascript:void 0" data-act="rsRemove">Turn off</a></p>` : ""}
-    <div class="field"><label>${r.email ? "Use a different address" : "Recovery email address"}</label><div class="row"><input id="rsEmail" type="email" placeholder="you@example.com" value="${esc(r.pending || "")}" autocomplete="email">
-      <button class="sm ${r.email ? "" : "primary"}" data-act="rsSend" ${r.can_send ? "" : "disabled title='Set up sending email first'"}>Send a confirmation code</button></div>
-      <div class="small muted" style="margin-top:4px">Pick one only you can read, ideally not the same account OneNAS sends from.</div></div>
-    <div id="rsConfirm" ${r.pending ? "" : "hidden"} class="field"><label>Code from that email</label><div class="row"><input id="rsCode" inputmode="numeric" maxlength="12" placeholder="1234 5678" autocomplete="one-time-code"><button class="primary sm" data-act="rsConfirm">Confirm</button></div></div></div>`;
-  }
-  async function rsReload() {
-    S.rs = await api("/api/reset/setup");
-    const b = $("#rsbox");
-    if (b) b.outerHTML = resetHTML();
-  }
-  var ROLE_LABEL = { viewer: "Can look", editor: "Can look and file" };
-  function accountsHTML() {
-    const a = S.accts || [];
-    return `<div id="acctbox"><p class="small muted">Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.</p>
-    ${a.length ? `<div class="list">${a.map((u) => `<div class="it"><div class="tn">${icon("users")}</div><div class="grow"><div class="name">${esc(u.name)}${u.disabled ? ' <span class="chip">off</span>' : ""}</div>
-      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map((f) => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div></div>
-      <button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
-    <div id="acctform"></div>
-    <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
-  }
-  function acctForm(u) {
-    const f = $("#acctform");
-    if (!f) return;
-    const isNew = !u;
-    u = u || { name: "", role: "viewer", folders: [] };
-    f.innerHTML = `<div class="card" style="padding:16px;margin-top:12px"><h4 style="margin-top:0">${isNew ? "New account" : `Edit ${esc(u.name)}`}</h4>
-    <div class="grid2"><div class="field"><label>Name they sign in with</label><input id="acName" value="${esc(u.name)}" maxlength="40" autocomplete="off"></div>
-      <div class="field"><label>What they can do</label><select id="acRole"><option value="viewer" ${u.role === "viewer" ? "selected" : ""}>Look at everything, change nothing</option>
-        <option value="editor" ${u.role === "editor" ? "selected" : ""}>Look and file (Review, moves, renames, playlists)</option></select></div></div>
-    <div class="field"><label>Folders (leave empty for all)</label><textarea id="acFolders" rows="2" placeholder="Photos/Family&#10;Documents/Shared">${esc(u.folders.join("\n"))}</textarea>
-      <div class="small muted">One per line. With folders, they can only search, browse and open files inside them.</div></div>
-    <div class="field"><label>${isNew ? "Password" : "New password (leave empty to keep it)"}</label><input id="acPw" type="password" autocomplete="new-password" maxlength="128">
-      <div class="small muted">At least 12 characters. Give it to them in person or in a password manager; they can change it after signing in.</div></div>
-    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in)</label>`}
-    <div class="row" style="margin-top:12px">${isNew ? "" : `<button class="sm" data-act="acctDelete" data-id="${u.id}">Delete account</button>`}
-      <span class="right row"><button class="sm" data-act="acctCancel">Cancel</button><button class="primary sm" data-act="acctSave" data-id="${isNew ? "" : u.id}">${isNew ? "Make account" : "Save"}</button></span></div></div>`;
-    $("#acName").focus();
-  }
-  async function acctReload() {
-    S.accts = await api("/api/accounts");
-    const b = $("#acctbox");
-    if (b) b.outerHTML = accountsHTML();
-  }
-  function linksHTML(list, compact) {
-    const live = list.filter((x) => x.live), old = list.filter((x) => !x.live);
-    const row = (x) => `<div class="it"><div class="tn">${icon(x.is_dir ? "folder" : "link")}</div><div class="grow"><div class="name">${esc(x.path.split("/").pop())}${x.note ? ` <span class="muted small">· ${esc(x.note)}</span>` : ""}</div>
-    <div class="path">${x.live ? x.expires_at ? `until ${fmtDate(x.expires_at)}` : "no end date" : x.revoked_at ? `turned off ${fmtDate(x.revoked_at)}` : `ended ${fmtDate(x.expires_at)}`}
-      · opened ${x.views} time${x.views === 1 ? "" : "s"}${x.download ? "" : " · view only"}${x.created_by ? ` · by ${esc(x.created_by)}` : ""}${compact ? "" : ` · <code>${esc(x.path)}</code>`}</div></div>
-    ${x.live ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button><button class="sm" data-act="linkEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
-    return `<div id="linkbox">${compact ? "" : `<p class="small muted">Links that open one file or folder without signing in. Make one from a file's details (Share) or from a folder in Browse. Anyone with the link can see what it points to until it ends.</p>`}
-    ${live.length ? `<div class="list">${live.map(row).join("")}</div>` : `<div class="muted small">${compact ? "" : "No links yet."}</div>`}
-    ${old.length && !compact ? `<details style="margin-top:10px"><summary class="small muted">${old.length} ended</summary><div class="list">${old.slice(0, 50).map(row).join("")}</div></details>` : ""}</div>`;
-  }
-  function shareDialog(target) {
-    const bg = document.createElement("div");
-    bg.className = "modal-bg";
-    bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Share ${esc(target.label)}</h3>
-    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. You can turn it off any time in Settings → People &amp; sharing.</p>
-    <div class="grid2"><div class="field"><label>Link works for</label><select id="shDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option>${accounts_owner() ? `<option value="">No end date</option>` : ""}</select></div>
-      <div class="field"><label>They can</label><select id="shDl"><option value="1">View and download</option><option value="0">View only</option></select></div></div>
-    <div class="field"><label>Note for them (optional)</label><input id="shNote" maxlength="200" placeholder="Receipts for the driveway job"></div>
-    <div id="shOut"></div>
-    <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Close</button><button class="primary" data-act="shMake">Make link</button></div></div>`;
-    S.shTarget = target;
-    document.body.appendChild(bg);
-  }
-  var accounts_owner = () => !S.cfg.me || S.cfg.me.owner;
-  var canShare = () => !S.cfg.me || S.cfg.me.owner || S.cfg.me.role === "editor" && !S.cfg.me.folders.length;
-  function offsiteHTML() {
-    const o = S.off || {}, k = V("offsite_kind") || "", st = o.status;
-    const sec = (key, lbl, ph) => `<div class="field"><label>${lbl}</label><input type="password" data-k="${key}" autocomplete="off" placeholder="${V(key) && V(key).set ? "Saved. Leave blank to keep it" : ph}"></div>`;
-    const txt = (key, lbl, ph, extra = "") => `<div class="field"><label>${lbl}</label><input data-k="${key}" value="${esc(V(key) ?? "")}" placeholder="${ph}" ${extra}></div>`;
-    return `<div id="offbox"><p class="small muted">Also send each night's backup somewhere that isn't this NAS, so a fire, theft or a failed array doesn't take the backups with it. Everything is encrypted with your passphrase before it leaves, so the storage company can't read it.</p>
-    ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${new Date(st.at).toLocaleString()}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}
-    <div class="field"><label>Send backups to</label><select data-k="offsite_kind" data-act="offKind"><option value="" ${!k ? "selected" : ""}>Nowhere (off)</option>
-      <option value="s3" ${k === "s3" ? "selected" : ""}>${esc(o.kinds ? o.kinds.s3 : "S3")}</option><option value="sftp" ${k === "sftp" ? "selected" : ""}>${esc(o.kinds ? o.kinds.sftp : "SFTP")}</option></select></div>
-    <div ${k === "s3" ? "" : "hidden"} id="offS3"><div class="grid2">${txt("offsite_endpoint", "Endpoint", "s3.us-west-004.backblazeb2.com")}${txt("offsite_region", "Region (if it asks)", "us-west-004")}</div>
-      <div class="grid2">${txt("offsite_bucket", "Bucket", "my-onenas-backups")}${txt("offsite_path", "Folder in the bucket", "onenas")}</div>
-      <div class="grid2">${txt("offsite_key_id", "Key ID", "keyID / access key", 'autocomplete="off"')}${sec("offsite_secret", "Secret key", "applicationKey / secret")}</div>
-      <p class="small muted">Make a bucket just for this, and a key that can only reach that bucket.</p></div>
-    <div ${k === "sftp" ? "" : "hidden"} id="offSftp"><div class="grid2">${txt("offsite_host", "Computer or NAS", "parents-nas.tailnet.ts.net")}${txt("offsite_port", "Port", "22")}</div>
-      <div class="grid2">${txt("offsite_user", "User name", "backup")}${k === "sftp" ? sec("offsite_secret", "Password", "its SFTP password") : ""}</div>
-      ${txt("offsite_path", "Folder there", "onenas-backups")}<p class="small muted">Another NAS at a friend's or family member's house works well, reached over Tailscale.</p></div>
-    <div ${k ? "" : "hidden"} id="offCommon"><div class="grid2">${sec("offsite_passphrase", "Encryption passphrase (10+ characters)", "Keep it in your password manager")}${txt("offsite_keep", "Copies to keep there", "14", 'type="number" min="1" max="365"')}</div>
-      <div class="card note small">Without the passphrase, the copies can't be opened, by anyone, you included. Save it in your password manager now.</div></div>
-    <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="wzSave">Save</button>${o.configured ? `<button class="sm" data-act="offTest">Test it</button><button class="sm" data-act="offSend">Send the newest backup now</button>` : ""}</div></div>`;
-  }
-  var CFG_LABEL = { settings: "Settings", rules: "Filing rules", saved_searches: "Saved searches", properties: "Properties", playlists: "Playlists", review_views: "Review views", play_positions: "Places in audiobooks and podcasts" };
-  var browserPrefs = () => {
-    const o = {};
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k.startsWith("onenas.")) o[k] = localStorage.getItem(k);
-      }
-    } catch {
-    }
-    return o;
-  };
-  async function cfgPreview() {
-    const box = $("#cfgPlan"), c = S.cfg;
-    if (!box || !c) return;
-    const body = { file: c.text, replace: c.replace, passphrase: c.phrase || void 0 };
-    let p;
-    try {
-      p = await api("/api/config-backup/preview", { method: "POST", body });
-    } catch (e) {
-      box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(e.message)}</div>`;
-      if (c.phrase) {
-        c.phrase = "";
-      }
-      return;
-    }
-    c.plan = p;
-    const row = (k, v) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? v.change.length ? `${v.change.length} will change` : "same as now" : "none chosen (defaults)") + (v.skipped.length ? `, ${v.skipped.length} not used here` : "") : v.add !== void 0 ? v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here" : c.replace ? "replace what's here" : "added if missing"}</td></tr>` : "";
-    box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
-    <div class="small muted">${esc(c.name)} · made ${p.made ? new Date(p.made).toLocaleString() : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
-    <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map((k) => row(k, p[k])).join("")}
-      ${p.browser ? `<tr><td>Look and feel</td><td></td><td class="muted">this browser</td></tr>` : ""}</table>
-    ${p.files_found.of ? `<div class="small muted">${p.files_found.found} of ${p.files_found.of} songs in playlists and audiobooks are on this NAS; the rest are skipped.</div>` : ""}
-    ${p.has_secrets ? p.secrets_opened ? `<div class="small" style="margin-top:8px">🔓 Passwords and keys will be loaded too.</div>` : `<div class="field" style="margin-top:10px"><label>This file has passwords and keys. Its passphrase, to load them too (optional):</label><div class="row"><input id="cfgOpen" type="password" maxlength="256"><button class="sm" data-act="cfgUnlock">Unlock</button></div></div>` : ""}
-    <div class="row wrap" style="margin-top:10px"><label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="merge" ${c.replace ? "" : "checked"}> Add what's missing, keep what's here</label>
-      <label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="replace" ${c.replace ? "checked" : ""}> Replace rules, searches, properties and playlists with the file's</label></div>
-    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="sm" data-act="cfgCancel">Cancel</button><button class="primary sm" data-act="cfgLoad">Load it</button></div></div>`;
-  }
-  var actions4 = {
-    wzGo: (el) => go(parseHash().route, {}, el.dataset.to),
-    wzSaveQuiet: async () => {
-      const vals = wzCollect();
-      if (Object.keys(vals).length) S.st = await api("/api/settings", { method: "PUT", body: vals });
-    },
-    wzSave: (el) => guard(async () => {
-      const vals = wzCollect();
-      const p0 = $("#pw0")?.value || "", p1 = $("#pw1")?.value || "", p2 = $("#pw2")?.value || "";
-      if (p1 && p1 !== p2) throw new Error("The new passwords don't match");
-      if (p1 && !p0) throw new Error("Enter your current password to change it");
-      if (Object.keys(vals).length) S.st = await api("/api/settings", { method: "PUT", body: vals });
-      if (p1) {
-        await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } });
-        ["#pw0", "#pw1", "#pw2"].forEach((k) => {
-          $(k).value = "";
-        });
-        toast("Password changed. Other browsers are signed out.", 4e3);
-      }
-      S.cfg = await api("/api/config");
-      renderNav(parseHash().route);
-      toast("Saved");
-      if (el.dataset.next) go(parseHash().route, {}, el.dataset.next);
-      else viewSettings({}, S.step);
-    }),
-    wzFinish: () => guard(async () => {
-      await api("/api/setup/complete", { method: "POST" });
-      S.cfg = await api("/api/config");
-      toast("Scanning started");
-      go("status");
-    }),
-    signOut: () => guard(async () => {
-      await api("/api/logout", { method: "POST" });
-      location.href = "/login";
-    }),
-    pwChange: () => guard(async () => {
-      const p0 = $("#pw0").value, p1 = $("#pw1").value, p2 = $("#pw2").value;
-      if (!p0) throw new Error("Enter your current password");
-      if (!p1) throw new Error("Enter a new password");
-      if (p1 !== p2) throw new Error("The new passwords don't match");
-      await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } });
-      ["#pw0", "#pw1", "#pw2"].forEach((k) => {
-        $(k).value = "";
-      });
-      toast("Password changed. Other browsers are signed out.", 4e3);
-    }),
-    rsSend: () => guard(async () => {
-      const email = $("#rsEmail").value.trim();
-      if (!email) {
-        $("#rsEmail").focus();
-        return;
-      }
-      const pw = askPassword("Set the recovery email");
-      if (!pw) return;
-      const r = await api("/api/reset/email", { method: "POST", body: { email, password: pw } });
-      await rsReload();
-      $("#rsConfirm").hidden = false;
-      $("#rsCode").focus();
-      toast(`Code sent to ${r.sent_to}. Check spam if it isn't there in a minute.`, 4500);
-    }),
-    rsConfirm: () => guard(async () => {
-      const r = await api("/api/reset/email/confirm", { method: "POST", body: { code: $("#rsCode").value } });
-      toast(`Password reset by email is on, to ${r.email}`, 4e3);
-      rsReload();
-    }),
-    rsRemove: () => guard(async () => {
-      const pw = askPassword("Turn off password reset by email");
-      if (!pw) return;
-      await api("/api/reset/email/remove", { method: "POST", body: { password: pw } });
-      toast("Password reset by email is off");
-      rsReload();
-    }),
-    myPw: () => guard(async () => {
-      if ($("#mp1").value !== $("#mp2").value) throw new Error("The new passwords don't match");
-      await api("/api/me/password", { method: "POST", body: { current_password: $("#mp0").value, password: $("#mp1").value } });
-      ["#mp0", "#mp1", "#mp2"].forEach((k) => {
-        $(k).value = "";
-      });
-      toast("Password changed. Your other browsers are signed out.", 4e3);
-    }),
-    folderMenu: (el, e) => {
-      e.stopPropagation();
-      document.querySelector(".popmenu")?.remove();
-      const p = el.dataset.path, lk = !!el.dataset.locked, m = document.createElement("div");
-      m.className = "popmenu card";
-      m.innerHTML = [
-        lk ? "" : `<button data-act="fsRenameFolder" data-path="${esc(p)}">Rename</button>`,
-        lk ? "" : `<button data-act="fsMoveFolder" data-path="${esc(p)}">Move to…</button>`,
-        lk || !canShare() ? "" : `<button data-act="shareFolder" data-path="${esc(p)}">Share</button>`,
-        lk ? "" : `<button data-act="askHere" data-path="${esc(p)}">Ask about it</button>`,
-        meRole() === "owner" ? lk ? `<button data-act="unlockFolder" data-path="${esc(p)}">Stop locking</button>` : `<button data-act="lockFolder" data-path="${esc(p)}">Lock folder…</button>` : "",
-        lk ? "" : `<button data-act="fsTrashFolder" data-path="${esc(p)}">Delete</button>`
-      ].join("");
-      const b = el.getBoundingClientRect();
-      m.style.cssText = `position:fixed;top:${b.bottom + 4}px;left:${Math.min(b.left, innerWidth - 200)}px;z-index:60`;
-      document.body.appendChild(m);
-      setTimeout(() => addEventListener("click", () => m.remove(), { once: true }), 0);
-    },
-    shareItem: (el) => shareDialog({ item_id: Number(el.dataset.id), label: el.dataset.name }),
-    shareFolder: (el) => shareDialog({ path: el.dataset.path, label: el.dataset.path.split("/").pop() }),
-    shMake: () => guard(async () => {
-      const t = S.shTarget, d = $("#shDays").value;
-      const r = await api("/api/shares", { method: "POST", body: { ...t.item_id ? { item_id: t.item_id } : { path: t.path }, days: d ? Number(d) : null, download: $("#shDl").value === "1", note: $("#shNote").value } });
-      $("#shOut").innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
-      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${new Date(r.expires_at).toLocaleString()}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network: set OneNAS's public address in Settings → Connections if you have one." : ""}</div></div>`;
-      $('[data-act="shMake"]').remove();
-      if (navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {
-      });
-    }),
-    linkEnd: (el) => guard(async () => {
-      if (!confirm("Turn off this link? It stops working right away.")) return;
-      await api(`/api/shares/${el.dataset.id}/end`, { method: "POST" });
-      S.links = await api("/api/shares");
-      const b = $("#linkbox");
-      if (b) b.outerHTML = linksHTML(S.links);
-      toast("Link turned off");
-    }),
-    pkAdd: () => guard(async () => {
-      if (!window.PublicKeyCredential) throw new Error("This browser can't make passkeys");
-      const pw = askPassword("Add a passkey");
-      if (!pw) return;
-      const st = await api("/api/passkeys/register/start", { method: "POST", body: { password: pw } }), o = st.options;
-      o.challenge = unb64u(o.challenge);
-      o.user.id = unb64u(o.user.id);
-      (o.excludeCredentials || []).forEach((c) => {
-        c.id = unb64u(c.id);
-      });
-      const cred = await navigator.credentials.create({ publicKey: o });
-      await api("/api/passkeys/register/finish", { method: "POST", body: { handle: st.handle, credential: credJSON(cred) } });
-      toast("Passkey added. Next time, choose “Sign in with a passkey”.");
-      pkReload();
-    }),
-    pkRemove: (el) => guard(async () => {
-      if (!confirm("Remove this passkey? You can still sign in with your password.")) return;
-      await api(`/api/passkeys/${el.dataset.id}`, { method: "DELETE" });
-      pkReload();
-    }),
-    acctNew: () => acctForm(null),
-    acctEdit: (el) => acctForm(S.accts.find((u) => u.id === Number(el.dataset.id))),
-    acctCancel: () => {
-      $("#acctform").innerHTML = "";
-    },
-    acctSave: (el) => guard(async () => {
-      const body = { name: $("#acName").value.trim(), role: $("#acRole").value, folders: $("#acFolders").value };
-      if ($("#acPw").value) body.password = $("#acPw").value;
-      if ($("#acOff")) body.disabled = $("#acOff").checked;
-      if (el.dataset.id) await api(`/api/accounts/${el.dataset.id}`, { method: "PUT", body });
-      else await api("/api/accounts", { method: "POST", body });
-      toast(el.dataset.id ? "Saved. They'll sign in again if their rights changed." : `Account made. ${body.name} signs in with their name and password.`, 4e3);
-      acctReload();
-    }),
-    acctDelete: (el) => guard(async () => {
-      if (!confirm("Delete this account? They're signed out everywhere. Their share links keep working until they end.")) return;
-      await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" });
-      acctReload();
-    }),
-    offTest: () => guard(async () => {
-      toast("Testing…", 1500);
-      await api("/api/offsite/test", { method: "POST" });
-      toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted.");
-    }),
-    offSend: () => guard(async () => {
-      await api("/api/offsite/send", { method: "POST" });
-      toast("Sending. This page shows how it went when it's done.", 3500);
-    }),
-    cfgExport: () => guard(async () => {
-      const body = { browser: browserPrefs() };
-      if ($("#cfgSecrets").checked) {
-        const p1 = $("#cfgP1").value, p2 = $("#cfgP2").value;
-        if (p1.length < 8) {
-          toast("Use a passphrase of at least 8 characters");
-          $("#cfgP1").focus();
-          return;
-        }
-        if (p1 !== p2) {
-          toast("The passphrases don't match");
-          $("#cfgP2").focus();
-          return;
-        }
-        const pw = askPassword("Include passwords and keys in the file");
-        if (!pw) return;
-        Object.assign(body, { passphrase: p1, password: pw });
-      }
-      const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      if (!r.ok) {
-        let m = "Couldn't make the file";
-        try {
-          m = (await r.json()).detail || m;
-        } catch {
-        }
-        throw new Error(m);
-      }
-      const blob = await r.blob(), a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "onenas-settings.json";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5e3);
-      $("#cfgP1").value = $("#cfgP2").value = "";
-      toast(body.passphrase ? "Downloaded. Keep the passphrase with it, somewhere else." : "Downloaded");
-    }),
-    cfgPick: () => $("#cfgFile").click(),
-    cfgUnlock: () => {
-      S.cfg.phrase = $("#cfgOpen").value;
-      cfgPreview();
-    },
-    cfgCancel: () => {
-      S.cfg = null;
-      $("#cfgPlan").innerHTML = "";
-    },
-    cfgLoad: () => guard(async () => {
-      const c = S.cfg;
-      if (!c) return;
-      if (c.replace && !confirm("Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?")) return;
-      const pw = askPassword("Load this settings file");
-      if (!pw) return;
-      const r = await api("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || void 0, password: pw } });
-      if (r.browser) for (const [k, v] of Object.entries(r.browser)) {
-        try {
-          if (k.startsWith("onenas.")) localStorage.setItem(k, v);
-        } catch {
-        }
-      }
-      S.cfg = null;
-      toast("Settings loaded");
-      setTimeout(() => location.reload(), 700);
-    }),
-    tfStart: () => guard(async () => {
-      const pw = askPassword("Turn on two-step sign-in");
-      if (!pw) return;
-      const r = await api("/api/security/2fa/start", { method: "POST", body: { password: pw } });
-      const bg = document.createElement("div");
-      bg.className = "modal-bg";
-      bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
-      <div class="qr">${r.qr || ""}</div>
-      <p class="small muted">Can't scan? Add an account by hand with this key: <code class="selectable">${esc(r.secret.replace(/(.{4})/g, "$1 ").trim())}</code></p>
-      <div class="field"><label>Then type the 6-digit code it shows</label><input id="tfcode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="letter-spacing:.2em;font-size:18px"></div>
-      <div class="err small" id="tferr"></div>
-      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Cancel</button><button class="primary" data-act="tfConfirm">Turn on</button></div></div>`;
-      document.body.appendChild(bg);
-      $("#tfcode").focus();
-      $("#tfcode").onkeydown = (e) => {
-        if (e.key === "Enter") A2.tfConfirm();
-      };
-    }),
-    tfConfirm: async () => {
-      try {
-        const r = await api("/api/security/2fa/confirm", { method: "POST", body: { code: $("#tfcode").value } });
-        $(".modal-bg")?.remove();
-        showCodes(r.recovery_codes);
-        toast("Two-step sign-in is on");
-        secReload();
-        actReload();
-      } catch (e) {
-        $("#tferr").textContent = e.message;
-      }
-    },
-    tfRecovery: () => guard(async () => {
-      const pw = askPassword("Make new recovery codes? The old ones stop working.");
-      if (!pw) return;
-      const r = await api("/api/security/2fa/recovery", { method: "POST", body: { password: pw } });
-      showCodes(r.recovery_codes);
-      secReload();
-      actReload();
-    }),
-    tfOff: () => guard(async () => {
-      const pw = askPassword("Turn off two-step sign-in? Signing in will need only your password.");
-      if (!pw) return;
-      await api("/api/security/2fa/disable", { method: "POST", body: { password: pw } });
-      toast("Two-step sign-in is off");
-      secReload();
-      actReload();
-    }),
-    sesEnd: (el) => guard(async () => {
-      await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" });
-      toast("Signed out");
-      secReload();
-      actReload();
-    }),
-    sesOthers: () => guard(async () => {
-      if (!confirm("Sign out every other browser and phone? They'll need the password again.")) return;
-      const r = await api("/api/security/sessions/others/end", { method: "POST" });
-      toast(`Signed out ${r.ended}`);
-      secReload();
-      actReload();
-    }),
-    actMore: () => guard(async () => {
-      S.act.offset += 100;
-      await actReload(true);
-    }),
-    actFails: () => guard(async () => {
-      S.act.kind = "signin_failed";
-      S.act.offset = 0;
-      await actReload();
-    })
-  };
-
-  // src/status.ts
-  async function viewHistory() {
-    const rows = await api("/api/moves");
-    const seen = /* @__PURE__ */ new Set(), list = [];
-    for (const m of rows) {
-      if (!m.batch) {
-        list.push(m);
-        continue;
-      }
-      if (seen.has(m.batch)) continue;
-      seen.add(m.batch);
-      const all = rows.filter((x) => x.batch === m.batch);
-      list.push({ ...m, group: all, open: all.filter((x) => !x.undone_at).length });
-    }
-    view().innerHTML = `<h2>History</h2>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map((m) => m.group ? `
-    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small" colspan="2"><b>Renamed ${m.group.length.toLocaleString()} file${m.group.length === 1 ? "" : "s"}</b>, e.g. ${esc(m.from_path.split("/").pop())} → ${esc(m.to_path.split("/").pop())}
-      <details class="small"><summary class="muted">show all</summary>${m.group.map((x) => `<div>${esc(x.from_path)} → ${esc(x.to_path.split("/").pop())}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
-    <td>${m.open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${m.open}">Undo all ${m.open.toLocaleString()}</button>` : '<span class="muted small">undone</span>'}</td></tr>` : `
-    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small">${esc(m.from_path)}</td><td class="small">${esc(m.to_path)}</td>
-    <td>${m.undone_at ? '<span class="muted small">undone</span>' : `<button class="sm" data-act="undo" data-id="${m.id}">Undo</button>`}</td></tr>`).join("")}</table></div>` : `<div class="empty">No files moved yet.</div>`}`;
-  }
-  async function viewStatus() {
-    const [s, ib, bk, hl] = await Promise.all([api("/api/stats"), api("/api/intake").catch(() => null), api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]);
-    const by = Object.fromEntries(s.status.map((x) => [x.status, x.n]));
-    const total = s.status.reduce((t, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
-    const maxK = Math.max(1, ...s.kinds.map((k) => Number(k.bytes)));
-    S.pending = s.pending;
-    renderNav("status");
-    view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Status</h2><button class="primary right" data-act="scan">Scan now</button></div>
-    <div class="stats">
-      <div class="card stat"><div class="muted">Indexed</div><div class="v">${total.toLocaleString()}</div><div class="muted">${fmtBytes(bytes)}</div></div>
-      <div class="card stat"><div class="muted">Fully processed</div><div class="v">${(by.done || 0).toLocaleString()}</div><div class="muted">${(by.new || 0).toLocaleString()} to extract · ${(by.extracted || 0).toLocaleString()} to tag</div></div>
-      <div class="card stat"><div class="muted">Waiting for review</div><div class="v">${s.pending}</div><div class="muted"><a href="#/review">Review now</a></div></div>
-      <div class="card stat"><div class="muted">AI (Ollama)</div><div class="v">${s.state.ollama_ok === "0" ? '<span class="err">Offline</span>' : "OK"}</div><div class="muted small">Last scan ${s.state.last_scan ? new Date(s.state.last_scan).toLocaleString() : "never"}${s.state.scan_running === "1" ? " · scanning" : ""}</div></div>
-    </div>
-    <div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>
-    ${ib ? intakeCard(ib) : ""}
-    ${hl ? drivesCard(hl) : ""}
-    ${bk ? backupCard(bk) : ""}
-    <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
-      <div class="small" style="margin-top:4px">${s.due_30 ? `<a href="#/deadlines">${s.due_30} things due or ending in the next 30 days</a> · ` : ""}${s.missing_details ? `${s.missing_details.toLocaleString()} documents were read before key details existed. <button class="sm" data-act="reprocess" data-scope="missing_details">Extract them now</button>` : "All documents have key details."}
-      ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>
-    <div class="card"><b>Storage by type</b>${s.kinds.map((k) => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind] || k.kind)}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>
-    <div class="card"><b>Categories</b><table>${s.categories.map((c) => `<tr><td><a href="#/search?category=${encodeURIComponent(c.category === "(untagged)" ? "__none__" : c.category)}">${esc(c.category)}</a></td><td>${c.n.toLocaleString()}</td></tr>`).join("")}</table></div>
-    ${s.errors.length ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map((e) => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
-  }
-  function backupCard(b) {
-    const st = b.status || {}, last = b.files[0];
-    const when = (d) => new Date(d).toLocaleString();
-    const head = !b.online ? '<span class="err small">· backup service not running (run install.sh on the NAS once to add it)</span>' : st.state === "running" ? '<span class="small muted">· backing up now…</span>' : st.state === "failed" ? `<span class="err small">· last backup failed: ${esc(st.message || "")}</span>` : "";
-    const age = last ? (Date.now() - (/* @__PURE__ */ new Date(`${last.day}T${last.time}`)).getTime()) / 864e5 : null;
-    return `<div class="card"><b>Backups of OneNAS</b> ${head}
-    <div class="small" style="margin-top:4px">${last ? `Last: <b>${esc(last.day)} ${esc(last.time)}</b> (${fmtBytes(last.bytes)})${age > 2 ? ' <span class="err">· more than 2 days old</span>' : ""} · ${b.count} kept (newest ${b.keep}), ${fmtBytes(b.total_bytes)} in all` : "No backups yet."} ${b.online ? '<button class="sm" data-act="backupNow">Back up now</button>' : ""}</div>
-    ${last ? `<div class="small" style="margin-top:6px">${b.verify ? b.verify.ok ? `<span class="chip">restore checked</span> ${esc(b.verify.file)} restored into a scratch database on ${when(b.verify.at)}, with ${Number(b.verify.items).toLocaleString()} file records.` : `<span class="chip due over">restore check failed</span> ${esc(b.verify.message || "")} (${when(b.verify.at)})` : "The newest backup hasn't been test-restored yet."} ${b.online ? '<button class="sm" data-act="verifyNow">Test a restore now</button>' : ""}
-      <span class="muted">Checked by itself every ${b.verify_days || 30} days.</span></div>` : ""}
-    <div class="muted small" style="margin-top:4px">Every night at ${esc(String(b.hour))}:00: OneNAS's database (tags, summaries, filing history, settings) and its <code>.env</code>, into ${esc(b.dir)}. Your files aren't copied. Set <code>BACKUP_DIR</code> in <code>.env</code> to another disk so a failed drive can't take them too.${st.at && st.state === "done" ? ` Last run ${when(st.at)}.` : ""}</div></div>`;
-  }
-  function drivesCard(h) {
-    const st = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
-    return `<div class="card"><div class="row"><b class="grow">Drives</b>${h.online ? '<button class="sm" data-act="healthNow">Check now</button>' : ""}</div>
-    ${h.drives.length ? `<div class="list" style="margin-top:8px">${h.drives.map((d) => `<div class="it drive"><div class="tn">${icon("drive")}</div><div class="grow">
-        <div class="name">${esc(d.name)} <span class="chip ${st[d.status][1]}">${st[d.status][0]}</span></div>
-        <div class="path">${[d.device, d.size && fmtBytes(d.size), d.serial && `serial …${d.serial}`, d.temp != null && `${d.temp}°C`, d.hours != null && `${Math.round(d.hours / 24).toLocaleString()} days powered on`, d.wear != null && `${d.wear}% worn`].filter(Boolean).map(esc).join(" · ")}</div>
-        ${d.notes.length ? `<div class="small ${d.status === "fail" ? "err" : "muted"}" style="margin-top:4px">${d.notes.map(esc).join(" · ")}</div>` : ""}</div></div>`).join("")}</div>` : `<div class="small muted" style="margin-top:4px">${esc(h.note || "No drive reports yet.")}</div>`}
-    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${new Date(h.checked).toLocaleString()}. ` : ""}Read once an hour. A drive that needs attention or is failing sends an alert if "Disk" alerts are on.</div></div>`;
-  }
-  function intakeCard(ib) {
-    const o = ib.ocr || {};
-    const inbox = ib.inbox ? `<a href="#/browse/${ib.inbox.split("/").map(encodeURIComponent).join("/")}">${esc(ib.inbox)}</a>: ${ib.in_inbox.toLocaleString()} file${ib.in_inbox === 1 ? "" : "s"} waiting${ib.auto_file ? " · auto-filing on" : ""}` : '<span class="muted">Inbox off</span>';
-    const mail = !ib.mail_enabled ? '<span class="muted">Email import off</span>' : `Email: ${ib.mail_files.toLocaleString()} attachment${ib.mail_files === 1 ? "" : "s"} from ${ib.mail_emails.toLocaleString()} email${ib.mail_emails === 1 ? "" : "s"} · ${ib.mail_last ? "checked " + new Date(ib.mail_last).toLocaleString() : "not checked yet"} <button class="sm" data-act="mailCheck">Check now</button>${ib.mail_error ? `<div class="err small">${esc(ib.mail_error)}</div>` : ""}`;
-    const pdf = `Searchable PDFs: ${(o.done || 0).toLocaleString()} made${o.queued ? ` · ${o.queued.toLocaleString()} in line` : ""}${o.failed ? ` · <span class="err">${o.failed} failed</span>` : ""}${ib.pdf_unchecked ? ` · <button class="sm" data-act="searchableAll">Check ${ib.pdf_unchecked.toLocaleString()} PDFs for scans</button>` : ""}`;
-    return `<div class="card"><b>Inbox</b> ${ib.online ? "" : '<span class="err small">· intake container not running</span>'}
-    <div class="small" style="margin-top:4px;line-height:1.9">${inbox}<br>${mail}<br>${pdf}</div></div>`;
-  }
-  var actions5 = {
-    searchableAll: () => guard(async () => {
-      if (!confirm("Check every PDF and turn scans into searchable PDFs? Files that already have text are left alone. Each original is kept in _originals/. This runs in the background and can take hours on a big NAS.")) return;
-      const r = await api("/api/searchable/all", { method: "POST" });
-      toast(`${r.queued.toLocaleString()} PDFs queued`);
-      viewStatus();
-    }),
-    mailCheck: () => guard(async () => {
-      await api("/api/mail/check", { method: "POST" });
-      toast("Checking email…");
-      setTimeout(() => parseHash().route === "status" && viewStatus(), 8e3);
-    }),
-    reprocess: (el) => guard(async () => {
-      const r = await api("/api/reprocess", { method: "POST", body: { scope: el.dataset.scope } });
-      toast(`Queued ${r.queued.toLocaleString()} files`);
-      viewStatus();
-    }),
-    verifyNow: () => guard(async () => {
-      await api("/api/backups/verify", { method: "POST" });
-      toast("Restoring the newest backup into a scratch database. It takes a minute or so.");
-      setTimeout(() => {
-        if (location.hash.startsWith("#/status")) viewStatus();
-        else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups");
-      }, 2e4);
-    }),
-    healthNow: () => guard(async () => {
-      await api("/api/drives/check", { method: "POST" });
-      toast("Reading the drives. This takes up to a minute.");
-      setTimeout(() => {
-        if (location.hash.startsWith("#/status")) viewStatus();
-        else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups");
-      }, 45e3);
-    }),
-    backupNow: () => guard(async () => {
-      await api("/api/backups/run", { method: "POST" });
-      toast("Backing up. It takes a minute or so.");
-      setTimeout(() => {
-        renderSideFoot();
-        if (location.hash.startsWith("#/status")) viewStatus();
-        else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups");
-      }, 8e3);
-    }),
-    undoBatch: (el) => guard(async () => {
-      if (!confirm(`Put the ${el.dataset.n} renamed files back to their old names?`)) return;
-      const r = await api(`/api/moves/batch/${encodeURIComponent(el.dataset.b)}/undo`, { method: "POST" });
-      toast(`${r.done.toLocaleString()} back to their old names${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5e3);
-      viewHistory();
-    }),
-    undo: (el) => guard(async () => {
-      await api(`/api/moves/${el.dataset.id}/undo`, { method: "POST" });
-      toast("Undone");
-      viewHistory();
-    })
-  };
-
-  // src/updates.ts
-  function refreshUpdatePill() {
-    const p = $("#updPill");
-    if (!p) return;
-    p.classList.toggle("hidden", !S.cfg.update_available);
-    p.innerHTML = S.cfg.update_available ? `Update<span class="hide-sm"> ${esc(S.cfg.update_latest)}</span>` : "";
-  }
-  function mdLite(md) {
-    return esc(md).split("\n").map((l) => l.startsWith("## ") ? `<h4>${l.slice(3)}</h4>` : l.startsWith("- ") ? `<li>${l.slice(2)}</li>` : l.startsWith("  ") ? ` ${l.trim()}` : l ? `<p>${l}</p>` : "").join("").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>").replace(/(<li>[\s\S]*?)(?=<h4>|$)/g, "<ul>$1</ul>");
-  }
-  function updatesHTML() {
-    const u = S.upd || {}, st = u.status || {};
-    const busy = ["queued", "running"].includes(st.state);
-    const saved = V("github_token") && V("github_token").set;
-    return `<div class="row wrap"><div class="grow"><div class="muted small">Installed</div><div class="stat-v">v${esc(u.current || "")}</div></div>
-      <div class="grow"><div class="muted small">Latest on GitHub</div><div class="stat-v">${u.latest ? esc(u.latest) : "–"}</div></div>
-      <button data-act="updCheck">Check now</button></div>
-    <div class="small muted" style="margin:6px 0 10px">${u.checked ? "Checked " + new Date(u.checked).toLocaleString() : "Not checked yet"}${u.error ? ` · <span class="err">${esc(u.error)}</span>` : ""}</div>
-    ${busy || st.state ? `<div id="updStatus">${updStatusHTML(u)}</div>` : ""}
-    ${u.available && !busy ? `<div class="card" style="background:var(--soft);border-color:var(--accent)"><div class="row wrap"><b class="grow">${esc(u.latest)} is available</b>
-        <button class="primary" data-act="updApply" ${u.updater_online ? "" : "disabled"}>Update now</button></div>
-        ${u.updater_online ? "" : `<div class="small err" style="margin-top:6px">The updater isn't running on the NAS yet. Run <code>install.sh</code> on the NAS once (see the README); after that, updates install from here.</div>`}
-        ${u.notes ? `<div class="notes">${mdLite(u.notes)}</div>` : ""}</div>` : !busy && u.latest ? `<div class="small">✓ You're on the latest version.</div>` : ""}
-    <h3>Update source</h3>
-    <p class="small">Updates come from <code>${esc(u.repo || "")}</code>, branch <code>${esc(u.branch || "main")}</code>. For safety this can only be changed in <code>.env</code> on the NAS (<code>UPDATE_REPO</code>, <code>UPDATE_BRANCH</code>), not here.</p>
-    <div class="field"><label>GitHub token (needed for a private repo)</label><input type="password" data-k="github_token" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste a read-only token"}">
-      <div class="small muted" style="margin-top:4px">On GitHub: Settings → Developer settings → Fine-grained tokens → Generate. Repository access: only this repo. Permissions: Contents → Read-only.</div></div>
-    <div class="field"><label>Check for updates automatically</label><select data-k="update_check">${[["daily", "Once a day"], ["weekly", "Once a week"], ["monthly", "Once a month"], ["off", "Never (only when I click Check now)"]].map(([v, l]) => `<option value="${v}" ${V("update_check") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <div class="small muted" style="margin-top:4px">OneNAS only tells you about a new version; nothing installs until you click Update.</div></div>`;
-  }
-  var UPD_STAGES = ["Download", "Build", "Restart", "Done"];
-  function updProgress(u, offline) {
-    const st = u.status || {}, log = u.log || "";
-    let pct5 = 2, stage = 0, label = st.message || "Waiting for the updater…";
-    if (offline) {
-      pct5 = 95;
-      stage = 2;
-      label = "Restarting OneNAS…";
-    } else if (st.state === "done") {
-      pct5 = 100;
-      stage = 3;
-    } else if (st.state === "queued") {
-      pct5 = 3;
-      label = "Waiting for the updater to start…";
-    } else if (st.state === "running" || st.state === "failed") {
-      const started = (log.match(/Container \S+\s+Started/g) || []).length;
-      const recreating = /Container \S+\s+(Recreate|Starting)/.test(log);
-      const ids = [...log.matchAll(/^#(\d+) /gm)].map((m) => +m[1]);
-      const finished = new Set([...log.matchAll(/^#(\d+) (DONE|CACHED)/gm)].map((m) => m[1])).size;
-      if (started || recreating) {
-        stage = 2;
-        pct5 = 88 + Math.min(3, started) * 3;
-        label = "Restarting OneNAS…";
-      } else if (ids.length || /Rebuilding/.test(st.message || "")) {
-        stage = 1;
-        pct5 = 12 + Math.round(70 * Math.min(1, finished / Math.max(18, ...ids)));
-        if (/exporting to image/.test(log)) pct5 = Math.max(pct5, 84);
-        label = "Building the new version";
-      } else {
-        stage = 0;
-        pct5 = 8;
-        label = st.message || "Downloading";
-      }
-    }
-    if (st.state !== "failed") S.updPct = Math.max(S.updPct || 0, pct5);
-    else S.updPct = S.updPct || pct5;
-    return { pct: st.state === "failed" ? S.updPct : Math.max(S.updPct, pct5), stage, label };
-  }
-  function updStatusHTML(u, offline) {
-    const st = u.status || {};
-    const failed = st.state === "failed", done = st.state === "done" && !offline;
-    const p = updProgress(u, offline);
-    const secs = S.updStart ? Math.round((Date.now() - S.updStart) / 1e3) : 0;
-    const open = S.updLogOpen ?? failed;
-    return `<div class="upd ${failed ? "failed" : done ? "done" : ""}">
-      <div class="upd-head"><b>${failed ? "Update failed" : done ? esc(st.message || "Updated") : esc(p.label)}</b>
-        <span class="muted small">${failed || done ? "" : `${p.pct}%${secs ? ` · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : ""}`}</span></div>
-      <div class="bar"><i style="width:${p.pct}%"></i></div>
-      <div class="upd-steps">${UPD_STAGES.map((s, i) => `<span class="${failed && i === p.stage ? "bad" : i < p.stage || done ? "ok" : i === p.stage ? "now" : ""}">${i < p.stage || done ? "✓" : failed && i === p.stage ? "✕" : i + 1} ${s}</span>`).join("")}</div>
-      ${failed ? `<div class="small err" style="margin-top:8px">${esc(st.message || "")}</div>` : !done ? `<div class="small muted" style="margin-top:8px">This takes a few minutes. You can leave this page; the update keeps going, and OneNAS reloads itself when it's done.</div>` : ""}
-      ${u.log ? `<details class="upd-log" ${open ? "open" : ""} ontoggle="S.updLogOpen=this.open;if(this.open){const p=this.querySelector('pre');p.scrollTop=p.scrollHeight}"><summary class="small">Details</summary><pre>${esc(u.log)}</pre></details>` : ""}
-    </div>`;
-  }
-  function renderUpdStatus(u, offline) {
-    const el = $("#updStatus");
-    if (!el) return;
-    const pre = el.querySelector(".upd-log pre");
-    const stick = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-    el.innerHTML = updStatusHTML(u, offline);
-    const np = el.querySelector(".upd-log pre");
-    if (np && stick) np.scrollTop = np.scrollHeight;
-  }
-  async function pollUpdate() {
-    const before = S.cfg.version;
-    S.updStart = S.updStart || Date.now();
-    S.updPct = S.updPct || 0;
-    for (let i = 0; i < 600; i++) {
-      await new Promise((r) => setTimeout(r, 2e3));
-      const u = await api("/api/updates").catch(() => null);
-      if (!u) {
-        renderUpdStatus(S.upd || {}, true);
-        continue;
-      }
-      if (u.current !== before) {
-        S.upd = { ...u, status: { state: "done", message: `Updated to v${u.current}` } };
-        renderUpdStatus(S.upd);
-        toast(`Updated to v${u.current}`);
-        setTimeout(() => location.reload(), 2e3);
-        return;
-      }
-      S.upd = u;
-      const busy = u.status && ["queued", "running"].includes(u.status.state);
-      if ($("#updStatus")) renderUpdStatus(u);
-      else if (parseHash().rest === "updates") {
-        const wz = wzPart("updates");
-        if (wz) wz.innerHTML = updatesHTML();
-      }
-      if (!busy) {
-        S.updStart = null;
-        S.updPct = 0;
-        return;
-      }
-    }
-  }
-  var actions6 = {
-    updCheck: () => guard(async () => {
-      S.upd = await api("/api/updates/check", { method: "POST" });
-      if (S.upd.check && !S.upd.check.ok) toast(S.upd.check.message, 4e3);
-      $("#wz").innerHTML = updatesHTML();
-      S.cfg = await api("/api/config");
-      refreshUpdatePill();
-    }),
-    updApply: () => guard(async () => {
-      if (!confirm(`Install ${S.upd.latest}? OneNAS will be unavailable for a few minutes while it rebuilds. Your settings and index are kept.`)) return;
-      await api("/api/updates/apply", { method: "POST" });
-      S.updStart = Date.now();
-      S.updPct = 0;
-      S.updLogOpen = false;
-      S.upd = await api("/api/updates");
-      wzPart("updates").innerHTML = updatesHTML();
-      pollUpdate();
-    })
-  };
-
-  // src/settings.ts
-  var SET_SUB = {
-    welcome: "What OneNAS should know about you and your files.",
-    ai: "The local AI that reads, tags and files your documents.",
-    immich: "Show your Immich library in Photos, Videos and Map.",
-    organize: "Where things go, and which folders to leave alone.",
-    inbox: "A drop folder, scans to searchable PDFs, and attachments from email.",
-    alerts: "Notifications on your phone or anywhere else.",
-    connect: "Calendars, Home Assistant, transcripts and photo descriptions.",
-    cloud: "Copy cloud drives onto the NAS.",
-    appearance: "Make OneNAS yours. Changes apply right away on this browser.",
-    updates: "New versions of OneNAS, and how often to look for them."
-  };
-  var STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
-  var SET_GROUPS = [
-    ["general", "General", ["welcome", "ai"]],
-    ["appearance", "Appearance", ["appearance"]],
-    ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]],
-    ["rules", "Rules", ["organize", "music", "myrules"]],
-    ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
-    ["people", "People & sharing", ["accounts", "links"]],
-    ["updates", "Updates", ["updates"]],
-    ["backups", "Backups", ["backups", "offsite", "cfgfile"]]
-  ];
-  var GROUP_SUB = {
-    general: "About you and your files, and the AI that reads them.",
-    appearance: SET_SUB.appearance,
-    connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
-    rules: "How sure the AI must be, which folders to leave alone, and your filing rules.",
-    updates: SET_SUB.updates,
-    backups: "OneNAS's own backups and the health of your drives.",
-    security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
-    people: "Accounts for family or friends, and links that share a file or folder with anyone."
-  };
-  var STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
-  SET_SUB.music = "A Music page, and where music and recordings get filed.";
-  var groupOf = (k) => SET_GROUPS.find((g) => g[0] === k || g[2].includes(k)) || SET_GROUPS[0];
-  var wzPart = (k) => $(`#ws-${k}`) || $("#wz");
-  var RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
-  var V = (k) => S.st.values[k];
-  async function viewSettings(params, rest) {
-    if (parseHash().route === "settings") return viewSettingsGroup(rest);
-    S.st = await api("/api/settings");
-    const wizard = parseHash().route === "setup";
-    S.step = rest || "welcome";
-    if (S.step === "updates") S.upd = await api("/api/updates");
-    if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api("/api/connections");
-    const steps = wizard ? STEPS.filter((s) => s[0] !== "appearance") : STEPS.filter((s) => s[0] !== "done");
-    const i = Math.max(0, steps.findIndex((s) => s[0] === S.step));
-    const base = wizard ? "setup" : "settings";
-    const buttons = S.step === "appearance" ? "" : `<div class="row wrap setbtns">
-      ${wizard && i > 0 ? `<button data-act="wzGo" data-to="${steps[i - 1][0]}">Back</button>` : ""}
-      <span class="right row">
-        ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
-        ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>` : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
-      </span></div>`;
-    view().innerHTML = wizard ? `<div class="wizard">
-    <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
-    <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
-    <div class="card wz" id="wz">${WZ[S.step]()}</div>${buttons}</div>` : `<div class="setwrap">
-    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
-      ${steps.map(([k, l]) => `<a href="#/settings/${k}" class="${k === S.step ? "on" : ""}" ${k === S.step ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
-      <div class="setnav-v">OneNAS v${esc(S.st.version)}</div></nav>
-    <div class="setmain"><h2>${steps[i][1]}</h2>${SET_SUB[S.step] ? `<p class="muted setsub">${SET_SUB[S.step]}</p>` : ""}
-      <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
-    const on = $(".setnav a.on");
-    if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
-    if (S.step === "ai" && V("ollama_url")) A2.testOllama();
-    if (S.step === "done") doneChecks();
-    if (S.step === "updates") {
-      const lp = $(".upd-log pre");
-      if (lp) lp.scrollTop = lp.scrollHeight;
-    }
-    if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state)) pollUpdate();
-  }
-  async function viewSettingsGroup(rest) {
-    const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
-    S.step = gk;
-    S.wizard = false;
-    const loads = [api("/api/settings").then((v) => {
-      S.st = v;
-    })];
-    if (parts.includes("updates")) loads.push(api("/api/updates").then((v) => {
-      S.upd = v;
-    }));
-    if (parts.some((p) => ["alerts", "connect", "cloud"].includes(p))) loads.push(api("/api/connections").then((v) => {
-      S.conn = v;
-    }));
-    if (parts.includes("myrules")) loads.push(api("/api/rules").then((v) => {
-      S.rulesList = v;
-    }).catch(() => {
-      S.rulesList = [];
-    }));
-    if (parts.includes("twofa")) loads.push(api("/api/security").then((v) => {
-      S.sec = v;
-    }));
-    if (parts.includes("passkeys")) loads.push(api("/api/passkeys").then((v) => {
-      S.pk = v;
-    }));
-    if (parts.includes("reset")) loads.push(api("/api/reset/setup").then((v) => {
-      S.rs = v;
-    }));
-    if (parts.includes("accounts")) loads.push(api("/api/accounts").then((v) => {
-      S.accts = v;
-    }));
-    if (parts.includes("links")) loads.push(api("/api/shares").then((v) => {
-      S.links = v;
-    }));
-    if (parts.includes("offsite")) loads.push(api("/api/offsite").then((v) => {
-      S.off = v;
-    }));
-    if (parts.includes("activity")) {
-      S.act = { kind: "", q: "", offset: 0, ...S.act || {}, offset: 0 };
-      loads.push(api(actURL()).then((v) => {
-        S.act.d = v;
-      }));
-    }
-    if (parts.includes("backups")) loads.push(Promise.all([api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]).then(([b, h]) => {
-      S.bk = b;
-      S.hl = h;
-    }));
-    await Promise.all(loads);
-    const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);
-    view().innerHTML = `<div class="setwrap">
-    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
-      ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
-      <div class="setnav-v">OneNAS v${esc(S.st.version)}</div></nav>
-    <div class="setmain"><h2>${label}</h2><p class="muted setsub">${GROUP_SUB[gk]}</p>
-      ${multi ? `<div class="setjump">${parts.map((p) => `<a href="#/settings/${p}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
-      <div class="wz" id="wz">${parts.map((p) => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
-      ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
-    const on = $(".setnav a.on");
-    if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
-    if (jump) {
-      const sec = $(`#ws-${jump}`);
-      if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30);
-    }
-    if (parts.includes("ai") && V("ollama_url")) A2.testOllama();
-    if (parts.includes("updates")) {
-      const lp = $(".upd-log pre");
-      if (lp) lp.scrollTop = lp.scrollHeight;
-      if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state)) pollUpdate();
-    }
-  }
-  function svcStep(svc, ku, kp, kt, label, help, port) {
-    const saved = V(kt) && V(kt).set;
-    return `<p class="muted small">Optional. Shows your Immich photos on the Photos page.</p>
-    <div class="row wrap" style="margin-bottom:8px"><button data-act="detect" data-svc="${svc}" data-port="${port}">Find it on this NAS</button><span id="detectMsg" class="small muted"></span></div>
-    <div class="field"><label>Address OneNAS uses to reach it</label><input data-k="${ku}" value="${esc(V(ku))}" placeholder="http://host.docker.internal:${port}"></div>
-    <div class="field"><label>Address you open in your browser (for links)</label><input data-k="${kp}" value="${esc(V(kp))}" placeholder="${esc(location.protocol + "//" + location.hostname + ":" + port)}"></div>
-    <div class="field"><label>${label}</label><input type="password" data-k="${kt}" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste it here"}"><div class="small muted" style="margin-top:4px">${help}</div></div>
-    <div class="row wrap"><button data-act="testSvc" data-svc="${svc}">Test connection</button><span id="svcMsg" class="small"></span></div>`;
-  }
-  var WZ = {
-    welcome: () => `<h3 style="margin-top:0">About your files</h3>
-    <div class="field"><label>Describe yourself and what's on this NAS. The AI uses this to file things the way you think.</label>
-      <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
-    ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
-    password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
-      <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
-      <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
-      <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
-      <div class="row wrap"><button class="primary sm" data-act="pwChange">Change password</button><button class="sm" data-act="signOut">Sign out</button></div></div>`,
-    ai: () => `<p class="muted small">Optional, but it's what makes filing, summaries, key details and Ask work. OneNAS uses <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>, running on this NAS (if it has enough memory) or on another computer: a Mac with Apple Silicon or a PC with a GPU works best. On that computer, install Ollama and let it listen on your network (<code>scripts/setup-ollama.sh</code> in the OneNAS repo does both). Nothing leaves your network.</p>
-    <div class="field"><label>Ollama address</label><div class="row"><input class="grow" data-k="ollama_url" value="${esc(V("ollama_url"))}" placeholder="http://192.168.1.20:11434"><button data-act="testOllama">Test</button></div></div>
-    <div id="ollamaMsg" class="small" style="margin-bottom:8px"></div><div id="models"></div>
-    <div class="grid2">
-      <div class="field"><label>Model for filing & summaries</label><input data-k="ollama_model" list="modellist" value="${esc(V("ollama_model"))}"></div>
-      <div class="field"><label>Model for smart search</label><input data-k="embed_model" list="modellist" value="${esc(V("embed_model"))}"></div>
-      <div class="field"><label>Model for reading scans</label><input data-k="vision_model" list="modellist" value="${esc(V("vision_model") || "")}" placeholder="same as filing model"></div>
-      <div class="field"><label>Read scans & document photos with AI</label><select data-k="vision_mode"><option value="scans" ${V("vision_mode") === "scans" ? "selected" : ""}>On, when normal OCR finds little text</option><option value="off" ${V("vision_mode") === "off" ? "selected" : ""}>Off</option></select></div>
-    </div>
-    <div class="field"><label>Photo folders (left to Immich, never read by the AI)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
-    <datalist id="modellist"></datalist>`,
-    immich: () => svcStep("immich", "immich_url", "immich_public_url", "immich_api_key", "API key", "In Immich: profile icon → Account Settings → API Keys → New API Key.", 2283) + `<h3>Photos and videos</h3><div class="field"><label>Show them as</label><select data-k="media_tabs">
-        <option value="separate" ${V("media_tabs") !== "together" ? "selected" : ""}>Separate Photos and Videos tabs</option>
-        <option value="together" ${V("media_tabs") === "together" ? "selected" : ""}>One Photos tab with both (filter with All / Photos / Videos)</option></select></div>`,
-    organize: () => `<div class="field"><label>Categories the AI can use (one per line)</label><textarea data-k="categories" data-list="lines" rows="8">${esc((V("categories") || []).join("\n"))}</textarea></div>
-    <div class="field"><label>Only suggest moves when the AI is at least <b id="confv">${Math.round(V("suggest_min_confidence") * 100)}%</b> sure</label>
-      <input type="range" min="0.5" max="0.98" step="0.01" data-k="suggest_min_confidence" data-num="1" value="${V("suggest_min_confidence")}" oninput="document.getElementById('confv').textContent=Math.round(this.value*100)+'%'"></div>
-    <div class="field"><label>Skip these folders and files (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
-      ${(S.st.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to skip it:</div><div class="chips">${S.st.top_folders.map((f) => `<button class="chip" data-act="addExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
-    <p class="small muted" style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
-    <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
-      <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>
-    <div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>`,
-    inbox: () => inboxHTML(),
-    alerts: () => alertsHTML(),
-    connect: () => connectHTML(),
-    cloud: () => cloudHTML(),
-    appearance: () => appearanceHTML(true),
-    music: () => {
-      const yn = (k, on, off) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${on}</option><option value="false" ${V(k) ? "" : "selected"}>${off}</option></select>`;
-      return `<div class="grid2"><div class="field"><label>Music page</label>${yn("music_menu", "Show Music in the menu", "Hide it")}</div>
-        <div class="field"><label>File music and recordings</label>${yn("music_organize", "Suggest where they go, in Review", "Leave audio files alone")}</div></div>
-      <div class="grid2"><div class="field"><label>Music folder</label><input data-k="music_folder" value="${esc(V("music_folder") || "Music")}" list="folderlist"></div>
-        <div class="field"><label>Recordings folder</label><input data-k="recordings_folder" value="${esc(V("recordings_folder") || "Audio/Recordings")}" list="folderlist"></div></div>
-      <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
-    },
-    passkeys: () => passkeysHTML(),
-    reset: () => resetHTML(),
-    accounts: () => accountsHTML(),
-    links: () => linksHTML(S.links || []),
-    offsite: () => offsiteHTML(),
-    twofa: () => {
-      const s = S.sec || {};
-      return `<div id="twofa">${s.twofa ? `<p><span class="chip">On</span> Signing in needs your password and a code from your authenticator app. ${s.recovery_left} recovery code${s.recovery_left === 1 ? "" : "s"} left.</p>
-         <div class="row wrap"><button class="sm" data-act="tfRecovery">New recovery codes</button><button class="sm" data-act="tfOff">Turn off</button></div>` : `<p class="small muted">Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in.</p>
-         <button class="primary sm" data-act="tfStart">Turn on two-step sign-in</button>`}
-      <p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (for example through Tailscale's HTTPS names), so they aren't offered on <code>${esc(location.host)}</code>.</p></div>`;
-    },
-    sessions: () => {
-      const ss = (S.sec || {}).sessions || [];
-      return `<div class="list">${ss.map((x) => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
-        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${new Date(x.last_seen).toLocaleString()}</div></div>
-        ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
-      ${ss.filter((x) => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
-    },
-    activity: () => actHTML(),
-    myrules: () => {
-      const r = S.rulesList || [];
-      return `${r.length ? `<div class="list">${r.slice(0, 12).map((x) => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.enabled ? "" : ' <span class="chip lock">off</span>'}</div>
-        <div class="path">${esc({ any: "Name, folder or text", name: "Name", path: "Folder", text: "Text" }[x.field] || x.field)} ${x.match_type === "ext" ? "is" : x.match_type === "regex" ? "matches" : "contains"} “${esc(x.pattern)}”${x.target_folder ? ` → ${esc(x.target_folder)}` : ""}${x.set_category ? ` · category ${esc(x.set_category)}` : ""}</div></div></div>`).join("")}</div>
-        ${r.length > 12 ? `<div class="muted small">…and ${r.length - 12} more</div>` : ""}` : `<p class="muted small">No filing rules yet. Make one here, or from a correction in Review.</p>`}
-      <a class="btn sm" href="#/rules" style="margin-top:10px">Manage rules</a>`;
-    },
-    backups: () => `${S.bk ? backupCard(S.bk) : `<div class="card muted small">Backups aren't reachable right now.</div>`}${S.hl ? drivesCard(S.hl) : ""}
-    <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
-    cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
-    <div class="card" style="padding:16px">
-      <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
-      <div id="cfgPhrase" hidden style="margin-top:10px"><div class="field"><label>Passphrase for this file (8+ characters; you'll need it to load them)</label><input id="cfgP1" type="password" autocomplete="new-password" maxlength="256"></div>
-        <div class="field"><label>Type it again</label><input id="cfgP2" type="password" autocomplete="new-password" maxlength="256"></div></div>
-      <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="cfgExport">${icon("download")} Download settings file</button>
-        <button class="sm" data-act="cfgPick">Load a settings file…</button><input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
-      <div id="cfgPlan"></div></div>`,
-    updates: () => updatesHTML(),
-    done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`
-  };
-  function wzCollect() {
-    const o = {};
-    $$("#wz [data-k]").forEach((el) => {
-      let v = el.value;
-      if (el.dataset.list === "lines") v = v.split("\n").map((x) => x.trim()).filter(Boolean);
-      else if (el.dataset.list === "checks") v = [...el.querySelectorAll("input:checked")].map((i) => i.value);
-      else if (el.dataset.num) v = Number(v);
-      else if (el.dataset.bool) v = v === "true";
-      o[el.dataset.k] = v;
-    });
-    return o;
-  }
-  async function doneChecks() {
-    const out = [];
-    const t = await api("/api/setup/test", { method: "POST", body: { service: "ollama", url: V("ollama_url") } }).catch((e) => ({ ok: false, message: e.message }));
-    out.push(`AI (Ollama): ${t.ok ? "✓ " + esc(t.message) : `<span class="err">${esc(t.message)}</span>`}`);
-    out.push(`Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`);
-    const el = $("#doneChecks");
-    if (el) el.innerHTML = out.map((x) => `<div class="small" style="margin:4px 0">${x}</div>`).join("");
-  }
-  async function pollPulls() {
-    const st = await api("/api/setup/pull").catch(() => ({}));
-    const el = $("#pulls");
-    if (el) el.innerHTML = Object.entries(st).map(([m, p]) => `<div class="small">${esc(m)}: ${p.error ? `<span class="err">${esc(p.error)}</span>` : p.done ? "✓ downloaded" : `${esc(p.status)} ${p.pct}%`}</div>`).join("");
-    if (Object.values(st).some((p) => !p.done)) setTimeout(pollPulls, 2e3);
-    else if (Object.keys(st).length && parseHash().rest === "ai") A2.testOllama();
-  }
-  var yesNo = (k, yes, no) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${yes}</option><option value="false" ${V(k) ? "" : "selected"}>${no}</option></select>`;
-  function inboxHTML() {
-    const pw = V("mail_password") && V("mail_password").set;
-    return `<p class="muted small">Drop anything into the inbox folder: scans from your scanner, phone photos of receipts, downloads. OneNAS reads it, suggests where it belongs in Review, and turns scans into searchable PDFs.</p>
-    <div class="grid2"><div class="field"><label>Inbox folder (inside your NAS folder)</label><input data-k="inbox_folder" value="${esc(V("inbox_folder") || "")}" placeholder="Inbox"><div class="small muted" style="margin-top:4px">Leave blank to turn the inbox off. Created if it doesn't exist.</div></div>
-      <div class="field"><label>Turn scans into searchable PDFs</label>${yesNo("ocr_inbox", "Yes (original kept in _originals)", "No")}</div></div>
-    <div class="grid2"><div class="field"><label>File inbox items without asking</label>${yesNo("auto_file", "Yes, when the AI is sure enough", "No, wait for me in Review")}</div>
-      <div class="field"><label>…when the AI is at least <b id="afv">${Math.round((V("auto_file_min") || 0.9) * 100)}%</b> sure</label>
-        <input type="range" min="0.75" max="0.99" step="0.01" data-k="auto_file_min" data-num="1" value="${V("auto_file_min") || 0.9}" oninput="document.getElementById('afv').textContent=Math.round(this.value*100)+'%'"></div></div>
-    <h3>Email import</h3>
-    <p class="muted small">Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: <code>imap.gmail.com</code> with an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. iCloud: <code>imap.mail.me.com</code> with an app-specific password. Email is never deleted.</p>
-    <div class="field"><label>Import email attachments</label>${yesNo("mail_enabled", "On", "Off")}</div>
-    <div class="grid2"><div class="field"><label>Mail server (IMAP)</label><input data-k="mail_host" value="${esc(V("mail_host") || "")}" placeholder="imap.gmail.com"></div>
-      <div class="field"><label>Port</label><input type="number" data-k="mail_port" data-num="1" value="${V("mail_port") || 993}"></div>
-      <div class="field"><label>Email address / username</label><input data-k="mail_user" autocomplete="off" value="${esc(V("mail_user") || "")}"></div>
-      <div class="field"><label>App password</label><input type="password" data-k="mail_password" autocomplete="off" placeholder="${pw ? "Saved. Leave blank to keep it" : "Paste it here"}"></div>
-      <div class="field"><label>Mail folder to read</label><input data-k="mail_folder" value="${esc(V("mail_folder") || "INBOX")}"></div>
-      <div class="field"><label>Which emails</label>${yesNo("mail_only_unread", "Unread only", "Everything from the last 30 days")}</div></div>
-    <div class="field"><label>Only from these senders (optional, comma separated: addresses, domains, or a word in the address)</label><input data-k="mail_from" value="${esc((V("mail_from") || []).join(", "))}" placeholder="power-company.com, statements@bank.com, duke"><div class="muted small">Matched against the sender's address, not their name, and only when your mail provider has verified the sender, so a fake look-alike can't get attachments in.</div></div>
-    <div class="grid2"><div class="field"><label>After importing an email</label><select data-k="mail_after">
-        ${[["read", "Mark it as read"], ["move", "Move it to a folder"], ["none", "Leave it alone"]].map(([v, l]) => `<option value="${v}" ${V("mail_after") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-      <div class="field"><label>Folder to move it to</label><input data-k="mail_move_to" value="${esc(V("mail_move_to") || "OneNAS")}"></div>
-      <div class="field"><label>Check every (minutes)</label><input type="number" min="2" data-k="mail_interval_min" data-num="1" value="${V("mail_interval_min") || 10}"></div></div>
-    <div class="row wrap"><button data-act="testMail">Test connection</button><span id="mailMsg" class="small"></span></div>`;
-  }
-  var actions7 = {
-    testOllama: () => guard(async () => {
-      const url = $('[data-k="ollama_url"]')?.value.trim();
-      if (!url) return;
-      const msg = $("#ollamaMsg");
-      if (msg) msg.innerHTML = '<span class="muted">Testing…</span>';
-      const t = await api("/api/setup/test", { method: "POST", body: { service: "ollama", url } });
-      if (!msg) return;
-      msg.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span> Is that computer awake, and is Ollama set to listen on the network?`;
-      if (!t.ok) return;
-      $("#modellist").innerHTML = t.models.map((m) => `<option value="${esc(m)}">`).join("");
-      const has = (m) => t.models.some((x) => x === m || x === m + ":latest");
-      const want = [...new Set([...RECOMMENDED, $('[data-k="ollama_model"]').value, $('[data-k="embed_model"]').value].filter(Boolean))];
-      const missing = want.filter((m) => !has(m));
-      $("#models").innerHTML = (missing.length ? `<div class="note small">Not downloaded on the Ollama computer yet: ${missing.map((m) => `<b>${esc(m)}</b> <button class="sm" data-act="pull" data-m="${esc(m)}">Download</button>`).join(" ")}</div>` : `<div class="small">✓ Recommended models are installed.</div>`) + '<div id="pulls"></div>';
-      const e = await api("/api/setup/test-embed", { method: "POST", body: { url, model: $('[data-k="embed_model"]').value } }).catch(() => null);
-      if (e && !e.ok && has($('[data-k="embed_model"]').value)) $("#models").insertAdjacentHTML("beforeend", `<div class="err small">${esc(e.message)}</div>`);
-    }),
-    pull: (el) => guard(async () => {
-      await api("/api/setup/pull", { method: "POST", body: { model: el.dataset.m, url: $('[data-k="ollama_url"]').value.trim() } });
-      el.disabled = true;
-      el.textContent = "Downloading…";
-      pollPulls();
-    }),
-    rotate: (el) => guard(async () => {
-      if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return;
-      await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } });
-      S.conn = await api("/api/connections");
-      wzPart("connect").innerHTML = connectHTML();
-      toast("New link made");
-    }),
-    cloudAdd: () => guard(async () => {
-      const name = $("#cdName").value.trim();
-      $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
-      await api("/api/cloud", { method: "POST", body: { name, type: $("#cdType").value, folder: $("#cdFolder").value, dest: $("#cdDest").value || "", token: $("#cdTok").value } });
-      const t = await api(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" });
-      S.conn = await api("/api/connections");
-      wzPart("cloud").innerHTML = cloudHTML();
-      toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5e3);
-      if (t.ok) await api("/api/cloud/sync", { method: "POST" });
-    }),
-    cloudRemove: (el) => guard(async () => {
-      if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return;
-      await api(`/api/cloud/${encodeURIComponent(el.dataset.n)}`, { method: "DELETE" });
-      S.conn = await api("/api/connections");
-      wzPart("cloud").innerHTML = cloudHTML();
-    }),
-    cloudSync: () => guard(async () => {
-      await api("/api/cloud/sync", { method: "POST" });
-      toast("Copying in the background. New files show up as they arrive.");
-      S.conn = await api("/api/connections");
-      wzPart("cloud").innerHTML = cloudHTML();
-    })
-  };
-
   // src/photos.ts
   async function viewPhotos(params) {
     const kind = params.kind || "";
@@ -1694,7 +321,7 @@ Type your OneNAS password:`);
     applyTileSize();
     $("#pform").onsubmit = (e) => {
       e.preventDefault();
-      const v = new FormData(e.target).get("q").trim();
+      const v = String(new FormData(e.target).get("q") ?? "").trim();
       go(base, { ...together && kind ? { kind } : {}, ...v ? { q: v } : {} });
     };
     S.photoList = [];
@@ -1716,7 +343,7 @@ Type your OneNAS password:`);
     const load = async () => {
       if (loading || done) return;
       loading = true;
-      const r = await api(`/api/photos/timeline?page=${page}${k}`).catch((e) => ({ items: [], error: e.message }));
+      const r = await api(`/api/photos/timeline?page=${page}${k}`).catch((e) => ({ items: [], error: errText(e) }));
       if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
       for (const a of r.items) {
         const key = a.checksum || a.id;
@@ -1743,18 +370,18 @@ Type your OneNAS password:`);
     S.cleanup = () => io.disconnect();
   }
   function loadMapLib() {
-    if (window.L && L.markerClusterGroup) return Promise.resolve();
-    const V3 = "/static/vendor/leaflet/";
+    if (window.L && "markerClusterGroup" in window.L) return Promise.resolve();
+    const V2 = "/static/vendor/leaflet/";
     for (const f of ["leaflet.css", "MarkerCluster.css", "MarkerCluster.Default.css"])
-      if (!document.querySelector(`link[href="${V3 + f}"]`)) document.head.insertAdjacentHTML("beforeend", `<link rel="stylesheet" href="${V3 + f}">`);
+      if (!document.querySelector(`link[href="${V2 + f}"]`)) document.head.insertAdjacentHTML("beforeend", `<link rel="stylesheet" href="${V2 + f}">`);
     const js = (src) => new Promise((ok, bad) => {
       const s = document.createElement("script");
       s.src = src;
-      s.onload = ok;
+      s.onload = () => ok();
       s.onerror = () => bad(new Error("Couldn't load the map"));
       document.head.appendChild(s);
     });
-    return (window.L ? Promise.resolve() : js(V3 + "leaflet.js")).then(() => js(V3 + "leaflet.markercluster.js"));
+    return (window.L ? Promise.resolve() : js(V2 + "leaflet.js")).then(() => js(V2 + "leaflet.markercluster.js"));
   }
   async function viewMap(params) {
     renderNav("map");
@@ -1767,15 +394,15 @@ Type your OneNAS password:`);
     try {
       [, pts] = await Promise.all([loadMapLib(), api("/api/map/points")]);
     } catch (e) {
-      $("#map").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      $("#map").innerHTML = `<div class="empty">${esc(errText(e))}</div>`;
       return;
     }
     if (!$("#map")) return;
     $("#map").innerHTML = "";
     const map = L.map("map", { worldCopyJump: true, zoomControl: !isPhone() });
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
-    const thumbHTML3 = (src, cls, n) => `<div class="mthumb ${cls}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
-    const pin = (src, cls) => L.divIcon({ html: thumbHTML3(src, cls), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
+    const thumbHTML2 = (src, cls, n) => `<div class="mthumb ${cls}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
+    const pin = (src, cls) => L.divIcon({ html: thumbHTML2(src, cls), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
     const cluster = (cls) => L.markerClusterGroup({
       showCoverageOnHover: false,
       maxClusterRadius: 60,
@@ -1783,7 +410,7 @@ Type your OneNAS password:`);
       spiderfyDistanceMultiplier: 1.8,
       iconCreateFunction: (c) => {
         const first = c.getAllChildMarkers()[0];
-        return L.divIcon({ html: thumbHTML3(first.options.thumb, cls, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
+        return L.divIcon({ html: thumbHTML2(first.options.thumb, cls, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
       }
     });
     const bounds = [];
@@ -1840,7 +467,7 @@ Type your OneNAS password:`);
   var applyTileSize = () => document.documentElement.style.setProperty("--ptile", tileSize() + "px");
   function photoInfo(a) {
     const d = a.taken ? new Date(a.taken.replace(/Z$|[+-]\d\d:\d\d$/, "")) : null;
-    const when = d && !isNaN(d) ? d.toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" }) : "";
+    const when = d && !isNaN(d.getTime()) ? d.toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" }) : "";
     const lines = [
       `<b>${esc(when || a.name || "")}</b>${a.type === "VIDEO" && a.duration ? ` · ${esc(a.duration)}` : ""}${a.live ? " · Live" : ""}`,
       a.place && `${icon("map")}${esc(a.place)}`,
@@ -1882,7 +509,7 @@ Type your OneNAS password:`);
   (function liveEvents() {
     const hover = matchMedia("(hover: hover)").matches;
     if (hover) {
-      let hoverT = null;
+      let hoverT;
       document.addEventListener("mouseover", (e) => {
         const el = e.target.closest(".islive:not(.lbmedia), .hoverplay");
         if (el && !el.contains(e.relatedTarget)) {
@@ -1898,7 +525,7 @@ Type your OneNAS password:`);
         }
       });
     }
-    let timer = null, held = null;
+    let timer, held = null;
     document.addEventListener("pointerdown", (e) => {
       const el = e.target.closest(".islive, .hoverplay");
       if (!el || hover && !el.matches(".lbmedia") && e.pointerType === "mouse") return;
@@ -2011,7 +638,7 @@ Type your OneNAS password:`);
       ["Camera", camera],
       ["Lens", g("Lens")],
       ["Settings", settings],
-      ["Taken", taken && !isNaN(new Date(taken)) ? new Date(taken).toLocaleString() : taken],
+      ["Taken", taken && !isNaN(new Date(taken).getTime()) ? new Date(taken).toLocaleString() : taken],
       ["GPS", m["geo:lat"] ? `<a href="#/map">${Number(m["geo:lat"]).toFixed(4)}, ${Number(m["geo:long"]).toFixed(4)}</a>` : ""]
     ];
     return rows.filter((r) => r[1]).map(([k, v]) => `<div>${k}</div><div>${k === "GPS" ? v : esc(v)}</div>`).join("");
@@ -2073,11 +700,12 @@ Type your OneNAS password:`);
     show();
     document.body.appendChild(lb);
   }
-  var actions8 = {
-    lightbox: (el) => lightbox(el.dataset.id),
+  var actions2 = {
+    lightbox: (el) => lightbox(el.dataset.id ?? ""),
     mapPhoto: (el) => {
-      S.photoList = [{ id: el.dataset.id, url: `${S.cfg.immich_url}/photos/${el.dataset.id}` }];
-      lightbox(el.dataset.id);
+      const id = el.dataset.id ?? "";
+      S.photoList = [{ id, url: `${S.cfg.immich_url}/photos/${id}` }];
+      lightbox(id);
     }
   };
 
@@ -2132,7 +760,7 @@ Type your OneNAS password:`);
   }
   async function loadResults(reset) {
     const p = { ...S.params, limit: 60, offset: reset ? 0 : S.results.length };
-    const data = await api("/api/search?" + new URLSearchParams(p));
+    const data = await api("/api/search?" + qs(p));
     S.results = reset ? data.results : S.results.concat(data.results);
     S.total = data.total;
     $("#total").textContent = `${S.total.toLocaleString()} ${S.total === 1 ? "file" : "files"}`;
@@ -2143,7 +771,7 @@ Type your OneNAS password:`);
   }
   async function loadFacets() {
     const p = Object.fromEntries(Object.entries(S.params).filter(([k]) => k === "q" || k === "exact" || FILTER_KEYS.includes(k)));
-    const f = await api("/api/facets?" + new URLSearchParams(p));
+    const f = await api("/api/facets?" + qs(p));
     const P = S.params, has = (k, v) => (P[k] || "").split(",").includes(v);
     const list = (key, rows, label) => rows.length ? `<div class="facet"><h5>${label}</h5>${rows.map((r) => `<div class="fv ${has(key, String(r.v)) ? "on" : ""}" data-act="facet" data-k="${key}" data-v="${esc(r.v)}">${esc(key === "kind" ? KIND_LABEL[r.v] || r.v : key === "category" && r.v === "__none__" ? "Uncategorized" : r.v)}<span class="n">${r.n.toLocaleString()}</span></div>`).join("")}</div>` : "";
     const years = f.year.length ? `<div class="facet"><h5>Year</h5>${f.year.slice(0, 12).map((r) => {
@@ -2171,7 +799,7 @@ Type your OneNAS password:`);
     if (!$("#folderlist")) {
       const dl = document.createElement("datalist");
       dl.id = "folderlist";
-      dl.innerHTML = S.folders.map((f) => `<option value="${esc(f)}">`).join("");
+      dl.innerHTML = (S.folders ?? []).map((f) => `<option value="${esc(f)}">`).join("");
       document.body.appendChild(dl);
     }
   }
@@ -2184,11 +812,11 @@ Type your OneNAS password:`);
     $("#facets")?.classList.remove("open");
     $(".drawer-bg")?.remove();
   }
-  var actions9 = {
+  var actions3 = {
     detect: (el) => guard(async () => {
       $("#detectMsg").textContent = "Looking…";
       const f = await api("/api/setup/detect", { method: "POST" });
-      const hit = f[el.dataset.svc];
+      const hit = f[el.dataset.svc ?? ""];
       if (!hit) {
         $("#detectMsg").textContent = "Not found on the usual ports. Enter the address yourself.";
         return;
@@ -2204,15 +832,15 @@ Type your OneNAS password:`);
       e?.preventDefault?.();
       setParams({ exact: "1" });
     },
-    facet: (el) => toggleCsv(el.dataset.k, el.dataset.v),
+    facet: (el) => toggleCsv(el.dataset.k ?? "", el.dataset.v ?? ""),
     year: (el) => {
       const y = el.dataset.v;
       const on = S.params.date_from === `${y}-01-01` && S.params.date_to === `${y}-12-31`;
       setParams(on ? { date_from: "", date_to: "" } : { date_from: `${y}-01-01`, date_to: `${y}-12-31` });
     },
     rmFilter: (el) => {
-      const k = el.dataset.k;
-      if (CSV_KEYS.includes(k)) toggleCsv(k, el.dataset.v);
+      const k = el.dataset.k ?? "";
+      if (CSV_KEYS.includes(k)) toggleCsv(k, el.dataset.v ?? "");
       else setParams({ [k]: "" });
     },
     clearFilters: () => go("search", S.params.q ? { q: S.params.q } : {}),
@@ -2254,7 +882,7 @@ Type your OneNAS password:`);
       b.textContent = b.dataset.act === "trRestoreSel" ? n ? `Put back ${n}` : "Put back" : n ? `Delete ${n} for good` : "Delete for good";
     });
   }
-  var actions10 = {
+  var actions4 = {
     trPick: (el, e) => {
       e.stopPropagation();
       const i = Number(el.dataset.i);
@@ -2263,7 +891,7 @@ Type your OneNAS password:`);
     },
     trRestore: (el, e) => guard(async () => {
       e.preventDefault();
-      const r = await api("/api/trash/restore", { method: "POST", body: { paths: [S.trash[Number(el.dataset.i)].path] } });
+      const r = await api("/api/trash/restore", { method: "POST", body: { paths: [need(S.trash[Number(el.dataset.i)]).path] } });
       toast(`Put back in ${r.paths[0]}`, 3500);
       viewTrash();
     }),
@@ -2287,6 +915,1446 @@ Type your OneNAS password:`);
     })
   };
 
+  // src/b64.ts
+  var b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  var unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+  // src/appearance.ts
+  var ACCENTS = [
+    ["Indigo", "#4f5bd5"],
+    ["Sage", "#3f7d6b"],
+    ["Ocean", "#2f7fa8"],
+    ["Plum", "#8a5a9e"],
+    ["Clay", "#b86a4b"],
+    ["Rose", "#b23a6b"],
+    ["Sand", "#8a6a1f"],
+    ["Nord", "#5e81ac"],
+    ["Graphite", "#3a3a40"]
+  ];
+  var OLD_THEMES = { forest: "#3f7d6b", ocean: "#2f7fa8", sunset: "#b86a4b", lavender: "#8a5a9e", rose: "#b23a6b", sand: "#8a6a1f", nord: "#5e81ac", graphite: "#3a3a40" };
+  var HEX = /^#[0-9a-f]{6}$/i;
+  var accentPick = () => {
+    const a = ls("accent");
+    return a && HEX.test(a) ? a.toLowerCase() : OLD_THEMES[ls("theme") ?? ""] || ACCENTS[0][1];
+  };
+  function tameAccent(hex, dark) {
+    const lin = (c) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    const n = parseInt(hex.slice(1), 16), r = lin(n >> 16 & 255), g = lin(n >> 8 & 255), b = lin(n & 255);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const A2 = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+    const L2 = dark ? 0.78 : 0.5, h = Math.atan2(B, A2);
+    for (let C = Math.min(Math.hypot(A2, B), 0.12); ; C -= 4e-3) {
+      const a = C * Math.cos(h), bb = C * Math.sin(h);
+      const l3 = (L2 + 0.3963377774 * a + 0.2158037573 * bb) ** 3, m3 = (L2 - 0.1055613458 * a - 0.0638541728 * bb) ** 3, s3 = (L2 - 0.0894841775 * a - 1.291485548 * bb) ** 3;
+      const rgb = [
+        4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3
+      ];
+      if (C <= 4e-3 || rgb.every((v) => v >= -1e-4 && v <= 1.0001))
+        return "#" + rgb.map((v) => {
+          v = Math.min(1, Math.max(0, v));
+          v = v <= 31308e-7 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+          return Math.round(v * 255).toString(16).padStart(2, "0");
+        }).join("");
+    }
+  }
+  function applyTheme() {
+    let m = ls("mode") || "auto";
+    if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    const pick = accentPick(), light = tameAccent(pick, false), dark = tameAccent(pick, true), d = document.documentElement;
+    ls("accentCss", JSON.stringify({ light, dark }));
+    d.dataset.mode = m;
+    d.style.setProperty("--accent", m === "dark" ? dark : light);
+    d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff");
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = m === "dark" ? "#0d0d0f" : "#f4f4f2";
+  }
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if ((ls("mode") || "auto") === "auto") applyTheme();
+  });
+  function appearanceHTML(full) {
+    const mode = ls("mode") || "auto", pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), dark = document.documentElement.dataset.mode === "dark";
+    if (full) return `<div class="appear full"><div class="appear-controls">
+    <h5>Mode</h5><div class="seg">${[["light", "Light"], ["dark", "Dark"], ["auto", "System"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
+    <h5>Accent color</h5>
+    <p class="appear-note" style="margin:0 0 12px">Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud pick stays calm.</p>
+    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
+      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
+    <div class="appear-chips"><span><i style="background:${pick}"></i>You picked ${pick.toUpperCase()}</span><span><i style="background:var(--accent)"></i>OneNAS uses this</span></div>
+  </div>
+  <div class="appear-preview" aria-hidden="true"><div class="small muted" style="margin-bottom:8px">Preview</div>
+    <div class="apv">
+      <div class="apv-brand"><span class="apv-logo"></span>OneNAS</div>
+      <div class="apv-nav on">Photos<span>18k</span></div>
+      <div class="apv-nav">Review<span>12</span></div>
+      <div class="apv-card"><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">34%</span></div><div class="apv-bar"><i></i></div></div>
+      <div class="row"><button class="primary grow" tabindex="-1">Approve 8</button><button class="grow" tabindex="-1">Not now</button></div>
+      <a class="small" style="font-weight:500">View history →</a>
+    </div></div></div>`;
+    return `<div class="appear">
+    <h5>Mode</h5><div class="seg">${[["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
+    <h5>Accent color</h5>
+    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
+      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
+    <p class="appear-note">${full ? "Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud color stays calm. Saved in this browser." : `Any color works; OneNAS keeps it calm. <a href="#/settings/appearance">More in Settings</a>`}</p>
+    ${full ? `<div class="preview"><button class="primary">Approve</button><button>Not now</button><span class="chip">Bills</span><span class="badge" style="background:var(--soft);color:var(--accent);border-radius:99px;padding:1px 8px;font-size:12px;font-weight:600">12</span><a href="javascript:void 0">A link</a></div>` : ""}
+  </div>`;
+  }
+  function refreshAppearance() {
+    applyTheme();
+    const pop = $(".themepop");
+    if (pop) pop.innerHTML = appearanceHTML(false);
+    const wz = $("#wz .appear");
+    if (wz) wz.outerHTML = appearanceHTML(true);
+  }
+  function themeMenu() {
+    const old = $(".themepop");
+    if (old) {
+      old.remove();
+      $("#themeBtn").classList.remove("on");
+      return;
+    }
+    const pop = document.createElement("div");
+    pop.className = "themepop";
+    pop.innerHTML = appearanceHTML(false);
+    $(".top-actions").appendChild(pop);
+    $("#themeBtn").classList.add("on");
+  }
+  document.addEventListener("click", (e) => {
+    if ($(".themepop") && !tgt(e).closest(".themepop") && !tgt(e).closest("#themeBtn")) {
+      $(".themepop").remove();
+      $("#themeBtn").classList.remove("on");
+    }
+  });
+  var actions5 = {
+    themeMenu: () => themeMenu(),
+    setMode: (el) => {
+      ls("mode", el.dataset.mode ?? "auto");
+      refreshAppearance();
+    },
+    setAccent: (el) => {
+      if (el.dataset.hex) ls("accent", el.dataset.hex);
+      refreshAppearance();
+    }
+  };
+
+  // src/connections.ts
+  var NOTIFY_HELP = {
+    off: "",
+    ntfy: 'Free, no account needed. Install the <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> app on your phone, subscribe to a hard-to-guess topic name, and put <code>https://ntfy.sh/that-topic</code> below (or your own ntfy server).',
+    pushover: 'Create an application at <a href="https://pushover.net" target="_blank" rel="noopener">pushover.net</a>. Its API token goes in Token; your user key goes in User / chat.',
+    telegram: "Message <b>@BotFather</b> in Telegram to create a bot and get its token. Send your bot a message, then put your chat id in User / chat (message <b>@userinfobot</b> to see it).",
+    webhook: "OneNAS POSTs JSON <code>{title, message, event, url}</code> to this address. A Home Assistant webhook automation works well here."
+  };
+  var EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "A backup is overdue"], ["disk", "The NAS is almost full"], ["update", "A OneNAS update is out"], ["signin", "Someone signs in from a new browser, or keeps typing a wrong password"]];
+  function alertsHTML() {
+    const p = V("notify_provider") || "off", tok = V("notify_token").set, ev = V("notify_events") || [];
+    return `<p class="muted small">Get alerts on your phone, plus one short summary a day. Nothing is sent when there's nothing to say.</p>
+    <div class="field"><label>Send notifications with</label><select data-k="notify_provider" onchange="document.querySelectorAll('[data-for]').forEach(e=>e.classList.toggle('hidden',!e.dataset.for.split(' ').includes(this.value)));document.getElementById('nhelp').innerHTML=NOTIFY_HELP[this.value]">
+      ${[["off", "Off"], ["ntfy", "ntfy (free phone app)"], ["pushover", "Pushover"], ["telegram", "Telegram"], ["webhook", "Webhook (Home Assistant, Discord, …)"]].map(([v, l]) => `<option value="${v}" ${p === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <div class="small muted" id="nhelp" style="margin-top:6px">${NOTIFY_HELP[p]}</div></div>
+    <div class="grid2">
+      <div class="field ${["ntfy", "webhook"].includes(p) ? "" : "hidden"}" data-for="ntfy webhook"><label>Topic or webhook URL</label><input data-k="notify_url" value="${esc(V("notify_url") || "")}" placeholder="https://ntfy.sh/my-nas-8f3k2"></div>
+      <div class="field ${["ntfy", "pushover", "telegram"].includes(p) ? "" : "hidden"}" data-for="ntfy pushover telegram"><label>Token / API key</label><input type="password" data-k="notify_token" autocomplete="off" placeholder="${tok ? "Saved. Leave blank to keep it" : ""}"></div>
+      <div class="field ${["pushover", "telegram"].includes(p) ? "" : "hidden"}" data-for="pushover telegram"><label>User key / chat id</label><input data-k="notify_user" value="${esc(V("notify_user") || "")}"></div>
+    </div>
+    <div class="field"><label>Tell me about</label><div class="checks" data-k="notify_events" data-list="checks">${EVENTS.map(([k, l]) => `<label class="chk"><input type="checkbox" value="${k}" ${ev.includes(k) ? "checked" : ""}> ${l}</label>`).join("")}</div></div>
+    <div class="grid2"><div class="field"><label>Daily summary at (hour, 0–23, NAS time)</label><input type="number" min="0" max="23" data-k="notify_digest_hour" data-num="1" value="${V("notify_digest_hour") ?? 8}"></div>
+      <div class="field"><label>"Coming due" means within (days)</label><input type="number" min="1" max="90" data-k="notify_due_days" data-num="1" value="${V("notify_due_days") ?? 7}"></div></div>
+    <div class="field"><label>Address you open OneNAS at (for tap-to-open links)</label><input data-k="onenas_url" value="${esc(V("onenas_url") || "")}" placeholder="${esc(location.origin)}"></div>
+    <div class="row wrap"><button data-act="notifyTest">Send a test</button><span id="ntMsg" class="small">${S.conn && S.conn.notify_error ? `<span class="err">Last error: ${esc(S.conn.notify_error)}</span>` : ""}</span></div>
+    <h4 style="margin:22px 0 6px">Weekly email</h4>
+    <p class="small muted" style="margin-top:0">Monday morning: new files, what got filed, what's waiting in Review, what's coming up in the next two weeks, backups, drives and free space. It's sent with the email account in Settings → Security → Password reset by email.</p>
+    <label class="row" style="gap:8px"><input type="checkbox" data-k="weekly_email" ${V("weekly_email") ? "checked" : ""}> Send me the weekly email</label>
+    <div class="field" style="margin-top:8px"><label>Send it to</label><input data-k="weekly_email_to" type="email" value="${esc(V("weekly_email_to") || "")}" placeholder="Leave blank for the recovery address"></div>
+    <div class="row wrap"><button class="sm" data-act="weeklyPreview">Preview</button><button class="sm" data-act="weeklySend">Send one now</button></div><pre id="wkPrev" class="small wkprev" hidden></pre>`;
+  }
+  function copyBox(id, text, rotate) {
+    return `<div class="copybox"><input readonly id="${id}" value="${esc(text)}" onclick="this.select()"><button class="sm" data-act="copyText" data-t="${id}">Copy</button>${rotate ? `<button class="sm ghost" data-act="rotate" data-which="${rotate}" title="Make a new private link; the old one stops working">New link</button>` : ""}</div>`;
+  }
+  function connectHTML() {
+    const c = S.conn || {}, key = V("transcribe_key").set, tr = c.transcripts || {};
+    return `<h3 style="margin-top:0">Calendar feed</h3>
+    <p class="muted small">Everything in Coming up (lease ends, renewals, bills due) as a calendar you subscribe to. iPhone/Mac: Settings → Calendar → Accounts → Add Subscribed Calendar. Google Calendar: Other calendars → From URL. The link is private: anyone who has it can see these dates.</p>
+    ${copyBox("calurl", c.calendar_url || "", "calendar")}
+    <h3>Home Assistant</h3>
+    <p class="muted small">Adds sensors for Review, the inbox, things due, disk space and overdue backups. Paste this into <code>configuration.yaml</code> and restart Home Assistant. For instant events, point Alerts at a Home Assistant webhook.</p>
+    ${copyBox("haurl", c.ha_url || "", "ha")}
+    <details style="margin-top:8px"><summary class="small">Home Assistant YAML</summary><pre class="yaml" id="hayaml">${esc(c.ha_yaml || "")}</pre><button class="sm" data-act="copyText" data-t="hayaml">Copy YAML</button></details>
+    <h3>Speech to text</h3>
+    <p class="muted small">Voice memos, recorded calls and (optionally) videos get a transcript you can search and ask about. Use any OpenAI-compatible speech-to-text server, for example <a href="https://github.com/speaches-ai/speaches" target="_blank" rel="noopener">speaches</a> or whisper.cpp's server on a computer with a good CPU or GPU, or OpenAI itself. Music is skipped.</p>
+    <div class="grid2"><div class="field"><label>Server address (ending in /v1)</label><input data-k="transcribe_url" value="${esc(V("transcribe_url") || "")}" placeholder="http://192.168.1.20:8000/v1"></div>
+      <div class="field"><label>Model</label><input data-k="transcribe_model" value="${esc(V("transcribe_model") || "whisper-1")}"></div>
+      <div class="field"><label>API key (if the server needs one)</label><input type="password" data-k="transcribe_key" autocomplete="off" placeholder="${key ? "Saved. Leave blank to keep it" : ""}"></div>
+      <div class="field"><label>Transcribe</label><select data-k="transcribe_scope">${[["audio", "Audio recordings"], ["audio+video", "Audio and videos (not in photo folders)"], ["off", "Nothing"]].map(([v, l]) => `<option value="${v}" ${(V("transcribe_scope") || "audio") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="field"><label>Longest recording to transcribe (minutes)</label><input type="number" min="1" max="600" data-k="transcribe_max_min" data-num="1" value="${V("transcribe_max_min") ?? 120}"></div></div>
+    <div class="row wrap"><button data-act="sttTest">Test connection</button><span id="sttMsg" class="small"></span></div>
+    <div class="small muted" style="margin-top:6px">${tr.done || 0} transcribed${tr.waiting ? ` · ${tr.waiting} waiting` : ""}${tr.failed ? ` · ${tr.failed} failed` : ""}</div>
+    <h3>Photo descriptions</h3>
+    <p class="muted small">Your vision model writes a sentence about each Immich photo ("water stain on a ceiling near a light fixture"), so you can find photos by what's in them. Descriptions are kept in OneNAS; Immich isn't changed. It works newest first, a few at a time, when the AI is free.</p>
+    <div class="field"><label>Describe photos</label><select data-k="photo_captions" data-bool="1"><option value="true" ${V("photo_captions") ? "selected" : ""}>On</option><option value="false" ${V("photo_captions") ? "" : "selected"}>Off</option></select>
+      <div class="small muted" style="margin-top:4px">${(c.captions || 0).toLocaleString()} photos described so far.</div></div>`;
+  }
+  function cloudHTML() {
+    const c = S.conn || {};
+    const list = (c.cloud || []).map((d) => {
+      const st = d.status;
+      return `<div class="bk"><div class="bk-i">☁️</div><div class="grow" style="min-width:0"><b>${esc(d.name)}</b> <span class="muted small">${esc(d.label)}${d.folder ? " · /" + esc(d.folder) : ""} → ${esc(d.dest)}</span>
+      <div class="small ${st && !st.ok ? "err" : "muted"}">${st ? st.ok ? `Last copy ${ago(st.at)}: ${st.copied} new or changed file${st.copied === 1 ? "" : "s"}` : `Last copy failed: ${esc(st.error || "")}` : "Not copied yet"}</div></div>
+      <div class="row" style="gap:6px"><button class="sm" data-act="cloudTest" data-n="${esc(d.name)}">Test</button><button class="sm ghost" data-act="cloudRemove" data-n="${esc(d.name)}">Remove</button></div></div>`;
+    }).join("");
+    return `<p class="muted small">Copy Google Drive, Dropbox or OneDrive onto the NAS so it's searched, filed and backed up with everything else. It's one-way: files are added and updated on the NAS, and nothing is ever deleted (on the NAS or in the cloud). Google Drive is connected read-only.</p>
+    ${!c.has_rclone ? `<div class="note small err">rclone isn't in this OneNAS image yet. Update OneNAS, then come back.</div>` : ""}
+    ${list || '<div class="small muted">No cloud drives yet.</div>'}
+    ${(c.cloud || []).length ? `<div class="row wrap" style="margin-top:8px"><button class="sm" data-act="cloudSync" ${c.cloud_running ? "disabled" : ""}>${c.cloud_running ? "Copying…" : "Copy now"}</button>
+      <span class="small muted">Copies every</span><input type="number" min="1" max="168" data-k="cloud_interval_hours" data-num="1" value="${V("cloud_interval_hours") ?? 6}" style="width:70px"><span class="small muted">hours</span></div>` : ""}
+    <h3>Add a cloud drive</h3>
+    <ol class="small steps-ol"><li>On any computer with a web browser, install <a href="https://rclone.org/install/" target="_blank" rel="noopener">rclone</a> (Mac: <code>brew install rclone</code>; Windows: <code>winget install Rclone.Rclone</code>).</li>
+      <li>In a terminal run <code>rclone authorize "drive"</code> (or <code>"dropbox"</code>, or <code>"onedrive"</code>) and sign in when the browser opens.</li>
+      <li>Copy the token it prints (it starts with <code>{</code>) and paste it below.</li></ol>
+    <div class="grid2"><div class="field"><label>Name</label><input id="cdName" placeholder="Google Drive"></div>
+      <div class="field"><label>Service</label><select id="cdType"><option value="drive">Google Drive</option><option value="dropbox">Dropbox</option><option value="onedrive">OneDrive</option></select></div>
+      <div class="field"><label>Only this folder in the cloud (optional)</label><input id="cdFolder" placeholder="everything"></div>
+      <div class="field"><label>Into this NAS folder</label><input id="cdDest" placeholder="Cloud/&lt;name&gt;"></div></div>
+    <div class="field"><label>Token from rclone</label><textarea id="cdTok" rows="3" placeholder='{"access_token":"…","token_type":"Bearer",…}' autocomplete="off" spellcheck="false"></textarea></div>
+    <div class="row wrap"><button class="primary" data-act="cloudAdd">Add cloud drive</button><span id="cdMsg" class="small"></span></div>`;
+  }
+  var actions6 = {
+    testMail: () => guard(async () => {
+      const g = (k) => $(`[data-k="${k}"]`).value.trim();
+      $("#mailMsg").innerHTML = '<span class="muted">Testing…</span>';
+      const t = await api("/api/setup/test", { method: "POST", body: { service: "mail", host: g("mail_host"), port: Number(g("mail_port")) || 993, user: g("mail_user"), token: $('[data-k="mail_password"]').value, folder: g("mail_folder") } });
+      $("#mailMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    }),
+    vision: () => guard(async () => {
+      await api(`/api/items/${need(S.current, "The file").id}/vision`, { method: "POST" });
+      toast("Queued: the AI will read this file next.");
+    }),
+    testSvc: (el) => guard(async () => {
+      const svc = el.dataset.svc, pre = "immich";
+      const tok = $('[data-k="immich_api_key"]').value.trim();
+      $("#svcMsg").innerHTML = '<span class="muted">Testing…</span>';
+      const t = await api("/api/setup/test", { method: "POST", body: { service: svc, url: $(`[data-k="${pre}_url"]`).value.trim(), token: tok } });
+      $("#svcMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    }),
+    notifyTest: () => guard(async () => {
+      await A.wzSaveQuiet();
+      $("#ntMsg").innerHTML = '<span class="muted">Sending…</span>';
+      const t = await api("/api/notify/test", { method: "POST" });
+      $("#ntMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    }),
+    sttTest: () => guard(async () => {
+      const g = (k) => $(`[data-k="${k}"]`).value.trim();
+      $("#sttMsg").innerHTML = '<span class="muted">Testing… (a first run can take a minute while the server loads its model)</span>';
+      const t = await api("/api/transcribe/test", { method: "POST", body: { url: g("transcribe_url"), model: g("transcribe_model"), key: $('[data-k="transcribe_key"]').value } });
+      $("#sttMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    }),
+    cloudTest: (el) => guard(async () => {
+      const t = await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}/test`, { method: "POST" });
+      toast(t.ok ? t.message : "Failed: " + t.message, 5e3);
+    }),
+    calSub: () => guard(async () => {
+      const c = await api("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
+      const local = /\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|[^/]*\.local\b|[^/.:]+[:/])/.test(url);
+      const bg = document.createElement("div");
+      bg.className = "modal-bg";
+      bg.innerHTML = `<div class="modal" style="max-width:520px"><h3 style="margin-top:0">Add Coming up to your calendar</h3>
+      <p class="muted small">Your calendar app checks OneNAS for new dates by itself, every few hours. The link has a private key in it, so share it only with people who may see these dates.</p>
+      <div class="col" style="gap:8px;margin:14px 0">
+        <a class="btn primary" href="${esc(web)}">Open in Apple Calendar (Mac, iPhone, iPad)</a>
+        <button data-act="copyText" data-v="${esc(url)}">Copy the link, for Outlook, Thunderbird or anything else</button>
+        <a class="btn" href="https://calendar.google.com/calendar/r?cid=${encodeURIComponent(web)}" target="_blank" rel="noopener">Add to Google Calendar</a></div>
+      ${local ? `<p class="small warn-note">Google and Outlook.com fetch the calendar from their own servers, so they can only use it if OneNAS is reachable from the internet. On your home network or Tailscale, use Apple Calendar or a desktop app instead.</p>` : ""}
+      <p class="small muted">A new private link can be made in Settings → Connections.</p>
+      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Done</button></div></div>`;
+      bg.onclick = (e) => {
+        if (e.target === bg) bg.remove();
+      };
+      document.body.appendChild(bg);
+    }),
+    weeklyPreview: () => guard(async () => {
+      const r = await api("/api/weekly/preview");
+      const p = $("#wkPrev");
+      p.textContent = r.text;
+      p.hidden = false;
+    }),
+    weeklySend: () => guard(async () => {
+      await api("/api/weekly/send", { method: "POST" });
+      toast("Sent. Check your inbox (and spam).");
+    })
+  };
+
+  // src/status.ts
+  async function viewHistory() {
+    const rows = await api("/api/moves");
+    const seen = /* @__PURE__ */ new Set(), list = [];
+    for (const m of rows) {
+      if (!m.batch) {
+        list.push(m);
+        continue;
+      }
+      if (seen.has(m.batch)) continue;
+      seen.add(m.batch);
+      const all = rows.filter((x) => x.batch === m.batch);
+      list.push({ ...m, group: all, open: all.filter((x) => !x.undone_at).length });
+    }
+    view().innerHTML = `<h2>History</h2>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map((m) => m.group ? `
+    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small" colspan="2"><b>Renamed ${m.group.length.toLocaleString()} file${m.group.length === 1 ? "" : "s"}</b>, e.g. ${esc(m.from_path.split("/").pop())} → ${esc(m.to_path.split("/").pop())}
+      <details class="small"><summary class="muted">show all</summary>${m.group.map((x) => `<div>${esc(x.from_path)} → ${esc(x.to_path.split("/").pop())}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
+    <td>${m.open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${m.open}">Undo all ${m.open.toLocaleString()}</button>` : '<span class="muted small">undone</span>'}</td></tr>` : `
+    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small">${esc(m.from_path)}</td><td class="small">${esc(m.to_path)}</td>
+    <td>${m.undone_at ? '<span class="muted small">undone</span>' : `<button class="sm" data-act="undo" data-id="${m.id}">Undo</button>`}</td></tr>`).join("")}</table></div>` : `<div class="empty">No files moved yet.</div>`}`;
+  }
+  async function viewStatus() {
+    const [s, ib, bk, hl] = await Promise.all([api("/api/stats"), api("/api/intake").catch(() => null), api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]);
+    const by = Object.fromEntries(s.status.map((x) => [x.status, x.n]));
+    const total = s.status.reduce((t, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
+    const maxK = Math.max(1, ...s.kinds.map((k) => Number(k.bytes)));
+    S.pending = s.pending;
+    renderNav("status");
+    view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Status</h2><button class="primary right" data-act="scan">Scan now</button></div>
+    <div class="stats">
+      <div class="card stat"><div class="muted">Indexed</div><div class="v">${total.toLocaleString()}</div><div class="muted">${fmtBytes(bytes)}</div></div>
+      <div class="card stat"><div class="muted">Fully processed</div><div class="v">${(by.done || 0).toLocaleString()}</div><div class="muted">${(by.new || 0).toLocaleString()} to extract · ${(by.extracted || 0).toLocaleString()} to tag</div></div>
+      <div class="card stat"><div class="muted">Waiting for review</div><div class="v">${s.pending}</div><div class="muted"><a href="#/review">Review now</a></div></div>
+      <div class="card stat"><div class="muted">AI (Ollama)</div><div class="v">${s.state.ollama_ok === "0" ? '<span class="err">Offline</span>' : "OK"}</div><div class="muted small">Last scan ${s.state.last_scan ? new Date(s.state.last_scan).toLocaleString() : "never"}${s.state.scan_running === "1" ? " · scanning" : ""}</div></div>
+    </div>
+    <div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>
+    ${ib ? intakeCard(ib) : ""}
+    ${hl ? drivesCard(hl) : ""}
+    ${bk ? backupCard(bk) : ""}
+    <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
+      <div class="small" style="margin-top:4px">${s.due_30 ? `<a href="#/deadlines">${s.due_30} things due or ending in the next 30 days</a> · ` : ""}${s.missing_details ? `${s.missing_details.toLocaleString()} documents were read before key details existed. <button class="sm" data-act="reprocess" data-scope="missing_details">Extract them now</button>` : "All documents have key details."}
+      ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>
+    <div class="card"><b>Storage by type</b>${s.kinds.map((k) => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind] || k.kind)}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>
+    <div class="card"><b>Categories</b><table>${s.categories.map((c) => `<tr><td><a href="#/search?category=${encodeURIComponent(c.category === "(untagged)" ? "__none__" : c.category)}">${esc(c.category)}</a></td><td>${c.n.toLocaleString()}</td></tr>`).join("")}</table></div>
+    ${s.errors.length ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map((e) => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
+  }
+  function backupCard(b) {
+    const st = b.status || {}, last = b.files[0];
+    const when = (d) => new Date(d).toLocaleString();
+    const head = !b.online ? '<span class="err small">· backup service not running (run install.sh on the NAS once to add it)</span>' : st.state === "running" ? '<span class="small muted">· backing up now…</span>' : st.state === "failed" ? `<span class="err small">· last backup failed: ${esc(st.message || "")}</span>` : "";
+    const age = last ? (Date.now() - (/* @__PURE__ */ new Date(`${last.day}T${last.time}`)).getTime()) / 864e5 : null;
+    return `<div class="card"><b>Backups of OneNAS</b> ${head}
+    <div class="small" style="margin-top:4px">${last ? `Last: <b>${esc(last.day)} ${esc(last.time)}</b> (${fmtBytes(last.bytes)})${age !== null && age > 2 ? ' <span class="err">· more than 2 days old</span>' : ""} · ${b.count} kept (newest ${b.keep}), ${fmtBytes(b.total_bytes)} in all` : "No backups yet."} ${b.online ? '<button class="sm" data-act="backupNow">Back up now</button>' : ""}</div>
+    ${last ? `<div class="small" style="margin-top:6px">${b.verify ? b.verify.ok ? `<span class="chip">restore checked</span> ${esc(b.verify.file)} restored into a scratch database on ${when(b.verify.at)}, with ${Number(b.verify.items).toLocaleString()} file records.` : `<span class="chip due over">restore check failed</span> ${esc(b.verify.message || "")} (${when(b.verify.at)})` : "The newest backup hasn't been test-restored yet."} ${b.online ? '<button class="sm" data-act="verifyNow">Test a restore now</button>' : ""}
+      <span class="muted">Checked by itself every ${b.verify_days || 30} days.</span></div>` : ""}
+    <div class="muted small" style="margin-top:4px">Every night at ${esc(String(b.hour))}:00: OneNAS's database (tags, summaries, filing history, settings) and its <code>.env</code>, into ${esc(b.dir)}. Your files aren't copied. Set <code>BACKUP_DIR</code> in <code>.env</code> to another disk so a failed drive can't take them too.${st.at && st.state === "done" ? ` Last run ${when(st.at)}.` : ""}</div></div>`;
+  }
+  function drivesCard(h) {
+    const st = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
+    return `<div class="card"><div class="row"><b class="grow">Drives</b>${h.online ? '<button class="sm" data-act="healthNow">Check now</button>' : ""}</div>
+    ${h.drives.length ? `<div class="list" style="margin-top:8px">${h.drives.map((d) => `<div class="it drive"><div class="tn">${icon("drive")}</div><div class="grow">
+        <div class="name">${esc(d.name)} <span class="chip ${st[d.status][1]}">${st[d.status][0]}</span></div>
+        <div class="path">${[d.device, d.size && fmtBytes(d.size), d.serial && `serial …${d.serial}`, d.temp != null && `${d.temp}°C`, d.hours != null && `${Math.round(d.hours / 24).toLocaleString()} days powered on`, d.wear != null && `${d.wear}% worn`].filter(Boolean).map(esc).join(" · ")}</div>
+        ${d.notes.length ? `<div class="small ${d.status === "fail" ? "err" : "muted"}" style="margin-top:4px">${d.notes.map(esc).join(" · ")}</div>` : ""}</div></div>`).join("")}</div>` : `<div class="small muted" style="margin-top:4px">${esc(h.note || "No drive reports yet.")}</div>`}
+    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${new Date(h.checked).toLocaleString()}. ` : ""}Read once an hour. A drive that needs attention or is failing sends an alert if "Disk" alerts are on.</div></div>`;
+  }
+  function intakeCard(ib) {
+    const o = ib.ocr || {};
+    const inbox = ib.inbox ? `<a href="#/browse/${ib.inbox.split("/").map(encodeURIComponent).join("/")}">${esc(ib.inbox)}</a>: ${ib.in_inbox.toLocaleString()} file${ib.in_inbox === 1 ? "" : "s"} waiting${ib.auto_file ? " · auto-filing on" : ""}` : '<span class="muted">Inbox off</span>';
+    const mail = !ib.mail_enabled ? '<span class="muted">Email import off</span>' : `Email: ${ib.mail_files.toLocaleString()} attachment${ib.mail_files === 1 ? "" : "s"} from ${ib.mail_emails.toLocaleString()} email${ib.mail_emails === 1 ? "" : "s"} · ${ib.mail_last ? "checked " + new Date(ib.mail_last).toLocaleString() : "not checked yet"} <button class="sm" data-act="mailCheck">Check now</button>${ib.mail_error ? `<div class="err small">${esc(ib.mail_error)}</div>` : ""}`;
+    const pdf = `Searchable PDFs: ${(o.done || 0).toLocaleString()} made${o.queued ? ` · ${o.queued.toLocaleString()} in line` : ""}${o.failed ? ` · <span class="err">${o.failed} failed</span>` : ""}${ib.pdf_unchecked ? ` · <button class="sm" data-act="searchableAll">Check ${ib.pdf_unchecked.toLocaleString()} PDFs for scans</button>` : ""}`;
+    return `<div class="card"><b>Inbox</b> ${ib.online ? "" : '<span class="err small">· intake container not running</span>'}
+    <div class="small" style="margin-top:4px;line-height:1.9">${inbox}<br>${mail}<br>${pdf}</div></div>`;
+  }
+  var actions7 = {
+    searchableAll: () => guard(async () => {
+      if (!confirm("Check every PDF and turn scans into searchable PDFs? Files that already have text are left alone. Each original is kept in _originals/. This runs in the background and can take hours on a big NAS.")) return;
+      const r = await api("/api/searchable/all", { method: "POST" });
+      toast(`${r.queued.toLocaleString()} PDFs queued`);
+      viewStatus();
+    }),
+    mailCheck: () => guard(async () => {
+      await api("/api/mail/check", { method: "POST" });
+      toast("Checking email…");
+      setTimeout(() => parseHash().route === "status" && viewStatus(), 8e3);
+    }),
+    reprocess: (el) => guard(async () => {
+      const r = await api("/api/reprocess", { method: "POST", body: { scope: el.dataset.scope } });
+      toast(`Queued ${r.queued.toLocaleString()} files`);
+      viewStatus();
+    }),
+    verifyNow: () => guard(async () => {
+      await api("/api/backups/verify", { method: "POST" });
+      toast("Restoring the newest backup into a scratch database. It takes a minute or so.");
+      setTimeout(() => {
+        if (location.hash.startsWith("#/status")) viewStatus();
+        else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups");
+      }, 2e4);
+    }),
+    healthNow: () => guard(async () => {
+      await api("/api/drives/check", { method: "POST" });
+      toast("Reading the drives. This takes up to a minute.");
+      setTimeout(() => {
+        if (location.hash.startsWith("#/status")) viewStatus();
+        else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups");
+      }, 45e3);
+    }),
+    backupNow: () => guard(async () => {
+      await api("/api/backups/run", { method: "POST" });
+      toast("Backing up. It takes a minute or so.");
+      setTimeout(() => {
+        renderSideFoot();
+        if (location.hash.startsWith("#/status")) viewStatus();
+        else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups");
+      }, 8e3);
+    }),
+    undoBatch: (el) => guard(async () => {
+      if (!confirm(`Put the ${el.dataset.n} renamed files back to their old names?`)) return;
+      const r = await api(`/api/moves/batch/${encodeURIComponent(el.dataset.b ?? "")}/undo`, { method: "POST" });
+      toast(`${r.done.toLocaleString()} back to their old names${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5e3);
+      viewHistory();
+    }),
+    undo: (el) => guard(async () => {
+      await api(`/api/moves/${el.dataset.id}/undo`, { method: "POST" });
+      toast("Undone");
+      viewHistory();
+    })
+  };
+
+  // src/updates.ts
+  function refreshUpdatePill() {
+    const p = $("#updPill");
+    if (!p) return;
+    p.classList.toggle("hidden", !S.cfg.update_available);
+    p.innerHTML = S.cfg.update_available ? `Update<span class="hide-sm"> ${esc(S.cfg.update_latest)}</span>` : "";
+  }
+  function mdLite(md) {
+    return esc(md).split("\n").map((l) => l.startsWith("## ") ? `<h4>${l.slice(3)}</h4>` : l.startsWith("- ") ? `<li>${l.slice(2)}</li>` : l.startsWith("  ") ? ` ${l.trim()}` : l ? `<p>${l}</p>` : "").join("").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>").replace(/(<li>[\s\S]*?)(?=<h4>|$)/g, "<ul>$1</ul>");
+  }
+  function updatesHTML() {
+    const u = S.upd || {}, st = u.status || {};
+    const busy = ["queued", "running"].includes(st.state ?? "");
+    const saved = V("github_token").set;
+    return `<div class="row wrap"><div class="grow"><div class="muted small">Installed</div><div class="stat-v">v${esc(u.current || "")}</div></div>
+      <div class="grow"><div class="muted small">Latest on GitHub</div><div class="stat-v">${u.latest ? esc(u.latest) : "–"}</div></div>
+      <button data-act="updCheck">Check now</button></div>
+    <div class="small muted" style="margin:6px 0 10px">${u.checked ? "Checked " + new Date(u.checked).toLocaleString() : "Not checked yet"}${u.error ? ` · <span class="err">${esc(u.error)}</span>` : ""}</div>
+    ${busy || st.state ? `<div id="updStatus">${updStatusHTML(u, false)}</div>` : ""}
+    ${u.available && !busy ? `<div class="card" style="background:var(--soft);border-color:var(--accent)"><div class="row wrap"><b class="grow">${esc(u.latest)} is available</b>
+        <button class="primary" data-act="updApply" ${u.updater_online ? "" : "disabled"}>Update now</button></div>
+        ${u.updater_online ? "" : `<div class="small err" style="margin-top:6px">The updater isn't running on the NAS yet. Run <code>install.sh</code> on the NAS once (see the README); after that, updates install from here.</div>`}
+        ${u.notes ? `<div class="notes">${mdLite(u.notes)}</div>` : ""}</div>` : !busy && u.latest ? `<div class="small">✓ You're on the latest version.</div>` : ""}
+    <h3>Update source</h3>
+    <p class="small">Updates come from <code>${esc(u.repo || "")}</code>, branch <code>${esc(u.branch || "main")}</code>. For safety this can only be changed in <code>.env</code> on the NAS (<code>UPDATE_REPO</code>, <code>UPDATE_BRANCH</code>), not here.</p>
+    <div class="field"><label>GitHub token (needed for a private repo)</label><input type="password" data-k="github_token" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste a read-only token"}">
+      <div class="small muted" style="margin-top:4px">On GitHub: Settings → Developer settings → Fine-grained tokens → Generate. Repository access: only this repo. Permissions: Contents → Read-only.</div></div>
+    <div class="field"><label>Check for updates automatically</label><select data-k="update_check">${[["daily", "Once a day"], ["weekly", "Once a week"], ["monthly", "Once a month"], ["off", "Never (only when I click Check now)"]].map(([v, l]) => `<option value="${v}" ${V("update_check") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <div class="small muted" style="margin-top:4px">OneNAS only tells you about a new version; nothing installs until you click Update.</div></div>`;
+  }
+  var UPD_STAGES = ["Download", "Build", "Restart", "Done"];
+  function updProgress(u, offline) {
+    const st = u.status || {}, log = u.log || "";
+    let pct2 = 2, stage = 0, label = st.message || "Waiting for the updater…";
+    if (offline) {
+      pct2 = 95;
+      stage = 2;
+      label = "Restarting OneNAS…";
+    } else if (st.state === "done") {
+      pct2 = 100;
+      stage = 3;
+    } else if (st.state === "queued") {
+      pct2 = 3;
+      label = "Waiting for the updater to start…";
+    } else if (st.state === "running" || st.state === "failed") {
+      const started = (log.match(/Container \S+\s+Started/g) || []).length;
+      const recreating = /Container \S+\s+(Recreate|Starting)/.test(log);
+      const ids = [...log.matchAll(/^#(\d+) /gm)].map((m) => +m[1]);
+      const finished = new Set([...log.matchAll(/^#(\d+) (DONE|CACHED)/gm)].map((m) => m[1])).size;
+      if (started || recreating) {
+        stage = 2;
+        pct2 = 88 + Math.min(3, started) * 3;
+        label = "Restarting OneNAS…";
+      } else if (ids.length || /Rebuilding/.test(st.message || "")) {
+        stage = 1;
+        pct2 = 12 + Math.round(70 * Math.min(1, finished / Math.max(18, ...ids)));
+        if (/exporting to image/.test(log)) pct2 = Math.max(pct2, 84);
+        label = "Building the new version";
+      } else {
+        stage = 0;
+        pct2 = 8;
+        label = st.message || "Downloading";
+      }
+    }
+    if (st.state !== "failed") S.updPct = Math.max(S.updPct || 0, pct2);
+    else S.updPct = S.updPct || pct2;
+    return { pct: st.state === "failed" ? S.updPct : Math.max(S.updPct, pct2), stage, label };
+  }
+  function updStatusHTML(u, offline) {
+    const st = u.status || {};
+    const failed = st.state === "failed", done = st.state === "done" && !offline;
+    const p = updProgress(u, offline);
+    const secs = S.updStart ? Math.round((Date.now() - S.updStart) / 1e3) : 0;
+    const open = S.updLogOpen ?? failed;
+    return `<div class="upd ${failed ? "failed" : done ? "done" : ""}">
+      <div class="upd-head"><b>${failed ? "Update failed" : done ? esc(st.message || "Updated") : esc(p.label)}</b>
+        <span class="muted small">${failed || done ? "" : `${p.pct}%${secs ? ` · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : ""}`}</span></div>
+      <div class="bar"><i style="width:${p.pct}%"></i></div>
+      <div class="upd-steps">${UPD_STAGES.map((s, i) => `<span class="${failed && i === p.stage ? "bad" : i < p.stage || done ? "ok" : i === p.stage ? "now" : ""}">${i < p.stage || done ? "✓" : failed && i === p.stage ? "✕" : i + 1} ${s}</span>`).join("")}</div>
+      ${failed ? `<div class="small err" style="margin-top:8px">${esc(st.message || "")}</div>` : !done ? `<div class="small muted" style="margin-top:8px">This takes a few minutes. You can leave this page; the update keeps going, and OneNAS reloads itself when it's done.</div>` : ""}
+      ${u.log ? `<details class="upd-log" ${open ? "open" : ""}><summary class="small">Details</summary><pre>${esc(u.log)}</pre></details>` : ""}
+    </div>`;
+  }
+  function renderUpdStatus(u, offline = false) {
+    const el = $("#updStatus");
+    if (!el) return;
+    const pre = el.querySelector(".upd-log pre");
+    const stick = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    el.innerHTML = updStatusHTML(u, offline);
+    const np = el.querySelector(".upd-log pre");
+    if (np && stick) np.scrollTop = np.scrollHeight;
+  }
+  async function pollUpdate() {
+    const before = S.cfg.version;
+    S.updStart = S.updStart || Date.now();
+    S.updPct = S.updPct || 0;
+    for (let i = 0; i < 600; i++) {
+      await new Promise((r) => setTimeout(r, 2e3));
+      const u = await api("/api/updates").catch(() => null);
+      if (!u) {
+        renderUpdStatus(S.upd || {}, true);
+        continue;
+      }
+      if (u.current !== before) {
+        S.upd = { ...u, status: { state: "done", message: `Updated to v${u.current}` } };
+        renderUpdStatus(S.upd);
+        toast(`Updated to v${u.current}`);
+        setTimeout(() => location.reload(), 2e3);
+        return;
+      }
+      S.upd = u;
+      const busy = !!u.status && ["queued", "running"].includes(u.status.state ?? "");
+      if ($("#updStatus")) renderUpdStatus(u);
+      else if (parseHash().rest === "updates") {
+        const wz = wzPart("updates");
+        if (wz) wz.innerHTML = updatesHTML();
+      }
+      if (!busy) {
+        S.updStart = void 0;
+        S.updPct = 0;
+        return;
+      }
+    }
+  }
+  var actions8 = {
+    updCheck: () => guard(async () => {
+      const upd = S.upd = await api("/api/updates/check", { method: "POST" });
+      if (upd.check && !upd.check.ok) toast(upd.check.message ?? "Couldn't check for updates", 4e3);
+      $("#wz").innerHTML = updatesHTML();
+      S.cfg = await api("/api/config");
+      refreshUpdatePill();
+    }),
+    updApply: () => guard(async () => {
+      if (!confirm(`Install ${S.upd?.latest ?? "the update"}? OneNAS will be unavailable for a few minutes while it rebuilds. Your settings and index are kept.`)) return;
+      await api("/api/updates/apply", { method: "POST" });
+      S.updStart = Date.now();
+      S.updPct = 0;
+      S.updLogOpen = false;
+      S.upd = await api("/api/updates");
+      wzPart("updates").innerHTML = updatesHTML();
+      pollUpdate();
+    })
+  };
+  document.addEventListener("toggle", (e) => {
+    const d = e.target;
+    if (!(d instanceof HTMLDetailsElement) || !d.classList.contains("upd-log")) return;
+    S.updLogOpen = d.open;
+    const pre = d.querySelector("pre");
+    if (d.open && pre) pre.scrollTop = pre.scrollHeight;
+  }, true);
+
+  // src/settings.ts
+  var SET_SUB = {
+    welcome: "What OneNAS should know about you and your files.",
+    ai: "The local AI that reads, tags and files your documents.",
+    immich: "Show your Immich library in Photos, Videos and Map.",
+    organize: "Where things go, and which folders to leave alone.",
+    inbox: "A drop folder, scans to searchable PDFs, and attachments from email.",
+    alerts: "Notifications on your phone or anywhere else.",
+    connect: "Calendars, Home Assistant, transcripts and photo descriptions.",
+    cloud: "Copy cloud drives onto the NAS.",
+    appearance: "Make OneNAS yours. Changes apply right away on this browser.",
+    updates: "New versions of OneNAS, and how often to look for them."
+  };
+  var STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
+  var SET_GROUPS = [
+    ["general", "General", ["welcome", "ai"]],
+    ["appearance", "Appearance", ["appearance"]],
+    ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]],
+    ["rules", "Rules", ["organize", "music", "myrules"]],
+    ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
+    ["people", "People & sharing", ["accounts", "links"]],
+    ["updates", "Updates", ["updates"]],
+    ["backups", "Backups", ["backups", "offsite", "cfgfile"]]
+  ];
+  var GROUP_SUB = {
+    general: "About you and your files, and the AI that reads them.",
+    appearance: SET_SUB.appearance,
+    connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
+    rules: "How sure the AI must be, which folders to leave alone, and your filing rules.",
+    updates: SET_SUB.updates,
+    backups: "OneNAS's own backups and the health of your drives.",
+    security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
+    people: "Accounts for family or friends, and links that share a file or folder with anyone."
+  };
+  var STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
+  SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
+  var groupOf = (k) => SET_GROUPS.find((g) => g[0] === k || g[2].includes(k)) || SET_GROUPS[0];
+  var wzPart = (k) => $maybe(`#ws-${k}`) || $("#wz");
+  var RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
+  var V = (k) => need(S.st, "Settings").values[k];
+  async function viewSettings(params, rest) {
+    if (parseHash().route === "settings") return viewSettingsGroup(rest);
+    S.st = await api("/api/settings");
+    const wizard = parseHash().route === "setup";
+    S.step = rest || "welcome";
+    if (S.step === "updates") S.upd = await api("/api/updates");
+    if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api("/api/connections");
+    const steps = wizard ? STEPS.filter((s) => s[0] !== "appearance") : STEPS.filter((s) => s[0] !== "done");
+    const i = Math.max(0, steps.findIndex((s) => s[0] === S.step));
+    const base = wizard ? "setup" : "settings";
+    const buttons = S.step === "appearance" ? "" : `<div class="row wrap setbtns">
+      ${wizard && i > 0 ? `<button data-act="wzGo" data-to="${steps[i - 1][0]}">Back</button>` : ""}
+      <span class="right row">
+        ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
+        ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>` : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
+      </span></div>`;
+    view().innerHTML = wizard ? `<div class="wizard">
+    <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
+    <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
+    <div class="card wz" id="wz">${WZ[S.step]()}</div>${buttons}</div>` : `<div class="setwrap">
+    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${steps.map(([k, l]) => `<a href="#/settings/${k}" class="${k === S.step ? "on" : ""}" ${k === S.step ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
+    <div class="setmain"><h2>${steps[i][1]}</h2>${SET_SUB[S.step] ? `<p class="muted setsub">${SET_SUB[S.step]}</p>` : ""}
+      <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
+    const on = $(".setnav a.on");
+    if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+    if (S.step === "ai" && V("ollama_url")) A.testOllama();
+    if (S.step === "done") doneChecks();
+    if (S.step === "updates") {
+      const lp = $(".upd-log pre");
+      if (lp) lp.scrollTop = lp.scrollHeight;
+    }
+    if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate();
+  }
+  async function viewSettingsGroup(rest) {
+    const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
+    S.step = gk;
+    S.wizard = false;
+    const loads = [api("/api/settings").then((v) => {
+      S.st = v;
+    })];
+    if (parts.includes("updates")) loads.push(api("/api/updates").then((v) => {
+      S.upd = v;
+    }));
+    if (parts.some((p) => ["alerts", "connect", "cloud"].includes(p))) loads.push(api("/api/connections").then((v) => {
+      S.conn = v;
+    }));
+    if (parts.includes("myrules")) loads.push(api("/api/rules").then((v) => {
+      S.rulesList = v;
+    }).catch(() => {
+      S.rulesList = [];
+    }));
+    if (parts.includes("twofa")) loads.push(api("/api/security").then((v) => {
+      S.sec = v;
+    }));
+    if (parts.includes("passkeys")) loads.push(api("/api/passkeys").then((v) => {
+      S.pk = v;
+    }));
+    if (parts.includes("reset")) loads.push(api("/api/reset/setup").then((v) => {
+      S.rs = v;
+    }));
+    if (parts.includes("accounts")) loads.push(api("/api/accounts").then((v) => {
+      S.accts = v;
+    }));
+    if (parts.includes("links")) loads.push(api("/api/shares").then((v) => {
+      S.links = v;
+    }));
+    if (parts.includes("offsite")) loads.push(api("/api/offsite").then((v) => {
+      S.off = v;
+    }));
+    if (parts.includes("activity")) {
+      const act = S.act = { ...S.act, offset: 0 };
+      loads.push(api(actURL()).then((v) => {
+        act.d = v;
+      }));
+    }
+    if (parts.includes("backups")) loads.push(Promise.all([api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]).then(([b, h]) => {
+      S.bk = b;
+      S.hl = h;
+    }));
+    await Promise.all(loads);
+    const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);
+    view().innerHTML = `<div class="setwrap">
+    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
+    <div class="setmain"><h2>${label}</h2><p class="muted setsub">${GROUP_SUB[gk]}</p>
+      ${multi ? `<div class="setjump">${parts.map((p) => `<a href="#/settings/${p}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
+      <div class="wz" id="wz">${parts.map((p) => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
+      ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
+    const on = $(".setnav a.on");
+    if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+    if (jump) {
+      const sec = $(`#ws-${jump}`);
+      if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30);
+    }
+    if (parts.includes("ai") && V("ollama_url")) A.testOllama();
+    if (parts.includes("updates")) {
+      const lp = $(".upd-log pre");
+      if (lp) lp.scrollTop = lp.scrollHeight;
+      if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate();
+    }
+  }
+  function svcStep(svc, ku, kp, kt, label, help, port) {
+    const saved = V(kt).set;
+    return `<p class="muted small">Optional. Shows your Immich photos on the Photos page.</p>
+    <div class="row wrap" style="margin-bottom:8px"><button data-act="detect" data-svc="${svc}" data-port="${port}">Find it on this NAS</button><span id="detectMsg" class="small muted"></span></div>
+    <div class="field"><label>Address OneNAS uses to reach it</label><input data-k="${ku}" value="${esc(V(ku))}" placeholder="http://host.docker.internal:${port}"></div>
+    <div class="field"><label>Address you open in your browser (for links)</label><input data-k="${kp}" value="${esc(V(kp))}" placeholder="${esc(location.protocol + "//" + location.hostname + ":" + port)}"></div>
+    <div class="field"><label>${label}</label><input type="password" data-k="${kt}" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste it here"}"><div class="small muted" style="margin-top:4px">${help}</div></div>
+    <div class="row wrap"><button data-act="testSvc" data-svc="${svc}">Test connection</button><span id="svcMsg" class="small"></span></div>`;
+  }
+  var WZ = {
+    welcome: () => `<h3 style="margin-top:0">About your files</h3>
+    <div class="field"><label>Describe yourself and what's on this NAS. The AI uses this to file things the way you think.</label>
+      <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
+    ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
+    password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
+      <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
+      <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
+      <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
+      <div class="row wrap"><button class="primary sm" data-act="pwChange">Change password</button><button class="sm" data-act="signOut">Sign out</button></div></div>`,
+    ai: () => `<p class="muted small">Optional, but it's what makes filing, summaries, key details and Ask work. OneNAS uses <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>, running on this NAS (if it has enough memory) or on another computer: a Mac with Apple Silicon or a PC with a GPU works best. On that computer, install Ollama and let it listen on your network (<code>scripts/setup-ollama.sh</code> in the OneNAS repo does both). Nothing leaves your network.</p>
+    <div class="field"><label>Ollama address</label><div class="row"><input class="grow" data-k="ollama_url" value="${esc(V("ollama_url"))}" placeholder="http://192.168.1.20:11434"><button data-act="testOllama">Test</button></div></div>
+    <div id="ollamaMsg" class="small" style="margin-bottom:8px"></div><div id="models"></div>
+    <div class="grid2">
+      <div class="field"><label>Model for filing & summaries</label><input data-k="ollama_model" list="modellist" value="${esc(V("ollama_model"))}"></div>
+      <div class="field"><label>Model for smart search</label><input data-k="embed_model" list="modellist" value="${esc(V("embed_model"))}"></div>
+      <div class="field"><label>Model for reading scans</label><input data-k="vision_model" list="modellist" value="${esc(V("vision_model") || "")}" placeholder="same as filing model"></div>
+      <div class="field"><label>Read scans & document photos with AI</label><select data-k="vision_mode"><option value="scans" ${V("vision_mode") === "scans" ? "selected" : ""}>On, when normal OCR finds little text</option><option value="off" ${V("vision_mode") === "off" ? "selected" : ""}>Off</option></select></div>
+    </div>
+    <div class="field"><label>Photo folders (left to Immich, never read by the AI)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
+    <datalist id="modellist"></datalist>`,
+    immich: () => svcStep("immich", "immich_url", "immich_public_url", "immich_api_key", "API key", "In Immich: profile icon → Account Settings → API Keys → New API Key.", 2283) + `<h3>Photos and videos</h3><div class="field"><label>Show them as</label><select data-k="media_tabs">
+        <option value="separate" ${V("media_tabs") !== "together" ? "selected" : ""}>Separate Photos and Videos tabs</option>
+        <option value="together" ${V("media_tabs") === "together" ? "selected" : ""}>One Photos tab with both (filter with All / Photos / Videos)</option></select></div>`,
+    organize: () => `<div class="field"><label>Categories the AI can use (one per line)</label><textarea data-k="categories" data-list="lines" rows="8">${esc((V("categories") || []).join("\n"))}</textarea></div>
+    <div class="field"><label>Only suggest moves when the AI is at least <b id="confv">${Math.round(V("suggest_min_confidence") * 100)}%</b> sure</label>
+      <input type="range" min="0.5" max="0.98" step="0.01" data-k="suggest_min_confidence" data-num="1" value="${V("suggest_min_confidence")}" oninput="document.getElementById('confv').textContent=Math.round(this.value*100)+'%'"></div>
+    <div class="field"><label>Skip these folders and files (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
+      ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to skip it:</div><div class="chips">${(S.st?.top_folders ?? []).map((f) => `<button class="chip" data-act="addExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
+    <p class="small muted" style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
+    <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
+      <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>
+    <div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>`,
+    inbox: () => inboxHTML(),
+    alerts: () => alertsHTML(),
+    connect: () => connectHTML(),
+    cloud: () => cloudHTML(),
+    appearance: () => appearanceHTML(true),
+    music: () => {
+      const yn = (k, on, off) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${on}</option><option value="false" ${V(k) ? "" : "selected"}>${off}</option></select>`;
+      return `<div class="grid2"><div class="field"><label>Music page</label>${yn("music_menu", "Show Music in the menu", "Hide it")}</div>
+        <div class="field"><label>File music and recordings</label>${yn("music_organize", "Suggest where they go, in Review", "Leave audio files alone")}</div></div>
+      <div class="grid2"><div class="field"><label>Music folder</label><input data-k="music_folder" value="${esc(V("music_folder") || "Music")}" list="folderlist"></div>
+        <div class="field"><label>Recordings folder</label><input data-k="recordings_folder" value="${esc(V("recordings_folder") || "Audio/Recordings")}" list="folderlist"></div></div>
+      <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
+    },
+    passkeys: () => passkeysHTML(),
+    reset: () => resetHTML(),
+    accounts: () => accountsHTML(),
+    links: () => linksHTML(S.links, false),
+    offsite: () => offsiteHTML(),
+    twofa: () => {
+      const s = S.sec || {};
+      return `<div id="twofa">${s.twofa ? `<p><span class="chip">On</span> Signing in needs your password and a code from your authenticator app. ${s.recovery_left} recovery code${s.recovery_left === 1 ? "" : "s"} left.</p>
+         <div class="row wrap"><button class="sm" data-act="tfRecovery">New recovery codes</button><button class="sm" data-act="tfOff">Turn off</button></div>` : `<p class="small muted">Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in.</p>
+         <button class="primary sm" data-act="tfStart">Turn on two-step sign-in</button>`}
+      <p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (for example through Tailscale's HTTPS names), so they aren't offered on <code>${esc(location.host)}</code>.</p></div>`;
+    },
+    sessions: () => {
+      const ss = S.sec?.sessions || [];
+      return `<div class="list">${ss.map((x) => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
+        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${new Date(x.last_seen).toLocaleString()}</div></div>
+        ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
+      ${ss.filter((x) => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
+    },
+    activity: () => actHTML(),
+    myrules: () => {
+      const r = S.rulesList || [];
+      return `${r.length ? `<div class="list">${r.slice(0, 12).map((x) => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.enabled ? "" : ' <span class="chip lock">off</span>'}</div>
+        <div class="path">${esc({ any: "Name, folder or text", name: "Name", path: "Folder", text: "Text" }[x.field] || x.field)} ${x.match_type === "ext" ? "is" : x.match_type === "regex" ? "matches" : "contains"} “${esc(x.pattern)}”${x.target_folder ? ` → ${esc(x.target_folder)}` : ""}${x.set_category ? ` · category ${esc(x.set_category)}` : ""}</div></div></div>`).join("")}</div>
+        ${r.length > 12 ? `<div class="muted small">…and ${r.length - 12} more</div>` : ""}` : `<p class="muted small">No filing rules yet. Make one here, or from a correction in Review.</p>`}
+      <a class="btn sm" href="#/rules" style="margin-top:10px">Manage rules</a>`;
+    },
+    backups: () => `${S.bk ? backupCard(S.bk) : `<div class="card muted small">Backups aren't reachable right now.</div>`}${S.hl ? drivesCard(S.hl) : ""}
+    <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
+    cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
+    <div class="card" style="padding:16px">
+      <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
+      <div id="cfgPhrase" hidden style="margin-top:10px"><div class="field"><label>Passphrase for this file (8+ characters; you'll need it to load them)</label><input id="cfgP1" type="password" autocomplete="new-password" maxlength="256"></div>
+        <div class="field"><label>Type it again</label><input id="cfgP2" type="password" autocomplete="new-password" maxlength="256"></div></div>
+      <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="cfgExport">${icon("download")} Download settings file</button>
+        <button class="sm" data-act="cfgPick">Load a settings file…</button><input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
+      <div id="cfgPlan"></div></div>`,
+    updates: () => updatesHTML(),
+    done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`
+  };
+  function wzCollect() {
+    const o = {};
+    $$("#wz [data-k]").forEach((el) => {
+      const raw = el.value;
+      let v = raw;
+      if (el.dataset.list === "lines") v = raw.split("\n").map((x) => x.trim()).filter(Boolean);
+      else if (el.dataset.list === "checks") v = [...el.querySelectorAll("input:checked")].map((i) => i.value);
+      else if (el.dataset.num) v = Number(raw);
+      else if (el.dataset.bool) v = raw === "true";
+      o[el.dataset.k] = v;
+    });
+    return o;
+  }
+  async function doneChecks() {
+    const out = [];
+    const t = await api("/api/setup/test", { method: "POST", body: { service: "ollama", url: V("ollama_url") } }).catch((e) => ({ ok: false, message: errText(e) }));
+    out.push(`AI (Ollama): ${t.ok ? "✓ " + esc(t.message) : `<span class="err">${esc(t.message)}</span>`}`);
+    out.push(`Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`);
+    const el = $("#doneChecks");
+    if (el) el.innerHTML = out.map((x) => `<div class="small" style="margin:4px 0">${x}</div>`).join("");
+  }
+  async function pollPulls() {
+    const st = await api("/api/setup/pull").catch(() => ({}));
+    const el = $("#pulls");
+    if (el) el.innerHTML = Object.entries(st).map(([m, p]) => `<div class="small">${esc(m)}: ${p.error ? `<span class="err">${esc(p.error)}</span>` : p.done ? "✓ downloaded" : `${esc(p.status)} ${p.pct}%`}</div>`).join("");
+    if (Object.values(st).some((p) => !p.done)) setTimeout(pollPulls, 2e3);
+    else if (Object.keys(st).length && parseHash().rest === "ai") A.testOllama();
+  }
+  var yesNo = (k, yes, no) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${yes}</option><option value="false" ${V(k) ? "" : "selected"}>${no}</option></select>`;
+  function inboxHTML() {
+    const pw = V("mail_password").set;
+    return `<p class="muted small">Drop anything into the inbox folder: scans from your scanner, phone photos of receipts, downloads. OneNAS reads it, suggests where it belongs in Review, and turns scans into searchable PDFs.</p>
+    <div class="grid2"><div class="field"><label>Inbox folder (inside your NAS folder)</label><input data-k="inbox_folder" value="${esc(V("inbox_folder") || "")}" placeholder="Inbox"><div class="small muted" style="margin-top:4px">Leave blank to turn the inbox off. Created if it doesn't exist.</div></div>
+      <div class="field"><label>Turn scans into searchable PDFs</label>${yesNo("ocr_inbox", "Yes (original kept in _originals)", "No")}</div></div>
+    <div class="grid2"><div class="field"><label>File inbox items without asking</label>${yesNo("auto_file", "Yes, when the AI is sure enough", "No, wait for me in Review")}</div>
+      <div class="field"><label>…when the AI is at least <b id="afv">${Math.round((V("auto_file_min") || 0.9) * 100)}%</b> sure</label>
+        <input type="range" min="0.75" max="0.99" step="0.01" data-k="auto_file_min" data-num="1" value="${V("auto_file_min") || 0.9}" oninput="document.getElementById('afv').textContent=Math.round(this.value*100)+'%'"></div></div>
+    <h3>Email import</h3>
+    <p class="muted small">Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: <code>imap.gmail.com</code> with an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. iCloud: <code>imap.mail.me.com</code> with an app-specific password. Email is never deleted.</p>
+    <div class="field"><label>Import email attachments</label>${yesNo("mail_enabled", "On", "Off")}</div>
+    <div class="grid2"><div class="field"><label>Mail server (IMAP)</label><input data-k="mail_host" value="${esc(V("mail_host") || "")}" placeholder="imap.gmail.com"></div>
+      <div class="field"><label>Port</label><input type="number" data-k="mail_port" data-num="1" value="${V("mail_port") || 993}"></div>
+      <div class="field"><label>Email address / username</label><input data-k="mail_user" autocomplete="off" value="${esc(V("mail_user") || "")}"></div>
+      <div class="field"><label>App password</label><input type="password" data-k="mail_password" autocomplete="off" placeholder="${pw ? "Saved. Leave blank to keep it" : "Paste it here"}"></div>
+      <div class="field"><label>Mail folder to read</label><input data-k="mail_folder" value="${esc(V("mail_folder") || "INBOX")}"></div>
+      <div class="field"><label>Which emails</label>${yesNo("mail_only_unread", "Unread only", "Everything from the last 30 days")}</div></div>
+    <div class="field"><label>Only from these senders (optional, comma separated: addresses, domains, or a word in the address)</label><input data-k="mail_from" value="${esc((V("mail_from") || []).join(", "))}" placeholder="power-company.com, statements@bank.com, duke"><div class="muted small">Matched against the sender's address, not their name, and only when your mail provider has verified the sender, so a fake look-alike can't get attachments in.</div></div>
+    <div class="grid2"><div class="field"><label>After importing an email</label><select data-k="mail_after">
+        ${[["read", "Mark it as read"], ["move", "Move it to a folder"], ["none", "Leave it alone"]].map(([v, l]) => `<option value="${v}" ${V("mail_after") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="field"><label>Folder to move it to</label><input data-k="mail_move_to" value="${esc(V("mail_move_to") || "OneNAS")}"></div>
+      <div class="field"><label>Check every (minutes)</label><input type="number" min="2" data-k="mail_interval_min" data-num="1" value="${V("mail_interval_min") || 10}"></div></div>
+    <div class="row wrap"><button data-act="testMail">Test connection</button><span id="mailMsg" class="small"></span></div>`;
+  }
+  var actions9 = {
+    testOllama: () => guard(async () => {
+      const url = $maybe('[data-k="ollama_url"]')?.value.trim();
+      if (!url) return;
+      const msg = $("#ollamaMsg");
+      if (msg) msg.innerHTML = '<span class="muted">Testing…</span>';
+      const t = await api("/api/setup/test", { method: "POST", body: { service: "ollama", url } });
+      if (!msg) return;
+      msg.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span> Is that computer awake, and is Ollama set to listen on the network?`;
+      if (!t.ok) return;
+      const models = t.models ?? [];
+      $("#modellist").innerHTML = models.map((m) => `<option value="${esc(m)}">`).join("");
+      const has = (m) => models.some((x) => x === m || x === m + ":latest");
+      const want = [...new Set([...RECOMMENDED, $('[data-k="ollama_model"]').value, $('[data-k="embed_model"]').value].filter(Boolean))];
+      const missing = want.filter((m) => !has(m));
+      $("#models").innerHTML = (missing.length ? `<div class="note small">Not downloaded on the Ollama computer yet: ${missing.map((m) => `<b>${esc(m)}</b> <button class="sm" data-act="pull" data-m="${esc(m)}">Download</button>`).join(" ")}</div>` : `<div class="small">✓ Recommended models are installed.</div>`) + '<div id="pulls"></div>';
+      const e = await api("/api/setup/test-embed", { method: "POST", body: { url, model: $('[data-k="embed_model"]').value } }).catch(() => null);
+      if (e && !e.ok && has($('[data-k="embed_model"]').value)) $("#models").insertAdjacentHTML("beforeend", `<div class="err small">${esc(e.message)}</div>`);
+    }),
+    pull: (el) => guard(async () => {
+      await api("/api/setup/pull", { method: "POST", body: { model: el.dataset.m, url: $('[data-k="ollama_url"]').value.trim() } });
+      el.disabled = true;
+      el.textContent = "Downloading…";
+      pollPulls();
+    }),
+    rotate: (el) => guard(async () => {
+      if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return;
+      await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } });
+      S.conn = await api("/api/connections");
+      wzPart("connect").innerHTML = connectHTML();
+      toast("New link made");
+    }),
+    cloudAdd: () => guard(async () => {
+      const name = $("#cdName").value.trim();
+      $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
+      await api("/api/cloud", { method: "POST", body: { name, type: $("#cdType").value, folder: $("#cdFolder").value, dest: $("#cdDest").value || "", token: $("#cdTok").value } });
+      const t = await api(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" });
+      S.conn = await api("/api/connections");
+      wzPart("cloud").innerHTML = cloudHTML();
+      toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5e3);
+      if (t.ok) await api("/api/cloud/sync", { method: "POST" });
+    }),
+    cloudRemove: (el) => guard(async () => {
+      if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return;
+      await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" });
+      S.conn = await api("/api/connections");
+      wzPart("cloud").innerHTML = cloudHTML();
+    }),
+    cloudSync: () => guard(async () => {
+      await api("/api/cloud/sync", { method: "POST" });
+      toast("Copying in the background. New files show up as they arrive.");
+      S.conn = await api("/api/connections");
+      wzPart("cloud").innerHTML = cloudHTML();
+    })
+  };
+
+  // src/security.ts
+  var ACT_KINDS = [
+    ["", "Everything"],
+    ["signin,signin_failed,signout", "Sign-ins"],
+    ["signin_failed", "Failed sign-ins"],
+    ["security", "Security changes"],
+    ["download", "Files opened"],
+    ["move", "Moves"],
+    ["delete", "Deletions"],
+    ["settings", "Settings"],
+    ["system", "Updates & backups"]
+  ];
+  var ACT_LABEL = { signin: "Signed in", signin_failed: "Failed sign-in", signout: "Signed out", security: "Security", download: "Opened", move: "Moved", delete: "Deleted", settings: "Settings", system: "System" };
+  var actURL = () => `/api/activity?kind=${encodeURIComponent(S.act.kind)}&q=${encodeURIComponent(S.act.q)}&limit=100&offset=${S.act.offset}`;
+  function actHTML() {
+    const d = S.act.d || { rows: [], total: 0, failed_7d: 0 };
+    return `<div id="actbox">${d.failed_7d ? `<p class="small warn-note">${d.failed_7d} failed sign-in${d.failed_7d === 1 ? "" : "s"} in the last 7 days. <a href="javascript:void 0" data-act="actFails">Show them</a></p>` : ""}
+    <div class="toolbar"><select data-act="actKind" aria-label="Show">${ACT_KINDS.map(([k, l]) => `<option value="${k}" ${k === S.act.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input type="search" data-act="actQ" placeholder="Filter by file, address or browser" value="${esc(S.act.q)}" style="flex:1 1 220px;max-width:360px">
+      <span class="muted small right">${d.total.toLocaleString()} event${d.total === 1 ? "" : "s"} · kept for a year</span></div>
+    ${d.rows.length ? `<div class="card tablewrap acttab"><table class="small">${d.rows.map((r) => `<tr class="${r.kind === "signin_failed" ? "bad" : ""}"><td class="nowrap">${new Date(r.at).toLocaleString()}</td>
+      <td><span class="chip ${r.kind === "signin_failed" ? "due over" : ""}">${ACT_LABEL[r.kind] || esc(r.kind)}</span></td><td class="wrap">${esc(r.detail)}</td><td class="muted nowrap">${esc(r.agent || "")}<br>${esc(r.ip || "")}</td></tr>`).join("")}</table></div>
+      ${d.total > S.act.offset + d.rows.length ? `<div class="row" style="justify-content:center"><button class="sm" data-act="actMore">Show older</button></div>` : ""}` : `<div class="empty small">Nothing yet.</div>`}</div>`;
+  }
+  async function actReload(more = false) {
+    const d = await api(actURL());
+    S.act.d = more ? { ...d, rows: [...S.act.d?.rows ?? [], ...d.rows] } : d;
+    const b = $("#actbox");
+    if (b) b.outerHTML = actHTML();
+  }
+  async function secReload() {
+    S.sec = await api("/api/security");
+    const a = $("#ws-twofa"), b = $("#ws-sessions");
+    if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, need(WZ["twofa"])()) : need(WZ["twofa"])();
+    if (b) {
+      const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || "";
+      b.innerHTML = h + sub + need(WZ["sessions"])();
+    }
+  }
+  function askPassword(why) {
+    return prompt(`${why}
+
+Type your OneNAS password:`);
+  }
+  function showCodes(codes) {
+    const bg = document.createElement("div");
+    bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Save your recovery codes</h3>
+    <p class="small muted">If you lose your phone, each of these lets you sign in once. Keep them somewhere safe, like your password manager. They won't be shown again.</p>
+    <pre class="codes">${codes.map(esc).join("\n")}</pre>
+    <div class="row" style="justify-content:flex-end"><button data-act="copyText" data-v="${esc(codes.join("\n"))}">Copy</button><button class="primary" data-act="closeModal">I've saved them</button></div></div>`;
+    document.body.appendChild(bg);
+  }
+  async function viewMe() {
+    const me = await api("/api/me");
+    S.pk = await api("/api/passkeys").catch(() => void 0);
+    const what = me.owner ? "the owner" : me.folders.length ? `${(ROLE_LABEL[me.role] ?? me.role).toLowerCase()}, in ${me.folders.map((f) => `<code>${esc(f)}</code>`).join(", ")}` : (ROLE_LABEL[me.role] ?? me.role).toLowerCase();
+    view().innerHTML = `<div style="max-width:640px"><h2>${esc(me.name)}</h2><p class="muted">Your account on this OneNAS: ${what}.</p>
+    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Password</h3>
+      <div class="field"><label>Current password</label><input id="mp0" type="password" autocomplete="current-password"></div>
+      <div class="grid2"><div class="field"><label>New password (12+ characters)</label><input id="mp1" type="password" autocomplete="new-password"></div>
+        <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div></div>
+      <button class="primary sm" data-act="myPw">Change password</button></section>
+    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Passkeys</h3>${passkeysHTML()}</section>
+    <button data-act="signOut">Sign out</button></div>`;
+  }
+  function credJSON(c) {
+    const r = c.response;
+    const response = { clientDataJSON: b64u(r.clientDataJSON) };
+    if (r.attestationObject) {
+      response.attestationObject = b64u(r.attestationObject);
+      if (r.getTransports) response.transports = r.getTransports();
+    }
+    if (r.authenticatorData && r.signature) {
+      response.authenticatorData = b64u(r.authenticatorData);
+      response.signature = b64u(r.signature);
+      if (r.userHandle) response.userHandle = b64u(r.userHandle);
+    }
+    return {
+      id: c.id,
+      rawId: b64u(c.rawId),
+      type: c.type,
+      clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {},
+      response,
+      ...c.authenticatorAttachment ? { authenticatorAttachment: c.authenticatorAttachment } : {}
+    };
+  }
+  function passkeysHTML() {
+    const p = S.pk || { passkeys: [] };
+    const list = p.passkeys.length ? `<div class="list">${p.passkeys.map((k) => `<div class="it"><div class="grow"><div class="name">${esc(k.name || "Passkey")}</div>
+      <div class="path">for ${esc(k.rp_id)} · added ${fmtDate(k.created_at)}${k.last_used ? ` · last used ${fmtDate(k.last_used)}` : ""}</div></div>
+      <button class="sm" data-act="pkRemove" data-id="${k.id}">Remove</button></div>`).join("")}</div>` : "";
+    return `<div id="pkbox"><p class="small muted">Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also stands in for the two-step code.</p>
+    ${list}${p.usable ? `<button class="primary sm" data-act="pkAdd" style="margin-top:10px">Add a passkey on this device</button>` : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. With Tailscale, run <code>tailscale serve --bg 8484</code> on the NAS and open the <code>https://….ts.net</code> address it prints; then add a passkey there. <a href="https://github.com/willy9e/onenas#https-with-tailscale" target="_blank" rel="noopener">How to set it up</a></div>`}</div>`;
+  }
+  async function pkReload() {
+    S.pk = await api("/api/passkeys");
+    const b = $("#pkbox");
+    if (b) b.outerHTML = passkeysHTML();
+  }
+  function resetHTML() {
+    const r = S.rs || {}, sm = r.smtp || {};
+    const saved = V("smtp_password").set;
+    return `<div id="rsbox"><p class="small muted">If you forget your password, "Forgot password?" on the sign-in page emails a one-time code to the address below. ${r.twofa ? "Because two-step sign-in is on, a reset also needs your authenticator app or a recovery code." : "Turn on two-step sign-in too: then someone who gets into your email still can't reset it."} Every browser is signed out after a reset, and you're told by email${S.cfg.alerts ? " and on your phone" : ""}.</p>
+    <div class="card" style="padding:14px 16px;margin-bottom:12px"><b class="small">Sending email</b>
+      <p class="small muted" style="margin:4px 0 10px">Any email account can send the codes. Gmail, iCloud and Outlook need an <i>app password</i>, not your normal one.${V("mail_user") ? " Blank fields use your email-import account." : ""}</p>
+      <div class="grid2"><div class="field"><label>Server</label><input data-k="smtp_host" value="${esc(V("smtp_host") || "")}" placeholder="${esc(sm.host || "smtp.gmail.com")}"></div>
+        <div class="field"><label>Port</label><input data-k="smtp_port" value="${esc(V("smtp_port") || 587)}" placeholder="587"></div></div>
+      <div class="grid2"><div class="field"><label>User name</label><input data-k="smtp_user" value="${esc(V("smtp_user") || "")}" placeholder="${esc(sm.user || "you@gmail.com")}" autocomplete="off"></div>
+        <div class="field"><label>App password</label><input type="password" data-k="smtp_password" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : r.can_send ? "Using the email-import password" : "Paste it here"}"></div></div>
+      <div class="field"><label>Send as (optional)</label><input data-k="smtp_from" value="${esc(V("smtp_from") || "")}" placeholder="${esc(sm.from || "same as the user name")}"></div>
+      <button class="sm" data-act="wzSave">Save</button></div>
+    ${r.email ? `<p><span class="chip">On</span> Reset codes go to <b>${esc(r.email)}</b>. <a href="javascript:void 0" data-act="rsRemove">Turn off</a></p>` : ""}
+    <div class="field"><label>${r.email ? "Use a different address" : "Recovery email address"}</label><div class="row"><input id="rsEmail" type="email" placeholder="you@example.com" value="${esc(r.pending || "")}" autocomplete="email">
+      <button class="sm ${r.email ? "" : "primary"}" data-act="rsSend" ${r.can_send ? "" : "disabled title='Set up sending email first'"}>Send a confirmation code</button></div>
+      <div class="small muted" style="margin-top:4px">Pick one only you can read, ideally not the same account OneNAS sends from.</div></div>
+    <div id="rsConfirm" ${r.pending ? "" : "hidden"} class="field"><label>Code from that email</label><div class="row"><input id="rsCode" inputmode="numeric" maxlength="12" placeholder="1234 5678" autocomplete="one-time-code"><button class="primary sm" data-act="rsConfirm">Confirm</button></div></div></div>`;
+  }
+  async function rsReload() {
+    S.rs = await api("/api/reset/setup");
+    const b = $("#rsbox");
+    if (b) b.outerHTML = resetHTML();
+  }
+  var ROLE_LABEL = { viewer: "Can look", editor: "Can look and file" };
+  function accountsHTML() {
+    const a = S.accts || [];
+    return `<div id="acctbox"><p class="small muted">Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.</p>
+    ${a.length ? `<div class="list">${a.map((u) => `<div class="it"><div class="tn">${icon("users")}</div><div class="grow"><div class="name">${esc(u.name)}${u.disabled ? ' <span class="chip">off</span>' : ""}</div>
+      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map((f) => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div></div>
+      <button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
+    <div id="acctform"></div>
+    <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
+  }
+  function acctForm(acct) {
+    const f = $maybe("#acctform");
+    if (!f) return;
+    const isNew = !acct, u = acct || { name: "", role: "viewer", folders: [] };
+    f.innerHTML = `<div class="card" style="padding:16px;margin-top:12px"><h4 style="margin-top:0">${isNew ? "New account" : `Edit ${esc(u.name)}`}</h4>
+    <div class="grid2"><div class="field"><label>Name they sign in with</label><input id="acName" value="${esc(u.name)}" maxlength="40" autocomplete="off"></div>
+      <div class="field"><label>What they can do</label><select id="acRole"><option value="viewer" ${u.role === "viewer" ? "selected" : ""}>Look at everything, change nothing</option>
+        <option value="editor" ${u.role === "editor" ? "selected" : ""}>Look and file (Review, moves, renames, playlists)</option></select></div></div>
+    <div class="field"><label>Folders (leave empty for all)</label><textarea id="acFolders" rows="2" placeholder="Photos/Family&#10;Documents/Shared">${esc(u.folders.join("\n"))}</textarea>
+      <div class="small muted">One per line. With folders, they can only search, browse and open files inside them.</div></div>
+    <div class="field"><label>${isNew ? "Password" : "New password (leave empty to keep it)"}</label><input id="acPw" type="password" autocomplete="new-password" maxlength="128">
+      <div class="small muted">At least 12 characters. Give it to them in person or in a password manager; they can change it after signing in.</div></div>
+    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in)</label>`}
+    <div class="row" style="margin-top:12px">${isNew ? "" : `<button class="sm" data-act="acctDelete" data-id="${u.id}">Delete account</button>`}
+      <span class="right row"><button class="sm" data-act="acctCancel">Cancel</button><button class="primary sm" data-act="acctSave" data-id="${isNew ? "" : u.id}">${isNew ? "Make account" : "Save"}</button></span></div></div>`;
+    $("#acName").focus();
+  }
+  async function acctReload() {
+    S.accts = await api("/api/accounts");
+    const b = $("#acctbox");
+    if (b) b.outerHTML = accountsHTML();
+  }
+  function linksHTML(list, compact) {
+    const live = list.filter((x) => x.live), old = list.filter((x) => !x.live);
+    const row = (x) => `<div class="it"><div class="tn">${icon(x.is_dir ? "folder" : "link")}</div><div class="grow"><div class="name">${esc(x.path.split("/").pop())}${x.note ? ` <span class="muted small">· ${esc(x.note)}</span>` : ""}</div>
+    <div class="path">${x.live ? x.expires_at ? `until ${fmtDate(x.expires_at)}` : "no end date" : x.revoked_at ? `turned off ${fmtDate(x.revoked_at)}` : `ended ${fmtDate(x.expires_at)}`}
+      · opened ${x.views} time${x.views === 1 ? "" : "s"}${x.download ? "" : " · view only"}${x.created_by ? ` · by ${esc(x.created_by)}` : ""}${compact ? "" : ` · <code>${esc(x.path)}</code>`}</div></div>
+    ${x.live ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button><button class="sm" data-act="linkEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
+    return `<div id="linkbox">${compact ? "" : `<p class="small muted">Links that open one file or folder without signing in. Make one from a file's details (Share) or from a folder in Browse. Anyone with the link can see what it points to until it ends.</p>`}
+    ${live.length ? `<div class="list">${live.map(row).join("")}</div>` : `<div class="muted small">${compact ? "" : "No links yet."}</div>`}
+    ${old.length && !compact ? `<details style="margin-top:10px"><summary class="small muted">${old.length} ended</summary><div class="list">${old.slice(0, 50).map(row).join("")}</div></details>` : ""}</div>`;
+  }
+  function shareDialog(target) {
+    const bg = document.createElement("div");
+    bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Share ${esc(target.label)}</h3>
+    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. You can turn it off any time in Settings → People &amp; sharing.</p>
+    <div class="grid2"><div class="field"><label>Link works for</label><select id="shDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option>${accounts_owner() ? `<option value="">No end date</option>` : ""}</select></div>
+      <div class="field"><label>They can</label><select id="shDl"><option value="1">View and download</option><option value="0">View only</option></select></div></div>
+    <div class="field"><label>Note for them (optional)</label><input id="shNote" maxlength="200" placeholder="Receipts for the driveway job"></div>
+    <div id="shOut"></div>
+    <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Close</button><button class="primary" data-act="shMake">Make link</button></div></div>`;
+    S.shTarget = target;
+    document.body.appendChild(bg);
+  }
+  var accounts_owner = () => !S.cfg.me || S.cfg.me.owner;
+  var canShare = () => !S.cfg.me || S.cfg.me.owner || S.cfg.me.role === "editor" && !S.cfg.me.folders.length;
+  function offsiteHTML() {
+    const o = S.off || {}, k = V("offsite_kind") || "", st = o.status;
+    const sec = (key, lbl, ph) => `<div class="field"><label>${lbl}</label><input type="password" data-k="${key}" autocomplete="off" placeholder="${V(key).set ? "Saved. Leave blank to keep it" : ph}"></div>`;
+    const txt = (key, lbl, ph, extra = "") => `<div class="field"><label>${lbl}</label><input data-k="${key}" value="${esc(V(key) ?? "")}" placeholder="${ph}" ${extra}></div>`;
+    return `<div id="offbox"><p class="small muted">Also send each night's backup somewhere that isn't this NAS, so a fire, theft or a failed array doesn't take the backups with it. Everything is encrypted with your passphrase before it leaves, so the storage company can't read it.</p>
+    ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${new Date(st.at).toLocaleString()}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}
+    <div class="field"><label>Send backups to</label><select data-k="offsite_kind" data-act="offKind"><option value="" ${!k ? "selected" : ""}>Nowhere (off)</option>
+      <option value="s3" ${k === "s3" ? "selected" : ""}>${esc(o.kinds ? o.kinds.s3 : "S3")}</option><option value="sftp" ${k === "sftp" ? "selected" : ""}>${esc(o.kinds ? o.kinds.sftp : "SFTP")}</option></select></div>
+    <div ${k === "s3" ? "" : "hidden"} id="offS3"><div class="grid2">${txt("offsite_endpoint", "Endpoint", "s3.us-west-004.backblazeb2.com")}${txt("offsite_region", "Region (if it asks)", "us-west-004")}</div>
+      <div class="grid2">${txt("offsite_bucket", "Bucket", "my-onenas-backups")}${txt("offsite_path", "Folder in the bucket", "onenas")}</div>
+      <div class="grid2">${txt("offsite_key_id", "Key ID", "keyID / access key", 'autocomplete="off"')}${sec("offsite_secret", "Secret key", "applicationKey / secret")}</div>
+      <p class="small muted">Make a bucket just for this, and a key that can only reach that bucket.</p></div>
+    <div ${k === "sftp" ? "" : "hidden"} id="offSftp"><div class="grid2">${txt("offsite_host", "Computer or NAS", "parents-nas.tailnet.ts.net")}${txt("offsite_port", "Port", "22")}</div>
+      <div class="grid2">${txt("offsite_user", "User name", "backup")}${k === "sftp" ? sec("offsite_secret", "Password", "its SFTP password") : ""}</div>
+      ${txt("offsite_path", "Folder there", "onenas-backups")}<p class="small muted">Another NAS at a friend's or family member's house works well, reached over Tailscale.</p></div>
+    <div ${k ? "" : "hidden"} id="offCommon"><div class="grid2">${sec("offsite_passphrase", "Encryption passphrase (10+ characters)", "Keep it in your password manager")}${txt("offsite_keep", "Copies to keep there", "14", 'type="number" min="1" max="365"')}</div>
+      <div class="card note small">Without the passphrase, the copies can't be opened, by anyone, you included. Save it in your password manager now.</div></div>
+    <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="wzSave">Save</button>${o.configured ? `<button class="sm" data-act="offTest">Test it</button><button class="sm" data-act="offSend">Send the newest backup now</button>` : ""}</div></div>`;
+  }
+  var CFG_LABEL = { settings: "Settings", rules: "Filing rules", saved_searches: "Saved searches", properties: "Properties", playlists: "Playlists", review_views: "Review views", play_positions: "Places in audiobooks and podcasts" };
+  var browserPrefs = () => {
+    const o = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith("onenas.")) o[k] = localStorage.getItem(k) ?? "";
+      }
+    } catch {
+    }
+    return o;
+  };
+  async function cfgPreview() {
+    const box = $("#cfgPlan"), c = S.cfgFile;
+    if (!box || !c) return;
+    const body = { file: c.text, replace: c.replace, passphrase: c.phrase || void 0 };
+    let p;
+    try {
+      p = await api("/api/config-backup/preview", { method: "POST", body });
+    } catch (e) {
+      box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(errText(e))}</div>`;
+      if (c.phrase) {
+        c.phrase = "";
+      }
+      return;
+    }
+    c.plan = p;
+    const row = (k, v) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? (v.change ?? []).length ? `${v.change?.length} will change` : "same as now" : "none chosen (defaults)") + ((v.skipped ?? []).length ? `, ${v.skipped?.length} not used here` : "") : v.add !== void 0 ? v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here" : c.replace ? "replace what's here" : "added if missing"}</td></tr>` : "";
+    box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
+    <div class="small muted">${esc(c.name)} · made ${p.made ? new Date(p.made).toLocaleString() : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
+    <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map((k) => row(k, p[k])).join("")}
+      ${p.browser ? `<tr><td>Look and feel</td><td></td><td class="muted">this browser</td></tr>` : ""}</table>
+    ${p.files_found.of ? `<div class="small muted">${p.files_found.found} of ${p.files_found.of} songs in playlists and audiobooks are on this NAS; the rest are skipped.</div>` : ""}
+    ${p.has_secrets ? p.secrets_opened ? `<div class="small" style="margin-top:8px">🔓 Passwords and keys will be loaded too.</div>` : `<div class="field" style="margin-top:10px"><label>This file has passwords and keys. Its passphrase, to load them too (optional):</label><div class="row"><input id="cfgOpen" type="password" maxlength="256"><button class="sm" data-act="cfgUnlock">Unlock</button></div></div>` : ""}
+    <div class="row wrap" style="margin-top:10px"><label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="merge" ${c.replace ? "" : "checked"}> Add what's missing, keep what's here</label>
+      <label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="replace" ${c.replace ? "checked" : ""}> Replace rules, searches, properties and playlists with the file's</label></div>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="sm" data-act="cfgCancel">Cancel</button><button class="primary sm" data-act="cfgLoad">Load it</button></div></div>`;
+  }
+  async function tfConfirm() {
+    try {
+      const r = await api("/api/security/2fa/confirm", { method: "POST", body: { code: $("#tfcode").value } });
+      $maybe(".modal-bg")?.remove();
+      showCodes(r.recovery_codes);
+      toast("Two-step sign-in is on");
+      secReload();
+      actReload();
+    } catch (e) {
+      $("#tferr").textContent = errText(e);
+    }
+  }
+  var actions10 = {
+    wzGo: (el) => go(parseHash().route, {}, el.dataset.to),
+    wzSaveQuiet: async () => {
+      const vals = wzCollect();
+      if (Object.keys(vals).length) S.st = await api("/api/settings", { method: "PUT", body: vals });
+    },
+    wzSave: (el) => guard(async () => {
+      const vals = wzCollect();
+      const p0 = $maybe("#pw0")?.value || "", p1 = $maybe("#pw1")?.value || "", p2 = $maybe("#pw2")?.value || "";
+      if (p1 && p1 !== p2) throw new Error("The new passwords don't match");
+      if (p1 && !p0) throw new Error("Enter your current password to change it");
+      if (Object.keys(vals).length) S.st = await api("/api/settings", { method: "PUT", body: vals });
+      if (p1) {
+        await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } });
+        ["#pw0", "#pw1", "#pw2"].forEach((k) => {
+          $(k).value = "";
+        });
+        toast("Password changed. Other browsers are signed out.", 4e3);
+      }
+      S.cfg = await api("/api/config");
+      renderNav(parseHash().route);
+      toast("Saved");
+      if (el.dataset.next) go(parseHash().route, {}, el.dataset.next);
+      else viewSettings({}, S.step);
+    }),
+    wzFinish: () => guard(async () => {
+      await api("/api/setup/complete", { method: "POST" });
+      S.cfg = await api("/api/config");
+      toast("Scanning started");
+      go("status");
+    }),
+    signOut: () => guard(async () => {
+      await api("/api/logout", { method: "POST" });
+      location.href = "/login";
+    }),
+    pwChange: () => guard(async () => {
+      const p0 = $("#pw0").value, p1 = $("#pw1").value, p2 = $("#pw2").value;
+      if (!p0) throw new Error("Enter your current password");
+      if (!p1) throw new Error("Enter a new password");
+      if (p1 !== p2) throw new Error("The new passwords don't match");
+      await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } });
+      ["#pw0", "#pw1", "#pw2"].forEach((k) => {
+        $(k).value = "";
+      });
+      toast("Password changed. Other browsers are signed out.", 4e3);
+    }),
+    rsSend: () => guard(async () => {
+      const email = $("#rsEmail").value.trim();
+      if (!email) {
+        $("#rsEmail").focus();
+        return;
+      }
+      const pw = askPassword("Set the recovery email");
+      if (!pw) return;
+      const r = await api("/api/reset/email", { method: "POST", body: { email, password: pw } });
+      await rsReload();
+      $("#rsConfirm").hidden = false;
+      $("#rsCode").focus();
+      toast(`Code sent to ${r.sent_to}. Check spam if it isn't there in a minute.`, 4500);
+    }),
+    rsConfirm: () => guard(async () => {
+      const r = await api("/api/reset/email/confirm", { method: "POST", body: { code: $("#rsCode").value } });
+      toast(`Password reset by email is on, to ${r.email}`, 4e3);
+      rsReload();
+    }),
+    rsRemove: () => guard(async () => {
+      const pw = askPassword("Turn off password reset by email");
+      if (!pw) return;
+      await api("/api/reset/email/remove", { method: "POST", body: { password: pw } });
+      toast("Password reset by email is off");
+      rsReload();
+    }),
+    myPw: () => guard(async () => {
+      if ($("#mp1").value !== $("#mp2").value) throw new Error("The new passwords don't match");
+      await api("/api/me/password", { method: "POST", body: { current_password: $("#mp0").value, password: $("#mp1").value } });
+      ["#mp0", "#mp1", "#mp2"].forEach((k) => {
+        $(k).value = "";
+      });
+      toast("Password changed. Your other browsers are signed out.", 4e3);
+    }),
+    folderMenu: (el, e) => {
+      e.stopPropagation();
+      document.querySelector(".popmenu")?.remove();
+      const p = el.dataset.path, lk = !!el.dataset.locked, m = document.createElement("div");
+      m.className = "popmenu card";
+      m.innerHTML = [
+        lk ? "" : `<button data-act="fsRenameFolder" data-path="${esc(p)}">Rename</button>`,
+        lk ? "" : `<button data-act="fsMoveFolder" data-path="${esc(p)}">Move to…</button>`,
+        lk || !canShare() ? "" : `<button data-act="shareFolder" data-path="${esc(p)}">Share</button>`,
+        lk ? "" : `<button data-act="askHere" data-path="${esc(p)}">Ask about it</button>`,
+        meRole() === "owner" ? lk ? `<button data-act="unlockFolder" data-path="${esc(p)}">Stop locking</button>` : `<button data-act="lockFolder" data-path="${esc(p)}">Lock folder…</button>` : "",
+        lk ? "" : `<button data-act="fsTrashFolder" data-path="${esc(p)}">Delete</button>`
+      ].join("");
+      const b = el.getBoundingClientRect();
+      m.style.cssText = `position:fixed;top:${b.bottom + 4}px;left:${Math.min(b.left, innerWidth - 200)}px;z-index:60`;
+      document.body.appendChild(m);
+      setTimeout(() => addEventListener("click", () => m.remove(), { once: true }), 0);
+    },
+    shareItem: (el) => shareDialog({ item_id: Number(el.dataset.id), label: el.dataset.name ?? "this file" }),
+    shareFolder: (el) => {
+      const path = el.dataset.path ?? "";
+      shareDialog({ path, label: path.split("/").pop() || path });
+    },
+    shMake: () => guard(async () => {
+      const t = need(S.shTarget, "The share"), d = $("#shDays").value;
+      const r = await api("/api/shares", { method: "POST", body: { ...t.item_id ? { item_id: t.item_id } : { path: t.path }, days: d ? Number(d) : null, download: $("#shDl").value === "1", note: $("#shNote").value } });
+      $("#shOut").innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
+      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${new Date(r.expires_at).toLocaleString()}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network: set OneNAS's public address in Settings → Connections if you have one." : ""}</div></div>`;
+      $maybe('[data-act="shMake"]')?.remove();
+      if (r.url && navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {
+      });
+    }),
+    linkEnd: (el) => guard(async () => {
+      if (!confirm("Turn off this link? It stops working right away.")) return;
+      await api(`/api/shares/${el.dataset.id}/end`, { method: "POST" });
+      S.links = await api("/api/shares");
+      const b = $maybe("#linkbox");
+      if (b) b.outerHTML = linksHTML(S.links, false);
+      toast("Link turned off");
+    }),
+    pkAdd: () => guard(async () => {
+      if (!window.PublicKeyCredential) throw new Error("This browser can't make passkeys");
+      const pw = askPassword("Add a passkey");
+      if (!pw) return;
+      const st = await api("/api/passkeys/register/start", { method: "POST", body: { password: pw } }), o = st.options;
+      const publicKey = {
+        ...o,
+        challenge: unb64u(o.challenge),
+        user: { ...o.user, id: unb64u(o.user.id) },
+        excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: unb64u(c.id) }))
+      };
+      const cred = await navigator.credentials.create({ publicKey });
+      if (!cred) return;
+      await api("/api/passkeys/register/finish", { method: "POST", body: { handle: st.handle, credential: credJSON(cred) } });
+      toast("Passkey added. Next time, choose “Sign in with a passkey”.");
+      pkReload();
+    }),
+    pkRemove: (el) => guard(async () => {
+      if (!confirm("Remove this passkey? You can still sign in with your password.")) return;
+      await api(`/api/passkeys/${el.dataset.id}`, { method: "DELETE" });
+      pkReload();
+    }),
+    acctNew: () => acctForm(null),
+    acctEdit: (el) => acctForm(S.accts.find((u) => u.id === Number(el.dataset.id))),
+    acctCancel: () => {
+      $("#acctform").innerHTML = "";
+    },
+    acctSave: (el) => guard(async () => {
+      const body = { name: $("#acName").value.trim(), role: $("#acRole").value, folders: $("#acFolders").value };
+      if ($("#acPw").value) body.password = $("#acPw").value;
+      if ($maybe("#acOff")) body.disabled = $("#acOff").checked;
+      if (el.dataset.id) await api(`/api/accounts/${el.dataset.id}`, { method: "PUT", body });
+      else await api("/api/accounts", { method: "POST", body });
+      toast(el.dataset.id ? "Saved. They'll sign in again if their rights changed." : `Account made. ${body.name} signs in with their name and password.`, 4e3);
+      acctReload();
+    }),
+    acctDelete: (el) => guard(async () => {
+      if (!confirm("Delete this account? They're signed out everywhere. Their share links keep working until they end.")) return;
+      await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" });
+      acctReload();
+    }),
+    offTest: () => guard(async () => {
+      toast("Testing…", 1500);
+      await api("/api/offsite/test", { method: "POST" });
+      toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted.");
+    }),
+    offSend: () => guard(async () => {
+      await api("/api/offsite/send", { method: "POST" });
+      toast("Sending. This page shows how it went when it's done.", 3500);
+    }),
+    cfgExport: () => guard(async () => {
+      const body = { browser: browserPrefs() };
+      if ($("#cfgSecrets").checked) {
+        const p1 = $("#cfgP1").value, p2 = $("#cfgP2").value;
+        if (p1.length < 8) {
+          toast("Use a passphrase of at least 8 characters");
+          $("#cfgP1").focus();
+          return;
+        }
+        if (p1 !== p2) {
+          toast("The passphrases don't match");
+          $("#cfgP2").focus();
+          return;
+        }
+        const pw = askPassword("Include passwords and keys in the file");
+        if (!pw) return;
+        Object.assign(body, { passphrase: p1, password: pw });
+      }
+      const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!r.ok) {
+        let m = "Couldn't make the file";
+        try {
+          m = (await r.json()).detail || m;
+        } catch {
+        }
+        throw new Error(m);
+      }
+      const blob = await r.blob(), a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "onenas-settings.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5e3);
+      $("#cfgP1").value = $("#cfgP2").value = "";
+      toast(body.passphrase ? "Downloaded. Keep the passphrase with it, somewhere else." : "Downloaded");
+    }),
+    cfgPick: () => $("#cfgFile").click(),
+    cfgUnlock: () => {
+      if (!S.cfgFile) return;
+      S.cfgFile.phrase = $("#cfgOpen").value;
+      cfgPreview();
+    },
+    cfgCancel: () => {
+      S.cfgFile = null;
+      $("#cfgPlan").innerHTML = "";
+    },
+    cfgLoad: () => guard(async () => {
+      const c = S.cfgFile;
+      if (!c) return;
+      if (c.replace && !confirm("Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?")) return;
+      const pw = askPassword("Load this settings file");
+      if (!pw) return;
+      const r = await api("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || void 0, password: pw } });
+      if (r.browser) for (const [k, v] of Object.entries(r.browser)) {
+        try {
+          if (k.startsWith("onenas.")) localStorage.setItem(k, v);
+        } catch {
+        }
+      }
+      S.cfgFile = null;
+      toast("Settings loaded");
+      setTimeout(() => location.reload(), 700);
+    }),
+    tfStart: () => guard(async () => {
+      const pw = askPassword("Turn on two-step sign-in");
+      if (!pw) return;
+      const r = await api("/api/security/2fa/start", { method: "POST", body: { password: pw } });
+      const bg = document.createElement("div");
+      bg.className = "modal-bg";
+      bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
+      <div class="qr">${r.qr || ""}</div>
+      <p class="small muted">Can't scan? Add an account by hand with this key: <code class="selectable">${esc(r.secret.replace(/(.{4})/g, "$1 ").trim())}</code></p>
+      <div class="field"><label>Then type the 6-digit code it shows</label><input id="tfcode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="letter-spacing:.2em;font-size:18px"></div>
+      <div class="err small" id="tferr"></div>
+      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Cancel</button><button class="primary" data-act="tfConfirm">Turn on</button></div></div>`;
+      document.body.appendChild(bg);
+      $("#tfcode").focus();
+      $("#tfcode").onkeydown = (e) => {
+        if (e.key === "Enter") tfConfirm();
+      };
+    }),
+    tfConfirm: () => tfConfirm(),
+    tfRecovery: () => guard(async () => {
+      const pw = askPassword("Make new recovery codes? The old ones stop working.");
+      if (!pw) return;
+      const r = await api("/api/security/2fa/recovery", { method: "POST", body: { password: pw } });
+      showCodes(r.recovery_codes);
+      secReload();
+      actReload();
+    }),
+    tfOff: () => guard(async () => {
+      const pw = askPassword("Turn off two-step sign-in? Signing in will need only your password.");
+      if (!pw) return;
+      await api("/api/security/2fa/disable", { method: "POST", body: { password: pw } });
+      toast("Two-step sign-in is off");
+      secReload();
+      actReload();
+    }),
+    sesEnd: (el) => guard(async () => {
+      await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" });
+      toast("Signed out");
+      secReload();
+      actReload();
+    }),
+    sesOthers: () => guard(async () => {
+      if (!confirm("Sign out every other browser and phone? They'll need the password again.")) return;
+      const r = await api("/api/security/sessions/others/end", { method: "POST" });
+      toast(`Signed out ${r.ended}`);
+      secReload();
+      actReload();
+    }),
+    actMore: () => guard(async () => {
+      S.act.offset += 100;
+      await actReload(true);
+    }),
+    actFails: () => guard(async () => {
+      S.act.kind = "signin_failed";
+      S.act.offset = 0;
+      await actReload();
+    })
+  };
+
   // src/preview.ts
   async function openPreview(id) {
     const it = await api("/api/items/" + id);
@@ -2302,14 +2370,14 @@ Type your OneNAS password:`);
     else if (it.kind === "audio") media = `<div class="audiopv"><img src="/api/thumb/${it.id}?size=large" alt="" onerror="this.remove()"><audio controls preload="none" src="${file}"></audio></div>`;
     else if (it.kind === "video") media = `<img src="/api/thumb/${it.id}?size=large" alt="" data-fallback="${esc(ext.slice(1))}">`;
     else if ((S.cfg.thumb_exts || []).includes(ext)) media = `<img src="/api/thumb/${it.id}?size=large" alt="" data-fallback="${esc(ext.slice(1))}">`;
-    const text = !media && it.text_preview ? `<pre>${esc(it.text_preview)}${it.text_len > 8e3 ? "\n…" : ""}</pre>` : "";
+    const text = !media && it.text_preview ? `<pre>${esc(it.text_preview)}${(it.text_len ?? 0) > 8e3 ? "\n…" : ""}</pre>` : "";
     pv.innerHTML = `<header><div class="t">${esc(it.name)}</div><button class="ghost" data-act="closePv" aria-label="Close">${icon("x")}</button></header>
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <div class="actions">
         <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.amount || /receipt|invoice|order/i.test(`${it.doc_type || ""} ${it.title || ""}`)) ? `<button data-act="invFrom" data-id="${it.id}">${icon("box")} Add to inventory</button>` : ""}
         ${it.kind === "pdf" || it.kind === "image" ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
-        ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state) ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
+        ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
       ${it.ocr_state === "queued" ? `<div class="note small">Making this a searchable PDF… (a minute or two)</div>` : ""}
       ${it.ocr_state === "failed" ? `<div class="note small err">Couldn't make it searchable: ${esc(it.ocr_error || "")}</div>` : ""}
@@ -2329,31 +2397,32 @@ Type your OneNAS password:`);
       ${it.suggestion ? `<div class="note small">Suggested move to <b>${esc(it.suggestion.to_path)}</b>, waiting in <a href="#/review">Review</a>.</div>` : ""}
       <div class="kv">
         <div>Location</div><div>${esc(it.path)}</div>
-        <div>Type</div><div>${esc(KIND_LABEL[it.kind] || it.kind || "")} ${esc(ext)}</div>
+        <div>Type</div><div>${esc(KIND_LABEL[it.kind ?? ""] || it.kind || "")} ${esc(ext)}</div>
         <div>Size</div><div>${fmtBytes(it.size)}</div>
         <div>Modified</div><div>${it.mtime ? new Date(it.mtime).toLocaleString() : ""}</div>
         ${cameraRows(it.meta)}${detailRows(it.meta)}
         <div>Status</div><div>${esc(it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
       </div>
       ${it.copies && it.copies.length ? `<h3>Identical copies (${it.copies.length})</h3>${it.copies.map((c) => `<div class="small"><a href="javascript:void 0" data-act="open" data-id="${c.id}">${esc(c.path)}</a></div>`).join("")}` : ""}
-      ${media && it.text_preview ? `<h3>Extracted text</h3><pre>${esc(it.text_preview)}${it.text_len > 8e3 ? "\n…" : ""}</pre>` : ""}
+      ${media && it.text_preview ? `<h3>Extracted text</h3><pre>${esc(it.text_preview)}${(it.text_len ?? 0) > 8e3 ? "\n…" : ""}</pre>` : ""}
     </div>`;
     pv.classList.add("open");
     pv.setAttribute("aria-hidden", "false");
-    $("#pvcat").onchange = (e) => saveItem({ category: e.target.value });
-    $$("[data-d]", pv).forEach((el) => el.onchange = () => saveItem({ [el.dataset.d]: el.value.trim() }));
+    $("#pvcat").onchange = (e) => saveItem({ category: tgt(e).value });
+    $$("[data-d]", pv).forEach((el) => el.onchange = () => saveItem({ [el.dataset.d ?? ""]: el.value.trim() }));
     const sum = $("#pvsum");
-    if (sum) sum.onchange = (e) => saveItem({ summary: e.target.value });
+    if (sum) sum.onchange = (e) => saveItem({ summary: tgt(e).value });
     $("#pvtag").onkeydown = (e) => {
-      if (e.key === "Enter" && e.target.value.trim()) {
+      const v = tgt(e).value.trim();
+      if (e.key === "Enter" && v) {
         e.preventDefault();
-        saveItem({ tags: [...S.current.tags || [], e.target.value.trim()] }, true);
+        saveItem({ tags: [...S.current?.tags || [], v] }, true);
       }
     };
   }
-  async function saveItem(patch, reopen) {
+  async function saveItem(patch, reopen = false) {
     await guard(async () => {
-      const it = await api("/api/items/" + S.current.id, { method: "PATCH", body: patch });
+      const it = await api("/api/items/" + need(S.current).id, { method: "PATCH", body: patch });
       S.current = it;
       toast("Saved");
       const old = S.byId.get(it.id);
@@ -2376,18 +2445,18 @@ Type your OneNAS password:`);
   }
   var actions11 = {
     searchable: () => guard(async () => {
-      await api(`/api/items/${S.current.id}/searchable`, { method: "POST" });
+      await api(`/api/items/${need(S.current).id}/searchable`, { method: "POST" });
       toast("Queued: it'll be a searchable PDF in a minute or two.");
-      openPreview(S.current.id);
+      openPreview(need(S.current).id);
     }),
     restoreOrig: (el) => guard(async () => {
       if (!confirm("Put the original file back? The searchable copy moves to _to_delete.")) return;
       await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" });
       toast("Original restored");
-      openPreview(S.current.id);
+      openPreview(need(S.current).id);
     }),
     open: (el) => guard(() => openPreview(Number(el.dataset.id))),
-    rmTag: (el) => saveItem({ tags: (S.current.tags || []).filter((t) => t !== el.dataset.v) }, true)
+    rmTag: (el) => saveItem({ tags: (S.current?.tags || []).filter((t) => t !== el.dataset.v) }, true)
   };
 
   // src/inventory.ts
@@ -2412,14 +2481,14 @@ Type your OneNAS password:`);
       S.invDraft = null;
     }
   }
-  function invForm(it) {
-    const f = $("#invform");
+  function invForm(item) {
+    const f = $maybe("#invform");
     if (!f) return;
-    it = it || {};
+    const it = item || {};
     const v = (k) => esc(it[k] ?? "");
     f.innerHTML = `<div class="card" style="padding:16px;margin-bottom:14px"><h4 style="margin-top:0">${it.id ? `Edit ${esc(it.name)}` : "Add to the inventory"}</h4>
     <div class="grid2"><div class="field"><label>What it is</label><input id="ivName" value="${v("name")}" maxlength="200"></div>
-      <div class="field"><label>Category</label><select id="ivCat">${S.inv.categories.map((c) => `<option ${it.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
+      <div class="field"><label>Category</label><select id="ivCat">${(S.inv?.categories ?? []).map((c) => `<option ${it.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
     <div class="grid2"><div class="field"><label>Brand or store</label><input id="ivBrand" value="${v("brand")}"></div><div class="field"><label>Model</label><input id="ivModel" value="${v("model")}"></div></div>
     <div class="grid2"><div class="field"><label>Serial number</label><input id="ivSerial" value="${v("serial")}"></div><div class="field"><label>Room</label><input id="ivRoom" value="${v("room")}" placeholder="Garage, office…"></div></div>
     <div class="grid2"><div class="field"><label>Bought</label><input id="ivBought" type="date" value="${v("purchased")}"></div><div class="field"><label>Price</label><input id="ivPrice" inputmode="decimal" value="${v("price")}"></div></div>
@@ -2433,13 +2502,13 @@ Type your OneNAS password:`);
   }
   var actions12 = {
     invNew: () => invForm(null),
-    invEdit: (el) => invForm(S.inv.items.find((i) => i.id === Number(el.dataset.id))),
+    invEdit: (el) => invForm(S.inv?.items.find((i) => i.id === Number(el.dataset.id))),
     invCancel: () => {
       $("#invform").innerHTML = "";
     },
     ivUnlink: (el) => {
       S.ivFiles = S.ivFiles.filter((i) => i !== Number(el.dataset.id));
-      el.closest(".chip").remove();
+      el.closest(".chip")?.remove();
     },
     ivFindGo: () => guard(async () => {
       const q = $("#ivFind").value.trim();
@@ -2501,18 +2570,18 @@ Type your OneNAS password:`);
   }
   var actions13 = {
     simPick: (el) => {
-      const g = S.sim[Number(el.dataset.g)];
+      const g = need(S.sim?.[Number(el.dataset.g)]);
       g.best = Number(el.value);
-      el.closest(".simrow").querySelectorAll(".simph").forEach((x) => x.classList.toggle("best", x.querySelector("input").checked));
+      el.closest(".simrow")?.querySelectorAll(".simph").forEach((x) => x.classList.toggle("best", !!x.querySelector("input")?.checked));
     },
     simKeep: (el) => guard(async () => {
-      const g = S.sim[Number(el.dataset.g)], rm = g.photos.map((p) => p.id).filter((i) => i !== g.best);
+      const g = need(S.sim?.[Number(el.dataset.g)]), rm = g.photos.map((p) => p.id).filter((i) => i !== g.best);
       const r = await api("/api/similar/keep", { method: "POST", body: { keep: g.best, remove: rm } });
       toast(`Kept one; ${r.trashed} in the Trash`);
-      el.closest(".simg").remove();
+      el.closest(".simg")?.remove();
     }),
     simSkip: (el) => {
-      el.closest(".simg").remove();
+      el.closest(".simg")?.remove();
     }
   };
 
@@ -2522,23 +2591,24 @@ Type your OneNAS password:`);
   var rvTabs = (tab, n) => `<div class="tabs rvtabs"><a href="javascript:void 0" data-act="rvTab" data-v="queue" class="${tab === "queue" ? "on" : ""}">Waiting${n != null ? ` <span class="badge">${n.toLocaleString()}</span>` : ""}</a><a href="javascript:void 0" data-act="rvTab" data-v="history" class="${tab === "history" ? "on" : ""}">History</a></div>`;
   var RV_STATUS = { approved: "Approved", rejected: "Rejected", failed: "Failed" };
   async function viewReviewHistory() {
-    S.rvh = S.rvh || { status: "", q: "", rows: [], offset: 0 };
-    if (!S.rvh.offset || !S.rvh.sel) S.rvh.sel = /* @__PURE__ */ new Set();
-    const d = await api(`/api/suggestions/history?status=${S.rvh.status}&q=${encodeURIComponent(S.rvh.q || "")}&limit=100&offset=${S.rvh.offset}`);
-    S.rvh.rows = S.rvh.offset ? S.rvh.rows.concat(d.rows) : d.rows;
-    S.rvh.total = d.total;
+    var _a;
+    const h = (_a = S).rvh ?? (_a.rvh = { status: "", q: "", rows: [], offset: 0 });
+    const sel = !h.offset || !h.sel ? h.sel = /* @__PURE__ */ new Set() : h.sel;
+    const d = await api(`/api/suggestions/history?status=${h.status}&q=${encodeURIComponent(h.q || "")}&limit=100&offset=${h.offset}`);
+    h.rows = h.offset ? h.rows.concat(d.rows) : d.rows;
+    h.total = d.total;
     const c = d.counts, all = Object.values(c).reduce((t, n) => t + n, 0);
-    const undoable = S.rvh.rows.filter((r) => r.can_undo), filtered = S.rvh.status || S.rvh.q;
+    const undoable = h.rows.filter((r) => r.can_undo), filtered = h.status || h.q;
     view().innerHTML = `<h2>Review</h2>${rvTabs("history", S.pending)}
-    <div class="toolbar"><label class="small">Show <select data-act="rvhStatus">${[["", `All (${all.toLocaleString()})`], ["approved", `Approved (${(c.approved || 0).toLocaleString()})`], ["rejected", `Rejected (${(c.rejected || 0).toLocaleString()})`], ["failed", `Failed (${(c.failed || 0).toLocaleString()})`]].map(([v, l]) => `<option value="${v}" ${v === S.rvh.status ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      <input type="search" class="rvhq" data-act="rvhQ" placeholder="Filter by folder or name" value="${esc(S.rvh.q || "")}" aria-label="Filter History by folder or name">
+    <div class="toolbar"><label class="small">Show <select data-act="rvhStatus">${[["", `All (${all.toLocaleString()})`], ["approved", `Approved (${(c.approved || 0).toLocaleString()})`], ["rejected", `Rejected (${(c.rejected || 0).toLocaleString()})`], ["failed", `Failed (${(c.failed || 0).toLocaleString()})`]].map(([v, l]) => `<option value="${v}" ${v === h.status ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <input type="search" class="rvhq" data-act="rvhQ" placeholder="Filter by folder or name" value="${esc(h.q || "")}" aria-label="Filter History by folder or name">
       <span class="muted small">Undo an approval to move the file back; undo a rejection to see the suggestion again.</span></div>
-    ${undoable.length ? `<div class="rvbulk"><label class="small"><input type="checkbox" data-act="rvhAll" ${S.rvh.sel.size && undoable.every((r) => S.rvh.sel.has(r.id)) ? "checked" : ""}> Select all shown</label>
-      <button class="sm" data-act="rvhUndoSel" ${S.rvh.sel.size ? "" : "disabled"}>Undo selected${S.rvh.sel.size ? ` (${S.rvh.sel.size.toLocaleString()})` : ""}</button>
+    ${undoable.length ? `<div class="rvbulk"><label class="small"><input type="checkbox" data-act="rvhAll" ${sel.size && undoable.every((r) => sel.has(r.id)) ? "checked" : ""}> Select all shown</label>
+      <button class="sm" data-act="rvhUndoSel" ${sel.size ? "" : "disabled"}>Undo selected${sel.size ? ` (${sel.size.toLocaleString()})` : ""}</button>
       <button class="sm" data-act="rvhUndoAll">Undo all ${d.total.toLocaleString()}${filtered ? " matching" : ""}</button></div>` : ""}
-    <div class="list">${S.rvh.rows.length ? S.rvh.rows.map((s) => `
+    <div class="list">${h.rows.length ? h.rows.map((s) => `
       <div class="it" data-hid="${s.id}">
-        ${s.can_undo ? `<input type="checkbox" class="rvck" data-act="rvhPick" data-id="${s.id}" aria-label="Select" ${S.rvh.sel.has(s.id) ? "checked" : ""}>` : `<span class="rvck"></span>`}
+        ${s.can_undo ? `<input type="checkbox" class="rvck" data-act="rvhPick" data-id="${s.id}" aria-label="Select" ${sel.has(s.id) ? "checked" : ""}>` : `<span class="rvck"></span>`}
         <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext })}</div>
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc((s.status === "approved" && !s.undone_at ? s.to_path : s.from_path).split("/").pop())}</a></div>
           <div class="path"><span class="rvst ${s.status}">${RV_STATUS[s.status] || esc(s.status)}</span> ${s.decided_at ? new Date(s.decided_at).toLocaleString() : ""}${s.undone_at ? ` · <span class="muted">moved back ${new Date(s.undone_at).toLocaleString()}</span>` : ""}</div>
@@ -2549,26 +2619,28 @@ Type your OneNAS password:`);
     ${d.rows.length === 100 ? `<div class="toolbar"><button class="sm" data-act="rvhMore">Show more</button></div>` : ""}`;
   }
   function rvhBar() {
-    const b = $('[data-act="rvhUndoSel"]');
+    const b = $maybe('[data-act="rvhUndoSel"]');
     if (!b) return;
-    const n = S.rvh.sel.size;
+    const n = S.rvh?.sel?.size ?? 0;
     b.disabled = !n;
     b.textContent = `Undo selected${n ? ` (${n.toLocaleString()})` : ""}`;
   }
   function rvhBulk(body, n, rows) {
     return guard(async () => {
       if (!n) return;
-      const moves = rows ? rows.filter((r2) => r2.status === "approved" && !r2.undone_at).length : S.rvh.status === "approved" || !S.rvh.status ? -1 : 0;
+      const moves = rows ? rows.filter((r2) => r2.status === "approved" && !r2.undone_at).length : S.rvh?.status === "approved" || !S.rvh?.status ? -1 : 0;
       const what = `${n.toLocaleString()} decision${n === 1 ? "" : "s"}`;
       const msg = moves > 0 ? `Undo ${what}? ${moves.toLocaleString()} file${moves === 1 ? "" : "s"} will move back where ${moves === 1 ? "it was" : "they were"}, and everything goes back in Review.` : moves < 0 ? `Undo ${what}? Approved files move back where they were, and everything goes back in Review.` : `Put ${what} back in Review?`;
       if (!confirm(msg)) return;
       toast("Undoing…");
       const r = await api("/api/suggestions/undo", { method: "POST", body: JSON.stringify(body) });
-      toast(`${r.done.toLocaleString()} back in Review${r.moved_back ? `, ${r.moved_back.toLocaleString()} moved back` : ""}${r.skipped ? `. ${r.skipped.toLocaleString()} skipped (${r.why[0].reason})` : ""}.`);
+      toast(`${r.done.toLocaleString()} back in Review${r.moved_back ? `, ${r.moved_back.toLocaleString()} moved back` : ""}${r.skipped ? `. ${r.skipped.toLocaleString()} skipped (${r.why[0]?.reason ?? ""})` : ""}.`);
       S.pending = (S.pending || 0) + r.done;
       renderNav("review");
-      S.rvh.offset = 0;
-      S.rvh.sel = /* @__PURE__ */ new Set();
+      if (S.rvh) {
+        S.rvh.offset = 0;
+        S.rvh.sel = /* @__PURE__ */ new Set();
+      }
       viewReviewHistory();
     });
   }
@@ -2582,7 +2654,7 @@ Type your OneNAS password:`);
     const rule = /^Rule: /.test(s.reason || "");
     const facts = [s.correspondent, s.doc_type].filter(Boolean).map(esc).join(" · ");
     return `<div class="rvwhy"><span class="rvsrc ${rule ? "rule" : ""}">${rule ? "Rule" : "AI"}</span>
-    <span>${rule ? `Matched rule <a href="#/rules">${esc(s.reason.slice(6))}</a>` : esc(s.reason || "No reason given")}${!rule && facts ? ` <span class="muted">(${facts})</span>` : ""}</span>
+    <span>${rule ? `Matched rule <a href="#/rules">${esc((s.reason ?? "").slice(6))}</a>` : esc(s.reason || "No reason given")}${!rule && facts ? ` <span class="muted">(${facts})</span>` : ""}</span>
     <span class="rvconf ${s.confidence < 0.7 ? "low" : ""}">${(s.confidence * 100).toFixed(0)}% sure</span></div>`;
   }
   async function rvRulePrompt(id, folder, row, done) {
@@ -2592,7 +2664,7 @@ Type your OneNAS password:`);
       p = await api(`/api/suggestions/${id}/rule?folder=${encodeURIComponent(folder)}`);
     } catch (e) {
       if (done) row.remove();
-      else toast(e.message);
+      else toast(errText(e));
       return;
     }
     row.classList.add("rvlearn");
@@ -2602,7 +2674,6 @@ Type your OneNAS password:`);
     <div class="row"><button class="sm primary" data-act="rvMakeRule" data-id="${id}" data-folder="${esc(p.folder)}">Make a rule</button><button class="sm" data-act="rvLearnNo">${done ? "No thanks" : "Cancel"}</button></div>`;
   }
   async function viewReview() {
-    S.rv = { by: "to", min: 0, max: 1, kind: "", src: "", q: "", key: null, tab: "queue", ...S.rv || {} };
     if (S.rv.tab === "history") return viewReviewHistory();
     const q = rvQS();
     const [g, rows, views] = await Promise.all([
@@ -2626,7 +2697,7 @@ Type your OneNAS password:`);
     <div class="toolbar"><span class="muted small">${g.total.toLocaleString()} waiting${rvFiltered() ? ` · ${shown.toLocaleString()} match these filters` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
       ${shown ? `<button class="sm right" data-act="rvEverything">Approve all ${shown.toLocaleString()} shown</button>` : ""}</div>
     ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map((x) => `<tr class="${x.key === S.rv.key ? "on" : ""}">
-        <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key)}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
+        <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key ?? "")}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
         <td class="small">${x.n.toLocaleString()} file${x.n === 1 ? "" : "s"}<div class="muted">${Math.round(x.avg_conf * 100)}% sure</div></td>
         <td class="rvact"><div class="row" style="justify-content:flex-end"><button class="sm primary" data-act="rvGroup" data-v="approve" data-k="${esc(x.key)}" data-n="${x.n}">Approve ${x.n.toLocaleString()}</button><button class="sm" data-act="rvGroup" data-v="reject" data-k="${esc(x.key)}" data-n="${x.n}">Reject</button></div></td></tr>`).join("")}</table>
       ${g.groups.length >= 200 ? '<div class="muted small">Showing the 200 biggest groups.</div>' : ""}</div>` : ""}
@@ -2663,7 +2734,7 @@ Type your OneNAS password:`);
     S.dupes = Object.fromEntries(d.groups.map((g) => [g.hash, g]));
   }
   async function resolveGroup(hash) {
-    const g = S.dupes[hash];
+    const g = need(S.dupes[hash], "That set of copies");
     const keep = Number($(`input[name="k-${CSS.escape(hash)}"]:checked`).value);
     const res = await api("/api/duplicates/resolve", { method: "POST", body: { keep_id: keep, remove_ids: g.files.map((f) => f.id).filter((id) => id !== keep) } });
     $(`.dgroup[data-hash="${CSS.escape(hash)}"]`)?.remove();
@@ -2672,7 +2743,7 @@ Type your OneNAS password:`);
   async function viewRules() {
     const rows = await api("/api/rules");
     const desc = (r) => {
-      const what = r.match_type === "ext" ? `extension is ${esc(r.pattern)}` : `${{ any: "name, path or text", name: "name", path: "path", text: "text" }[r.field]} ${r.match_type === "regex" ? "matches" : "contains"} <b>${esc(r.pattern)}</b>`;
+      const what = r.match_type === "ext" ? `extension is ${esc(r.pattern)}` : `${{ any: "name, path or text", name: "name", path: "path", text: "text" }[r.field] ?? r.field} ${r.match_type === "regex" ? "matches" : "contains"} <b>${esc(r.pattern)}</b>`;
       const then = [r.set_category && `category <b>${esc(r.set_category)}</b>`, r.add_tags.length && `tags ${r.add_tags.map((t) => "#" + esc(t)).join(" ")}`, r.target_folder && `file into <b>${esc(r.target_folder)}</b>`].filter(Boolean).join(", ");
       return `If ${what} → ${then || "nothing"}`;
     };
@@ -2703,25 +2774,24 @@ Type your OneNAS password:`);
     document.body.appendChild(bg);
     const form = $("#rform");
     const body = () => {
-      const f = new FormData(form);
-      const o = Object.fromEntries(f);
-      o.add_tags = (o.add_tags || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const o = Object.fromEntries(new FormData(form));
+      o.add_tags = String(o.add_tags || "").split(",").map((s) => s.trim()).filter(Boolean);
       o.enabled = r.enabled ?? true;
       return o;
     };
     const test = debounce(async () => {
-      if (!form.pattern.value.trim()) return;
+      if (!form.elements.namedItem("pattern")?.value.trim()) return;
       try {
         const t = await api("/api/rules/test", { method: "POST", body: body() });
         $("#rtest").innerHTML = `Matches <b>${t.matched.toLocaleString()}</b> files${t.sample.length ? `<div class="sample">${t.sample.map((s) => esc(s.path)).join("<br>")}</div>` : ""}`;
       } catch (e) {
-        $("#rtest").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+        $("#rtest").innerHTML = `<span class="err">${esc(errText(e))}</span>`;
       }
     }, 400);
     form.oninput = test;
     test();
     bg.onclick = (e) => {
-      if (e.target === bg || e.target.dataset.m === "cancel") bg.remove();
+      if (e.target === bg || tgtEl(e).dataset.m === "cancel") bg.remove();
     };
     form.onsubmit = async (e) => {
       e.preventDefault();
@@ -2735,24 +2805,30 @@ Type your OneNAS password:`);
   }
   var actions14 = {
     addExclude: (el) => {
-      const t = $("#excl");
+      const t = $("#excl"), v = el.dataset.v ?? "";
       const cur = t.value.split(",").map((x) => x.trim()).filter(Boolean);
-      if (!cur.includes(el.dataset.v)) cur.push(el.dataset.v);
+      if (!cur.includes(v)) cur.push(v);
       t.value = cur.join(", ");
       el.remove();
     },
-    rvAll: () => $$(".rvck").forEach((c) => c.checked = true),
+    rvAll: () => $$(".rvck").forEach((c) => {
+      c.checked = true;
+    }),
     rvTab: (el) => {
-      S.rv.tab = el.dataset.v;
+      S.rv.tab = el.dataset.v === "history" ? "history" : "queue";
       if (S.rvh) S.rvh.offset = 0;
       viewReview();
     },
     rvhMore: () => {
-      S.rvh.offset += 100;
+      if (S.rvh) S.rvh.offset += 100;
       viewReviewHistory();
     },
-    rvhUndoSel: () => rvhBulk({ ids: [...S.rvh.sel] }, S.rvh.sel.size, S.rvh.rows.filter((r) => S.rvh.sel.has(r.id))),
-    rvhUndoAll: () => rvhBulk({ filter: { status: S.rvh.status, q: S.rvh.q || "" } }, S.rvh.total, null),
+    rvhUndoSel: () => {
+      const h = S.rvh, sel = h?.sel;
+      if (!h || !sel) return;
+      return rvhBulk({ ids: [...sel] }, sel.size, h.rows.filter((r) => sel.has(r.id)));
+    },
+    rvhUndoAll: () => S.rvh && rvhBulk({ filter: { status: S.rvh.status, q: S.rvh.q || "" } }, S.rvh.total, null),
     rvUndo: (el) => guard(async () => {
       const moved = el.dataset.moved === "1";
       if (moved && !confirm("Move this file back where it was and put the suggestion back in Review?")) return;
@@ -2760,15 +2836,16 @@ Type your OneNAS password:`);
       toast(r.result === "moved back and back in Review" ? "Moved back. It's waiting in Review again." : "It's waiting in Review again.");
       S.pending = (S.pending || 0) + 1;
       renderNav("review");
-      S.rvh.offset = 0;
+      if (S.rvh) S.rvh.offset = 0;
       viewReviewHistory();
     }),
     rvShow: (el) => {
-      S.rv.key = el.dataset.k === "__all__" || S.rv.key === el.dataset.k ? null : el.dataset.k;
+      const k = el.dataset.k ?? "";
+      S.rv.key = k === "__all__" || S.rv.key === k ? null : k;
       viewReview();
     },
     rvGroup: async (el) => {
-      const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k;
+      const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k ?? "";
       const what = `${n.toLocaleString()} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${rvFiltered() ? " (matching your filters)" : ""}`;
       if (!confirm(v === "approve" ? `Move ${what} to their suggested locations? You can undo each move in History.` : `Reject the suggestions for ${what}?`)) return;
       await guard(async () => {
@@ -2791,20 +2868,23 @@ Type your OneNAS password:`);
       });
     },
     rvOne: async (el) => {
-      const id = el.dataset.id, v = el.dataset.v;
+      const id = el.dataset.id ?? "", v = el.dataset.v;
       await guard(async () => {
         const to = $(`.rvto[data-id="${id}"]`), dir = (p) => p.replace(/\/?[^/]*$/, "");
         if (v === "approve") await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path: to.value } });
         else await api(`/api/suggestions/${id}/reject`, { method: "POST" });
-        S.pending = Math.max(0, S.pending - 1);
+        S.pending = Math.max(0, (S.pending || 0) - 1);
         renderNav("review");
         toast(v === "approve" ? "Moved" : "Rejected");
-        const row = $(`[data-sid="${id}"]`);
-        if (v === "approve" && dir(to.value) !== dir(to.dataset.orig)) await rvRulePrompt(id, dir(to.value), row, true);
+        const row = $maybe(`[data-sid="${id}"]`);
+        if (v === "approve" && dir(to.value) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, dir(to.value), row, true);
         else row?.remove();
       });
     },
-    rvRule: (el) => guard(() => rvRulePrompt(el.dataset.id, $(`.rvto[data-id="${el.dataset.id}"]`).value.replace(/\/?[^/]*$/, ""), $(`[data-sid="${el.dataset.id}"]`), false)),
+    rvRule: (el) => {
+      const id = el.dataset.id ?? "";
+      return guard(() => rvRulePrompt(id, $(`.rvto[data-id="${id}"]`).value.replace(/\/?[^/]*$/, ""), $maybe(`[data-sid="${id}"]`), false));
+    },
     rvMakeRule: (el) => guard(async () => {
       const r = await api(`/api/suggestions/${el.dataset.id}/rule`, { method: "POST", body: { folder: el.dataset.folder } });
       toast(`Rule made: ${r.name}.${r.retargeted ? ` ${r.retargeted.toLocaleString()} waiting now go there too.` : ""}`, 5e3);
@@ -2812,24 +2892,24 @@ Type your OneNAS password:`);
     }),
     rvLearnNo: (el) => {
       const row = el.closest(".it");
-      if (row.dataset.done) row.remove();
+      if (row?.dataset.done) row.remove();
       else viewReview();
     },
     rvView: (el) => {
-      const i = Number(el.dataset.i), v = i < 0 ? {} : S.rvViews[i];
+      const i = Number(el.dataset.i), v = (i < 0 ? void 0 : S.rvViews?.[i]) ?? { name: "" };
       S.rv = { ...S.rv, by: v.by || "to", min: v.min || 0, max: v.max ?? 1, kind: v.kind || "", src: v.src || "", q: v.q || "", key: null };
       viewReview();
     },
     rvViewSave: () => guard(async () => {
       const name = (prompt("Name this view", [RV_KIND.find((k) => k[0] === S.rv.kind && k[0])?.[1], S.rv.src && `in ${S.rv.src}`, S.rv.max < 1 && `under ${Math.round(S.rv.max * 100)}%`, S.rv.min > 0 && `${Math.round(S.rv.min * 100)}%+`, S.rv.q && `"${S.rv.q}"`].filter(Boolean).join(" ") || "My view") || "").trim();
       if (!name) return;
-      S.rvViews = await api("/api/review/views", { method: "PUT", body: [...S.rvViews, { name, by: S.rv.by, min: S.rv.min, max: S.rv.max, kind: S.rv.kind, src: S.rv.src, q: S.rv.q }] });
+      S.rvViews = await api("/api/review/views", { method: "PUT", body: [...S.rvViews ?? [], { name, by: S.rv.by, min: S.rv.min, max: S.rv.max, kind: S.rv.kind, src: S.rv.src, q: S.rv.q }] });
       viewReview();
     }),
     rvViewDel: (el) => guard(async () => {
-      const v = S.rvViews[Number(el.dataset.i)];
-      if (!confirm(`Delete the view "${v.name}"? Nothing waiting changes.`)) return;
-      S.rvViews = await api("/api/review/views", { method: "PUT", body: S.rvViews.filter((x) => x !== v) });
+      const views = S.rvViews ?? [], v = views[Number(el.dataset.i)];
+      if (!v || !confirm(`Delete the view "${v.name}"? Nothing waiting changes.`)) return;
+      S.rvViews = await api("/api/review/views", { method: "PUT", body: views.filter((x) => x !== v) });
       viewReview();
     }),
     rvBulk: async (el) => {
@@ -2844,17 +2924,17 @@ Type your OneNAS password:`);
       });
     },
     dupResolve: (el) => guard(async () => {
-      const r = await resolveGroup(el.dataset.hash);
+      const r = await resolveGroup(el.dataset.hash ?? "");
       toast(`Moved ${r.moved.length} file(s) to _to_delete`);
     }),
     dupAuto: async () => {
-      const hashes = $$(".dgroup").map((g) => g.dataset.hash);
+      const hashes = $$(".dgroup").map((g) => g.dataset.hash ?? "");
       if (!hashes.length) return;
       if (!confirm(`Keep the oldest copy in ${hashes.length} sets and move the rest to _to_delete?`)) return;
       let n = 0;
       for (const h of hashes) {
         const radios = $$(`input[name="k-${CSS.escape(h)}"]`);
-        radios[0].checked = true;
+        if (radios[0]) radios[0].checked = true;
         const r = await resolveGroup(h).catch(() => null);
         if (r) n += r.moved.length;
       }
@@ -2862,7 +2942,7 @@ Type your OneNAS password:`);
     },
     ruleEdit: (el) => ruleForm(el.dataset.id ? S.rules[el.dataset.id] : {}),
     ruleToggle: (el) => guard(async () => {
-      const r = S.rules[el.dataset.id];
+      const r = need(S.rules[el.dataset.id ?? ""], "The rule");
       await api(`/api/rules/${r.id}`, { method: "PUT", body: { ...r, enabled: !r.enabled } });
       viewRules();
     }),
@@ -2886,7 +2966,7 @@ Type your OneNAS password:`);
     S.pending = g.total;
     renderNav("home");
     const h = (/* @__PURE__ */ new Date()).getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-    const pct5 = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
+    const pct2 = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
     const drives = health && health.drives || [], badDrives = drives.filter((d) => d.status !== "ok");
     const b = side && side.backup;
     const card = (title, href, body, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
@@ -2896,11 +2976,11 @@ Type your OneNAS password:`);
         <div class="hlist">${g.groups.slice(0, 3).map((x) => `<a href="#/review" data-act="homeGroup" data-k="${esc(x.key)}"><span class="grow">${esc(rvKeyLabel(x.key))}</span><span class="muted small">${x.n.toLocaleString()} · ${Math.round(x.avg_conf * 100)}% sure</span></a>`).join("")}</div>` : `<div class="hempty">${icon("review")}<span>All caught up. New files get a suggestion as the AI reads them.</span></div>`)}
     ${card("Coming up", "#/deadlines", due.length ? `<div class="hlist">${due.slice(0, 4).map((r) => `<a href="javascript:void 0" data-act="open" data-id="${r.id}"><span class="hdate"><b>${(/* @__PURE__ */ new Date(r.expires + "T00:00:00")).getDate()}</b>${(/* @__PURE__ */ new Date(r.expires + "T00:00:00")).toLocaleDateString(void 0, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>` : `<div class="hempty">${icon("cal")}<span>Nothing in the next 60 days.</span></div>`)}
     ${card("Storage &amp; backups", "#/status", `<div class="hstore">
-        ${side && side.disk ? `<div><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">${fmtBytes(side.disk.used)} of ${fmtBytes(side.disk.total)}</span></div><span class="sfbar ${pct5 > 90 ? "full" : ""}"><i style="width:${pct5.toFixed(1)}%"></i></span></div>` : ""}
+        ${side && side.disk ? `<div><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">${fmtBytes(side.disk.used)} of ${fmtBytes(side.disk.total)}</span></div><span class="sfbar ${pct2 > 90 ? "full" : ""}"><i style="width:${pct2.toFixed(1)}%"></i></span></div>` : ""}
         ${b ? `<div class="hrow">${icon(b.state === "off" || b.state === "failed" ? "cloudoff" : "cloud")}<span class="grow">${esc(b.label)}</span>${b.verified ? `<span class="chip ${b.verified.ok ? "" : "due over"}">${b.verified.ok ? "restore checked" : "restore check failed"}</span>` : ""}</div>` : ""}
         ${drives.length ? `<div class="hrow">${icon("drive")}<span class="grow">${badDrives.length ? `<b class="warnt">${badDrives.length} drive${badDrives.length === 1 ? "" : "s"} need${badDrives.length === 1 ? "s" : ""} attention</b>` : `${drives.length} drive${drives.length === 1 ? "" : "s"} healthy`}</span></div>` : health && health.note ? `<div class="hrow muted small">${icon("drive")}<span class="grow">${esc(health.note)}</span></div>` : ""}
       </div>`, badDrives.length ? "warn" : "")}
-    ${props.length ? card("Properties", "#/properties", `<div class="hlist">${props.slice(0, 4).map((p) => `<a href="#/properties/${p.id}"><span class="grow">${esc(p.name)}</span><span class="muted small">${p.n.toLocaleString()} docs${p.year_total ? ` · ${money(p.year_total)} in ${p.year}` : ""}</span></a>`).join("")}</div>`) : ""}
+    ${props.length ? card("Properties", "#/properties", `<div class="hlist">${props.slice(0, 4).map((p) => `<a href="#/properties/${p.id}"><span class="grow">${esc(p.name)}</span><span class="muted small">${(p.n ?? 0).toLocaleString()} docs${p.year_total ? ` · ${money(p.year_total)} in ${p.year}` : ""}</span></a>`).join("")}</div>`) : ""}
     </div>
     <section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
       ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map((it) => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>` : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>
@@ -2910,20 +2990,24 @@ Type your OneNAS password:`);
   }
   var actions15 = {
     homeGroup: (el) => {
-      S.rv = { ...S.rv || {}, by: "to", key: el.dataset.k, tab: "queue" };
+      S.rv = { ...S.rv, by: "to", key: el.dataset.k ?? null, tab: "queue" };
     }
   };
 
   // src/scan.ts
+  var scanState = () => {
+    var _a;
+    return (_a = S).scan ?? (_a.scan = { pages: [], cur: -1, color: false });
+  };
   async function viewScan() {
-    S.scan = S.scan || { pages: [], cur: -1, color: false };
+    scanState();
     view().innerHTML = `<div class="scanwrap"><div class="toolbar"><h2 style="margin:0">Scan</h2><span class="muted small">Pages go into <code>${esc(S.cfg.inbox || "Scans")}</code> as one PDF, made searchable and filed like anything else there.</span></div>
     <div id="scanbody"></div>
     <input type="file" id="scanCam" accept="image/*" capture="environment" hidden><input type="file" id="scanPick" accept="image/*" multiple hidden></div>`;
     scanRender();
   }
   function scanRender() {
-    const sc = S.scan, b = $("#scanbody");
+    const sc = scanState(), b = $("#scanbody");
     if (!b) return;
     const p = sc.pages[sc.cur];
     if (!sc.pages.length) {
@@ -2945,22 +3029,22 @@ Type your OneNAS password:`);
     scanDrag();
   }
   function scanDrag() {
-    const svg = $("#scansvg"), sc = S.scan, p = sc.pages[sc.cur];
-    if (!svg) return;
+    const svg = $maybe("#scansvg"), sc = scanState(), p = sc.pages[sc.cur];
+    if (!svg || !p) return;
     let drag = null;
     const at = (e) => {
       const pt = svg.createSVGPoint();
       pt.x = e.clientX;
       pt.y = e.clientY;
-      const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+      const q = pt.matrixTransform(need(svg.getScreenCTM(), "The page").inverse());
       return [Math.min(1, Math.max(0, q.x / p.w)), Math.min(1, Math.max(0, q.y / p.h))];
     };
     const draw = () => {
       const pts = p.corners.map(([x, y]) => [x * p.w, y * p.h]);
-      svg.querySelector("polygon").setAttribute("points", pts.map((q) => q.join(",")).join(" "));
+      svg.querySelector("polygon")?.setAttribute("points", pts.map((q) => q.join(",")).join(" "));
       svg.querySelectorAll("circle").forEach((c, i) => {
-        c.setAttribute("cx", pts[i][0]);
-        c.setAttribute("cy", pts[i][1]);
+        c.setAttribute("cx", String(pts[i][0]));
+        c.setAttribute("cy", String(pts[i][1]));
       });
     };
     svg.addEventListener("pointerdown", (e) => {
@@ -2990,7 +3074,7 @@ Type your OneNAS password:`);
     });
   }
   async function scanUpload(files) {
-    const sc = S.scan;
+    const sc = scanState();
     for (const f of files) {
       toast(`Reading ${files.length > 1 ? "photos" : "the photo"}…`, 1500);
       const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f });
@@ -3013,22 +3097,22 @@ Type your OneNAS password:`);
     scanCam: () => $("#scanCam").click(),
     scanPick: () => $("#scanPick").click(),
     scanGo: (el) => {
-      S.scan.cur = Number(el.dataset.i);
+      scanState().cur = Number(el.dataset.i);
       scanRender();
     },
     scanRot: () => {
-      const p = S.scan.pages[S.scan.cur];
+      const p = scanState().pages[scanState().cur];
       p.rotate = ((p.rotate || 0) + 90) % 360;
       toast(`Turned to ${p.rotate}°`, 1200);
       scanRender();
     },
     scanDel: () => {
-      S.scan.pages.splice(S.scan.cur, 1);
-      S.scan.cur = Math.min(S.scan.cur, S.scan.pages.length - 1);
+      scanState().pages.splice(scanState().cur, 1);
+      scanState().cur = Math.min(scanState().cur, scanState().pages.length - 1);
       scanRender();
     },
     scanSave: (el) => guard(async () => {
-      const sc = S.scan;
+      const sc = scanState();
       el.disabled = true;
       el.textContent = "Saving…";
       try {
@@ -3062,8 +3146,8 @@ Type your OneNAS password:`);
   var playBtns = (n, i = 0) => n ? `<button class="primary" data-act="muPlay" data-i="${i}">${icon("play")} Play</button><button data-act="muShuffle">${icon("shuffle")} Shuffle</button>` : "";
   var albumCards = (list) => `<div class="mugrid">${list.map((a) => `<a href="#/music?artist=${encodeURIComponent(a.artist)}&album=${encodeURIComponent(a.album)}" class="mucard">${coverHTML(a.cover)}
       <b>${esc(a.album)}</b><span class="muted small">${esc(a.artist)}${a.year ? ` · ${esc(a.year)}` : ""}</span></a>`).join("")}</div>`;
-  var hms = (s) => {
-    s = Math.round(s || 0);
+  var hms = (secs) => {
+    const s = Math.round(secs || 0);
     const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
     return h ? `${h} h ${m} min` : `${m} min`;
   };
@@ -3072,8 +3156,8 @@ Type your OneNAS password:`);
     S.muCont = c;
     return `<h3 style="margin:6px 0 10px">Continue listening</h3><div class="mucont">${c.map((x, i) => `<a href="javascript:void 0" class="card mucontc" data-act="muResume" data-i="${i}">${coverHTML(x.id)}
     <div class="grow"><b>${esc(x.title || x.name.replace(/\.[^.]+$/, ""))}</b><div class="muted small">${esc(x.track_artist || x.artist || x.album || "")}</div>
-    <div class="mubar"><i style="width:${x.duration ? Math.min(100, x.position / x.duration * 100).toFixed(1) : 0}%"></i></div>
-    <div class="muted small">${x.duration ? `${hms(x.duration - x.position)} left` : `at ${hms(x.position)}`}</div></div></a>`).join("")}</div>`;
+    <div class="mubar"><i style="width:${x.duration ? Math.min(100, (x.position ?? 0) / x.duration * 100).toFixed(1) : 0}%"></i></div>
+    <div class="muted small">${x.duration ? `${hms(x.duration - (x.position ?? 0))} left` : `at ${hms(x.position)}`}</div></div></a>`).join("")}</div>`;
   }
   var coverHTML = (id, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>` : `<span class="mucover ${cls}">${icon("music")}</span>`;
   async function viewMusic(params) {
@@ -3111,13 +3195,13 @@ Type your OneNAS password:`);
       <div class="mualbum">${coverHTML(t[0] && t[0].id, "big")}<div><div class="muted small">Album</div><h2 style="margin:4px 0">${esc(album)}</h2>
         <div><a href="#/music?artist=${encodeURIComponent(artist || "")}">${esc(artist || "")}</a>${year ? ` · ${esc(year)}` : ""} · ${t.length} song${t.length === 1 ? "" : "s"}</div>
         <div class="row" style="margin-top:14px">${playBtns(t.length)}</div></div></div>
-      ${tracksHTML(t, false)}`;
+      ${tracksHTML(t, false, false)}`;
       return;
     }
     if (tab === "songs") {
       const t = await api(`/api/music/tracks?q=${encodeURIComponent(q)}&limit=1000`);
       S.muList = t;
-      view().innerHTML = `${head(`<span class="muted small">${t.length.toLocaleString()} song${t.length === 1 ? "" : "s"}${t.length === 1e3 ? " (first 1,000)" : ""}</span>`)}${muTabs(tab, q)}${t.length ? `<div class="row" style="margin-bottom:12px">${playBtns(t.length)}</div>${tracksHTML(t, true)}` : muEmpty(q)}`;
+      view().innerHTML = `${head(`<span class="muted small">${t.length.toLocaleString()} song${t.length === 1 ? "" : "s"}${t.length === 1e3 ? " (first 1,000)" : ""}</span>`)}${muTabs(tab, q)}${t.length ? `<div class="row" style="margin-bottom:12px">${playBtns(t.length)}</div>${tracksHTML(t, true, false)}` : muEmpty(q)}`;
       return;
     }
     if (tab === "artists" && !artist) {
@@ -3127,23 +3211,25 @@ Type your OneNAS password:`);
         <div class="path">${x.albums} album${x.albums === 1 ? "" : "s"} · ${x.n} song${x.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>` : muEmpty(q)}`;
       return;
     }
-    const [d, cont] = await Promise.all([api(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`), artist || q ? [] : api("/api/music/continue")]);
+    const [d, cont] = await Promise.all([
+      api(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`),
+      artist || q ? [] : api("/api/music/continue")
+    ]);
     view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} songs · ${d.artists.toLocaleString()} artists</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
     ${continueHTML(cont)}${d.albums.length ? albumCards(d.albums) : muEmpty(q)}`;
   }
   var muTabs = (tab, q) => `<div class="rvtabs" role="tablist">${MU_TABS.map(([k, l]) => `<a href="#/music?tab=${k}${q ? `&q=${encodeURIComponent(q)}` : ""}" class="${k === tab ? "on" : ""}">${l}</a>`).join("")}</div>`;
   var muEmpty = (q) => `<div class="empty">${q ? "Nothing matches." : "No music yet. OneNAS shows audio files here as it finds them (MP3, M4A, FLAC, WAV and more), sorted by the artist and album in their tags."}</div>`;
   function tracksHTML(t, showAlbum, inPl) {
-    return `<div class="card mutracks"><table>${t.map((x, i) => `<tr data-act="muPlay" data-i="${i}" class="${S.player && S.player.cur && S.player.cur.id === x.id ? "on" : ""}">
+    return `<div class="card mutracks"><table>${t.map((x, i) => `<tr data-act="muPlay" data-i="${i}" class="${S.player?.cur?.id === x.id ? "on" : ""}">
     <td class="num muted">${(x.track || "").replace(/\/.*/, "") || "·"}</td><td><b>${esc(x.title || x.name.replace(/\.[^.]+$/, ""))}</b>${showAlbum || x.track_artist && x.track_artist !== x.artist ? `<div class="muted small">${esc([x.track_artist || x.artist, showAlbum && x.album].filter(Boolean).join(" · "))}</div>` : ""}</td>
     <td class="num muted">${esc(x.length || "")}</td><td class="rvact nowrap">${inPl ? `<a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="-1" class="small" title="Move up">↑</a> <a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="1" class="small" title="Move down">↓</a> <a href="javascript:void 0" data-act="plRemove" data-i="${i}" class="small" title="Remove from playlist">✕</a>` : `<a href="javascript:void 0" data-act="plAdd" data-id="${x.id}" class="small" title="Add to a playlist">+</a>`} <a href="javascript:void 0" data-act="open" data-id="${x.id}" class="small" title="Details">⋯</a></td></tr>`).join("")}</table></div>`;
   }
   function playQueue(list, i) {
-    S.player = S.player || {};
-    S.player.queue = list;
-    S.player.i = i;
-    S.player.cur = list[i];
-    let bar = $("#player");
+    const x = list[i];
+    if (!x) return;
+    const player = S.player = { ...S.player || {}, queue: list, i, cur: x };
+    let bar = $maybe("#player");
     if (!bar) {
       bar = document.createElement("div");
       bar.id = "player";
@@ -3153,14 +3239,14 @@ Type your OneNAS password:`);
       <audio controls preload="metadata"></audio><button class="iconbtn" data-act="muClose" aria-label="Close player">${icon("x")}</button>`;
       document.body.appendChild(bar);
       document.body.classList.add("hasplayer");
-      const a0 = bar.querySelector("audio");
+      const a0 = need(bar.querySelector("audio"), "The player");
       a0.addEventListener("ended", () => {
         savePos(true);
-        A2.muNext();
+        A.muNext();
       });
-      a0.addEventListener("pause", () => savePos());
+      a0.addEventListener("pause", () => savePos(false));
       a0.addEventListener("timeupdate", () => {
-        if (Date.now() - (S.player?.saved || 0) > 15e3) savePos();
+        if (Date.now() - (S.player?.saved || 0) > 15e3) savePos(false);
       });
       a0.addEventListener("loadedmetadata", () => {
         const p = S.player;
@@ -3174,26 +3260,27 @@ Type your OneNAS password:`);
         p.resumeAt = null;
       });
     }
-    bar.querySelector('[data-act="muShufToggle"]').setAttribute("aria-pressed", S.player.shuffle ? "true" : "false");
-    const x = S.player.cur, au = bar.querySelector("audio");
-    bar.querySelector(".pcov").innerHTML = coverHTML(x.id);
-    bar.querySelector(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
-    bar.querySelector(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
-    S.player.saved = Date.now();
+    const part = (sel) => need(need(bar).querySelector(sel), "The player");
+    part('[data-act="muShufToggle"]').setAttribute("aria-pressed", player.shuffle ? "true" : "false");
+    const au = part("audio");
+    part(".pcov").innerHTML = coverHTML(x.id);
+    part(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
+    part(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
+    player.saved = Date.now();
     au.src = `/api/file/${x.id}`;
     au.play().catch(() => {
     });
     if ("mediaSession" in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
-      navigator.mediaSession.setActionHandler("nexttrack", () => A2.muNext());
-      navigator.mediaSession.setActionHandler("previoustrack", () => A2.muPrev());
+      navigator.mediaSession.setActionHandler("nexttrack", () => A.muNext());
+      navigator.mediaSession.setActionHandler("previoustrack", () => A.muPrev());
     }
-    $$(".mutracks tr").forEach((tr) => tr.classList.toggle("on", S.muList && S.muList[+tr.dataset.i] && S.muList[+tr.dataset.i].id === x.id));
+    $$(".mutracks tr").forEach((tr) => tr.classList.toggle("on", S.muList[Number(tr.dataset.i)]?.id === x.id));
   }
   var LONG_GENRES = /audiobook|podcast|spoken|lecture|speech/i;
   var isLong = (x, dur) => /\.m4b$/i.test(x.name || "") || LONG_GENRES.test(x.genre || "") || dur >= 20 * 60;
   function savePos(done) {
-    const p = S.player, au = $("#player audio");
+    const p = S.player, au = $maybe("#player audio");
     if (!p || !p.cur || !au || !p.long) return;
     p.saved = Date.now();
     api(`/api/music/position/${p.cur.id}`, { method: "PUT", body: { position: done ? au.duration : au.currentTime, duration: au.duration || null } }).catch(() => {
@@ -3220,12 +3307,14 @@ Type your OneNAS password:`);
       if (p && p.i + 1 < p.queue.length) playQueue(p.queue, p.i + 1);
     },
     muShuffle: () => {
-      if (S.muList && S.muList.length) {
+      if (S.muList.length) {
         const q = shuffled(S.muList);
         playQueue(q, 0);
-        S.player.shuffle = true;
-        S.player.orig = S.muList;
-        $('#player [data-act="muShufToggle"]').setAttribute("aria-pressed", "true");
+        if (S.player) {
+          S.player.shuffle = true;
+          S.player.orig = S.muList;
+        }
+        $maybe('#player [data-act="muShufToggle"]')?.setAttribute("aria-pressed", "true");
       }
     },
     muShufToggle: (el) => {
@@ -3233,24 +3322,28 @@ Type your OneNAS password:`);
       if (!p) return;
       p.shuffle = !p.shuffle;
       el.setAttribute("aria-pressed", p.shuffle ? "true" : "false");
+      const cur = p.cur;
+      if (!cur) return;
       if (p.shuffle) {
         p.orig = p.queue;
-        p.queue = [p.cur, ...shuffled(p.queue.filter((x) => x !== p.cur))];
+        p.queue = [cur, ...shuffled(p.queue.filter((x) => x !== cur))];
         p.i = 0;
       } else if (p.orig) {
         p.queue = p.orig;
-        p.i = Math.max(0, p.queue.findIndex((x) => x.id === p.cur.id));
+        p.i = Math.max(0, p.queue.findIndex((x) => x.id === cur.id));
       }
       toast(p.shuffle ? "Shuffle on" : "Shuffle off", 1400);
     },
     muResume: (el) => {
       const x = S.muCont[Number(el.dataset.i)];
+      if (!x) return;
       playQueue([x], 0);
-      S.player.resumeAt = x.position;
+      if (S.player) S.player.resumeAt = x.position;
     },
     plAdd: (el) => guard(() => pickPlaylist([Number(el.dataset.id)])),
     plPick: (el) => guard(async () => {
-      let id = el.dataset.id, name;
+      const id = el.dataset.id;
+      let name;
       if (id === "new") {
         name = ($("#plname").value || "").trim();
         if (!name) {
@@ -3260,7 +3353,7 @@ Type your OneNAS password:`);
         await api("/api/music/playlists", { method: "POST", body: { name, ids: S.plPending } });
       } else {
         const r = await api(`/api/music/playlists/${id}/add`, { method: "POST", body: { ids: S.plPending } });
-        name = el.querySelector(".name").textContent;
+        name = el.querySelector(".name")?.textContent ?? "the playlist";
         if (!r.added) {
           $(".modal-bg")?.remove();
           toast(`Already in ${name}`);
@@ -3277,39 +3370,39 @@ Type your OneNAS password:`);
       location.hash = `#/music?playlist=${p.id}`;
     }),
     plRename: () => guard(async () => {
-      const n = prompt("Rename the playlist", S.muPl.name);
+      const n = prompt("Rename the playlist", need(S.muPl, "The playlist").name);
       if (!n || !n.trim()) return;
-      await api(`/api/music/playlists/${S.muPl.id}`, { method: "PUT", body: { name: n.trim() } });
+      await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { name: n.trim() } });
       render();
     }),
     plDelete: () => guard(async () => {
-      if (!confirm(`Delete the playlist "${S.muPl.name}"? The songs stay where they are.`)) return;
-      await api(`/api/music/playlists/${S.muPl.id}`, { method: "DELETE" });
+      if (!confirm(`Delete the playlist "${need(S.muPl, "The playlist").name}"? The songs stay where they are.`)) return;
+      await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "DELETE" });
       location.hash = "#/music?tab=playlists";
     }),
     plMove: (el) => guard(async () => {
       const ids = S.muList.map((x) => x.id), i = Number(el.dataset.i), j = i + Number(el.dataset.d);
       if (j < 0 || j >= ids.length) return;
       [ids[i], ids[j]] = [ids[j], ids[i]];
-      await api(`/api/music/playlists/${S.muPl.id}`, { method: "PUT", body: { ids } });
+      await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { ids } });
       render();
     }),
     plRemove: (el) => guard(async () => {
       const ids = S.muList.map((x) => x.id).filter((_, k) => k !== Number(el.dataset.i));
-      await api(`/api/music/playlists/${S.muPl.id}`, { method: "PUT", body: { ids } });
+      await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { ids } });
       render();
     }),
     muPrev: () => {
       const p = S.player;
       if (!p) return;
-      const au = $("#player audio");
+      const au = $maybe("#player audio");
       if (au && au.currentTime > 3) au.currentTime = 0;
       else if (p.i > 0) playQueue(p.queue, p.i - 1);
     },
     muClose: () => {
-      const b = $("#player");
+      const b = $maybe("#player");
       if (b) {
-        b.querySelector("audio").pause();
+        b.querySelector("audio")?.pause();
         b.remove();
       }
       document.body.classList.remove("hasplayer");
@@ -3329,24 +3422,26 @@ Type your OneNAS password:`);
     return `<div class="it" ${act}><div class="tn">${tn}</div>
   <div class="grow"><div class="name">${esc(r.title || r.name)}</div>
   <div class="path">${[r.label, r.correspondent, r.amount != null ? money(r.amount) : ""].filter(Boolean).map(esc).join(" · ")}</div>
-  <div class="chips" style="margin-top:6px">${dueChip(r.expires)}<span class="chip lock">${fmtDate(r.expires + "T00:00:00")}</span>${r.warn_days > 7 && r.days_left > 0 ? `<span class="chip">reminds you ${r.warn_days} days ahead</span>` : ""}</div></div></div>`;
+  <div class="chips" style="margin-top:6px">${dueChip(r.expires)}<span class="chip lock">${fmtDate(r.expires + "T00:00:00")}</span>${(r.warn_days ?? 0) > 7 && (r.days_left ?? 0) > 0 ? `<span class="chip">reminds you ${r.warn_days} days ahead</span>` : ""}</div></div></div>`;
   };
   function calendarHTML(events) {
     const now = /* @__PURE__ */ new Date(), c = S.cal || (S.cal = { y: now.getFullYear(), m: now.getMonth() });
     const first = new Date(c.y, c.m, 1), start = new Date(c.y, c.m, 1 - first.getDay());
     const key = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const today = key(now), by = {};
-    events.forEach((r) => (by[r.expires] = by[r.expires] || []).push(r));
+    events.forEach((r) => {
+      if (r.expires) (by[r.expires] = by[r.expires] || []).push(r);
+    });
     const weeks = Math.ceil((first.getDay() + new Date(c.y, c.m + 1, 0).getDate()) / 7);
     const cells = Array.from({ length: weeks * 7 }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), k = key(d), ev = by[k] || [];
       return `<div class="calday ${d.getMonth() !== c.m ? "out" : ""} ${k === today ? "today" : ""} ${ev.length ? "has" : ""}">
       <span class="caln" ${k === today ? 'aria-current="date"' : ""}>${d.getDate()}</span>
-      ${ev.slice(0, 2).map((r) => `<a href="javascript:void 0" class="calev ${r.days_left < 0 ? "past" : r.days_left <= 30 ? "soon" : ""}" data-act="open" data-id="${r.id}" title="${esc(r.title || r.name)}">${esc(r.title || r.name)}</a>`).join("")}
+      ${ev.slice(0, 2).map((r) => `<a href="javascript:void 0" class="calev ${(r.days_left ?? 0) < 0 ? "past" : (r.days_left ?? 0) <= 30 ? "soon" : ""}" data-act="open" data-id="${r.id}" title="${esc(r.title || r.name)}">${esc(r.title || r.name)}</a>`).join("")}
       ${ev.length > 2 ? `<span class="calmore">+${ev.length - 2} more</span>` : ""}</div>`;
     }).join("");
     const wd = Array.from({ length: 7 }, (_, i) => new Date(2026, 1, i + 1).toLocaleDateString(void 0, { weekday: "short" }));
-    const inMonth = events.filter((r) => r.expires.startsWith(`${c.y}-${String(c.m + 1).padStart(2, "0")}`)).length;
+    const inMonth = events.filter((r) => (r.expires ?? "").startsWith(`${c.y}-${String(c.m + 1).padStart(2, "0")}`)).length;
     return `<div class="cal"><div class="calbar"><b>${first.toLocaleDateString(void 0, { month: "long", year: "numeric" })}</b>
       <span class="muted small">${inMonth ? `${inMonth} date${inMonth === 1 ? "" : "s"}` : "Nothing this month"}</span>
       <span class="right row"><button class="sm" data-act="calNav" data-d="0">Today</button>
@@ -3359,11 +3454,12 @@ Type your OneNAS password:`);
     rows.forEach((r) => r.id && S.byId.set(r.id, r));
     cal.forEach((r) => r.id && S.byId.set(r.id, r));
     S.calEvents = cal;
+    const left = (r) => r.days_left ?? 0;
     const groups = [
-      ["Ended or overdue", (r) => r.days_left < 0],
-      ["Next 30 days", (r) => r.days_left >= 0 && r.days_left <= 30],
-      ["31–90 days", (r) => r.days_left > 30 && r.days_left <= 90],
-      ["Later", (r) => r.days_left > 90]
+      ["Ended or overdue", (r) => left(r) < 0],
+      ["Next 30 days", (r) => left(r) >= 0 && left(r) <= 30],
+      ["31–90 days", (r) => left(r) > 30 && left(r) <= 90],
+      ["Later", (r) => left(r) > 90]
     ];
     view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
       <select data-act="ddays" aria-label="Range">${[60, 120, 365].map((d) => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>
@@ -3393,8 +3489,8 @@ Type your OneNAS password:`);
     <div id="propform"></div>
     ${list.length ? `<div class="propgrid">${list.map((p) => `<a class="card propcard" href="#/properties/${p.id}"><div class="row">${icon("house")}<b class="grow">${esc(p.name)}</b></div>
         ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ""}
-        <div class="propstats"><span><b>${p.n.toLocaleString()}</b> documents</span><span><b>${money(p.year_total)}</b> in ${p.year}</span>${p.next_date ? `<span>next date <b>${fmtDate(p.next_date + "T00:00:00")}</b></span>` : ""}</div></a>`).join("")}</div>` : `<div class="empty">No properties yet. Add one and point it at the folder its documents are in, or a word they all mention, like the street address.</div>`}`;
-    if (params.add) A2.propNew();
+        <div class="propstats"><span><b>${(p.n ?? 0).toLocaleString()}</b> documents</span><span><b>${money(p.year_total)}</b> in ${p.year}</span>${p.next_date ? `<span>next date <b>${fmtDate(p.next_date + "T00:00:00")}</b></span>` : ""}</div></a>`).join("")}</div>` : `<div class="empty">No properties yet. Add one and point it at the folder its documents are in, or a word they all mention, like the street address.</div>`}`;
+    if (params.add) A.propNew();
   }
   function propFormHTML(p = {}) {
     return `<form class="card propedit" data-id="${p.id || ""}"><h3 style="margin-top:0">${p.id ? "Edit property" : "Add a property"}</h3>
@@ -3458,7 +3554,7 @@ Type your OneNAS password:`);
       ${canManage() ? `<button class="sm" data-act="unitFind">Find leases</button><button class="sm primary" data-act="unitNew">${icon("plus")} Add unit</button>` : ""}</div>
     ${d.units.length ? `<div class="list" style="margin-top:10px">${d.units.map((u) => `<div class="it" ${canManage() ? `data-act="unitEdit" data-id="${u.id}"` : ""}><div class="grow"><div class="name">${esc(u.name)}${u.tenant ? ` <span class="muted">· ${esc(u.tenant)}</span>` : ""}</div>
       <div class="path">${[u.rent != null ? money(u.rent) + "/month" : "", u.lease_start && u.lease_end ? `${fmtDate(u.lease_start + "T00:00:00")} to ${fmtDate(u.lease_end + "T00:00:00")}` : u.lease_end ? `until ${fmtDate(u.lease_end + "T00:00:00")}` : "no lease dates", u.deposit != null ? `deposit ${money(u.deposit)}` : ""].filter(Boolean).join(" · ")}</div>
-      ${u.ending ? `<div class="chips" style="margin-top:4px"><span class="chip due ${u.days_left <= 30 ? "over" : ""}">lease ends in ${u.days_left} days</span></div>` : u.days_left != null && u.days_left < 0 ? `<div class="chips" style="margin-top:4px"><span class="chip">lease ended; month to month?</span></div>` : ""}</div>
+      ${u.ending ? `<div class="chips" style="margin-top:4px"><span class="chip due ${(u.days_left ?? 0) <= 30 ? "over" : ""}">lease ends in ${u.days_left} days</span></div>` : u.days_left != null && u.days_left < 0 ? `<div class="chips" style="margin-top:4px"><span class="chip">lease ended; month to month?</span></div>` : ""}</div>
       ${u.lease_item_id ? `<a class="small" href="javascript:void 0" data-act="open" data-id="${u.lease_item_id}">Lease</a>` : ""}</div>`).join("")}</div>
       <div class="small muted" style="margin:6px 0">Rent due each month: <b>${money(d.monthly_rent)}</b>. Leases ending within 60 days show in Coming up and send an alert.</div>` : `<p class="small muted">Add each unit with its tenant, rent and lease dates, or let OneNAS find the leases in this property's folders.</p>`}
     <div id="unitform"></div>
@@ -3466,10 +3562,10 @@ Type your OneNAS password:`);
       ${d.units.map((u) => row(u.name, roll.units[u.id] || Array(12).fill(0))).join("")}${roll.other.some((v) => v) ? row(d.units.length ? "Not matched to a unit" : "Rent", roll.other) : ""}</table></div>
       <div class="small muted">From documents sorted as rent received. A document counts for a unit when its title or name has the unit's name or the tenant's.</div>` : ""}</div>`;
   }
-  function unitForm(u, fromLease) {
-    const f = $("#unitform");
+  function unitForm(unit, fromLease = false) {
+    const f = $maybe("#unitform");
     if (!f) return;
-    u = u || {};
+    const u = unit || {};
     const v = (k) => esc(u[k] ?? "");
     f.innerHTML = `<div class="card" style="padding:14px;margin-top:10px"><div class="grid2"><div class="field"><label>Unit</label><input id="unName" value="${v("name")}" placeholder="Unit A, Upstairs, 412 Oak St"></div>
       <div class="field"><label>Tenant(s)</label><input id="unTenant" value="${v("tenant")}"></div></div>
@@ -3494,7 +3590,7 @@ Type your OneNAS password:`);
   }
   var actions19 = {
     unitNew: () => unitForm(null),
-    unitEdit: (el) => unitForm(S.units.units.find((u) => u.id === Number(el.dataset.id))),
+    unitEdit: (el) => unitForm(S.units?.units.find((u) => u.id === Number(el.dataset.id))),
     unitCancel: () => {
       $("#unitform").innerHTML = "";
     },
@@ -3533,7 +3629,7 @@ Type your OneNAS password:`);
         el.textContent = "Find leases";
       }
     }),
-    unitUse: (el) => unitForm({ ...S.unitSug[Number(el.dataset.i)], id: null }, true),
+    unitUse: (el) => unitForm({ ...S.unitSug[Number(el.dataset.i)], id: void 0 }, true),
     propNew: () => {
       $("#propform").innerHTML = propFormHTML();
       ensureFolderList();
@@ -3572,7 +3668,7 @@ Type your OneNAS password:`);
     };
     document.body.appendChild(bg);
     const pat = $("#rnpat");
-    let t, last;
+    let t, last = "";
     const refresh = () => {
       clearTimeout(t);
       t = setTimeout(async () => {
@@ -3583,19 +3679,19 @@ Type your OneNAS password:`);
           if (p !== last) return;
           $("#rntok").innerHTML = Object.entries(r.tokens).map(([k, d]) => `<button class="chip" data-tok="${k}" title="${esc(d)}">{${k}}</button>`).join("");
           $("#rnprev").innerHTML = `<div class="small" style="margin-bottom:6px"><b>${r.changes.toLocaleString()}</b> of ${r.rows.length.toLocaleString()} will change${r.rows.some((x) => x.error) ? `, ${r.rows.filter((x) => x.error).length} skipped` : ""}. You can undo the whole rename in History.</div>
-        <div class="tablewrap"><table class="small"><tr><th>Now</th><th>Becomes</th></tr>${r.rows.slice(0, 200).map((x) => `<tr><td>${esc(x.from.split("/").pop())}</td><td>${x.error ? `<span class="muted">skipped: ${esc(x.error)}</span>` : x.same ? '<span class="muted">no change</span>' : `<b>${esc(x.to.split("/").pop())}</b>`}</td></tr>`).join("")}</table></div>
+        <div class="tablewrap"><table class="small"><tr><th>Now</th><th>Becomes</th></tr>${r.rows.slice(0, 200).map((x) => `<tr><td>${esc(x.from.split("/").pop())}</td><td>${x.error ? `<span class="muted">skipped: ${esc(x.error)}</span>` : x.same ? '<span class="muted">no change</span>' : `<b>${esc((x.to ?? "").split("/").pop())}</b>`}</td></tr>`).join("")}</table></div>
         ${r.rows.length > 200 ? `<div class="muted small">…and ${r.rows.length - 200} more</div>` : ""}`;
           $("#rngo").disabled = !r.changes;
           $("#rngo").textContent = r.changes ? `Rename ${r.changes.toLocaleString()}` : "Rename";
         } catch (e) {
-          $("#rnprev").innerHTML = `<div class="err small">${esc(e.message)}</div>`;
+          $("#rnprev").innerHTML = `<div class="err small">${esc(errText(e))}</div>`;
           $("#rngo").disabled = true;
         }
       }, 200);
     };
     pat.oninput = refresh;
     bg.addEventListener("click", (e) => {
-      const tok = e.target.closest("[data-tok]"), pre = e.target.closest(".rnpre");
+      const tok = tgtEl(e).closest("[data-tok]"), pre = tgtEl(e).closest(".rnpre");
       if (tok) {
         const i = pat.selectionStart ?? pat.value.length;
         pat.value = pat.value.slice(0, i) + `{${tok.dataset.tok}}` + pat.value.slice(pat.selectionEnd ?? i);
@@ -3603,7 +3699,7 @@ Type your OneNAS password:`);
         refresh();
       }
       if (pre) {
-        pat.value = pre.dataset.p;
+        pat.value = pre.dataset.p ?? "";
         refresh();
       }
     });
@@ -3626,14 +3722,14 @@ Type your OneNAS password:`);
 
   // src/palette.ts
   var ACTIONS = [
-    ["Back up OneNAS now", "bolt", () => A2.backupNow()],
+    ["Back up OneNAS now", "bolt", () => A.backupNow()],
     ["Check for updates", "bolt", () => guard(async () => {
       const u = await api("/api/updates/check", { method: "POST" });
       S.cfg = await api("/api/config");
       refreshUpdatePill();
-      toast(u.available ? `OneNAS ${u.latest} is available: Settings → Updates` : u.check && !u.check.ok ? u.check.message : "OneNAS is up to date", 4e3);
+      toast(u.available ? `OneNAS ${u.latest} is available: Settings → Updates` : u.check && !u.check.ok ? u.check.message ?? "Couldn't check for updates" : "OneNAS is up to date", 4e3);
     })],
-    ["Look for new files now", "bolt", () => A2.scan()],
+    ["Look for new files now", "bolt", () => A.scan()],
     ["Switch to dark mode", "bolt", () => {
       ls("mode", "dark");
       refreshAppearance();
@@ -3645,7 +3741,7 @@ Type your OneNAS password:`);
     ["Add a property", "house", () => go("properties", { add: 1 })],
     ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse")],
     ["Review history (undo)", "history", () => {
-      S.rv = { ...S.rv || {}, tab: "history" };
+      S.rv = { ...S.rv, tab: "history" };
       go("review");
     }]
   ];
@@ -3676,22 +3772,22 @@ Type your OneNAS password:`);
       if (e.target === bg) closePalette();
     };
     document.body.appendChild(bg);
-    S.pal = { i: 0, items: [], files: [], q: "" };
+    const pal = S.pal = { i: 0, items: [], files: [], q: "" };
     const inp = $("#palq");
     inp.oninput = () => {
-      S.pal.q = inp.value;
-      S.pal.i = 0;
+      pal.q = inp.value;
+      pal.i = 0;
       drawPalette();
-      clearTimeout(S.pal.t);
-      S.pal.t = setTimeout(async () => {
+      clearTimeout(pal.t);
+      pal.t = setTimeout(async () => {
         const q = inp.value.trim();
         if (q.length < 2) {
-          S.pal.files = [];
+          pal.files = [];
           return drawPalette();
         }
         const r = await api(`/api/search?q=${encodeURIComponent(q)}&limit=6`).catch(() => ({ results: [] }));
         if (inp.value.trim() === q) {
-          S.pal.files = r.results || [];
+          pal.files = r.results || [];
           r.results.forEach((x) => S.byId.set(x.id, x));
           drawPalette();
         }
@@ -3701,24 +3797,27 @@ Type your OneNAS password:`);
     inp.focus();
   }
   function drawPalette() {
-    const p = S.pal, files = p.files.map((f) => ({ label: f.title || f.name, sub: f.path, hint: "File", ic: "folder", run: () => openPreview(f.id) }));
+    const p = S.pal;
+    if (!p) return;
+    const files = p.files.map((f) => ({ label: f.title || f.name, sub: f.path, hint: "File", ic: "folder", run: () => openPreview(f.id) }));
     p.items = [...paletteItems(p.q).slice(0, p.q ? 8 : 40), ...files];
     if (p.q) p.items.push(...paletteItems(p.q).slice(8));
     p.i = Math.min(p.i, Math.max(0, p.items.length - 1));
     $("#pallist").innerHTML = p.items.length ? p.items.map((x, i) => `<div class="palit ${i === p.i ? "on" : ""}" role="option" aria-selected="${i === p.i}" data-i="${i}">${icon(x.ic)}<span class="grow">${esc(x.label)}${x.sub ? `<span class="muted small"> ${esc(x.sub)}</span>` : ""}</span><span class="muted small">${x.hint}</span></div>`).join("") : `<div class="muted small" style="padding:14px">Nothing matches.</div>`;
     $$("#pallist .palit").forEach((el) => {
       el.onmousemove = () => {
-        if (p.i !== +el.dataset.i) {
-          p.i = +el.dataset.i;
+        const i = Number(el.dataset.i);
+        if (p.i !== i) {
+          p.i = i;
           drawPalette();
         }
       };
-      el.onclick = () => runPalette(+el.dataset.i);
+      el.onclick = () => runPalette(Number(el.dataset.i));
     });
     $("#pallist .palit.on")?.scrollIntoView({ block: "nearest" });
   }
   function runPalette(i) {
-    const x = S.pal.items[i];
+    const x = S.pal?.items[i];
     closePalette();
     if (x) x.run();
   }
@@ -3727,19 +3826,21 @@ Type your OneNAS password:`);
     S.pal = null;
   }
   function paletteKey(e) {
+    const p = S.pal;
+    if (!p) return;
     if (e.key === "Escape") {
       e.preventDefault();
       closePalette();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const n = S.pal.items.length;
+      const n = p.items.length;
       if (n) {
-        S.pal.i = (S.pal.i + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+        p.i = (p.i + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
         drawPalette();
       }
     } else if (e.key === "Enter") {
       e.preventDefault();
-      runPalette(S.pal.i);
+      runPalette(p.i);
     }
   }
 
@@ -3752,7 +3853,7 @@ Type your OneNAS password:`);
       if (S.results.length) r.innerHTML = itemsHTML(S.results);
     }
     $$(".toolbar .right").forEach((el) => {
-      const keep = [...el.children].filter((c) => !["layout", "selecting"].includes(c.dataset.act));
+      const keep = [...el.children].filter((c) => !["layout", "selecting"].includes(c.dataset.act ?? ""));
       el.innerHTML = layoutButtons();
       keep.forEach((c) => el.appendChild(c));
     });
@@ -3760,56 +3861,59 @@ Type your OneNAS password:`);
   document.addEventListener("click", (e) => {
     const el = e.target.closest("[data-act]");
     if (!el || el.tagName === "SELECT" || el.tagName === "INPUT" && el.dataset.act !== "pick") return;
-    const fn = A2[el.dataset.act];
+    const fn = A[el.dataset.act ?? ""];
     if (!fn) return;
     if (el.tagName === "A" && el.getAttribute("href") === "javascript:void 0") e.preventDefault();
     if (el.dataset.act === "open" && S.selecting && el.classList.contains("it")) {
       const ck = $(".ck", el);
       ck.checked = !ck.checked;
-      return A2.pick(ck, e);
+      return A.pick(ck, e);
     }
     fn(el, e);
   });
   document.addEventListener("input", (e) => {
-    if (e.target.dataset.act === "ptile") {
-      ls("ptile", e.target.value);
+    const el = tgt(e);
+    if (el.dataset.act === "ptile") {
+      ls("ptile", el.value);
       applyTileSize();
     }
-    if (e.target.dataset.act === "accentPick" && HEX.test(e.target.value)) {
-      ls("accent", e.target.value.toLowerCase());
+    if (el.dataset.act === "accentPick" && HEX.test(el.value)) {
+      ls("accent", el.value.toLowerCase());
       applyTheme();
-      const c = $(".appear-chips span:first-child");
-      if (c) c.innerHTML = `<i style="background:${e.target.value}"></i>You picked ${e.target.value.toUpperCase()}`;
+      const c = $maybe(".appear-chips span:first-child");
+      if (c) c.innerHTML = `<i style="background:${el.value}"></i>You picked ${el.value.toUpperCase()}`;
     }
   });
   document.addEventListener("change", (e) => {
-    const el = e.target, act = el.dataset.act;
+    var _a, _b;
+    const el = tgt(e), act = el.dataset.act;
     if (act === "sort") setParams({ sort: el.value === "relevance" ? "" : el.value });
     if (act === "mode") setParams({ mode: el.value === "hybrid" ? "" : el.value });
-    if (act === "fin") setParams({ [el.dataset.k]: el.value.trim() });
+    if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.value.trim() });
     if (act === "ddays") go("deadlines", { days: el.value });
     if (act === "rvBy") {
       S.rv = { ...S.rv, by: el.value, key: null };
       viewReview();
     }
     if (act === "accentPick") refreshAppearance();
-    if (act === "rvhStatus") {
+    if (act === "rvhStatus" && S.rvh) {
       S.rvh.status = el.value;
       S.rvh.offset = 0;
       viewReviewHistory();
     }
-    if (act === "rvhQ") {
+    if (act === "rvhQ" && S.rvh) {
       S.rvh.q = el.value.trim();
       S.rvh.offset = 0;
       viewReviewHistory();
     }
-    if (act === "rvhPick") {
-      const id = Number(el.dataset.id);
-      el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id);
+    if (act === "rvhPick" && S.rvh) {
+      const sel = (_a = S.rvh).sel ?? (_a.sel = /* @__PURE__ */ new Set()), id = Number(el.dataset.id);
+      el.checked ? sel.add(id) : sel.delete(id);
       rvhBar();
     }
-    if (act === "rvhAll") {
-      S.rvh.rows.filter((r) => r.can_undo).forEach((r) => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id));
+    if (act === "rvhAll" && S.rvh) {
+      const sel = (_b = S.rvh).sel ?? (_b.sel = /* @__PURE__ */ new Set());
+      S.rvh.rows.filter((r) => r.can_undo).forEach((r) => el.checked ? sel.add(r.id) : sel.delete(r.id));
       $$(".rvck[data-id]").forEach((ck) => {
         ck.checked = el.checked;
       });
@@ -3819,7 +3923,7 @@ Type your OneNAS password:`);
       const p = parseHash().params;
       go("music", { tab: p.tab || "albums", q: el.value.trim() });
     }
-    if ((el.id === "scanCam" || el.id === "scanPick") && el.files.length) {
+    if ((el.id === "scanCam" || el.id === "scanPick") && el.files?.length) {
       const fs = [...el.files];
       el.value = "";
       guard(() => scanUpload(fs));
@@ -3827,29 +3931,30 @@ Type your OneNAS password:`);
     if (el.id === "scanName" && S.scan) S.scan.name = el.value;
     if (el.id === "scanColor" && S.scan) S.scan.color = el.value === "1";
     if (act === "taxYear") go("taxes", { year: el.value });
-    if (act === "offKind") {
+    if (act === "offKind" && S.st) {
       S.st.values.offsite_kind = el.value;
-      const b = $("#offbox");
+      const b = $maybe("#offbox");
       if (b) b.outerHTML = offsiteHTML();
     }
     if (el.id === "cfgSecrets") {
       $("#cfgPhrase").hidden = !el.checked;
       if (el.checked) $("#cfgP1").focus();
     }
-    if (el.id === "cfgFile" && el.files[0]) {
-      const f = el.files[0];
+    const file = el.id === "cfgFile" ? el.files?.[0] : void 0;
+    if (file) {
+      const f = file;
       el.value = "";
       if (f.size > 5e6) {
         toast("That file is too big to be a OneNAS settings file");
         return;
       }
       f.text().then((text) => {
-        S.cfg = { text, name: f.name, replace: false };
+        S.cfgFile = { text, name: f.name, replace: false };
         cfgPreview();
       });
     }
-    if (el.name === "cfgMode" && S.cfg) {
-      S.cfg.replace = el.value === "replace";
+    if (el.name === "cfgMode" && S.cfgFile) {
+      S.cfgFile.replace = el.value === "replace";
       cfgPreview();
     }
     if (act === "actKind" || act === "actQ") {
@@ -3857,7 +3962,7 @@ Type your OneNAS password:`);
       S.act.offset = 0;
       guard(() => actReload());
     }
-    if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id);
+    if (act === "propYear") go("properties", el.value ? { year: el.value } : {}, el.dataset.id ?? "");
     if (act === "rvSure") {
       const [a, b] = el.value.split("-").map(Number);
       S.rv.min = a;
@@ -3890,64 +3995,72 @@ Type your OneNAS password:`);
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      $(".palette") ? closePalette() : openPalette();
+      $maybe(".palette") ? closePalette() : openPalette();
       return;
     }
-    if ($(".palette")) return paletteKey(e);
-    if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
+    if ($maybe(".palette")) return paletteKey(e);
+    if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName ?? "")) {
       e.preventDefault();
       $("#q").focus();
     }
-    if (e.key === "Escape" && $(".themepop")) {
-      $(".themepop").remove();
-      return;
+    if (e.key === "Escape") {
+      const pop = $maybe(".themepop");
+      if (pop) {
+        pop.remove();
+        return;
+      }
     }
     if (e.key === "Escape") {
-      if ($(".modal-bg")) $(".modal-bg").remove();
+      const m = $maybe(".modal-bg");
+      if (m) m.remove();
       else if ($("#pv").classList.contains("open")) closePreview();
       else closeFacets();
     }
   });
-  var A2 = {
+  var A = {
     ...actions,
-    ...actions9,
+    ...actions3,
     ...actions21,
-    ...actions10,
+    ...actions4,
     ...actions12,
     ...actions13,
-    ...actions8,
+    ...actions2,
     ...actions11,
     ...actions14,
-    ...actions5,
+    ...actions7,
     ...actions22,
     ...actions23,
     ...actions15,
-    ...actions4,
+    ...actions10,
     ...actions16,
     ...actions17,
     ...actions19,
     ...actions18,
-    ...actions7,
-    ...actions3,
+    ...actions9,
     ...actions6,
-    ...actions2,
+    ...actions8,
+    ...actions5,
     ...actions20,
     ...actions24,
     closePv: () => closePreview(),
+    // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
     copyText: (el) => {
-      const t = $("#" + el.dataset.t);
-      const v = t.value !== void 0 && t.tagName === "INPUT" ? t.value : t.textContent;
+      if (el.dataset.v !== void 0) {
+        const v2 = el.dataset.v;
+        navigator.clipboard.writeText(v2).then(() => toast("Copied"), () => prompt("Copy this:", v2));
+        return;
+      }
+      const t = $maybe("#" + (el.dataset.t ?? ""));
+      if (!t) return;
+      const v = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement ? t.value : t.textContent ?? "";
       navigator.clipboard?.writeText(v).then(() => toast("Copied"), () => {
-        if (t.select) t.select();
+        if (t instanceof HTMLInputElement) t.select();
         toast("Press Cmd/Ctrl+C to copy");
       });
     },
-    copyText: (el) => {
-      navigator.clipboard.writeText(el.dataset.v).then(() => toast("Copied"), () => prompt("Copy this:", el.dataset.v));
-    },
     closeModal: (el) => el.closest(".modal-bg")?.remove(),
     goto: (el) => {
-      location.hash = el.dataset.to;
+      location.hash = el.dataset.to ?? "";
     },
     scan: () => guard(async () => {
       await api("/api/scan", { method: "POST" });
@@ -3959,7 +4072,7 @@ Type your OneNAS password:`);
       bg.innerHTML = `<div class="modal"><div class="nav">${navItems().filter(([r]) => MORE.includes(r)).map(([r, l, ic]) => `<a href="#/${r}">${icon(ic)}${l}</a>`).join("")}</div>
       <h3>Saved searches</h3><div class="saved">${S.saved.map((s) => `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}${esc(s.name)}</a>`).join("") || '<div class="muted small">None yet.</div>'}</div></div>`;
       bg.onclick = (e) => {
-        if (e.target === bg || e.target.closest("a[href]")) bg.remove();
+        if (e.target === bg || tgtEl(e).closest("a[href]")) bg.remove();
       };
       document.body.appendChild(bg);
     }
@@ -3989,9 +4102,9 @@ Type your OneNAS password:`);
     <input type="file" id="fsFiles" multiple hidden>`;
     if (canManage()) dropUpload(view(), () => S.browsePath || "");
   }
-  function dropUpload(el, where3) {
+  function dropUpload(el, where2) {
     el.ondragover = (e) => {
-      if ([...e.dataTransfer.types].includes("Files")) {
+      if ([...e.dataTransfer?.types ?? []].includes("Files")) {
         e.preventDefault();
         el.classList.add("dropping");
       }
@@ -4002,11 +4115,12 @@ Type your OneNAS password:`);
     el.ondrop = (e) => {
       e.preventDefault();
       el.classList.remove("dropping");
-      if (e.dataTransfer.files.length) uploadFiles([...e.dataTransfer.files], where3());
+      if (e.dataTransfer?.files.length) uploadFiles([...e.dataTransfer?.files ?? []], where2());
     };
   }
   async function uploadFiles(fs, path) {
-    let done = 0, failed = [];
+    let done = 0;
+    const failed = [];
     const t = document.createElement("div");
     t.className = "toast";
     document.body.appendChild(t);
@@ -4030,7 +4144,8 @@ Type your OneNAS password:`);
   var canManage = () => ["owner", "editor"].includes(meRole());
   async function pickFolder(title, start = "") {
     const all = await api("/api/folders?depth=4");
-    const names = (all.folders || all || []).map((f) => typeof f === "string" ? f : f.path || f.name).filter(Boolean);
+    const list = (Array.isArray(all) ? all : all.folders) || [];
+    const names = list.map((f) => typeof f === "string" ? f : f.path || f.name || "").filter(Boolean);
     return new Promise((resolve) => {
       const bg = document.createElement("div");
       bg.className = "modal-bg";
@@ -4050,7 +4165,7 @@ Type your OneNAS password:`);
         const a = e.target.closest("[data-p]");
         if (!a) return;
         bg.remove();
-        resolve(a.dataset.p);
+        resolve(a.dataset.p ?? "");
       };
       $("#pfx").onclick = () => {
         bg.remove();
@@ -4087,7 +4202,7 @@ Type your OneNAS password:`);
   }
   var actions21 = {
     layout: (el) => {
-      S.layout = el.dataset.v;
+      S.layout = el.dataset.v || "list";
       ls("layout", S.layout);
       rerenderItems();
     },
@@ -4105,7 +4220,7 @@ Type your OneNAS password:`);
     fsUpload: () => {
       const i = $("#fsFiles");
       i.onchange = () => {
-        const fs = [...i.files];
+        const fs = [...i.files ?? []];
         i.value = "";
         if (fs.length) uploadFiles(fs, S.browsePath || "");
       };
@@ -4120,13 +4235,13 @@ Type your OneNAS password:`);
       render();
     }),
     fsRenameFolder: (el) => guard(async () => {
-      const old = el.dataset.path.split("/").pop(), n = prompt("Rename the folder to", old);
+      const old = (el.dataset.path ?? "").split("/").pop(), n = prompt("Rename the folder to", old);
       if (!n || n.trim() === old) return;
       await api("/api/fs/rename", { method: "POST", body: { path: el.dataset.path, name: n.trim() } });
       render();
     }),
     fsMoveFolder: (el) => guard(async () => {
-      const to = await pickFolder(`Move ${el.dataset.path.split("/").pop()} to…`);
+      const to = await pickFolder(`Move ${(el.dataset.path ?? "").split("/").pop()} to…`);
       if (to === null) return;
       const r = await api("/api/fs/move", { method: "POST", body: { folders: [el.dataset.path], to } });
       toast(r.errors.length ? r.errors[0] : "Moved");
@@ -4215,7 +4330,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
   function fmtAnswer(m) {
     if (m.pending && !m.content && !m.error) return '<span class="muted">Searching your files…</span>';
     let h = esc(m.content || "").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>").replace(/\[(\d+)\]/g, (x, n) => {
-      const s = (m.sources || []).find((s2) => s2.n == n);
+      const s = (m.sources || []).find((s2) => s2.n === Number(n));
       return s ? `<a href="javascript:void 0" class="cite" data-act="open" data-id="${s.id}">[${n}]</a>` : x;
     });
     if (m.error) h += `<div class="err small">${esc(m.error)}</div>`;
@@ -4255,7 +4370,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
       }
       if (!r.ok) a.error = (await r.json().catch(() => ({}))).detail || r.statusText;
       else {
-        const rd = r.body.getReader(), dec = new TextDecoder();
+        const rd = need(r.body, "The answer").getReader(), dec = new TextDecoder();
         let buf = "";
         for (; ; ) {
           const { value, done } = await rd.read();
@@ -4276,7 +4391,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
         }
       }
     } catch (e) {
-      a.error = e.message;
+      a.error = errText(e);
     }
     a.pending = false;
     S.asking = false;
@@ -4295,7 +4410,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
     },
     askPick: () => guard(async () => {
       const f = await pickFolder("Ask about which folder?");
-      if (f === null || f === "") return;
+      if (f === null) return;
       go("ask", { folder: f });
     }),
     askHere: (el) => go("ask", { folder: el.dataset.path })
@@ -4339,6 +4454,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
   ];
   var MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory", "dupes", "similar", "rules", "history", "trash", "analytics", "status"];
   var ROLE_NAV = {
+    owner: [],
     limited: ["search", "browse"],
     viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory"],
     editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "music", "deadlines", "properties", "taxes", "inventory", "review", "dupes", "similar", "history", "trash"]
@@ -4365,13 +4481,13 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
   }
   function parseHash() {
     const h = location.hash.replace(/^#\/?/, "");
-    const [path, qs] = h.split("?");
+    const [path, qs2] = h.split("?");
     const parts = (path || "home").split("/");
-    return { route: parts[0] || "home", rest: decodeURIComponent(parts.slice(1).join("/")), params: Object.fromEntries(new URLSearchParams(qs || "")) };
+    return { route: parts[0] || "home", rest: decodeURIComponent(parts.slice(1).join("/")), params: Object.fromEntries(new URLSearchParams(qs2 || "")) };
   }
   function go(route, params = {}, rest = "") {
-    const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null)).toString();
-    const h = `#/${route}${rest ? "/" + rest.split("/").map(encodeURIComponent).join("/") : ""}${qs ? "?" + qs : ""}`;
+    const qs2 = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null).map(([k, v]) => [k, String(v)])).toString();
+    const h = `#/${route}${rest ? "/" + rest.split("/").map(encodeURIComponent).join("/") : ""}${qs2 ? "?" + qs2 : ""}`;
     if (location.hash === h) render();
     else location.hash = h;
   }
@@ -4382,7 +4498,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
     const el = $("#sidefoot");
     if (!el) return;
     if (meRole() !== "owner") {
-      el.innerHTML = `<div class="sfstat"><span class="dot"></span>${esc(S.cfg.me.name)}<a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>`;
+      el.innerHTML = `<div class="sfstat"><span class="dot"></span>${esc(S.cfg.me?.name)}<a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>`;
       return;
     }
     const d = await api("/api/sidebar").catch(() => null);
@@ -4391,16 +4507,16 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
       return;
     }
     const b = d.backup, bad = b.state === "off" || b.state === "failed";
-    const ago3 = b.day ? (() => {
+    const ago2 = b.day ? (() => {
       const h = (Date.now() - (/* @__PURE__ */ new Date(`${b.day}T${b.time}`)).getTime()) / 36e5;
       return h < 1 ? "just now" : h < 24 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`;
     })() : "";
     const stale = b.day && (Date.now() - (/* @__PURE__ */ new Date(`${b.day}T${b.time}`)).getTime()) / 864e5 > 2;
-    const pct5 = d.disk ? Math.min(100, d.disk.used / d.disk.total * 100) : 0;
+    const pct2 = d.disk ? Math.min(100, d.disk.used / d.disk.total * 100) : 0;
     el.innerHTML = `${d.disk || b ? `<div class="sfcard">
       ${d.disk ? `<a class="sfdisk" href="#/analytics"><b>Storage space</b><span>${fmtBytes(d.disk.used)} of ${fmtBytes(d.disk.total)} used</span>
-        <span class="sfbar ${pct5 > 90 ? "full" : ""}"><i style="width:${pct5.toFixed(1)}%"></i></span></a>` : ""}
-      <a class="sfbk ${bad || stale ? "warn" : ""}" href="#/status">${icon(bad || stale ? "cloudoff" : "cloud")}<span>${esc(b.label)}${ago3 ? ` <span class="muted">${ago3}</span>` : ""}</span>${bad ? '<span class="sfgo">Set up ›</span>' : ""}</a>
+        <span class="sfbar ${pct2 > 90 ? "full" : ""}"><i style="width:${pct2.toFixed(1)}%"></i></span></a>` : ""}
+      <a class="sfbk ${bad || stale ? "warn" : ""}" href="#/status">${icon(bad || stale ? "cloudoff" : "cloud")}<span>${esc(b.label)}${ago2 ? ` <span class="muted">${ago2}</span>` : ""}</span>${bad ? '<span class="sfgo">Set up ›</span>' : ""}</a>
     </div>` : ""}
     <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`;
   }
@@ -4437,7 +4553,8 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
       location.hash = meRole() === "limited" ? "#/browse" : "#/home";
       return;
     }
-    const fn = { me: viewMe, scan: viewScan, trash: viewTrash, taxes: viewTaxes, inventory: viewInventory, similar: viewSimilar, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? p.kind || "" : "photos" }), videos: (p) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
+    const pages = { me: viewMe, scan: viewScan, trash: viewTrash, taxes: viewTaxes, inventory: viewInventory, similar: viewSimilar, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? p.kind || "" : "photos" }), videos: (p) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings };
+    const fn = pages[route] ?? viewSearch;
     await guard(() => fn(params, rest));
   }
 
@@ -4445,17 +4562,17 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
   var GROUP_SLOT = { "Your files": 1, "Photo library": 2, "Backups": 3, "Apps (Docker)": 4, "Recycle bin": 5, "System & other": 6 };
   var ago = (t) => {
     if (!t) return "never";
-    const s = (Date.now() - (typeof t === "number" ? t * 1e3 : new Date(t))) / 1e3;
+    const s = (Date.now() - (typeof t === "number" ? t * 1e3 : new Date(t).getTime())) / 1e3;
     return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : Math.round(s / 86400) === 1 ? "1 day ago" : `${Math.round(s / 86400)} days ago`;
   };
-  var pct4 = (a, b) => b ? a / b * 100 : 0;
-  function vizCard(title, sub, body, tableRows, cols) {
+  var pct = (a, b) => b ? a / b * 100 : 0;
+  function vizCard(title, sub, body, tableRows, cols = []) {
     const id = "t" + Math.random().toString(36).slice(2, 8);
     return `<div class="card viz"><div class="viz-head"><div><b>${title}</b>${sub ? `<div class="small muted">${sub}</div>` : ""}</div>
     ${tableRows ? `<button class="sm ghost" data-act="vizTable" data-t="${id}">Table</button>` : ""}</div>${body}
     ${tableRows ? `<div class="viz-table hidden" id="${id}"><table><tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr>${tableRows.map((r) => `<tr>${r.map((v, i) => `<td class="${i ? "num" : ""}">${v}</td>`).join("")}</tr>`).join("")}</table></div>` : ""}</div>`;
   }
-  function hbars(rows, opts = {}) {
+  function hbars(rows) {
     const max = Math.max(1, ...rows.map((r) => Number(r.value)));
     return `<div class="hbars">${rows.map((r) => `<div class="hb" tabindex="0" data-tip="${esc(r.tip || "")}">
       <div class="hb-l" title="${esc(r.label)}">${r.href ? `<a href="${r.href}">${esc(r.label)}</a>` : esc(r.label)}</div>
@@ -4466,7 +4583,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
     const free = Math.max(0, total - parts.reduce((t, g) => t + g.bytes, 0));
     const all = [...parts, ...free ? [{ name: "Free", bytes: free, free: true }] : []];
     return `<div class="segbar">${all.map((g) => {
-      const p = pct4(g.bytes, total);
+      const p = pct(g.bytes, total);
       return `<i class="${g.free ? "free" : "s" + GROUP_SLOT[g.name]}" style="flex-grow:${g.bytes}" tabindex="0" data-tip="${esc(`${g.name}: ${fmtBytes(g.bytes)} (${p.toFixed(1)}%)`)}">${p >= 9 ? `<span>${Math.round(p)}%</span>` : ""}</i>`;
     }).join("")}</div>
     <div class="seglegend">${all.map((g) => `<span><b class="sw ${g.free ? "free" : "s" + GROUP_SLOT[g.name]}"></b>${esc(g.name)} <span class="muted">${fmtBytes(g.bytes)}</span></span>`).join("")}</div>`;
@@ -4503,7 +4620,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
     const ix = a.index, v = a.volume, t = ix.totals;
     const disk = v && v.disk;
     const hero = disk ? (() => {
-      const used = pct4(disk.used, disk.total);
+      const used = pct(disk.used, disk.total);
       return `<div class="card viz hero"><div class="row wrap" style="justify-content:space-between;align-items:flex-end;gap:12px">
         <div><div class="muted small">Used on this NAS</div><div class="hero-n">${fmtBytes(disk.used)}</div>
           <div class="muted">of ${fmtBytes(disk.total)} · <b>${fmtBytes(disk.free)}</b> free</div></div>
@@ -4533,7 +4650,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
       [c.big_videos.bytes, "Large videos (over 1 GB)", `${Number(c.big_videos.files).toLocaleString()} videos`, "#/search?kind=video&sort=size", "Show them"],
       [c.old.bytes, "Not changed in 5+ years", `${Number(c.old.files).toLocaleString()} files: good candidates for an archive drive`, "", ""],
       [v ? v.thumb_cache : 0, "Thumbnail caches", "Made by the NAS's own apps; safe, rebuilt if removed", "", ""]
-    ].filter((r) => r[0] > 0).sort((x, y) => y[0] - x[0]);
+    ].map(([b, ...rest]) => [Number(b), ...rest]).filter((r) => r[0] > 0).sort((x, y) => y[0] - x[0]);
     const cleanupCard = cleanup.length ? `<div class="card viz"><div class="viz-head"><div><b>Where you could free space</b><div class="small muted">Nothing is deleted from here; this just points the way.</div></div></div>
     ${cleanup.map(([b, title, sub, href, cta]) => `<div class="bk"><div class="grow" style="min-width:0"><b>${title}</b><div class="small muted">${sub}</div></div><div style="text-align:right"><b>${fmtBytes(b)}</b>${href ? `<div class="small"><a href="${href}">${cta}</a></div>` : ""}</div></div>`).join("")}</div>` : "";
     const kinds = ix.kinds.filter((k) => Number(k.bytes) > 0).map((k) => ({ label: KIND_LABEL[k.kind] || k.kind, value: Number(k.bytes), text: fmtBytes(k.bytes), tip: `${KIND_LABEL[k.kind] || k.kind}: ${fmtBytes(k.bytes)} in ${Number(k.files).toLocaleString()} files`, href: `#/search?kind=${encodeURIComponent(k.kind)}` }));
@@ -4567,7 +4684,7 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
     }
   }
   function wireViz() {
-    let tip = $("#vtip");
+    let tip = $maybe("#vtip");
     if (!tip) {
       tip = document.createElement("div");
       tip.id = "vtip";
@@ -4592,14 +4709,16 @@ OneNAS will forget everything it indexed inside it (it won't be in search, Ask, 
       };
     });
     view().querySelectorAll("svg.line").forEach((svg) => {
-      const pts = JSON.parse(svg.dataset.pts), xh = svg.querySelector(".xh"), dot = svg.querySelector(".dot");
+      const pts = JSON.parse(svg.dataset.pts ?? "[]");
+      const xh = svg.querySelector(".xh"), dot = svg.querySelector(".dot");
+      if (!xh || !dot || !pts.length) return;
       svg.onmousemove = (e) => {
         const b = svg.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 600;
         const p = pts.reduce((m, q) => Math.abs(q[0] - x) < Math.abs(m[0] - x) ? q : m);
-        xh.setAttribute("x1", p[0]);
-        xh.setAttribute("x2", p[0]);
-        dot.setAttribute("cx", p[0]);
-        dot.setAttribute("cy", p[1]);
+        xh.setAttribute("x1", String(p[0]));
+        xh.setAttribute("x2", String(p[0]));
+        dot.setAttribute("cx", String(p[0]));
+        dot.setAttribute("cy", String(p[1]));
         xh.classList.remove("hidden");
         dot.classList.remove("hidden");
         tip.textContent = `${p[2]}: ${p[3]} used`;
