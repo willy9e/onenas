@@ -2,10 +2,11 @@
 import fnmatch
 import hashlib
 import json
-import mimetypes
 import logging
+import mimetypes
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
 
 import requests
 
@@ -50,7 +51,7 @@ def tika(path, ocr=True):
     docs = r.json() or [{}]
     main = docs[0]
     text = "\n\n".join(d.get("X-TIKA:content", "") or "" for d in docs)
-    meta = {}
+    meta: dict[str, Any] = {}
     for k, v in main.items():
         if k.startswith("X-TIKA:") or k.startswith("X-Parsed-By"):
             continue

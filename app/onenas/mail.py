@@ -38,6 +38,7 @@ def enabled():
 def connect(host=None, port=None, user=None, password=None):
     host, port = host or config.MAIL_HOST, int(port or config.MAIL_PORT)
     user, password = user or config.MAIL_USER, password or config.MAIL_PASSWORD
+    c: imaplib.IMAP4
     try:
         if port == 993:
             c = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=30)

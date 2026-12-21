@@ -6,15 +6,14 @@ Forms for a tax year usually arrive early the next year, so a W-2 or 1099 counts
 its date is in that year or January to April of the next, or the year is in its title or name.
 Receipts, bills and donations count by their own date. It's a starting point, not tax advice:
 the page and the zip both say to check it."""
-import csv
-import io
 import os
 import re
 import tempfile
 import zipfile
 from datetime import date
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
@@ -40,6 +39,12 @@ KINDS = [
 KIND = {k: (lbl, re.compile(p, re.I), nxt) for k, lbl, p, nxt in KINDS}
 
 
+
+def _remove(path):
+    """Delete a temporary file once it has been sent."""
+    if os.path.exists(path):
+        os.unlink(path)
+
 def _hay(r):
     return " ".join(str(r.get(k) or "") for k in ("doc_type", "title", "correspondent", "name")).lower()
 
@@ -58,8 +63,8 @@ def _in_year(r, k, year):
         named = {int(y) for y in re.findall(r"\b(19\d\d|20\d\d)\b", f"{r.get('title') or ''} {r.get('name') or ''}")}
         if named:
             return year in named
-        return bool(d) and (d.year - 1 if d.month <= 4 else d.year) == year
-    return bool(d) and d.year == year
+        return d is not None and (d.year - 1 if d.month <= 4 else d.year) == year
+    return d is not None and d.year == year
 
 
 def _sender(r):
@@ -71,7 +76,7 @@ def gather(c, year):
     rows = c.execute("""SELECT id, path, name, title, doc_type, correspondent, amount, doc_date, mtime, ext FROM items
                         WHERE coalesce(doc_date, mtime::date) BETWEEN %s AND %s AND path NOT LIKE '\\_to\\_delete/%%'""",
                      (date(year - 1, 1, 1), date(year + 1, 12, 31))).fetchall()
-    found = {k: [] for k in KIND}
+    found: dict[str, list[Any]] = {k: [] for k in KIND}
     for r in rows:
         k = kind_of(r)
         if k and _in_year(r, k, year):
@@ -160,4 +165,4 @@ def tax_zip(year: int):
             lines += [f"- {m['label']}" + (f" from {m['from']}" if m["from"] else "") for m in data["missing"]]
         z.writestr("README.txt", "\n".join(lines) + "\n")
     return FileResponse(tmp, media_type="application/zip", filename=f"Taxes {year} (OneNAS).zip",
-                        background=BackgroundTask(lambda: os.path.exists(tmp) and os.unlink(tmp)))
+                        background=BackgroundTask(_remove, tmp))

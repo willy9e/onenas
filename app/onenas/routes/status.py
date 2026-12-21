@@ -1,5 +1,6 @@
 """Status, Analytics, the sidebar's card, the app's config, a scan now, and the weekly email."""
 import json
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -76,7 +77,7 @@ def sidebar():
     last = b["files"][0] if b["files"] else None
     st = b["status"] or {}
     if not b["online"] and not last:
-        backup = {"state": "off", "label": "Not backed up"}
+        backup: dict[str, Any] = {"state": "off", "label": "Not backed up"}
     elif st.get("state") == "running":
         backup = {"state": "running", "label": "Backing up…"}
     elif st.get("state") == "failed":

@@ -146,7 +146,7 @@ def overview(request: Request):
 
 @router.post("/api/connections/rotate")
 def rotate(body: dict = Body(...)):
-    key = {"calendar": "calendar_token", "ha": "ha_token"}.get(body.get("which"))
+    key = {"calendar": "calendar_token", "ha": "ha_token"}.get(str(body.get("which") or ""))
     if not key:
         raise HTTPException(400)
     with db.connect() as c:

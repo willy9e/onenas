@@ -1,6 +1,7 @@
 """All settings come from environment variables (see .env.example)."""
 import os
 import re
+from typing import Any
 
 
 def env(key, default=None):
@@ -345,7 +346,7 @@ SETTINGS = {
     "cloud_interval_hours": ("CLOUD_INTERVAL_HOURS", lambda v: max(1, min(168, int(v))), False),
     "mail_interval_min": ("MAIL_INTERVAL_MIN", lambda v: max(2, int(v)), False),
 }
-AUTH = {"hash": None, "secret": None, "totp": None, "recovery": []}
+AUTH: dict[str, Any] = {"hash": None, "secret": None, "totp": None, "recovery": []}
 SETUP_DONE = False
 _refreshed = 0.0
 

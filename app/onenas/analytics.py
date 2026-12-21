@@ -68,9 +68,9 @@ def _tm_details(path):
         snaps = pl.get("Snapshots") if isinstance(pl, dict) else None
         if isinstance(snaps, list) and snaps:
             dates = [s.get("com.apple.backupd.SnapshotCompletionDate") for s in snaps if isinstance(s, dict)]
-            dates = [d for d in dates if isinstance(d, datetime)]
-            if dates:
-                return {"snapshots": len(snaps), "last": max(dates).replace(tzinfo=timezone.utc).timestamp()}
+            done = [d for d in dates if isinstance(d, datetime)]
+            if done:
+                return {"snapshots": len(snaps), "last": max(done).replace(tzinfo=timezone.utc).timestamp()}
     return {}
 
 

@@ -9,6 +9,7 @@ Nothing is removed unless you choose to; the others go to the Trash, where they 
 If Immich shows these photos from the NAS, it drops the ones moved to the Trash on its next scan."""
 import math
 import os
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
@@ -31,14 +32,14 @@ def fingerprint(path):
             pillow_heif.register_heif_opener()
         except ImportError:
             pass
-        im = Image.open(path)
+        im: Image.Image = Image.open(path)
         w, h = im.size
         im.draft("RGB", (1024, 1024))                      # JPEGs decode small: fast
         im = ImageOps.exif_transpose(im).convert("L")
         im.thumbnail((1024, 1024))
     except Exception:
         return None
-    small = np.asarray(im.resize((9, 8), Image.LANCZOS), dtype=np.int16)
+    small = np.asarray(im.resize((9, 8), Image.Resampling.LANCZOS), dtype=np.int16)
     bits = (small[:, 1:] > small[:, :-1]).flatten()
     v = 0
     for b in bits:
@@ -95,14 +96,14 @@ def groups(conn, limit=200):
             o = rows[j]
             if _bits(o["phash"], r["phash"]) <= MAX_BITS and o["hash"] != r["hash"]:
                 join(o["id"], r["id"])
-    same = {}
+    same: dict[Any, Any] = {}
     for r in rows:                                          # identical look, any time
         same.setdefault(r["phash"], []).append(r)
     for lst in same.values():
         for o in lst[1:]:
             if o["hash"] != lst[0]["hash"]:
                 join(lst[0]["id"], o["id"])
-    by = {}
+    by: dict[Any, Any] = {}
     for r in rows:
         by.setdefault(find(r["id"]), []).append(r)
     out = []

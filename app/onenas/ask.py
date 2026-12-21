@@ -2,6 +2,7 @@
 import json
 import re
 from datetime import date
+from typing import Any
 
 import requests
 from fastapi import APIRouter, Body, HTTPException, Query
@@ -48,7 +49,8 @@ def retrieve(c, q, k=6, folder=None):
                         "ORDER BY embedding <=> %s::vector LIMIT 20", (*fp, vec)).fetchall()
     except ai.OllamaDown:
         raise
-    scores, rows = {}, {}
+    scores: dict[int, float] = {}
+    rows: dict[int, Any] = {}
     for lst in (kw, sem):
         for rank, r in enumerate(lst):
             scores[r["id"]] = scores.get(r["id"], 0) + 1 / (60 + rank)
@@ -78,7 +80,7 @@ def totals(c, q, folder=None):
         years.add(date.today().year - 1)
     if re.search(r"\bthis year\b|\bso far\b", q, re.I):
         years.add(date.today().year)
-    years = sorted(years)
+    year_list = sorted(years)
     words = [w for w in re.findall(r"[a-z0-9]{3,}", q.lower()) if w not in STOP and not re.fullmatch(r"\d{4}", w)]
     if folder:
         fold = {w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", folder)}
@@ -94,20 +96,20 @@ def totals(c, q, folder=None):
     else:                                     # "how much did I spend?" about a folder: all of it
         sql = f"SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items WHERE amount IS NOT NULL{fw}"
         params = list(fp)
-    if years:
+    if year_list:
         sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
-        params.append(years)
+        params.append(year_list)
     try:
         rows = c.execute(sql + " ORDER BY d DESC NULLS LAST LIMIT 500", params).fetchall()
     except Exception:
         return None
     if not rows:
-        return {"words": words, "years": years, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
-    by_year = {}
+        return {"words": words, "years": year_list, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
+    by_year: dict[Any, Any] = {}
     for r in rows:
         y = r["d"].year if r["d"] else None
         by_year[y] = by_year.get(y, 0.0) + float(r["amount"])
-    return {"words": words, "years": years, "n": len(rows), "sum": round(sum(float(r["amount"]) for r in rows), 2),
+    return {"words": words, "years": year_list, "n": len(rows), "sum": round(sum(float(r["amount"]) for r in rows), 2),
             "by_year": {str(k): round(v, 2) for k, v in sorted(by_year.items(), key=lambda kv: (kv[0] is None, kv[0] or 0))},
             "rows": rows, "capped": len(rows) == 500}
 

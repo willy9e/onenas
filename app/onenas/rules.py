@@ -7,6 +7,7 @@ send the file to a target folder via the review queue.
 """
 import re
 import time
+from typing import Any
 
 from . import organize
 
@@ -16,7 +17,7 @@ MAX_PATTERN = 200
 _NESTED = re.compile(r"\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d*,)")
 TYPES = ("contains", "regex", "ext")
 
-_cache = {"at": 0.0, "rules": []}
+_cache: dict[str, Any] = {"at": 0.0, "rules": []}
 
 
 def load(conn, max_age=30):

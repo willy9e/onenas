@@ -1,6 +1,7 @@
 """Photos and videos from Immich, and the map."""
 import logging
 import os
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -51,7 +52,7 @@ def _coord(v, lim):
 def map_points():
     """Geotagged things: Immich photos/videos, plus NAS files whose metadata has GPS
     (files in your photo folders are left to Immich so they don't show twice)."""
-    out = {"immich": [], "files": [], "immich_error": None}
+    out: dict[str, Any] = {"immich": [], "files": [], "immich_error": None}
     if immich.enabled():
         try:
             out["immich"] = immich.map_markers()

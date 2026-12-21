@@ -7,6 +7,7 @@ check these endpoints in your version's API docs: /api/search/smart, /api/search
 """
 import re
 import time
+from typing import Any
 
 import requests
 
@@ -164,7 +165,8 @@ def thumbnail_sized(asset_id, size="thumbnail"):
         if r.ok and r.content:
             return r.content, r.headers.get("Content-Type", "image/jpeg")
         last = r
-    last.raise_for_status()
+    if last is not None:
+        last.raise_for_status()
     raise requests.HTTPError("empty thumbnail")
 
 
@@ -182,7 +184,7 @@ def video_stream(asset_id, range_header=None):
                         stream=True, timeout=(10, 120))
 
 
-_markers = {"at": 0.0, "data": None}
+_markers: dict[str, Any] = {"at": 0.0, "data": None}
 
 
 def map_markers(max_age=600):

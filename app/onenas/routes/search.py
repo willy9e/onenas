@@ -1,5 +1,6 @@
 """Search, its filters (facets), Browse and saved searches."""
 import os
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from psycopg.types.json import Jsonb
@@ -90,13 +91,14 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
         return {"results": kw[offset:offset + limit], "total": total, "note": note, **fix}
     if mode == "semantic":
         return {"results": sem[offset:offset + limit], "total": max(total, len(sem)), "note": note, **fix}
-    scores, rows = {}, {}
+    scores: dict[int, float] = {}
+    by_id: dict[int, Any] = {}
     for lst in (kw, sem):
         for rank, r in enumerate(lst):
             scores[r["id"]] = scores.get(r["id"], 0) + 1 / (60 + rank)
-            if r["id"] not in rows or (r.get("snippet") and not rows[r["id"]].get("snippet")):
-                rows[r["id"]] = r
-    merged = sorted(rows.values(), key=lambda r: scores[r["id"]], reverse=True)
+            if r["id"] not in by_id or (r.get("snippet") and not by_id[r["id"]].get("snippet")):
+                by_id[r["id"]] = r
+    merged = sorted(by_id.values(), key=lambda r: scores[r["id"]], reverse=True)
     return {"results": merged[offset:offset + limit], "total": max(total, len(merged)), "note": note, **fix}
 
 

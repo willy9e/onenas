@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import time
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
@@ -31,7 +32,7 @@ def drive(d):
     dev = d.get("device") or {}
     name = d.get("model_name") or d.get("model_family") or d.get("product") or dev.get("name") or "Drive"
     serial = str(d.get("serial_number") or "")
-    out = {"name": name, "device": dev.get("name") or "", "type": dev.get("protocol") or dev.get("type") or "",
+    out: dict[str, Any] = {"name": name, "device": dev.get("name") or "", "type": dev.get("protocol") or dev.get("type") or "",
            "serial": serial[-4:] if serial else "", "size": (d.get("user_capacity") or {}).get("bytes"),
            "temp": (d.get("temperature") or {}).get("current"), "hours": (d.get("power_on_time") or {}).get("hours"),
            "status": "ok", "notes": []}

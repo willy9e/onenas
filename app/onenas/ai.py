@@ -134,7 +134,7 @@ def parse_result(raw):
     category = out.get("category")
     if category not in config.CATEGORIES:
         category = "Other" if "Other" in config.CATEGORIES else None
-    doc_type = str(out.get("doc_type") or "").lower().strip()
+    doc_type: str | None = str(out.get("doc_type") or "").lower().strip()
     if doc_type not in config.DOC_TYPES:
         doc_type = "other" if doc_type else None
     try:
@@ -169,6 +169,7 @@ def _page_images(path, ext, pages=3):
     import io
     import subprocess
     import tempfile
+
     from PIL import Image, ImageOps
     out = []
     if ext == ".pdf":
@@ -184,8 +185,8 @@ def _page_images(path, ext, pages=3):
         register_heif_opener()
     except Exception:
         pass
-    with Image.open(path) as im:
-        im = ImageOps.exif_transpose(im)
+    with Image.open(path) as opened:
+        im: Image.Image = ImageOps.exif_transpose(opened)
         im.thumbnail((1600, 1600))
         if im.mode not in ("RGB", "L"):
             im = im.convert("RGB")

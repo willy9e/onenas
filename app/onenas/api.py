@@ -1,18 +1,46 @@
 """Web UI + JSON API. Run with `uvicorn onenas.api:app --host 0.0.0.0 --port 8080`."""
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, accounts, activity, capture, files, inventory, locked, reset, similar, taxes, units, configbackup, offsite, passkeys, shares, auth, ask, backups, connections, music, config, db, health, properties, rename, setup, updates
-from .routes import status, search, items, photos, review, duplicates, filing_rules
+from . import (
+    __version__,
+    accounts,
+    activity,
+    ask,
+    auth,
+    backups,
+    capture,
+    config,
+    configbackup,
+    connections,
+    db,
+    files,
+    health,
+    inventory,
+    locked,
+    music,
+    offsite,
+    passkeys,
+    properties,
+    rename,
+    reset,
+    setup,
+    shares,
+    similar,
+    taxes,
+    units,
+    updates,
+)
+from .routes import duplicates, filing_rules, items, photos, review, search, status
 
-import logging
 log = logging.getLogger("onenas.api")
 
 @asynccontextmanager
@@ -91,6 +119,7 @@ def _cross_site(request: Request):
 # What goes in the activity log, by request: (method, path pattern, kind, description). Sign-ins,
 # password and two-step changes, and settings are logged where they happen (setup.py).
 import re as _re
+
 ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
     ("POST", r"^/api/suggestions/(\d+)/approve$", "move", "Approved a filing suggestion (#{0})"),
     ("POST", r"^/api/suggestions/bulk$", "move", "Approved or rejected suggestions in bulk"),
@@ -148,6 +177,7 @@ async def auth_and_settings(request: Request, call_next):
             pass
     # The path routing uses. (request.url is rebuilt from the Host header, which a client can fake.)
     path = request.scope.get("path") or "/"
+    resp: Response
     if _cross_site(request):
         resp = JSONResponse({"detail": "Request blocked: it came from another website"}, status_code=403)
     elif path in OPEN_EXACT or path.startswith(OPEN_PREFIX):
@@ -185,7 +215,7 @@ async def auth_and_settings(request: Request, call_next):
 
 
 @app.get("/api/health")
-def health():
+def liveness():
     return {"ok": True, "version": __version__}
 
 

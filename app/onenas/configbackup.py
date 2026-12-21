@@ -13,7 +13,6 @@ import hashlib
 import json
 import logging
 import os
-import secrets as _secrets
 import threading
 import time
 from datetime import datetime, timezone
@@ -323,11 +322,12 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
         n = 0
         for x in _list(f, "play_positions"):
             try:
-                pos, dur = float(x.get("position")), (float(x["duration"]) if x.get("duration") else None)
+                at, dur = float(x.get("position")), (  # type: ignore[arg-type]  # a bad value is skipped below
+                    float(x["duration"]) if x.get("duration") else None)
             except (TypeError, ValueError):
                 continue
             n += conn.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE path = %s
-                                 ON CONFLICT (item_id) DO NOTHING""", (max(0.0, pos), dur, _str(x.get("path"), 4000))).rowcount
+                                 ON CONFLICT (item_id) DO NOTHING""", (max(0.0, at), dur, _str(x.get("path"), 4000))).rowcount
         done["play_positions"] = n
     return done
 

@@ -41,7 +41,7 @@ def check(url_or_host):
     except (socket.gaierror, UnicodeError):
         return          # can't resolve: the test itself will say it couldn't connect
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
         if ip.is_link_local or ip.is_multicast or ip.is_unspecified or (
                 ip.version == 6 and ip.ipv4_mapped and ip.ipv4_mapped.is_link_local):
             raise BadTarget("That address isn't allowed")

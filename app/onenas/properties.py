@@ -12,6 +12,7 @@ import re
 import tempfile
 import zipfile
 from datetime import date
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -153,7 +154,8 @@ def property_page(pid: int, year: int | None = Query(None, ge=1900, le=2200)):
         w, params = where(p)
         rows = c.execute(f"SELECT {COLS} FROM items WHERE {w} ORDER BY coalesce(doc_date, mtime::date) DESC LIMIT 5000",
                          params).fetchall()
-    years, buckets = {}, {}
+    years: dict[int, dict[str, Any]] = {}
+    buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
         r["bucket"] = bucket_of(r)
         d = r["doc_date"] or (r["mtime"].date() if r["mtime"] else None)
@@ -268,7 +270,9 @@ def report_rows(c, p, year):
     rows = c.execute(f"""SELECT {COLS} FROM items WHERE {w}
                            AND extract(year FROM coalesce(doc_date, mtime::date)) = %s
                          ORDER BY coalesce(doc_date, mtime::date)""", (*params, year)).fetchall()
-    lines, missing, unsorted = {}, [], []
+    lines: dict[str, dict[str, Any]] = {}
+    missing: list[Any] = []
+    unsorted: list[Any] = []
     for r in rows:
         line, kind = sched_line(r)
         if r["amount"] is None:

@@ -3,6 +3,7 @@ security changes, each with the address and a short browser name. Kept for a yea
 import random
 import re
 import time
+from typing import Any
 
 from fastapi import APIRouter, Query
 
@@ -11,7 +12,7 @@ from . import db
 router = APIRouter()
 KINDS = ("signin", "signin_failed", "signout", "security", "download", "move", "delete", "settings", "system")
 KEEP_DAYS = 365
-_recent = {}                       # (kind, detail, ip) -> time, so a song played twice isn't two rows
+_recent: dict[tuple, float] = {}                       # (kind, detail, ip) -> time, so a song played twice isn't two rows
 
 
 def agent(ua):
@@ -62,7 +63,8 @@ def log(kind, detail="", request=None, conn=None, dedupe=0, who=None):
 @router.get("/api/activity")
 def list_activity(kind: str = Query("", max_length=40), q: str = Query("", max_length=200),
                   limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=1_000_000)):
-    where, params = ["true"], []
+    where: list[str] = ["true"]
+    params: list[Any] = []
     if kind:
         where.append("kind = ANY(%s)")
         params.append([k for k in kind.split(",") if k in KINDS] or ["none"])

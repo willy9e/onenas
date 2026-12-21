@@ -18,7 +18,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from . import activity, config, db
 

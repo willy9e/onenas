@@ -12,6 +12,7 @@ import re
 import tempfile
 import zipfile
 from datetime import date
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -26,8 +27,14 @@ CATEGORIES = ["Electronics", "Appliances", "Furniture", "Jewelry & watches", "To
 MAX_ITEMS = 5000
 
 
+
+def _remove(path):
+    """Delete a temporary file once it has been sent."""
+    if os.path.exists(path):
+        os.unlink(path)
+
 def _clean(body, new):
-    out = {}
+    out: dict[str, Any] = {}
     for k in TEXT:
         if k in body or (new and k == "name"):
             v = str(body.get(k) or "").strip()[:2000 if k == "notes" else 200]
@@ -159,4 +166,4 @@ def claim_zip():
                 if full.startswith(root + os.sep) and os.path.isfile(full):
                     z.write(full, f"{safe(r['name'])} ({r['id']})/{safe(f['name'])}")
     return FileResponse(tmp, media_type="application/zip", filename=f"Home inventory {date.today()}.zip",
-                        background=BackgroundTask(lambda: os.path.exists(tmp) and os.unlink(tmp)))
+                        background=BackgroundTask(_remove, tmp))

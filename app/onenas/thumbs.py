@@ -26,7 +26,7 @@ try:
     except Exception:  # HEIC support is optional
         pass
 except Exception:  # Pillow missing: no image thumbnails
-    Image = None
+    Image = None  # type: ignore[assignment]
 
 
 # Raised when how a type's thumbnail is made changes, so old cached ones are made again

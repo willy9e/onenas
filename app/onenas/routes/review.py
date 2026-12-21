@@ -2,6 +2,7 @@
 import json
 import os
 import posixpath
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
@@ -27,7 +28,8 @@ KIND_GROUPS = {"document": ["pdf", "document", "spreadsheet", "presentation", "f
 def _view_filter(f):
     """Review's extra filters, from a saved view or the query string: max_conf, kind, src (text in the
     folder it's in now) and q (text in the file name). Returns SQL and parameters."""
-    sql, params = "", []
+    sql = ""
+    params: list[Any] = []
     try:
         mx = float(f.get("max_conf") if f.get("max_conf") not in (None, "") else 1)
     except (TypeError, ValueError):
@@ -55,6 +57,8 @@ def _view_filter(f):
 
 def _group_filter(by, key, min_conf, extra=None):
     """SQL and parameters for "pending suggestions in this group" (by must be a GROUP_BY key)."""
+    sql: str
+    params: list[Any]
     sql, params = "s.status = 'pending' AND s.confidence >= %s - 1e-6", [min_conf]   # REAL: 0.9 is 0.8999…
     if extra:
         x, xp = _view_filter(extra)
@@ -133,7 +137,7 @@ def clean_review_views(body):
     for v in body[:30]:
         if not isinstance(v, dict) or not str(v.get("name") or "").strip():
             raise HTTPException(400, "each view needs a name")
-        view = {"name": str(v["name"]).strip()[:60]}
+        view: dict[str, Any] = {"name": str(v["name"]).strip()[:60]}
         for k, t in VIEW_KEYS.items():
             if v.get(k) not in (None, ""):
                 try:
