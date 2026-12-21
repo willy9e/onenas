@@ -165,6 +165,28 @@ views, properties and playlists as one file, and loads one back in (for example 
 install). Passwords and keys go in only if you choose, encrypted with a passphrase. Each backup also
 keeps a copy without them, as `onenas-<date>.settings.json`.
 
+### Off-site backup
+
+Settings → Backups → Off-site copy also sends each nightly backup somewhere that isn't this NAS:
+S3-compatible storage (Backblaze B2, Wasabi, Amazon S3, Cloudflare R2, MinIO) or another computer
+or NAS over SFTP. It's encrypted with your passphrase before it leaves (rclone crypt), and only
+OneNAS's own backup files are ever deleted there, to keep the newest N.
+
+To restore one on any computer, install [rclone](https://rclone.org/install/) and, with the same
+details you entered:
+
+```sh
+export RCLONE_CONFIG_OFF_TYPE=s3 RCLONE_CONFIG_OFF_PROVIDER=Other \
+  RCLONE_CONFIG_OFF_ENDPOINT=<endpoint> RCLONE_CONFIG_OFF_ACCESS_KEY_ID=<key id> RCLONE_CONFIG_OFF_SECRET_ACCESS_KEY=<secret>
+export RCLONE_CONFIG_SAFE_TYPE=crypt RCLONE_CONFIG_SAFE_REMOTE=off:<bucket>/<folder> \
+  RCLONE_CONFIG_SAFE_FILENAME_ENCRYPTION=off RCLONE_CONFIG_SAFE_DIRECTORY_NAME_ENCRYPTION=false \
+  RCLONE_CONFIG_SAFE_PASSWORD=$(rclone obscure '<your passphrase>')
+rclone ls safe:                          # the backups there
+rclone copy safe: ./restore --include 'onenas-2026-12-21_0300.*'
+```
+
+Then restore the `.dump` and `.env` as described above. Without the passphrase they can't be read.
+
 ## Drive health
 
 The `health` service reads each drive's SMART data once an hour with `smartctl` and shows it in
@@ -206,6 +228,45 @@ and restore as above.
   one leaks.
 - Passwords, API keys and tokens are stored in OneNAS's database and never shown again in the
   page. Bank exports keep only the last 4 digits of account numbers.
+
+## HTTPS with Tailscale
+
+OneNAS works fine over plain http on your network. On an https address it also gets passkeys
+(sign in with Face ID, Touch ID or Windows Hello) and installs cleanly as an app on your phone's
+home screen. If the NAS is on Tailscale, `tailscale serve` gives OneNAS an https address with a
+real certificate, reachable only from your own devices:
+
+1. In the Tailscale admin console, under DNS, turn on MagicDNS and HTTPS certificates.
+2. On the NAS, run (if Tailscale runs in Docker, put `docker exec <tailscale container>` in front):
+
+   ```sh
+   tailscale serve --bg http://127.0.0.1:8484
+   ```
+
+   If Tailscale's container isn't on the host network, use the NAS's LAN address instead of
+   127.0.0.1. `tailscale serve status` shows the address, like `https://nas.tail1234.ts.net`.
+3. Open that address, sign in, and set it as OneNAS's address in Settings → Connections, so
+   alerts and share links use it.
+4. Settings → Security → Passkeys → Add a passkey. On your phone, use the browser's Share menu →
+   Add to Home Screen.
+
+Share links on a `.ts.net` address only open on devices in your tailnet. `tailscale funnel` would
+make them (and OneNAS's sign-in page) public on the internet; only do that with a strong password
+and two-step sign-in on.
+
+## More people and sharing
+
+- **Accounts** (Settings → People & sharing): give family or a friend their own sign-in. "Can look"
+  sees everything and changes nothing; "Can look and file" can also work through Review, move,
+  rename and make playlists and share links. Either can be limited to some folders, and then only
+  search, browse and open files inside them. Settings, security, updates, backups and the activity
+  log are only the owner's. Each account has an explicit list of what it may do, so anything new
+  is closed to them until it's added.
+- **Share links**: from a file's details (Share) or a folder in Browse. Anyone with the link can
+  see that file or folder (nothing beside it) until it ends (1 day to a year) or you turn it off.
+  "View only" hides the download button, though people can still save what they can see.
+- **Sign-in alerts**: with Alerts on, you're told when someone signs in from a browser OneNAS hasn't
+  seen, or after several wrong passwords.
 
 ## Configuration
 

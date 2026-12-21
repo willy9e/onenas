@@ -1,5 +1,6 @@
 """All settings come from environment variables (see .env.example)."""
 import os
+import re
 
 
 def env(key, default=None):
@@ -161,6 +162,20 @@ MEDIA_TABS = env("MEDIA_TABS", "separate")
 MUSIC_MENU = env("MUSIC_MENU", "true").lower() == "true"
 MUSIC_ORGANIZE = env("MUSIC_ORGANIZE", "true").lower() == "true"
 MUSIC_FOLDER = env("MUSIC_FOLDER", "Music")
+
+# Off-site backup (Settings → Backups): where each nightly backup is also copied, encrypted
+OFFSITE_KIND = env("OFFSITE_KIND", "")            # "" (off) | s3 | sftp
+OFFSITE_ENDPOINT = env("OFFSITE_ENDPOINT", "")    # s3: e.g. s3.us-west-004.backblazeb2.com
+OFFSITE_REGION = env("OFFSITE_REGION", "")
+OFFSITE_BUCKET = env("OFFSITE_BUCKET", "")
+OFFSITE_PATH = env("OFFSITE_PATH", "onenas")      # folder inside the bucket, or on the SFTP server
+OFFSITE_KEY_ID = env("OFFSITE_KEY_ID", "")
+OFFSITE_HOST = env("OFFSITE_HOST", "")
+OFFSITE_PORT = int(env("OFFSITE_PORT", "22") or 22)
+OFFSITE_USER = env("OFFSITE_USER", "")
+OFFSITE_SECRET = env("OFFSITE_SECRET", "")        # s3 secret key, or the SFTP password
+OFFSITE_PASSPHRASE = env("OFFSITE_PASSPHRASE", "")
+OFFSITE_KEEP = int(env("OFFSITE_KEEP", "14") or 14)
 RECORDINGS_FOLDER = env("RECORDINGS_FOLDER", "Audio/Recordings")
 
 # ---- analytics
@@ -174,7 +189,7 @@ NOTIFY_PROVIDER = env("NOTIFY_PROVIDER", "off")
 NOTIFY_URL = env("NOTIFY_URL", "")                  # ntfy topic URL (https://ntfy.sh/your-topic) or a webhook URL
 NOTIFY_TOKEN = env("NOTIFY_TOKEN", "")              # ntfy access token / Pushover app token / Telegram bot token
 NOTIFY_USER = env("NOTIFY_USER", "")                # Pushover user key / Telegram chat id
-NOTIFY_EVENTS = _list("NOTIFY_EVENTS", "due,backup,disk,review,update")
+NOTIFY_EVENTS = _list("NOTIFY_EVENTS", "due,backup,disk,review,update,signin")
 NOTIFY_DIGEST_HOUR = int(env("NOTIFY_DIGEST_HOUR", "8"))
 NOTIFY_DUE_DAYS = int(env("NOTIFY_DUE_DAYS", "7"))
 # Speech to text: any OpenAI-compatible server (speaches, whisper.cpp server, LocalAI, OpenAI)
@@ -223,6 +238,25 @@ def _url(v):
 
 UPDATE_CHECK = _update_freq(UPDATE_CHECK)
 
+def _bad():
+    raise ValueError("not allowed")
+
+
+def _host(v):
+    v = str(v or "").strip()
+    v = re.sub(r"^https?://", "", v).rstrip("/")
+    if v and not re.fullmatch(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?", v):
+        raise ValueError("not a host name")
+    return v
+
+
+def _plain(v, n):
+    v = str(v or "").strip()
+    if v and not re.fullmatch(r"[A-Za-z0-9._-]{1,%d}" % n, v):
+        raise ValueError("letters, numbers, dots, dashes")
+    return v
+
+
 SETTINGS = {
     # key: (module attribute, converter, secret?)
     "about": ("ABOUT", lambda v: str(v or "")[:600], False),
@@ -259,6 +293,18 @@ SETTINGS = {
     "mail_move_to": ("MAIL_MOVE_TO", lambda v: str(v or "OneNAS").strip() or "OneNAS", False),
     "music_menu": ("MUSIC_MENU", _bool, False),
     "music_organize": ("MUSIC_ORGANIZE", _bool, False),
+    "offsite_kind": ("OFFSITE_KIND", lambda v: v if v in ("", "s3", "sftp") else _bad(), False),
+    "offsite_endpoint": ("OFFSITE_ENDPOINT", lambda v: _host(v), False),
+    "offsite_region": ("OFFSITE_REGION", lambda v: str(v or "").strip()[:40], False),
+    "offsite_bucket": ("OFFSITE_BUCKET", lambda v: _plain(v, 63), False),
+    "offsite_path": ("OFFSITE_PATH", lambda v: str(v or "").strip().strip("/")[:200], False),
+    "offsite_key_id": ("OFFSITE_KEY_ID", lambda v: str(v or "").strip()[:200], False),
+    "offsite_host": ("OFFSITE_HOST", lambda v: _host(v), False),
+    "offsite_port": ("OFFSITE_PORT", lambda v: min(65535, max(1, int(v or 22))), False),
+    "offsite_user": ("OFFSITE_USER", lambda v: _plain(v, 64), False),
+    "offsite_secret": ("OFFSITE_SECRET", str, True),
+    "offsite_passphrase": ("OFFSITE_PASSPHRASE", str, True),
+    "offsite_keep": ("OFFSITE_KEEP", lambda v: min(365, max(1, int(v or 14))), False),
     "music_folder": ("MUSIC_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Music")[:200], False),
     "recordings_folder": ("RECORDINGS_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Audio/Recordings")[:200], False),
     "media_tabs": ("MEDIA_TABS", lambda v: v if v in ("separate", "together") else "separate", False),

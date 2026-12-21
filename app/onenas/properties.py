@@ -230,3 +230,98 @@ def export_year(pid: int, year: int = Query(..., ge=1900, le=2200)):
         raise
     return FileResponse(tmp, media_type="application/zip", filename=f"{top}.zip",
                         background=BackgroundTask(os.unlink, tmp))
+
+
+# ---------------------------------------------------------------- yearly expense report
+# Lines of IRS Schedule E (Supplemental Income and Loss), Part I. Each document's type, title,
+# sender and name are checked in order; the first match wins. A starting point for an accountant,
+# not a tax return: every line lists its documents so each one can be checked.
+SCHED_E = [
+    ("3", "Rents received", "income", r"\brent\b(?! ?(al)? ?agreement)|rent (roll|ledger|receipt|payment)|tenant payment|owner statement|income statement|security deposit"),
+    ("12", "Mortgage interest", "expense", r"mortgage|1098\b|loan statement|escrow"),
+    ("9", "Insurance", "expense", r"insur|policy|premium|declaration"),
+    ("16", "Taxes", "expense", r"property tax|tax bill|county tax|\btax\b|assessment"),
+    ("17", "Utilities", "expense", r"utilit|electric(?!ian)|water|sewer|gas bill|natural gas|trash|internet|duke energy|piedmont|spectrum"),
+    ("11", "Management fees", "expense", r"management fee|property manag"),
+    ("8", "Commissions", "expense", r"commission|leasing fee|finder"),
+    ("10", "Legal and professional fees", "expense", r"attorney|legal|lawyer|\bcpa\b|accountant|bookkeep|evict"),
+    ("5", "Advertising", "expense", r"advertis|zillow|listing fee|apartments\.com|marketing"),
+    ("7", "Cleaning and maintenance", "expense", r"clean|maint|landscap|lawn|pest|janitor|snow|pool service|hvac service|gutter"),
+    ("14", "Repairs", "expense", r"repair|plumb|roof|electrician|contractor|work order|handyman|fix|replace|install|appliance|driveway|gravel"),
+    ("15", "Supplies", "expense", r"supplies|home depot|lowe'?s|hardware|menards"),
+    ("6", "Auto and travel", "expense", r"mileage|travel|gas station|fuel"),
+    ("19", "Other", "expense", r"hoa|homeowners assoc|permit|inspection|license|fee|invoice|receipt|bill"),
+]
+LINE_LABEL = {k: l for k, l, _, _ in SCHED_E}
+
+
+def sched_line(r):
+    hay = " ".join(str(r.get(k) or "") for k in ("doc_type", "title", "correspondent", "name", "category")).lower()
+    for line, _, kind, pat in SCHED_E:
+        if re.search(pat, hay):
+            return line, kind
+    return None, None
+
+
+def report_rows(c, p, year):
+    w, params = where(p)
+    rows = c.execute(f"""SELECT {COLS} FROM items WHERE {w}
+                           AND extract(year FROM coalesce(doc_date, mtime::date)) = %s
+                         ORDER BY coalesce(doc_date, mtime::date)""", (*params, year)).fetchall()
+    lines, missing, unsorted = {}, [], []
+    for r in rows:
+        line, kind = sched_line(r)
+        if r["amount"] is None:
+            if line:
+                missing.append(r)
+            continue
+        if not line:
+            unsorted.append(r)
+            continue
+        L = lines.setdefault(line, {"line": line, "label": LINE_LABEL[line], "kind": kind, "total": 0.0, "items": []})
+        L["total"] += float(r["amount"])
+        L["items"].append(r)
+    order = [k for k, _, _, _ in SCHED_E]
+    out = sorted(lines.values(), key=lambda L: order.index(L["line"]))
+    income = sum(L["total"] for L in out if L["kind"] == "income")
+    expenses = sum(L["total"] for L in out if L["kind"] == "expense")
+    for r in rows:
+        r.pop("mtime", None)
+    return {"property": p, "year": year, "lines": out, "income": round(income, 2), "expenses": round(expenses, 2),
+            "net": round(income - expenses, 2), "no_amount": missing[:200], "unsorted": unsorted[:200], "documents": len(rows)}
+
+
+@router.get("/api/properties/{pid}/report")
+def report(pid: int, year: int = Query(..., ge=1900, le=2200), format: str = "json"):
+    """The year's income and expenses by Schedule E line. format=csv gives a spreadsheet."""
+    with db.connect() as c:
+        p = _get(c, pid)
+        rep = report_rows(c, p, year)
+    if format != "csv":
+        return rep
+    buf = io.StringIO()
+    out = csv.writer(buf)
+    out.writerow([f"{p['name']}: income and expenses for {year}"])
+    if p.get("address"):
+        out.writerow([p["address"]])
+    out.writerow(["Made by OneNAS from the amounts read off each document. Check each line before using it."])
+    out.writerow([])
+    out.writerow(["Schedule E line", "Category", "Total"])
+    for L in rep["lines"]:
+        out.writerow([L["line"], L["label"], f"{L['total']:.2f}"])
+    out.writerow(["", "Total income", f"{rep['income']:.2f}"])
+    out.writerow(["", "Total expenses", f"{rep['expenses']:.2f}"])
+    out.writerow(["", "Net", f"{rep['net']:.2f}"])
+    out.writerow([])
+    out.writerow(["Line", "Category", "Date", "From", "Title", "Amount", "File on the NAS"])
+    for L in rep["lines"]:
+        for r in L["items"]:
+            out.writerow([L["line"], L["label"], r["doc_date"] or "", r["correspondent"] or "", r["title"] or r["name"],
+                          f"{float(r['amount']):.2f}", r["path"]])
+    for r in rep["unsorted"]:
+        out.writerow(["?", "Not sorted", r["doc_date"] or "", r["correspondent"] or "", r["title"] or r["name"],
+                      f"{float(r['amount']):.2f}", r["path"]])
+    safe = re.sub(r'[\\/:*?"<>|]+', "-", p["name"]).strip(" .") or "Property"
+    from fastapi.responses import Response
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{safe} {year} income and expenses.csv"'})

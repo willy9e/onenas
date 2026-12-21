@@ -52,6 +52,10 @@ const ICONS = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   palette: '<path d="M12 21a9 9 0 1 1 9-9c0 2.5-2 3.5-3.5 3.5H15a2 2 0 0 0-1.4 3.4c.4.4.4 1.1 0 1.5-.4.4-1 .6-1.6.6z"/><circle cx="7.5" cy="10.5" r="1.2"/><circle cx="12" cy="7.5" r="1.2"/><circle cx="16.5" cy="10.5" r="1.2"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
   star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
   music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   prev: '<path d="M19 20 9 12l10-8z" fill="currentColor" stroke="none"/><path d="M5 19V5"/>',
@@ -75,13 +79,20 @@ const view = () => $("#view");
 
 // ---------------------------------------------------------------- routing
 const NAV = [
-  ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["photos", "Photos", "photo"],
+  ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
   ["deadlines", "Coming up", "cal"], ["properties", "Properties", "house"], ["review", "Review", "review"], ["dupes", "Duplicates", "dupes"], ["rules", "Rules", "rules"],
   ["history", "History", "history"], ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
 ];
 const MORE = ["home", "photos", "videos", "map", "music", "deadlines", "properties", "dupes", "rules", "history", "analytics", "status"];
 // Photos/Videos/Map depend on settings, so the menu is built from these.
+const ROLE_NAV = { limited: ["search", "browse"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines", "properties"],
+  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "music", "deadlines", "properties", "review", "dupes", "history"] };
+const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 function navItems() {
+  const role = meRole();
+  return navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r));
+}
+function navAll() {
   const out = [];
   for (const n of NAV) {
     out.push(n);
@@ -109,6 +120,10 @@ function setParams(patch) { go("search", { ...S.params, ...patch, }); }
 // Bottom of the sidebar: space used on the NAS, OneNAS's backups, and whether everything's up
 async function renderSideFoot() {
   const el = $("#sidefoot"); if (!el) return;
+  if (meRole() !== "owner") {
+    el.innerHTML = `<div class="sfstat"><span class="dot"></span>${esc(S.cfg.me.name)}<a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>`;
+    return;
+  }
   const d = await api("/api/sidebar").catch(() => null);
   if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
   const b = d.backup, bad = b.state === "off" || b.state === "failed";
@@ -134,13 +149,15 @@ function renderNav(route) {
   $("#filterBtn").innerHTML = icon("filter");
   $("#themeBtn").innerHTML = icon("palette");
   $("#setBtn").innerHTML = icon("gear");
-  $("#setBtn").classList.toggle("on", route === "settings" || route === "setup");
+  $("#setBtn").classList.toggle("on", route === "settings" || route === "setup" || route === "me");
+  $("#setBtn").setAttribute("href", meRole() === "owner" ? "#/settings" : "#/me");
+  $("#setBtn").setAttribute("title", meRole() === "owner" ? "Settings" : "Your account");
   refreshUpdatePill();
   $("#filterBtn").classList.toggle("hidden", route !== "search");
 }
 function renderSaved() {
   $("#saved").innerHTML = S.saved.length ? S.saved.map(s =>
-    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button></a>`).join("")
+    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span><button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button></a>`).join("")
     : `<div class="muted small" style="padding:0 10px">Save a search to pin it here.</div>`;
 }
 
@@ -151,7 +168,8 @@ async function render() {
   renderNav(route);
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
-  const fn = { home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
+  if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
+  const fn = { me: viewMe, scan: viewScan, home: viewHome, music: viewMusic, properties: viewProperties, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: p => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: p => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings }[route] || viewSearch;
   await guard(() => fn(params, rest));
 }
 
@@ -168,7 +186,7 @@ document.addEventListener("error", e => {
   }
 }, true);
 
-const money = a => a == null ? "" : "$" + Number(a).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = a => a == null ? "" : (Number(a) < 0 ? "-$" : "$") + Math.abs(Number(a)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 function dueChip(exp) {
   if (!exp) return "";
   const d = Math.round((new Date(exp + "T00:00:00") - new Date(new Date().toDateString())) / 864e5);
@@ -316,7 +334,7 @@ async function viewBrowse(params, rest) {
     <div class="crumbs">${icon("folder")}${crumbs}</div>
     <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files</span>
       <select data-act="bsort" aria-label="Sort">${["name", "newest", "oldest", "largest"].map(k => `<option value="${k}" ${sort === k ? "selected" : ""}>${SORT_LABEL[k]}</option>`).join("")}</select>
-      <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}</span></div>
+      <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}${path && canShare() ? `<button class="sm" data-act="shareFolder" data-path="${esc(path)}">${icon("link")}<span class="hide-sm">Share</span></button>` : ""}</span></div>
     ${d.folders.length ? `<div class="folders">${d.folders.map(f => {
       const fp = (path ? path + "/" : "") + f.name;
       return `<div class="folder" data-act="cd" data-path="${esc(fp)}">${icon("folder")}<div class="grow"><div>${esc(f.name)}</div><div class="meta">${f.files.toLocaleString()} files · ${fmtBytes(f.bytes)}</div></div></div>`;
@@ -594,7 +612,7 @@ async function openPreview(id) {
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <div class="actions">
-        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>
+        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}
         ${(it.kind === "pdf" || it.kind === "image") ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
         ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state) ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
@@ -1228,6 +1246,174 @@ function showCodes(codes) {
   document.body.appendChild(bg);
 }
 
+// ---------------------------------------------------------------- scan with your phone
+async function viewScan() {
+  S.scan = S.scan || { pages: [], cur: -1, color: false };
+  view().innerHTML = `<div class="scanwrap"><div class="toolbar"><h2 style="margin:0">Scan</h2><span class="muted small">Pages go into <code>${esc(S.cfg.inbox || "Scans")}</code> as one PDF, made searchable and filed like anything else there.</span></div>
+    <div id="scanbody"></div>
+    <input type="file" id="scanCam" accept="image/*" capture="environment" hidden><input type="file" id="scanPick" accept="image/*" multiple hidden></div>`;
+  scanRender();
+}
+function scanRender() {
+  const sc = S.scan, b = $("#scanbody"); if (!b) return;
+  const p = sc.pages[sc.cur];
+  if (!sc.pages.length) {
+    b.innerHTML = `<div class="scanempty"><div class="scanico">${icon("camera")}</div><p>Lay the page on a darker surface, fill the screen with it, and take the photo straight on. OneNAS finds the edges and flattens it.</p>
+      <div class="row wrap" style="justify-content:center"><button class="primary" data-act="scanCam">${icon("camera")} Take a photo</button><button data-act="scanPick">Choose photos</button></div></div>`;
+    return;
+  }
+  const pts = p.corners.map(([x, y]) => [x * p.w, y * p.h]);
+  b.innerHTML = `<div class="scanstage" style="aspect-ratio:${p.w}/${p.h}"><img src="/api/capture/page/${p.id}" alt="Page ${sc.cur + 1}" draggable="false">
+      <svg viewBox="0 0 ${p.w} ${p.h}" id="scansvg"><polygon points="${pts.map(q => q.join(",")).join(" ")}"/>
+        ${pts.map((q, i) => `<circle cx="${q[0]}" cy="${q[1]}" r="${Math.max(p.w, p.h) / 34}" data-i="${i}" tabindex="0" role="slider" aria-label="Corner ${i + 1}"/>`).join("")}</svg></div>
+    <div class="small muted scanhint">${p.found ? "Drag the corners if they're not on the page's edges." : "Couldn't find the page's edges: drag the corners onto them."}</div>
+    <div class="row wrap scanbtns"><button class="sm" data-act="scanRot">↻ Turn</button><button class="sm" data-act="scanDel">Remove page</button>
+      <span class="right row"><button class="sm" data-act="scanCam">${icon("camera")} Add a page</button></span></div>
+    <div class="scanstrip">${sc.pages.map((q, i) => `<button class="${i === sc.cur ? "on" : ""}" data-act="scanGo" data-i="${i}"><img src="/api/capture/page/${q.id}" alt="" style="transform:rotate(${q.rotate || 0}deg)"><span>${i + 1}</span></button>`).join("")}</div>
+    <div class="card scansave"><div class="grid2"><div class="field"><label>Name</label><input id="scanName" value="${esc(sc.name || "")}" placeholder="Scan ${new Date().toLocaleDateString()}"></div>
+      <div class="field"><label>Look</label><select id="scanColor"><option value="0" ${sc.color ? "" : "selected"}>Clean black and white (best for text)</option><option value="1" ${sc.color ? "selected" : ""}>Color, as photographed</option></select></div></div>
+      <div class="row"><span class="muted small">${sc.pages.length} page${sc.pages.length === 1 ? "" : "s"}</span><button class="primary right" data-act="scanSave">Save PDF</button></div></div>`;
+  scanDrag();
+}
+function scanDrag() {
+  const svg = $("#scansvg"), sc = S.scan, p = sc.pages[sc.cur]; if (!svg) return;
+  let drag = null;
+  const at = e => { const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+    return [Math.min(1, Math.max(0, q.x / p.w)), Math.min(1, Math.max(0, q.y / p.h))]; };
+  const draw = () => { const pts = p.corners.map(([x, y]) => [x * p.w, y * p.h]);
+    svg.querySelector("polygon").setAttribute("points", pts.map(q => q.join(",")).join(" "));
+    svg.querySelectorAll("circle").forEach((c, i) => { c.setAttribute("cx", pts[i][0]); c.setAttribute("cy", pts[i][1]); }); };
+  svg.addEventListener("pointerdown", e => { const c = e.target.closest("circle"); if (!c) return; drag = Number(c.dataset.i); svg.setPointerCapture(e.pointerId); e.preventDefault(); });
+  svg.addEventListener("pointermove", e => { if (drag === null) return; p.corners[drag] = at(e); draw(); });
+  svg.addEventListener("pointerup", () => { drag = null; });
+  svg.addEventListener("keydown", e => { const c = e.target.closest("circle"); if (!c) return; const i = Number(c.dataset.i), d = e.shiftKey ? 0.02 : 0.005;
+    const m = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key]; if (!m) return; e.preventDefault();
+    p.corners[i] = [Math.min(1, Math.max(0, p.corners[i][0] + m[0])), Math.min(1, Math.max(0, p.corners[i][1] + m[1]))]; draw(); });
+}
+async function scanUpload(files) {
+  const sc = S.scan;
+  for (const f of files) {
+    toast(`Reading ${files.length > 1 ? "photos" : "the photo"}…`, 1500);
+    const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f });
+    if (!r.ok) { let m = "Couldn't read that photo"; try { m = (await r.json()).detail || m; } catch { } toast(m, 4000); continue; }
+    const d = await r.json();
+    sc.pages.push({ id: d.id, w: d.width, h: d.height, corners: d.corners, found: d.found, rotate: 0 });
+    sc.cur = sc.pages.length - 1;
+  }
+  scanRender();
+}
+
+// ---------------------------------------------------------------- your account (anyone but the owner)
+async function viewMe() {
+  const me = await api("/api/me");
+  S.pk = await api("/api/passkeys").catch(() => ({ passkeys: [] }));
+  const what = me.owner ? "the owner" : me.folders.length ? `${ROLE_LABEL[me.role].toLowerCase()}, in ${me.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : ROLE_LABEL[me.role].toLowerCase();
+  view().innerHTML = `<div style="max-width:640px"><h2>${esc(me.name)}</h2><p class="muted">Your account on this OneNAS: ${what}.</p>
+    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Password</h3>
+      <div class="field"><label>Current password</label><input id="mp0" type="password" autocomplete="current-password"></div>
+      <div class="grid2"><div class="field"><label>New password (12+ characters)</label><input id="mp1" type="password" autocomplete="new-password"></div>
+        <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div></div>
+      <button class="primary sm" data-act="myPw">Change password</button></section>
+    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Passkeys</h3>${passkeysHTML()}</section>
+    <button data-act="signOut">Sign out</button></div>`;
+}
+
+// ---------------------------------------------------------------- passkeys
+const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+function credJSON(c) {
+  const r = c.response, out = { id: c.id, rawId: b64u(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {}, response: { clientDataJSON: b64u(r.clientDataJSON) } };
+  if (r.attestationObject) { out.response.attestationObject = b64u(r.attestationObject); if (r.getTransports) out.response.transports = r.getTransports(); }
+  if (r.authenticatorData) { out.response.authenticatorData = b64u(r.authenticatorData); out.response.signature = b64u(r.signature); if (r.userHandle) out.response.userHandle = b64u(r.userHandle); }
+  if (c.authenticatorAttachment) out.authenticatorAttachment = c.authenticatorAttachment;
+  return out;
+}
+function passkeysHTML() {
+  const p = S.pk || { passkeys: [] };
+  const list = p.passkeys.length ? `<div class="list">${p.passkeys.map(k => `<div class="it"><div class="grow"><div class="name">${esc(k.name || "Passkey")}</div>
+      <div class="path">for ${esc(k.rp_id)} · added ${fmtDate(k.created_at)}${k.last_used ? ` · last used ${fmtDate(k.last_used)}` : ""}</div></div>
+      <button class="sm" data-act="pkRemove" data-id="${k.id}">Remove</button></div>`).join("")}</div>` : "";
+  return `<div id="pkbox"><p class="small muted">Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also stands in for the two-step code.</p>
+    ${list}${p.usable ? `<button class="primary sm" data-act="pkAdd" style="margin-top:10px">Add a passkey on this device</button>`
+      : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. With Tailscale, run <code>tailscale serve --bg 8484</code> on the NAS and open the <code>https://….ts.net</code> address it prints; then add a passkey there. <a href="https://github.com/willy9e/onenas#https-with-tailscale" target="_blank" rel="noopener">How to set it up</a></div>`}</div>`;
+}
+async function pkReload() { S.pk = await api("/api/passkeys"); const b = $("#pkbox"); if (b) b.outerHTML = passkeysHTML(); }
+
+// ---------------------------------------------------------------- accounts
+const ROLE_LABEL = { viewer: "Can look", editor: "Can look and file" };
+function accountsHTML() {
+  const a = S.accts || [];
+  return `<div id="acctbox"><p class="small muted">Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.</p>
+    ${a.length ? `<div class="list">${a.map(u => `<div class="it"><div class="tn">${icon("users")}</div><div class="grow"><div class="name">${esc(u.name)}${u.disabled ? ' <span class="chip">off</span>' : ""}</div>
+      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div></div>
+      <button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
+    <div id="acctform"></div>
+    <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
+}
+function acctForm(u) {
+  const f = $("#acctform"); if (!f) return;
+  const isNew = !u; u = u || { name: "", role: "viewer", folders: [] };
+  f.innerHTML = `<div class="card" style="padding:16px;margin-top:12px"><h4 style="margin-top:0">${isNew ? "New account" : `Edit ${esc(u.name)}`}</h4>
+    <div class="grid2"><div class="field"><label>Name they sign in with</label><input id="acName" value="${esc(u.name)}" maxlength="40" autocomplete="off"></div>
+      <div class="field"><label>What they can do</label><select id="acRole"><option value="viewer" ${u.role === "viewer" ? "selected" : ""}>Look at everything, change nothing</option>
+        <option value="editor" ${u.role === "editor" ? "selected" : ""}>Look and file (Review, moves, renames, playlists)</option></select></div></div>
+    <div class="field"><label>Folders (leave empty for all)</label><textarea id="acFolders" rows="2" placeholder="Photos/Family&#10;Documents/Shared">${esc(u.folders.join("\n"))}</textarea>
+      <div class="small muted">One per line. With folders, they can only search, browse and open files inside them.</div></div>
+    <div class="field"><label>${isNew ? "Password" : "New password (leave empty to keep it)"}</label><input id="acPw" type="password" autocomplete="new-password" maxlength="128">
+      <div class="small muted">At least 12 characters. Give it to them in person or in a password manager; they can change it after signing in.</div></div>
+    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in)</label>`}
+    <div class="row" style="margin-top:12px">${isNew ? "" : `<button class="sm" data-act="acctDelete" data-id="${u.id}">Delete account</button>`}
+      <span class="right row"><button class="sm" data-act="acctCancel">Cancel</button><button class="primary sm" data-act="acctSave" data-id="${isNew ? "" : u.id}">${isNew ? "Make account" : "Save"}</button></span></div></div>`;
+  $("#acName").focus();
+}
+async function acctReload() { S.accts = await api("/api/accounts"); const b = $("#acctbox"); if (b) b.outerHTML = accountsHTML(); }
+
+// ---------------------------------------------------------------- share links
+function linksHTML(list, compact) {
+  const live = list.filter(x => x.live), old = list.filter(x => !x.live);
+  const row = x => `<div class="it"><div class="tn">${icon(x.is_dir ? "folder" : "link")}</div><div class="grow"><div class="name">${esc(x.path.split("/").pop())}${x.note ? ` <span class="muted small">· ${esc(x.note)}</span>` : ""}</div>
+    <div class="path">${x.live ? (x.expires_at ? `until ${fmtDate(x.expires_at)}` : "no end date") : x.revoked_at ? `turned off ${fmtDate(x.revoked_at)}` : `ended ${fmtDate(x.expires_at)}`}
+      · opened ${x.views} time${x.views === 1 ? "" : "s"}${x.download ? "" : " · view only"}${x.created_by ? ` · by ${esc(x.created_by)}` : ""}${compact ? "" : ` · <code>${esc(x.path)}</code>`}</div></div>
+    ${x.live ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button><button class="sm" data-act="linkEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
+  return `<div id="linkbox">${compact ? "" : `<p class="small muted">Links that open one file or folder without signing in. Make one from a file's details (Share) or from a folder in Browse. Anyone with the link can see what it points to until it ends.</p>`}
+    ${live.length ? `<div class="list">${live.map(row).join("")}</div>` : `<div class="muted small">${compact ? "" : "No links yet."}</div>`}
+    ${old.length && !compact ? `<details style="margin-top:10px"><summary class="small muted">${old.length} ended</summary><div class="list">${old.slice(0, 50).map(row).join("")}</div></details>` : ""}</div>`;
+}
+function shareDialog(target) {     // target: {item_id} or {path}
+  const bg = document.createElement("div"); bg.className = "modal-bg";
+  bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Share ${esc(target.label)}</h3>
+    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. You can turn it off any time in Settings → People &amp; sharing.</p>
+    <div class="grid2"><div class="field"><label>Link works for</label><select id="shDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option>${accounts_owner() ? `<option value="">No end date</option>` : ""}</select></div>
+      <div class="field"><label>They can</label><select id="shDl"><option value="1">View and download</option><option value="0">View only</option></select></div></div>
+    <div class="field"><label>Note for them (optional)</label><input id="shNote" maxlength="200" placeholder="Receipts for the driveway job"></div>
+    <div id="shOut"></div>
+    <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Close</button><button class="primary" data-act="shMake">Make link</button></div></div>`;
+  S.shTarget = target; document.body.appendChild(bg);
+}
+const accounts_owner = () => !S.cfg.me || S.cfg.me.owner;
+const canShare = () => !S.cfg.me || S.cfg.me.owner || (S.cfg.me.role === "editor" && !S.cfg.me.folders.length);
+
+// ---------------------------------------------------------------- off-site backup
+function offsiteHTML() {
+  const o = S.off || {}, k = V("offsite_kind") || "", st = o.status;
+  const sec = (key, lbl, ph) => `<div class="field"><label>${lbl}</label><input type="password" data-k="${key}" autocomplete="off" placeholder="${V(key) && V(key).set ? "Saved. Leave blank to keep it" : ph}"></div>`;
+  const txt = (key, lbl, ph, extra = "") => `<div class="field"><label>${lbl}</label><input data-k="${key}" value="${esc(V(key) ?? "")}" placeholder="${ph}" ${extra}></div>`;
+  return `<div id="offbox"><p class="small muted">Also send each night's backup somewhere that isn't this NAS, so a fire, theft or a failed array doesn't take the backups with it. Everything is encrypted with your passphrase before it leaves, so the storage company can't read it.</p>
+    ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${new Date(st.at).toLocaleString()}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}
+    <div class="field"><label>Send backups to</label><select data-k="offsite_kind" data-act="offKind"><option value="" ${!k ? "selected" : ""}>Nowhere (off)</option>
+      <option value="s3" ${k === "s3" ? "selected" : ""}>${esc(o.kinds ? o.kinds.s3 : "S3")}</option><option value="sftp" ${k === "sftp" ? "selected" : ""}>${esc(o.kinds ? o.kinds.sftp : "SFTP")}</option></select></div>
+    <div ${k === "s3" ? "" : "hidden"} id="offS3"><div class="grid2">${txt("offsite_endpoint", "Endpoint", "s3.us-west-004.backblazeb2.com")}${txt("offsite_region", "Region (if it asks)", "us-west-004")}</div>
+      <div class="grid2">${txt("offsite_bucket", "Bucket", "my-onenas-backups")}${txt("offsite_path", "Folder in the bucket", "onenas")}</div>
+      <div class="grid2">${txt("offsite_key_id", "Key ID", "keyID / access key", 'autocomplete="off"')}${sec("offsite_secret", "Secret key", "applicationKey / secret")}</div>
+      <p class="small muted">Make a bucket just for this, and a key that can only reach that bucket.</p></div>
+    <div ${k === "sftp" ? "" : "hidden"} id="offSftp"><div class="grid2">${txt("offsite_host", "Computer or NAS", "parents-nas.tailnet.ts.net")}${txt("offsite_port", "Port", "22")}</div>
+      <div class="grid2">${txt("offsite_user", "User name", "backup")}${k === "sftp" ? sec("offsite_secret", "Password", "its SFTP password") : ""}</div>
+      ${txt("offsite_path", "Folder there", "onenas-backups")}<p class="small muted">Another NAS at a friend's or family member's house works well, reached over Tailscale.</p></div>
+    <div ${k ? "" : "hidden"} id="offCommon"><div class="grid2">${sec("offsite_passphrase", "Encryption passphrase (10+ characters)", "Keep it in your password manager")}${txt("offsite_keep", "Copies to keep there", "14", 'type="number" min="1" max="365"')}</div>
+      <div class="card note small">Without the passphrase, the copies can't be opened, by anyone, you included. Save it in your password manager now.</div></div>
+    <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="wzSave">Save</button>${o.configured ? `<button class="sm" data-act="offTest">Test it</button><button class="sm" data-act="offSend">Send the newest backup now</button>` : ""}</div></div>`;
+}
+
 // ---------------------------------------------------------------- settings file
 const CFG_LABEL = { settings: "Settings", rules: "Filing rules", saved_searches: "Saved searches", properties: "Properties", playlists: "Playlists", review_views: "Review views", play_positions: "Places in audiobooks and podcasts" };
 const browserPrefs = () => { const o = {}; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith("onenas.")) o[k] = localStorage.getItem(k); } } catch { } return o; };
@@ -1426,6 +1612,7 @@ async function viewProperty(id, params) {
   d.buckets.forEach(b => b.items.forEach(r => S.byId.set(r.id, r)));
   const yrs = d.years, cur = d.year || (yrs[0] && yrs[0].year);
   const keys = [...new Set(yrs.flatMap(y => Object.keys(y.by)))];
+  const rep = cur ? await api(`/api/properties/${id}/report?year=${cur}`).catch(() => null) : null;
   view().innerHTML = `<div class="toolbar"><a href="#/properties" class="small">‹ Properties</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(p.name)}</h2>${p.address ? `<span class="muted">${esc(p.address)}</span>` : ""}
       <span class="right row"><button class="sm" data-act="propEdit">Edit</button>
@@ -1435,6 +1622,7 @@ async function viewProperty(id, params) {
     ${yrs.length ? `<div class="card proptot"><h3 style="margin-top:0">Amounts found on documents, by year</h3><div class="tablewrap"><table class="small"><tr><th>Year</th>${keys.map(k => `<th class="num">${esc(d.labels[k])}</th>`).join("")}<th class="num">All</th><th></th></tr>
       ${yrs.map(y => `<tr class="${y.year === d.year ? "on" : ""}"><td><a href="#/properties/${id}?year=${y.year}">${y.year}</a></td>${keys.map(k => `<td class="num">${y.by[k] ? money(y.by[k]) : ""}</td>`).join("")}<td class="num"><b>${money(y.total)}</b></td><td class="muted">${y.n} doc${y.n === 1 ? "" : "s"}</td></tr>`).join("")}</table></div>
       <div class="small muted" style="margin-top:6px">These add up every amount the AI read off a document, income and spending alike, so check them before you rely on them.</div></div>` : ""}
+    ${rep ? repHTML(rep, id) : ""}
     ${d.upcoming.length ? `<h3>Coming up</h3><div class="list">${d.upcoming.map(dlRow).join("")}</div>` : ""}
     <div class="toolbar" style="margin-top:18px"><h3 style="margin:0">${d.year ? `Documents from ${d.year}` : "All documents"}</h3>
       <select data-act="propYear" data-id="${id}" aria-label="Year"><option value="">All years</option>${yrs.map(y => `<option value="${y.year}" ${y.year === d.year ? "selected" : ""}>${y.year}</option>`).join("")}</select></div>
@@ -1444,6 +1632,20 @@ async function viewProperty(id, params) {
         ${b.n > b.items.length ? `<div class="muted small">…and ${b.n - b.items.length} more</div>` : ""}</div></details>`).join("")
       : `<div class="empty">No documents found yet. Check the folders and words in Edit.</div>`}`;
   S.prop = p;
+}
+
+// Income and expenses by Schedule E line, for an accountant
+function repHTML(r, id) {
+  const inc = r.lines.filter(L => L.kind === "income"), exp = r.lines.filter(L => L.kind === "expense");
+  const row = L => `<details class="repl"><summary><span class="muted num">${L.line}</span><span class="grow">${esc(L.label)}</span><span class="num">${money(L.total)}</span><span class="muted small">${L.items.length} doc${L.items.length === 1 ? "" : "s"}</span></summary>
+    <div class="list">${L.items.map(x => `<div class="it" data-act="open" data-id="${x.id}"><div class="grow"><div class="name">${esc(x.title || x.name)}</div><div class="path">${[x.doc_date, x.correspondent, money(x.amount)].filter(Boolean).map(esc).join(" · ")}</div></div></div>`).join("")}</div></details>`;
+  return `<div class="card proprep"><div class="row"><h3 style="margin:0" class="grow">Income and expenses for ${r.year}</h3>
+      <a class="btn sm" href="/api/properties/${id}/report?year=${r.year}&format=csv" download>${icon("download")} Spreadsheet (CSV)</a></div>
+    <p class="small muted">Sorted by the lines of Schedule E from the amounts read off each document. A starting point for you or your accountant: open each line to check what went into it.</p>
+    ${r.lines.length ? `${inc.map(row).join("")}<div class="repsum"><span>Income</span><b>${money(r.income)}</b></div>
+      ${exp.map(row).join("")}<div class="repsum"><span>Expenses</span><b>${money(r.expenses)}</b></div>
+      <div class="repsum net"><span>Net</span><b>${money(r.net)}</b></div>` : `<div class="muted small">No amounts found on this year's documents yet.</div>`}
+    ${r.unsorted.length || r.no_amount.length ? `<div class="small muted" style="margin-top:8px">${[r.unsorted.length && `${r.unsorted.length} with an amount but no clear line (in the spreadsheet as "Not sorted")`, r.no_amount.length && `${r.no_amount.length} bills or receipts with no amount read`].filter(Boolean).join("; ")}.</div>` : ""}</div>`;
 }
 
 // ---------------------------------------------------------------- coming up (deadlines)
@@ -1501,14 +1703,16 @@ const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["org
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 const SET_GROUPS = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
-  ["security", "Security", ["twofa", "sessions", "activity"]],
-  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "cfgfile"]]];
+  ["security", "Security", ["twofa", "passkeys", "sessions", "activity"]],
+  ["people", "People & sharing", ["accounts", "links"]],
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "cfgfile"]]];
 const GROUP_SUB = { general: "About you and your files, your password, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
   backups: "OneNAS's own backups and the health of your drives.",
-  security: "Two-step sign-in, the browsers signed in to OneNAS, and everything that happened." };
-const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"]]);
+  security: "Two-step sign-in, passkeys, the browsers signed in to OneNAS, and everything that happened.",
+  people: "Accounts for family or friends, and links that share a file or folder with anyone." };
+const STEP_LABEL = Object.fromEntries([...STEPS, ["welcome", "You & your password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["passkeys", "Passkeys"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
 SET_SUB.music = "A Music page, and where music and recordings get filed.";
 const groupOf = k => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 const wzPart = k => $(`#ws-${k}`) || $("#wz");
@@ -1556,10 +1760,14 @@ async function viewSettingsGroup(rest) {
   if (parts.some(p => ["alerts", "connect", "cloud"].includes(p))) loads.push(api("/api/connections").then(v => { S.conn = v; }));
   if (parts.includes("myrules")) loads.push(api("/api/rules").then(v => { S.rulesList = v; }).catch(() => { S.rulesList = []; }));
   if (parts.includes("twofa")) loads.push(api("/api/security").then(v => { S.sec = v; }));
+  if (parts.includes("passkeys")) loads.push(api("/api/passkeys").then(v => { S.pk = v; }));
+  if (parts.includes("accounts")) loads.push(api("/api/accounts").then(v => { S.accts = v; }));
+  if (parts.includes("links")) loads.push(api("/api/shares").then(v => { S.links = v; }));
+  if (parts.includes("offsite")) loads.push(api("/api/offsite").then(v => { S.off = v; }));
   if (parts.includes("activity")) { S.act = { kind: "", q: "", offset: 0, ...(S.act || {}), offset: 0 }; loads.push(api(actURL()).then(v => { S.act.d = v; })); }
   if (parts.includes("backups")) loads.push(Promise.all([api("/api/backups").catch(() => null), api("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
-  const multi = parts.length > 1, saves = !["appearance", "backups", "security"].includes(gk);
+  const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
       ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
@@ -1629,6 +1837,10 @@ const WZ = {
         <div class="field"><label>Recordings folder</label><input data-k="recordings_folder" value="${esc(V("recordings_folder") || "Audio/Recordings")}" list="folderlist"></div></div>
       <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
   },
+  passkeys: () => passkeysHTML(),
+  accounts: () => accountsHTML(),
+  links: () => linksHTML(S.links || []),
+  offsite: () => offsiteHTML(),
   twofa: () => {
     const s = S.sec || {};
     return `<div id="twofa">${s.twofa
@@ -1731,7 +1943,7 @@ const NOTIFY_HELP = {
   telegram: 'Message <b>@BotFather</b> in Telegram to create a bot and get its token. Send your bot a message, then put your chat id in User / chat (message <b>@userinfobot</b> to see it).',
   webhook: 'OneNAS POSTs JSON <code>{title, message, event, url}</code> to this address. A Home Assistant webhook automation works well here.',
 };
-const EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "A backup is overdue"], ["disk", "The NAS is almost full"], ["update", "A OneNAS update is out"]];
+const EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "A backup is overdue"], ["disk", "The NAS is almost full"], ["update", "A OneNAS update is out"], ["signin", "Someone signs in from a new browser, or keeps typing a wrong password"]];
 function alertsHTML() {
   const p = V("notify_provider") || "off", tok = V("notify_token") && V("notify_token").set, ev = V("notify_events") || [];
   return `<p class="muted small">Get alerts on your phone, plus one short summary a day. Nothing is sent when there's nothing to say.</p>
@@ -2078,6 +2290,9 @@ const A = {
     await guard(async () => { await api("/api/saved", { method: "POST", body: { name, params: S.params } }); await loadSaved(); toast("Saved"); });
   },
   runSaved: el => { const s = S.saved.find(x => x.id === Number(el.dataset.id)); if (s) go("search", s.params); $(".modal-bg")?.remove(); },
+  watchSaved: async (el, e) => { e.stopPropagation(); const s = S.saved.find(x => x.id === Number(el.dataset.id)); if (!s) return;
+    await guard(async () => { await api(`/api/saved/${s.id}/watch`, { method: "PUT", body: { on: !s.watch } }); await loadSaved();
+      toast(!s.watch ? `You'll get an alert when something new matches “${s.name}”${(S.cfg && S.cfg.alerts === false) ? ". Turn on Alerts in Settings → Connections to get it" : ""}` : "Alerts off for this search", 3600); }); },
   delSaved: async (el, e) => { e.stopPropagation(); if (!confirm("Delete this saved search?")) return; await guard(() => api("/api/saved/" + el.dataset.id, { method: "DELETE" })); loadSaved(); },
   cd: el => { closePreview(); go("browse", {}, el.dataset.path); },
   searchHere: el => go("search", { folder: el.dataset.path }),
@@ -2166,6 +2381,62 @@ const A = {
     toast(r.suggested ? `${r.suggested.toLocaleString()} suggestion${r.suggested === 1 ? "" : "s"} waiting in Review. Nothing moves until you approve.` : "Your audio files are already where they belong.", 5000);
     if (r.suggested) refreshPending();
   }),
+  scanCam: () => $("#scanCam").click(),
+  scanPick: () => $("#scanPick").click(),
+  scanGo: el => { S.scan.cur = Number(el.dataset.i); scanRender(); },
+  scanRot: () => { const p = S.scan.pages[S.scan.cur]; p.rotate = ((p.rotate || 0) + 90) % 360; toast(`Turned to ${p.rotate}°`, 1200); scanRender(); },
+  scanDel: () => { S.scan.pages.splice(S.scan.cur, 1); S.scan.cur = Math.min(S.scan.cur, S.scan.pages.length - 1); scanRender(); },
+  scanSave: el => guard(async () => {
+    const sc = S.scan; el.disabled = true; el.textContent = "Saving…";
+    try {
+      const r = await api("/api/capture/save", { method: "POST", body: { pages: sc.pages.map(p => ({ id: p.id, corners: p.corners, rotate: p.rotate || 0 })),
+        name: $("#scanName").value.trim(), color: $("#scanColor").value === "1" } });
+      S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000); viewScan();
+    } finally { if (el.isConnected) { el.disabled = false; el.textContent = "Save PDF"; } }
+  }),
+  myPw: () => guard(async () => {
+    if ($("#mp1").value !== $("#mp2").value) throw new Error("The new passwords don't match");
+    await api("/api/me/password", { method: "POST", body: { current_password: $("#mp0").value, password: $("#mp1").value } });
+    ["#mp0", "#mp1", "#mp2"].forEach(k => { $(k).value = ""; }); toast("Password changed. Your other browsers are signed out.", 4000);
+  }),
+  shareItem: el => shareDialog({ item_id: Number(el.dataset.id), label: el.dataset.name }),
+  shareFolder: el => shareDialog({ path: el.dataset.path, label: el.dataset.path.split("/").pop() }),
+  shMake: () => guard(async () => {
+    const t = S.shTarget, d = $("#shDays").value;
+    const r = await api("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $("#shDl").value === "1", note: $("#shNote").value } });
+    $("#shOut").innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
+      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${new Date(r.expires_at).toLocaleString()}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network: set OneNAS's public address in Settings → Connections if you have one." : ""}</div></div>`;
+    $('[data-act="shMake"]').remove();
+    if (navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
+  }),
+  linkEnd: el => guard(async () => { if (!confirm("Turn off this link? It stops working right away.")) return;
+    await api(`/api/shares/${el.dataset.id}/end`, { method: "POST" }); S.links = await api("/api/shares"); const b = $("#linkbox"); if (b) b.outerHTML = linksHTML(S.links); toast("Link turned off"); }),
+  pkAdd: () => guard(async () => {
+    if (!window.PublicKeyCredential) throw new Error("This browser can't make passkeys");
+    const pw = askPassword("Add a passkey"); if (!pw) return;
+    const st = await api("/api/passkeys/register/start", { method: "POST", body: { password: pw } }), o = st.options;
+    o.challenge = unb64u(o.challenge); o.user.id = unb64u(o.user.id);
+    (o.excludeCredentials || []).forEach(c => { c.id = unb64u(c.id); });
+    const cred = await navigator.credentials.create({ publicKey: o });
+    await api("/api/passkeys/register/finish", { method: "POST", body: { handle: st.handle, credential: credJSON(cred) } });
+    toast("Passkey added. Next time, choose “Sign in with a passkey”."); pkReload();
+  }),
+  pkRemove: el => guard(async () => { if (!confirm("Remove this passkey? You can still sign in with your password.")) return; await api(`/api/passkeys/${el.dataset.id}`, { method: "DELETE" }); pkReload(); }),
+  acctNew: () => acctForm(null),
+  acctEdit: el => acctForm(S.accts.find(u => u.id === Number(el.dataset.id))),
+  acctCancel: () => { $("#acctform").innerHTML = ""; },
+  acctSave: el => guard(async () => {
+    const body = { name: $("#acName").value.trim(), role: $("#acRole").value, folders: $("#acFolders").value };
+    if ($("#acPw").value) body.password = $("#acPw").value;
+    if ($("#acOff")) body.disabled = $("#acOff").checked;
+    if (el.dataset.id) await api(`/api/accounts/${el.dataset.id}`, { method: "PUT", body });
+    else await api("/api/accounts", { method: "POST", body });
+    toast(el.dataset.id ? "Saved. They'll sign in again if their rights changed." : `Account made. ${body.name} signs in with their name and password.`, 4000); acctReload();
+  }),
+  acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere. Their share links keep working until they end.")) return;
+    await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" }); acctReload(); }),
+  offTest: () => guard(async () => { toast("Testing…", 1500); await api("/api/offsite/test", { method: "POST" }); toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted."); }),
+  offSend: () => guard(async () => { await api("/api/offsite/send", { method: "POST" }); toast("Sending. This page shows how it went when it's done.", 3500); }),
   cfgExport: () => guard(async () => {
     const body = { browser: browserPrefs() };
     if ($("#cfgSecrets").checked) {
@@ -2378,6 +2649,10 @@ document.addEventListener("change", e => {
   if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
   if (act === "rvhAll") { S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? S.rvh.sel.add(r.id) : S.rvh.sel.delete(r.id)); $$(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
   if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
+  if ((el.id === "scanCam" || el.id === "scanPick") && el.files.length) { const fs = [...el.files]; el.value = ""; guard(() => scanUpload(fs)); }
+  if (el.id === "scanName" && S.scan) S.scan.name = el.value;
+  if (el.id === "scanColor" && S.scan) S.scan.color = el.value === "1";
+  if (act === "offKind") { S.st.values.offsite_kind = el.value; const b = $("#offbox"); if (b) b.outerHTML = offsiteHTML(); }
   if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
   if (el.id === "cfgFile" && el.files[0]) {
     const f = el.files[0]; el.value = "";

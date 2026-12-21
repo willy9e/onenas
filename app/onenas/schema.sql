@@ -327,3 +327,60 @@ DO $$ BEGIN
     INSERT INTO state (key, value) VALUES ('migrated_video_exts_v02', '1');
   END IF;
 END $$;
+
+-- ---- 0.8: watched searches, share links, more accounts, passkeys ----
+ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS watch BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS watch_last_id BIGINT;
+
+-- Links that open one file or folder without signing in, until they expire or are turned off
+CREATE TABLE IF NOT EXISTS shares (
+    id          BIGSERIAL PRIMARY KEY,
+    token       TEXT NOT NULL UNIQUE,
+    path        TEXT NOT NULL,
+    is_dir      BOOLEAN NOT NULL DEFAULT false,
+    note        TEXT NOT NULL DEFAULT '',
+    download    BOOLEAN NOT NULL DEFAULT true,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by  TEXT NOT NULL DEFAULT '',
+    expires_at  TIMESTAMPTZ,
+    revoked_at  TIMESTAMPTZ,
+    views       INT NOT NULL DEFAULT 0,
+    last_used   TIMESTAMPTZ
+);
+
+-- People other than the owner (whose password is in settings) who can sign in
+CREATE TABLE IF NOT EXISTS users (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    pw_hash     TEXT NOT NULL,
+    role        TEXT NOT NULL DEFAULT 'viewer',      -- viewer | editor
+    folders     TEXT[] NOT NULL DEFAULT '{}',        -- empty = every folder
+    disabled    BOOLEAN NOT NULL DEFAULT false,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_login  TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS users_name_key ON users (lower(name));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id) ON DELETE CASCADE;
+ALTER TABLE activity ADD COLUMN IF NOT EXISTS who TEXT NOT NULL DEFAULT '';
+
+-- Passkeys (Face ID, Touch ID, Windows Hello, a security key); only work over https
+CREATE TABLE IF NOT EXISTS passkeys (
+    id            BIGSERIAL PRIMARY KEY,
+    user_id       BIGINT REFERENCES users(id) ON DELETE CASCADE,   -- NULL = the owner
+    cred_id       TEXT NOT NULL UNIQUE,
+    public_key    TEXT NOT NULL,
+    sign_count    BIGINT NOT NULL DEFAULT 0,
+    rp_id         TEXT NOT NULL,
+    name          TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used     TIMESTAMPTZ
+);
+
+-- Sign-in alerts are on by default for installs that chose their alerts before they existed
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_signin_alert_v08') THEN
+    UPDATE settings SET value = value || '["signin"]'::jsonb
+     WHERE key = 'notify_events' AND jsonb_typeof(value) = 'array' AND NOT value ? 'signin';
+    INSERT INTO state (key, value) VALUES ('migrated_signin_alert_v08', '1');
+  END IF;
+END $$;

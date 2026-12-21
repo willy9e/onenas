@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, activity, ai, configbackup, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, accounts, activity, ai, capture, notify, configbackup, offsite, passkeys, shares, analytics, auth, ask, backups, connections, media_ai, music, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -25,6 +25,7 @@ async def lifespan(app):
     db.init()          # create or update the schema (safe to run every start)
     if not os.environ.get("ONENAS_TESTS"):
         configbackup.start_snapshots()       # a settings file for each database backup
+        offsite.start()                      # copy each new backup off-site, if set up
     yield
 
 
@@ -42,10 +43,16 @@ app.include_router(rename.router)
 app.include_router(music.router)
 app.include_router(activity.router)
 app.include_router(configbackup.router)
+app.include_router(accounts.router)
+app.include_router(passkeys.router)
+app.include_router(shares.router)
+app.include_router(capture.router)
+app.include_router(offsite.router)
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
-OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state"}
-OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/")
+OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state", "/api/passkeys/login/start",
+              "/api/passkeys/login/finish"}
+OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/", "/s/")
 SETUP_EXACT = {"/api/setup/password"}          # only while no password exists yet
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 SECURITY_HEADERS = {
@@ -95,6 +102,7 @@ ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
     ("POST", r"^/api/music/organize$", "system", "Looked for where music belongs"),
 )]
 FILE_PATH = _re.compile(r"^/api/file/(\d+)$")
+SHARE_FILE = _re.compile(r"^/s/[\w-]+/f/\d+$")
 
 
 def _record(request, path):
@@ -140,19 +148,23 @@ async def auth_and_settings(request: Request, call_next):
                     config.refresh(c, max_age=0)
             except Exception:
                 pass
+        user = None if (not auth.has_password() and path in SETUP_EXACT) else await run_in_threadpool(setup.who, request)
         if not auth.has_password() and path in SETUP_EXACT:
             resp = await call_next(request)
-        elif not setup.is_authed(request):
+        elif user is None:
             if path.startswith("/api/"):
                 msg = "Please sign in" if auth.has_password() else "Create a password first"
                 resp = JSONResponse({"detail": msg, "needs_password": not auth.has_password()}, status_code=401)
             else:
                 resp = RedirectResponse("/login")
+        elif path.startswith("/api/") and not accounts.allowed(user, request.method, path):
+            resp = JSONResponse({"detail": "Your account can't do that. Ask the owner."}, status_code=403)
         else:
+            accounts.CURRENT.set(user)
             resp = await call_next(request)
             if resp.status_code < 400:
                 await run_in_threadpool(_record, request, path)
-    if FILE_PATH.match(path):
+    if FILE_PATH.match(path) or SHARE_FILE.match(path):
         # The preview drawer shows PDFs in a frame on OneNAS's own page. Other sites still can't.
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
@@ -185,6 +197,7 @@ ITEM_COLS = ("id, path, name, ext, kind, size, mtime, summary, category, tags, "
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
 
 SORTS = {
+    "added": "id DESC",
     "newest": "mtime DESC NULLS LAST",
     "oldest": "mtime ASC NULLS LAST",
     "largest": "size DESC NULLS LAST",
@@ -238,7 +251,8 @@ def build_where(f, skip=()):
     if f.get("q") and f.get("_kw_filter"):
         sql.append("(tsv @@ websearch_to_tsquery('english', %s) OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s)")
         params += [f["q"], f["q"], f"%{f['q']}%"]
-    return ("".join(" AND " + s for s in sql)), params
+    sc, sp = accounts.scope_sql()          # an account limited to some folders sees only those
+    return ("".join(" AND " + s for s in sql)) + sc, params + sp
 
 
 def _filters(**kw):
@@ -412,6 +426,16 @@ def browse(path: str = "", sort: str = "name"):
     start = len(prefix) + 1
     like = _like_prefix(folder) if folder else "%"
     order = SORTS.get(sort, SORTS["name"])
+    mine = accounts.current()["folders"]
+    if mine and not accounts.in_scope(folder):
+        # Above an account's folders: show only the way down to them, nothing beside them
+        below = sorted({f[len(prefix):].split("/")[0] for f in mine if f.startswith(prefix)})
+        if not below:
+            raise HTTPException(404, "not found")
+        with conn() as c:
+            folders = [c.execute("SELECT %s AS name, count(*) AS files, coalesce(sum(size), 0) AS bytes, max(mtime) AS mtime "
+                                 "FROM items WHERE path LIKE %s", (n, _like_prefix(prefix + n))).fetchone() for n in below]
+        return {"path": folder, "folders": folders, "files": []}
     with conn() as c:
         folders = c.execute(
             """SELECT * FROM (
@@ -441,11 +465,13 @@ def item(item_id: int):
             "length(text_content) AS text_len FROM items WHERE id=%s", (item_id,)).fetchone()
         if not row:
             raise HTTPException(404)
+        accounts.check_path(row["path"])
         row["copies"] = []
         if row["hash"]:
+            sc, sp = accounts.scope_sql()
             row["copies"] = c.execute(
-                "SELECT id, path FROM items WHERE hash=%s AND id<>%s LIMIT 10",
-                (row["hash"], item_id)).fetchall()
+                f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc} LIMIT 10",
+                (row["hash"], item_id, *sp)).fetchall()
         row["conversion"] = c.execute(
             "SELECT id, original, at FROM conversions WHERE item_id=%s AND restored_at IS NULL ORDER BY id DESC LIMIT 1",
             (item_id,)).fetchone()
@@ -608,6 +634,7 @@ def _nas_file(item_id):
         row = c.execute("SELECT path, name FROM items WHERE id=%s", (item_id,)).fetchone()
     if not row:
         raise HTTPException(404)
+    accounts.check_path(row["path"])
     root = os.path.realpath(config.DATA_ROOT)
     full = os.path.realpath(os.path.join(root, row["path"]))
     if not full.startswith(root + os.sep) or not os.path.isfile(full):
@@ -632,6 +659,7 @@ def thumb(item_id: int, size: str = "", why: str = ""):
                         (item_id,)).fetchone()
     if not row:
         raise HTTPException(404)
+    accounts.check_path(row["path"])
     px = thumbs.LARGE if size == "large" else thumbs.SIZE
     out = thumbs.get(row, px)
     if not out:
@@ -1314,6 +1342,18 @@ def create_saved(body: dict = Body(...)):
                          (name, Jsonb(params))).fetchone()
 
 
+@app.put("/api/saved/{sid}/watch")
+def watch_saved(sid: int, body: dict = Body(...)):
+    """The bell: tell me when something new matches this search (through Alerts)."""
+    on = bool(body.get("on"))
+    with conn() as c:
+        r = c.execute("UPDATE saved_searches SET watch = %s, watch_last_id = (SELECT coalesce(max(id), 0) FROM items) "
+                      "WHERE id = %s RETURNING *", (on, sid)).fetchone()
+    if not r:
+        raise HTTPException(404)
+    return r
+
+
 @app.delete("/api/saved/{sid}")
 def delete_saved(sid: int):
     with conn() as c:
@@ -1334,7 +1374,8 @@ def get_config():
             "doc_types": config.DOC_TYPES, "vision_mode": config.VISION_MODE,
             "categories": config.CATEGORIES,
             "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU,
-            "thumb_exts": thumbs.thumb_exts()}
+            "thumb_exts": thumbs.thumb_exts(), "me": accounts.me(), "inbox": config.INBOX_FOLDER or "Scans",
+            "alerts": notify.enabled()}
 
 
 @app.get("/api/stats")
