@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-21
+
 ### New
 - Two-step sign-in (Settings → Security). Turn it on with your password, scan the QR code with an
   authenticator app (Google Authenticator, 1Password, Authy, Microsoft Authenticator…), and from
