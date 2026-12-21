@@ -4,6 +4,8 @@ Alerts (each sent once, then not again for a while):
   backup   a scheduled backup (Time Machine, File History, …) is overdue
   disk     the NAS is over 90% full
   update   a new OneNAS version is out
+  signin   a browser OneNAS hasn't seen before signs in, or several wrong passwords in a row
+Watched searches (a bell on a saved search) send new matches as they're found.
 Daily digest at NOTIFY_DIGEST_HOUR (only when there's something to say):
   due      things due or ending in the next NOTIFY_DUE_DAYS days
   review   filing suggestions waiting in Review, and files sitting in the inbox
@@ -120,11 +122,74 @@ def alerts(conn):
         v = backups.info().get("verify")
         if v and v.get("ok") is False and _once(conn, f"verify:{v.get('at')}", 24 * 30):
             out.append(("A backup didn't restore", v.get("message") or "See Status → Backups.", "#/status", "backup", "high"))
+    if "signin" in ev:
+        out += signin_alerts(conn)
+    out += watch_alerts(conn)
     if "update" in ev:
         latest = db.get_state(conn, "update_latest") or ""
         from . import updates, __version__
         if latest and updates.ver(latest) and updates.ver(latest) > updates.ver(__version__) and _once(conn, f"update:{latest}", 24 * 365):
             out.append((f"OneNAS {latest} is available", "Install it from Settings → Updates.", "#/settings/updates", "update", "default"))
+    return out
+
+
+def signin_alerts(conn):
+    """New browsers signing in, and runs of wrong passwords, since the last look."""
+    out = []
+    last = int(db.get_state(conn, "notify_activity_id") or 0)
+    top = conn.execute("SELECT coalesce(max(id), 0) AS m FROM activity").fetchone()["m"]
+    if not last:                              # first run: start from now, don't replay history
+        db.set_state(conn, "notify_activity_id", top)
+        return out
+    rows = conn.execute("SELECT id, at, kind, detail, ip, agent, who FROM activity WHERE id > %s AND kind IN ('signin', 'signin_failed') "
+                        "ORDER BY id LIMIT 500", (last,)).fetchall()
+    db.set_state(conn, "notify_activity_id", top)
+    for r in rows:
+        if r["kind"] != "signin":
+            continue
+        seen = conn.execute("""SELECT 1 FROM activity WHERE kind = 'signin' AND id < %s AND agent IS NOT DISTINCT FROM %s
+                               AND who = %s AND at > now() - interval '180 days' LIMIT 1""", (r["id"], r["agent"], r["who"])).fetchone()
+        if not seen:
+            who = f"{r['who']} signed in" if r["who"] else "New sign-in"
+            out.append((f"{who} from {r['agent'] or 'an unknown browser'}",
+                        f"{r['detail']}, from {r['ip'] or 'an unknown address'}. If this wasn't you, sign it out in Settings → Security "
+                        "and change the password.", "#/settings/security", "signin", "high"))
+    fails = [r for r in rows if r["kind"] == "signin_failed"]
+    if len(fails) >= 3 and _once(conn, "signin:fails", 6):
+        ips = sorted({r["ip"] or "?" for r in fails})
+        out.append((f"{len(fails)} wrong sign-in attempts", f"From {', '.join(ips[:5])}. OneNAS makes an address wait after 5 wrong "
+                    "passwords. See Settings → Security → Activity.", "#/settings/security", "signin", "high"))
+    return out
+
+
+WATCH_KEYS = ("q", "kind", "category", "tag", "doc_type", "correspondent", "folder", "ext", "date_from", "date_to", "size_min", "size_max")
+
+
+def watch_alerts(conn):
+    """Saved searches with the bell on: anything new that matches since the last look."""
+    out = []
+    watched = conn.execute("SELECT id, name, params, watch_last_id FROM saved_searches WHERE watch").fetchall()
+    if not watched:
+        return out
+    from . import api
+    top = conn.execute("SELECT coalesce(max(id), 0) AS m FROM items").fetchone()["m"]
+    for s in watched:
+        last = s["watch_last_id"]
+        if last is None or last >= top:
+            conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (top, s["id"]))
+            continue
+        p = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}
+        try:
+            res = api._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
+        except Exception as e:
+            log.info("watched search %s failed: %s", s["id"], e)
+            continue
+        new = [r for r in res if r["id"] > last]
+        conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (top, s["id"]))
+        if new:
+            names = ", ".join((r.get("title") or r["name"]) for r in new[:3]) + (f" and {len(new) - 3} more" if len(new) > 3 else "")
+            q = "&".join(f"{k}={requests.utils.quote(v)}" for k, v in p.items())
+            out.append((f"{len(new)} new in “{s['name']}”", names[:300], f"#/search?{q}", "watch", "default"))
     return out
 
 

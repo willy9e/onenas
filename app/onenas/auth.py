@@ -100,22 +100,34 @@ def _digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def new_session(conn, ip=None, agent=None):
-    """A fresh random session token (stored only as its hash), with where it signed in from."""
+def new_session(conn, ip=None, agent=None, user_id=None):
+    """A fresh random session token (stored only as its hash), with where it signed in from and
+    whose it is (None = the owner)."""
     token = secrets.token_urlsafe(32)
-    conn.execute("INSERT INTO sessions (token_hash, expires_at, ip, agent) VALUES (%s, now() + %s * interval '1 day', %s, %s)",
-                 (_digest(token), SESSION_DAYS, ip, agent))
+    conn.execute("INSERT INTO sessions (token_hash, expires_at, ip, agent, user_id) VALUES (%s, now() + %s * interval '1 day', %s, %s, %s)",
+                 (_digest(token), SESSION_DAYS, ip, agent, user_id))
     conn.execute("DELETE FROM sessions WHERE expires_at < now()")
     return token
 
 
-def valid_session(conn, token):
+def session_user(conn, token):
+    """Who a session cookie belongs to ({"id", "name", "role", "folders"}), or None."""
     if not token or len(token) > 200:
-        return False
+        return None
     row = conn.execute("UPDATE sessions SET last_seen = now(), expires_at = now() + %s * interval '1 day' "
-                       "WHERE token_hash = %s AND expires_at > now() RETURNING 1",
+                       "WHERE token_hash = %s AND expires_at > now() RETURNING user_id",
                        (SESSION_DAYS, _digest(token))).fetchone()
-    return bool(row)
+    if not row:
+        return None
+    from . import accounts
+    if row["user_id"] is None:
+        return accounts.OWNER
+    u = conn.execute("SELECT id, name, role, folders FROM users WHERE id = %s AND NOT disabled", (row["user_id"],)).fetchone()
+    return dict(u) if u else None
+
+
+def valid_session(conn, token):
+    return session_user(conn, token) is not None
 
 
 def end_session(conn, token):

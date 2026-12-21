@@ -12,3 +12,5 @@ mutagen>=1.47
 pypdfium2>=4.30
 segno>=1.6
 cryptography>=43
+webauthn>=2.2
+opencv-python-headless>=4.9

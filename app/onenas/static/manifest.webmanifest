@@ -1,13 +1,20 @@
 {
+  "id": "/",
   "name": "OneNAS",
   "short_name": "OneNAS",
+  "description": "Your NAS, searchable and tidy",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#f5f4f0",
-  "theme_color": "#2f5d50",
+  "background_color": "#f4f4f2",
+  "theme_color": "#f4f4f2",
   "icons": [
     {"src": "/static/brand/icon-192.png", "sizes": "192x192", "type": "image/png"},
     {"src": "/static/brand/icon-512.png", "sizes": "512x512", "type": "image/png"},
     {"src": "/static/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "shortcuts": [
+    {"name": "Scan a document", "short_name": "Scan", "url": "/#/scan", "icons": [{"src": "/static/brand/icon-192.png", "sizes": "192x192"}]},
+    {"name": "Search", "url": "/#/search", "icons": [{"src": "/static/brand/icon-192.png", "sizes": "192x192"}]}
   ]
 }

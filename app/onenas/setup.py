@@ -25,15 +25,20 @@ def _secure(request: Request):
     return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
 
 
-def is_authed(request: Request):
-    """True only with a password set and a valid, unexpired session cookie."""
+def who(request: Request):
+    """The signed-in account (accounts.OWNER or a user), or None. Needs a password set and a
+    valid, unexpired session cookie."""
     if not auth.has_password():
-        return False
+        return None
     token = request.cookies.get(COOKIE, "")
     if not token:
-        return False
+        return None
     with db.connect() as c:
-        return auth.valid_session(c, token)
+        return auth.session_user(c, token)
+
+
+def is_authed(request: Request):
+    return who(request) is not None
 
 
 def local_host(host):
@@ -58,8 +63,12 @@ def local_host(host):
 
 @router.get("/api/auth/state")
 def auth_state(request: Request):
+    from . import accounts, passkeys
+    with db.connect() as c:
+        many = accounts.has_accounts(c)
+        pk = passkeys.any_for(c)
     return {"needs_password": not auth.has_password(), "signed_in": is_authed(request),
-            "min_length": auth.MIN_LEN}
+            "min_length": auth.MIN_LEN, "accounts": many, "passkeys": pk and passkeys.usable(request)}
 
 
 @router.post("/api/setup/password")
@@ -97,6 +106,9 @@ def login(request: Request, response: Response, body: dict = Body(...)):
         raise HTTPException(429, f"Too many wrong passwords. Try again in {max(1, wait // 60)} minute(s).")
     time.sleep(0.3)   # slow down guessing
     pw = body.get("password")
+    name = str(body.get("name") or "").strip()
+    if name and name.lower() != "owner":
+        return _login_user(request, response, addr, name, pw)
     if not auth.has_password() or not auth.check_password(pw, config.AUTH["hash"]):
         auth.failed(addr)
         activity.log("signin_failed", "wrong password", request)
@@ -121,7 +133,27 @@ def login(request: Request, response: Response, body: dict = Body(...)):
         auth.succeeded(addr)
         ip, ag = activity.client(request)
         token = auth.new_session(c, ip, ag)
-        activity.log("signin", f"Signed in with {how}", request, conn=c)
+        activity.log("signin", f"Signed in with {how}", request, conn=c, who="")
+    auth.set_cookie(response, token, _secure(request))
+    return {"ok": True}
+
+
+def _login_user(request, response, addr, name, pw):
+    from . import accounts
+    with db.connect() as c:
+        u = accounts.find_user(c, name)
+        ok = bool(u) and not u["disabled"] and auth.check_password(pw, u["pw_hash"])
+        if not u:
+            auth.check_password(pw, config.AUTH["hash"] or "")       # same time whether or not the name exists
+        if not ok:
+            auth.failed(addr)
+            activity.log("signin_failed", "wrong name or password", request, conn=c, who=name[:40])
+            raise HTTPException(401, "Wrong name or password")
+        auth.succeeded(addr)
+        ip, ag = activity.client(request)
+        token = auth.new_session(c, ip, ag, u["id"])
+        c.execute("UPDATE users SET last_login = now() WHERE id = %s", (u["id"],))
+        activity.log("signin", "Signed in with password", request, conn=c, who=u["name"])
     auth.set_cookie(response, token, _secure(request))
     return {"ok": True}
 

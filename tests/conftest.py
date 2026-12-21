@@ -168,7 +168,7 @@ def fake_servers():
 def reset_db():
     import psycopg
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as pc:
-        pc.execute("DROP TABLE IF EXISTS moves, suggestions, rules, saved_searches, state, settings, intake_seen, mail_imports, conversions, storage_history, photo_captions, notify_log, sessions, properties, activity, playlists, playlist_items, play_positions, items CASCADE")
+        pc.execute("DROP TABLE IF EXISTS moves, suggestions, rules, saved_searches, state, settings, intake_seen, mail_imports, conversions, storage_history, photo_captions, notify_log, sessions, properties, activity, playlists, playlist_items, play_positions, shares, passkeys, users, items CASCADE")
 
 
 TEST_PASSWORD = "Correct-Horse-42-Battery"

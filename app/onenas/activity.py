@@ -31,9 +31,12 @@ def client(request):
     return ip, agent(request.headers.get("user-agent"))
 
 
-def log(kind, detail="", request=None, conn=None, dedupe=0):
+def log(kind, detail="", request=None, conn=None, dedupe=0, who=None):
     """Record one thing that happened. Never fails the action it records."""
     ip, ag = client(request)
+    if who is None:
+        from . import accounts
+        who = accounts.current()["name"]
     detail = re.sub(r"[\x00-\x1f]", " ", str(detail))[:400]
     if dedupe:
         key, now = (kind, detail, ip), time.time()
@@ -44,7 +47,7 @@ def log(kind, detail="", request=None, conn=None, dedupe=0):
             _recent.clear()
     try:
         def write(c):
-            c.execute("INSERT INTO activity (kind, detail, ip, agent) VALUES (%s, %s, %s, %s)", (kind, detail, ip, ag))
+            c.execute("INSERT INTO activity (kind, detail, ip, agent, who) VALUES (%s, %s, %s, %s, %s)", (kind, detail, ip, ag, who[:40]))
             if random.random() < 0.005:
                 c.execute("DELETE FROM activity WHERE at < now() - make_interval(days => %s)", (KEEP_DAYS,))
         if conn is not None:
@@ -65,8 +68,8 @@ def list_activity(kind: str = Query("", max_length=40), q: str = Query("", max_l
         params.append([k for k in kind.split(",") if k in KINDS] or ["none"])
     if q.strip():
         like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        where.append("(detail ILIKE %s OR ip ILIKE %s OR agent ILIKE %s)")
-        params += [like] * 3
+        where.append("(detail ILIKE %s OR ip ILIKE %s OR agent ILIKE %s OR who ILIKE %s)")
+        params += [like] * 4
     w = " AND ".join(where)
     with db.connect() as c:
         rows = c.execute(f"SELECT * FROM activity WHERE {w} ORDER BY at DESC, id DESC LIMIT %s OFFSET %s",

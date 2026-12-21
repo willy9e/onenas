@@ -1,0 +1,234 @@
+"""Off-site backup: after each nightly backup, copy it somewhere that isn't this NAS (Backblaze B2,
+Wasabi, Amazon S3, Cloudflare R2, MinIO, or another NAS over SFTP), so a fire, theft or a failed
+array doesn't take the backups with it.
+
+Everything sent is encrypted first with a passphrase you choose (rclone crypt: XSalsa20-Poly1305),
+so the storage company can't read it. Without the passphrase the copies can't be restored: keep it
+in your password manager. File names stay readable (onenas-2026-12-21_0300.dump.bin) so you can
+tell copies apart. Only OneNAS's own backup files are ever deleted there, to keep the newest N.
+
+To restore by hand on any computer with rclone, see `README.md` → Off-site backup."""
+import json
+import logging
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Body, HTTPException, Request
+
+from . import activity, config, db
+
+log = logging.getLogger("onenas.offsite")
+router = APIRouter()
+BACKUP_DIR = os.environ.get("BACKUPS_MOUNT", "/backups")
+DUMP = re.compile(r"^onenas-(\d{4}-\d{2}-\d{2}_\d{4})\.dump$")
+KINDS = {"s3": "S3-compatible storage (Backblaze B2, Wasabi, Amazon S3, Cloudflare R2, MinIO)", "sftp": "Another computer or NAS over SFTP"}
+_lock = threading.Lock()
+
+
+def configured():
+    k = config.OFFSITE_KIND
+    if not config.OFFSITE_PASSPHRASE or len(config.OFFSITE_PASSPHRASE) < 10:
+        return False
+    if k == "s3":
+        return bool(config.OFFSITE_BUCKET and config.OFFSITE_KEY_ID and config.OFFSITE_SECRET)
+    if k == "sftp":
+        return bool(config.OFFSITE_HOST and config.OFFSITE_USER and config.OFFSITE_SECRET)
+    return False
+
+
+def _obscure(s):
+    r = subprocess.run(["rclone", "obscure", "-"], input=s, capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        raise RuntimeError("rclone obscure failed")
+    return r.stdout.strip()
+
+
+def _env():
+    """rclone settings as environment variables: nothing secret is written to disk."""
+    e = {"RCLONE_CONFIG": "/dev/null"}
+    k = config.OFFSITE_KIND
+    if k == "s3":
+        e.update({"RCLONE_CONFIG_OFF_TYPE": "s3", "RCLONE_CONFIG_OFF_PROVIDER": "Other",
+                  "RCLONE_CONFIG_OFF_ACCESS_KEY_ID": config.OFFSITE_KEY_ID, "RCLONE_CONFIG_OFF_SECRET_ACCESS_KEY": config.OFFSITE_SECRET,
+                  "RCLONE_CONFIG_OFF_ENDPOINT": config.OFFSITE_ENDPOINT or "", "RCLONE_CONFIG_OFF_REGION": config.OFFSITE_REGION or "",
+                  "RCLONE_CONFIG_OFF_NO_CHECK_BUCKET": "true"})
+        base = f"off:{config.OFFSITE_BUCKET}/{config.OFFSITE_PATH}".rstrip("/")
+    else:
+        e.update({"RCLONE_CONFIG_OFF_TYPE": "sftp", "RCLONE_CONFIG_OFF_HOST": config.OFFSITE_HOST,
+                  "RCLONE_CONFIG_OFF_PORT": str(config.OFFSITE_PORT or 22), "RCLONE_CONFIG_OFF_USER": config.OFFSITE_USER,
+                  "RCLONE_CONFIG_OFF_PASS": _obscure(config.OFFSITE_SECRET), "RCLONE_CONFIG_OFF_SHELL_TYPE": "none"})
+        base = f"off:{config.OFFSITE_PATH or 'onenas-backups'}".rstrip("/")
+    e.update({"RCLONE_CONFIG_SAFE_TYPE": "crypt", "RCLONE_CONFIG_SAFE_REMOTE": base,
+              "RCLONE_CONFIG_SAFE_PASSWORD": _obscure(config.OFFSITE_PASSPHRASE),
+              "RCLONE_CONFIG_SAFE_FILENAME_ENCRYPTION": "off", "RCLONE_CONFIG_SAFE_DIRECTORY_NAME_ENCRYPTION": "false"})
+    return e
+
+
+def _rclone(args, timeout=3600):
+    env = {**os.environ, **_env()}
+    r = subprocess.run(["rclone", *args, "--retries", "3", "--low-level-retries", "5", "--stats", "0"],
+                       capture_output=True, text=True, timeout=timeout, env=env)
+    if r.returncode:
+        msg = (r.stderr or r.stdout).strip().splitlines()
+        raise RuntimeError(_plain(msg[-1] if msg else "rclone failed"))
+    return r.stdout
+
+
+def _plain(m):
+    """rclone's error, without anything secret and in fewer words."""
+    for s in (config.OFFSITE_SECRET, config.OFFSITE_KEY_ID, config.OFFSITE_PASSPHRASE):
+        if s:
+            m = m.replace(s, "•••")
+    m = re.sub(r"^\S+ \S+ (ERROR|NOTICE|CRITICAL) *: *", "", m)
+    if "SignatureDoesNotMatch" in m or "InvalidAccessKeyId" in m or "403" in m:
+        return "The key ID or secret isn't right, or can't write to that bucket (" + m[:160] + ")"
+    if "NoSuchBucket" in m or "404" in m:
+        return "That bucket doesn't exist (" + m[:160] + ")"
+    if "ssh: handshake failed" in m or "unable to authenticate" in m:
+        return "The SFTP name or password isn't right (" + m[:160] + ")"
+    if "no such host" in m or "connection refused" in m or "i/o timeout" in m:
+        return "Couldn't reach the storage (" + m[:160] + ")"
+    return m[:300]
+
+
+def _status(conn, **kw):
+    kw["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    db.set_state(conn, "offsite_status", json.dumps(kw))
+
+
+def status(conn):
+    try:
+        s = json.loads(db.get_state(conn, "offsite_status") or "null")
+    except ValueError:
+        s = None
+    return s
+
+
+def local_backups():
+    try:
+        names = sorted((n for n in os.listdir(BACKUP_DIR) if DUMP.match(n)), reverse=True)
+    except OSError:
+        return []
+    return names
+
+
+def send(conn, force=False):
+    """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there."""
+    if not configured():
+        return None
+    newest = local_backups()[:1]
+    if not newest:
+        return None
+    dump = newest[0]
+    if not force and db.get_state(conn, "offsite_last") == dump:
+        return None
+    if not _lock.acquire(blocking=False):
+        return None
+    try:
+        _status(conn, state="running", message=f"Sending {dump}", file=dump)
+        stem = dump[:-5]
+        files = [n for n in (dump, stem + ".env", stem + ".settings.json") if os.path.exists(os.path.join(BACKUP_DIR, n))]
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write("\n".join(files) + "\n")
+            listing = f.name
+        try:
+            t0 = time.time()
+            _rclone(["copy", BACKUP_DIR, "safe:", "--files-from", listing], timeout=6 * 3600)
+        finally:
+            os.unlink(listing)
+        kept = prune()
+        db.set_state(conn, "offsite_last", dump)
+        size = os.path.getsize(os.path.join(BACKUP_DIR, dump))
+        _status(conn, state="done", message=f"Sent {dump} in {max(1, int(time.time() - t0))} s", file=dump, bytes=size, kept=kept)
+        activity.log("system", f"Sent backup {dump} off-site", who="")
+        return True
+    except Exception as e:
+        _status(conn, state="failed", message=str(e)[:300], file=dump)
+        log.warning("off-site backup failed: %s", e)
+        try:
+            from . import notify
+            if notify.enabled() and "backup" in config.NOTIFY_EVENTS and notify._once(conn, "offsite:fail", 24):
+                notify.send("Off-site backup failed", str(e)[:300], "#/settings/backups", "backup", "high")
+        except Exception:
+            pass
+        return False
+    finally:
+        _lock.release()
+
+
+def prune():
+    """Keep the newest OFFSITE_KEEP backups there. Returns how many are kept."""
+    out = _rclone(["lsf", "safe:", "--files-only"], timeout=600)
+    there = sorted({m.group(1) for m in (re.match(r"^(onenas-\d{4}-\d{2}-\d{2}_\d{4})\.", n) for n in out.splitlines()) if m}, reverse=True)
+    keep = max(1, config.OFFSITE_KEEP)
+    for stem in there[keep:]:
+        for ext in (".dump", ".env", ".settings.json"):
+            try:
+                _rclone(["deletefile", f"safe:{stem}{ext}"], timeout=300)
+            except RuntimeError:
+                pass
+    return min(len(there), keep)
+
+
+def start(every=900):
+    def loop():
+        time.sleep(60)
+        while True:
+            try:
+                with db.connect() as c:
+                    config.refresh(c)
+                    send(c)
+            except Exception as e:
+                log.info("off-site check failed: %s", e)
+            time.sleep(every)
+    threading.Thread(target=loop, name="offsite", daemon=True).start()
+
+
+# ---------------------------------------------------------------- Settings → Backups
+@router.get("/api/offsite")
+def get_offsite():
+    with db.connect() as c:
+        s = status(c)
+        last = db.get_state(c, "offsite_last")
+    return {"configured": configured(), "kind": config.OFFSITE_KIND, "status": s, "last": last, "kinds": KINDS,
+            "newest_local": (local_backups() or [None])[0]}
+
+
+@router.post("/api/offsite/test")
+def test(request: Request):
+    """Write, read back and delete a small file there, through the encryption."""
+    if not configured():
+        raise HTTPException(400, "Fill in where to send backups, and a passphrase of at least 10 characters")
+    name = f"onenas-test-{int(time.time())}.txt"
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, name), "w").write("OneNAS off-site test\n")
+        try:
+            _rclone(["copy", d, "safe:", "--include", name], timeout=120)
+            got = _rclone(["cat", f"safe:{name}"], timeout=120)
+            _rclone(["deletefile", f"safe:{name}"], timeout=120)
+        except RuntimeError as e:
+            raise HTTPException(400, str(e))
+    if "OneNAS off-site test" not in got:
+        raise HTTPException(400, "Wrote a test file but couldn't read it back")
+    activity.log("system", "Tested off-site backup", request)
+    return {"ok": True}
+
+
+@router.post("/api/offsite/send")
+def send_now(request: Request):
+    if not configured():
+        raise HTTPException(400, "Off-site backup isn't set up")
+    if not local_backups():
+        raise HTTPException(400, "There's no backup to send yet")
+
+    def go():
+        with db.connect() as c:
+            send(c, force=True)
+    threading.Thread(target=go, daemon=True).start()
+    activity.log("system", "Started sending the newest backup off-site", request)
+    return {"ok": True}

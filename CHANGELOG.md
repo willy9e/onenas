@@ -5,6 +5,31 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Accounts for family and friends (Settings → People & sharing): their own name and password,
+  either "can look" or "can look and file", optionally limited to some folders. Settings,
+  security, updates, backups and the activity log stay the owner's. Each kind of account can only
+  call the API routes listed for it, so a new route is closed to them by default. The activity
+  log shows who did what.
+- Share links: a link to one file or folder that opens without signing in, for 1 day to a year
+  or until you turn it off, with an optional note and a view-only choice. The shared page is plain
+  HTML with no scripts and shows only what was shared. Opening one is in the activity log.
+- Passkeys: sign in with Face ID, Touch ID, Windows Hello or a security key. Browsers allow them
+  only on an https address, so the README now shows how to give OneNAS one with `tailscale serve`.
+  The home-screen app gained Scan and Search shortcuts.
+- Scan: photograph documents with your phone. OneNAS finds the page's edges and flattens it, you
+  can drag the corners, turn pages and add more, and it saves one PDF (clean black and white, or
+  color) into the inbox, where it's made searchable and filed like anything else.
+- Rental income and expenses: each property page sorts a year's amounts into the lines of
+  Schedule E (rents, repairs, insurance, taxes, utilities, mortgage interest…), with net income, a
+  list of documents behind each line, and a spreadsheet (CSV) for your accountant.
+- Sign-in alerts: a phone alert when someone signs in from a browser OneNAS hasn't seen in 6
+  months, or after 3 or more wrong passwords. On for everyone with alerts.
+- Watched searches: the bell on a saved search sends an alert when new files match it.
+- Off-site backup (Settings → Backups): send each nightly backup, encrypted with your passphrase,
+  to S3-compatible storage (Backblaze B2, Wasabi, S3, R2, MinIO) or another NAS over SFTP, keeping
+  the newest 14 there. Test it and send now from the page; a failure sends an alert.
+
 ## 0.7.1 - 2026-12-21
 
 ### Fixed

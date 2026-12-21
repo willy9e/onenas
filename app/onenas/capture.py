@@ -1,0 +1,199 @@
+"""Scan with your phone: photograph a page, OneNAS finds its edges and straightens it, you adjust the
+corners if it guessed wrong, add more pages, and it saves one PDF into the inbox. From there the
+inbox makes it searchable and suggests where it belongs, like anything else dropped in.
+
+Pages wait in the cache folder (not on the NAS) until saved, and are cleared after a day."""
+import io
+import os
+import re
+import secrets
+import time
+from datetime import datetime
+
+from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi.responses import FileResponse
+
+from . import activity, config, db, organize
+
+router = APIRouter()
+MAX_UPLOAD = 30 * 1024 * 1024
+MAX_SIDE = 3200
+MAX_PAGES = 60
+ID = re.compile(r"^[A-Za-z0-9_-]{16,40}$")
+
+
+def _dir():
+    d = os.path.join(os.environ.get("CACHE_DIR", "/cache"), "capture")
+    os.makedirs(d, exist_ok=True)
+    now = time.time()
+    for n in os.listdir(d):                        # tidy pages nobody saved
+        p = os.path.join(d, n)
+        try:
+            if now - os.path.getmtime(p) > 86400:
+                os.unlink(p)
+        except OSError:
+            pass
+    return d
+
+
+def _path(pid):
+    if not isinstance(pid, str) or not ID.match(pid):
+        raise HTTPException(400, "bad page")
+    p = os.path.join(_dir(), pid + ".jpg")
+    if not os.path.isfile(p):
+        raise HTTPException(404, "That page is gone. Take it again.")
+    return p
+
+
+def find_page(img):
+    """The four corners of the paper in a BGR image, as fractions of its width and height
+    (top-left, top-right, bottom-right, bottom-left), and whether it found them."""
+    import cv2
+    import numpy as np
+    h, w = img.shape[:2]
+    s = 900 / max(h, w)
+    small = cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA) if s < 1 else img.copy()
+    sh, sw = small.shape[:2]
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    gray = cv2.GaussianBlur(gray, (5, 5), 0)
+    best = None
+    for lo, hi in ((30, 100), (50, 150), (75, 200)):
+        edges = cv2.dilate(cv2.Canny(gray, lo, hi), np.ones((3, 3), np.uint8), iterations=2)
+        cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for c in sorted(cnts, key=cv2.contourArea, reverse=True)[:8]:
+            area = cv2.contourArea(c)
+            if area < 0.15 * sw * sh:
+                break
+            approx = cv2.approxPolyDP(c, 0.02 * cv2.arcLength(c, True), True)
+            if len(approx) == 4 and cv2.isContourConvex(approx):
+                if best is None or area > best[0]:
+                    best = (area, approx.reshape(4, 2).astype("float32"))
+                break
+        if best:
+            break
+    if best is None:
+        m = 0.0
+        return [[m, m], [1 - m, m], [1 - m, 1 - m], [m, 1 - m]], False
+    pts = order(best[1])
+    return [[round(float(x) / sw, 4), round(float(y) / sh, 4)] for x, y in pts], True
+
+
+def order(pts):
+    import numpy as np
+    pts = np.asarray(pts, dtype="float32")
+    s, d = pts.sum(axis=1), np.diff(pts, axis=1).ravel()
+    return np.array([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]], dtype="float32")
+
+
+def straighten(img, corners):
+    """Warp the paper flat. corners are fractions, in the order find_page gives."""
+    import cv2
+    import numpy as np
+    h, w = img.shape[:2]
+    pts = order([[min(1, max(0, float(x))) * w, min(1, max(0, float(y))) * h] for x, y in corners])
+    tl, tr, br, bl = pts
+    W = int(max(np.linalg.norm(br - bl), np.linalg.norm(tr - tl)))
+    H = int(max(np.linalg.norm(tr - br), np.linalg.norm(tl - bl)))
+    if W < 50 or H < 50:
+        raise HTTPException(400, "Those corners are too close together")
+    dst = np.array([[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]], dtype="float32")
+    return cv2.warpPerspective(img, cv2.getPerspectiveTransform(pts, dst), (W, H), flags=cv2.INTER_CUBIC)
+
+
+def clean(img):
+    """Make paper white and ink dark: even out shadows and lighting, keep it greyscale."""
+    import cv2
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    bg = cv2.medianBlur(cv2.dilate(gray, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))), 31)
+    norm = cv2.divide(gray, bg, scale=255)
+    return cv2.normalize(norm, None, 0, 255, cv2.NORM_MINMAX)
+
+
+@router.post("/api/capture/page")
+async def add_page(request: Request):
+    """The photo as the request body (image/jpeg, png or heic). Returns where the paper is."""
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageOps
+    body = await request.body()
+    if not body:
+        raise HTTPException(400, "No photo came through")
+    if len(body) > MAX_UPLOAD:
+        raise HTTPException(413, "That photo is too big (30 MB at most)")
+    try:
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except ImportError:
+            pass
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(body))).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "That isn't a photo OneNAS can read")
+    im.thumbnail((MAX_SIDE, MAX_SIDE))
+    pid = secrets.token_urlsafe(16)
+    out = os.path.join(_dir(), pid + ".jpg")
+    im.save(out, "JPEG", quality=90)
+    img = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
+    corners, found = find_page(img)
+    return {"id": pid, "width": im.width, "height": im.height, "corners": corners, "found": found}
+
+
+@router.get("/api/capture/page/{pid}")
+def page_image(pid: str):
+    return FileResponse(_path(pid), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
+def _name(raw):
+    n = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(raw or "")).strip(" .")[:120]
+    return n or "Scan " + datetime.now().strftime("%Y-%m-%d %H.%M")
+
+
+@router.post("/api/capture/save")
+def save(request: Request, body: dict = Body(...)):
+    """{"pages": [{"id", "corners"}], "name", "color": false} → one PDF in the inbox."""
+    import cv2
+    from PIL import Image
+    pages = body.get("pages")
+    if not isinstance(pages, list) or not pages or len(pages) > MAX_PAGES:
+        raise HTTPException(400, f"Send 1 to {MAX_PAGES} pages")
+    color = bool(body.get("color"))
+    done = []
+    for p in pages:
+        if not isinstance(p, dict):
+            raise HTTPException(400, "bad page")
+        img = cv2.imread(_path(p.get("id")))
+        c = p.get("corners")
+        if not (isinstance(c, list) and len(c) == 4 and all(isinstance(x, list) and len(x) == 2 for x in c)):
+            raise HTTPException(400, "each page needs four corners")
+        flat = straighten(img, c)
+        rot = int(p.get("rotate") or 0) % 360
+        if rot in (90, 180, 270):
+            flat = cv2.rotate(flat, {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}[rot])
+        if color:
+            done.append(Image.fromarray(cv2.cvtColor(flat, cv2.COLOR_BGR2RGB)))
+        else:
+            done.append(Image.fromarray(clean(flat)).convert("L"))
+    folder = organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else "Scans"
+    if not folder:
+        folder = "Scans"
+    dest_dir = os.path.join(config.DATA_ROOT, folder)
+    os.makedirs(dest_dir, exist_ok=True)
+    name = _name(body.get("name"))
+    dest, n = os.path.join(dest_dir, name + ".pdf"), 2
+    while os.path.exists(dest):
+        dest, n = os.path.join(dest_dir, f"{name} ({n}).pdf"), n + 1
+    # Letter-ish resolution: a page about 8.5 inches wide
+    dpi = max(150, min(400, int(done[0].width / 8.5)))
+    tmp = dest + ".part"
+    done[0].save(tmp, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
+    os.replace(tmp, dest)
+    for p in pages:
+        try:
+            os.unlink(_path(p.get("id")))
+        except (HTTPException, OSError):
+            pass
+    rel = os.path.relpath(dest, config.DATA_ROOT)
+    with db.connect() as c:
+        db.set_state(c, "scan_requested", "1")
+    activity.log("move", f"Scanned {len(done)} page{'s' if len(done) != 1 else ''} into {rel}", request)
+    return {"path": rel, "pages": len(done), "inbox": bool(config.INBOX_FOLDER)}

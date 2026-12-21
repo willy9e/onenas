@@ -33,20 +33,39 @@
       <div class="small muted" id="hint"></div>
     </div>
     <div id="signin" hidden>
+      <div class="field" id="namebox" hidden><label for="nm">Name <span class="muted small">(leave empty if you're the owner)</span></label><input id="nm" autocomplete="username" maxlength="40" autocapitalize="off"></div>
       <div class="field"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" maxlength="1024"></div>
       <div class="field" id="codebox" hidden><label for="code">Code from your authenticator app</label>
         <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" placeholder="123456" style="letter-spacing:.12em;font-variant-numeric:tabular-nums">
         <div class="small muted" style="margin-top:4px">Lost your phone? Type one of your recovery codes instead.</div></div>
     </div>
     <div class="err small" id="e" role="alert"></div>
-    <div class="actions" style="justify-content:flex-end"><button class="primary" id="go">Sign in</button></div>
+    <div class="actions" style="justify-content:flex-end"><button type="button" id="pk" hidden style="margin-right:auto">Sign in with a passkey</button><button class="primary" id="go">Sign in</button></div>
   </form>
 </div>
 <script>
 (async function () {
   const $ = id => document.getElementById(id);
   let creating = false;
-  try { const st = await (await fetch("/api/auth/state")).json(); creating = st.needs_password; if (st.signed_in) location.href = "/"; } catch (e) {}
+  let st = {};
+  try { st = await (await fetch("/api/auth/state")).json(); creating = st.needs_password; if (st.signed_in) location.href = "/"; } catch (e) {}
+  if (!creating && st.accounts) $("namebox").hidden = false;
+  if (!creating && st.passkeys && window.PublicKeyCredential) $("pk").hidden = false;
+  const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+  $("pk").onclick = async () => {
+    $("e").textContent = "";
+    try {
+      const s0 = await (await fetch("/api/passkeys/login/start", { method: "POST" })).json(), o = s0.options;
+      o.challenge = unb64u(o.challenge);
+      const c = await navigator.credentials.get({ publicKey: o }), r0 = c.response;
+      const cred = { id: c.id, rawId: b64u(c.rawId), type: c.type, clientExtensionResults: {}, response: { clientDataJSON: b64u(r0.clientDataJSON),
+        authenticatorData: b64u(r0.authenticatorData), signature: b64u(r0.signature), userHandle: r0.userHandle ? b64u(r0.userHandle) : null } };
+      const r = await fetch("/api/passkeys/login/finish", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ handle: s0.handle, credential: cred }) });
+      if (r.ok) { location.href = "/"; return; }
+      $("e").textContent = (await r.json()).detail || "That passkey didn't work";
+    } catch (err) { if (err && err.name !== "NotAllowedError") $("e").textContent = "Couldn't use a passkey here"; }
+  };
   $(creating ? "create" : "signin").hidden = false;
   if (creating) { $("go").textContent = "Create password"; document.title = "Create your password · OneNAS"; $("n1").focus(); } else $("pw").focus();
   // Quick hints while typing. The server checks the same rules (and a list of common passwords).
@@ -56,7 +75,7 @@
   $("n1").oninput = () => { const w = weak($("n1").value); $("hint").textContent = w || "Looks good"; };
   $("f").onsubmit = async e => {
     e.preventDefault(); $("e").textContent = "";
-    let url = "/api/login", body = { password: $("pw").value, code: $("code").value.trim() || undefined };
+    let url = "/api/login", body = { password: $("pw").value, code: $("code").value.trim() || undefined, name: $("nm").value.trim() || undefined };
     if (creating) {
       const p1 = $("n1").value, p2 = $("n2").value;
       if (weak(p1)) { $("e").textContent = weak(p1); return; }
