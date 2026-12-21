@@ -1096,7 +1096,7 @@ async function viewDeadlines(params) {
 }
 
 // ---------------------------------------------------------------- setup wizard & settings
-const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["updates", "Updates"], ["done", "Finish"]];
+const STEPS = [["welcome", "Welcome"], ["ai", "AI"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 const RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
 const V = k => S.st.values[k];
 async function viewSettings(params, rest) {
@@ -1105,7 +1105,7 @@ async function viewSettings(params, rest) {
   S.step = rest || "welcome";
   if (S.step === "updates") S.upd = await api("/api/updates");
   if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api("/api/connections");
-  const steps = wizard ? STEPS : STEPS.filter(s => s[0] !== "done");
+  const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
   const i = Math.max(0, steps.findIndex(s => s[0] === S.step));
   const base = wizard ? "setup" : "settings";
   view().innerHTML = `<div class="wizard">
@@ -1116,7 +1116,7 @@ async function viewSettings(params, rest) {
       ${wizard && i > 0 ? `<button data-act="wzGo" data-to="${steps[i - 1][0]}">Back</button>` : ""}
       <span class="right row">
         ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
-        ${S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>`
+        ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>`
           : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
       </span></div></div>`;
   if (S.step === "ai" && V("ollama_url")) A.testOllama();
@@ -1169,6 +1169,7 @@ const WZ = {
   alerts: () => alertsHTML(),
   connect: () => connectHTML(),
   cloud: () => cloudHTML(),
+  appearance: () => `<h3 style="margin-top:0">Appearance</h3>${appearanceHTML(true)}`,
   updates: () => updatesHTML(),
   done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`,
 };
@@ -1396,29 +1397,63 @@ async function pollUpdate() {
 }
 
 // ---------------------------------------------------------------- themes (saved per browser)
-const THEMES = {"forest": {"label": "Forest", "light": ["#f5f4f0", "#2f5d50", "#ffffff"], "dark": ["#141413", "#80b9a5", "#1d1d1b"]}, "ocean": {"label": "Ocean", "light": ["#f3f6f9", "#1f6f9a", "#ffffff"], "dark": ["#0d1419", "#6cc0e8", "#141e26"]}, "sunset": {"label": "Sunset", "light": ["#fbf6f2", "#c8553d", "#ffffff"], "dark": ["#17110f", "#f08a6c", "#211816"]}, "lavender": {"label": "Lavender", "light": ["#f6f5fb", "#6b4fbb", "#ffffff"], "dark": ["#121019", "#b39dff", "#1b1824"]}, "rose": {"label": "Rose", "light": ["#fcf5f7", "#b23a6b", "#ffffff"], "dark": ["#170f12", "#f28cb5", "#21161b"]}, "sand": {"label": "Sand", "light": ["#f7f3ea", "#8a6a1f", "#fffdf8"], "dark": ["#15130e", "#d9b45a", "#1e1b14"]}, "nord": {"label": "Nord", "light": ["#eceff4", "#5e81ac", "#ffffff"], "dark": ["#2e3440", "#88c0d0", "#3b4252"]}, "graphite": {"label": "Graphite", "light": ["#f4f4f5", "#27272a", "#ffffff"], "dark": ["#0f0f10", "#e4e4e7", "#18181b"]}};
+// ---------------------------------------------------------------- appearance
+// Any accent color works: tameAccent keeps its hue, fixes its lightness for the mode and caps its
+// chroma (OKLCH), so a loud pick still reads as calm and passes contrast in light and dark.
+const ACCENTS = [["Indigo", "#4f5bd5"], ["Sage", "#3f7d6b"], ["Ocean", "#2f7fa8"], ["Plum", "#8a5a9e"], ["Clay", "#b86a4b"],
+  ["Rose", "#b23a6b"], ["Sand", "#8a6a1f"], ["Nord", "#5e81ac"], ["Graphite", "#3a3a40"]];
+const OLD_THEMES = { forest: "#3f7d6b", ocean: "#2f7fa8", sunset: "#b86a4b", lavender: "#8a5a9e", rose: "#b23a6b", sand: "#8a6a1f", nord: "#5e81ac", graphite: "#3a3a40" };
+const HEX = /^#[0-9a-f]{6}$/i;
+const accentPick = () => { const a = ls("accent"); return HEX.test(a || "") ? a.toLowerCase() : OLD_THEMES[ls("theme")] || ACCENTS[0][1]; };
+function tameAccent(hex, dark) {
+  const lin = c => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  const n = parseInt(hex.slice(1), 16), r = lin(n >> 16 & 255), g = lin(n >> 8 & 255), b = lin(n & 255);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b),
+    m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b),
+    s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  const L = dark ? 0.78 : 0.5, h = Math.atan2(B, A);
+  for (let C = Math.min(Math.hypot(A, B), 0.12); ; C -= 0.004) {
+    const a = C * Math.cos(h), bb = C * Math.sin(h);
+    const l3 = (L + 0.3963377774 * a + 0.2158037573 * bb) ** 3, m3 = (L - 0.1055613458 * a - 0.0638541728 * bb) ** 3,
+      s3 = (L - 0.0894841775 * a - 1.2914855480 * bb) ** 3;
+    const rgb = [4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3, -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+      -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3];
+    if (C <= 0.004 || rgb.every(v => v >= -1e-4 && v <= 1.0001))
+      return "#" + rgb.map(v => { v = Math.min(1, Math.max(0, v)); v = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055; return Math.round(v * 255).toString(16).padStart(2, "0"); }).join("");
+  }
+}
 function applyTheme() {
-  const t = THEMES[ls("theme")] ? ls("theme") : "forest";
   let m = ls("mode") || "auto";
   if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  document.documentElement.dataset.theme = t; document.documentElement.dataset.mode = m;
-  const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = THEMES[t][m][0];
+  const pick = accentPick(), light = tameAccent(pick, false), dark = tameAccent(pick, true), d = document.documentElement;
+  ls("accentCss", JSON.stringify({ light, dark }));      // read before first paint by index.html
+  d.dataset.mode = m;
+  d.style.setProperty("--accent", m === "dark" ? dark : light);
+  d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff");
+  const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = m === "dark" ? "#0d0d0f" : "#f4f4f2";
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if ((ls("mode") || "auto") === "auto") applyTheme(); });
+function appearanceHTML(full) {
+  const mode = ls("mode") || "auto", pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), dark = document.documentElement.dataset.mode === "dark";
+  return `<div class="appear">
+    <h5>Mode</h5><div class="seg">${[["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
+    <h5>Accent color</h5>
+    <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
+      <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
+    <p class="appear-note">${full ? "Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud color stays calm. Saved in this browser." : `Any color works; OneNAS keeps it calm. <a href="#/settings/appearance">More in Settings</a>`}</p>
+    ${full ? `<div class="preview"><button class="primary">Approve</button><button>Not now</button><span class="chip">Bills</span><span class="badge" style="background:var(--soft);color:var(--accent);border-radius:99px;padding:1px 8px;font-size:12px;font-weight:600">12</span><a href="javascript:void 0">A link</a></div>` : ""}
+  </div>`;
+}
+function refreshAppearance() {
+  applyTheme();
+  const pop = $(".themepop"); if (pop) pop.innerHTML = appearanceHTML(false);
+  const wz = $("#wz .appear"); if (wz) wz.outerHTML = appearanceHTML(true);
+}
 function themeMenu() {
   const old = $(".themepop"); if (old) { old.remove(); $("#themeBtn").classList.remove("on"); return; }
-  const cur = THEMES[ls("theme")] ? ls("theme") : "forest", mode = ls("mode") || "auto";
-  const view = document.documentElement.dataset.mode;
   const pop = document.createElement("div"); pop.className = "themepop";
-  pop.innerHTML = `<h5>Appearance</h5><div class="seg">${["auto", "light", "dark"].map(m => `<button data-mode="${m}" class="${m === mode ? "on" : ""}">${m[0].toUpperCase() + m.slice(1)}</button>`).join("")}</div>
-    <h5>Theme</h5><div class="themes">${Object.entries(THEMES).map(([k, t]) => `<button class="th ${k === cur ? "on" : ""}" data-theme="${k}" title="${t.label}">
-      <span class="sw"><i style="background:${t[view][0]}"></i><i style="background:${t[view][1]}"></i></span>${t.label}</button>`).join("")}</div>`;
-  pop.onclick = e => {
-    const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.mode) ls("mode", b.dataset.mode);
-    if (b.dataset.theme) ls("theme", b.dataset.theme);
-    applyTheme(); pop.remove(); themeMenu();
-  };
+  pop.innerHTML = appearanceHTML(false);
   $(".top-actions").appendChild(pop); $("#themeBtn").classList.add("on");
 }
 document.addEventListener("click", e => {
@@ -1428,6 +1463,8 @@ document.addEventListener("click", e => {
 // ---------------------------------------------------------------- actions (event delegation)
 const A = {
   themeMenu: () => themeMenu(),
+  setMode: el => { ls("mode", el.dataset.mode); refreshAppearance(); },
+  setAccent: el => { ls("accent", el.dataset.hex); refreshAppearance(); },
   updCheck: () => guard(async () => { S.upd = await api("/api/updates/check", { method: "POST" }); if (S.upd.check && !S.upd.check.ok) toast(S.upd.check.message, 4000); $("#wz").innerHTML = updatesHTML(); S.cfg = await api("/api/config"); refreshUpdatePill(); }),
   updApply: () => guard(async () => {
     if (!confirm(`Install ${S.upd.latest}? OneNAS will be unavailable for a few minutes while it rebuilds. Your settings and index are kept.`)) return;
@@ -1647,6 +1684,8 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("input", e => {
   if (e.target.dataset.act === "ptile") { ls("ptile", e.target.value); applyTileSize(); }
+  // live while the picker is open; the swatches redraw on "change", when it closes
+  if (e.target.dataset.act === "accentPick" && HEX.test(e.target.value)) { ls("accent", e.target.value.toLowerCase()); applyTheme(); }
 });
 document.addEventListener("change", e => {
   const el = e.target, act = el.dataset.act;
@@ -1655,6 +1694,7 @@ document.addEventListener("change", e => {
   if (act === "fin") setParams({ [el.dataset.k]: el.value.trim() });
   if (act === "ddays") go("deadlines", { days: el.value });
   if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
+  if (act === "accentPick") refreshAppearance();
   if (act === "rvhStatus") { S.rvh.status = el.value; S.rvh.offset = 0; viewReviewHistory(); }
   if (act === "rvhQ") { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
   if (act === "rvhPick") { const id = Number(el.dataset.id); el.checked ? S.rvh.sel.add(id) : S.rvh.sel.delete(id); rvhBar(); }
@@ -1676,8 +1716,9 @@ document.addEventListener("keydown", e => {
 // ---------------------------------------------------------------- boot
 async function loadSaved() { S.saved = await api("/api/saved").catch(() => []); renderSaved(); }
 async function refreshPending() { const s = await api("/api/stats").catch(() => null); if (s) { S.pending = s.pending; S.due = s.due_30; renderNav(parseHash().route); } }
-window.addEventListener("hashchange", () => { if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
+window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop").remove(); $("#themeBtn").classList.remove("on"); } if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
 (async () => {
+  applyTheme();   // also moves an older saved theme to the new accent colors
   S.cfg = await api("/api/config").catch(() => S.cfg);
   loadSaved(); refreshPending(); renderSideFoot();   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();
