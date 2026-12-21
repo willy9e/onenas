@@ -1,0 +1,381 @@
+"""A file of OneNAS's settings and the things you made in it (filing rules, saved searches, Review
+views, properties, playlists, where you stopped in long audio), to keep or to load into a fresh
+install. It holds no files, no index and no history: the database backups have those.
+
+Passwords and keys are left out unless you ask for them, and then they are encrypted with a
+passphrase you choose (scrypt, AES-256-GCM). The sign-in password and two-step secret are never
+in it: a restored install keeps its own.
+
+A copy without secrets is written to the state folder every hour, and the backup container keeps
+it next to each database backup (onenas-<date>.settings.json)."""
+import base64
+import hashlib
+import json
+import logging
+import os
+import secrets as _secrets
+import threading
+import time
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Body, HTTPException, Request, Response
+from psycopg.types.json import Jsonb
+
+from . import __version__, activity, auth, config, db
+
+log = logging.getLogger("onenas.configbackup")
+router = APIRouter()
+
+FORMAT = "onenas-settings"
+VERSION = 1
+MAX_BYTES = 5_000_000
+NEVER = {"password_hash", "totp_secret", "totp_recovery"}     # never leaves this install
+EXTRA_SECRETS = ("calendar_token", "ha_token")                # links that work without signing in
+STATE_KEYS = ("review_views",)
+SNAPSHOT = os.path.join(os.environ.get("STATE_DIR", "/state"), "onenas-settings.json")
+SECTIONS = ("settings", "rules", "saved_searches", "review_views", "properties", "playlists", "play_positions")
+LABEL = {"settings": "settings", "rules": "filing rules", "saved_searches": "saved searches", "review_views": "Review views",
+         "properties": "properties", "playlists": "playlists", "play_positions": "places in long audio", "secrets": "passwords and keys",
+         "browser": "look and feel"}
+
+
+def _secret_keys():
+    return {k for k, (_, _, s) in config.SETTINGS.items() if s} | set(EXTRA_SECRETS)
+
+
+# ---------------------------------------------------------------- export
+def gather(conn):
+    rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+    sk = _secret_keys()
+    settings = {k: v for k, v in rows.items() if k in config.SETTINGS and k not in sk and k not in NEVER}
+    secret = {k: v for k, v in rows.items() if k in sk and v not in (None, "")}
+    rules = conn.execute("""SELECT name, enabled, field, match_type, pattern, set_category, add_tags, target_folder, priority
+                            FROM rules ORDER BY priority, id""").fetchall()
+    saved = conn.execute("SELECT name, params FROM saved_searches ORDER BY id").fetchall()
+    props = conn.execute("SELECT name, address, folders, keywords FROM properties ORDER BY id").fetchall()
+    pls = []
+    for p in conn.execute("SELECT id, name FROM playlists ORDER BY id").fetchall():
+        paths = [r["path"] for r in conn.execute("SELECT i.path FROM playlist_items pi JOIN items i ON i.id = pi.item_id "
+                                                 "WHERE pi.playlist_id = %s ORDER BY pi.pos", (p["id"],))]
+        pls.append({"name": p["name"], "songs": paths})
+    pos = conn.execute("""SELECT i.path, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
+                          ORDER BY pp.updated_at DESC LIMIT 2000""").fetchall()
+    views = {}
+    for k in STATE_KEYS:
+        try:
+            views[k] = json.loads(db.get_state(conn, k) or "null")
+        except ValueError:
+            views[k] = None
+    return {"settings": settings, "rules": rules, "saved_searches": saved, "review_views": views.get("review_views") or [],
+            "properties": props, "playlists": pls, "play_positions": pos}, secret
+
+
+def _key(passphrase, salt):
+    return hashlib.scrypt(passphrase.encode(), salt=salt, n=2 ** 15, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
+
+
+def seal(data, passphrase):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    salt, nonce = os.urandom(16), os.urandom(12)
+    ct = AESGCM(_key(passphrase, salt)).encrypt(nonce, json.dumps(data).encode(), FORMAT.encode())
+    b = lambda x: base64.b64encode(x).decode()
+    return {"kdf": "scrypt-n15-r8-p1", "cipher": "aes-256-gcm", "salt": b(salt), "nonce": b(nonce), "data": b(ct)}
+
+
+def unseal(box, passphrase):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    try:
+        d = lambda k: base64.b64decode(box[k], validate=True)
+        raw = AESGCM(_key(passphrase, d("salt"))).decrypt(d("nonce"), d("data"), FORMAT.encode())
+        out = json.loads(raw)
+    except (InvalidTag, KeyError, TypeError, ValueError):
+        raise HTTPException(400, "That passphrase doesn't open the passwords and keys in this file")
+    if not isinstance(out, dict):
+        raise HTTPException(400, "The passwords and keys in this file aren't readable")
+    return out
+
+
+def build(conn, passphrase=None, browser=None):
+    data, secret = gather(conn)
+    out = {"format": FORMAT, "version": VERSION, "onenas": __version__,
+           "made": datetime.now(timezone.utc).isoformat(timespec="seconds"), **data}
+    if isinstance(browser, dict):
+        out["browser"] = {k: str(v)[:2000] for k, v in list(browser.items())[:50] if isinstance(k, str) and k.startswith("onenas.")}
+    if passphrase:
+        out["secrets"] = seal(secret, passphrase)
+    return out
+
+
+def _need_password(request, pw):
+    addr = request.client.host if request.client else "?"
+    wait = auth.locked_for(addr)
+    if wait:
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {max(1, wait // 60)} minute(s).")
+    if not auth.check_password(pw, config.AUTH["hash"]):
+        auth.failed(addr)
+        raise HTTPException(403, "Your OneNAS password isn't right")
+
+
+@router.post("/api/config-backup/export")
+def export(request: Request, body: dict = Body(default={})):
+    """The file itself. Including passwords and keys needs the OneNAS password and a passphrase."""
+    phrase = body.get("passphrase") or None
+    if phrase is not None:
+        if not isinstance(phrase, str) or len(phrase) < 8 or len(phrase) > 256:
+            raise HTTPException(400, "Use a passphrase of at least 8 characters")
+        _need_password(request, body.get("password"))
+    with db.connect() as c:
+        out = build(c, phrase, body.get("browser"))
+    activity.log("settings", "Downloaded a settings file" + (" with passwords and keys" if phrase else ""), request)
+    name = f"onenas-settings-{datetime.now().strftime('%Y-%m-%d')}.json"
+    return Response(json.dumps(out, indent=1, default=str), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# ---------------------------------------------------------------- import
+def _load(body):
+    f = body.get("file")
+    if isinstance(f, str):
+        if len(f) > MAX_BYTES:
+            raise HTTPException(400, "That file is too big to be a OneNAS settings file")
+        try:
+            f = json.loads(f)
+        except ValueError:
+            raise HTTPException(400, "That isn't a OneNAS settings file (it isn't JSON)")
+    if not isinstance(f, dict) or f.get("format") != FORMAT:
+        raise HTTPException(400, "That isn't a OneNAS settings file")
+    if not isinstance(f.get("version"), int) or f["version"] > VERSION:
+        raise HTTPException(400, "This file is from a newer OneNAS. Update this one first.")
+    return f
+
+
+def _list(f, k):
+    v = f.get(k)
+    return [x for x in v if isinstance(x, dict)][:5000] if isinstance(v, list) else []
+
+
+def _clean_settings(raw, allow_secret=False):
+    """Only known settings with values their checks accept."""
+    out, skipped = {}, []
+    sk = _secret_keys()
+    for k, v in (raw or {}).items() if isinstance(raw, dict) else []:
+        if k in NEVER:
+            continue
+        if k in EXTRA_SECRETS and allow_secret:
+            if isinstance(v, str) and 16 <= len(v) <= 200:
+                out[k] = v
+            continue
+        if k not in config.SETTINGS or (k in sk and not allow_secret):
+            skipped.append(k)
+            continue
+        try:
+            config.SETTINGS[k][1](v)
+        except (TypeError, ValueError):
+            skipped.append(k)
+            continue
+        out[k] = v
+    return out, skipped
+
+
+def plan(conn, f, secret=None, replace=False):
+    """What importing would change, section by section."""
+    settings, skipped = _clean_settings(f.get("settings"))
+    if secret:
+        s2, _ = _clean_settings(secret, allow_secret=True)
+        settings.update(s2)
+    have = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+    changed = sorted(k for k, v in settings.items() if have.get(k) != v)
+
+    def names(sql):
+        return {r["name"].lower() for r in conn.execute(sql)}
+
+    def count(section, existing, key=lambda x: str(x.get("name", "")).strip().lower()):
+        items = [x for x in _list(f, section) if key(x)]
+        new = [x for x in items if replace or key(x) not in existing]
+        return {"in_file": len(items), "add": len(new)}
+
+    rule_key = lambda x: f"{str(x.get('name', '')).strip().lower()}|{x.get('pattern', '')}" if x.get("pattern") else ""
+    rules_have = {f"{r['name'].lower()}|{r['pattern']}" for r in conn.execute("SELECT name, pattern FROM rules")}
+    found = 0
+    paths = [x.get("path") for x in _list(f, "play_positions")] + \
+            [p for pl in _list(f, "playlists") for p in (pl.get("songs") or []) if isinstance(p, str)]
+    paths = [p for p in paths if isinstance(p, str)][:20000]
+    if paths:
+        found = conn.execute("SELECT count(DISTINCT path) AS n FROM items WHERE path = ANY(%s)", (list(set(paths)),)).fetchone()["n"]
+    views = f.get("review_views") if isinstance(f.get("review_views"), list) else []
+    return {
+        "made": f.get("made"), "onenas": f.get("onenas"), "replace": replace,
+        "has_secrets": isinstance(f.get("secrets"), dict), "secrets_opened": bool(secret),
+        "settings": {"in_file": len(settings), "change": changed, "skipped": skipped},
+        "rules": count("rules", rules_have, rule_key),
+        "saved_searches": count("saved_searches", names("SELECT name FROM saved_searches")),
+        "properties": count("properties", names("SELECT name FROM properties")),
+        "playlists": count("playlists", names("SELECT name FROM playlists")),
+        "review_views": {"in_file": len(views)},
+        "play_positions": {"in_file": len(_list(f, "play_positions"))},
+        "files_found": {"of": len(set(paths)), "found": found},
+        "browser": bool(isinstance(f.get("browser"), dict) and f["browser"]),
+    }
+
+
+def _str(v, n=500):
+    return str(v or "").strip()[:n]
+
+
+def _arr(v, n=200):
+    return [str(x)[:500] for x in v][:n] if isinstance(v, list) else []
+
+
+def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
+    from . import setup
+    done = {}
+    if "settings" in parts:
+        settings, _ = _clean_settings(f.get("settings"))
+        if secret:
+            s2, _ = _clean_settings(secret, allow_secret=True)
+            settings.update(s2)
+        for k, v in settings.items():
+            setup._save(conn, k, v)
+        done["settings"] = len(settings)
+    if "rules" in parts:
+        if replace:
+            conn.execute("DELETE FROM rules")
+        have = {f"{r['name'].lower()}|{r['pattern']}" for r in conn.execute("SELECT name, pattern FROM rules")}
+        n = 0
+        for r in _list(f, "rules"):
+            name, pat = _str(r.get("name"), 200), _str(r.get("pattern"), 1000)
+            if not name or not pat or f"{name.lower()}|{pat}" in have:
+                continue
+            field = r.get("field") if r.get("field") in ("name", "path", "text", "any") else "any"
+            mt = r.get("match_type") if r.get("match_type") in ("contains", "regex", "ext") else "contains"
+            try:
+                prio = max(0, min(100000, int(r.get("priority", 100))))
+            except (TypeError, ValueError):
+                prio = 100
+            conn.execute("""INSERT INTO rules (name, enabled, field, match_type, pattern, set_category, add_tags, target_folder, priority)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                         (name, r.get("enabled") is not False, field, mt, pat, _str(r.get("set_category"), 200) or None,
+                          _arr(r.get("add_tags"), 50), _str(r.get("target_folder"), 1000) or None, prio))
+            have.add(f"{name.lower()}|{pat}")
+            n += 1
+        done["rules"] = n
+    if "saved_searches" in parts:
+        if replace:
+            conn.execute("DELETE FROM saved_searches")
+        have = {r["name"].lower() for r in conn.execute("SELECT name FROM saved_searches")}
+        n = 0
+        for s in _list(f, "saved_searches"):
+            name = _str(s.get("name"), 200)
+            if name and name.lower() not in have and isinstance(s.get("params"), dict):
+                conn.execute("INSERT INTO saved_searches (name, params) VALUES (%s, %s)", (name, Jsonb(s["params"])))
+                have.add(name.lower()); n += 1
+        done["saved_searches"] = n
+    if "review_views" in parts and isinstance(f.get("review_views"), list):
+        from . import api
+        cur = []
+        if not replace:
+            try:
+                cur = json.loads(db.get_state(conn, "review_views") or "[]")
+            except ValueError:
+                cur = []
+        names = {str(v.get("name", "")).lower() for v in cur if isinstance(v, dict)}
+        merged = cur + [v for v in f["review_views"] if isinstance(v, dict) and str(v.get("name", "")).lower() not in names]
+        try:
+            clean = api.clean_review_views(merged)
+        except HTTPException:
+            clean = []
+        db.set_state(conn, "review_views", json.dumps(clean))
+        done["review_views"] = len(clean)
+    if "properties" in parts:
+        if replace:
+            conn.execute("DELETE FROM properties")
+        have = {r["name"].lower() for r in conn.execute("SELECT name FROM properties")}
+        n = 0
+        for p in _list(f, "properties"):
+            name = _str(p.get("name"), 200)
+            if name and name.lower() not in have:
+                conn.execute("INSERT INTO properties (name, address, folders, keywords) VALUES (%s, %s, %s, %s)",
+                             (name, _str(p.get("address")), _arr(p.get("folders")), _arr(p.get("keywords"))))
+                have.add(name.lower()); n += 1
+        done["properties"] = n
+    if "playlists" in parts:
+        if replace:
+            conn.execute("DELETE FROM playlists")
+        have = {r["name"].lower() for r in conn.execute("SELECT name FROM playlists")}
+        n = 0
+        for pl in _list(f, "playlists")[:500]:
+            name = _str(pl.get("name"), 80)
+            if not name or name.lower() in have:
+                continue
+            pid = conn.execute("INSERT INTO playlists (name) VALUES (%s) RETURNING id", (name,)).fetchone()["id"]
+            songs = [p for p in (pl.get("songs") or []) if isinstance(p, str)][:2000]
+            ids = {r["path"]: r["id"] for r in conn.execute("SELECT id, path FROM items WHERE path = ANY(%s)", (songs,))}
+            pos = 0
+            for p in songs:
+                if p in ids:
+                    pos += 1
+                    conn.execute("INSERT INTO playlist_items (playlist_id, item_id, pos) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                                 (pid, ids[p], pos))
+            have.add(name.lower()); n += 1
+        done["playlists"] = n
+    if "play_positions" in parts:
+        n = 0
+        for x in _list(f, "play_positions"):
+            try:
+                pos, dur = float(x.get("position")), (float(x["duration"]) if x.get("duration") else None)
+            except (TypeError, ValueError):
+                continue
+            n += conn.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE path = %s
+                                 ON CONFLICT (item_id) DO NOTHING""", (max(0.0, pos), dur, _str(x.get("path"), 4000))).rowcount
+        done["play_positions"] = n
+    return done
+
+
+@router.post("/api/config-backup/preview")
+def preview(body: dict = Body(...)):
+    f = _load(body)
+    secret = unseal(f["secrets"], body["passphrase"]) if body.get("passphrase") and isinstance(f.get("secrets"), dict) else None
+    with db.connect() as c:
+        return plan(c, f, secret, bool(body.get("replace")))
+
+
+@router.post("/api/config-backup/restore")
+def restore(request: Request, body: dict = Body(...)):
+    """Load a settings file. Needs the OneNAS password. By default adds what's missing and keeps
+    what's here; {"replace": true} swaps rules, saved searches, properties, playlists and views for the file's."""
+    _need_password(request, body.get("password"))
+    f = _load(body)
+    secret = unseal(f["secrets"], body["passphrase"]) if body.get("passphrase") and isinstance(f.get("secrets"), dict) else None
+    parts = [p for p in (body.get("parts") or SECTIONS) if p in SECTIONS]
+    from . import setup
+    with db.connect() as c:
+        with c.transaction():
+            done = apply(c, f, secret, bool(body.get("replace")), parts)
+        setup._reload(c)
+    activity.log("settings", "Loaded a settings file (" + ", ".join(f"{v} {LABEL[k]}" for k, v in done.items()) + ")"
+                 + (" with passwords and keys" if secret else ""), request)
+    return {"done": done, "browser": f.get("browser") if isinstance(f.get("browser"), dict) and "browser" in (body.get("parts") or ["browser"]) else None}
+
+
+# ---------------------------------------------------------------- hourly copy for the backups
+def write_snapshot():
+    try:
+        with db.connect() as c:
+            out = build(c)
+        tmp = SNAPSHOT + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(out, fh, indent=1, default=str)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, SNAPSHOT)
+    except Exception as e:                       # the state folder may be missing in development
+        log.info("settings snapshot not written: %s", e)
+
+
+def start_snapshots(every=3600):
+    def loop():
+        time.sleep(30)
+        while True:
+            write_snapshot()
+            time.sleep(every)
+    threading.Thread(target=loop, name="settings-snapshot", daemon=True).start()

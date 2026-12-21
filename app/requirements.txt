@@ -11,3 +11,4 @@ exifread>=3.0
 mutagen>=1.47
 pypdfium2>=4.30
 segno>=1.6
+cryptography>=43

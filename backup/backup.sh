@@ -36,10 +36,12 @@ run_backup() {
   fi
   mv "$tmp" "$OUT/onenas-$stamp.dump"
   [ -f "$ENVF" ] && cp "$ENVF" "$OUT/onenas-$stamp.env"
+  # OneNAS's settings as a readable file (no passwords or keys), to load into a fresh install
+  [ -f "$ST/onenas-settings.json" ] && cp "$ST/onenas-settings.json" "$OUT/onenas-$stamp.settings.json"
   chmod 600 "$OUT/onenas-$stamp".* 2>/dev/null
   # Keep the newest KEEP backups (a dump and its .env go together)
   ls -1 "$OUT"/onenas-*.dump 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
-    rm -f "$old" "${old%.dump}.env"
+    rm -f "$old" "${old%.dump}.env" "${old%.dump}.settings.json"
   done
   date +%F > "$ST/backup-last-day"
   status done "Backed up" "onenas-$stamp.dump" "$(wc -c < "$OUT/onenas-$stamp.dump" | tr -d ' ')"

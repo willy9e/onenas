@@ -62,10 +62,11 @@ def test_backups_api(tmp_path, monkeypatch):
     (tmp_path / "st" / "backup-alive").write_text(str(int(time.time())))
     (tmp_path / "out" / "onenas-2026-12-20_0300.dump").write_text("x" * 10)
     (tmp_path / "out" / "onenas-2026-12-20_0300.env").write_text("x")
+    (tmp_path / "out" / "onenas-2026-12-20_0300.settings.json").write_text("{}")
     (tmp_path / "out" / "notes.txt").write_text("ignored")
     b = cl.get("/api/backups").json()
     assert b["online"] and b["files"] == [{"file": "onenas-2026-12-20_0300.dump", "day": "2026-12-20", "time": "03:00",
-                                            "bytes": 10, "env": True}]
+                                            "bytes": 10, "env": True, "settings": True}]
     assert cl.post("/api/backups/run").json() == {"ok": True}
     assert (tmp_path / "st" / "backup-request").exists()
     json.dump({"state": "running"}, open(tmp_path / "st" / "backup-status.json", "w"))
