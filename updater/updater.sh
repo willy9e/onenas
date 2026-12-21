@@ -16,7 +16,7 @@ git config --global --add safe.directory "$APP"
 status() { jq -n --arg s "$1" --arg t "${TAG:-}" --arg m "$2" --arg at "$(date -u +%FT%TZ)" \
   '{state:$s, tag:$t, message:$m, at:$at}' > "$ST/update-status.json.tmp" && mv "$ST/update-status.json.tmp" "$ST/update-status.json"; }
 log() { echo "$(date -u +%FT%TZ) $*" >> "$ST/update.log"; }
-rebuild() { cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } && docker compose up -d --build --no-deps web worker intake backup >> "$ST/update.log" 2>&1; }
+rebuild() { cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } && docker compose up -d --build --no-deps web worker intake backup health >> "$ST/update.log" 2>&1; }
 
 ONCE=${ONCE:-}
 while true; do

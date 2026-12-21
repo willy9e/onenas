@@ -154,6 +154,18 @@ Put them on a different disk or share so a failed drive can't take them too: set
 `BACKUP_KEEP` change when it runs and how many it keeps. The files hold your settings,
 including saved keys, so they're readable only by root.
 
+Every 30 days the newest backup is also restored into a scratch database and read back, so you
+know it would work (`BACKUP_VERIFY_DAYS`, 0 to stop). Status shows when it last passed and has a
+**Test a restore now** button; a failed check sends an alert.
+
+## Drive health
+
+The `health` service reads each drive's SMART data once an hour with `smartctl` and shows it in
+Status and on Home: model, temperature, age, wear and any reallocated or pending sectors. A drive
+that needs attention or is failing sends an alert (Settings → Alerts → Disk). It runs privileged so
+`smartctl` can reach the disks, and has no network. Most USB drives don't share SMART data and show
+as "no health data". To turn it off, set `DRIVE_HEALTH=off` in `.env`.
+
 To restore one (newest first, from OneNAS's folder on the NAS):
 
 ```bash

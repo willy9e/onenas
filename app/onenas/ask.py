@@ -51,6 +51,51 @@ def retrieve(c, q, k=6):
     return top
 
 
+# "How much did I spend on HVAC in 2026?" needs a sum over every matching document, which the
+# model can't do from six excerpts. These questions get the total worked out here, from the
+# amounts found on the documents, and the model is told to use it.
+TOTAL_Q = re.compile(r"\b(how much|total|sum|spent|spend|paid|pay for|cost|costs|expenses?)\b", re.I)
+STOP = set("""how much did does do i we my our me spend spent total sum paid pay for on in the a an of to at all
+cost costs what was were is are been this last year years so far expense expenses money dollars amount altogether
+overall since from between and or with get got have has had there their be by per each month months""".split())
+
+
+def totals(c, q):
+    """Total of the amounts on documents matching a "how much" question, or None."""
+    if not TOTAL_Q.search(q):
+        return None
+    years = {int(y) for y in re.findall(r"\b(19[9]\d|20\d\d|21\d\d)\b", q)}
+    if re.search(r"\blast year\b", q, re.I):
+        years.add(date.today().year - 1)
+    if re.search(r"\bthis year\b|\bso far\b", q, re.I):
+        years.add(date.today().year)
+    years = sorted(years)
+    words = [w for w in re.findall(r"[a-z0-9]{3,}", q.lower()) if w not in STOP and not re.fullmatch(r"\d{4}", w)]
+    words = list(dict.fromkeys(words))[:6]
+    if not words:
+        return None
+    query = " & ".join(words)
+    sql = f"""SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items, to_tsquery('english', %s) query
+              WHERE amount IS NOT NULL AND (tsv @@ query OR meta_tsv @@ query)"""
+    params = [query]
+    if years:
+        sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
+        params.append(years)
+    try:
+        rows = c.execute(sql + " ORDER BY d DESC NULLS LAST LIMIT 500", params).fetchall()
+    except Exception:
+        return None
+    if not rows:
+        return {"words": words, "years": years, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
+    by_year = {}
+    for r in rows:
+        y = r["d"].year if r["d"] else None
+        by_year[y] = by_year.get(y, 0.0) + float(r["amount"])
+    return {"words": words, "years": years, "n": len(rows), "sum": round(sum(float(r["amount"]) for r in rows), 2),
+            "by_year": {str(k): round(v, 2) for k, v in sorted(by_year.items(), key=lambda kv: (kv[0] is None, kv[0] or 0))},
+            "rows": rows, "capped": len(rows) == 500}
+
+
 def excerpt(text, q, size=1800):
     if len(text) <= size:
         return text
@@ -85,16 +130,41 @@ def ask(body: dict = Body(...)):
             with db.connect() as c:
                 config.refresh(c)
                 src = retrieve(c, search_q)
+                tot = totals(c, q)
         except ai.OllamaDown:
             yield json.dumps({"error": "The AI (Ollama) isn't reachable right now."}) + "\n"
             return
+        # documents the total came from become sources too, so every number links to its file
+        if tot and tot["rows"]:
+            have = {r["id"] for r in src}
+            extra = [r for r in tot["rows"] if r["id"] not in have][:max(0, 12 - len(src))]
+            with db.connect() as c:
+                for r in extra:
+                    r["text"] = (c.execute("SELECT left(text_content, 4000) AS t FROM items WHERE id=%s", (r["id"],)).fetchone() or {}).get("t") or ""
+            src = src + extra
         yield json.dumps({"sources": [{"n": i + 1, "id": r["id"], "title": r["title"] or r["name"],
-                                       "path": r["path"]} for i, r in enumerate(src)]},
+                                       "path": r["path"], "amount": r.get("amount"), "date": r.get("doc_date")}
+                                      for i, r in enumerate(src)]},
                          default=str) + "\n"
+        if tot:
+            num = {r["id"]: i + 1 for i, r in enumerate(src)}
+            yield json.dumps({"totals": {k: tot[k] for k in ("words", "years", "n", "sum", "by_year")} | {
+                "capped": tot.get("capped", False),
+                "items": [{"id": r["id"], "title": r["title"] or r["name"], "amount": r["amount"], "date": r["d"], "n": num.get(r["id"])}
+                          for r in tot["rows"][:40]]}}, default=str) + "\n"
         if not src:
             yield json.dumps({"t": "I couldn't find any indexed files about that yet."}) + "\n"
             return
         context = "\n\n".join(_fmt(i + 1, r, search_q) for i, r in enumerate(src))
+        if tot:
+            cites = {r["id"]: i + 1 for i, r in enumerate(src)}
+            listed = "; ".join(f"[{cites[r['id']]}] ${float(r['amount']):,.2f}" for r in tot["rows"] if r["id"] in cites)
+            context += (f"\n\nTotal OneNAS worked out (use these numbers, don't add them up yourself): "
+                        f"{tot['n']} document{'s' if tot['n'] != 1 else ''} with an amount that mention "
+                        f"{' and '.join(tot['words'])}{' in ' + ', '.join(map(str, tot['years'])) if tot['years'] else ''}: "
+                        f"${tot['sum']:,.2f} in all{', by year ' + ', '.join(f'{y}: ${v:,.2f}' for y, v in tot['by_year'].items()) if len(tot['by_year']) > 1 else ''}."
+                        f"{' (only the first 500 were counted)' if tot.get('capped') else ''} Some: {listed}. "
+                        "If that set clearly includes documents that don't answer the question, say so.")
         system = CHAT_SYSTEM.format(about=config.ABOUT or "not provided")
         history = [{"role": m["role"], "content": str(m["content"])[:2000]} for m in msgs[:-1]]
         payload = {"model": config.OLLAMA_MODEL, "stream": True, **ai._chat_opts(),

@@ -6,6 +6,26 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ## Unreleased
 
 ### New
+- Home: what's waiting in Review, the next dates, storage, backups and drive health, your
+  properties, and the files added most recently. OneNAS opens on it.
+- Properties: gather a rental's (or your home's) documents by the folders they're in and words they
+  mention, like the street address. Its page sorts them into leases, rent, repairs, insurance, taxes,
+  mortgage, utilities and HOA, adds up the amounts on them by year, lists its dates coming up, and
+  exports a year's documents as a zip (a folder per kind, plus summary.csv) for an accountant.
+- Coming up: "Add to my calendar" puts its dates in Apple Calendar, or anything that takes a
+  calendar link. Google and Outlook.com need OneNAS to be reachable from the internet.
+- Ask works out "how much" questions itself: the total of the amounts on every matching document
+  (by year when there's more than one), shown under the answer with each document it counted.
+- Press Ctrl K (⌘ K on a Mac) anywhere to go to a page or setting, run an action (back up, check for
+  updates, look for new files, switch light or dark) or open a file.
+- Drive health: a new `health` service reads each drive's SMART data once an hour. Status lists
+  each drive (temperature, age, wear, reallocated sectors) and Home and alerts warn when one needs
+  attention or is failing. `DRIVE_HEALTH=off` in .env turns it off.
+- Backups test themselves: every 30 days (`BACKUP_VERIFY_DAYS`), or from Status, the newest backup
+  is restored into a scratch database and read back; a failure sends an alert.
+- Rename many files at once: select them in Search or Browse, choose Rename, and build names like
+  `{date} {from} {type}`, with a preview. Files keep their folder and extension, and History undoes
+  the whole rename in one click.
 - App libraries are left alone: OneNAS no longer indexes inside Lightroom catalogs and their
   previews, Apple Photos, Final Cut and Capture One libraries, `.git` and `node_modules` folders or
   Time Machine backups, and never suggests moving a catalog file (`.lrcat`). Files an older version

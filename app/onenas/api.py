@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, ai, analytics, auth, ask, backups, connections, media_ai, config, db, extract, intake, organize, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, ai, analytics, auth, ask, backups, connections, media_ai, config, db, extract, health, intake, organize, properties, rename, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -33,6 +33,9 @@ app.include_router(ask.router)
 app.include_router(updates.router)
 app.include_router(backups.router)
 app.include_router(connections.router)
+app.include_router(properties.router)
+app.include_router(health.router)
+app.include_router(rename.router)
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state"}
@@ -989,6 +992,8 @@ def sidebar():
         backup = {"state": "ok", "label": "Backed up", "day": last["day"], "time": last["time"]}
     else:
         backup = {"state": "off", "label": "Not backed up yet"}
+    if b.get("verify"):
+        backup["verified"] = {"ok": bool(b["verify"].get("ok")), "at": b["verify"].get("at")}
     return {"disk": disk, "backup": backup, "ai_ok": ollama_ok != "0", "version": __version__}
 
 
