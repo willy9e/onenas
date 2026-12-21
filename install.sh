@@ -104,7 +104,7 @@ setkv VOLUME_ROOT "$VOLUME_ROOT" "$ENVF"
 setkv TZ "$TZ" "$ENVF"
 setkv ONENAS_FOLDER "$ONENAS_FOLDER" "$ENVF"
 setkv COMPOSE_PROJECT_NAME "$ONENAS_FOLDER" "$ENVF"
-mkdir -p "$DIR/postgres" "$DIR/cache" "$DIR/state"
+mkdir -p "$DIR/postgres" "$DIR/cache" "$DIR/state" "$DIR/backups"
 # Running as the share's owner (PUID/PGID in .env): let that user write OneNAS's cache and state
 PUID=$(envget PUID "$ENVF"); PGID=$(envget PGID "$ENVF")
 if [ -n "$PUID" ]; then chown -R "$PUID:${PGID:-$PUID}" "$DIR/cache" "$DIR/state"; fi

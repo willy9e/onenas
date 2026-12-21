@@ -140,6 +140,33 @@ Running your own fork? Set `UPDATE_REPO=you/your-fork` (and `UPDATE_BRANCH` if i
 so a signed-in session can't point the updater at someone else's code. A private repository needs a
 GitHub token with read-only "Contents" access (Settings → Updates).
 
+## Backups
+
+OneNAS backs up its own data every night: the database (tags, summaries, key details, filing
+history, rules and settings) and its `.env`. Your files aren't copied; back them up the way you
+already do. The newest 14 are kept in `backups` inside OneNAS's folder. Status shows the last
+one and has a **Back up now** button.
+
+Put them on a different disk or share so a failed drive can't take them too: set
+`BACKUP_DIR=/volume2/backups/onenas` in `.env` and run `install.sh` again. `BACKUP_HOUR` and
+`BACKUP_KEEP` change when it runs and how many it keeps. The files hold your settings,
+including saved keys, so they're readable only by root.
+
+To restore one (newest first, from OneNAS's folder on the NAS):
+
+```bash
+cd /volume1/docker/onenas
+sudo docker compose stop web worker intake
+sudo docker compose exec -T db sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < backups/onenas-2026-12-20_0300.dump
+sudo docker compose start web worker intake
+```
+
+On a new NAS, before installing: create OneNAS's folder (for example `/volume1/docker/onenas`),
+copy the backup's `.env` into it as `.env` (it has the database password and names the backup
+expects), and copy the `.dump` into `backups/`. Then run `install.sh`, which keeps that `.env`,
+and restore as above.
+
 ## Security
 
 - OneNAS can open any file in the folder you give it, so it always needs a password (at least 12

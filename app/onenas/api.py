@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import __version__, ai, analytics, auth, ask, connections, media_ai, config, db, extract, intake, organize, rules, scanner, setup, spell, thumbs, updates
+from . import __version__, ai, analytics, auth, ask, backups, connections, media_ai, config, db, extract, intake, organize, rules, scanner, setup, spell, thumbs, updates
 from .connectors import immich
 
 import logging
@@ -30,6 +30,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(setup.router)
 app.include_router(ask.router)
 app.include_router(updates.router)
+app.include_router(backups.router)
 app.include_router(connections.router)
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
@@ -195,12 +196,45 @@ def _spellfix(c, q):
     return fixed if fixed and hit(fixed) else None   # the word list can hold words from deleted files
 
 
+LIVE_STILL = {".heic", ".heif", ".jpg", ".jpeg"}
+LIVE_MOTION = (".mov", ".MOV", ".mp4", ".MP4")
+
+
+def _live_pairs(c, rows):
+    """Mark photos that are Live Photos on the NAS: a still with a short video of the same name
+    next to it (IMG_0068.HEIC + IMG_0068.MOV, the way iPhones export them)."""
+    stills = [r for r in rows if (r.get("ext") or "").lower() in LIVE_STILL and r.get("path")]
+    if not stills:
+        return rows
+    want = {}
+    for r in stills:
+        stem = os.path.splitext(r["path"])[0]
+        for e in LIVE_MOTION:
+            want[stem + e] = r
+    for m in c.execute("SELECT id, path FROM items WHERE path = ANY(%s) AND (size IS NULL OR size < 50000000)",
+                       (list(want),)):
+        want[m["path"]].setdefault("live_id", m["id"])
+    return rows
+
+
 @app.get("/api/search")
 def search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "", tag: str = "",
            doc_type: str = "", correspondent: str = "",
            folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
            size_min: str = "", size_max: str = "", sort: str = "relevance",
            limit: int = Query(60, ge=1, le=300), offset: int = Query(0, ge=0, le=100_000), exact: str = ""):
+    out = _search(q, mode, kind, category, tag, doc_type, correspondent, folder, ext, date_from, date_to,
+                  size_min, size_max, sort, limit, offset, exact)
+    with conn() as c:
+        _live_pairs(c, out.get("results") or [])
+    return out
+
+
+def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "", tag: str = "",
+           doc_type: str = "", correspondent: str = "",
+           folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
+           size_min: str = "", size_max: str = "", sort: str = "relevance",
+           limit: int = 60, offset: int = 0, exact: str = ""):
     q = q.strip()
     original, corrected = q, None
     if q and not exact:
@@ -353,6 +387,7 @@ def item(item_id: int):
         row["suggestion"] = c.execute(
             "SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'",
             (item_id,)).fetchone()
+        _live_pairs(c, [row])
     row["has_thumb"] = thumbs.can_thumb(row)
     return row
 
@@ -660,26 +695,81 @@ def photo_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = ""):
         return {"enabled": True, "items": [], "next": None, "error": f"Couldn't reach Immich ({type(e).__name__})"}
 
 
+@app.get("/api/immich/asset/{asset_id}")
+def immich_asset(asset_id: str):
+    if not immich.enabled() or not immich.valid_id(asset_id):
+        raise HTTPException(404)
+    try:
+        return immich.asset(asset_id)
+    except Exception:
+        raise HTTPException(502, "Couldn't reach Immich")
+
+
 @app.get("/api/immich/thumb/{asset_id}")
-def immich_thumb(asset_id: str, size: str = "thumbnail"):
+def immich_thumb(asset_id: str, size: str = "thumbnail", kind: str = ""):
     if not immich.enabled() or size not in ("thumbnail", "preview") or not immich.valid_id(asset_id):
         raise HTTPException(404)
     try:
         data, ctype = immich.thumbnail_sized(asset_id, size)
     except Exception:
-        raise HTTPException(404)
+        # No thumbnail from Immich. For a video, make one from its original (any format ffmpeg reads)
+        out = thumbs.immich_video_frame(asset_id) if kind == "video" else None
+        if not out:
+            raise HTTPException(404)
+        return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
     return Response(content=data, media_type=ctype, headers={"Cache-Control": "max-age=86400"})
 
 
 # ---------------------------------------------------------------- review queue
+# How Review can group pending suggestions. Only these fixed SQL expressions are ever used.
+GROUP_BY = {
+    "to": "regexp_replace(s.to_path, '/?[^/]*$', '')",          # the folder they'd move to
+    "from": "regexp_replace(s.from_path, '/?[^/]*$', '')",      # the folder they're in now
+    "category": "coalesce(nullif(i.category, ''), '(no category)')",
+}
+
+
+def _group_filter(by, key, min_conf):
+    """SQL and parameters for "pending suggestions in this group" (by must be a GROUP_BY key)."""
+    sql, params = "s.status = 'pending' AND s.confidence >= %s - 1e-6", [min_conf]   # REAL: 0.9 is 0.8999…
+    if by:
+        if by not in GROUP_BY:
+            raise HTTPException(400, "unknown grouping")
+        if key is not None:
+            sql += f" AND {GROUP_BY[by]} = %s"
+            params.append(key)
+    return sql, params
+
+
 @app.get("/api/suggestions")
-def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000)):
+def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000),
+                by: str = "", key: str | None = None, min_conf: float = Query(0, ge=0, le=1)):
     with conn() as c:
+        if by or min_conf:
+            where, params = _group_filter(by, key, min_conf)
+        else:
+            where, params = "s.status = %s", [status]
         return c.execute(
-            """SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind
-               FROM suggestions s JOIN items i ON i.id = s.item_id
-               WHERE s.status = %s ORDER BY s.confidence DESC, s.created_at DESC LIMIT %s""",
-            (status, limit)).fetchall()
+            f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind
+                FROM suggestions s JOIN items i ON i.id = s.item_id
+                WHERE {where} ORDER BY s.confidence DESC, s.created_at DESC LIMIT %s""",
+            (*params, limit)).fetchall()
+
+
+@app.get("/api/suggestions/groups")
+def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1)):
+    """Pending suggestions grouped, so a whole group can be approved or rejected at once."""
+    if by not in GROUP_BY:
+        raise HTTPException(400, "unknown grouping")
+    with conn() as c:
+        groups = c.execute(
+            f"""SELECT {GROUP_BY[by]} AS key, count(*) AS n, round(avg(s.confidence)::numeric, 2)::float AS avg_conf,
+                       (array_agg(regexp_replace(s.from_path, '^.*/', '') ORDER BY s.confidence DESC))[1:3] AS examples
+                FROM suggestions s JOIN items i ON i.id = s.item_id
+                WHERE s.status = 'pending' AND s.confidence >= %s - 1e-6
+                GROUP BY 1 ORDER BY n DESC, key LIMIT 200""", (min_conf,)).fetchall()
+        total = c.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
+    return {"total": total, "groups": groups}
 
 
 @app.post("/api/suggestions/{sid}/approve")
@@ -700,9 +790,24 @@ def reject(sid: int):
 
 @app.post("/api/suggestions/bulk")
 def bulk(body: dict = Body(...)):
+    """Approve or reject the given ids, or a whole group: {"group": {"by", "key", "min_conf"}}."""
     action, ids = body.get("action"), body.get("ids") or []
+    if action not in ("approve", "reject"):
+        raise HTTPException(400, "action must be approve or reject")
     done, failed = [], []
     with conn() as c:
+        g = body.get("group")
+        if isinstance(g, dict):
+            try:
+                min_conf = min(1.0, max(0.0, float(g.get("min_conf") or 0)))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "bad min_conf")
+            if g.get("key") is None and not g.get("all"):
+                raise HTTPException(400, "pick a group")
+            where, params = _group_filter(g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf)
+            ids = [r["id"] for r in c.execute(
+                f"SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where} "
+                "ORDER BY s.confidence DESC LIMIT 5000", params)]
         for sid in ids:
             try:
                 if action == "approve":
@@ -713,6 +818,67 @@ def bulk(body: dict = Body(...)):
             except Exception as e:
                 failed.append({"id": sid, "error": str(e)})
     return {"done": done, "failed": failed}
+
+
+@app.get("/api/sidebar")
+def sidebar():
+    """The sidebar's bottom card: space on the NAS volume, OneNAS's own backups, and status."""
+    with conn() as c:
+        raw = db.get_state(c, "analytics_volume")
+        ollama_ok = db.get_state(c, "ollama_ok")
+    disk = None
+    try:
+        d = (json.loads(raw) if raw else {}).get("disk") or {}
+        if d.get("total"):
+            disk = {"used": int(d.get("used") or 0), "total": int(d["total"])}
+    except (ValueError, TypeError, AttributeError):
+        pass
+    b = backups.info()
+    last = b["files"][0] if b["files"] else None
+    st = b["status"] or {}
+    if not b["online"] and not last:
+        backup = {"state": "off", "label": "Not backed up"}
+    elif st.get("state") == "running":
+        backup = {"state": "running", "label": "Backing up…"}
+    elif st.get("state") == "failed":
+        backup = {"state": "failed", "label": "Last backup failed"}
+    elif last:
+        backup = {"state": "ok", "label": "Backed up", "day": last["day"], "time": last["time"]}
+    else:
+        backup = {"state": "off", "label": "Not backed up yet"}
+    return {"disk": disk, "backup": backup, "ai_ok": ollama_ok != "0", "version": __version__}
+
+
+@app.get("/api/suggestions/history")
+def suggestion_history(status: str = "", limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
+    """Decisions made in Review, newest first, each with whether it can be undone."""
+    if status not in ("", "approved", "rejected", "failed"):
+        raise HTTPException(400, "unknown status")
+    with conn() as c:
+        where = "s.status = %s" if status else "s.status <> 'pending'"
+        params = [status] if status else []
+        rows = c.execute(
+            f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
+                       i.ext, i.kind, m.id AS move_id, m.undone_at,
+                       EXISTS (SELECT 1 FROM suggestions p WHERE p.item_id = s.item_id AND p.status = 'pending') AS has_pending
+                FROM suggestions s LEFT JOIN items i ON i.id = s.item_id
+                LEFT JOIN LATERAL (SELECT id, undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) m ON true
+                WHERE {where} ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s OFFSET %s""",
+            (*params, limit, offset)).fetchall()
+        counts = {r["status"]: r["n"] for r in c.execute(
+            "SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending' GROUP BY status")}
+    for r in rows:
+        r["can_undo"] = not r["has_pending"] and r["item_id"] is not None
+    return {"rows": rows, "counts": counts}
+
+
+@app.post("/api/suggestions/{sid}/undo")
+def undo_decision(sid: int):
+    with conn() as c:
+        try:
+            return {"ok": True, "result": organize.reopen(c, sid)}
+        except (organize.MoveError, OSError) as e:
+            raise HTTPException(409, str(e))
 
 
 @app.get("/api/moves")

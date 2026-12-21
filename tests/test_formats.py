@@ -238,3 +238,47 @@ def test_zip_bombs_inside_other_formats_are_not_unpacked(tmp_path):
     with zipfile.ZipFile(small, "w") as z:
         z.writestr("3D/3dmodel.model", '<model><metadata name="Title">Bracket</metadata></model>')
     assert formats.read(str(small), ".3mf")["meta"].get("Title") == "Bracket"
+
+
+def test_video_thumbnail_skips_the_black_start(tmp_path):
+    """Many videos open on black; the thumbnail should show the video, not a black square."""
+    import pytest
+    if not HAS_FFMPEG:
+        pytest.skip("needs ffmpeg")
+    from onenas import formats
+    v = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=3", "-f", "lavfi",
+                    "-i", "testsrc=s=320x240:d=9", "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]",
+                    "-pix_fmt", "yuv420p", "-y", str(v)], check=True, timeout=120)
+    im = formats.video_frame(str(v))
+    assert im is not None and not formats._too_dark(im)
+    # an all-black clip still gets a thumbnail (the best there is), not nothing
+    b = tmp_path / "black.mp4"
+    subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=4", "-pix_fmt", "yuv420p",
+                    "-y", str(b)], check=True, timeout=120)
+    assert formats.video_frame(str(b)) is not None
+
+
+def test_every_video_format_is_a_video():
+    """The schema's 'video' kind and formats.VIDEO_EXT list the same formats (thumbnails, length,
+    hover playback all rely on both)."""
+    import re
+    from onenas import formats
+    sql = open(os.path.join(os.path.dirname(__file__), "..", "app", "onenas", "schema.sql")).read()
+    m = re.search(r"WHEN ext IN \(([^)]*)\) THEN 'video'", sql)
+    assert set(re.findall(r"'([^']+)'", m.group(1))) == formats.VIDEO_EXT
+    assert {".mpg", ".flv", ".vob", ".ogv", ".mxf", ".insv", ".lrv", ".mod", ".rmvb"} <= formats.VIDEO_EXT
+
+
+def test_older_formats_get_thumbnails(tmp_path):
+    import pytest
+    if not HAS_FFMPEG:
+        pytest.skip("needs ffmpeg")
+    from onenas import formats
+    for ext, args in ((".mpg", ["-c:v", "mpeg2video"]), (".flv", ["-c:v", "flv"]), (".ogv", ["-c:v", "libtheora"])):
+        f = tmp_path / f"clip{ext}"
+        r = subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "testsrc=s=320x240:d=4", *args, "-y", str(f)], timeout=120)
+        if r.returncode:
+            continue                     # this ffmpeg build lacks that encoder
+        im = formats.thumbnail(str(f), ext)
+        assert im is not None and not formats._too_dark(im), ext

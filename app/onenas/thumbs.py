@@ -2,6 +2,8 @@
 import os
 import subprocess
 import tempfile
+import threading
+import time
 
 from . import config, formats, raw
 
@@ -23,10 +25,44 @@ except Exception:  # Pillow missing: no image thumbnails
     Image = None
 
 
+# Raised when how a type's thumbnail is made changes, so old cached ones are made again
+VIDEO_THUMB_VERSION = "v2"     # v2: a frame a tenth of the way in, skipping black ones
+
+
+_REMOTE = threading.Semaphore(2)   # at most two videos read from Immich at once
+
+
+def immich_video_frame(asset_id):
+    """A thumbnail made from an Immich video's original when Immich has none (a codec it
+    couldn't read, or still processing). Cached, so each video is read once."""
+    from .connectors import immich
+    path = os.path.join(CACHE_DIR, f"immich-{asset_id}-{VIDEO_THUMB_VERSION}.jpg")
+    if os.path.exists(path):
+        return path
+    miss = path + ".none"
+    if os.path.exists(miss) and time.time() - os.path.getmtime(miss) < 6 * 3600:
+        return None                     # tried recently and failed: don't hammer Immich
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    url, headers = immich.original_url(asset_id)
+    with _REMOTE:
+        if os.path.exists(path):
+            return path
+        im = formats.video_frame(url, SIZE, headers=headers, timeout=25)
+        if im is None:
+            open(miss, "w").close()
+            return None
+        im = im.convert("RGB")
+        im.thumbnail((SIZE, SIZE))
+        im.save(path + ".tmp", "JPEG", quality=82)
+        os.replace(path + ".tmp", path)
+    return path
+
+
 def _cache_path(item, size=SIZE):
     stamp = int(item["mtime"].timestamp()) if item.get("mtime") else 0
+    ver = f"-{VIDEO_THUMB_VERSION}" if (item.get("ext") or "").lower() in formats.VIDEO_EXT else ""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    return os.path.join(CACHE_DIR, f"{item['id']}-{stamp}{'' if size == SIZE else f'-{size}'}.jpg")
+    return os.path.join(CACHE_DIR, f"{item['id']}-{stamp}{ver}{'' if size == SIZE else f'-{size}'}.jpg")
 
 
 def can_thumb(item):

@@ -48,6 +48,42 @@ def _duration(d):
     return f"{h}:{mi:02d}:{s:02d}" if h else f"{mi}:{s:02d}"
 
 
+def _shutter(t):
+    """Exposure time as people write it: 1/250, 0.5s, 2s."""
+    try:
+        v = float(str(t).split("/")[0]) / float(str(t).split("/")[1]) if "/" in str(t) else float(t)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if v <= 0:
+        return None
+    return f"1/{round(1 / v)}" if v < 0.5 else f"{v:g}s"
+
+
+def _details(a):
+    """What a photo's hover card shows: place, camera, settings, size. Only what Immich has."""
+    x = a.get("exifInfo") or {}
+    place = ", ".join(p for p in (x.get("city"), x.get("state"), x.get("country")) if p)
+    make, model = (x.get("make") or "").strip(), (x.get("model") or "").strip()
+    camera = model if make and model.lower().startswith(make.lower().split(" ")[0]) else " ".join(p for p in (make, model) if p)
+    bits = []
+    if x.get("fNumber"):
+        bits.append(f"f/{float(x['fNumber']):g}")
+    if _shutter(x.get("exposureTime")):
+        bits.append(_shutter(x.get("exposureTime")))
+    if x.get("iso"):
+        bits.append(f"ISO {x['iso']}")
+    if x.get("focalLength"):
+        bits.append(f"{float(x['focalLength']):g}mm")
+    w, h = x.get("exifImageWidth"), x.get("exifImageHeight")
+    people = [p.get("name") for p in (a.get("people") or []) if p.get("name")]
+    return {k: v for k, v in {
+        "place": place or None, "camera": camera or None, "lens": (x.get("lensModel") or "").strip() or None,
+        "settings": " · ".join(bits) or None,
+        "dims": f"{w}×{h}" if w and h else None, "bytes": x.get("fileSizeInByte"),
+        "people": people[:6] or None,
+    }.items() if v}
+
+
 def _asset(a):
     return {
         "id": a["id"],
@@ -58,6 +94,8 @@ def _asset(a):
         # A Live Photo: the id of its short video clip, played on hover or press-and-hold.
         "live": a.get("livePhotoVideoId") if a.get("type") == "IMAGE" and valid_id(a.get("livePhotoVideoId")) else None,
         "url": f"{config.IMMICH_PUBLIC_URL}/photos/{a['id']}",
+        "checksum": a.get("checksum"),          # the same photo uploaded twice has the same one
+        **_details(a),
     }
 
 
@@ -66,7 +104,7 @@ def _search(kind, body):
     the hidden video half of each Live Photo, which has no thumbnail of its own. Immich versions
     before "visibility" existed may refuse the field, so ask again without it."""
     url = f"{config.IMMICH_URL}/api/search/{kind}"
-    r = requests.post(url, json={**body, "visibility": "timeline"}, headers=_headers(), timeout=30)
+    r = requests.post(url, json={**body, "visibility": "timeline", "withExif": True}, headers=_headers(), timeout=30)
     if r.status_code == 400:
         r = requests.post(url, json=body, headers=_headers(), timeout=30)
     r.raise_for_status()
@@ -109,6 +147,13 @@ def timeline(page=1, size=120, kind=None):
     return {"items": [_asset(a) for a in _shown(assets.get("items") or [])], "next": int(nxt) if nxt else None}
 
 
+def asset(asset_id):
+    """One asset's details (type, length, and its Live Photo clip if it has one)."""
+    r = requests.get(f"{config.IMMICH_URL}/api/assets/{asset_id}", headers=_headers(), timeout=15)
+    r.raise_for_status()
+    return _asset(r.json())
+
+
 def thumbnail_sized(asset_id, size="thumbnail"):
     """Immich's thumbnail. If the small one hasn't been made yet (common for videos while Immich
     is still processing), fall back to the larger preview."""
@@ -121,6 +166,11 @@ def thumbnail_sized(asset_id, size="thumbnail"):
         last = r
     last.raise_for_status()
     raise requests.HTTPError("empty thumbnail")
+
+
+def original_url(asset_id):
+    """The original file, with the header ffmpeg needs to read it (it seeks, so only a little is read)."""
+    return f"{config.IMMICH_URL}/api/assets/{asset_id}/original", f"x-api-key: {config.IMMICH_API_KEY}\r\n"
 
 
 def video_stream(asset_id, range_header=None):

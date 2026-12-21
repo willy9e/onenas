@@ -79,8 +79,12 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(b'__version__ = "9.9.9"\n', "text/plain")
         if self.path.startswith("/repos/willy9e/onenas/contents/CHANGELOG.md"):
             return self._send(b"# Changelog\n\n## Unreleased\n\n## 9.9.9 - 2027-01-01\n- **Big** new thing\n\n## 0.1.0 - 2026-12-20\n- old\n", "text/plain")
+        if self.path == f"/api/assets/{PIC}":
+            return self._send({"id": PIC, "originalFileName": "x.jpg", "type": "IMAGE", "livePhotoVideoId": LIVE})
         if self.path == "/api/tags":
             return self._send({"models": [{"name": "gemma4:26b"}, {"name": "nomic-embed-text:latest"}]})
+        if "/thumbnail" in self.path and "dead-" in self.path:
+            self.send_response(404); self.end_headers(); return            # Immich couldn't make one at all
         if "/thumbnail" in self.path and VID in self.path and "size=thumbnail" in self.path:
             self.send_response(404); self.end_headers(); return            # video thumbnail not made yet
         if "/thumbnail" in self.path or "/thumb/" in self.path:
@@ -123,7 +127,12 @@ class Fake(BaseHTTPRequestHandler):
             if body.get("visibility") and IMMICH_OLD:
                 return self._send({"message": ["property visibility should not exist"]}, code=400)
             items = [{"id": PIC, "originalFileName": "x.jpg", "type": "IMAGE", "localDateTime": "2025-06-01T10:00:00",
-                      "livePhotoVideoId": LIVE},
+                      "livePhotoVideoId": LIVE, "checksum": "abc=",
+                      "exifInfo": {"city": "Fayetteville", "state": "North Carolina", "country": "USA", "make": "Apple",
+                                   "model": "iPhone 16 Pro", "fNumber": 1.78, "exposureTime": "1/120", "iso": 80,
+                                   "focalLength": 6.86, "exifImageWidth": 4032, "exifImageHeight": 3024,
+                                   "fileSizeInByte": 2400000},
+                      "people": [{"name": "Tyler"}, {"name": ""}]},
                      {"id": VID, "originalFileName": "clip.mov", "type": "VIDEO", "duration": 65120,
                       "localDateTime": "2025-05-01T10:00:00"},
                      # The motion half of a Live Photo: hidden from Immich's timeline, no thumbnail.

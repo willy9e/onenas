@@ -32,6 +32,8 @@ const ICONS = {
   photo: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   video: '<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3z"/>',
   map: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+  cloud: '<path d="M17.5 19H8a6 6 0 1 1 5.7-7.9A4.5 4.5 0 1 1 17.5 19z"/><path d="m9.5 14 2 2 3.5-3.5"/>',
+  cloudoff: '<path d="M17.5 19H8a6 6 0 0 1-3.9-10.6M9.3 5.2A6 6 0 0 1 13.7 11a4.5 4.5 0 0 1 6.6 5.4"/><path d="m3 3 18 18"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   play: '<path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/>',
   review: '<path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
@@ -93,6 +95,23 @@ function go(route, params = {}, rest = "") {
 }
 function setParams(patch) { go("search", { ...S.params, ...patch, }); }
 
+// Bottom of the sidebar: space used on the NAS, OneNAS's backups, and whether everything's up
+async function renderSideFoot() {
+  const el = $("#sidefoot"); if (!el) return;
+  const d = await api("/api/sidebar").catch(() => null);
+  if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
+  const b = d.backup, bad = b.state === "off" || b.state === "failed";
+  const ago = b.day ? (() => { const h = (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 36e5;
+    return h < 1 ? "just now" : h < 24 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`; })() : "";
+  const stale = b.day && (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 864e5 > 2;
+  const pct = d.disk ? Math.min(100, d.disk.used / d.disk.total * 100) : 0;
+  el.innerHTML = `${d.disk || b ? `<div class="sfcard">
+      ${d.disk ? `<a class="sfdisk" href="#/analytics"><b>Storage space</b><span>${fmtBytes(d.disk.used)} of ${fmtBytes(d.disk.total)} used</span>
+        <span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></a>` : ""}
+      <a class="sfbk ${bad || stale ? "warn" : ""}" href="#/status">${icon(bad || stale ? "cloudoff" : "cloud")}<span>${esc(b.label)}${ago ? ` <span class="muted">${ago}</span>` : ""}</span>${bad ? '<span class="sfgo">Set up ›</span>' : ""}</a>
+    </div>` : ""}
+    <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`;
+}
 function renderNav(route) {
   $("#nav").innerHTML = navItems().map(([r, label, ic]) =>
     `<a href="#/${r}" class="${r === route || (r === "settings" && route === "setup") ? "on" : ""}">${icon(ic)}${label}${r === "review" && S.pending ? `<span class="badge">${S.pending}</span>` : ""}${r === "deadlines" && S.due ? `<span class="badge">${S.due}</span>` : ""}</a>`).join("");
@@ -154,13 +173,18 @@ function chipsHTML(it) {
   return c || t || l ? `<div class="chips">${c}${t}${l}</div>` : "";
 }
 function where(it) { return esc(dirOf(it.path) || "/"); }
+// A NAS photo with a same-named short video next to it (iPhone export) plays like a Live Photo
+const tnHTML = it => it.live_id
+  ? `<div class="tn islive" data-live-src="/api/file/${it.live_id}">${thumbHTML(it)}<span class="livebadge">LIVE</span></div>`
+  : it.kind === "video" ? `<div class="tn hoverplay" data-live-src="/api/file/${it.id}">${thumbHTML(it)}</div>`
+  : `<div class="tn">${thumbHTML(it)}</div>`;
 function itemHTML(it) {
   S.byId.set(it.id, it);
   const ck = S.selecting ? `<input type="checkbox" class="ck" data-act="pick" data-id="${it.id}" ${S.sel.has(it.id) ? "checked" : ""}>` : "";
   if (S.layout === "grid")
-    return `<div class="it ${S.sel.has(it.id) ? "sel" : ""}" data-act="open" data-id="${it.id}">${ck}<div class="tn">${thumbHTML(it)}</div><div class="cap" title="${esc(it.name)}">${esc(it.title || it.name)}</div></div>`;
+    return `<div class="it ${S.sel.has(it.id) ? "sel" : ""}" data-act="open" data-id="${it.id}">${ck}${tnHTML(it)}<div class="cap" title="${esc(it.name)}">${esc(it.title || it.name)}</div></div>`;
   return `<div class="it ${S.sel.has(it.id) ? "sel" : ""}" data-act="open" data-id="${it.id}">${ck}
-    <div class="tn">${thumbHTML(it)}</div>
+    ${tnHTML(it)}
     <div class="grow"><div class="name">${esc(it.title || it.name)}</div>
       <div class="path">${it.title ? esc(it.name) + " · " : ""}${it.correspondent ? esc(it.correspondent) + " · " : ""}${where(it)} · ${fmtBytes(it.size)} · ${fmtDate(it.doc_date ? it.doc_date + "T00:00:00" : it.mtime)}</div>
       ${it.summary ? `<div class="sum">${esc(it.summary)}</div>` : ""}
@@ -251,8 +275,7 @@ async function loadFacets() {
 async function loadPhotoStrip(q) {
   const r = await api("/api/photos?q=" + encodeURIComponent(q)).catch(() => null);
   if (!r || !r.results || !r.results.length) return;
-  $("#photostrip").innerHTML = `<h3>Photos in Immich</h3><div class="pgrid" style="margin-bottom:14px">${r.results.slice(0, 12).map(a =>
-    `<a href="javascript:void 0" data-act="lightbox" data-id="${esc(a.id)}" data-url="${esc(a.url)}"><img loading="lazy" src="/api/immich/thumb/${esc(a.id)}" alt=""></a>`).join("")}</div><h3>Files</h3>`;
+  $("#photostrip").innerHTML = `<h3>Photos in Immich</h3><div class="pgrid" style="margin-bottom:14px">${r.results.slice(0, 12).map(photoTile).join("")}</div><h3>Files</h3>`;
   S.photoList = r.results;
 }
 async function ensureFolderList() {
@@ -302,30 +325,39 @@ async function viewPhotos(params) {
   const seg = together ? `<div class="segl">${[["", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, l]) =>
     `<a href="#/photos${k || q ? "?" + new URLSearchParams({ ...(k ? { kind: k } : {}), ...(q ? { q } : {}) }) : ""}" class="${kind === k ? "on" : ""}">${l}</a>`).join("")}</div>` : "";
   view().innerHTML = `<div class="row wrap" style="margin-bottom:12px;gap:10px"><form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="Search ${what}: beach, birthday, a person's name…" value="${esc(q)}"><button class="primary">Search</button></form>${seg}
-    ${q ? `<a href="#/${base}${together && kind ? "?kind=" + kind : ""}" class="small">Back to timeline</a>` : ""}</div><div id="pbody"></div><div id="psent" style="height:40px"></div>`;
+    ${q ? `<a href="#/${base}${together && kind ? "?kind=" + kind : ""}" class="small">Back to timeline</a>` : ""}
+    <label class="psize small muted" title="Thumbnail size">${icon("grid")}<input type="range" min="70" max="340" step="10" value="${tileSize()}" data-act="ptile" aria-label="Thumbnail size"></label></div><div id="pbody"></div><div id="psent" style="height:40px"></div>`;
+  applyTileSize();
   $("#pform").onsubmit = e => { e.preventDefault(); const v = new FormData(e.target).get("q").trim(); go(base, { ...(together && kind ? { kind } : {}), ...(v ? { q: v } : {}) }); };
   S.photoList = [];
   const k = kind ? "&kind=" + kind : "";
   if (q) {
     const r = await api("/api/photos?q=" + encodeURIComponent(q) + k);
-    S.photoList = r.results || [];
+    const seenQ = new Set();
+    S.photoList = (r.results || []).filter(a => { const key = a.checksum || a.id; if (seenQ.has(key)) return false; seenQ.add(key); return true; });
     $("#pbody").innerHTML = S.photoList.length ? `<div class="pgrid">${S.photoList.map(photoTile).join("")}</div>` : `<div class="empty">${esc(r.error || `No ${what} matched.`)}</div>`;
     return;
   }
-  let page = 1, lastMonth = "", loading = false, done = false;
-  const body = $("#pbody");
+  let page = 1, lastMonth = "", loading = false, done = false, grid = null;
+  const body = $("#pbody"), seen = new Set();
   const load = async () => {
     if (loading || done) return; loading = true;
     const r = await api(`/api/photos/timeline?page=${page}${k}`).catch(e => ({ items: [], error: e.message }));
     if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
-    let html = "";
     for (const a of r.items) {
+      // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once
+      const key = a.checksum || a.id;
+      if (seen.has(a.id) || seen.has(key)) continue;
+      seen.add(a.id); seen.add(key);
       const m = a.taken ? new Date(a.taken).toLocaleDateString(undefined, { year: "numeric", month: "long" }) : "Undated";
-      if (m !== lastMonth) { html += `${lastMonth ? "</div>" : ""}<div class="month">${esc(m)}</div><div class="pgrid">`; lastMonth = m; }
-      html += photoTile(a);
+      // Each month gets one grid, and a page that continues the month adds to that same grid
+      if (m !== lastMonth || !grid) {
+        body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`);
+        grid = body.lastElementChild; lastMonth = m;
+      }
+      grid.insertAdjacentHTML("beforeend", photoTile(a));
       S.photoList.push(a);
     }
-    if (html) body.insertAdjacentHTML("beforeend", html + "</div>");
     if (page === 1 && !r.items.length && !r.error) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
     if (r.next) page = r.next; else done = true;
     loading = false;
@@ -411,16 +443,35 @@ async function viewMap(params) {
 }
 
 // A thumbnail Immich hasn't made yet shows a clean placeholder instead of a broken image.
-const photoTile = a => `<a href="javascript:void 0" data-act="lightbox" data-id="${esc(a.id)}" data-url="${esc(a.url)}" class="${a.type === "VIDEO" ? "isvid" : ""}${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : ""} title="${esc(a.caption || a.name || "")}">
-  <img loading="lazy" src="/api/immich/thumb/${esc(a.id)}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">
-  ${a.type === "VIDEO" ? `<span class="vid">${icon("play")}${a.duration ? esc(a.duration) : ""}</span>` : ""}${a.live ? `<span class="livebadge">LIVE</span>` : ""}</a>`;
+// Photo and video thumbnail size, from the slider (kept in this browser)
+const tileSize = () => { const n = Number(ls("ptile")); return n >= 70 && n <= 340 ? n : 130; };
+const applyTileSize = () => document.documentElement.style.setProperty("--ptile", tileSize() + "px");
+// What a photo's hover card shows: when, where, with what, and what's in it
+function photoInfo(a) {
+  const d = a.taken ? new Date(a.taken.replace(/Z$|[+-]\d\d:\d\d$/, "")) : null;   // Immich's local time
+  const when = d && !isNaN(d) ? d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+  const lines = [
+    `<b>${esc(when || a.name || "")}</b>${a.type === "VIDEO" && a.duration ? ` · ${esc(a.duration)}` : ""}${a.live ? " · Live" : ""}`,
+    a.place && `${icon("map")}${esc(a.place)}`,
+    a.people && `${esc(a.people.join(", "))}`,
+    (a.camera || a.settings) && `${esc([a.camera, a.settings].filter(Boolean).join(" · "))}`,
+    a.caption && `<span class="pcap">${esc(a.caption)}</span>`,
+    `<span class="pdim">${esc([a.name, a.dims, a.bytes ? fmtBytes(a.bytes) : ""].filter(Boolean).join(" · "))}</span>`,
+  ].filter(Boolean);
+  return `<span class="pinfo">${lines.map(l => `<span>${l}</span>`).join("")}</span>`;
+}
+const photoTile = a => `<a href="javascript:void 0" data-act="lightbox" data-id="${esc(a.id)}" data-url="${esc(a.url)}" class="${a.type === "VIDEO" ? "isvid hoverplay" : ""}${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : a.type === "VIDEO" ? `data-live-src="/api/immich/video/${esc(a.id)}"` : ""} aria-label="${esc([a.caption || a.name, a.place].filter(Boolean).join(", "))}">
+  <img loading="lazy" src="/api/immich/thumb/${esc(a.id)}${a.type === "VIDEO" ? "?kind=video" : ""}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">
+  ${a.type === "VIDEO" ? `<span class="vid">${icon("play")}${a.duration ? esc(a.duration) : ""}</span>` : ""}${a.live ? `<span class="livebadge">LIVE</span>` : ""}${photoInfo(a)}</a>`;
 
 // Live Photos, like on an iPhone: hover a tile (or press and hold on a phone) to play its motion.
 // The clip loads only then, so a grid of Live Photos costs nothing until you look at one.
 function livePlay(el, sound) {
-  if (!el || !el.dataset.live || el.querySelector("video.livevid")) return;
-  const v = Object.assign(document.createElement("video"), { className: "livevid", muted: !sound, playsInline: true, src: `/api/immich/video/${el.dataset.live}` });
-  v.setAttribute("playsinline", ""); v.onended = () => liveStop(el); v.onerror = () => liveStop(el);
+  const src = el && (el.dataset.liveSrc || (el.dataset.live && `/api/immich/video/${el.dataset.live}`));
+  if (!src || el.querySelector("video.livevid")) return;
+  const v = Object.assign(document.createElement("video"), { className: "livevid", muted: !sound, playsInline: true, src });
+  v.setAttribute("playsinline", ""); v.onerror = () => liveStop(el);
+  if (el.classList.contains("hoverplay")) v.loop = true; else v.onended = () => liveStop(el);
   el.appendChild(v); el.classList.add("liveon");
   v.play().catch(() => { v.muted = true; v.play().catch(() => liveStop(el)); });
 }
@@ -432,21 +483,23 @@ function liveStop(el) {
 (function liveEvents() {
   const hover = matchMedia("(hover: hover)").matches;
   if (hover) {
-    document.addEventListener("mouseover", e => { const el = e.target.closest(".pgrid a.islive"); if (el && !el.contains(e.relatedTarget)) livePlay(el, false); });
-    document.addEventListener("mouseout", e => { const el = e.target.closest(".pgrid a.islive"); if (el && !el.contains(e.relatedTarget)) liveStop(el); });
+    // A short pause before playing, so sweeping the mouse across the grid doesn't load every video
+    let hoverT = null;
+    document.addEventListener("mouseover", e => { const el = e.target.closest(".islive:not(.lbmedia), .hoverplay"); if (el && !el.contains(e.relatedTarget)) { clearTimeout(hoverT); hoverT = setTimeout(() => livePlay(el, false), 220); } });
+    document.addEventListener("mouseout", e => { const el = e.target.closest(".islive:not(.lbmedia), .hoverplay"); if (el && !el.contains(e.relatedTarget)) { clearTimeout(hoverT); liveStop(el); } });
   }
   // Press and hold (touch, or a mouse held down in the lightbox): plays with sound until released.
   let timer = null, held = null;
   document.addEventListener("pointerdown", e => {
-    const el = e.target.closest(".pgrid a.islive, .lbmedia.islive");
-    if (!el || (hover && el.matches(".pgrid a") && e.pointerType === "mouse")) return;
+    const el = e.target.closest(".islive, .hoverplay");
+    if (!el || (hover && !el.matches(".lbmedia") && e.pointerType === "mouse")) return;
     timer = setTimeout(() => { held = el; liveStop(el); livePlay(el, true); }, 280);
   });
   const up = () => { clearTimeout(timer); if (held) { const el = held; setTimeout(() => { liveStop(el); if (held === el) held = null; }, 0); } };
   document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
   // A long press shouldn't also open the photo or the phone's image menu.
   document.addEventListener("click", e => { if (held && held.contains(e.target)) { e.preventDefault(); e.stopPropagation(); held = null; } }, true);
-  document.addEventListener("contextmenu", e => { if (e.target.closest(".pgrid a.islive, .lbmedia.islive")) e.preventDefault(); });
+  document.addEventListener("contextmenu", e => { if (e.target.closest(".islive, .hoverplay")) e.preventDefault(); });
 })();
 // Details read from special formats (3D prints, video, music, calendars, tracks, bank exports, …)
 const DETAIL_KEYS = ["Format", "Title", "Designer", "Printer", "Plates", "Objects", "Filament types", "Filament", "Print time",
@@ -483,6 +536,11 @@ function lightbox(id) {
   const lb = document.createElement("div"); lb.className = "lightbox";
   const show = () => {
     const a = list[i] || { id, url: "#" };
+    // Opened from the map, a photo arrives without its details: fetch them once (Live or not)
+    if (a.live === undefined && a.type === undefined && a.id) {
+      a.live = null;
+      api(`/api/immich/asset/${encodeURIComponent(a.id)}`).then(d => { Object.assign(a, d); if (list[i] === a && document.body.contains(lb)) show(); }).catch(() => {});
+    }
     const media = a.type === "VIDEO"
       ? `<video controls autoplay playsinline preload="metadata" poster="/api/immich/thumb/${esc(a.id)}?size=preview" src="/api/immich/video/${esc(a.id)}"></video>`
       : `<div class="lbmedia${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\'t made a preview for this yet.'}))">${a.live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
@@ -514,6 +572,7 @@ async function openPreview(id) {
   const ext = (it.ext || "").toLowerCase();
   let media = "";
   if (it.kind === "image") media = [".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(ext) ? `<img src="${file}" alt="">` : `<img src="/api/thumb/${it.id}?size=large" alt="" data-fallback="${esc(ext.slice(1))}">`;
+  if (it.kind === "image" && it.live_id) media = `<div class="lbmedia islive" data-live-src="/api/file/${it.live_id}">${media}<span class="livebadge">LIVE</span></div><div class="muted small">Live Photo: press and hold to play.</div>`;
   else if (it.kind === "pdf") media = phone ? `<img src="/api/thumb/${it.id}" alt="" data-fallback="pdf">` : `<iframe src="${file}" title="Preview"></iframe>`;
   else if (it.kind === "video" && [".mp4", ".mov", ".m4v", ".webm"].includes(ext)) media = `<video controls preload="metadata" poster="/api/thumb/${it.id}?size=large" src="${file}"></video>`;
   else if (it.kind === "audio") media = `<div class="audiopv"><img src="/api/thumb/${it.id}?size=large" alt="" onerror="this.remove()"><audio controls preload="none" src="${file}"></audio></div>`;
@@ -597,12 +656,50 @@ function chooseCategory() {
 }
 
 // ---------------------------------------------------------------- review view
+const RV_BY = { to: "Where they'd go", from: "Where they are now", category: "Category" };
+const rvKeyLabel = k => k === "" ? (S.rv.by === "category" ? "(no category)" : "(top folder)") : k;
+// Review has two tabs: what's waiting, and what was decided (with Undo)
+const rvTabs = (tab, n) => `<div class="tabs rvtabs"><a href="javascript:void 0" data-act="rvTab" data-v="queue" class="${tab === "queue" ? "on" : ""}">Waiting${n != null ? ` <span class="badge">${n.toLocaleString()}</span>` : ""}</a><a href="javascript:void 0" data-act="rvTab" data-v="history" class="${tab === "history" ? "on" : ""}">History</a></div>`;
+const RV_STATUS = { approved: "Approved", rejected: "Rejected", failed: "Failed" };
+async function viewReviewHistory() {
+  S.rvh = S.rvh || { status: "", rows: [], offset: 0 };
+  const d = await api(`/api/suggestions/history?status=${S.rvh.status}&limit=100&offset=${S.rvh.offset}`);
+  S.rvh.rows = S.rvh.offset ? S.rvh.rows.concat(d.rows) : d.rows;
+  const c = d.counts, all = Object.values(c).reduce((t, n) => t + n, 0);
+  view().innerHTML = `<h2>Review</h2>${rvTabs("history", S.pending)}
+    <div class="toolbar"><label class="small">Show <select data-act="rvhStatus">${[["", `All (${all.toLocaleString()})`], ["approved", `Approved (${(c.approved || 0).toLocaleString()})`], ["rejected", `Rejected (${(c.rejected || 0).toLocaleString()})`], ["failed", `Failed (${(c.failed || 0).toLocaleString()})`]].map(([v, l]) => `<option value="${v}" ${v === S.rvh.status ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <span class="muted small">Undo an approval to move the file back; undo a rejection to see the suggestion again.</span></div>
+    <div class="list">${S.rvh.rows.length ? S.rvh.rows.map(s => `
+      <div class="it" data-hid="${s.id}">
+        <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext })}</div>
+        <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc((s.status === "approved" && !s.undone_at ? s.to_path : s.from_path).split("/").pop())}</a></div>
+          <div class="path"><span class="rvst ${s.status}">${RV_STATUS[s.status] || esc(s.status)}</span> ${s.decided_at ? new Date(s.decided_at).toLocaleString() : ""}${s.undone_at ? ` · <span class="muted">moved back ${new Date(s.undone_at).toLocaleString()}</span>` : ""}</div>
+          <div class="path" style="margin-top:4px">${esc(s.from_path)} → ${esc(s.to_path)}</div>
+          ${s.error ? `<div class="err small">${esc(s.error)}</div>` : ""}</div>
+        <div>${s.can_undo ? `<button class="sm" data-act="rvUndo" data-id="${s.id}" data-st="${s.status}" data-moved="${s.status === "approved" && !s.undone_at ? 1 : 0}">${s.status === "approved" && !s.undone_at ? "Undo move" : "Back to Review"}</button>` : `<span class="muted small">${s.has_pending ? "Has a newer suggestion" : ""}</span>`}</div>
+      </div>`).join("") : `<div class="empty">No decisions yet.</div>`}</div>
+    ${d.rows.length === 100 ? `<div class="toolbar"><button class="sm" data-act="rvhMore">Show more</button></div>` : ""}`;
+}
 async function viewReview() {
-  const rows = await api("/api/suggestions");
-  S.pending = rows.length; renderNav("review");
-  view().innerHTML = `<h2>Review suggested moves</h2>
-    <div class="toolbar"><button class="sm" data-act="rvAll">Select all</button><button class="sm primary" data-act="rvBulk" data-v="approve">Approve selected</button><button class="sm" data-act="rvBulk" data-v="reject">Reject selected</button>
-      <span class="muted small">Nothing moves until you approve it. Every move can be undone in History.</span></div>
+  S.rv = S.rv || { by: "to", min: 0, key: null, tab: "queue" };
+  if (S.rv.tab === "history") return viewReviewHistory();
+  const q = `by=${S.rv.by}&min_conf=${S.rv.min}`;
+  const [g, rows] = await Promise.all([api(`/api/suggestions/groups?${q}`),
+    api(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?min_conf=${S.rv.min}&limit=200`)]);
+  S.pending = g.total; renderNav("review");
+  const shown = g.groups.reduce((t, x) => t + x.n, 0);
+  view().innerHTML = `<h2>Review</h2>${rvTabs("queue", g.total)}
+    <div class="toolbar"><label class="small">Group by <select data-act="rvBy">${Object.entries(RV_BY).map(([k, v]) => `<option value="${k}" ${k === S.rv.by ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label class="small">Show <select data-act="rvMin">${[[0, "all"], [0.7, "70%+ sure"], [0.8, "80%+ sure"], [0.9, "90%+ sure"]].map(([v, l]) => `<option value="${v}" ${v === S.rv.min ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <span class="muted small">${g.total.toLocaleString()} waiting${S.rv.min ? ` · ${shown.toLocaleString()} at this confidence` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
+      ${shown ? `<button class="sm right" data-act="rvEverything">Approve all ${shown.toLocaleString()} shown</button>` : ""}</div>
+    ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(x => `<tr class="${x.key === S.rv.key ? "on" : ""}">
+        <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key)}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
+        <td class="small">${x.n.toLocaleString()} file${x.n === 1 ? "" : "s"}<div class="muted">${Math.round(x.avg_conf * 100)}% sure</div></td>
+        <td class="rvact"><div class="row" style="justify-content:flex-end"><button class="sm primary" data-act="rvGroup" data-v="approve" data-k="${esc(x.key)}" data-n="${x.n}">Approve ${x.n.toLocaleString()}</button><button class="sm" data-act="rvGroup" data-v="reject" data-k="${esc(x.key)}" data-n="${x.n}">Reject</button></div></td></tr>`).join("")}</table>
+      ${g.groups.length >= 200 ? '<div class="muted small">Showing the 200 biggest groups.</div>' : ""}</div>` : ""}
+    <div class="toolbar"><b>${S.rv.key !== null ? `${esc(rvKeyLabel(S.rv.key))} <a class="small" href="javascript:void 0" data-act="rvShow" data-k="__all__">show all</a>` : `Most confident first${g.total > rows.length ? ` (top ${rows.length})` : ""}`}</b>
+      <button class="sm" data-act="rvAll">Select all</button><button class="sm primary" data-act="rvBulk" data-v="approve">Approve selected</button><button class="sm" data-act="rvBulk" data-v="reject">Reject selected</button></div>
     <div class="list">${rows.length ? rows.map(s => `
       <div class="it" data-sid="${s.id}">
         <input type="checkbox" class="ck rvck" value="${s.id}">
@@ -701,7 +798,7 @@ async function viewHistory() {
     <td>${m.undone_at ? '<span class="muted small">undone</span>' : `<button class="sm" data-act="undo" data-id="${m.id}">Undo</button>`}</td></tr>`).join("")}</table></div>` : `<div class="empty">No files moved yet.</div>`}`;
 }
 async function viewStatus() {
-  const [s, ib] = await Promise.all([api("/api/stats"), api("/api/intake").catch(() => null)]);
+  const [s, ib, bk] = await Promise.all([api("/api/stats"), api("/api/intake").catch(() => null), api("/api/backups").catch(() => null)]);
   const by = Object.fromEntries(s.status.map(x => [x.status, x.n]));
   const total = s.status.reduce((t, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
   const maxK = Math.max(1, ...s.kinds.map(k => Number(k.bytes)));
@@ -715,6 +812,7 @@ async function viewStatus() {
     </div>
     <div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>
     ${ib ? intakeCard(ib) : ""}
+    ${bk ? backupCard(bk) : ""}
     <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
       <div class="small" style="margin-top:4px">${s.due_30 ? `<a href="#/deadlines">${s.due_30} things due or ending in the next 30 days</a> · ` : ""}${s.missing_details ? `${s.missing_details.toLocaleString()} documents were read before key details existed. <button class="sm" data-act="reprocess" data-scope="missing_details">Extract them now</button>` : "All documents have key details."}
       ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>
@@ -723,6 +821,21 @@ async function viewStatus() {
     ${s.errors.length ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map(e => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
 }
 
+
+// OneNAS's own backups (the database and .env), made by the backup container
+function backupCard(b) {
+  const st = b.status || {}, last = b.files[0];
+  const when = d => new Date(d).toLocaleString();
+  const head = !b.online ? '<span class="err small">· backup service not running (run install.sh on the NAS once to add it)</span>'
+    : st.state === "running" ? '<span class="small muted">· backing up now…</span>'
+    : st.state === "failed" ? `<span class="err small">· last backup failed: ${esc(st.message || "")}</span>` : "";
+  const age = last ? (Date.now() - new Date(`${last.day}T${last.time}`).getTime()) / 864e5 : null;
+  return `<div class="card"><b>Backups of OneNAS</b> ${head}
+    <div class="small" style="margin-top:4px">${last
+      ? `Last: <b>${esc(last.day)} ${esc(last.time)}</b> (${fmtBytes(last.bytes)})${age > 2 ? ' <span class="err">· more than 2 days old</span>' : ""} · ${b.count} kept (newest ${b.keep}), ${fmtBytes(b.total_bytes)} in all`
+      : "No backups yet."} ${b.online ? '<button class="sm" data-act="backupNow">Back up now</button>' : ""}</div>
+    <div class="muted small" style="margin-top:4px">Every night at ${esc(String(b.hour))}:00: OneNAS's database (tags, summaries, filing history, settings) and its <code>.env</code>, into ${esc(b.dir)}. Your files aren't copied. Set <code>BACKUP_DIR</code> in <code>.env</code> to another disk so a failed drive can't take them too.${st.at && st.state === "done" ? ` Last run ${when(st.at)}.` : ""}</div></div>`;
+}
 
 function intakeCard(ib) {
   const o = ib.ocr || {};
@@ -1409,7 +1522,40 @@ const A = {
   cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api("/api/connections"); $("#wz").innerHTML = cloudHTML(); }),
   vizTable: el => { const t = $("#" + el.dataset.t); t.classList.toggle("hidden"); el.classList.toggle("on", !t.classList.contains("hidden")); },
   mapPhoto: el => { S.photoList = [{ id: el.dataset.id, url: `${S.cfg.immich_url}/photos/${el.dataset.id}` }]; lightbox(el.dataset.id); },
+  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); }, 8000); }),
   rvAll: () => $$(".rvck").forEach(c => c.checked = true),
+  rvTab: el => { S.rv.tab = el.dataset.v; if (S.rvh) S.rvh.offset = 0; viewReview(); },
+  rvhMore: () => { S.rvh.offset += 100; viewReviewHistory(); },
+  rvUndo: el => guard(async () => {
+    const moved = el.dataset.moved === "1";
+    if (moved && !confirm("Move this file back where it was and put the suggestion back in Review?")) return;
+    const r = await api(`/api/suggestions/${el.dataset.id}/undo`, { method: "POST" });
+    toast(r.result === "moved back and back in Review" ? "Moved back. It's waiting in Review again." : "It's waiting in Review again.");
+    S.pending = (S.pending || 0) + 1; renderNav("review");
+    S.rvh.offset = 0; viewReviewHistory();
+  }),
+  rvShow: el => { S.rv.key = el.dataset.k === "__all__" || S.rv.key === el.dataset.k ? null : el.dataset.k; viewReview(); },
+  rvGroup: async el => {
+    const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k;
+    const what = `${n.toLocaleString()} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${S.rv.min ? ` (${Math.round(S.rv.min * 100)}%+ sure)` : ""}`;
+    if (!confirm(v === "approve" ? `Move ${what} to their suggested locations? You can undo each move in History.` : `Reject the suggestions for ${what}?`)) return;
+    await guard(async () => {
+      const r = await api("/api/suggestions/bulk", { method: "POST", body: { action: v, group: { by: S.rv.by, key: k, min_conf: S.rv.min } } });
+      toast(`${v === "approve" ? "Moved" : "Rejected"} ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
+      if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.slice(0, 20).map(f => f.error).join("\n"));
+      if (S.rv.key === k) S.rv.key = null;
+      viewReview();
+    });
+  },
+  rvEverything: async () => {
+    const n = $$(".rvgroups [data-act=rvGroup][data-v=approve]").reduce((t, b) => t + Number(b.dataset.n), 0);
+    if (!confirm(`Move all ${n.toLocaleString()} files shown${S.rv.min ? ` (${Math.round(S.rv.min * 100)}%+ sure)` : ""} to their suggested locations? You can undo each move in History.`)) return;
+    await guard(async () => {
+      const r = await api("/api/suggestions/bulk", { method: "POST", body: { action: "approve", group: { all: true, min_conf: S.rv.min } } });
+      toast(`Moved ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
+      S.rv.key = null; viewReview();
+    });
+  },
   rvOne: async el => {
     const id = el.dataset.id, v = el.dataset.v;
     await guard(async () => {
@@ -1467,12 +1613,18 @@ document.addEventListener("click", e => {
   if (el.dataset.act === "open" && S.selecting && el.classList.contains("it")) { const ck = $(".ck", el); ck.checked = !ck.checked; return A.pick(ck, e); }
   fn(el, e);
 });
+document.addEventListener("input", e => {
+  if (e.target.dataset.act === "ptile") { ls("ptile", e.target.value); applyTileSize(); }
+});
 document.addEventListener("change", e => {
   const el = e.target, act = el.dataset.act;
   if (act === "sort") setParams({ sort: el.value === "relevance" ? "" : el.value });
   if (act === "mode") setParams({ mode: el.value === "hybrid" ? "" : el.value });
   if (act === "fin") setParams({ [el.dataset.k]: el.value.trim() });
   if (act === "ddays") go("deadlines", { days: el.value });
+  if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
+  if (act === "rvhStatus") { S.rvh.status = el.value; S.rvh.offset = 0; viewReviewHistory(); }
+  if (act === "rvMin") { S.rv.min = Number(el.value); S.rv.key = null; viewReview(); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
 });
 $("#qform").addEventListener("submit", e => {
@@ -1492,8 +1644,8 @@ async function refreshPending() { const s = await api("/api/stats").catch(() => 
 window.addEventListener("hashchange", () => { if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
 (async () => {
   S.cfg = await api("/api/config").catch(() => S.cfg);
-  if (S.cfg.version) $(".brand").insertAdjacentHTML("beforeend", `<span class="muted small" style="margin-left:auto;font-weight:400">v${esc(S.cfg.version)}</span>`);
-  loadSaved(); refreshPending();
+  loadSaved(); refreshPending(); renderSideFoot();   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();
   setInterval(refreshPending, 60000);
+  setInterval(renderSideFoot, 120000);
 })();
