@@ -9,10 +9,7 @@ jobs:
       - run: docker build -q -t onenas:ci app
       - run: |
           docker network create n
-          R(){ docker run -d --name $1 --network n -e JAVA_TOOL_OPTIONS="-Xmx1g -XX:+UseSerialGC" $2 -v "$PWD/$3:/tika-config.json:ro" apache/tika:4.3.0-1-full -c /tika-config.json; }
-          docker run -d --name t3 --network n -e JAVA_TOOL_OPTIONS="-Xms64m -Xmx1g -XX:+UseSerialGC" apache/tika:3.4.0.0-full
-          docker run -d --name t3o --network n -e OMP_THREAD_LIMIT=1 -e JAVA_TOOL_OPTIONS="-Xms64m -Xmx1g -XX:+UseSerialGC" apache/tika:3.4.0.0-full
-          R t4 "" tika/tika-config.json; R t4o "-e OMP_THREAD_LIMIT=1" tika/tika-config.json; R t4o3 "-e OMP_THREAD_LIMIT=1" c3.json
+          docker run -d --name t5 --network n -e OMP_THREAD_LIMIT=1 -e JAVA_TOOL_OPTIONS="-Xmx1g -XX:+UseSerialGC -Dorg.apache.cxf.attachment-max-size=-1" -v "$PWD/c5.json:/tika-config.json:ro" apache/tika:4.3.0-1-full -c /tika-config.json
           sleep 25
-          docker run --rm --network n -v "$PWD/probe.py:/probe.py:ro" onenas:ci python /probe.py
-          docker stats --no-stream; sleep 95; echo IDLE; docker stats --no-stream; docker logs t4 2>&1 | grep -v "RecursiveMetadata" | tail -25
+          docker run --rm --network n -v "$PWD/probe5.py:/probe.py:ro" onenas:ci python /probe.py
+          docker stats --no-stream; docker exec t5 df -h /tmp; docker exec t5 du -sh /tmp; docker logs t5 2>&1 | grep -v "RecursiveMetadata" | tail -25
