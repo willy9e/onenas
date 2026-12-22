@@ -1,5 +1,5 @@
 {
-  "version": "0.15.1",
+  "version": "0.16.0",
   "extras": [
     {
       "id": "binder",
@@ -7,7 +7,7 @@
       "icon": "shield",
       "summary": "What someone would need if something happened to you: who to call, where things are, and the key documents.",
       "description": "Write down who to call, where things are kept, which accounts exist and where their sign-ins are kept (never the passwords themselves), insurance and wishes, and link the key documents: the will, policies, deeds, titles. It pulls in your family's records from Family & pets and what you own from Household, if you have them. Print it, or save it into an \u201cEmergency binder\u201d folder with copies of the documents, ready to share with someone you trust through a share link.",
-      "sha256": "ecdad702ac490e4fe0f95b3d6e32f086c23525dfe5c0a073057694facb2afc99"
+      "sha256": "4019c79fc077bfd85c06793a9a6647e2b7903c020d5118318a2ad227a7edb9ee"
     },
     {
       "id": "business",
@@ -15,7 +15,7 @@
       "icon": "briefcase",
       "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",
       "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
-      "sha256": "730c6beba4f0ebdcde60ebab535cc7a0687c2abb679810ed08e2f6671f53eb76"
+      "sha256": "2679b1434f80fff5790306c82574b78301e2dff17a06f1e627a944c062a2670b"
     },
     {
       "id": "family",
@@ -23,7 +23,7 @@
       "icon": "people",
       "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
       "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
-      "sha256": "cf584e1b734542e2f57cc2c3ab8ddc62b3bd3c0f7068b873d7ad2471ebbf8bde"
+      "sha256": "d63e7043182baa990d93a9d7e4ca1b27352cace3a24f39c371cbd75d56b6e9af"
     },
     {
       "id": "inventory",
@@ -31,7 +31,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "5279b21603b29cbf5c003791813aa394da9e6706125a7e1ce1e383111b7fa439"
+      "sha256": "fe8df37e1e7e66191dc7c2c28c4e61c021ab56711042bc5c9c1d401cb725e408"
     },
     {
       "id": "recipes",
@@ -39,7 +39,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "2575ebbd1cbbfb0c9ee3cc848cecd8beac313579f7e3600efe3acc5cce3b2abc"
+      "sha256": "612cbed79bb67444fa5e21fa293b09a0906f931f1538321c61425ed2ae3fb928"
     },
     {
       "id": "rentals",
@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "490e2cf12d6b0b8dbe8dd114bf7a822349f3b2633eea1bf3e0b88ce46c9d4f5d"
+      "sha256": "30d77dc5eeabfbffc46a0a759744c978794637794f59a5aee34280ba8512e7cc"
     },
     {
       "id": "subscriptions",
@@ -55,7 +55,7 @@
       "icon": "repeat",
       "summary": "Recurring charges found in your bills and bank exports, with what they cost a year.",
       "description": "Finds what charges you again and again (streaming, software, memberships, insurance) from receipts and bills OneNAS has read, and from bank exports if you have the Rentals add-on. Shows each one's cost per month and per year, when the next charge is due, and when a price went up. Free trials that end soon and yearly renewals show in Coming up.",
-      "sha256": "3d5ac306f042f1f40f35b77668b7861ffdafcb6f299bd8452461a7e178ab54c8"
+      "sha256": "c03cb62ed295d7fe7c7468bcbe913adf26678ffa3647fde3a3e944bc02d2e218"
     },
     {
       "id": "taxes",
@@ -63,7 +63,7 @@
       "icon": "taxes",
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
-      "sha256": "67d0b68206f116a561117ba54c4f86cfc7b50f4051a52795dbd0f088759f448c"
+      "sha256": "8b40a3a4e7c8812797005f6e42799bb72dad31914211a98e3f1a88f8075e9b0a"
     },
     {
       "id": "travel",
@@ -71,7 +71,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "8a276299477b59f4c3be6f84725732114f51081eacbb2bb9f0e48180393109ea"
+      "sha256": "2dce5284caf3b3871253e8dae389a7c0448aac1785bfc672b0782d64f91e0e18"
     },
     {
       "id": "vehicles",
@@ -79,7 +79,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "5e391e5c2c95ff5fc8edb945f3e39aa3f26f4707647a79cb32e2c72a68ed5c72"
+      "sha256": "abbe28fa54026200109eeec4eb108ce7549e08e4504735af281051055e068489"
     }
   ]
 }
