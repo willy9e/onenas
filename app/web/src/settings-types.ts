@@ -78,6 +78,7 @@ export interface SettingValues {
   tv_folders: string[];
   book_folders: string[];
   audiobook_folders: string[];
+  video_hw: boolean;
   tmdb_key: SecretSetting;
   mass_change: number;
   music_folder: string;

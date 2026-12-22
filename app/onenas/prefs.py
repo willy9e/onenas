@@ -139,6 +139,16 @@ SPEC: dict[str, tuple[str, Any, Any]] = {
     "ui.motion": ("bool", False, None),
     "ui.toast": ("int", 2600, (1000, 15000)),
     "ui.shortcuts": ("bool", True, None),
+    "ui.tips": ("bool", True, None),
+    "tips.seen": ("list", [], 60),
+    # ---- your details, for filling in PDF forms
+    "me.name": ("str", "", 120),
+    "me.email": ("str", "", 120),
+    "me.phone": ("str", "", 40),
+    "me.street": ("str", "", 160),
+    "me.city": ("str", "", 80),
+    "me.state": ("str", "", 40),
+    "me.zip": ("str", "", 20),
 }
 # What the owner can lock for another account
 LOCKABLE = ("menu.hidden", "photos.sensitive")

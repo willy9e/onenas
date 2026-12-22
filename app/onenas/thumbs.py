@@ -158,6 +158,8 @@ def _pdf(src, out, size=SIZE):
         import pypdfium2 as pdfium
         doc = pdfium.PdfDocument(src)
         try:
+            if doc.get_formtype():
+                doc.init_forms()               # so a filled-in form shows its answers
             page = doc[0]
             w, h = page.get_size()
             im = page.render(scale=max(0.1, min(4.0, size / max(w, h, 1)))).to_pil()

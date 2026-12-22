@@ -227,6 +227,7 @@ MOVIE_FOLDERS: list[str] = []
 TV_FOLDERS: list[str] = []
 BOOK_FOLDERS: list[str] = []
 AUDIOBOOK_FOLDERS: list[str] = []
+VIDEO_HW = env("VIDEO_HW", "true").lower() != "false"      # convert video on the graphics chip, if there is one
 TMDB_KEY = env("TMDB_KEY", "")         # optional, free: posters and descriptions from themoviedb.org
 RECORDINGS_FOLDER = env("RECORDINGS_FOLDER", "Audio/Recordings")
 
@@ -418,6 +419,7 @@ SETTINGS = {
     "tv_folders": ("TV_FOLDERS", _folders, False),
     "book_folders": ("BOOK_FOLDERS", _folders, False),
     "audiobook_folders": ("AUDIOBOOK_FOLDERS", _folders, False),
+    "video_hw": ("VIDEO_HW", _bool, False),
     "tmdb_key": ("TMDB_KEY", lambda v: _plain(v, 400), True),
     "mass_change": ("MASS_CHANGE", lambda v: min(100000, max(0, int(v if v not in (None, "") else 200))), False),
     "music_folder": ("MUSIC_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Music")[:200], False),

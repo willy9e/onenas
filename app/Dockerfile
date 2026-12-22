@@ -21,6 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils \
         libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui libreoffice-draw-nogui \
         fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
+# Drivers for converting video on the graphics chip: AMD's (Mesa), and Intel's, which Debian keeps in
+# its non-free section. Not every kind of processor has them; OneNAS works without.
+RUN (sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; apt-get update \
+        && apt-get install -y --no-install-recommends mesa-va-drivers \
+        && { [ "$(dpkg --print-architecture)" != amd64 ] || apt-get install -y --no-install-recommends intel-media-va-driver-non-free; }) \
+    || echo "No graphics drivers for this kind of processor"; rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

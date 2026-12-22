@@ -3,6 +3,7 @@
 import type { Actions, Item, Params, PdfInfo, SearchResult } from "./types";
 import { $, $$, $maybe, api, dirOf, esc, guard, icon, ls, need, toast } from "./dom";
 import { go } from "./router";
+import { chipsHTML } from "./form";
 import { S, view } from "./state";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
@@ -35,6 +36,7 @@ function draw() {
   const first = files[0], multi = files.length > 1, pdf0 = first.pdf && !multi, n = sel.size;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0" class="ellip">${multi ? "Combine into a PDF" : esc(first.name)}</h2><span class="muted small">${pages.length} page${pages.length === 1 ? "" : "s"}</span></div>
     ${files.some(f => f.signed) ? `<div class="note small">This PDF has a digital signature. Any change makes that signature invalid, so keep the original.</div>` : ""}
+    ${pdf0 && first.form ? `<div class="note small row wrap"><span class="grow">This is a form with ${first.form} box${first.form === 1 ? "" : "es"} to fill in.</span><a class="btn sm" href="#/form/${first.id}">${icon("pen")} Fill it in</a></div>` : ""}
     <div class="toolbar pdbar"><button class="sm" data-act="pdAdd">${icon("plus")} Add pages…</button><span class="pdsep"></span>
       <button class="sm" data-act="pdAll">${n === pages.length ? "Select none" : "Select all"}</button><button class="sm" data-act="pdTurn" ${n ? "" : "disabled"}>${icon("repeat")} Turn</button>
       <button class="sm" data-act="pdDrop" ${n && n < pages.length ? "" : "disabled"}>${icon("trash")} Remove</button><button class="sm" data-act="pdTake" ${n && n < pages.length ? "" : "disabled"} title="Save just these pages as a file of their own">${n === 1 ? "Save this page apart" : `Save these ${n || ""} apart`}</button>
@@ -111,7 +113,7 @@ function markPage(i: number) {
   };
   const stamp = (image: string, ratio: number, w: number, label: string) => { const z = shown(p); w = Math.min(.9, w); p.marks.push({ kind: "stamp", image, label, w, h: Math.min(.9, w * z.w / z.h / ratio), x: .5 - w / 2, y: .45 }); tool = ""; paint(); };
   const text = (t: string) => { const c = textPic(t, sty); stamp(c.url, c.w / c.h, c.w / shown(p).w, t); };
-  $("#pmT", bg).onclick = () => { const t = prompt("What should it say?"); if (t?.trim()) { const z = prompt("Text size (points)", String(sty)); sty = Math.max(6, Math.min(72, Number(z) || sty)); text(t.trim()); } };
+  $("#pmT", bg).onclick = async () => { const t = await askText(sty); if (t) { sty = t.size; text(t.text); } };
   $("#pmD", bg).onclick = () => text(new Date().toLocaleDateString());
   $("#pmS", bg).onclick = async () => { const g = await signature(); if (g) stamp(g.url, g.ratio, .28, "Signature"); };
   $("#pmB", bg).onclick = () => { tool = tool ? "" : "black"; $("#pmB", bg).classList.toggle("primary", !!tool); $("#pmH", bg).textContent = tool ? "Drag over what should go. When you save, this page becomes a picture, so what's underneath is really gone (and its text can't be searched)." : "Drag what you add to move it, or its corner to resize it. Tap × to take it off."; paint(); };
@@ -121,15 +123,30 @@ function markPage(i: number) {
   paint();
 }
 
+/** What to type on the page, with your own details a tap away */
+function askText(size: number): Promise<{ text: string; size: number } | null> {
+  return new Promise(res => {
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<form class="modal" style="max-width:460px"><h3 style="margin-top:0">Type on the page</h3><div class="field"><label for="atT">Text</label><input id="atT" maxlength="300" autocomplete="off" required></div>
+      ${chipsHTML()}<div class="field" style="max-width:140px;margin-top:12px"><label for="atS">Size (points)</label><input id="atS" type="number" min="6" max="72" value="${size}"></div>
+      <div class="row" style="justify-content:flex-end"><button type="button" data-m="x">Cancel</button><button class="primary">Add it</button></div></form>`;
+    document.body.appendChild(bg);
+    const t = $<HTMLInputElement>("#atT", bg), end = (v: { text: string; size: number } | null) => { bg.remove(); res(v); };
+    bg.onclick = e => { const el = e.target as HTMLElement, c = el.closest<HTMLElement>("[data-chip]"); if (c) { t.value = `${t.value} ${c.dataset.chip}`.trim(); t.focus(); } else if (el === bg || el.dataset.m) end(null); };
+    $<HTMLFormElement>("form", bg).onsubmit = e => { e.preventDefault(); if (t.value.trim()) end({ text: t.value.trim(), size: Math.max(6, Math.min(72, Number($<HTMLInputElement>("#atS", bg).value) || size)) }); };
+    t.focus();
+  });
+}
+
 /** Words as a picture with a clear background; its size is in points */
-function textPic(t: string, pt: number) {
+export function textPic(t: string, pt: number) {
   const k = 4, c = document.createElement("canvas"), g = need(c.getContext("2d"), "Drawing"), font = `${pt * k}px Helvetica, Arial, sans-serif`;
   g.font = font; const w = Math.ceil(g.measureText(t).width) + 4 * k, h = Math.ceil(pt * 1.3 * k);
   c.width = w; c.height = h; g.font = font; g.fillStyle = "#101010"; g.textBaseline = "middle"; g.fillText(t, 2 * k, h / 2);
   return { url: c.toDataURL("image/png"), w: w / k, h: h / k };
 }
 
-function signature(): Promise<{ url: string; ratio: number } | null> {
+export function signature(): Promise<{ url: string; ratio: number } | null> {
   return new Promise(res => {
     const old = ls("sign") || "", bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:560px"><h3 style="margin-top:0">Your signature</h3><canvas id="sgc" width="1040" height="360" class="sgpad" aria-label="Draw your signature here"></canvas>

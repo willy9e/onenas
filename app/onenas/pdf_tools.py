@@ -94,7 +94,9 @@ def info(item_id: int):
             w, h = _size(p)
             pages.append([round(w, 1), round(h, 1)])
         signed = "/AcroForm" in pdf.Root and any("/Sig" == str(f.get("/FT", "")) and "/V" in f for f in (pdf.Root.AcroForm.get("/Fields") or []))
-    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "signed": bool(signed)}
+        from . import pdf_forms
+        form = pdf_forms.count(pdf) if it["ext"] == ".pdf" else 0
+    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "signed": bool(signed), "form": form}
 
 
 def _size(p) -> tuple[float, float]:
@@ -119,6 +121,8 @@ def _page_image(data, n: int, width: int | None = None, dpi: int = 0):
     with _render:
         doc = pdfium.PdfDocument(data)
         try:
+            if doc.get_formtype():
+                doc.init_forms()                   # without this, what's typed into a form isn't drawn
             page = doc[n]
             scale = dpi / 72 if dpi else (width or 800) / max(1.0, page.get_width())
             scale = min(scale, 9000 / max(page.get_width(), page.get_height()))
@@ -324,36 +328,44 @@ def _write(full: str, data: bytes) -> None:
         raise
 
 
+def replace(c, it: dict[str, Any], data: bytes) -> None:
+    """Put a changed PDF in place of the original, which is kept as an earlier version."""
+    from . import extract, versions
+    files._guard(c, it["path"])
+    accounts.check_path(it["path"])
+    if it["ext"] != ".pdf":
+        raise HTTPException(400, "Only a PDF can be replaced; save a new file instead")
+    it["hash"] = extract.file_hash(it["full"], os.path.getsize(it["full"]))
+    it["mtime"] = datetime.fromtimestamp(os.path.getmtime(it["full"]), timezone.utc)
+    it["size"] = os.path.getsize(it["full"])
+    if not versions.save_current(c, it):
+        raise HTTPException(409, "Its earlier version couldn't be kept, so it wasn't changed. Save a new file instead")
+    _write(it["full"], data)
+
+
+def save_new(c, folder: str, name: str, data: bytes) -> str:
+    """A new PDF in that folder, never over another file. Returns its path."""
+    rel_dir, full_dir = files._abs(folder)
+    files._guard(c, organize.posixpath.join(rel_dir, "x"))
+    if not os.path.isdir(full_dir):
+        raise HTTPException(400, "Pick an existing folder")
+    dest = organize._unique(os.path.join(full_dir, files._name(name if name.lower().endswith(".pdf") else name + ".pdf")))
+    _write(dest, data)
+    return os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
+
+
 @router.post("/api/pdf/save")
 def save(request: Request, body: dict = Body(...)):
     """{pages: [...], name, folder} makes a new file; {pages, replace: id} changes that PDF, keeping its earlier version."""
-    from . import extract, versions
     with db.connect() as c:
         data, srcs, blacked = build(c, body.get("pages") or [])
         if body.get("replace"):
             it = _source(c, body["replace"])
-            files._guard(c, it["path"])
-            accounts.check_path(it["path"])
-            if it["ext"] != ".pdf":
-                raise HTTPException(400, "Only a PDF can be replaced; save a new file instead")
-            it["hash"] = extract.file_hash(it["full"], os.path.getsize(it["full"]))
-            it["mtime"] = datetime.fromtimestamp(os.path.getmtime(it["full"]), timezone.utc)
-            it["size"] = os.path.getsize(it["full"])
-            if not versions.save_current(c, it):
-                raise HTTPException(409, "Its earlier version couldn't be kept, so it wasn't changed. Save a new file instead")
-            _write(it["full"], data)
+            replace(c, it, data)
             rel = it["path"]
         else:
             folder = str(body.get("folder") if body.get("folder") is not None else organize.posixpath.dirname(srcs[0]["path"]))
-            rel_dir, full_dir = files._abs(folder)
-            files._guard(c, organize.posixpath.join(rel_dir, "x"))
-            if not os.path.isdir(full_dir):
-                raise HTTPException(400, "Pick an existing folder")
-            name = str(body.get("name") or os.path.splitext(srcs[0]["name"])[0] + " (edited)")
-            name = files._name(name if name.lower().endswith(".pdf") else name + ".pdf")
-            dest = organize._unique(os.path.join(full_dir, name))
-            _write(dest, data)
-            rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
+            rel = save_new(c, folder, str(body.get("name") or os.path.splitext(srcs[0]["name"])[0] + " (edited)"), data)
         iid = scanner.index_one(c, rel)
     activity.log("move", f"{'Changed' if body.get('replace') else 'Made'} {rel} with PDF tools" + (" (parts blacked out)" if blacked else ""), request)
     return {"id": iid, "path": rel, "name": os.path.basename(rel), "bytes": len(data)}

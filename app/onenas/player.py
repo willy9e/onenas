@@ -2,8 +2,8 @@
 
 Browsers play MP4 and WebM with the usual codecs as they are (/api/file). For the rest, ffmpeg turns
 the file into HLS as you watch, starting from where you are: a video track browsers know (H.264) is
-copied as it is, which is easy on the NAS; anything else is converted, which takes a lot of
-processor. Each viewing is a "session": one ffmpeg, one folder of short pieces in the cache. It's
+copied as it is, which is easy on the NAS; anything else is converted, on the NAS's graphics chip
+when it has one that works (hw()), or else on the processor. Each viewing is a "session": one ffmpeg, one folder of short pieces in the cache. It's
 stopped and cleared when nobody has asked for a piece for a while. Skipping outside what's ready
 starts a new session from there.
 
@@ -91,7 +91,7 @@ def info(item_id: int):
                   "profile": v.get("profile")} if v else None,
         "audio": [{"id": s["index"], "codec": s.get("codec_name"), "channels": s.get("channels"), "lang": _lang(s),
                    "label": (s.get("tags") or {}).get("title") or _lang(s) or f"Track {i + 1}", "first": i == 0} for i, s in enumerate(auds)],
-        "subs": subs, "copyable": _copyable(v),
+        "subs": subs, "copyable": _copyable(v), "most": most(),
         "chapters": [{"at": float(x.get("start_time") or 0), "label": str((x.get("tags") or {}).get("title") or f"Chapter {i + 1}")[:120]}
                      for i, x in enumerate((d.get("chapters") or [])[:500])]}
 
@@ -102,26 +102,108 @@ def _copyable(v: dict[str, Any] | None) -> bool:
 
 
 # ---------------------------------------------------------------- sessions
-def _args(full: str, start: float, height: int, audio: int | None, d: dict[str, Any]) -> tuple[list[str], str, float]:
+DRI = "/dev/dri"
+_hw: dict[str, Any] = {}
+_hw_lock = threading.Lock()
+_hw_bad: set[tuple[Any, ...]] = set()          # kinds of video the graphics chip couldn't do
+
+
+def _hw_rate(mode: str, mbps: float) -> list[str]:
+    """Quality settings for h264_vaapi. Which ones a chip takes differs, so hw() tries them."""
+    low = ["-low_power", "1"] if "low" in mode else []
+    return ["-c:v", "h264_vaapi", *low, *(["-rc_mode", "CQP", "-qp", "23"] if "cqp" in mode else
+                                         ["-rc_mode", "VBR", "-b:v", f"{mbps:g}M", "-maxrate", f"{mbps * 1.5:g}M"])]
+
+
+def _hw_in(dev: str) -> list[str]:
+    return ["-init_hw_device", f"vaapi=va:{dev}", "-filter_hw_device", "va"]
+
+
+def hw(fresh: bool = False) -> dict[str, Any]:
+    """Whether the NAS's graphics chip (Intel or AMD, through VAAPI) can convert video: state is ok,
+    off (in Settings), none (no chip), denied (no permission) or failed, with what ffmpeg said."""
+    if not config.VIDEO_HW:
+        return {"state": "off", "device": None, "mode": None, "said": ""}
+    with _hw_lock:
+        if not fresh and _hw and (_hw["state"] == "ok" or time.time() - _hw["at"] < 3600):
+            return _hw
+        try:
+            nodes = sorted(n for n in os.listdir(DRI) if n.startswith("renderD"))
+        except OSError:
+            nodes = []
+        out: dict[str, Any] = {"state": "none", "device": None, "mode": None, "said": "", "at": time.time()}
+        for n in nodes:
+            dev = os.path.join(DRI, n)
+            if not os.access(dev, os.R_OK | os.W_OK):
+                out.update(state="denied", device=dev, said=f"group {os.stat(dev).st_gid}")
+                continue
+            for mode in ("vbr", "vbr low", "cqp", "cqp low"):
+                try:
+                    r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", *_hw_in(dev), "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=0.5",
+                                        "-vf", "format=nv12,hwupload", *_hw_rate(mode, 4), "-f", "null", "-"], capture_output=True, timeout=20)
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    out.update(state="failed", device=dev, said=type(e).__name__)
+                    break
+                if r.returncode == 0:
+                    out.update(state="ok", device=dev, mode=mode, said="")
+                    break
+                out.update(state="failed", device=dev, said=r.stderr.decode("utf-8", "replace").strip()[-300:])
+            if out["state"] == "ok":
+                break
+        _hw.clear()
+        _hw.update(out)
+        return _hw
+
+
+def most() -> int:
+    """How tall a converted video may be: 4K only with the graphics chip."""
+    return 2160 if hw()["state"] == "ok" else 1080
+
+
+# HDR (4K movies mostly) looks gray and washed out on an ordinary screen unless its colors are fitted
+_TONEMAP = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+
+
+def _plans(full: str, start: float, height: int, audio: int | None, d: dict[str, Any]) -> tuple[list[dict[str, Any]], str, float]:
+    """ffmpeg's arguments for playing from `start`: the best way first, then what to try if it fails."""
     v = next((s for s in d.get("streams") or [] if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None)
     auds = [s for s in d.get("streams") or [] if s.get("codec_type") == "audio"]
     a = next((s for s in auds if s["index"] == audio), auds[0] if auds else None)
     if not v:
         raise HTTPException(400, "There's no video in that file")
-    copy = _copyable(v) and not height
-    if copy:
-        start = _keyframe(full, int(v["index"]), start)
-    out = ["-map", f"0:{v['index']}"] + (["-map", f"0:{a['index']}"] if a else [])
-    if copy:
-        out += ["-c:v", "copy", "-bsf:v", "h264_mp4toannexb"]
-    else:
-        h = min(height or 1080, int(v.get("height") or 1080))
-        out += ["-vf", f"scale=-2:{h // 2 * 2},format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", {480: "2M", 720: "4M"}.get(h, "8M"),
-                "-bufsize", "12M", "-force_key_frames", "expr:gte(t,n_forced*4)", "-sc_threshold", "0"]
+    maps = ["-map", f"0:{v['index']}"] + (["-map", f"0:{a['index']}"] if a else [])
+    end: list[str] = []
     if a:
         same = a.get("codec_name") == "aac" and int(a.get("channels") or 2) <= 2
-        out += ["-c:a", "copy"] if same else ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]
-    return ["-ss", f"{start + (0.01 if copy and start else 0):.3f}", "-i", full, *out, "-sn", "-dn", "-map_metadata", "-1"], "copy" if copy else "convert", start
+        end += ["-c:a", "copy"] if same else ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]
+    end += ["-sn", "-dn", "-map_metadata", "-1"]
+    if _copyable(v) and not height:
+        start = _keyframe(full, int(v["index"]), start)
+        return [{"args": ["-ss", f"{start + (0.01 if start else 0):.3f}", "-i", full, *maps, "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", *end], "key": None}], "copy", start
+    src = int(v.get("height") or 1080)
+    chip = hw()
+    limit = most()
+    h = min(height or limit, src, limit) // 2 * 2
+    hdr = str(v.get("color_transfer") or "") in ("smpte2084", "arib-std-b67")
+    seek = ["-ss", f"{start:.3f}", "-i", full, *maps]
+    keys = ["-force_key_frames", "expr:gte(t,n_forced*4)"]
+    plans: list[dict[str, Any]] = []
+    kind = (v.get("codec_name"), v.get("pix_fmt"))
+    if chip["state"] == "ok":
+        pre = [*_hw_in(chip["device"]), "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi"]
+        rate = _hw_rate(chip["mode"], {480: 2, 720: 4, 1080: 8}.get(h, 8 if h < 1080 else 20))
+        # "a|vaapi,hwupload": works whether the chip could read this kind of video or the processor had to
+        ways = ([("map", f"format=p010|vaapi,hwupload,scale_vaapi=w=-2:h={h}:format=p010,tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709"),
+                 ("mix", f"format=p010|vaapi,hwupload,scale_vaapi=w=-2:h={min(h, 1080)}:format=p010,hwdownload,format=p010,{_TONEMAP},format=nv12,hwupload")] if hdr
+                else [("chip", f"format=nv12|p010|vaapi,hwupload,scale_vaapi=w=-2:h={h}:format=nv12")])
+        for way, vf in ways:
+            if (way, *kind) not in _hw_bad:
+                plans.append({"args": [*pre, *seek, "-vf", vf, *rate, *keys, "-g", "250", *end], "key": (way, *kind)})
+    h = min(h, 1080)
+    vf = f"scale=-2:{h}," + (f"{_TONEMAP}," if hdr else "") + "format=yuv420p"
+    plans.append({"args": [*seek, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", {480: "2M", 720: "4M"}.get(h, "8M"),
+                           "-bufsize", "12M", *keys, "-sc_threshold", "0", *end], "key": None})
+    return plans, "convert", start
 
 
 def _keyframe(full: str, stream: int, at: float) -> float:
@@ -143,7 +225,7 @@ def _stop(sid: str) -> None:
     if not s:
         return
     p = s["proc"]
-    if p.poll() is None:
+    if p and p.poll() is None:
         p.kill()
         try:
             p.wait(5)
@@ -178,8 +260,8 @@ def start(item_id: int, body: dict = Body(default={})):
         audio = int(body["audio"]) if body.get("audio") is not None else None
     except (TypeError, ValueError):
         raise HTTPException(400, "bad start")
-    if height not in (0, 480, 720, 1080):
-        raise HTTPException(400, "Pick 480, 720 or 1080")
+    if height not in (0, 480, 720, 1080, 2160):
+        raise HTTPException(400, "Pick 480, 720, 1080 or 2160")
     who = library.me()
     with db.connect() as c:
         it = library._file(c, item_id)
@@ -188,7 +270,7 @@ def start(item_id: int, body: dict = Body(default={})):
     full = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(full):
         raise HTTPException(404, "That file isn't there any more")
-    args, how, at = _args(full, at, height, audio, probe(full))
+    plans, how, at = _plans(full, at, height, audio, probe(full))
     with _lock:
         _start_loop()
         for sid, s in list(_sessions.items()):       # skipping, or another tab of yours on the same video
@@ -202,28 +284,70 @@ def start(item_id: int, body: dict = Body(default={})):
         sid = secrets.token_urlsafe(12)
         d = os.path.join(DIR, sid)
         os.makedirs(d)
-        cmd = ["ffmpeg", "-v", "error", "-nostdin", "-readrate", "8" if how == "copy" else "4", *args, "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "event",
-               "-hls_segment_type", "mpegts", "-hls_flags", "temp_file+independent_segments", "-hls_segment_filename", os.path.join(d, "%05d.ts"), os.path.join(d, "list.m3u8")]
-        with open(os.path.join(d, "log.txt"), "wb") as err:
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err)
-        _sessions[sid] = {"proc": proc, "dir": d, "item": item_id, "who": who, "seen": time.time(), "paused": False}
-    # answer once there's something to play
-    end = time.time() + 45
-    while time.time() < end:
-        if os.path.exists(os.path.join(d, "list.m3u8")):
-            return {"session": sid, "url": f"/api/play/s/{sid}/list.m3u8", "at": at, "how": how}
-        if proc.poll() is not None:
-            break
-        time.sleep(0.15)
-    try:
-        with open(os.path.join(d, "log.txt"), errors="replace") as f:
-            why = f.read()[-300:]
-    except OSError:
-        why = ""
+        _sessions[sid] = {"proc": None, "dir": d, "item": item_id, "who": who, "seen": time.time(), "paused": False}
+    why = ""
+    for plan in plans:
+        with _lock:
+            if sid not in _sessions:                      # skipped again, or closed, while this one was starting
+                raise HTTPException(404, "That viewing has ended")
+            shutil.rmtree(d, ignore_errors=True)
+            os.makedirs(d)
+            proc = _sessions[sid]["proc"] = _launch(d, plan["args"], how)
+        # answer once there's something to play
+        end = time.time() + (20 if plan["key"] else 45)
+        while time.time() < end:
+            if os.path.exists(os.path.join(d, "list.m3u8")):
+                return {"session": sid, "url": f"/api/play/s/{sid}/list.m3u8", "at": at, "how": how}
+            if proc.poll() is not None:
+                break
+            time.sleep(0.15)
+        why = _why(d)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+        if plan["key"] and sid in _sessions:              # the graphics chip can't do this kind: don't try again
+            _hw_bad.add(plan["key"])
+            log.info("the graphics chip couldn't convert %s (%s): %s", it["path"], plan["key"], why)
     log.warning("couldn't play %s: %s", it["path"], why)
     with _lock:
         _stop(sid)
     raise HTTPException(500, "This NAS couldn't convert that video. Download it to watch it in another app.")
+
+
+def _launch(d: str, args: list[str], how: str) -> subprocess.Popen:
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-readrate", "8" if how == "copy" else "4", *args, "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "event",
+           "-hls_segment_type", "mpegts", "-hls_flags", "temp_file+independent_segments", "-hls_segment_filename", os.path.join(d, "%05d.ts"), os.path.join(d, "list.m3u8")]
+    with open(os.path.join(d, "log.txt"), "wb") as err:
+        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err)
+
+
+def _why(d: str) -> str:
+    try:
+        with open(os.path.join(d, "log.txt"), errors="replace") as f:
+            return f.read()[-300:]
+    except OSError:
+        return ""
+
+
+def speed_test() -> dict[str, float | None]:
+    """How many times faster than playing this NAS converts 1080p: {"cpu": 2.4, "chip": 9.1}. A few seconds."""
+    import tempfile
+    out: dict[str, float | None] = {"cpu": None, "chip": None}
+    with tempfile.TemporaryDirectory() as t:
+        clip, secs = os.path.join(t, "clip.mkv"), 4
+        subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", f"testsrc2=s=1920x1080:r=24:d={secs},noise=alls=10:allf=t", "-c:v", "libx264", "-preset", "ultrafast",
+                        "-pix_fmt", "yuv420p", "-b:v", "12M", clip], check=True, capture_output=True, timeout=120)
+        chip = hw()
+        runs = {"cpu": ["-i", clip, "-vf", "scale=-2:1080,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]}
+        if chip["state"] == "ok":
+            runs["chip"] = [*_hw_in(chip["device"]), "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi", "-i", clip,
+                            "-vf", "format=nv12|vaapi,hwupload,scale_vaapi=w=-2:h=1080:format=nv12", *_hw_rate(chip["mode"], 8)]
+        for k, a in runs.items():
+            at = time.time()
+            r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", *a, "-f", "null", "-"], capture_output=True, timeout=180)
+            if r.returncode == 0:
+                out[k] = round(secs / max(0.01, time.time() - at), 1)
+    return out
 
 
 def _mine(sid: str) -> dict[str, Any]:

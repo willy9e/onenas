@@ -3,7 +3,7 @@ import { facesInPhoto } from "./people";
 import { remindersHTML } from "./automations";
 import { openPlayer } from "./player";
 import { damagedHTML, versionsHTML } from "./safety";
-import type { Actions, Item } from "./types";
+import type { Actions, Item, PdfForm } from "./types";
 import { canManage } from "./browse";
 import { $, $$, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast } from "./dom";
 import { dueChip, extBadge, itemHTML } from "./items";
@@ -34,7 +34,7 @@ export async function openPreview(id: number) {
       <div class="actions">
         <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</button>` : ""}<button data-act="albumAddOne" data-id="${it.id}">${icon("album")} Add to album</button><button data-act="keepOffline" data-id="${it.id}" data-name="${esc(it.name)}">${icon("offline")} Keep offline</button>${extraDrawer(it)}
         ${it.kind === "video" && ![".mp4", ".mov", ".m4v", ".webm"].includes(ext) ? `<button data-act="pvPlay" data-id="${it.id}" data-n="${esc(it.title || it.name)}">${icon("play")} Play</button>` : ""}
-        ${it.kind === "pdf" && canManage() ? `<button data-act="pdOpen" data-id="${it.id}" title="Reorder, remove or turn pages, sign, type, black out">${icon("pen")} Edit pages</button>` : ""}
+        ${it.kind === "pdf" && canManage() ? `<button data-act="pdOpen" data-id="${it.id}" title="Reorder, remove or turn pages, sign, type, black out">${icon("pen")} Edit pages</button><span id="pvform" hidden></span>` : ""}
         ${(it.kind === "pdf" || it.kind === "image") ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
         ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
@@ -70,6 +70,8 @@ export async function openPreview(id: number) {
     </div>`;
   pv.classList.add("open"); pv.setAttribute("aria-hidden", "false");
   const rem = $maybe("#pvrem"); if (rem) remindersHTML(it.id, it.expires).then(h => { if (rem.isConnected) rem.innerHTML = h; });
+  const pf = $maybe("#pvform");
+  if (pf) api<PdfForm>(`/api/pdf/${it.id}/form`).then(f => { if (pf.isConnected && f.fields.some(x => !x.readonly)) pf.outerHTML = `<a class="btn" href="#/form/${it.id}">${icon("check")} Fill in form</a>`; }).catch(() => {});
   const fw = $maybe("#pvfaces");
   if (fw) facesInPhoto(it.id).then(h => { if (h && fw.isConnected) fw.innerHTML = h; });
   $("#pvcat").onchange = e => saveItem({ category: tgt(e).value });

@@ -82,6 +82,13 @@ services:
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
       # OneNAS's own backups, read-only (listed in Status)
       - ${BACKUP_DIR:-/volume1/docker/onenas/backups}:/backups:ro
+      # The NAS's graphics chip, for converting video (the Library's player). Mounted as a folder, not
+      # as "devices:", so OneNAS still starts on a NAS without one, or when its driver isn't loaded.
+      - /dev/dri:/dev/dri
+    # Lets the web container open that folder's devices (type 226) and no others
+    device_cgroup_rules: ["c 226:* rw"]
+    # Only when you run as another user (PUID): the group that may use the chip. System check tells you its number.
+    group_add: ["${RENDER_GID:-65534}"]
     ports:
       # ONENAS_BIND=127.0.0.1 keeps it off the network (for a reverse proxy on the same NAS)
       - "${ONENAS_BIND:-0.0.0.0}:${ONENAS_PORT:-8484}:8080"

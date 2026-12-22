@@ -1429,6 +1429,55 @@ class PdfInfo(TypedDict):
     pdf: bool
     pages: list[list[float]]       # each page's [width, height] as it shows
     signed: bool
+    form: int                      # fields to fill in
+
+
+class FormBox(TypedDict):
+    page: int
+    rect: list[float]              # x, y, width, height as fractions of the page
+    on: str                        # a box to tick: the answer it stands for
+
+
+class FormField(TypedDict):
+    name: str
+    kind: str                      # text | check | radio | choice | sign
+    label: str
+    value: str
+    options: list[list[str]]       # [value, what it says]
+    multiline: bool
+    max: int | None
+    comb: bool
+    required: bool
+    readonly: bool
+    edit: bool
+    boxes: list[FormBox]
+
+
+class PdfForm(TypedDict):
+    id: int
+    name: str
+    path: str
+    sums: bool                     # it adds things up by itself in Adobe
+    pages: list[list[float]]
+    fields: list[FormField]
+
+
+class CheckRow(TypedDict):
+    """One line of the System check (selfcheck.py)."""
+    key: str
+    name: str
+    icon: str
+    state: str | None              # ok | warn | fail | off; null: never run
+    said: str
+    fix: str
+    link: str
+    at: str | None
+    seconds: float | None
+
+
+class SelfCheck(TypedDict):
+    version: str
+    checks: list[CheckRow]
 
 
 class RestoreStatus(TypedDict):
@@ -1577,6 +1626,7 @@ class PlayInfo(TypedDict):
     audio: list[PlayAudio]
     subs: list[PlaySub]
     copyable: bool
+    most: int                      # the tallest a converted video comes out
     chapters: list[PlayChapter]
 
 
@@ -1614,6 +1664,9 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/automations"): list[Automation],
     ("GET", "/api/items/{item_id}/reminders"): list[Reminder],
     ("GET", "/api/pdf/{item_id}"): PdfInfo,
+    ("GET", "/api/pdf/{item_id}/form"): PdfForm,
+    ("GET", "/api/selfcheck"): SelfCheck,
+    ("POST", "/api/selfcheck/{key}"): CheckRow,
     ("GET", "/api/move"): MoveState,
     ("GET", "/api/library"): Library,
     ("GET", "/api/library/{tab}/list"): LibList,

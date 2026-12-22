@@ -1,0 +1,46 @@
+// One line the first time a page is opened, about what's easy to miss there. Shown for that visit,
+// then never again (tips.seen, per account). Settings → Appearance turns them off or starts them over.
+import type { Actions } from "./types";
+import { $, api, esc, guard, icon, toast } from "./dom";
+import { pref, setPrefs } from "./prefs";
+import { meRole } from "./router";
+import { S } from "./state";
+
+const TIPS: Record<string, string> = {
+  search: "Photos turn up by what's in them, and “invoices from March over $500” works too. Press ⌘K or Ctrl K anywhere to jump to a page or file.",
+  ask: "Ask can do things as well: try “move all 2024 bills to Taxes”. You see the list before anything moves.",
+  browse: "Select files to share, tag, move or combine them into one PDF.",
+  photos: "Select photos to add them to an album, or save a search as an album that keeps itself up to date.",
+  people: "Name a face once and OneNAS finds the rest. Merge two groups if it split someone up.",
+  albums: "A smart album fills itself: save any search as one.",
+  library: "Tap a movie or episode to play it here. OneNAS remembers where you stopped, on every device.",
+  automations: "“When a file like this arrives, do that.” Start from an example, and see what it would have done before you turn it on.",
+  review: "Approve what looks right. When you correct one, OneNAS offers to make a rule so it gets the next one right.",
+  tasks: "Everything OneNAS is doing or waiting to do. Pause or slow it down here when the NAS is busy.",
+  cleanup: "Nothing here is deleted for good: it goes to the Trash first.",
+  pdf: "Tap a page to sign it, type on it or black something out. Drag pages to reorder them.",
+  form: "Save your name and address under Options, then “Use my details” fills them in on any form.",
+  scan: "Take several photos and they become one PDF you can search.",
+  status: "“Check everything” tries each part of OneNAS for real and says how to fix what doesn't work.",
+  offline: "Files you keep offline open on this device without a connection.",
+  deadlines: "Due dates come from your documents. Subscribe from your phone's calendar in Settings → Connections.",
+};
+let now = "";
+
+export function showTip(route: string) {
+  const el = $("#tip"), again = route === now && !el.hidden;
+  if (again) return;                                     // same page, drawn again
+  el.hidden = true; now = route;
+  const t = TIPS[route], seen = pref("tips.seen");
+  if (!t || !pref("ui.tips") || seen.includes(route) || (route === "photos" && meRole() === "limited")) return;
+  el.innerHTML = `${icon("bulb")}<span class="grow">${esc(t)}</span><button class="iconbtn" data-act="tipClose" aria-label="Got it">${icon("x")}</button>`;
+  el.hidden = false;
+  const list = [...seen, route];
+  if (S.cfg.ui) S.cfg.ui["tips.seen"] = list;
+  api("/api/prefs", { method: "PUT", body: { "tips.seen": list } }).catch(() => {});
+}
+
+export const actions = {
+  tipClose: () => { $("#tip").hidden = true; },
+  tipsAgain: () => guard(async () => { await setPrefs({ "tips.seen": [], "ui.tips": true }); toast("Tips will show again as you open each page"); }),
+} satisfies Actions;

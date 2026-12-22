@@ -42,6 +42,14 @@ if ! has BACKUP_DIR && [ -n "$APPDATA_V" ]; then
   FOLDER=$(get ONENAS_FOLDER); add BACKUP_DIR "$APPDATA_V/${FOLDER:-onenas}/backups"
 fi
 
+# Running as the share's owner (PUID)? Then the group that may use the graphics chip (it converts
+# video for the Library) has to be named. Only seen from the NAS itself, not from the updater.
+if [ -n "$(get PUID)" ] && ! has RENDER_GID; then
+  for r in /dev/dri/renderD*; do
+    [ -e "$r" ] && G=$(stat -c %g "$r" 2>/dev/null) && [ -n "$G" ] && add RENDER_GID "$G" && break
+  done
+fi
+
 # The volumes besides the main folder (Settings → Drives & folders) are mounted from
 # state/drives.compose.yml, which the updater writes. COMPOSE_FILE makes every `docker compose`
 # in this folder read it (and docker-compose.override.yml, if you have one). A COMPOSE_FILE you
