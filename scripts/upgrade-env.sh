@@ -18,12 +18,17 @@ ENVF="$DIR/.env"
 
 has() { grep -q "^$1=" "$ENVF"; }
 get() { sed -n "s/^$1=//p" "$ENVF" | tail -1; }
+# In place: `sed -i` makes a new file, and the backup container, which has this very file mounted,
+# would go on backing up the old one
+edit() { T=$(mktemp) && sed "$1" "$ENVF" > "$T" && cat "$T" > "$ENVF"; rm -f "$T"; }
 add() { printf '%s=%s\n' "$1" "$2" >> "$ENVF"; }
+
+[ -z "$(tail -c 1 "$ENVF")" ] || echo >> "$ENVF"      # a last line without its end would run into what's added
 
 for k in PORT BIND FOLDER URL; do
   if has "HUB_$k"; then
     has "ONENAS_$k" || add "ONENAS_$k" "$(get "HUB_$k")"
-    sed -i "/^HUB_$k=/d" "$ENVF"
+    edit "/^HUB_$k=/d"
   fi
 done
 
@@ -62,7 +67,7 @@ CF="docker-compose.yml"
 [ -f "$DIR/docker-compose.override.yml" ] && CF="$CF:docker-compose.override.yml"
 CF="$CF:state/drives.compose.yml:state/addons.compose.yml"
 if ! has COMPOSE_FILE; then add COMPOSE_FILE "$CF"
-elif get COMPOSE_FILE | grep -q '^docker-compose.yml'; then sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$CF|" "$ENVF"
+elif [ "$(get COMPOSE_FILE)" != "$CF" ] && get COMPOSE_FILE | grep -q '^docker-compose.yml'; then edit "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$CF|"
 fi
 
 # Inside the updater container (OneNAS's folder is mounted at /app, with Docker's socket). This file

@@ -237,3 +237,16 @@ def test_refresh_settings(cl, tmp_path, monkeypatch):
     assert selfcheck.system()["state"] == "ok" and "3 days ago" in selfcheck.system()["said"]
     (tmp_path / "system-refresh.json").write_text(json.dumps({"state": "running", "message": "x", "at": "2026-01-01T00:00:00Z"}))
     assert updates.system_info()["state"] == "failed" and selfcheck.system()["state"] == "warn"
+
+
+def test_env_stays_the_same_file_when_its_brought_up_to_date(tmp_path):
+    import subprocess
+    env = tmp_path / ".env"
+    env.write_text("HUB_PORT=8484\nDB_USER=onenas\nAPPDATA=/a\nCOMPOSE_FILE=docker-compose.yml\nLAST=1")
+    inode = env.stat().st_ino
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "upgrade-env.sh")
+    subprocess.run(["sh", script, str(tmp_path)], check=True)
+    first = env.read_text()
+    assert env.stat().st_ino == inode and "ONENAS_PORT=8484" in first and "HUB_" not in first and "\nLAST=1\n" in first and "state/addons.compose.yml\n" in first
+    subprocess.run(["sh", script, str(tmp_path)], check=True)
+    assert env.read_text() == first
