@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.15.1 - 2026-12-21
+
 ### New
 - Click a drive (Status, or Settings → Backups) for its full report: what its warnings mean and
   what to do, temperature (and its lifetime low and high), hours on, power cycles, data written,

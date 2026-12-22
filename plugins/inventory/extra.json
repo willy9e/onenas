@@ -1,6 +1,6 @@
 {
   "id": "inventory",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "name": "Home inventory",
   "icon": "box",
   "summary": "What you own, with receipts, photos and serial numbers, for an insurance claim.",
