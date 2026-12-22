@@ -20,9 +20,10 @@ log() { echo "$(date -u +%FT%TZ) $*" >> "$ST/update.log"; }
 rebuild() { cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } && docker compose up -d --build --no-deps web worker intake backup health >> "$ST/update.log" 2>&1; }
 
 # Apps (the Status → Apps page): every container on this Docker, its state and resource use, every
-# minute; whether a newer image is published, daily. Nothing secret is written (no environment).
+# minute while someone has OneNAS open (state/apps-wanted) and every ten otherwise; whether a newer image is published, daily. Nothing secret is written (no environment).
 # /state/apps-request.json asks to restart a container or save its recent log.
-apps_at=0; images_at=0
+apps_at=0; images_at=0; alive_at=0
+wanted() { w=$(cat "$ST/apps-wanted" 2>/dev/null); case "$w" in ''|*[!0-9]*) return 1 ;; esac; [ $((now - w)) -lt 180 ]; }
 apps() {
   mkdir -p "$ST/apps"
   docker ps -aq | xargs -r docker inspect --format \
@@ -85,7 +86,7 @@ drives_apply() {
 }
 
 # Add-ons' own containers (the Document editor's ONLYOFFICE server). The web container only names
-# the add-ons (state/addons-services.json); each one's service comes from plugins/<id>/compose.json
+# the add-ons (state/addons-services.json); each one's service comes from addons/<id>/compose.json
 # in this folder's own copy of the repository, never from anything the web container wrote.
 # addons.compose.yml is in COMPOSE_FILE (scripts/upgrade-env.sh); --remove-orphans stops the
 # services of add-ons taken off.
@@ -95,7 +96,7 @@ addons_apply() {
   ids=$(jq -r '.ids[]? | select(type == "string" and test("^[a-z][a-z0-9_-]{0,31}$"))' "$ST/addons-services.json" 2>/dev/null)
   files=""; names=""; ok=""
   for id in $ids; do
-    f="$APP/plugins/$id/compose.json"
+    f="$APP/addons/$id/compose.json"
     if [ -f "$f" ] && jq -e '.services | type == "object"' "$f" >/dev/null 2>&1; then
       files="$files $f"; names="$names $(jq -r '.services | keys[]' "$f" | tr '\n' ' ')"; ok="$ok $id"
     fi
@@ -128,10 +129,10 @@ while true; do
     [ -f "$ST/apps-request.json" ] && app_request
     [ -f "$ST/drives-request" ] && drives_apply
     [ -f "$ST/addons-request" ] && addons_apply
-    if [ $((now - apps_at)) -ge 60 ] || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
+    if [ $((now - apps_at)) -ge 600 ] || { [ $((now - apps_at)) -ge 60 ] && wanted; } || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
   fi
-  date -u +%s > "$ST/updater-alive"
+  [ $((now - alive_at)) -ge 30 ] && { alive_at=$now; date -u +%s > "$ST/updater-alive"; }
   if [ -f "$ST/update-request.json" ]; then
     REQ=$(cat "$ST/update-request.json"); rm -f "$ST/update-request.json"
     TAG=$(echo "$REQ" | jq -r '.tag // ""'); SHA=$(echo "$REQ" | jq -r '.sha // ""')

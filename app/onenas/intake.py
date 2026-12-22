@@ -325,10 +325,13 @@ def main():
     tasks.start("intake")
     threading.Thread(target=cloud_loop, name="cloud", daemon=True).start()
     next_mail = time.time() + 30
+    alive = 0.0
     while True:
         try:
             config.refresh(conn)
-            db.set_state(conn, "intake_alive", str(int(time.time())))
+            if time.time() - alive >= 60:           # each one is a disk write, all day long
+                alive = time.time()
+                db.set_state(conn, "intake_alive", str(int(alive)))
             worked = tasks.run("inbox", process_inbox, conn)
             if config.MAIL_ENABLED and (time.time() >= next_mail or db.get_state(conn, "mail_requested") == "1"):
                 db.set_state(conn, "mail_requested", "0")

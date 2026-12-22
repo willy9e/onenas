@@ -28,7 +28,7 @@ services:
   tika:
     # "full" image includes Tesseract for OCR on scans and image-only PDFs. Pinned so every NAS
     # runs the same, tested Tika; raise it on purpose (CI checks the tag exists).
-    image: apache/tika:3.3.0.0-full
+    image: apache/tika:3.4.0.0-full
     restart: unless-stopped
     # Java otherwise takes a quarter of the NAS's memory for itself. 1 GB reads any document;
     # raise TIKA_MEMORY in .env if a huge scanned PDF fails.
@@ -55,7 +55,7 @@ services:
       - ${NAS_ROOT}:/data:ro
       # Read-only view of the whole volume, for Analytics (sizes and dates only; nothing is indexed)
       - ${VOLUME_ROOT:-/volume1}:/volume:ro
-      # Read-only: the extras you added (Settings → Extras), which the web container downloads
+      # Read-only: the add-ons you added (Settings → Add-ons), which the web container downloads
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state:ro
       # Thumbnails, made ahead of time while it's quiet (shared with the web container)
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/cache:/cache
@@ -78,7 +78,7 @@ services:
       - ${NAS_ROOT}:/data
       # Thumbnail cache (safe to delete; rebuilt on demand)
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/cache:/cache
-      # Shared with the updater: update requests and progress; and the extras you add (state/extras)
+      # Shared with the updater: update requests and progress; and the add-ons you add (state/addons)
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state
       # OneNAS's own backups, read-only (listed in Status)
       - ${BACKUP_DIR:-/volume1/docker/onenas/backups}:/backups:ro

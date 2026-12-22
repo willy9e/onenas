@@ -46,7 +46,7 @@ self.addEventListener("fetch", e => {
   // The page itself: the newest when online, the kept one when not
   if (req.mode === "navigate" && (p === "/" || p === "/index.html")) { e.respondWith(networkFirst(new Request("/"), SHELL)); return; }
   // Scripts and styles named by their contents (?v=…) never change: keep them
-  if ((p.startsWith("/static/") || (p.startsWith("/extras/") && p.endsWith("/web.js"))) && url.searchParams.has("v")) { e.respondWith(cacheFirst(req)); return; }
+  if ((p.startsWith("/static/") || (p.startsWith("/addons/") && p.endsWith("/web.js"))) && url.searchParams.has("v")) { e.respondWith(cacheFirst(req)); return; }
   if (p.startsWith("/static/fonts/") || p.startsWith("/static/brand/")) { e.respondWith(cacheFirst(req)); return; }
   // A file kept offline: from the network when there is one, else the kept copy
   const m = p.match(/^\/api\/(file|thumb)\/(\d+)$/);

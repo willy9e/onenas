@@ -75,7 +75,7 @@ class Compress:
         gz_ok = "gzip" in req.get("accept-encoding", "")
         path: str = scope.get("path", "")
         versioned = b"v=" in scope.get("query_string", b"")
-        static = path.startswith("/static/") or (path.startswith("/extras/") and path.endswith("/web.js"))
+        static = path.startswith("/static/") or (path.startswith("/addons/") and path.endswith("/web.js"))
         start: Message | None = None
         body: list[bytes] = []
         passthrough = False

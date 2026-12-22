@@ -107,7 +107,7 @@ def seed(n: int) -> None:
 
 def run(n: int, explain: bool = False, check: bool = False) -> int:
     reset_db()
-    cl = client(extras=())
+    cl = client(addons=())
     from onenas import config, pictures
     config.PICTURE_SEARCH = True
     pictures.ready = lambda: True                      # the searching is timed, not the model

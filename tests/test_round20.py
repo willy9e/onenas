@@ -25,7 +25,7 @@ def cl():
         shutil.rmtree(f"{NAS}/{d}", ignore_errors=True)
     os.makedirs(f"{NAS}/R20", exist_ok=True)
     os.makedirs("/tmp/onenas-state", exist_ok=True)
-    yield client(extras=())
+    yield client(addons=())
     tasks._control = dict(tasks.CONTROL)
 
 

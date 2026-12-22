@@ -5,6 +5,24 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- Faster: files open and download more than twice as quickly over a fast network, thumbnails take
+  about a quarter less work each, and pages over a VPN start loading their data sooner.
+- Much less going on while nobody is using it: about three quarters fewer writes to the disk from
+  OneNAS's background services, half the database work, and Docker is asked for every container's
+  use every ten minutes instead of every minute (every minute again as soon as you open OneNAS).
+- Pages no longer wait for the database when settings are being re-read, and a browser tab in the
+  background asks for nothing.
+- Add-ons are called add-ons in the code too: they're in the repository's `addons` folder (it was
+  `plugins`), and "extras" is gone from file names, addresses and settings. The add-ons you have
+  and what's in them carry over by themselves.
+
+### Maintenance
+- Every Python package now has a fixed version (`app/constraints.txt`), so the NAS builds exactly
+  what was tested.
+- Newer Apache Tika (3.4.0, which reads documents) and Alpine Linux (3.24, for drive health): the
+  ones before had known security problems or no longer get fixes. Newer database driver and esbuild.
+
 ## 0.21.0 - 2026-12-22
 
 ### New

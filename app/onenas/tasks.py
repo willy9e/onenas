@@ -25,7 +25,7 @@ router = APIRouter()
 
 PROCESSES = ("worker", "intake", "web")
 RECENT = 20              # a job that did something this many seconds ago still counts as being worked on
-STALE = 75               # no word from a process for this long: it isn't running (or is stuck)
+STALE = 150              # no word from a process for this long: it isn't running (or is stuck)
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 
 # key -> (name shown, icon, what it does, needs the AI)
@@ -163,6 +163,21 @@ def run(key: str, fn: Callable[..., Any], *args: Any) -> int:
     return n
 
 
+_idle: dict[tuple[str, str], float] = {}
+
+
+def run_rested(key: str, fn: Callable[..., Any], *args: Any) -> int:
+    """run(), but a job that had nothing to do isn't asked again for a minute. For the loop that goes
+    through many small jobs: while one has a backlog, the others' "anything new?" would be asked
+    after every batch, and some of those questions read the whole index."""
+    k = (key, getattr(fn, "__qualname__", str(fn)))
+    if time.time() < _idle.get(k, 0.0):
+        return 0
+    n = run(key, fn, *args)
+    _idle[k] = 0.0 if n else time.time() + 60
+    return n
+
+
 @contextmanager
 def holding() -> Iterator[None]:
     """The heavy jobs are waiting because someone is using OneNAS (background.wait_while_busy)."""
@@ -257,7 +272,7 @@ def start(process: str) -> None:
                         limit_cpu(int(ctl.get("cpu") or 100))
                 snap = snapshot()
                 busy = bool(snap["jobs"])
-                if not busy and not had and time.time() - wrote < 30:
+                if not busy and not had and time.time() - wrote < 60:
                     continue
                 c2, t2 = _cpu_seconds(), time.time()
                 snap["cpu"] = round(max(0.0, c2 - cpu) / max(0.1, t2 - at) * 100, 1) if c2 is not None and cpu is not None else None

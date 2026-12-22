@@ -222,8 +222,7 @@ everything, as for every folder. Renaming an account renames its folder.
 ## Add-ons
 
 OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add them from
-**Add-ons** in the menu (or during setup) and remove them the same way. (In the code they're
-called extras.)
+**Add-ons** in the menu (or during setup) and remove them the same way.
 
 | Add-on | What it adds |
 | --- | --- |
@@ -239,17 +238,17 @@ called extras.)
 | Resumes | Every resume, CV and cover letter on the NAS by person, newest first with the current one marked; what changed between two versions; a check of a resume against a pasted job posting (which of its key terms it has and misses); and your applications (company, role, status, what you sent), with follow-ups and interviews in Coming up. |
 | Travel | Trips with their bookings, found among the confirmations, tickets and itineraries on the NAS, and a check that each traveler's passport is valid for 6 months after the trip (from Family & pets, or a passport document). Trips and passport problems show in Coming up. |
 
-An extra is downloaded from the same GitHub repository and version as OneNAS itself (the
+An add-on is downloaded from the same GitHub repository and version as OneNAS itself (the
 `UPDATE_REPO` in `.env`, at tag `v<version>`), and each file is checked against the SHA-256 in its
 list before it's used. It updates when OneNAS does. Removing one hides its pages and keeps what you
 entered, unless you choose to delete that too; your files are never touched. A NAS that was set up
-before extras existed gets the ones it already has data for (Rentals and Taxes if you have
+before add-ons existed gets the ones it already has data for (Rentals and Taxes if you have
 properties, Household if you have items in its inventory) the first time it starts after updating.
 
-Each lives in `plugins/<id>`: its Python package (`extra_<id>`, with its routes, tables and the
+Each lives in `addons/<id>`: its Python package (`addon_<id>`, with its routes, tables and the
 hooks it uses, such as dates for Coming up), its browser code (`web/`, built to `web.js`, which
 reaches the core's modules as `@core/...`), and `about.json`. After changing one, run
-`cd app/web && node build.mjs` and `python3 scripts/build_extras.py`; CI checks both are current.
+`cd app/web && node build.mjs` and `python3 scripts/build_addons.py`; CI checks both are current.
 
 ## Library
 

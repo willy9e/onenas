@@ -1,0 +1,14 @@
+{
+  "id": "vehicles",
+  "version": "0.21.0",
+  "name": "Vehicles",
+  "icon": "car",
+  "summary": "Each car's registration, insurance, service log, mileage and reminders.",
+  "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
+  "files": {
+    "addon_vehicles/__init__.py": "9dad49573c9eaa81a74ccff07f5e488790403db628bf86deb8b2f9e38ff2ddbc",
+    "addon_vehicles/schema.sql": "50056a79dd7f01b6829b9929d3b47b54497f9045d0bd724d92fc8096646dd828",
+    "addon_vehicles/vehicles.py": "ad8a541143cf316f349eda68202e84718fc9887add90415276f9498360b83c66",
+    "web.js": "88eedecd0de787a415920e943dbfcdfda20eb70fd599161a3e75242508cf6d0b"
+  }
+}

@@ -28,8 +28,8 @@ RUN (sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.l
         && { [ "$(dpkg --print-architecture)" != amd64 ] || apt-get install -y --no-install-recommends intel-media-va-driver-non-free; }) \
     || echo "No graphics drivers for this kind of processor"; rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 # Face models for People (OpenCV Zoo, Apache 2.0): YuNet finds faces, SFace tells them apart.
 # Checked against their known checksums; the build stops if either ever differs.
 COPY get_models.py .
@@ -37,4 +37,4 @@ RUN python get_models.py /app/models && rm get_models.py
 COPY onenas ./onenas
 COPY --from=web /src/onenas/static/app.js /src/onenas/static/login.js /src/onenas/static/theme.js ./onenas/static/
 EXPOSE 8080
-CMD ["uvicorn", "onenas.api:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["uvicorn", "onenas.api:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]

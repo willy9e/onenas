@@ -14,7 +14,7 @@ os.environ.update(
     ONENAS_CHECK_RESPONSES="1",     # check every API reply against app/onenas/schemas.py
     NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
     GITHUB_API="http://127.0.0.1:8777", STATE_DIR="/tmp/onenas-state", UPDATE_REPO="willy9e/onenas",
-    EXTRAS_DIR="/tmp/onenas-extras", ONENAS_EXTRAS_SRC=os.path.join(ROOT, "plugins"),   # extras from this checkout
+    ADDONS_DIR="/tmp/onenas-addons", ONENAS_ADDONS_SRC=os.path.join(ROOT, "addons"),   # add-ons from this checkout
 )
 sys.path.insert(0, os.path.join(ROOT, "app"))
 
@@ -35,7 +35,7 @@ LIVE = "cccccccc-0000-4000-8000-000000000003"   # a Live Photo's hidden video ha
 SEARCHES = []       # bodies sent to the fake Immich metadata search
 IMMICH_OLD = False  # True: act like an Immich that refuses the "visibility" field
 SOON = (date.today() + timedelta(days=12)).isoformat()
-GH_EXTRAS = {"tag": True, "tamper": "", "index_version": ""}   # the fake GitHub: whether v<version> is tagged; a file to corrupt
+GH_ADDONS = {"tag": True, "tamper": "", "index_version": ""}   # the fake GitHub: whether v<version> is tagged; a file to corrupt
 
 
 def classify_reply(prompt):
@@ -76,21 +76,21 @@ class Fake(BaseHTTPRequestHandler):
         self._send([{"Content-Type": "text/plain", "X-TIKA:content": body[:2000]}])
 
     def do_GET(self):
-        if self.path.startswith("/repos/willy9e/onenas/contents/plugins/"):     # extras, as GitHub serves them
+        if self.path.startswith("/repos/willy9e/onenas/contents/addons/"):     # add-ons, as GitHub serves them
             from urllib.parse import parse_qs, urlsplit
             u = urlsplit(self.path)
             ref = parse_qs(u.query).get("ref", [""])[0]
             sys.path.insert(0, os.path.join(ROOT, "app"))
             from onenas import __version__
-            ok = ref == "a" * 40 or (GH_EXTRAS["tag"] and ref == f"v{__version__}")
-            rel = u.path.split("/contents/plugins/", 1)[1]
-            full = os.path.realpath(os.path.join(ROOT, "plugins", rel))
-            if not ok or not full.startswith(os.path.join(ROOT, "plugins") + os.sep) or not os.path.isfile(full):
+            ok = ref == "a" * 40 or (GH_ADDONS["tag"] and ref == f"v{__version__}")
+            rel = u.path.split("/contents/addons/", 1)[1]
+            full = os.path.realpath(os.path.join(ROOT, "addons", rel))
+            if not ok or not full.startswith(os.path.join(ROOT, "addons") + os.sep) or not os.path.isfile(full):
                 return self._send({"message": "Not Found"}, code=404)
             body = open(full, "rb").read()
-            if GH_EXTRAS["index_version"] and rel == "index.json":
-                body = json.dumps({**json.loads(body), "version": GH_EXTRAS["index_version"]}).encode()
-            if GH_EXTRAS["tamper"] and rel.endswith(GH_EXTRAS["tamper"]):
+            if GH_ADDONS["index_version"] and rel == "index.json":
+                body = json.dumps({**json.loads(body), "version": GH_ADDONS["index_version"]}).encode()
+            if GH_ADDONS["tamper"] and rel.endswith(GH_ADDONS["tamper"]):
                 body += b"\n// changed"
             return self._send(body, "application/octet-stream")
         if self.path.startswith("/repos/willy9e/onenas/commits/main"):
@@ -192,28 +192,28 @@ def reset_db():
         names = [r[0] for r in pc.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
         if names:
             pc.execute("DROP TABLE IF EXISTS " + ", ".join(f'"{n}"' for n in names) + " CASCADE")
-    if "onenas.extras" in sys.modules:          # the list of added extras lived in the tables just dropped
-        sys.modules["onenas.extras"]._cache = (0.0, {})
+    if "onenas.addons" in sys.modules:          # the list of added add-ons lived in the tables just dropped
+        sys.modules["onenas.addons"]._cache = (0.0, {})
 
 
 TEST_PASSWORD = "Correct-Horse-42-Battery"
 
 
-ALL_EXTRAS = ("rentals", "taxes", "inventory")
+ALL_ADDONS = ("rentals", "taxes", "inventory")
 
 
-def add_extras(names=ALL_EXTRAS):
-    """Add extras from this checkout's plugins/ (after db.init())."""
-    from onenas import db, extras
+def add_addons(names=ALL_ADDONS):
+    """Add add-ons from this checkout's addons/ (after db.init())."""
+    from onenas import db, addons
     with db.connect() as c:
         for xid in names:
-            extras.install(c, xid)
+            addons.install(c, xid)
 
 
-def client(extras=ALL_EXTRAS):
+def client(addons=ALL_ADDONS):
     """A TestClient signed in with TEST_PASSWORD. Creates the password on a fresh database
-    (OneNAS always needs one now), or signs in if it's already set. The extras named are added
-    (from this checkout's plugins/), the way an owner adds them on the Add-ons page."""
+    (OneNAS always needs one now), or signs in if it's already set. The add-ons named are added
+    (from this checkout's addons/), the way an owner adds them on the Add-ons page."""
     from fastapi.testclient import TestClient
     from onenas import api, auth, config, db
     db.init()
@@ -228,7 +228,7 @@ def client(extras=ALL_EXTRAS):
     else:
         r = cl.post("/api/login", json={"password": TEST_PASSWORD})
     assert r.status_code == 200, r.text
-    add_extras(extras)
+    add_addons(addons)
     return cl
 
 

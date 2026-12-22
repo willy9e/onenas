@@ -331,9 +331,9 @@ def cloud_drives() -> Result:
 
 
 def editor() -> Result:
-    from . import addon_services, extras
+    from . import addon_services, addons
     with db.connect() as c:
-        have = "docedit" in extras.installed(c, max_age=0)
+        have = "docedit" in addons.installed(c, max_age=0)
     if not have:
         return off("The Document editor add-on isn't installed.", "", "#/addons")
     try:

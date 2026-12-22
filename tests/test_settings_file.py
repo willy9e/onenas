@@ -3,7 +3,7 @@ into another install (adding what's missing, or replacing)."""
 import json
 
 import pytest
-from conftest import reset_db, add_extras
+from conftest import reset_db, add_addons
 
 GOOD = "Correct-Horse-42-Battery"
 
@@ -12,7 +12,7 @@ GOOD = "Correct-Horse-42-Battery"
 def cl():
     reset_db()
     from onenas import auth, config, db
-    db.init(); add_extras(); auth.reset_limits()
+    db.init(); add_addons(); auth.reset_limits()
     config.AUTH.update({"hash": None, "totp": None, "recovery": []})
     config.SETUP_DONE = False; config.invalidate()
     with db.connect() as c:
@@ -77,7 +77,7 @@ def test_loading_into_a_fresh_install(cl):
     # a new install: empty, different password
     reset_db()
     from onenas import auth, config, db
-    db.init(); add_extras(); auth.reset_limits(); config.AUTH.update({"hash": None}); config.invalidate()
+    db.init(); add_addons(); auth.reset_limits(); config.AUTH.update({"hash": None}); config.invalidate()
     with db.connect() as c:
         config.refresh(c, max_age=0)
     from fastapi.testclient import TestClient
@@ -108,7 +108,7 @@ def test_loading_into_a_fresh_install(cl):
 def test_replace_and_bad_files(cl):
     _fill(cl)
     text = _export(cl)
-    cl.post("/api/rules", json={"name": "Extra", "pattern": "zzz"})
+    cl.post("/api/rules", json={"name": "Addon", "pattern": "zzz"})
     r = cl.post("/api/config-backup/restore", json={"file": text, "password": GOOD, "replace": True}).json()
     assert [x["name"] for x in cl.get("/api/rules").json()] == ["Taxes"]
     for bad in ("not json", json.dumps({"format": "other"}), json.dumps({"format": "onenas-settings", "version": 99}), "[]"):

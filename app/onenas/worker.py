@@ -15,7 +15,7 @@ from . import (
     library,
     movein,
     pictures,
-    extras,
+    addons,
     faces,
     integrity,
     extract,
@@ -73,32 +73,32 @@ def connections_loop():
         worked = 0
         try:
             config.refresh(conn)
-            extras.load_installed(conn)              # extras added (or brought up to date) in the web page
+            addons.load_installed(conn)              # add-ons added (or brought up to date) in the web page
             if time.time() >= next_notify:
                 next_notify = time.time() + 300
                 notify.run(conn)
-            worked += min(1, tasks.run("small", spell.index_words, conn))
-            worked += min(1, tasks.run("small", expiry.backfill, conn))
-            worked += min(1, tasks.run("small", tidy.backfill, conn))
+            worked += min(1, tasks.run_rested("small", spell.index_words, conn))
+            worked += min(1, tasks.run_rested("small", expiry.backfill, conn))
+            worked += min(1, tasks.run_rested("small", tidy.backfill, conn))
             if time.time() >= next_drives:
                 next_drives = time.time() + 3600
                 health.record(conn)                  # each drive's readings, day by day
-            worked += tasks.run("photo_text", photo_text.next_batch, conn)
-            worked += min(1, tasks.run("similar", similar.compute_batch, conn))
-            worked += min(1, tasks.run("small", lambda: sum(n or 0 for n in extras.call_all("worker", conn))))
+            worked += tasks.run_rested("photo_text", photo_text.next_batch, conn)
+            worked += min(1, tasks.run_rested("similar", similar.compute_batch, conn))
+            worked += min(1, tasks.run_rested("small", lambda: sum(n or 0 for n in addons.call_all("worker", conn))))
             try:
                 notify.weekly(conn)
             except Exception as e:
                 log.info("weekly email not sent: %s", e)
             background.wait_while_busy(conn)     # the heavy ones below wait while someone's using the page
-            worked += tasks.run("transcribe", media_ai.transcribe_next, conn)
-            worked += min(1, tasks.run("thumbs", background.thumbs_ahead, conn))
-            worked += min(1, tasks.run("library", library.next_batch, conn))
-            worked += min(1, tasks.run("faces", faces.next_batch, conn))
-            worked += min(1, tasks.run("pictures", pictures.next_batch, conn))
+            worked += tasks.run_rested("transcribe", media_ai.transcribe_next, conn)
+            worked += min(1, tasks.run_rested("thumbs", background.thumbs_ahead, conn))
+            worked += min(1, tasks.run_rested("library", library.next_batch, conn))
+            worked += min(1, tasks.run_rested("faces", faces.next_batch, conn))
+            worked += min(1, tasks.run_rested("pictures", pictures.next_batch, conn))
             if db.get_state(conn, "ollama_ok") != "0":
-                worked += tasks.run("captions", media_ai.captions_next, conn)
-                worked += tasks.run("sensitive", sensitive.next_batch, conn)
+                worked += tasks.run_rested("captions", media_ai.captions_next, conn)
+                worked += tasks.run_rested("sensitive", sensitive.next_batch, conn)
         except Exception as e:
             log.exception("connections loop: %s", e)
             try:

@@ -5,12 +5,12 @@ import { DUE_LEADS, pref, setPrefs } from "./prefs";
 import { dueChip, money, thumbHTML } from "./items";
 import { S, view } from "./state";
 
-/** A Coming up entry, or a dated document (extras list theirs the same way) */
+/** A Coming up entry, or a dated document (add-ons list theirs the same way) */
 export type DueRow = Pick<Item, "title" | "name" | "correspondent" | "amount" | "expires" | "kind" | "ext"> & {
   id: number | null; source?: Due["source"]; link?: string; icon?: string; label?: string; warn_days?: number; days_left?: number;
 };
 
-/** Where a Coming up entry goes when clicked: its file, or (an extra's entry, like a warranty or a lease) its link */
+/** Where a Coming up entry goes when clicked: its file, or (an add-on's entry, like a warranty or a lease) its link */
 export const dueAct = (r: DueRow) => r.id ? `data-act="open" data-id="${r.id}"` : `data-act="goto" data-to="${esc(r.link || "#/deadlines")}"`;
 
 export const dlRow = (r: DueRow) => {

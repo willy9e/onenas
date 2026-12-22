@@ -5,7 +5,7 @@ import json
 import os
 
 import pytest
-from conftest import reset_db, add_extras
+from conftest import reset_db, add_addons
 
 GOOD = "Correct-Horse-42-Battery"
 OTHER = "Another-Good-Pass-77"
@@ -15,7 +15,7 @@ OTHER = "Another-Good-Pass-77"
 def owner():
     reset_db()
     from onenas import auth, config, db
-    db.init(); add_extras(); auth.reset_limits()
+    db.init(); add_addons(); auth.reset_limits()
     config.AUTH.update({"hash": None, "totp": None, "recovery": []})
     config.SETUP_DONE = False; config.invalidate()
     with db.connect() as c:

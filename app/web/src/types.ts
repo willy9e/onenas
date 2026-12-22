@@ -33,8 +33,8 @@ export interface Config {
   me?: Me;
   inbox?: string;
   alerts?: boolean;
-  /** Installed extras, whose web.js the page loads */
-  extras?: { id: string; name: string; version: string }[];
+  /** Installed add-ons, whose web.js the page loads */
+  addons?: { id: string; name: string; version: string }[];
   /** This account's interface options (prefs.ts), and what the owner locked on it */
   ui?: PrefValues;
   ui_locked?: Record<string, unknown>;

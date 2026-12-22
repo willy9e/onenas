@@ -39,7 +39,7 @@ def drives(tmp_path, monkeypatch):
     (smart / "prev" / "1.json").write_text(json.dumps({**HDD, "ata_smart_attributes": {"table": [{"id": 5, "raw": {"value": 60}}]}}))
     (smart / "checked").write_text("2026-12-21T20:14:59Z")
     (tmp_path / "health-alive").write_text(str(int(__import__("time").time())))
-    return client(extras=()), tmp_path
+    return client(addons=()), tmp_path
 
 
 def test_drive_report(drives):

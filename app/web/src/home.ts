@@ -1,24 +1,24 @@
 import { integrityHomeRow } from "./safety";
 import { dueAct } from "./deadlines";
 import type { Due, Integrity } from "./api-types";
-import type { Actions, Changes, DriveHealth, SearchResult, Sidebar, SuggestionGroups } from "./types";
-import { extraHome } from "./extras";
+import type { Actions, Changes, DriveHealth, SearchResult, SuggestionGroups } from "./types";
+import { addonHome } from "./addons";
 import { holdHTML } from "./changes";
 import { api, esc, fmtBytes, icon } from "./dom";
 import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
-import { renderNav } from "./router";
+import { renderNav, sidebarData } from "./router";
 import { S, view } from "./state";
 import { optsButton, pref } from "./prefs";
 
-/** A card on Home (extras use it for theirs) */
+/** A card on Home (add-ons use it for theirs) */
 export const homeCard = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
 
 export async function viewHome() {
   const hide = new Set(pref("home.hidden")), nRecent = pref("home.recent"), dueDays = pref("due.days");
-  const [side, g, due, recent, extraCards, health] = await Promise.all([api<Sidebar>("/api/sidebar").catch(() => null), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
+  const [side, g, due, recent, addonCards, health] = await Promise.all([sidebarData(), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
     api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []), nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
-    hide.has("addons") ? Promise.resolve("") : extraHome(pref("addons.home_hidden")), api<DriveHealth>("/api/drives").catch(() => null)]);
+    hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden")), api<DriveHealth>("/api/drives").catch(() => null)]);
   const ig = await api<Integrity>("/api/integrity").catch(() => null);
   S.pending = g.total; renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -40,7 +40,7 @@ export async function viewHome() {
           : health && health.note ? `<div class="hrow muted small">${icon("drive")}<span class="grow">${esc(health.note)}</span></div>` : ""}
         ${integrityHomeRow(ig)}
       </div>`, badDrives.length || ig?.issues.length ? "warn" : "");
-  cards.addons = extraCards;
+  cards.addons = addonCards;
   cards.recent = `<section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
       ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`
         : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>`;

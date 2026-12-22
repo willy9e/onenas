@@ -16,14 +16,14 @@ def test_api_types_up_to_date():
     with open(gen["OUT"]) as f:
         have = f.read()
     assert have == gen["render"](), "app/web/src/api-types.ts is out of date: run python app/web/tools/gen_api_types.py"
-    for path, text in gen["extras"]().items():
+    for path, text in gen["addons"]().items():
         with open(path) as f:
             assert f.read() == text, f"{os.path.relpath(path, ROOT)} is out of date: run python app/web/tools/gen_api_types.py"
 
 
-def test_extras_lists_up_to_date():
-    """plugins/*/extra.json and plugins/index.json match the extras' files (what a NAS checks)."""
-    b = runpy.run_path(os.path.join(ROOT, "scripts", "build_extras.py"))
+def test_addons_lists_up_to_date():
+    """addons/*/addon.json and addons/index.json match the add-ons' files (what a NAS checks)."""
+    b = runpy.run_path(os.path.join(ROOT, "scripts", "build_addons.py"))
     for path, text in b["render"]().items():
         with open(path) as f:
-            assert f.read() == text, f"{os.path.relpath(path, ROOT)} is out of date: run python3 scripts/build_extras.py"
+            assert f.read() == text, f"{os.path.relpath(path, ROOT)} is out of date: run python3 scripts/build_addons.py"

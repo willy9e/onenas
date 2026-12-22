@@ -1,6 +1,6 @@
 """More people on one OneNAS: the owner (the first password) plus accounts the owner makes.
 
-  editor   sees everything and can file things (Review, moves, renames, playlists, and what extras allow)
+  editor   sees everything and can file things (Review, moves, renames, playlists, and what add-ons allow)
   viewer   sees everything, changes nothing
   folders  either role can be limited to some folders; then only search, browse and opening
            files work, and only inside those folders
@@ -27,7 +27,7 @@ ROLES = ("viewer", "editor")
 NAME_OK = re.compile(r"^[\w .'-]{1,40}$", re.UNICODE)
 
 # Reads every signed-in account may make (unless limited to folders)
-READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|extras|changes|suggest)$",
+READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|addons|changes|suggest)$",
         r"/api/(search|browse|photos|photos/timeline|photos/nas|duplicates|moves|suggestions|suggestions/groups|suggestions/history)$",
         r"/api/(items|file|thumb)/\d+$", r"/api/immich/(asset|thumb|video)/[\w-]+$",
         r"/api/music/.*", r"/api/saved$", r"/api/review/views$",
@@ -61,7 +61,7 @@ R_READ, R_ALWAYS, R_EDIT, R_LIMITED, R_LIMITED_W = map(_rx, (READ, ALWAYS, EDIT,
 
 
 def add_paths(read=(), edit=(), limited=()):
-    """An extra's own paths (extras.py): what viewers may read and editors may change."""
+    """An add-on's own paths (addons.py): what viewers may read and editors may change."""
     global R_READ, R_EDIT, R_LIMITED
     for lst, add in ((READ, read), (EDIT, edit), (LIMITED, limited)):
         lst.extend(p for p in add if p not in lst)

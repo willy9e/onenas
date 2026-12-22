@@ -22,7 +22,7 @@ def cl():
     for n in os.listdir(NAS) if os.path.isdir(NAS) else []:
         if n.startswith(("R17", "Users", "Screenshots")):
             shutil.rmtree(os.path.join(NAS, n), ignore_errors=True)
-    return client(extras=("resumes",))
+    return client(addons=("resumes",))
 
 
 def _file(rel, body=b"x", **cols):
