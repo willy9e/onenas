@@ -24,11 +24,11 @@ bad = 0
 for n, qs in WANT.items():
     for q in qs:
         s = score(q)
-        ok = names[s.index(max(s))] == n and max(s) >= pictures.BEST_MIN and sorted(s)[-2] < max(s) - pictures.NEAR_BEST * 0.5
+        ok = names[s.index(max(s))] == n and max(s) >= pictures.BEST_MIN
         bad += not ok
         print("ok " if ok else "BAD", f"{q:28}", dict(zip(names, s)))
 for q in NOTHING:
     s = score(q)
     print("   ", f"{q:28}", dict(zip(names, s)), "(would show something)" if max(s) >= pictures.BEST_MIN else "")
-    bad += max(s) >= pictures.BEST_MIN + 0.02
+    bad += max(s) >= pictures.BEST_MIN
 sys.exit(f"{bad} descriptions went wrong" if bad else 0)

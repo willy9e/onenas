@@ -30,8 +30,10 @@ BASE = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/"
 MODELS = {"vision": ("vision_model_quantized.onnx", 89117001, "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299"),
           "text": ("text_model_quantized.onnx", 64504507, "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a")}
 BATCH = 8
-BEST_MIN = 0.215         # a best match under this isn't about the words at all
-NEAR_BEST = 0.055        # others count while they're this close to the best
+# From the real model's scores on known photos (tests/clip_check.py): right answers 0.25 to 0.31,
+# photos that have nothing to do with the words 0.15 to 0.22
+BEST_MIN = 0.23          # a best match under this isn't about the words at all
+NEAR_BEST = 0.05         # others count while they're this close to the best
 
 _lock = threading.Lock()
 _sessions: dict[str, Any] = {}
@@ -261,7 +263,7 @@ def search(conn, q: str, limit: int = 60, kind: str = "") -> list[dict[str, Any]
                                 ORDER BY v.embedding <=> %s::vector LIMIT %s""", [vec, *sp, vec, limit]).fetchall()
     if not rows or rows[0]["score"] < BEST_MIN:
         return []
-    floor = max(BEST_MIN - 0.02, rows[0]["score"] - NEAR_BEST)
+    floor = max(BEST_MIN - 0.01, rows[0]["score"] - NEAR_BEST)
     return [{**r, "score": round(float(r["score"]), 3)} for r in rows if r["score"] >= floor]
 
 
