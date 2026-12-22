@@ -49,6 +49,7 @@ from . import (
     shares,
     similar,
     storage,
+    tasks,
     updates,
     versions,
 )
@@ -64,6 +65,7 @@ async def lifespan(app):
     if not os.environ.get("ONENAS_TESTS"):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
+        tasks.start("web")                   # what's being worked on, for the Tasks page
         files.start()                        # empty the Trash of old things
         accounts.ensure_homes()              # a private folder for each account
         with db.connect() as c:
@@ -118,6 +120,7 @@ app.include_router(duplicates.router)
 app.include_router(filing_rules.router)
 app.include_router(faces.router)
 app.include_router(albums.router)
+app.include_router(tasks.router)
 extras.attach(app)          # extras' routes join as they're loaded
 
 
@@ -184,7 +187,7 @@ FILE_PATH = _re.compile(r"^/api/file/(\d+)$")
 SHARE_FILE = _re.compile(r"^/s/[\w-]+/f/\d+$")
 
 
-QUIET = ("/api/stats", "/api/health", "/api/sidebar", "/api/updates/status")   # what an open tab asks on its own
+QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status")   # what an open tab asks on its own
 
 
 def _record(request, path):

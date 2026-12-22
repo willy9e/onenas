@@ -545,3 +545,12 @@ CREATE TABLE IF NOT EXISTS folder_shares (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (path, user_id)
 );
+
+-- 0.19: how many each background job finished, by ten minutes (tasks.py)
+CREATE TABLE IF NOT EXISTS task_counts (
+    key   TEXT NOT NULL,
+    slot  TIMESTAMPTZ NOT NULL,
+    n     BIGINT NOT NULL,
+    at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (key, slot)
+);

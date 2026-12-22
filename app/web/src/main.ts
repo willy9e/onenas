@@ -41,6 +41,7 @@ import * as state from "./state";
 import { applyTheme } from "./appearance";
 import { applyUi } from "./prefs";
 import { startOffline } from "./offline";
+import { refreshTasks } from "./tasks";
 import { loadExtras } from "./extras";
 import { $, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
@@ -64,10 +65,11 @@ window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop
   applyUi();      // density, text size, date style… (prefs.ts)
   await loadExtras(S.cfg.extras);
   if (meRole() === "owner") S.locked = await api<{ folders: string[] }>("/api/locked").then(v => v.folders).catch((): string[] => []);
-  loadSaved(); refreshPending(); renderSideFoot();   // the version is in the sidebar's footer
+  loadSaved(); refreshPending(); renderSideFoot().then(refreshTasks);   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();
   setInterval(refreshPending, 60000);
   setInterval(renderSideFoot, 120000);
+  setInterval(refreshTasks, 8000);      // what OneNAS is working on (tasks.ts)
 })();
 
 // What this page's buttons and links do (see events.ts)

@@ -69,8 +69,10 @@ def busy(conn) -> bool:
 def wait_while_busy(conn, most: float = 60) -> None:
     """Hold off (up to `most` seconds) while someone is using the page."""
     end = time.time() + most
-    while time.time() < end and busy(conn):
-        time.sleep(3)
+    from . import tasks
+    with tasks.holding():
+        while time.time() < end and busy(conn):
+            time.sleep(3)
 
 
 # ---------------------------------------------------------------- thumbnails ahead of time
@@ -79,7 +81,7 @@ BATCH = 24
 
 def thumbs_ahead(conn) -> int:
     """Make the next few missing thumbnails: files added since the last pass first, then on down
-    through older ones. Returns how many it made (0 when there's nothing left to do)."""
+    through older ones. Returns how many files it went through (0 when there's nothing left to do)."""
     from . import thumbs
     if not os.access(thumbs.CACHE_DIR, os.W_OK):
         return 0
@@ -95,22 +97,24 @@ def thumbs_ahead(conn) -> int:
         rows = conn.execute(f"SELECT {cols} FROM items WHERE id > %s AND ext = ANY(%s) AND status <> 'error' "
                             "ORDER BY id LIMIT %s", (top, exts, BATCH)).fetchall()
         next_top = rows[-1]["id"] if rows else newest
-        made = _make(rows)
+        _make(rows)
         db.set_state(conn, "thumbs_ahead_top", str(next_top))
-        return max(made, 1 if rows else 0)
+        return len(rows)
     lo = int(low or 0)
     if lo <= 1:
         return 0
     rows = conn.execute(f"SELECT {cols} FROM items WHERE id < %s AND ext = ANY(%s) AND status <> 'error' "
                         "ORDER BY id DESC LIMIT %s", (lo, exts, BATCH)).fetchall()
     db.set_state(conn, "thumbs_ahead_low", str(rows[-1]["id"] if rows else 0))
-    return max(_make(rows), 1 if rows else 0)
+    _make(rows)
+    return len(rows)
 
 
 def _make(rows) -> int:
-    from . import thumbs
+    from . import tasks, thumbs
     made = 0
     for r in rows:
+        tasks.note(r["path"])
         if thumbs.cached(r) is None and thumbs.get(r):
             made += 1
     return made

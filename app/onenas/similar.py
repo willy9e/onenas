@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import accounts, activity, config, db, organize
+from . import accounts, activity, config, db, organize, tasks
 
 router = APIRouter()
 WINDOW = 10 * 60          # seconds
@@ -55,12 +55,16 @@ def fingerprint(path):
     return v, sharp, int(w * h)
 
 
+EXTS = (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".avif", ".jxl", ".jfif")
+
+
 def compute_batch(conn, limit=BATCH):
     """Fingerprint photos that don't have one yet. Returns how many were done."""
     rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
-                           AND ext IN ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp', '.tif', '.tiff', '.avif', '.jxl', '.jfif') ORDER BY id DESC LIMIT %s""",
-                        (limit,)).fetchall()
+                           AND ext = ANY(%s) ORDER BY id DESC LIMIT %s""",
+                        (list(EXTS), limit)).fetchall()
     for r in rows:
+        tasks.note(r["path"])
         fp = fingerprint(os.path.join(config.DATA_ROOT, r["path"]))
         if fp:
             conn.execute("UPDATE items SET phash = %s, sharp = %s, px = %s WHERE id = %s", (*fp, r["id"]))

@@ -394,6 +394,60 @@ export interface Sidebar {
   backup: SidebarBackup;
 }
 
+export interface TaskNow {
+  key: string;
+  name: string;
+  icon: string;
+  detail: string;
+  active: boolean;
+  left: number | null;
+}
+
+/** The sidebar's line: what's being worked on, and OneNAS's CPU and memory. */
+export interface TasksNow {
+  jobs: TaskNow[];
+  cpu: number | null;
+  mem: number | null;
+  mem_total: number | null;
+  cores: number;
+}
+
+export interface Task {
+  key: string;
+  name: string;
+  icon: string;
+  what: string;
+  state: string;
+  why: string;
+  detail: string;
+  left: number | null;
+  hour: number;
+  day: number;
+  last: string | null;
+  eta: number | null;
+  progress: number[] | null;
+}
+
+export interface TaskContainer {
+  name: string;
+  cpu: number | null;
+  mem: number | null;
+  live: boolean;
+}
+
+export interface Tasks {
+  tasks: Task[];
+  errors: number;
+  ai_ok: boolean;
+  in_use: boolean;
+  worker_ok: boolean;
+  containers: TaskContainer[];
+  cpu: number | null;
+  mem: number | null;
+  mem_total: number | null;
+  cores: number;
+}
+
 export interface StatusCount {
   status: string;
   n: number;

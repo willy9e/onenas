@@ -18,6 +18,7 @@ import { viewMap, viewPhotos } from "./photos";
 import { viewPeople } from "./people";
 import { viewAlbums, viewShared } from "./albums";
 import { viewOffline } from "./offline";
+import { tasksRowHTML, viewTasks } from "./tasks";
 import { viewDupes, viewReview, viewRules } from "./review";
 import { viewScan } from "./scan";
 import { closeFacets, viewSearch } from "./search";
@@ -34,10 +35,10 @@ export const NAV = [
   ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
   ["deadlines", "Coming up", "cal"], ["review", "Review", "review"],
   ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["history", "History", "history"], ["trash", "Trash", "trash"],
-  ["analytics", "Analytics", "chart"], ["status", "Status", "status"], ["apps", "Apps", "box"], ["addons", "Add-ons", "puzzle"],
+  ["analytics", "Analytics", "chart"], ["status", "Status", "status"], ["tasks", "Tasks", "tasks"], ["apps", "Apps", "box"], ["addons", "Add-ons", "puzzle"],
 ];
 
-const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status", "apps", "import", "addons"];
+const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status", "tasks", "apps", "import", "addons"];
 /** What the More menu (phones) lists: the core's, and every extra's */
 export const more = () => [...CORE_MORE, ...extraNav().map(n => n[0])];
 
@@ -51,16 +52,16 @@ export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner 
 export const MERGES: [k: "menu.merge_files" | "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
   ["menu.merge_files", "Browse", "folder", ["browse", "shared", "offline"]],
   ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map", "people", "albums"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup"]],
-  ["menu.merge_history", "History", "history", ["history", "trash"]], ["menu.merge_system", "System", "status", ["status", "apps", "analytics"]],
+  ["menu.merge_history", "History", "history", ["history", "trash"]], ["menu.merge_system", "System", "status", ["status", "tasks", "apps", "analytics"]],
   ["menu.merge_review", "Review", "review", ["review", "rules"]]];
 export const MERGE_TAB: Record<string, string> = { browse: "Browse", shared: "Shared", offline: "Offline", photos: "Photos", videos: "Videos", map: "Map", people: "People", albums: "Albums", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
-  history: "History", trash: "Trash", status: "Status", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules" };
+  history: "History", trash: "Trash", status: "Status", tasks: "Tasks", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules" };
 
 export const GROUPS = ["Main", "Library", "Organize", "System", "Add-ons"];
 const GROUP_OF: Record<string, string> = { home: "Main", search: "Main", ask: "Main", browse: "Main", scan: "Main", photos: "Library", videos: "Library", map: "Library",
   people: "Library", albums: "Library", shared: "Library", offline: "Library",
   music: "Library", deadlines: "Organize", review: "Organize", dupes: "Organize", similar: "Organize", rules: "Organize", history: "Organize", trash: "Organize",
-  analytics: "System", status: "System", apps: "System", addons: "System" };
+  analytics: "System", status: "System", tasks: "System", apps: "System", addons: "System" };
 /** The group a menu item is in (its own choice, or the usual one) */
 export const groupOf = (r: string) => { const g = pref("menu.group_of")[r]; return g && GROUPS.includes(g) ? g : GROUP_OF[r] ?? (pref("addons.group") ? "Add-ons" : "Organize"); };
 
@@ -133,7 +134,7 @@ export async function renderSideFoot() {
     return;
   }
   const d = await api<Sidebar>("/api/sidebar").catch(() => null);
-  if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`; return; }
+  if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfcard">${tasksRowHTML()}</div><div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`; return; }
   if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
   const b = d.backup, bad = b.state === "off" || b.state === "failed";
   const ago = b.day ? (() => { const h = (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 36e5;
@@ -144,6 +145,7 @@ export async function renderSideFoot() {
       ${d.disk ? `<a class="sfdisk" href="#/analytics"><b>Storage space</b><span>${fmtBytes(d.disk.used)} of ${fmtBytes(d.disk.total)} used</span>
         <span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></a>` : ""}
       <a class="sfbk ${bad || stale ? "warn" : ""}" href="#/status">${icon(bad || stale ? "cloudoff" : "cloud")}<span>${esc(b.label)}${ago ? ` <span class="muted">${ago}</span>` : ""}</span>${bad ? '<span class="sfgo">Set up ›</span>' : ""}</a>
+      ${tasksRowHTML()}
     </div>` : ""}
     <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`;
 }
@@ -233,7 +235,7 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   onPrefsChange(() => guard(() => fn(params, rest)));
   await guard(() => fn(params, rest));

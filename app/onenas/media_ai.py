@@ -16,7 +16,7 @@ import tempfile
 
 import requests
 
-from . import config, db, extract
+from . import config, db, extract, tasks
 from .connectors import immich
 
 log = logging.getLogger("onenas.media_ai")
@@ -70,11 +70,14 @@ def transcribe_file(path, url=None, model=None, key=None, max_min=None):
     return (text or "").strip()
 
 
+def kinds() -> list[str]:
+    return ["audio"] + (["video"] if config.TRANSCRIBE_SCOPE == "audio+video" else [])
+
+
 def _candidates(conn):
-    kinds = ["audio"] + (["video"] if config.TRANSCRIBE_SCOPE == "audio+video" else [])
     return conn.execute(
         "SELECT id, path, kind, meta FROM items WHERE status='done' AND transcript_state IS NULL "
-        "AND kind = ANY(%s) ORDER BY mtime DESC NULLS LAST LIMIT 20", (kinds,)).fetchall()
+        "AND kind = ANY(%s) ORDER BY mtime DESC NULLS LAST LIMIT 20", (kinds(),)).fetchall()
 
 
 def transcribe_next(conn):
@@ -89,6 +92,7 @@ def transcribe_next(conn):
         if it["kind"] == "video" and extract.in_photo_folder(it["path"]):
             conn.execute("UPDATE items SET transcript_state='skipped' WHERE id=%s", (it["id"],))   # family videos (Immich)
             continue
+        tasks.note(it["path"])
         try:
             text = transcribe_file(os.path.join(config.DATA_ROOT, it["path"]))
         except TranscribeError as e:

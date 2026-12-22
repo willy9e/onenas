@@ -333,7 +333,10 @@ def start(request: Request, body: dict = Body(...)):
     def go():
         try:
             with db.connect() as c:
-                run(c, srcs)
+                from . import tasks
+                with tasks.running("import", ", ".join(srcs)):
+                    run(c, srcs)
+                tasks.done("import", 1)
         finally:
             _lock.release()
     threading.Thread(target=go, daemon=True).start()

@@ -1,0 +1,413 @@
+"""What OneNAS is doing right now, what's waiting its turn, and the CPU and memory it uses.
+
+Each process that works in the background (worker, intake, web) says what it's on: running() around
+a job, note() with the file it's at, done() with how many it finished. A small thread per process
+(start()) writes that to the state table, with the container's own CPU and memory, every 5 seconds
+while there's work and every 30 when there isn't. The Tasks page and the sidebar read it (/api/tasks,
+/api/tasks/now); how much is waiting is counted from the files themselves, so it's always true.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator
+
+from fastapi import APIRouter, HTTPException
+
+from . import accounts, config, db, memo
+
+log = logging.getLogger("onenas.tasks")
+router = APIRouter()
+
+PROCESSES = ("worker", "intake", "web")
+RECENT = 20              # a job that did something this many seconds ago still counts as being worked on
+STALE = 75               # no word from a process for this long: it isn't running (or is stuck)
+STATE_DIR = os.environ.get("STATE_DIR", "/state")
+
+# key -> (name shown, icon, what it does, needs the AI)
+TASKS: dict[str, tuple[str, str, str, bool]] = {
+    "update": ("Updating OneNAS", "repeat", "Downloading and starting the new version", False),
+    "backup": ("Backing up", "cloud", "OneNAS's database and settings, nightly", False),
+    "scan": ("Looking for new files", "folder", "Checks every folder for files added, changed or removed", False),
+    "read": ("Reading files", "file", "Text, dates and details from new and changed files (with OCR for scans)", False),
+    "ai": ("Tagging and filing", "ask", "The AI writes each file's summary, category and tags, and suggests a folder", True),
+    "inbox": ("Inbox", "camera", "New scans and files dropped in the inbox", False),
+    "mail": ("Email", "bell", "Attachments from the connected mailbox", False),
+    "ocr": ("Making PDFs searchable", "search", "PDFs you asked to make searchable", False),
+    "faces": ("Finding faces", "users", "Looks for people in photos, for the People page", False),
+    "thumbs": ("Making thumbnails", "photo", "Ahead of time, so folders and photos open with their pictures ready", False),
+    "photo_text": ("Reading text in photos", "eye", "Signs, receipts and labels, so search finds them", False),
+    "similar": ("Comparing photos", "similar", "Fingerprints for Similar photos", False),
+    "sensitive": ("Checking for sensitive photos", "shield", "So they can be blurred or hidden", True),
+    "transcribe": ("Transcribing recordings", "music", "Speech in audio and video, so search finds it", False),
+    "captions": ("Describing Immich photos", "photo", "So you can search photos by what's in them", True),
+    "versions": ("Keeping earlier versions", "history", "A copy of each document when it changes", False),
+    "verify": ("Bit-rot check", "shield", "Re-reads stored files to catch damage", False),
+    "import": ("Importing", "upload", "A Google Takeout or iCloud export", False),
+    "cloud": ("Copying from cloud drives", "cloud", "Connected cloud drives, onto the NAS", False),
+    "offsite": ("Off-site backup", "cloud", "Sends the newest backup and your chosen folders away from home", False),
+    "measure": ("Measuring the NAS", "chart", "Sizes of every folder, for Analytics (daily)", False),
+    "small": ("Small jobs", "more", "Search words, dates in documents, tidier names, and add-ons", False),
+}
+
+_lock = threading.Lock()
+_now: dict[str, dict[str, Any]] = {}         # jobs running in this process: key -> {since, detail, thread}
+_did: dict[str, float] = {}                  # key -> when it last finished something
+_last_detail: dict[str, str] = {}
+_counts: dict[str, int] = {}                 # finished since the last write
+_paused = threading.Event()
+_local = threading.local()
+_started = False
+
+
+# ---------------------------------------------------------------- what a job calls
+@contextmanager
+def running(key: str, detail: str = "") -> Iterator[None]:
+    before = getattr(_local, "key", None)
+    _local.key = key
+    with _lock:
+        _now[key] = {"since": time.time(), "detail": detail}
+    try:
+        yield
+    finally:
+        _local.key = before
+        with _lock:
+            _now.pop(key, None)
+
+
+def note(detail: str) -> None:
+    """The file the job on this thread is at."""
+    key = getattr(_local, "key", None)
+    if key:
+        with _lock:
+            if key in _now:
+                _now[key]["detail"] = detail
+            _last_detail[key] = detail
+
+
+def done(key: str, n: int) -> None:
+    if n > 0:
+        with _lock:
+            _counts[key] = _counts.get(key, 0) + n
+            _did[key] = time.time()
+
+
+def run(key: str, fn: Callable[..., Any], *args: Any) -> int:
+    """Run one batch of a job, counted and shown while it runs. Returns how many it did."""
+    with running(key):
+        n = int(fn(*args) or 0)
+    done(key, n)
+    return n
+
+
+@contextmanager
+def holding() -> Iterator[None]:
+    """The heavy jobs are waiting because someone is using OneNAS (background.wait_while_busy)."""
+    _paused.set()
+    try:
+        yield
+    finally:
+        _paused.clear()
+
+
+# ---------------------------------------------------------------- CPU and memory of this container
+def _read(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
+def _cpu_seconds() -> float | None:
+    """CPU time this container has used, its helpers (LibreOffice, ffmpeg) included."""
+    try:
+        for line in _read("/sys/fs/cgroup/cpu.stat").splitlines():
+            if line.startswith("usage_usec"):
+                return int(line.split()[1]) / 1e6
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return int(_read("/sys/fs/cgroup/cpuacct/cpuacct.usage")) / 1e9
+    except (OSError, ValueError):
+        return None
+
+
+def _mem_bytes() -> int | None:
+    """Memory in use, without the file cache the system can take back (as `docker stats` counts it)."""
+    for used, stat, field in (("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat", "inactive_file"),
+                              ("/sys/fs/cgroup/memory/memory.usage_in_bytes", "/sys/fs/cgroup/memory/memory.stat", "total_inactive_file")):
+        try:
+            cache = next((int(x.split()[1]) for x in _read(stat).splitlines() if x.split()[0] == field), 0)
+            return max(0, int(_read(used)) - cache)
+        except (OSError, ValueError, IndexError):
+            continue
+    return None
+
+
+def _mem_total() -> int | None:
+    try:
+        return int(next(x for x in _read("/proc/meminfo").splitlines() if x.startswith("MemTotal")).split()[1]) * 1024
+    except (OSError, ValueError, StopIteration):
+        return None
+
+
+# ---------------------------------------------------------------- the reporting thread
+def snapshot() -> dict[str, Any]:
+    t = time.time()
+    with _lock:
+        jobs = [{"key": k, "since": v["since"], "detail": v["detail"], "active": True} for k, v in _now.items()]
+        have = set(_now)
+        jobs += [{"key": k, "since": at, "detail": _last_detail.get(k, ""), "active": False}
+                 for k, at in _did.items() if k not in have and t - at < RECENT]
+    return {"at": t, "jobs": jobs, "paused": _paused.is_set()}
+
+
+def flush(conn) -> None:
+    """Add what's been finished to this ten minutes' counts."""
+    with _lock:
+        counts = dict(_counts)
+        _counts.clear()
+    for k, n in counts.items():
+        conn.execute("""INSERT INTO task_counts (key, slot, n) VALUES (%s, date_bin('10 minutes', now(), 'epoch'::timestamptz), %s)
+                        ON CONFLICT (key, slot) DO UPDATE SET n = task_counts.n + EXCLUDED.n, at = now()""", (k, n))
+
+
+def start(process: str) -> None:
+    global _started
+    if _started:
+        return
+    _started = True
+
+    def loop() -> None:
+        cpu, at, wrote, had, pruned = _cpu_seconds(), time.time(), 0.0, True, 0.0
+        while True:
+            time.sleep(5)
+            try:
+                snap = snapshot()
+                busy = bool(snap["jobs"])
+                if not busy and not had and time.time() - wrote < 30:
+                    continue
+                c2, t2 = _cpu_seconds(), time.time()
+                snap["cpu"] = round(max(0.0, c2 - cpu) / max(0.1, t2 - at) * 100, 1) if c2 is not None and cpu is not None else None
+                snap["mem"] = _mem_bytes()
+                cpu, at = c2, t2
+                with db.connect() as c:
+                    db.set_state(c, f"tasks:{process}", json.dumps(snap))
+                    flush(c)
+                    if t2 - pruned > 3600:
+                        c.execute("DELETE FROM task_counts WHERE slot < now() - interval '8 days'")
+                        pruned = t2
+                wrote, had = t2, busy
+            except Exception as e:
+                log.info("couldn't report tasks: %s", e)
+    threading.Thread(target=loop, name="tasks", daemon=True).start()
+
+
+# ---------------------------------------------------------------- reading it back
+def _json(raw: str | None) -> dict[str, Any]:
+    try:
+        v = json.loads(raw or "null")
+        return v if isinstance(v, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _file(name: str) -> dict[str, Any]:
+    try:
+        return _json(_read(os.path.join(STATE_DIR, name)))
+    except OSError:
+        return {}
+
+
+def _processes(conn) -> dict[str, dict[str, Any]]:
+    rows = {r["key"][6:]: _json(r["value"]) for r in conn.execute("SELECT key, value FROM state WHERE key LIKE 'tasks:%%'")}
+    return {p: rows[p] for p in PROCESSES if rows.get(p)}
+
+
+def _jobs(conn, procs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """What's being worked on, from every process and from the services that keep their own status."""
+    t = time.time()
+    out: dict[str, dict[str, Any]] = {}
+    for p in procs.values():
+        if t - float(p.get("at") or 0) > STALE:
+            continue
+        for j in p.get("jobs") or []:
+            if j.get("key") in TASKS:
+                out[j["key"]] = {"key": j["key"], "detail": str(j.get("detail") or ""), "active": bool(j.get("active"))}
+    bk = _file("backup-status.json")
+    if bk.get("state") == "running":
+        out["backup"] = {"key": "backup", "detail": str(bk.get("message") or ""), "active": True}
+    up = _file("update-status.json")
+    if up.get("state") == "running":
+        out["update"] = {"key": "update", "detail": str(up.get("message") or ""), "active": True}
+    order = list(TASKS)
+    return sorted(out.values(), key=lambda j: (not j["active"], order.index(j["key"])))
+
+
+def _containers(procs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """OneNAS's containers with their CPU (percent of one core) and memory (bytes): live for the ones
+    that report themselves, up to a minute old for the rest (from the updater, as on Apps)."""
+    from . import apps
+    rows = apps.listing()["apps"]
+    project = next((a["project"] for a in rows if a["service"] == "worker" and "onenas" in a["image"]), "")
+    t = time.time()
+    label = {"web": "Pages", "worker": "Background work", "intake": "Inbox, email and scans", "db": "Database", "tika": "Document reader (Tika)",
+             "backup": "Backups", "health": "Drive health", "updater": "Updater", "docedit": "Document editor"}
+    out: dict[str, dict[str, Any]] = {}
+    for a in rows:
+        if project and a["project"] == project and a["service"] and a["state"] == "running":
+            out[a["service"]] = {"name": label.get(a["service"], a["service"]), "cpu": a["cpu"], "mem": _bytes(a["mem"]), "live": False}
+    for p, s in procs.items():
+        if t - float(s.get("at") or 0) <= STALE and (s.get("cpu") is not None or s.get("mem") is not None):
+            out[p] = {"name": label[p], "cpu": s.get("cpu"), "mem": s.get("mem"), "live": True}
+    return sorted(out.values(), key=lambda x: -(x["mem"] or 0))
+
+
+def _bytes(s: str | None) -> int | None:
+    """Docker's "512.3MiB" as bytes."""
+    import re
+    m = re.match(r"([\d.]+)\s*([KMGT]?)i?B", s or "", re.I)
+    return int(float(m.group(1)) * 1024 ** " KMGT".index(m.group(2).upper() or " ")) if m else None
+
+
+def _usage(boxes: list[dict[str, Any]]) -> dict[str, Any]:
+    cores = os.cpu_count() or 1
+    cpu = [b["cpu"] for b in boxes if b["cpu"] is not None]
+    mem = [b["mem"] for b in boxes if b["mem"] is not None]
+    return {"cpu": round(min(100.0, sum(cpu) / cores), 1) if cpu else None, "mem": sum(mem) if mem else None,
+            "mem_total": _mem_total(), "cores": cores}
+
+
+def _waiting(conn) -> dict[str, int]:
+    """How many files each job still has ahead of it: the same conditions the jobs pick their work by."""
+    from . import faces, media_ai, photo_text, sensitive, similar, thumbs
+    on = {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": config.SENSITIVE_CHECK,
+          "transcribe": media_ai.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0}
+    lo = int(db.get_state(conn, "thumbs_ahead_low") or 0)
+    top = db.get_state(conn, "thumbs_ahead_top")
+    r = conn.execute("""
+        SELECT count(*) FILTER (WHERE status = 'new') AS read, count(*) FILTER (WHERE status = 'extracted') AS ai,
+               count(*) FILTER (WHERE ocr_state = 'queued') AS ocr,
+               count(*) FILTER (WHERE kind = 'image' AND NOT faces_checked) AS faces,
+               count(*) FILTER (WHERE kind = 'image' AND phash IS NULL AND ext = ANY(%s)) AS similar,
+               count(*) FILTER (WHERE kind = 'image' AND status = 'done' AND NOT photo_text_checked AND lower(ext) = ANY(%s)
+                                AND size <= %s AND coalesce(text_content, '') = '') AS photo_text,
+               count(*) FILTER (WHERE kind IN ('image', 'video') AND sensitive IS NULL AND status IN ('done', 'extracted')
+                                AND lower(ext) = ANY(%s) AND size <= %s) AS sensitive,
+               count(*) FILTER (WHERE status = 'done' AND transcript_state IS NULL AND kind = ANY(%s)) AS transcribe,
+               count(*) FILTER (WHERE ext = ANY(%s) AND status <> 'error' AND (id < %s OR id > %s)) AS thumbs,
+               count(*) FILTER (WHERE status = 'done' AND hash IS NOT NULL AND size > 0
+                                AND coalesce(verified_at, added_at, '2000-01-01') < now() - make_interval(days => %s)) AS verify,
+               count(*) FILTER (WHERE status = 'error') AS errors
+        FROM items""", (list(similar.EXTS), list(photo_text.EXTS), photo_text.MAX_BYTES, list(sensitive.IMAGE_EXTS + sensitive.VIDEO_EXTS),
+                        sensitive.MAX_BYTES, media_ai.kinds(), thumbs.thumb_exts(), lo if top is not None else 2**62, int(top or 0),
+                        max(1, config.INTEGRITY_DAYS))).fetchone()
+    return {k: int(v) for k, v in r.items() if on.get(k, True)}
+
+
+def _owner() -> None:
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can see this")
+
+
+@router.get("/api/tasks/now")
+def now():
+    """For the sidebar: the job being worked on, and OneNAS's CPU and memory. Cheap; asked often."""
+    _owner()
+    with db.connect() as c:
+        procs = _processes(c)
+        jobs = _jobs(c, procs)
+        left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=30) if jobs else {}
+    for j in jobs:
+        j.update(name=TASKS[j["key"]][0], icon=TASKS[j["key"]][1], left=left.get(j["key"]))
+    return {"jobs": jobs, **_usage(_containers(procs))}
+
+
+@router.get("/api/tasks")
+def all_tasks():
+    """The Tasks page: everything running, waiting (and why), and finished lately."""
+    _owner()
+    from . import backups, background, importer, offsite
+    with db.connect() as c:
+        procs = _processes(c)
+        jobs = {j["key"]: j for j in _jobs(c, procs)}
+        left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=10)
+        ai_down = db.get_state(c, "ollama_ok") == "0"
+        in_use = background.busy(c)
+        done_rows = {r["key"]: r for r in c.execute(
+            """SELECT key, max(at) AS at, coalesce(sum(n) FILTER (WHERE slot > now() - interval '70 minutes'), 0)::bigint AS hour,
+                      coalesce(sum(n) FILTER (WHERE slot > now() - interval '1 day'), 0)::bigint AS day FROM task_counts GROUP BY key""")}
+        last_scan = db.get_state(c, "last_scan")
+        imp = importer.status(c) or {}
+        off = _json(db.get_state(c, "offsite_status"))
+        off_on = offsite.configured()
+    t = time.time()
+    worker_at = float((procs.get("worker") or {}).get("at") or 0)
+    bk = backups.info()
+    rows = []
+    for key, (name, ic, what, needs_ai) in TASKS.items():
+        d, j = done_rows.get(key), jobs.get(key)
+        n = left.get(key)
+        r: dict[str, Any] = {"key": key, "name": name, "icon": ic, "what": what, "left": n, "detail": j["detail"] if j else "",
+                             "hour": int(d["hour"]) if d else 0, "day": int(d["day"]) if d else 0,
+                             "last": d["at"].isoformat() if d else None, "why": "", "progress": None}
+        if j:
+            r["state"] = "running"
+        elif n:
+            r["state"] = "waiting"
+            r["why"] = ("The AI isn't answering, so this waits until it's back" if needs_ai and ai_down else
+                        "Waits while someone is using OneNAS" if in_use and key in HEAVY else "Next in line")
+        else:
+            r["state"] = "idle"
+        if key == "scan":
+            r["last"] = last_scan or r["last"]
+            r["why"] = f"Every {config.SCAN_INTERVAL_MIN} minutes"
+        elif key == "backup":
+            f = bk["files"][0] if bk["files"] else None
+            r["last"] = f"{f['day']}T{f['time']}" if f else None
+            if (bk["status"] or {}).get("state") == "failed":
+                r["state"], r["why"] = "failed", str((bk["status"] or {}).get("message") or "The last backup failed")
+            elif r["state"] == "idle":
+                r["why"] = f"Every night at {bk['hour']}:00" if bk["online"] else "The backup service isn't running"
+        elif key == "import" and imp.get("total"):
+            r["progress"] = [int(imp.get("done") or 0), int(imp["total"])]
+        elif key == "offsite":
+            if not off_on:
+                r["state"] = "off"
+            elif off.get("state") == "failed" and r["state"] == "idle":
+                r["state"], r["why"] = "failed", str(off.get("message") or "")
+        elif key in SWITCHED and not SWITCHED[key]() and r["state"] == "idle":
+            r["state"] = "off"
+        # time left at the last hour's pace (only when it's been going a while, or it's a guess)
+        r["eta"] = int(n / d["hour"] * 3600) if n and d and d["hour"] >= 20 and not (needs_ai and ai_down) else None
+        rows.append(r)
+    boxes = _containers(procs)
+    return {"tasks": rows, "errors": left.get("errors", 0), "ai_ok": not ai_down, "in_use": in_use,
+            "worker_ok": t - worker_at < STALE * 2, "containers": boxes, **_usage(boxes)}
+
+
+HEAVY = ("transcribe", "thumbs", "faces", "captions", "sensitive")     # background.wait_while_busy comes before these
+
+
+def _faces_on() -> bool:
+    from . import faces
+    return bool(faces.available() and config.FACES)
+
+
+def _transcribe_on() -> bool:
+    from . import media_ai
+    return media_ai.transcribe_enabled()
+
+
+def _captions_on() -> bool:
+    from .connectors import immich
+    return bool(config.PHOTO_CAPTIONS and immich.enabled())
+
+
+SWITCHED: dict[str, Callable[[], bool]] = {
+    "faces": _faces_on, "transcribe": _transcribe_on, "captions": _captions_on, "photo_text": lambda: bool(config.PHOTO_TEXT),
+    "sensitive": lambda: bool(config.SENSITIVE_CHECK), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
+    "versions": lambda: bool(config.VERSIONS), "measure": lambda: bool(config.VOLUME_SCAN),
+}

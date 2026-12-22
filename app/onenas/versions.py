@@ -128,7 +128,8 @@ def start(every=120):
             try:
                 with db.connect() as c:
                     config.refresh(c)
-                    n = run_batch(c)
+                    from . import tasks
+                    n = tasks.run("versions", run_batch, c)
                     if time.time() - last_collect > 24 * 3600:
                         prune(c)
                         collect(c)

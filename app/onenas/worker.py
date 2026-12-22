@@ -24,6 +24,7 @@ from . import (
     scanner,
     similar,
     spell,
+    tasks,
     tidy,
     updates,
 )
@@ -44,7 +45,9 @@ def analytics_loop():
             asked = db.get_state(conn, "analytics_requested") == "1"
             if asked or (config.VOLUME_SCAN and time.time() - last > 24 * 3600):
                 db.set_state(conn, "analytics_requested", "0")
-                analytics.scan_volume(conn)
+                with tasks.running("measure"):
+                    analytics.scan_volume(conn)
+                tasks.done("measure", 1)
                 last = time.time()
         except Exception as e:
             log.exception("volume scan failed: %s", e)
@@ -71,26 +74,26 @@ def connections_loop():
             if time.time() >= next_notify:
                 next_notify = time.time() + 300
                 notify.run(conn)
-            worked += min(1, spell.index_words(conn))
-            worked += min(1, expiry.backfill(conn))
-            worked += min(1, tidy.backfill(conn))
+            worked += min(1, tasks.run("small", spell.index_words, conn))
+            worked += min(1, tasks.run("small", expiry.backfill, conn))
+            worked += min(1, tasks.run("small", tidy.backfill, conn))
             if time.time() >= next_drives:
                 next_drives = time.time() + 3600
                 health.record(conn)                  # each drive's readings, day by day
-            worked += photo_text.next_batch(conn)
-            worked += min(1, similar.compute_batch(conn))
-            worked += sum(min(1, n or 0) for n in extras.call_all("worker", conn))
+            worked += tasks.run("photo_text", photo_text.next_batch, conn)
+            worked += min(1, tasks.run("similar", similar.compute_batch, conn))
+            worked += min(1, tasks.run("small", lambda: sum(n or 0 for n in extras.call_all("worker", conn))))
             try:
                 notify.weekly(conn)
             except Exception as e:
                 log.info("weekly email not sent: %s", e)
             background.wait_while_busy(conn)     # the heavy ones below wait while someone's using the page
-            worked += media_ai.transcribe_next(conn)
-            worked += min(1, background.thumbs_ahead(conn))
-            worked += min(1, faces.next_batch(conn))
+            worked += tasks.run("transcribe", media_ai.transcribe_next, conn)
+            worked += min(1, tasks.run("thumbs", background.thumbs_ahead, conn))
+            worked += min(1, tasks.run("faces", faces.next_batch, conn))
             if db.get_state(conn, "ollama_ok") != "0":
-                worked += media_ai.captions_next(conn)
-                worked += sensitive.next_batch(conn)
+                worked += tasks.run("captions", media_ai.captions_next, conn)
+                worked += tasks.run("sensitive", sensitive.next_batch, conn)
         except Exception as e:
             log.exception("connections loop: %s", e)
             try:
@@ -118,6 +121,7 @@ def main():
         scanner.reread_new_images(conn)
     except Exception as e:
         log.warning("couldn't clear app libraries from the index: %s", e)
+    tasks.start("worker")                 # what's being worked on, for the Tasks page
     threading.Thread(target=analytics_loop, name="analytics", daemon=True).start()
     threading.Thread(target=connections_loop, name="connections", daemon=True).start()
     threading.Thread(target=integrity.loop, name="integrity", daemon=True).start()
@@ -133,7 +137,9 @@ def main():
             if requested or time.time() - last_scan > config.SCAN_INTERVAL_MIN * 60:
                 db.set_state(conn, "scan_requested", "0")
                 db.set_state(conn, "scan_running", "1")
-                scanner.scan(conn)
+                with tasks.running("scan"):
+                    scanner.scan(conn)
+                tasks.done("scan", 1)
                 try:
                     changes.watch(conn)              # lots changed at once: ransomware, a bad sync
                 except Exception as e:
@@ -152,11 +158,11 @@ def main():
                 except Exception as e:
                     log.info("update check failed: %s", e)
 
-            worked = extract.process_batch(conn)
+            worked = tasks.run("read", extract.process_batch, conn)
 
             if time.time() >= ollama_retry_at:
                 try:
-                    worked += ai.process_batch(conn, folders, limit=5)
+                    worked += tasks.run("ai", ai.process_batch, conn, folders, 5)
                     db.set_state(conn, "ollama_ok", "1")
                 except ai.OllamaDown as e:
                     log.warning("Ollama unreachable (%s); retrying in 5 min", e)

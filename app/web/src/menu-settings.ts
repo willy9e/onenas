@@ -72,7 +72,7 @@ export function menuHTML() {
     ${F({ k: "menu.badge_due", label: "Coming up's count", opts: [["month", "Due in the next 30 days"], ["week", "Due in the next 7 days"], ["overdue", "Overdue only"], ["off", "No count"]] })}
     <h3>Sidebar</h3>
     ${F({ k: "menu.saved", label: "Saved searches", opts: [["show", "Under the menu"], ["top", "Above the menu"], ["hide", "Hidden"]] })}
-    ${F({ k: "menu.foot", label: "Storage and backup card at the bottom", opts: yes("Show it", "Just the status line") })}
+    ${F({ k: "menu.foot", label: "Storage and backup card at the bottom", opts: yes("Show it", "Just what's running and the status line") })}
     ${F({ k: "menu.compact", label: "Sidebar width", opts: yes("Icons only (names when you point at one)", "Icons and names") })}`;
 }
 

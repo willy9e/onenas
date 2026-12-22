@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 
-from . import config
+from . import config, tasks
 
 log = logging.getLogger("onenas.photo_text")
 EXTS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif")      # what Tesseract reads itself
@@ -55,6 +55,7 @@ def next_batch(conn, limit: int = 4) -> int:
                            AND lower(ext) = ANY(%s) AND size <= %s AND coalesce(text_content, '') = '' ORDER BY id DESC LIMIT %s""",
                         (list(EXTS), MAX_BYTES, limit)).fetchall()
     for r in rows:
+        tasks.note(r["path"])
         text = ""
         full = os.path.join(config.DATA_ROOT, r["path"])
         if os.path.isfile(full):
