@@ -140,6 +140,12 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "music.recordings", label: "Recordings and voice memos", opts: yes("Count them as music", "Keep them out") },
     { k: "music.resume", label: "When you come back", opts: yes("Pick up where you stopped", "Start fresh") },
   ]],
+  ["library", "Library", [
+    { k: "library.tab", label: "Open on", opts: [["home", "What you're in the middle of, and what's new"], ["movies", "Movies"], ["shows", "TV shows"], ["books", "Books"], ["audiobooks", "Audiobooks"]] },
+    { k: "library.sort", label: "Sort by", opts: [["title", "Title"], ["added", "Newest here"], ["year", "Year"]] },
+    { k: "library.next", label: "When an episode ends", opts: yes("Play the next one", "Stop") },
+    { k: "library.subs", label: "Subtitles", opts: yes("On, when a video has them", "Off until I pick some") },
+  ]],
   ["due", "Coming up", [
     { k: "due.days", label: "Show the next", unit: "days" },
     { k: "due.view", label: "Show as", opts: [["list", "A list"], ["calendar", "A calendar"]] },
@@ -188,7 +194,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
 
 /** Which section a page's options are in */
 export const PAGE_SECTION: Record<string, string> = { home: "home", search: "search", ask: "ask", browse: "browse", scan: "scan", photos: "photos", videos: "photos",
-  map: "map", music: "music", deadlines: "due", review: "review", rules: "review", dupes: "dupes", similar: "dupes", cleanup: "dupes", history: "history", trash: "history",
+  map: "map", music: "music", library: "library", deadlines: "due", review: "review", rules: "review", dupes: "dupes", similar: "dupes", cleanup: "dupes", history: "history", trash: "history",
   analytics: "analytics", status: "status", apps: "apps" };
 
 export function fieldHTML(f: Field) {

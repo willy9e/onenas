@@ -1,0 +1,242 @@
+"""Moving OneNAS to a new NAS, and restoring a backup.
+
+On the old NAS you download one file: the newest backup. It has everything OneNAS knows (tags,
+albums, people, accounts, settings, reminders, history), but not your files, which you copy across
+yourself with the folders kept as they are. On the new NAS you give OneNAS that file. The backup
+container restores it next to the empty database and then swaps the two (backup/backup.sh restore),
+so a file that doesn't restore changes nothing.
+
+After that OneNAS waits (move_waiting). It compares the restored index with what's on this NAS,
+folder by folder, and lets you say where a folder is now if it's somewhere else. Only when you say
+the files are here does it scan again: a scan before that would forget every file it can't find,
+with its tags, and the off-site copy would clear out what's there.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import secrets
+import shutil
+import threading
+import time
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+
+from . import accounts, activity, backups, changes, config, db, files, organize
+
+log = logging.getLogger("onenas.movein")
+router = APIRouter()
+_tickets: dict[str, tuple[str, float]] = {}
+SAMPLE = 60
+
+
+def _p(name: str) -> str:
+    return os.path.join(backups.STATE_DIR, name)
+
+
+def _owner(request: Request | None = None, password: str | None = None) -> None:
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can do that")
+    if request is not None:
+        from . import setup
+        setup._need_password(request, password)
+
+
+def waiting(conn) -> bool:
+    return db.get_state(conn, "move_waiting") == "1"
+
+
+def status() -> dict[str, Any] | None:
+    try:
+        with open(_p("restore-status.json")) as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _finish() -> None:
+    """The database has just changed under us: bring its tables up to this version, load its settings."""
+    st = status()
+    if not st or st.get("state") != "swapped":
+        return
+    db.init()
+    with db.connect() as c:
+        config.invalidate()
+        config.refresh(c, max_age=0)
+    st["state"] = "done"
+    tmp = _p("restore-status.json.tmp2")
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, _p("restore-status.json"))
+    log.info("restored: %s", st.get("message"))
+
+
+def start() -> None:
+    def loop() -> None:
+        while True:
+            try:
+                _finish()
+            except Exception as e:
+                log.warning("finishing the restore: %s", e)
+            time.sleep(4)
+    threading.Thread(target=loop, name="movein", daemon=True).start()
+
+
+# ---------------------------------------------------------------- leaving: one file to take along
+@router.post("/api/move/ticket")
+def ticket(request: Request, body: dict = Body(...)):
+    """A one-time address for downloading a backup (it holds every account and setting, so it asks for your password)."""
+    _owner(request, body.get("password"))
+    have = backups.listing()
+    if not have:
+        raise HTTPException(409, "There's no backup yet. Press Back up now first, and wait until it's done.")
+    name = str(body.get("file") or have[0]["file"])
+    if name not in {b["file"] for b in have}:
+        raise HTTPException(404, "That backup isn't there any more")
+    t = secrets.token_urlsafe(24)
+    now = time.time()
+    for k in [k for k, (_, at) in _tickets.items() if now - at > 600]:
+        _tickets.pop(k, None)
+    _tickets[t] = (name, now)
+    activity.log("security", f"Downloaded the backup {name}", request)
+    return {"url": f"/api/move/file?ticket={t}", "file": name}
+
+
+@router.get("/api/move/file")
+def file(ticket: str = Query(..., max_length=80)):
+    _owner()
+    name, at = _tickets.pop(ticket, ("", 0.0))
+    if not name or time.time() - at > 600:
+        raise HTTPException(404, "That download link has been used. Press the button again.")
+    return FileResponse(os.path.join(backups.BACKUP_DIR, name), filename=name, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- arriving
+def _folders(conn) -> list[dict[str, Any]]:
+    """Each top folder in the index: how many files, and how many of a sample are on this NAS."""
+    out = []
+    for r in conn.execute("""SELECT CASE WHEN position('/' in path) > 0 THEN split_part(path, '/', 1) ELSE '' END AS folder, count(*) AS n
+                             FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 100""").fetchall():
+        w, p = ("path LIKE %s", files._like(r["folder"]) + "/%") if r["folder"] else ("position('/' in path) = 0 AND %s = ''", "")
+        got = conn.execute(f"SELECT path FROM items WHERE {w} ORDER BY md5(id::text) LIMIT {SAMPLE}", (p,)).fetchall()
+        here = sum(os.path.isfile(os.path.join(config.DATA_ROOT, g["path"])) for g in got)
+        out.append({"folder": r["folder"], "files": r["n"], "found": round(100 * here / max(1, len(got)))})
+    return out
+
+
+@router.get("/api/move")
+def info():
+    _owner()
+    bk = backups.info()
+    with db.connect() as c:
+        w = waiting(c)
+        fs = _folders(c) if w else []
+    total = sum(f["files"] for f in fs)
+    here = []
+    if w:
+        try:
+            here = sorted(d for d in os.listdir(config.DATA_ROOT) if not d.startswith((".", "@", "#")) and os.path.isdir(os.path.join(config.DATA_ROOT, d)))[:200]
+        except OSError:
+            pass
+    return {"online": bk["online"], "backups": bk["files"], "status": status(), "waiting": w, "folders": fs,
+            "found": round(sum(f["files"] * f["found"] for f in fs) / total) if total else 0, "here": here,
+            "uploaded": os.path.isfile(_p("restore/upload.dump")), "data_root": config.DATA_ROOT}
+
+
+@router.put("/api/move/upload")
+async def upload(request: Request):
+    """The backup file from the old NAS, as the request's body."""
+    from starlette.concurrency import run_in_threadpool as pool
+    _owner()
+    d = _p("restore")
+    os.makedirs(d, exist_ok=True)
+    room = shutil.disk_usage(d).free - (1 << 30)
+    tmp, size = os.path.join(d, ".upload.part"), 0
+    try:
+        with open(tmp, "wb") as f:
+            os.chmod(tmp, 0o600)
+            async for chunk in request.stream():
+                if not size and not chunk.startswith(b"PGDMP"):
+                    raise HTTPException(400, "That isn't a OneNAS backup. Pick the file named onenas-….dump")
+                size += len(chunk)
+                if size > room:
+                    raise HTTPException(413, "There isn't enough free space on this NAS for that file")
+                await pool(f.write, chunk)
+        if not size:
+            raise HTTPException(400, "Nothing was sent")
+        os.replace(tmp, os.path.join(d, "upload.dump"))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return {"ok": True, "bytes": size}
+
+
+@router.post("/api/move/restore")
+def restore(request: Request, body: dict = Body(...)):
+    """Put a backup in place of what's here: the uploaded one, one from the backup folder, or undo the last restore."""
+    _owner(request, body.get("password"))
+    what = str(body.get("file") or "")
+    bk = backups.info()
+    if not bk["online"]:
+        raise HTTPException(409, "The backup service isn't running on this NAS, and it does the restoring. Run install.sh once to add it.")
+    if what == "upload":
+        if not os.path.isfile(_p("restore/upload.dump")):
+            raise HTTPException(409, "Pick the backup file first")
+    elif what != "undo" and what not in {b["file"] for b in bk["files"]}:
+        raise HTTPException(404, "That backup isn't there any more")
+    if (status() or {}).get("state") == "running":
+        raise HTTPException(409, "A restore is already running")
+    with open(_p("restore-status.json"), "w") as f:
+        json.dump({"state": "running", "message": "Waiting for the backup service", "items": 0}, f)
+    with open(_p("restore-request"), "w") as f:
+        f.write(what)
+    activity.log("security", "Undid a restore" if what == "undo" else "Started restoring a backup", request)
+    return {"ok": True}
+
+
+@router.post("/api/move/folder")
+def folder(request: Request, body: dict = Body(...)):
+    """A folder from the old NAS is somewhere else here: point its files (and their tags) at the new place."""
+    _owner()
+    old, new = (organize.safe_rel(str(body.get(k) or "").strip("/")) for k in ("from", "to"))
+    if not old or not new or old == new:
+        raise HTTPException(400, "Say which folder it was, and where it is now")
+    if not os.path.isdir(os.path.join(config.DATA_ROOT, new)):
+        raise HTTPException(400, f"There's no folder {new} on this NAS")
+    with db.connect() as c:
+        if not waiting(c):
+            raise HTTPException(409, "This is only for right after a restore")
+        with c.transaction():
+            # where both places have the same file, the one that's already right stays
+            c.execute("""DELETE FROM items a USING items b WHERE a.path LIKE %s AND b.path = %s || substr(a.path, %s)""", (files._like(old) + "/%", new, len(old) + 1))
+            files._move_folder_rows(c, old, new)
+        fs = _folders(c)
+    activity.log("move", f"After a restore: {old} is now {new}", request)
+    return {"folders": fs}
+
+
+@router.post("/api/move/ready")
+def ready(request: Request, body: dict = Body(default={})):
+    """The files are here: scan again, and let the off-site copy and clean-ups carry on."""
+    _owner()
+    with db.connect() as c:
+        if waiting(c):
+            fs = _folders(c)
+            total = sum(f["files"] for f in fs)
+            found = sum(f["files"] * f["found"] for f in fs) / total if total else 100
+            if found < 95 and not body.get("anyway"):
+                raise HTTPException(409, f"Only about {found:.0f}% of the files are here so far. Files that aren't here are forgotten, with their tags, once you go on.")
+            db.set_state(c, "move_waiting", None)
+            if (changes.held(c) or {}).get("by") == "move":
+                changes.release(c)
+            db.set_state(c, "scan_requested", "1")
+            # the first look around finds what differs between the two NASes; that isn't news
+            db.set_state(c, "changes_since", None)
+    activity.log("system", "Said the files are here after a restore; scanning again", request)
+    return {"ok": True}
+
+

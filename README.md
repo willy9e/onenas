@@ -251,6 +251,36 @@ hooks it uses, such as dates for Coming up), its browser code (`web/`, built to 
 reaches the core's modules as `@core/...`), and `about.json`. After changing one, run
 `cd app/web && node build.mjs` and `python3 scripts/build_extras.py`; CI checks both are current.
 
+## Library
+
+Movies, TV shows, books and audiobooks get their own page. Files count when they're in a folder named
+`Movies` (or Films), `TV Shows` (TV, Shows, Series), `Books` (Comics) or `Audiobooks`; choose other
+folders in Settings → Rules → Library. `.epub`, `.cbz` and `.m4b` files count anywhere, PDFs only in
+the book folders. Nothing is moved.
+
+- **Names** like `Movie (2010).mkv`, `Show/Season 1/Show S01E02.mkv` and `Author - Title/01.mp3` are
+  understood. `.nfo` files and `poster.jpg` beside a video are used when they're there.
+- **Playing**: MP4 (H.264) and WebM play as they are. An MKV with H.264 video only gets a new wrapper,
+  which is easy on the NAS. Anything else (HEVC in some browsers, AVI, a smaller size) is converted
+  while you watch, on the processor: 1080p needs a reasonably fast NAS, and 4K usually won't keep up.
+- **Subtitles**: `.srt` and `.vtt` files beside the video, and text tracks inside it.
+- **Books**: EPUB, CBZ and PDF open in the reader. MOBI, AZW3 and CBR can only be downloaded. Books with
+  copy protection can't be opened.
+- **Posters**: with a free key from [themoviedb.org](https://www.themoviedb.org/settings/api), movies and
+  shows get posters and descriptions; only the title and year are sent. This product uses the TMDB API
+  but is not endorsed or certified by TMDB.
+
+## Moving to a new NAS
+
+1. On the old NAS: Settings → Backups → Move to a new NAS → Download the backup.
+2. Copy your files to the new NAS, in the same folders, with whatever tool you like.
+3. Install OneNAS on the new NAS. On the first setup page, open "Moving from another NAS?" and choose
+   the file. Sign in with your old password.
+4. OneNAS shows how many of your files it finds, folder by folder; if a folder has another name now, say
+   which. It doesn't scan, or touch the off-site copy, until you say the files are there.
+
+Settings in `.env` (folders, ports, extra drives) belong to each NAS and don't come along.
+
 ## Making it yours
 
 Each account has its own interface options; the owner can set another account's too (Settings →
@@ -458,11 +488,11 @@ The Python is type checked too (`cd app && mypy`, also in CI). The API's routes 
 settings table: after adding a setting in `app/onenas/config.py`, run
 `python app/web/tools/gen_settings.py`. A test fails if you forget.
 
-The map uses
-[Leaflet](https://leafletjs.com) (BSD-2) and Leaflet.markercluster (MIT), bundled in
-`app/onenas/static/vendor`. Map tiles © OpenStreetMap contributors. The
+The map uses [Leaflet](https://leafletjs.com) (BSD-2) and Leaflet.markercluster (MIT), and the video
+player [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0), bundled in `app/onenas/static/vendor`.
+Photo search uses OpenAI's CLIP (MIT), downloaded when you turn it on; its word list is bundled. Map tiles © OpenStreetMap contributors. The
 [Inter](https://rsms.me/inter/) typeface (SIL Open Font License 1.1) is bundled in `app/onenas/static/fonts`.
 
 ## License
 
-[MIT](LICENSE). Bundled Leaflet (BSD-2-Clause), Leaflet.markercluster (MIT) and Inter (OFL-1.1) keep their own licenses.
+[MIT](LICENSE). Bundled Leaflet (BSD-2-Clause), Leaflet.markercluster (MIT), hls.js (Apache-2.0), CLIP's word list (MIT) and Inter (OFL-1.1) keep their own licenses.

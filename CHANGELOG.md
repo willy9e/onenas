@@ -5,6 +5,36 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Library: movies, TV shows, books and audiobooks from the folders you already have (named Movies, TV
+  Shows, Books or Audiobooks, or ones you choose in Settings → Rules → Library). Posters and details
+  come from pictures and .nfo files beside the videos, or from themoviedb.org if you add a free key.
+  Everyone has their own "Carry on" list. The player does subtitles, languages, speed and smaller
+  sizes for slow connections, and goes on to the next episode; videos the browser can't play are
+  converted as you watch. EPUBs, comics (.cbz) and PDFs open in a reader that keeps your place.
+  Audiobooks have chapters, skip buttons, speed and a sleep timer.
+- Search photos by what's in them, like "dog on the beach". Turn it on in Photos: it downloads its
+  model once (about 150 MB) and runs on the NAS; no photo leaves it and no AI server is needed.
+- When lots of files change at once, or get names ransomware uses, OneNAS now also puts the off-site
+  copy, clearing old versions and emptying the Trash on hold until you say it was you.
+- Automations (Review → Automations): when a file arrives that matches, move it, tag it, remind you
+  before it ends, or send an alert. They don't need the AI. Any file can also have its own reminder.
+- Upload links: a link someone without an account can use to put files into one folder. They can't
+  see or change what's there. In Browse, Get files.
+- PDF tools: combine PDFs and pictures, reorder, turn, remove and split pages, sign, type on a page,
+  and black things out. A blacked-out page is saved as a picture, so what was under it is gone.
+- Tasks: pause background work, run it only at night, set each job by itself, and limit how much of
+  the processor it may use.
+- Send from your phone: an iPhone Shortcut in the share menu that sends photos and files here, with a
+  key for each phone that can only add files to one folder.
+- Move to a new NAS (Settings → Backups): download one file on the old NAS and give it to the new one.
+  OneNAS checks your files are there before it scans again. The same page puts back any backup, and
+  can undo that.
+
+### Fixed
+- An alert about one file opens that file.
+- Plain dates in a few places showed the day before in time zones west of London.
+
 ## 0.19.0 - 2026-12-22
 
 ### New

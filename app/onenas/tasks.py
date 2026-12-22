@@ -16,9 +16,9 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, config, db, memo
+from . import accounts, activity, config, db, memo
 
 log = logging.getLogger("onenas.tasks")
 router = APIRouter()
@@ -42,6 +42,9 @@ TASKS: dict[str, tuple[str, str, str, bool]] = {
     "thumbs": ("Making thumbnails", "photo", "Ahead of time, so folders and photos open with their pictures ready", False),
     "photo_text": ("Reading text in photos", "eye", "Signs, receipts and labels, so search finds them", False),
     "similar": ("Comparing photos", "similar", "Fingerprints for Similar photos", False),
+    "pictures": ("Learning what's in photos", "photo", "So you can search photos by what's in them, like “dog on the beach”", False),
+    "library": ("Sorting the library", "film", "Movies, TV, books and audiobooks: titles, covers and descriptions", False),
+    "automations": ("Automations", "wand", "Your “when this arrives, do that” rules", False),
     "sensitive": ("Checking for sensitive photos", "shield", "So they can be blurred or hidden", True),
     "transcribe": ("Transcribing recordings", "music", "Speech in audio and video, so search finds it", False),
     "captions": ("Describing Immich photos", "photo", "So you can search photos by what's in them", True),
@@ -96,8 +99,64 @@ def done(key: str, n: int) -> None:
             _did[key] = time.time()
 
 
+# ---------------------------------------------------------------- pause, only at night, and how much CPU
+# What can be paused. Looking for new files, backups, email and keeping earlier versions carry on.
+PAUSABLE = ("read", "ai", "ocr", "faces", "thumbs", "photo_text", "similar", "pictures", "library", "sensitive", "transcribe",
+            "captions", "verify", "measure")
+CONTROL: dict[str, Any] = {"paused_until": None, "night_all": False, "night": [23, 7], "jobs": {}, "cpu": 100}
+_control: dict[str, Any] = dict(CONTROL)
+_cpus_set: int | None = None
+
+
+def load_control(conn) -> dict[str, Any]:
+    global _control
+    _control = {**CONTROL, **_json(db.get_state(conn, "task_control"))}
+    return _control
+
+
+def is_night(c: dict[str, Any], hour: int | None = None) -> bool:
+    a, b = (int(x) % 24 for x in c["night"])
+    h = time.localtime().tm_hour if hour is None else hour
+    return a <= h < b if a < b else (h >= a or h < b)
+
+
+def why_not(key: str, c: dict[str, Any] | None = None) -> str:
+    """Why this job isn't to run now ("" when it may)."""
+    c = c or _control
+    if key not in PAUSABLE:
+        return ""
+    if float(c.get("paused_until") or 0) > time.time():
+        return "Paused"
+    mode = c["jobs"].get(key) or ("night" if c["night_all"] else "")
+    if mode == "auto":
+        return ""
+    if mode == "off":
+        return "You paused this one"
+    if mode == "night" and not is_night(c):
+        return f"Waits for tonight ({c['night'][0]}:00 to {c['night'][1]}:00)"
+    return ""
+
+
+def limit_cpu(percent: int) -> int:
+    """Keep this process, and the helpers it starts (OCR, ffmpeg, LibreOffice), on some of the cores."""
+    global _cpus_set
+    allc = sorted(range(os.cpu_count() or 1))
+    want = max(1, round(len(allc) * max(5, min(100, percent)) / 100))
+    if want == _cpus_set or not hasattr(os, "sched_setaffinity") or (_cpus_set is None and want >= len(allc)):
+        return want
+    for tid in os.listdir("/proc/self/task"):              # one call per thread; new ones take after these
+        try:
+            os.sched_setaffinity(int(tid), allc[-want:])
+        except (OSError, ValueError):
+            pass
+    _cpus_set = want
+    return want
+
+
 def run(key: str, fn: Callable[..., Any], *args: Any) -> int:
     """Run one batch of a job, counted and shown while it runs. Returns how many it did."""
+    if why_not(key):
+        return 0
     with running(key):
         n = int(fn(*args) or 0)
     done(key, n)
@@ -179,12 +238,23 @@ def start(process: str) -> None:
     if _started:
         return
     _started = True
+    try:
+        with db.connect() as c0:
+            load_control(c0)                               # before the first job, not five seconds in
+    except Exception:
+        pass
 
     def loop() -> None:
-        cpu, at, wrote, had, pruned = _cpu_seconds(), time.time(), 0.0, True, 0.0
+        cpu, at, wrote, had, pruned, checked = _cpu_seconds(), time.time(), 0.0, True, 0.0, 0.0
         while True:
             time.sleep(5)
             try:
+                if time.time() - checked >= 10:
+                    checked = time.time()
+                    with db.connect() as c:
+                        ctl = load_control(c)
+                    if process != "web":                  # pages always get the whole NAS
+                        limit_cpu(int(ctl.get("cpu") or 100))
                 snap = snapshot()
                 busy = bool(snap["jobs"])
                 if not busy and not had and time.time() - wrote < 30:
@@ -285,6 +355,10 @@ def _waiting(conn) -> dict[str, int]:
     from . import faces, media_ai, photo_text, sensitive, similar, thumbs
     on = {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": config.SENSITIVE_CHECK,
           "transcribe": media_ai.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0}
+    from . import library, pictures
+    more = {"library": library.left(conn) if config.LIBRARY_MENU else 0}
+    if config.PICTURE_SEARCH and pictures.ready():
+        more["pictures"] = conn.execute(f"SELECT count(*) AS n {pictures.TODO}").fetchone()["n"]
     lo = int(db.get_state(conn, "thumbs_ahead_low") or 0)
     top = db.get_state(conn, "thumbs_ahead_top")
     r = conn.execute("""
@@ -304,7 +378,7 @@ def _waiting(conn) -> dict[str, int]:
         FROM items""", (list(similar.EXTS), list(photo_text.EXTS), photo_text.MAX_BYTES, list(sensitive.IMAGE_EXTS + sensitive.VIDEO_EXTS),
                         sensitive.MAX_BYTES, media_ai.kinds(), thumbs.thumb_exts(), lo if top is not None else 2**62, int(top or 0),
                         max(1, config.INTEGRITY_DAYS))).fetchone()
-    return {k: int(v) for k, v in r.items() if on.get(k, True)}
+    return {**{k: int(v) for k, v in r.items() if on.get(k, True)}, **more}
 
 
 def _owner() -> None:
@@ -335,6 +409,9 @@ def all_tasks():
         jobs = {j["key"]: j for j in _jobs(c, procs)}
         left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=10)
         ai_down = db.get_state(c, "ollama_ok") == "0"
+        ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
+        from . import changes
+        on_hold = changes.held(c)
         in_use = background.busy(c)
         done_rows = {r["key"]: r for r in c.execute(
             """SELECT key, max(at) AS at, coalesce(sum(n) FILTER (WHERE slot > now() - interval '70 minutes'), 0)::bigint AS hour,
@@ -361,6 +438,10 @@ def all_tasks():
                         "Waits while someone is using OneNAS" if in_use and key in HEAVY else "Next in line")
         else:
             r["state"] = "idle"
+        blocked = why_not(key, ctl)
+        r["mode"] = (ctl["jobs"].get(key) or ("night" if ctl["night_all"] else "auto")) if key in PAUSABLE else None
+        if blocked and r["state"] == "waiting":
+            r["state"], r["why"] = "paused", blocked
         if key == "scan":
             r["last"] = last_scan or r["last"]
             r["why"] = f"Every {config.SCAN_INTERVAL_MIN} minutes"
@@ -376,6 +457,8 @@ def all_tasks():
         elif key == "offsite":
             if not off_on:
                 r["state"] = "off"
+            elif on_hold:
+                r["state"], r["why"] = "paused", "On hold: a lot of files changed at once. See What changed."
             elif off.get("state") == "failed" and r["state"] == "idle":
                 r["state"], r["why"] = "failed", str(off.get("message") or "")
         elif key in SWITCHED and not SWITCHED[key]() and r["state"] == "idle":
@@ -385,7 +468,57 @@ def all_tasks():
         rows.append(r)
     boxes = _containers(procs)
     return {"tasks": rows, "errors": left.get("errors", 0), "ai_ok": not ai_down, "in_use": in_use,
-            "worker_ok": t - worker_at < STALE * 2, "containers": boxes, **_usage(boxes)}
+            "worker_ok": t - worker_at < STALE * 2, "containers": boxes, **_usage(boxes),
+            "control": {**ctl, "paused": float(ctl["paused_until"] or 0) > t, "is_night": is_night(ctl)}}
+
+
+@router.put("/api/tasks/control")
+def set_control(request: Request, body: dict = Body(...)):
+    """Pause (minutes, "morning", "on", or 0 to carry on), night hours, one job's own setting, the CPU share."""
+    _owner()
+    from datetime import datetime, timedelta
+    with db.connect() as c:
+        v = {**CONTROL, **_json(db.get_state(c, "task_control"))}
+        said = []
+        if "pause" in body:
+            p = body["pause"]
+            if p == "on":
+                v["paused_until"] = time.time() + 10 * 365 * 86400
+            elif p == "morning":
+                now_ = datetime.now()
+                seven = now_.replace(hour=7, minute=0, second=0, microsecond=0)
+                v["paused_until"] = (seven if seven > now_ else seven + timedelta(days=1)).timestamp()
+            else:
+                try:
+                    mins = max(0, min(7 * 1440, int(p or 0)))
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "pause is a number of minutes")
+                v["paused_until"] = time.time() + mins * 60 if mins else None
+            said.append("Paused background work" if v["paused_until"] else "Resumed background work")
+        if "night_all" in body:
+            v["night_all"] = bool(body["night_all"])
+            said.append("Background work only at night" if v["night_all"] else "Background work at any hour")
+        if "night" in body:
+            try:
+                a, b = (int(x) for x in body["night"])
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Night is two hours, like [23, 7]")
+            if not (0 <= a <= 23 and 0 <= b <= 23) or a == b:
+                raise HTTPException(400, "Pick two different hours")
+            v["night"] = [a, b]
+        if "cpu" in body:
+            if body["cpu"] not in (25, 50, 75, 100):
+                raise HTTPException(400, "CPU is 25, 50, 75 or 100 percent")
+            v["cpu"] = body["cpu"]
+            said.append(f"Background work may use {v['cpu']}% of the processor")
+        for k, m in (body.get("jobs") or {}).items():
+            if k not in PAUSABLE or m not in ("auto", "night", "off"):
+                raise HTTPException(400, "That job can't be set that way")
+            v["jobs"] = {**{x: y for x, y in v["jobs"].items() if x != k}, **({} if m == "auto" and not v["night_all"] else {k: m})}
+        db.set_state(c, "task_control", json.dumps(v))
+    if said:
+        activity.log("settings", "; ".join(said), request)
+    return {"ok": True}
 
 
 HEAVY = ("transcribe", "thumbs", "faces", "captions", "sensitive")     # background.wait_while_busy comes before these
@@ -408,6 +541,6 @@ def _captions_on() -> bool:
 
 SWITCHED: dict[str, Callable[[], bool]] = {
     "faces": _faces_on, "transcribe": _transcribe_on, "captions": _captions_on, "photo_text": lambda: bool(config.PHOTO_TEXT),
-    "sensitive": lambda: bool(config.SENSITIVE_CHECK), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
+    "sensitive": lambda: bool(config.SENSITIVE_CHECK), "pictures": lambda: bool(config.PICTURE_SEARCH), "library": lambda: bool(config.LIBRARY_MENU), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
     "versions": lambda: bool(config.VERSIONS), "measure": lambda: bool(config.VOLUME_SCAN),
 }

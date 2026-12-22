@@ -134,6 +134,9 @@ def send(conn, force=False):
     dump = newest[0]
     if not force and db.get_state(conn, "offsite_last") == dump:
         return None
+    from . import changes
+    if (changes.held(conn) or {}).get("by") == "move":    # just moved in: the copies there are the old NAS's
+        return None
     if not _lock.acquire(blocking=False):
         return None
     try:

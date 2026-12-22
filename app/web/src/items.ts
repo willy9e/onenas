@@ -101,11 +101,14 @@ export function layoutButtons() {
           <button class="sm ${S.selecting ? "primary" : ""}" data-act="selecting">Select</button>`;
 }
 
+/** Everything selected is a PDF or a picture */
+const canCombine = () => { const k = S.results.filter(r => S.sel.has(r.id)); return k.length === S.sel.size && k.every(r => r.kind === "pdf" || r.kind === "image"); };
+
 export function updateBulk() {
   let bar = $(".bulkbar");
   if (!S.sel.size) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement("div"); bar.className = "bulkbar"; document.body.appendChild(bar); }
-  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button><button class="sm" data-act="albumAddSel">Add to album</button><button class="sm" data-act="keepOfflineSel">Keep offline</button>${canManage() ? `<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
+  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button><button class="sm" data-act="albumAddSel">Add to album</button><button class="sm" data-act="keepOfflineSel">Keep offline</button>${canManage() ? `${canCombine() ? `<button class="sm" data-act="pdSel">${S.sel.size > 1 ? "Combine into a PDF" : "Edit pages"}</button>` : ""}<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
 }
 
 export async function bulkEdit(body: { add_tags?: string[]; remove_tags?: string[]; category?: string }) {

@@ -67,6 +67,10 @@ export interface PrefValues {
   "music.tab": "albums" | "artists" | "tracks" | "playlists" | "recent";
   "music.recordings": boolean;
   "music.resume": boolean;
+  "library.tab": "home" | "movies" | "shows" | "books" | "audiobooks";
+  "library.sort": "title" | "added" | "year";
+  "library.next": boolean;
+  "library.subs": boolean;
   "due.days": number;
   "due.hidden_sources": string[];
   "due.view": "list" | "calendar";
@@ -182,6 +186,10 @@ export const PREF_DEFAULTS: PrefValues = {
   "music.tab": "albums",
   "music.recordings": true,
   "music.resume": true,
+  "library.tab": "home",
+  "library.sort": "title",
+  "library.next": true,
+  "library.subs": false,
   "due.days": 60,
   "due.hidden_sources": [],
   "due.view": "list",

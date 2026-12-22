@@ -113,6 +113,7 @@ export interface Due {
   warn_days: number;
   days_left: number;
   inventory_id?: number;
+  reminder_id?: number;
   unit_id?: number;
   property_id?: number;
   file_id?: number | null;
@@ -426,6 +427,18 @@ export interface Task {
   last: string | null;
   eta: number | null;
   progress: number[] | null;
+  mode: string | null;
+}
+
+/** Pausing, only at night, and the CPU share (PUT /api/tasks/control). */
+export interface TaskControl {
+  paused: boolean;
+  paused_until: number | null;
+  night_all: boolean;
+  night: number[];
+  is_night: boolean;
+  jobs: Record<string, string>;
+  cpu: number;
 }
 
 export interface TaskContainer {
@@ -441,6 +454,7 @@ export interface Tasks {
   ai_ok: boolean;
   in_use: boolean;
   worker_ok: boolean;
+  control: TaskControl;
   containers: TaskContainer[];
   cpu: number | null;
   mem: number | null;
@@ -1260,6 +1274,13 @@ export interface ChangeEvent {
   size: number | null;
 }
 
+/** Off-site copies and clean-ups are on hold, and why (changes.py). */
+export interface Hold {
+  at: string;
+  text: string;
+  by: string;
+}
+
 /** What changed on the NAS: by day, by folder, and the latest changes. */
 export interface Changes {
   days: ChangeDay[];
@@ -1267,6 +1288,7 @@ export interface Changes {
   events: ChangeEvent[];
   total: number;
   alert: string | null;
+  hold: Hold | null;
 }
 
 export interface AskChange {
@@ -1314,4 +1336,309 @@ export interface Extras {
   extras: ExtraInfo[];
   error: string;
   pending: string[];
+}
+
+/** Searching photos by what's in them (pictures.py). */
+export interface PictureState {
+  on: boolean;
+  ready: boolean;
+  downloading: boolean;
+  percent: number | null;
+  error: string | null;
+  left: number | null;
+  bytes: number;
+}
+
+export interface PictureHit {
+  id: number;
+  name: string;
+  path: string;
+  mtime: string | null;
+  kind: string | null;
+  ext: string | null;
+  sensitive: boolean | null;
+  score: number;
+}
+
+export interface PictureHits {
+  on: boolean;
+  items: PictureHit[];
+}
+
+export interface UploadLink {
+  id: number;
+  folder: string;
+  title: string;
+  note: string;
+  ask_name: boolean;
+  max_bytes: number;
+  created_at: string;
+  created_by: string;
+  expires_at: string;
+  files: number;
+  bytes: number;
+  last_used: string | null;
+  live: boolean;
+  url: string | null;
+}
+
+export interface PhoneKey {
+  id: number;
+  name: string;
+  folder: string;
+  created_at: string;
+  last_used: string | null;
+  files: number;
+}
+
+export interface Phones {
+  devices: PhoneKey[];
+  url: string;
+  folder: string;
+}
+
+export interface AutomationMatch {
+  field: "any" | "name" | "path" | "text";
+  match_type: "contains" | "regex" | "ext";
+  pattern: string;
+  folder: string;
+  category: string;
+}
+
+export interface AutomationActions {
+  folder?: string;
+  review?: boolean;
+  category?: string;
+  add_tags?: string[];
+  remind_before?: number;
+  remind_after?: number;
+  note?: string;
+  notify?: boolean;
+}
+
+export interface AutomationRun {
+  at: string;
+  said: string;
+  id: number;
+  name: string;
+}
+
+export interface Automation {
+  id: number;
+  name: string;
+  enabled: boolean;
+  match: AutomationMatch;
+  actions: AutomationActions;
+  since: string;
+  created_at: string;
+  times: number;
+  recent: AutomationRun[];
+}
+
+export interface Reminder {
+  id: number;
+  text: string;
+  on_date: string | null;
+  before_days: number | null;
+  sent_at: string | null;
+  due: string | null;
+}
+
+export interface PdfInfo {
+  id: number;
+  name: string;
+  path: string;
+  pdf: boolean;
+  pages: number[][];
+  signed: boolean;
+}
+
+export interface RestoreStatus {
+  state: string;
+  message: string;
+  items: number;
+  at?: string;
+}
+
+export interface MoveFolder {
+  folder: string;
+  files: number;
+  found: number;
+}
+
+export interface MoveState {
+  online: boolean;
+  backups: BackupFile[];
+  status: RestoreStatus | null;
+  waiting: boolean;
+  folders: MoveFolder[];
+  found: number;
+  here: string[];
+  uploaded: boolean;
+  data_root: string;
+}
+
+/** A movie, show, book or audiobook in a list. */
+export interface LibCard {
+  id: number;
+  grp: string;
+  kind: string;
+  title: string | null;
+  year: number | null;
+  author: string | null;
+  rating: number | null;
+  added: string | null;
+  n: number;
+  seen: number;
+  duration: number | null;
+  cover: number;
+}
+
+/** Something you're in the middle of. */
+export interface LibGoing {
+  id: number;
+  kind: string;
+  grp: string;
+  title: string;
+  series: string | null;
+  season: number | null;
+  episode: number | null;
+  author: string | null;
+  year: number | null;
+  position: number;
+  duration: number | null;
+  place: string;
+  updated_at: string;
+}
+
+export interface LibCounts {
+  movies: number;
+  shows: number;
+  books: number;
+  audiobooks: number;
+}
+
+export interface LibRecent {
+  movies?: LibCard[];
+  shows?: LibCard[];
+  books?: LibCard[];
+  audiobooks?: LibCard[];
+}
+
+export interface Library {
+  counts: LibCounts;
+  recent: LibRecent;
+  waiting: number;
+  tmdb: boolean;
+  going: LibGoing[];
+}
+
+export interface LibList {
+  items: LibCard[];
+  genres: string[];
+}
+
+export interface LibFile {
+  id: number;
+  title: string;
+  season: number | null;
+  episode: number | null;
+  duration: number | null;
+  overview: string | null;
+  rating: number | null;
+  name: string;
+  path: string;
+  ext: string | null;
+  size: number | null;
+  resolution: string | null;
+  position: number;
+  done: boolean;
+  place: string;
+  updated_at: string | null;
+}
+
+export interface LibOne {
+  id: number;
+  grp: string;
+  kind: string;
+  title: string | null;
+  year: number | null;
+  author: string | null;
+  rating: number | null;
+  added: string | null;
+  n: number;
+  seen: number;
+  duration: number | null;
+  cover: number;
+  genres: string[];
+  overview: string | null;
+  files: LibFile[];
+  next: number | null;
+}
+
+export interface PlayVideo {
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  deep: boolean;
+  profile: string | null;
+}
+
+export interface PlayAudio {
+  id: number;
+  codec: string | null;
+  channels: number | null;
+  lang: string;
+  label: string;
+  first: boolean;
+}
+
+export interface PlaySub {
+  id: string;
+  label: string;
+  lang: string;
+}
+
+export interface PlayChapter {
+  at: number;
+  label: string;
+}
+
+export interface PlayInfo {
+  id: number;
+  name: string;
+  ext: string | null;
+  kind: string;
+  duration: number | null;
+  video: PlayVideo | null;
+  audio: PlayAudio[];
+  subs: PlaySub[];
+  copyable: boolean;
+  chapters: PlayChapter[];
+}
+
+export interface PlaySession {
+  session: string;
+  url: string;
+  at: number;
+  how: string;
+}
+
+export interface EpubPart {
+  label: string;
+  chapter: number;
+}
+
+export interface EpubBook {
+  id: number;
+  title: string;
+  chapters: string[];
+  sizes: number[];
+  toc: EpubPart[];
+}
+
+export interface ComicBook {
+  id: number;
+  title: string;
+  pages: number;
 }

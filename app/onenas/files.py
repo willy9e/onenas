@@ -75,6 +75,10 @@ def _rescan(conn):
     db.set_state(conn, "scan_requested", "1")
 
 
+def _like(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _move_folder_rows(conn, old, new):
     """Folder moved on disk: move its files in the index too, keeping their ids (and everything linked)."""
     like = old.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
@@ -387,6 +391,10 @@ def empty_old(conn=None):
     """Delete what's been in the Trash longer than Trash days. Called by the worker."""
     if not config.TRASH_DAYS or not os.path.isdir(_trash_root()):
         return 0
+    if conn is not None:
+        from . import changes
+        if changes.held(conn):
+            return 0
     cutoff = time.time() - config.TRASH_DAYS * 86400
     n = 0
     for e in trash_entries(limit=1_000_000):

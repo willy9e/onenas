@@ -94,6 +94,11 @@ SPEC: dict[str, tuple[str, Any, Any]] = {
     "music.tab": ("enum", "albums", ("albums", "artists", "tracks", "playlists", "recent")),
     "music.recordings": ("bool", True, None),
     "music.resume": ("bool", True, None),
+    # ---- Library
+    "library.tab": ("enum", "home", ("home", "movies", "shows", "books", "audiobooks")),
+    "library.sort": ("enum", "title", ("title", "added", "year")),
+    "library.next": ("bool", True, None),
+    "library.subs": ("bool", False, None),
     # ---- Coming up
     "due.days": ("int", 60, (7, 730)),
     "due.hidden_sources": ("list", [], 30),

@@ -150,6 +150,8 @@ services:
       BACKUP_KEEP: ${BACKUP_KEEP:-14}
       BACKUP_HOUR: ${BACKUP_HOUR:-3}
       BACKUP_VERIFY_DAYS: ${BACKUP_VERIFY_DAYS:-30}
+      # Goes up when backup.sh changes: it's mounted, so only a new container picks up the new one
+      BACKUP_SCRIPT: "2"
       TZ: ${TZ:-UTC}
     volumes:
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/backup/backup.sh:/backup.sh:ro

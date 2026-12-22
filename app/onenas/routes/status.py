@@ -18,6 +18,8 @@ from .. import (
     notify,
     thumbs,
     updates,
+    changes,
+    movein,
 )
 from ..connectors import immich
 from .common import conn
@@ -108,13 +110,15 @@ def get_config():
     try:
         with conn() as c:
             latest = db.get_state(c, "update_latest") or ""
+            waiting, held = (movein.waiting(c), changes.held(c)) if accounts.is_owner() else (False, None)
     except Exception:
-        latest = ""
+        latest, waiting, held = "", False, None
     return {"update_available": bool(updates.ver(latest) and updates.ver(latest) > updates.ver(__version__)),
             "update_latest": latest,"version": __version__, "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
             "doc_types": config.DOC_TYPES, "vision_mode": config.VISION_MODE,
             "categories": config.CATEGORIES,
-            "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU,
+            "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU, "library_menu": config.LIBRARY_MENU, "pictures": config.PICTURE_SEARCH,
+            "move_waiting": waiting, "hold": bool(held),
             "thumb_exts": thumbs.thumb_exts(), "me": accounts.me(), "inbox": config.INBOX_FOLDER or "Scans",
             "alerts": notify.enabled(), "extras": extras.for_config(), **_ui()}
 

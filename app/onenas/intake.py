@@ -4,6 +4,7 @@ This is the only background process with write access to your files, and all it 
   - save email attachments into the inbox folder
   - turn scans in the inbox (and PDFs you pick) into searchable PDFs; the original is kept
     in _originals/ and can be put back from the file's preview
+  - carry out your automations (automations.py)
   - file inbox items when you've turned on auto-filing (undo from History, like any move)
 It never deletes anything.
 """
@@ -17,7 +18,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import cloud, config, db, mail, organize, scanner, tasks
+from . import automations, cloud, config, db, mail, organize, scanner, tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.intake")
@@ -334,6 +335,7 @@ def main():
                 next_mail = time.time() + config.MAIL_INTERVAL_MIN * 60
                 worked += tasks.run("mail", mail.run, conn)
             worked += tasks.run("ocr", process_queue, conn)
+            worked += tasks.run("automations", automations.next_batch, conn)
             worked += auto_file(conn)
             if not worked:
                 time.sleep(10)

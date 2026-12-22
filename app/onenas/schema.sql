@@ -554,3 +554,105 @@ CREATE TABLE IF NOT EXISTS task_counts (
     at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (key, slot)
 );
+
+-- 0.20: photos by what's in them (pictures.py); NULL embedding: it couldn't be read
+CREATE TABLE IF NOT EXISTS image_vectors (
+    item_id    BIGINT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    embedding  vector(512),
+    mtime      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS image_vectors_idx ON image_vectors USING hnsw (embedding vector_cosine_ops);
+
+-- 0.20: links that let someone without an account add files to one folder (uploads.py)
+CREATE TABLE IF NOT EXISTS upload_links (
+    id          BIGSERIAL PRIMARY KEY,
+    token       TEXT NOT NULL UNIQUE,
+    folder      TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    ask_name    BOOLEAN NOT NULL DEFAULT true,
+    max_bytes   BIGINT NOT NULL,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    created_by  TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at  TIMESTAMPTZ,
+    files       INT NOT NULL DEFAULT 0,
+    bytes       BIGINT NOT NULL DEFAULT 0,
+    last_used   TIMESTAMPTZ
+);
+-- 0.20: phones and other devices that may send files here (phone.py)
+CREATE TABLE IF NOT EXISTS device_keys (
+    id          BIGSERIAL PRIMARY KEY,
+    who         TEXT NOT NULL,                    -- owner | user:<id>
+    name        TEXT NOT NULL,
+    folder      TEXT NOT NULL,
+    key_hash    TEXT NOT NULL UNIQUE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used   TIMESTAMPTZ,
+    files       INT NOT NULL DEFAULT 0
+);
+
+-- 0.20: "when this arrives, do that" (automations.py)
+CREATE TABLE IF NOT EXISTS automations (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    enabled     BOOLEAN NOT NULL DEFAULT true,
+    match       JSONB NOT NULL,                   -- {field, match_type, pattern, folder, category}
+    actions     JSONB NOT NULL,                   -- {folder, category, add_tags, remind_before, remind_after, note, notify}
+    since       TIMESTAMPTZ NOT NULL DEFAULT now(),   -- files that arrived after this
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS automation_runs (
+    automation_id BIGINT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    matched     BOOLEAN NOT NULL,
+    said        TEXT NOT NULL DEFAULT '',
+    at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (automation_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS automation_runs_item_idx ON automation_runs (item_id);
+CREATE INDEX IF NOT EXISTS automation_runs_at_idx ON automation_runs (automation_id, at DESC) WHERE matched;
+CREATE TABLE IF NOT EXISTS reminders (
+    id          BIGSERIAL PRIMARY KEY,
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    text        TEXT NOT NULL DEFAULT '',
+    on_date     DATE,                             -- a day, or...
+    before_days INT,                              -- ...this many days before the file's end date
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    sent_at     TIMESTAMPTZ,
+    dismissed   BOOLEAN NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS reminders_item_idx ON reminders (item_id);
+
+-- 0.20: the Library (library.py)
+CREATE TABLE IF NOT EXISTS library (
+    item_id     BIGINT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,                    -- movie | episode | book | audiobook
+    path        TEXT NOT NULL,                    -- as it was when sorted: a moved file is sorted again
+    mtime       TIMESTAMPTZ,
+    title       TEXT NOT NULL,
+    year        INT,
+    series      TEXT,                             -- the show, or the book series
+    season      INT,
+    episode     NUMERIC,
+    author      TEXT,
+    grp         TEXT NOT NULL,                    -- the movie, show, book or audiobook this file belongs to
+    overview    TEXT,
+    genres      TEXT[] NOT NULL DEFAULT '{}',
+    rating      REAL,
+    duration    REAL,
+    cover       TEXT,                             -- a picture beside the file, or a downloaded poster's name
+    looked_up   TIMESTAMPTZ,                      -- asked themoviedb.org
+    added_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS library_kind_idx ON library (kind, grp);
+CREATE TABLE IF NOT EXISTS library_progress (
+    who         TEXT NOT NULL,                    -- owner | user:<id>
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    position    REAL NOT NULL DEFAULT 0,          -- seconds, or how far through a book (0 to 1)
+    duration    REAL,
+    place       TEXT NOT NULL DEFAULT '',         -- a book's chapter or page
+    done        BOOLEAN NOT NULL DEFAULT false,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (who, item_id)
+);

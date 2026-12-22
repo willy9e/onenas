@@ -19,6 +19,10 @@ import { viewPeople } from "./people";
 import { viewAlbums, viewShared } from "./albums";
 import { viewOffline } from "./offline";
 import { tasksRowHTML, viewTasks } from "./tasks";
+import { viewAutomations } from "./automations";
+import { viewLibrary } from "./library";
+import { viewPdf } from "./pdf";
+import { openPreview } from "./preview";
 import { viewDupes, viewReview, viewRules } from "./review";
 import { viewScan } from "./scan";
 import { closeFacets, viewSearch } from "./search";
@@ -34,17 +38,17 @@ import { refreshUpdatePill } from "./updates";
 export const NAV = [
   ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
   ["deadlines", "Coming up", "cal"], ["review", "Review", "review"],
-  ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["history", "History", "history"], ["trash", "Trash", "trash"],
+  ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["automations", "Automations", "wand"], ["history", "History", "history"], ["trash", "Trash", "trash"],
   ["analytics", "Analytics", "chart"], ["status", "Status", "status"], ["tasks", "Tasks", "tasks"], ["apps", "Apps", "box"], ["addons", "Add-ons", "puzzle"],
 ];
 
-const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status", "tasks", "apps", "import", "addons"];
+const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines", "dupes", "similar", "rules", "automations", "history", "trash", "analytics", "status", "tasks", "apps", "import", "addons"];
 /** What the More menu (phones) lists: the core's, and every extra's */
 export const more = () => [...CORE_MORE, ...extraNav().map(n => n[0])];
 
 // Photos/Videos/Map depend on settings, so the menu is built from these.
-export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse", "albums", "shared", "offline"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines"],
-  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines", "review", "dupes", "similar", "history", "trash"] };
+export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse", "albums", "shared", "offline", "library"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines"],
+  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines", "pdf", "review", "dupes", "similar", "history", "trash"] };
 
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
@@ -53,14 +57,14 @@ export const MERGES: [k: "menu.merge_files" | "menu.merge_photos" | "menu.merge_
   ["menu.merge_files", "Browse", "folder", ["browse", "shared", "offline"]],
   ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map", "people", "albums"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup"]],
   ["menu.merge_history", "History", "history", ["history", "trash"]], ["menu.merge_system", "System", "status", ["status", "tasks", "apps", "analytics"]],
-  ["menu.merge_review", "Review", "review", ["review", "rules"]]];
+  ["menu.merge_review", "Review", "review", ["review", "rules", "automations"]]];
 export const MERGE_TAB: Record<string, string> = { browse: "Browse", shared: "Shared", offline: "Offline", photos: "Photos", videos: "Videos", map: "Map", people: "People", albums: "Albums", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
-  history: "History", trash: "Trash", status: "Status", tasks: "Tasks", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules" };
+  history: "History", trash: "Trash", status: "Status", tasks: "Tasks", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules", automations: "Automations" };
 
 export const GROUPS = ["Main", "Library", "Organize", "System", "Add-ons"];
 const GROUP_OF: Record<string, string> = { home: "Main", search: "Main", ask: "Main", browse: "Main", scan: "Main", photos: "Library", videos: "Library", map: "Library",
   people: "Library", albums: "Library", shared: "Library", offline: "Library",
-  music: "Library", deadlines: "Organize", review: "Organize", dupes: "Organize", similar: "Organize", rules: "Organize", history: "Organize", trash: "Organize",
+  music: "Library", library: "Library", deadlines: "Organize", review: "Organize", dupes: "Organize", similar: "Organize", rules: "Organize", automations: "Organize", history: "Organize", trash: "Organize",
   analytics: "System", status: "System", tasks: "System", apps: "System", addons: "System" };
 /** The group a menu item is in (its own choice, or the usual one) */
 export const groupOf = (r: string) => { const g = pref("menu.group_of")[r]; return g && GROUPS.includes(g) ? g : GROUP_OF[r] ?? (pref("addons.group") ? "Add-ons" : "Organize"); };
@@ -106,6 +110,7 @@ export function navAll() {
       out.push(["map", "Map", "map"]);
       out.push(["people", "People", "users"], ["albums", "Albums", "album"], ["shared", "Shared", "link"], ["offline", "Offline", "offline"]);
       if (S.cfg.music_menu !== false) out.push(["music", "Music", "music"]);
+      if (S.cfg.library_menu !== false) out.push(["library", "Library", "shelf"]);
     }
   }
   return out;
@@ -235,9 +240,10 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, automations: viewAutomations, library: viewLibrary, pdf: viewPdf, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   onPrefsChange(() => guard(() => fn(params, rest)));
   await guard(() => fn(params, rest));
   addOptsButton(route);
+  if (Number(params.open)) guard(() => openPreview(Number(params.open)));        // an alert's link to one file
 }

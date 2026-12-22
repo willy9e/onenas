@@ -18,6 +18,7 @@ from . import (
     albums,
     ask,
     ask_actions,
+    automations,
     changes,
     cleanup,
     auth,
@@ -35,11 +36,17 @@ from . import (
     importer,
     health,
     integrity,
+    library,
     locked,
+    movein,
     music,
     offsite,
     offsite_files,
     passkeys,
+    pdf_tools,
+    phone,
+    pictures,
+    player,
     prefs,
     rename,
     reset,
@@ -51,6 +58,7 @@ from . import (
     storage,
     tasks,
     updates,
+    uploads,
     versions,
 )
 from .routes import duplicates, filing_rules, items, photos, review, search, status
@@ -71,6 +79,7 @@ async def lifespan(app):
         with db.connect() as c:
             storage.tidy_removed(c)          # empty folders where a removed drive was mounted
         versions.start()                     # keep earlier versions of documents
+        movein.start()                       # finish a restore: bring its database up to date
     yield
 
 
@@ -121,15 +130,17 @@ app.include_router(filing_rules.router)
 app.include_router(faces.router)
 app.include_router(albums.router)
 app.include_router(tasks.router)
+for _m in (pictures, uploads, phone, automations, movein, pdf_tools, library, player):      # 0.20
+    app.include_router(_m.router)
 extras.attach(app)          # extras' routes join as they're loaded
 
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/sw.js", "/api/login", "/api/health", "/api/auth/state", "/api/passkeys/login/start",
-              "/api/passkeys/login/finish", "/api/reset/request", "/api/reset/finish"}
+              "/api/passkeys/login/finish", "/api/reset/request", "/api/reset/finish", "/api/send"}    # /api/send: a phone's own key (phone.py)
 # /docedit/: the Document editor's server fetching and saving a file; each link carries a signature
 # only OneNAS can make (plugins/docedit), checked there
-OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/", "/s/", "/docedit/")
+OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/", "/s/", "/u/", "/docedit/")
 SETUP_EXACT = {"/api/setup/password"}          # only while no password exists yet
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 SECURITY_HEADERS = {

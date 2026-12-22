@@ -38,6 +38,7 @@ export function safetyHTML(vs: VersionsSummary | null) {
     <h3>Lots of changes at once</h3>
     <div class="grid2"><div class="field"><label>Alert when this many files change or disappear within an hour (0 turns it off)</label>
       <input type="number" min="0" max="100000" data-k="mass_change" data-num="1" value="${V("mass_change") ?? 200}" style="max-width:140px"></div></div>
+    <div class="grid2"><div class="field"><label>And when that happens</label>${yesNo("hold_on_change", "Hold the off-site copy and clean-ups until I say", "Only alert me")}</div></div>
     <p class="small muted">Ransomware and syncs gone wrong change many files fast; names ransomware uses (<code>.locked</code>, <code>.encrypted</code>, “HOW_TO_DECRYPT”) alert you whatever the count. See <a href="#/changes">What changed</a>.</p>
     <h3>Earlier versions of documents</h3>
     <div class="grid2"><div class="field"><label>Keep earlier versions</label>${yesNo("versions", "Yes, of PDFs and Office documents", "No")}</div>
