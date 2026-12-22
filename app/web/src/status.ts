@@ -17,7 +17,7 @@ export async function viewHistory() {
     const all = rows.filter(x => x.batch === m.batch);
     list.push({ ...m, group: all, open: all.filter(x => !x.undone_at).length });
   }
-  view().innerHTML = `<h2>History</h2>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map(m => m.group ? `
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">History</h2><span class="right"><a class="btn sm" href="#/changes">What changed on the NAS</a></span></div>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map(m => m.group ? `
     <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small" colspan="2"><b>Renamed ${m.group.length.toLocaleString()} file${m.group.length === 1 ? "" : "s"}</b>, e.g. ${esc(m.from_path.split("/").pop())} → ${esc(m.to_path.split("/").pop())}
       <details class="small"><summary class="muted">show all</summary>${m.group.map(x => `<div>${esc(x.from_path)} → ${esc(x.to_path.split("/").pop())}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
     <td>${m.open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${m.open}">Undo all ${m.open.toLocaleString()}</button>` : '<span class="muted small">undone</span>'}</td></tr>` : `

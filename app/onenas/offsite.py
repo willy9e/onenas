@@ -63,9 +63,16 @@ def _env():
                   "RCLONE_CONFIG_OFF_PORT": str(config.OFFSITE_PORT or 22), "RCLONE_CONFIG_OFF_USER": config.OFFSITE_USER,
                   "RCLONE_CONFIG_OFF_PASS": _obscure(config.OFFSITE_SECRET), "RCLONE_CONFIG_OFF_SHELL_TYPE": "none"})
         base = f"off:{config.OFFSITE_PATH or 'onenas-backups'}".rstrip("/")
+    if config.env("OFFSITE_TEST_DIR"):            # the tests: a local folder stands in for the storage
+        e.update({"RCLONE_CONFIG_OFF_TYPE": "local"})
+        base = "off:" + config.env("OFFSITE_TEST_DIR")
     e.update({"RCLONE_CONFIG_SAFE_TYPE": "crypt", "RCLONE_CONFIG_SAFE_REMOTE": base,
               "RCLONE_CONFIG_SAFE_PASSWORD": _obscure(config.OFFSITE_PASSPHRASE),
               "RCLONE_CONFIG_SAFE_FILENAME_ENCRYPTION": "off", "RCLONE_CONFIG_SAFE_DIRECTORY_NAME_ENCRYPTION": "false"})
+    # Your files (offsite_files.py): beside the backups, in files/, with their names encrypted too
+    e.update({"RCLONE_CONFIG_FILES_TYPE": "crypt", "RCLONE_CONFIG_FILES_REMOTE": base + "/files",
+              "RCLONE_CONFIG_FILES_PASSWORD": e["RCLONE_CONFIG_SAFE_PASSWORD"],
+              "RCLONE_CONFIG_FILES_FILENAME_ENCRYPTION": "standard", "RCLONE_CONFIG_FILES_DIRECTORY_NAME_ENCRYPTION": "true"})
     return e
 
 
@@ -183,6 +190,8 @@ def start(every=900):
                 with db.connect() as c:
                     config.refresh(c)
                     send(c)
+                    from . import offsite_files
+                    offsite_files.run(c)              # your chosen folders, nightly
             except Exception as e:
                 log.info("off-site check failed: %s", e)
             time.sleep(every)

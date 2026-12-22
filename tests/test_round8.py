@@ -70,7 +70,7 @@ def test_accounts_and_what_each_can_do(owner):
     assert _tc().post("/api/login", json={"name": "Mom", "password": GOOD}).status_code == 401      # the owner's password isn't hers
     assert _tc().post("/api/login", json={"name": "Nobody", "password": OTHER}).status_code == 401
     mom = _signin("MOM")                                                                              # any case
-    assert mom.get("/api/me").json() == {"name": "Mom", "role": "viewer", "folders": [], "owner": False}
+    assert mom.get("/api/me").json() == {"name": "Mom", "role": "viewer", "folders": [], "owner": False, "home": "Users/Mom"}
     assert mom.get(f"/api/file/{tax}").status_code == 200 and mom.get("/api/search?q=income").json()["total"] == 1
     # a viewer changes nothing, and never reaches the owner's pages
     for method, path in [("post", "/api/suggestions/1/approve"), ("put", "/api/settings"), ("post", "/api/accounts"),
@@ -91,7 +91,7 @@ def test_accounts_and_what_each_can_do(owner):
     assert kid.get(f"/api/thumb/{tax}").status_code in (403, 404)
     assert kid.get(f"/api/file/{fam}").status_code == 200
     root = kid.get("/api/browse").json()
-    assert [f["name"] for f in root["folders"]] == ["R8"] and root["files"] == []
+    assert [f["name"] for f in root["folders"]] == ["R8", "Users"] and root["files"] == []
     assert [f["name"] for f in kid.get("/api/browse?path=R8").json()["folders"]] == ["Family"]
     assert kid.get("/api/browse?path=R8/Taxes").status_code == 404
     assert kid.get("/api/browse?path=R8/Family").json()["files"][0]["id"] == fam

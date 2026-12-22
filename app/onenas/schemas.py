@@ -698,6 +698,133 @@ class VersionsSummary(TypedDict):
 
 # ---------------------------------------------------------------- the browser's own route table
 # (method, path as the route declares it) -> what it sends back
+# ---------------------------------------------------------------- your files off-site
+class FilesOffsiteCheck(TypedDict):
+    ok: bool
+    checked: int
+    bad: list[str]
+
+
+class FilesOffsiteRestored(TypedDict):
+    folder: str
+    night: str
+    ok: bool
+    to: NotRequired[str]
+    error: NotRequired[str]
+
+
+class FilesOffsiteStatus(TypedDict):
+    state: Literal["running", "done", "failed"]
+    message: str
+    at: ISOTime
+    folders: NotRequired[list[str]]
+    versions_removed: NotRequired[int]
+    check: NotRequired[FilesOffsiteCheck]
+    restored: NotRequired[FilesOffsiteRestored]
+
+
+class FilesOffsite(TypedDict):
+    """Settings → Backups: your chosen folders copied off-site."""
+    configured: bool
+    destination_ready: bool         # the off-site place and passphrase are set up
+    folders: list[str]
+    missing: list[str]              # chosen folders that aren't on the NAS
+    days: int
+    status: FilesOffsiteStatus | None
+
+
+# ---------------------------------------------------------------- clean-up
+class CleanupFile(TypedDict):
+    id: int
+    path: str
+    name: str
+    kind: str | None
+    ext: str | None
+    size: int | None
+    mtime: ISOTime | None
+
+
+class CleanupGroup(TypedDict):
+    key: str
+    label: str
+    why: str
+    files: int
+    bytes: int
+    kept: int
+    items: list[CleanupFile]
+
+
+class CleanupPlan(TypedDict):
+    """What could go to free space (the Clean-up page)."""
+    groups: list[CleanupGroup]
+    bytes: int
+    trash: FilesBytes
+    trash_days: int
+
+
+# ---------------------------------------------------------------- what changed
+class ChangeCounts(TypedDict):
+    added: int
+    changed: int
+    deleted: int
+    moved: int
+
+
+class ChangeDay(ChangeCounts):
+    day: ISODate
+
+
+class ChangeFolder(ChangeCounts):
+    folder: str
+
+
+class ChangeEvent(TypedDict):
+    at: ISOTime
+    kind: Literal["added", "changed", "deleted", "moved"]
+    path: str
+    to_path: str | None
+    size: int | None
+
+
+class Changes(TypedDict):
+    """What changed on the NAS: by day, by folder, and the latest changes."""
+    days: list[ChangeDay]
+    folders: list[ChangeFolder]
+    events: list[ChangeEvent]
+    total: int
+    alert: str | None              # the mass-change warning, if one fired in this period
+
+
+# ---------------------------------------------------------------- doing things by asking
+class AskChange(TypedDict):
+    id: int
+    path: str
+    to: str
+
+
+class AskAction(TypedDict):
+    kind: Literal["move", "tag", "category"]
+    what: str
+    target: str
+    count: int
+    too_many: bool
+    ids: list[int]
+    items: list[AskChange]
+
+
+class AskPlan(TypedDict):
+    """What a request to change files would do, or action null for an ordinary question."""
+    action: AskAction | None
+
+
+class AskApplied(TypedDict):
+    done: int
+    errors: list[str]
+    action_id: int | None
+    batch: str | None
+    message: str
+
+
 # ---------------------------------------------------------------- extras
 class ExtraInfo(TypedDict):
     """An add-on (an extra) you can add from Add-ons, and whether it's here."""
@@ -755,6 +882,11 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/items/{item_id}/versions"): list[FileVersion],
     ("GET", "/api/versions"): VersionsSummary,
     ("GET", "/api/extras"): Extras,
+    ("GET", "/api/offsite/files"): FilesOffsite,
+    ("GET", "/api/cleanup"): CleanupPlan,
+    ("GET", "/api/changes"): Changes,
+    ("POST", "/api/ask/plan"): AskPlan,
+    ("POST", "/api/ask/apply"): AskApplied,
     ("POST", "/api/extras/{xid}"): Extras,
     ("DELETE", "/api/extras/{xid}"): Extras,
 }

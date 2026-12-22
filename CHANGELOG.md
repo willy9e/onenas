@@ -5,6 +5,29 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Your files off-site: choose folders in Settings → Backups and they're copied every night to the
+  same place as OneNAS's off-site backups, encrypted with the same passphrase, names included.
+  Changed and deleted files are kept as they were for 30 days (you choose), a few files are read
+  back after each copy to check it, and "Put a folder back" copies one into `_restored/`.
+- Clean-up (from Analytics, or Ctrl K): extra copies, the not-best of similar photos, big videos
+  untouched for two years, old installers and leftover system files, ticked and sent to the Trash.
+- Tidy names: scans and downloads called scan0001.pdf and the like get a suggested name such as
+  "2026-03 Duke Energy bill.pdf", approved in Review like a move.
+- Ask can change files: "move all 2024 Duke bills into Bills/Duke", "tag everything from State
+  Farm as insurance", "set the category of the Home Depot receipts to Home". You see the files
+  first, nothing changes until you approve, and it can be undone.
+- What changed (from History, or Ctrl K): files added, changed, gone and moved, by day and by
+  folder. An alert when many files change at once or get names ransomware uses.
+- Home folders: each account gets its own folder in `Users/`, which other accounts can't see
+  anywhere in OneNAS (the owner sees everything).
+- Words in photos: receipts, whiteboards and signs you photographed are read on the NAS, so search
+  finds them.
+
+### Fixed
+- Some buttons did nothing (Save this search, Ask's example questions, and a few others), because
+  of the order the page's code loaded in.
+
 ## 0.13.1 - 2026-12-21
 
 ### Changed

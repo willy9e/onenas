@@ -49,6 +49,9 @@ ON CONFLICT (path) DO UPDATE SET
     hash   = CASE WHEN items.size IS DISTINCT FROM EXCLUDED.size
                     OR items.mtime IS DISTINCT FROM EXCLUDED.mtime
                   THEN NULL ELSE items.hash END,
+    changed_at = CASE WHEN items.size IS DISTINCT FROM EXCLUDED.size
+                        OR items.mtime IS DISTINCT FROM EXCLUDED.mtime
+                      THEN now() ELSE items.changed_at END,
     size = EXCLUDED.size,
     mtime = EXCLUDED.mtime,
     updated_at = now()
@@ -70,7 +73,7 @@ def scan(conn, sub=None):
     root = config.DATA_ROOT
     top = os.path.join(root, sub) if sub else root
     batch, count = [], 0
-    from . import locked
+    from . import changes, locked
     skip = set(locked.folders(conn))
     if sub and locked.is_locked(conn, sub, skip):
         return 0
@@ -89,11 +92,13 @@ def scan(conn, sub=None):
             cur.executemany(UPSERT, batch)
         # Anything not seen this pass is gone from disk
         if sub:
-            cur.execute("DELETE FROM items WHERE seen_at < %s AND (path = %s OR path LIKE %s)",
+            cur.execute("DELETE FROM items WHERE seen_at < %s AND (path = %s OR path LIKE %s) RETURNING path, size",
                         (start, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
         else:
-            cur.execute("DELETE FROM items WHERE seen_at < %s", (start,))
-        removed = cur.rowcount
+            cur.execute("DELETE FROM items WHERE seen_at < %s RETURNING path, size", (start,))
+        gone = cur.fetchall()
+        removed = len(gone)
+        changes.record_scan(conn, start, gone)
     log.info("scan done: %d files, %d removed", count, removed)
     return count
 

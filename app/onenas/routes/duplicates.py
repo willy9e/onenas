@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from .. import organize
+from .. import accounts, organize
 from .common import conn
 
 router = APIRouter()
@@ -24,6 +24,10 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
                  SELECT (count(*) - 1) * max(size) AS w FROM items
                  WHERE hash IS NOT NULL AND size > 0
                  GROUP BY hash HAVING count(*) > 1) x""").fetchone()
+    if not accounts.is_owner():          # not another account's home folder
+        for g in groups:
+            g["files"] = accounts.visible(g["files"])
+        groups = [g for g in groups if len(g["files"]) > 1]
     return {"groups": groups, "total_groups": tot["groups"], "total_wasted": tot["wasted"]}
 
 

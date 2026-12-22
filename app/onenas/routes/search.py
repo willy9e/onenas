@@ -150,7 +150,9 @@ def browse(path: str = "", sort: str = "name"):
     start = len(prefix) + 1
     like = _like_prefix(folder) if folder else "%"
     order = SORTS.get(sort, SORTS["name"])
-    mine = accounts.current()["folders"]
+    mine = accounts.my_folders()
+    if folder and not mine and not accounts.in_scope(folder):
+        raise HTTPException(404, "not found")                # another account's home folder
     if mine and not accounts.in_scope(folder):
         # Above an account's folders: show only the way down to them, nothing beside them
         below = sorted({f[len(prefix):].split("/")[0] for f in mine if f.startswith(prefix)})
@@ -190,7 +192,7 @@ def browse(path: str = "", sort: str = "name"):
         pass
     for f in folders:
         f["locked"] = locked.is_locked(None, f"{prefix}{f['name']}", lockd)
-    folders = [f for f in folders if accounts.is_owner() or not f["locked"]]
+    folders = [f for f in folders if accounts.is_owner() or (not f["locked"] and accounts.in_scope(f"{prefix}{f['name']}/"))]
     folders.sort(key=lambda f: f["name"].lower())
     return {"path": folder, "folders": folders, "files": files}
 

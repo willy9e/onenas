@@ -187,6 +187,19 @@ OFFSITE_USER = env("OFFSITE_USER", "")
 OFFSITE_SECRET = env("OFFSITE_SECRET", "")        # s3 secret key, or the SFTP password
 OFFSITE_PASSPHRASE = env("OFFSITE_PASSPHRASE", "")
 OFFSITE_KEEP = int(env("OFFSITE_KEEP", "14") or 14)
+# Your files off-site too (same place and passphrase as above): which folders, and how many days of
+# earlier versions and deleted files to keep there
+FILES_OFFSITE = _list("FILES_OFFSITE", "")
+FILES_OFFSITE_DAYS = int(env("FILES_OFFSITE_DAYS", "30") or 30)
+
+# Tidy names: suggest "2026-03 Duke Energy bill.pdf" for scans and downloads with names like scan0001.pdf
+TIDY_NAMES = env("TIDY_NAMES", "true").lower() != "false"
+# Read the words in photos (receipts, whiteboards, signs) so search finds them
+PHOTO_TEXT = env("PHOTO_TEXT", "true").lower() != "false"
+# Each account's private folder lives here (Users/<name>); other accounts can't see it
+HOMES_FOLDER = (env("HOMES_FOLDER", "Users") or "Users").strip().strip("/")
+# Warn when this many files change or vanish within an hour (ransomware, a bad sync); 0 turns it off
+MASS_CHANGE = int(env("MASS_CHANGE", "200") or 200)
 RECORDINGS_FOLDER = env("RECORDINGS_FOLDER", "Audio/Recordings")
 
 # ---- analytics
@@ -328,6 +341,12 @@ SETTINGS = {
     "offsite_secret": ("OFFSITE_SECRET", str, True),
     "offsite_passphrase": ("OFFSITE_PASSPHRASE", str, True),
     "offsite_keep": ("OFFSITE_KEEP", lambda v: min(365, max(1, int(v or 14))), False),
+    "files_offsite": ("FILES_OFFSITE", lambda v: [p for p in (x.strip().strip("/") for x in _as_list(v)) if p and ".." not in p.split("/")][:50], False),
+    "files_offsite_days": ("FILES_OFFSITE_DAYS", lambda v: min(3650, max(1, int(v or 30))), False),
+    "tidy_names": ("TIDY_NAMES", _bool, False),
+    "photo_text": ("PHOTO_TEXT", _bool, False),
+    "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:80] if ".." not in str(v) else _bad(), False),
+    "mass_change": ("MASS_CHANGE", lambda v: min(100000, max(0, int(v if v not in (None, "") else 200))), False),
     "music_folder": ("MUSIC_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Music")[:200], False),
     "recordings_folder": ("RECORDINGS_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Audio/Recordings")[:200], False),
     "media_tabs": ("MEDIA_TABS", lambda v: v if v in ("separate", "together") else "separate", False),

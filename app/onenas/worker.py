@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from . import (
     ai,
     analytics,
+    changes,
     config,
     db,
     expiry,
@@ -15,9 +16,11 @@ from . import (
     extract,
     media_ai,
     notify,
+    photo_text,
     scanner,
     similar,
     spell,
+    tidy,
     updates,
 )
 
@@ -65,6 +68,8 @@ def connections_loop():
                 notify.run(conn)
             worked += min(1, spell.index_words(conn))
             worked += min(1, expiry.backfill(conn))
+            worked += min(1, tidy.backfill(conn))
+            worked += photo_text.next_batch(conn)
             worked += min(1, similar.compute_batch(conn))
             worked += sum(min(1, n or 0) for n in extras.call_all("worker", conn))
             try:
@@ -115,6 +120,10 @@ def main():
                 db.set_state(conn, "scan_requested", "0")
                 db.set_state(conn, "scan_running", "1")
                 scanner.scan(conn)
+                try:
+                    changes.watch(conn)              # lots changed at once: ransomware, a bad sync
+                except Exception as e:
+                    log.warning("change watch: %s", e)
                 folders = scanner.list_folders()
                 last_scan = time.time()
                 db.set_state(conn, "scan_running", "0")

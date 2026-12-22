@@ -58,6 +58,12 @@ export interface SettingValues {
   offsite_secret: SecretSetting;
   offsite_passphrase: SecretSetting;
   offsite_keep: number;
+  files_offsite: string[];
+  files_offsite_days: number;
+  tidy_names: boolean;
+  photo_text: boolean;
+  homes_folder: string;
+  mass_change: number;
   music_folder: string;
   recordings_folder: string;
   media_tabs: string;

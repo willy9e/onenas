@@ -1,0 +1,195 @@
+"""Doing things by asking: "move all 2024 Duke bills into Bills/Duke", "tag everything from State
+Farm as insurance", "set the category of the Home Depot receipts to Home". Ask reads the request,
+finds the files it means, and shows them first; nothing changes until you approve. Moves are a
+batch in History (undo puts every file back), and tag and category changes keep what each file had
+so they can be undone too.
+
+Requests are read with plain patterns, so it works without the AI and does the same every time.
+"""
+import json
+import os
+import posixpath
+import re
+import uuid
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Request
+from psycopg.types.json import Jsonb
+
+from . import accounts, activity, config, db, organize
+
+router = APIRouter()
+LIMIT = 2000
+SHOW = 50
+LEAD = r"^(?:please |can you |could you |ok |okay )*"
+ALL = r"(?:all (?:of )?(?:the |my )?|every |each |my |the )?"
+PATTERNS = [
+    ("move", re.compile(LEAD + r"(?:move|put|file) " + ALL + r"(?P<what>.+?) (?:in ?to|under|in) (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
+    ("tag", re.compile(LEAD + r"(?:tag|label|mark) " + ALL + r"(?P<what>.+?) (?:as|with)(?: a tag| the tag)? (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
+    ("category", re.compile(LEAD + r"(?:set|change|make) (?:the )?category (?:of|for) " + ALL + r"(?P<what>.+?) (?:to|as) (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
+    ("category", re.compile(LEAD + r"(?:put|file) " + ALL + r"(?P<what>.+?) (?:in|under) (?:the )?category (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
+]
+STOP = {"all", "the", "my", "of", "from", "files", "file", "documents", "document", "docs", "everything", "anything", "stuff",
+        "things", "and", "for", "that", "are", "is", "in", "on", "with", "any", "every", "each", "ones", "which", "those"}
+YEAR = re.compile(r"\b(19[89]\d|20\d\d)\b")
+
+
+def parse(text: str) -> dict[str, str] | None:
+    """{"kind", "what", "target"} for a request to change files, or None for an ordinary question."""
+    t = " ".join(str(text or "").split())
+    if t.endswith("?"):
+        return None
+    for kind, rx in PATTERNS:
+        m = rx.match(t)
+        if m:
+            what, target = m.group("what").strip(), m.group("target").strip().strip("\"'")
+            if what and target:
+                return {"kind": kind, "what": what, "target": target}
+    return None
+
+
+def _match(c, what: str) -> list[dict[str, Any]]:
+    """The files a phrase like "2024 Duke bills" or "everything from State Farm" means."""
+    years = [int(y) for y in YEAR.findall(what)]
+    rest = YEAR.sub(" ", what)
+    rest = re.sub(r"\b(from|by|sent by)\b", " ", rest, flags=re.I)
+    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{2,}", rest) if w.lower() not in STOP]
+    if not words and not years:
+        return []
+    sc, sp = accounts.scope_sql()
+    sql = "SELECT id, path, name, tags, category, locked FROM items WHERE path NOT LIKE '\\_to\\_delete/%%'" + sc
+    args: list[Any] = [*sp]
+    if words:
+        sql += " AND (tsv @@ to_tsquery('english', %s) OR meta_tsv @@ to_tsquery('english', %s) OR lower(path) LIKE %s)"
+        q = " & ".join(words)
+        args += [q, q, "%" + "%".join(words) + "%"]
+    if years:
+        sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
+        args.append(years)
+    rows = c.execute(sql + " ORDER BY path LIMIT %s", (*args, LIMIT + 1)).fetchall()
+    return [r for r in rows if not config.in_library(r["path"])]
+
+
+def _target(kind: str, target: str) -> str:
+    if kind == "move":
+        folder = organize.safe_rel(target.strip().strip("/"))
+        if not folder:
+            raise HTTPException(400, f"“{target}” isn't a folder OneNAS can use")
+        if not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
+            raise HTTPException(400, f"There's no folder called “{folder.split('/')[0]}” at the top of the NAS. Use a folder that's there, like Documents/{folder}.")
+        if not accounts.in_scope(folder + "/x"):
+            raise HTTPException(403, "Your account can't put files there")
+        return folder
+    if kind == "category":
+        for c in config.CATEGORIES:
+            if c.lower() == target.lower():
+                return c
+        raise HTTPException(400, f"“{target}” isn't a category. The categories are: {', '.join(config.CATEGORIES)}")
+    tag = re.sub(r"\s+", " ", target.lower()).strip()[:40]
+    if not tag:
+        raise HTTPException(400, "no tag")
+    return tag
+
+
+def _preview(kind: str, target: str, rows) -> list[dict[str, Any]]:
+    out = []
+    for r in rows:
+        if kind == "move":
+            to = posixpath.join(target, r["name"])
+            if to == r["path"]:
+                continue
+            out.append({"id": r["id"], "path": r["path"], "to": to})
+        elif kind == "tag":
+            if target in (r["tags"] or []):
+                continue
+            out.append({"id": r["id"], "path": r["path"], "to": target})
+        elif r["category"] != target:
+            out.append({"id": r["id"], "path": r["path"], "to": target})
+    return out
+
+
+@router.post("/api/ask/plan")
+def plan(body: dict = Body(...)):
+    """What a request would change, without changing anything. {"action": null} if it isn't one."""
+    p = parse(str(body.get("text") or "")[:500])
+    if not p:
+        return {"action": None}
+    with db.connect() as c:
+        target = _target(p["kind"], p["target"])
+        rows = _match(c, p["what"])
+    more = len(rows) > LIMIT
+    changes = _preview(p["kind"], target, rows[:LIMIT])
+    return {"action": {"kind": p["kind"], "what": p["what"], "target": target, "count": len(changes), "too_many": more,
+                       "ids": [x["id"] for x in changes], "items": changes[:SHOW]}}
+
+
+@router.post("/api/ask/apply")
+def apply(request: Request, body: dict = Body(...)):
+    """{"text", "ids"}: do what the request says to the files shown in its preview."""
+    p = parse(str(body.get("text") or "")[:500])
+    if not p:
+        raise HTTPException(400, "That isn't a request OneNAS can carry out")
+    want = {int(i) for i in (body.get("ids") or [])[:LIMIT]}
+    with db.connect() as c:
+        target = _target(p["kind"], p["target"])
+        changes = [x for x in _preview(p["kind"], target, _match(c, p["what"])) if x["id"] in want]
+        done, before, errors = 0, [], []
+        batch = None
+        if p["kind"] == "move":
+            batch = "ask-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+            for x in changes:
+                try:
+                    final = organize._move(x["path"], x["to"])
+                except (organize.MoveError, OSError) as e:
+                    errors.append(f"{x['path']}: {e}")
+                    continue
+                c.execute("UPDATE items SET path=%s, name=%s, seen_at=now(), updated_at=now() WHERE id=%s",
+                          (final, posixpath.basename(final), x["id"]))
+                c.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)", (x["id"], x["path"], final, batch))
+                before.append({"id": x["id"], "path": final})
+                done += 1
+        else:
+            col = "tags" if p["kind"] == "tag" else "category"
+            for x in changes:
+                old = c.execute("SELECT tags, category, locked FROM items WHERE id = %s", (x["id"],)).fetchone()
+                if not old:
+                    continue
+                if p["kind"] == "tag":
+                    c.execute("UPDATE items SET tags = array_append(coalesce(tags, '{}'), %s), locked = true, updated_at = now() WHERE id = %s",
+                              (target, x["id"]))
+                else:
+                    c.execute("UPDATE items SET category = %s, locked = true, updated_at = now() WHERE id = %s", (target, x["id"]))
+                before.append({"id": x["id"], "path": x["path"], col: old[col], "locked": old["locked"]})
+                done += 1
+        aid = None
+        if done:
+            aid = c.execute("INSERT INTO ask_actions (request, kind, target, items, batch) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                            (str(body.get("text"))[:500], p["kind"], target, Jsonb(before), batch)).fetchone()["id"]
+    verb = {"move": f"Moved {done} file(s) into {target}", "tag": f"Tagged {done} file(s) “{target}”",
+            "category": f"Set {done} file(s) to the category {target}"}[p["kind"]]
+    activity.log("move" if p["kind"] == "move" else "settings", f"Ask: {verb}", request)
+    return {"done": done, "errors": errors[:20], "action_id": aid, "batch": batch, "message": verb}
+
+
+@router.post("/api/ask/actions/{aid}/undo")
+def undo(aid: int, request: Request):
+    with db.connect() as c:
+        a = c.execute("SELECT * FROM ask_actions WHERE id = %s AND undone_at IS NULL", (aid,)).fetchone()
+        if not a:
+            raise HTTPException(404, "Nothing to undo")
+        n = 0
+        if a["kind"] == "move":
+            from . import rename
+            n = rename.undo_batch(a["batch"])["done"]
+        else:
+            items = a["items"] if isinstance(a["items"], list) else json.loads(a["items"])
+            for x in items:
+                if a["kind"] == "tag":
+                    c.execute("UPDATE items SET tags = %s, locked = %s WHERE id = %s", (x.get("tags") or [], x.get("locked", False), x["id"]))
+                else:
+                    c.execute("UPDATE items SET category = %s, locked = %s WHERE id = %s", (x.get("category"), x.get("locked", False), x["id"]))
+                n += 1
+        c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
+    activity.log("move" if a["kind"] == "move" else "settings", f"Undid an Ask change ({n} file(s))", request)
+    return {"undone": n}

@@ -2,7 +2,7 @@ import { safetyHTML } from "./safety";
 import type { VersionsSummary } from "./api-types";
 import type { ActivityState, ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
 import type { SecretSetting, SettingKey, SettingValues } from "./settings-types";
-import type { Account, Actions, Backups, DriveHealth, ModelPull, Params, Rule, SettingsState, Share, TestResult } from "./types";
+import type { Account, Actions, Backups, DriveHealth, FilesOffsite, ModelPull, Params, Rule, SettingsState, Share, TestResult } from "./types";
 import { appearanceHTML } from "./appearance";
 import { alertsHTML, cloudHTML, connectHTML } from "./connections";
 import { $, $$, $maybe, api, errText, esc, fmtDate, guard, icon, need, toast } from "./dom";
@@ -11,6 +11,7 @@ import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
 import { S, view } from "./state";
 import { extrasHTML, loadExtrasList } from "./extras-page";
+import { offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
 import { pollUpdate, updatesHTML } from "./updates";
 
@@ -27,8 +28,8 @@ export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], [
 export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
-  ["people", "People & sharing", ["accounts", "links"]],
-  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "safety", "cfgfile"]]];
+  ["people", "People & sharing", ["accounts", "homes", "links"]],
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "cfgfile"]]];
 
 export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
@@ -37,7 +38,7 @@ export const GROUP_SUB: Record<string, string> = { general: "About you and your 
   security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
   people: "Accounts for family or friends, and links that share a file or folder with anyone." };
 
-export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"]]);
 
 SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
 SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
@@ -102,6 +103,7 @@ export async function viewSettingsGroup(rest?: string) {
   if (parts.includes("reset")) loads.push(api<ResetSetup>("/api/reset/setup").then(v => { S.rs = v; }));
   if (parts.includes("accounts")) loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }));
   if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
+  if (parts.includes("offfiles")) loads.push(api<FilesOffsite>("/api/offsite/files").then(v => { S.offf = v; }).catch(() => { S.offf = null; }));
   if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
   if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
   if (parts.includes("safety")) loads.push(api<VersionsSummary>("/api/versions").then(v => { S.verSum = v; }).catch(() => { S.verSum = null; }));
@@ -166,7 +168,10 @@ export const WZ: Record<string, () => string> = {
     <p class="small muted" style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
     <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
       <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>
-    <div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>`,
+    <div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>
+    <div class="grid2"><div class="field"><label>Tidy names</label><select data-k="tidy_names" data-bool="1"><option value="true" ${V("tidy_names") !== false ? "selected" : ""}>Suggest names like “2026-03 Duke Energy bill.pdf” for scan0001.pdf and the like</option><option value="false" ${V("tidy_names") === false ? "selected" : ""}>Leave names alone</option></select></div>
+      <div class="field"><label>Words in photos</label><select data-k="photo_text" data-bool="1"><option value="true" ${V("photo_text") !== false ? "selected" : ""}>Read them, so search finds receipts and signs you photographed</option><option value="false" ${V("photo_text") === false ? "selected" : ""}>Don't</option></select></div></div>
+    <p class="small muted" style="margin-top:-4px">New names go to Review like moves: nothing is renamed until you approve it.</p>`,
   inbox: () => inboxHTML(),
   alerts: () => alertsHTML(),
   connect: () => connectHTML(),
@@ -214,6 +219,10 @@ export const WZ: Record<string, () => string> = {
     <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
   safety: () => safetyHTML(S.verSum ?? null),
   extras: () => `<div id="xbox">${extrasHTML()}</div>`,
+  offfiles: () => offFilesHTML(),
+  homes: () => `<p class="small muted">Each account has its own folder in <code>${esc(V("homes_folder") || "Users")}</code> (for example <code>${esc(V("homes_folder") || "Users")}/Ann</code>). Other accounts can't see what's in it anywhere in OneNAS; you, the owner, can see everything. Everything outside it is shared as each account's access allows.</p>
+    <div class="field"><label>Folder for everyone's home folders</label><input data-k="homes_folder" value="${esc(V("homes_folder") || "Users")}" style="max-width:240px"></div>
+    <div class="row"><button class="primary sm" data-act="wzSave">Save</button></div>`,
   cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
     <div class="card" style="padding:16px">
       <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
