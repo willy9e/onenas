@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-21
+
 ### Changed
 - Extras are now called add-ons, and have their own page in the menu (Add-ons, at the bottom)
   instead of a section in Settings. Only the owner sees it. The setup step is still there.
