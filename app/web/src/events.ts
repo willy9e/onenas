@@ -1,7 +1,7 @@
 import type { Action, ActEl, Actions } from "./types";
 import { actions as itemsActions } from "./items";
 import { actions as safetyActions } from "./safety";
-import { actions as extrasPageActions } from "./extras-page";
+import { actions as addonsPageActions } from "./addons-page";
 import { actions as cleanupActions } from "./cleanup";
 import { actions as driveActions } from "./drive";
 import { actions as offfilesActions } from "./offfiles";
@@ -52,7 +52,7 @@ import { applyTileSize } from "./photos";
 import { closePreview } from "./preview";
 import { rvhBar, viewReview, viewReviewHistory } from "./review";
 import { go, more, navItems, parseHash, setParams } from "./router";
-import { XA, extraChange } from "./extras";
+import { XA, addonChange } from "./addons";
 import { scanUpload } from "./scan";
 import { closeFacets } from "./search";
 import { actReload, cfgPreview, offsiteHTML } from "./security";
@@ -116,7 +116,7 @@ document.addEventListener("change", e => {
   if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
   if (act === "chDays" || act === "chKind") changesChange[act](el);
-  if (act) extraChange(act, el);
+  if (act) addonChange(act, el);
 });
 
 $("#qform").addEventListener("submit", e => {
@@ -139,7 +139,7 @@ document.addEventListener("keydown", e => {
 // imports every page, and some pages import it back), so at load time some pages' actions aren't
 // defined yet. By the first click, every module has finished loading.
 const build = () => ({
-  ...itemsActions, ...safetyActions, ...extrasPageActions, ...cleanupActions, ...driveActions, ...changesActions, ...offfilesActions, ...storageActions, ...prefsActions, ...menuActions, ...appsActions, ...importActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions, ...peopleActions, ...albumsActions, ...offlineActions, ...tasksActions, ...automationsActions, ...libraryActions, ...moveActions, ...pdfActions, ...phoneActions, ...formActions, ...checkActions, ...tipActions,
+  ...itemsActions, ...safetyActions, ...addonsPageActions, ...cleanupActions, ...driveActions, ...changesActions, ...offfilesActions, ...storageActions, ...prefsActions, ...menuActions, ...appsActions, ...importActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions, ...peopleActions, ...albumsActions, ...offlineActions, ...tasksActions, ...automationsActions, ...libraryActions, ...moveActions, ...pdfActions, ...phoneActions, ...formActions, ...checkActions, ...tipActions,
   closePv: () => closePreview(),
   // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
   copyText: el => {

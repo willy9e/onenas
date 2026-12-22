@@ -6,9 +6,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
 
 from . import (
     __version__,
@@ -30,7 +31,7 @@ from . import (
     configbackup,
     connections,
     db,
-    extras,
+    addons,
     faces,
     files,
     importer,
@@ -71,7 +72,7 @@ log = logging.getLogger("onenas.api")
 async def lifespan(app):
     db.init()          # create or update the schema (safe to run every start)
     with db.connect() as c:
-        await run_in_threadpool(extras.start, c)    # the extras added here, fetched if needed and turned on
+        await run_in_threadpool(addons.start, c)    # the add-ons added here, fetched if needed and turned on
     if not os.environ.get("ONENAS_TESTS"):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
@@ -121,7 +122,7 @@ app.include_router(locked.router)
 app.include_router(similar.router)
 app.include_router(integrity.router)
 app.include_router(versions.router)
-app.include_router(extras.router)
+app.include_router(addons.router)
 app.include_router(status.router)
 app.include_router(search.router)
 app.include_router(items.router)
@@ -134,14 +135,14 @@ app.include_router(albums.router)
 app.include_router(tasks.router)
 for _m in (selfcheck, pictures, uploads, phone, automations, movein, pdf_tools, pdf_forms, library, player):      # 0.20
     app.include_router(_m.router)
-extras.attach(app)          # extras' routes join as they're loaded
+addons.attach(app)          # add-ons' routes join as they're loaded
 
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
 OPEN_EXACT = {"/login", "/sw.js", "/api/login", "/api/health", "/api/auth/state", "/api/passkeys/login/start",
               "/api/passkeys/login/finish", "/api/reset/request", "/api/reset/finish", "/api/send"}    # /api/send: a phone's own key (phone.py)
 # /docedit/: the Document editor's server fetching and saving a file; each link carries a signature
-# only OneNAS can make (plugins/docedit), checked there
+# only OneNAS can make (addons/docedit), checked there
 OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/", "/s/", "/u/", "/docedit/")
 SETUP_EXACT = {"/api/setup/password"}          # only while no password exists yet
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -192,7 +193,7 @@ ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
 
 
 def add_activity(rows):
-    """An extra's changes worth a line in History (extras.py)."""
+    """An add-on's changes worth a line in History (addons.py)."""
     ACTIVITY.extend((m, _re.compile(p), k, d) for m, p, k, d in rows)
 
 
@@ -203,75 +204,101 @@ SHARE_FILE = _re.compile(r"^/s/[\w-]+/f/\d+$")
 QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status")   # what an open tab asks on its own
 
 
-def _record(request, path):
+def _to_record(request, path):
+    """The line in the activity log a request is worth, as a function to run, or None (most requests)."""
     if path.startswith("/api/") and path not in QUIET:
         background.seen()                    # someone is using the page: background work holds off
-    try:
+    if request.method == "GET":
         m = FILE_PATH.match(path)
-        if m and request.method == "GET":
-            rng = request.headers.get("range") or ""
-            if rng and not rng.startswith("bytes=0-"):
-                return                       # the rest of a video or song already logged
-            with db.connect() as c:
-                row = c.execute("SELECT path FROM items WHERE id=%s", (int(m.group(1)),)).fetchone()
-            if row:
-                activity.log("download", f"Opened {row['path']}", request, dedupe=600)
-            return
-        for meth, rx, kind, desc in ACTIVITY:
-            if meth == request.method:
-                mm = rx.match(path)
-                if mm:
-                    activity.log(kind, desc.format(*mm.groups()), request)
-                    return
+        rng = request.headers.get("range") or ""
+        if m and (not rng or rng.startswith("bytes=0-")):        # not the rest of a video already logged
+            return lambda: _record_open(int(m.group(1)), request)
+        return None
+    for meth, rx, kind, desc in ACTIVITY:
+        if meth == request.method and (mm := rx.match(path)):
+            return lambda: activity.log(kind, desc.format(*mm.groups()), request)
+    return None
+
+
+def _record_open(item_id, request):
+    with db.connect() as c:
+        row = c.execute("SELECT path FROM items WHERE id=%s", (item_id,)).fetchone()
+    if row:
+        activity.log("download", f"Opened {row['path']}", request, dedupe=600)
+
+
+def _refresh_settings(max_age):
+    try:
+        with db.connect() as c:
+            config.refresh(c, max_age=max_age)
     except Exception:
         pass
 
 
-@app.middleware("http")
-async def auth_and_settings(request: Request, call_next):
-    if time.time() - config._refreshed > 10:      # pick up settings saved by the other container
-        try:
-            with db.connect() as c:
-                config.refresh(c)
-        except Exception:
-            pass
-    # The path routing uses. (request.url is rebuilt from the Host header, which a client can fake.)
-    path = request.scope.get("path") or "/"
-    resp: Response
-    if _cross_site(request):
-        resp = JSONResponse({"detail": "Request blocked: it came from another website"}, status_code=403)
-    elif path in OPEN_EXACT or path.startswith(OPEN_PREFIX):
-        resp = await call_next(request)
-    else:
-        if not auth.has_password():               # double-check before treating this as a new install
-            try:
-                with db.connect() as c:
-                    config.refresh(c, max_age=0)
-            except Exception:
-                pass
-        user = None if (not auth.has_password() and path in SETUP_EXACT) else await run_in_threadpool(setup.who, request)
-        if not auth.has_password() and path in SETUP_EXACT:
-            resp = await call_next(request)
-        elif user is None:
+class Guard:
+    """Every request: who's asking and whether they may, the security headers, and the activity log.
+    Plain ASGI, not @app.middleware("http"): that copies each piece of a reply through a queue, which
+    slows big files and adds to every thumbnail."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope, receive)
+        # The path routing uses. (request.url is rebuilt from the Host header, which a client can fake.)
+        path = scope.get("path") or "/"
+        no, user = await self.check(request, path)
+
+        async def out(msg):
+            if msg["type"] == "http.response.start":
+                h = MutableHeaders(raw=msg["headers"])
+                if FILE_PATH.match(path) or SHARE_FILE.match(path) or path == "/api/locked/file" or path.startswith("/office/"):
+                    # The preview drawer shows PDFs in a frame on OneNAS's own page. Other sites still can't.
+                    h.setdefault("X-Frame-Options", "SAMEORIGIN")
+                    h.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
+                for k, v in SECURITY_HEADERS.items():
+                    h.setdefault(k, v)
+                if user is not None and msg["status"] < 400:
+                    note = _to_record(request, path)
+                    if note:
+                        try:
+                            await run_in_threadpool(note)
+                        except Exception:
+                            pass
+            await send(msg)
+
+        if user is not None:
+            accounts.CURRENT.set(user)
+        await (no or self.app)(scope, receive, out)
+
+    async def check(self, request, path):
+        """(the reply that says no, or None; the signed-in account, or None)"""
+        if time.time() - config._refreshed > 10:      # pick up settings saved by the other container
+            await run_in_threadpool(_refresh_settings, 10)
+        if _cross_site(request):
+            return JSONResponse({"detail": "Request blocked: it came from another website"}, status_code=403), None
+        if path in OPEN_EXACT or path.startswith(OPEN_PREFIX):
+            return None, None
+        if not auth.has_password():                   # double-check before treating this as a new install
+            await run_in_threadpool(_refresh_settings, 0)
+            if not auth.has_password() and path in SETUP_EXACT:
+                return None, None
+        user = await run_in_threadpool(setup.who, request)
+        if user is None:
             if path.startswith("/api/"):
                 msg = "Please sign in" if auth.has_password() else "Create a password first"
-                resp = JSONResponse({"detail": msg, "needs_password": not auth.has_password()}, status_code=401)
-            else:
-                resp = RedirectResponse("/login")
-        elif path.startswith("/api/") and not accounts.allowed(user, request.method, path):
-            resp = JSONResponse({"detail": "Your account can't do that. Ask the owner."}, status_code=403)
-        else:
-            accounts.CURRENT.set(user)
-            resp = await call_next(request)
-            if resp.status_code < 400:
-                await run_in_threadpool(_record, request, path)
-    if FILE_PATH.match(path) or SHARE_FILE.match(path) or path == "/api/locked/file" or path.startswith("/office/"):
-        # The preview drawer shows PDFs in a frame on OneNAS's own page. Other sites still can't.
-        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-        resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
-    for k, v in SECURITY_HEADERS.items():
-        resp.headers.setdefault(k, v)
-    return resp
+                return JSONResponse({"detail": msg, "needs_password": not auth.has_password()}, status_code=401), None
+            return RedirectResponse("/login"), None
+        if path.startswith("/api/") and not accounts.allowed(user, request.method, path):
+            return JSONResponse({"detail": "Your account can't do that. Ask the owner."}, status_code=403), None
+        return None, user
+
+
+app.add_middleware(Guard)
+FileResponse.chunk_size = 1 << 20          # big files in 1 MB pieces (Starlette's 64 KB costs a thread hop each)
 
 
 @app.get("/api/health")

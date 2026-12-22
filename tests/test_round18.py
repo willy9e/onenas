@@ -9,7 +9,7 @@ from conftest import client, reset_db
 @pytest.fixture()
 def cl():
     reset_db()
-    return client(extras=())
+    return client(addons=())
 
 
 def test_page_names_files_by_hash_and_compresses(cl):
@@ -311,7 +311,7 @@ def test_folder_pairs(cl, nas):
 def de(tmp_path, monkeypatch, nas):
     reset_db()
     monkeypatch.setenv("STATE_DIR", str(tmp_path))
-    c = client(extras=("docedit",))
+    c = client(addons=("docedit",))
     return c
 
 
@@ -319,7 +319,7 @@ def test_docedit_signs_and_saves(de, tmp_path, monkeypatch):
     import base64
     import hashlib
     import hmac
-    from extra_docedit import docedit
+    from addon_docedit import docedit
     from onenas import db
     assert (tmp_path / "docedit.env").read_text().startswith("JWT_SECRET=")       # made when added
     req = json.loads((tmp_path / "addons-services.json").read_text())

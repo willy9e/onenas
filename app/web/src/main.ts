@@ -4,7 +4,7 @@ import "./ask";
 import "./browse";
 import "./connections";
 import "./deadlines";
-import "./extras-page";
+import "./addons-page";
 import "./cleanup";
 import "./drive";
 import "./changes";
@@ -30,7 +30,7 @@ import * as browse from "./browse";
 import * as deadlines from "./deadlines";
 import * as dom from "./dom";
 import * as events from "./events";
-import * as extras from "./extras";
+import * as addons from "./addons";
 import * as home from "./home";
 import * as items from "./items";
 import * as prefs from "./prefs";
@@ -42,7 +42,7 @@ import { applyTheme } from "./appearance";
 import { applyUi } from "./prefs";
 import { startOffline } from "./offline";
 import { refreshTasks } from "./tasks";
-import { loadExtras } from "./extras";
+import { loadAddons } from "./addons";
 import { $, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
 import { meRole, parseHash, render, renderNav, renderSaved, renderSideFoot } from "./router";
@@ -54,21 +54,25 @@ export async function refreshPending() { const s = await api<{ pending: number; 
 
 window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop").remove(); $("#themeBtn").classList.remove("on"); } if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
 
-// What extras' web.js may use (their "@core/<name>" imports; see app/web/build.mjs)
-(window as unknown as { OneNAS: unknown }).OneNAS = { mods: { browse, deadlines, dom, events, extras, home, items, prefs, preview, router, search, state }, register: extras.register };
+// What add-ons' web.js may use (their "@core/<name>" imports; see app/web/build.mjs)
+(window as unknown as { OneNAS: unknown }).OneNAS = { mods: { browse, deadlines, dom, events, addons, home, items, prefs, preview, router, search, state }, register: addons.register };
 
 (async () => {
   applyTheme();   // also moves an older saved theme to the new accent colors
   startOffline();  // the service worker, for files kept offline (offline.ts)
+  // asked together: over a VPN each round trip is felt (the second is refused for other accounts)
+  const locked = api<{ folders: string[] }>("/api/locked").then(v => v.folders).catch((): string[] => []);
   S.cfg = await api<Config>("/api/config").catch(() => S.cfg);
   if (!navigator.onLine && !location.hash.startsWith("#/offline")) location.hash = "#/offline";
   applyUi();      // density, text size, date style… (prefs.ts)
-  await loadExtras(S.cfg.extras);
-  if (meRole() === "owner") S.locked = await api<{ folders: string[] }>("/api/locked").then(v => v.folders).catch((): string[] => []);
+  await loadAddons(S.cfg.addons);
+  if (meRole() === "owner") S.locked = await locked;
   loadSaved(); refreshPending(); renderSideFoot().then(refreshTasks);   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();
-  setInterval(refreshPending, 60000);
-  setInterval(renderSideFoot, 120000);
+  const seen = (f: () => unknown) => () => { if (!document.hidden) f(); };      // a tab in the background asks nothing
+  setInterval(seen(refreshPending), 60000);
+  setInterval(seen(renderSideFoot), 120000);
+  document.addEventListener("visibilitychange", seen(refreshPending));
   setInterval(refreshTasks, 8000);      // what OneNAS is working on (tasks.ts)
 })();
 

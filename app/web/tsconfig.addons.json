@@ -1,0 +1,9 @@
+{
+  // Type-checks the add-ons' browser code (addons/*/web) against the core's: npx tsc -p tsconfig.addons.json
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@core/*": ["./src/*"] }
+  },
+  "include": ["src", "../../addons/*/web"]
+}

@@ -82,13 +82,13 @@ class Item(_ItemFields):
 
 
 class Due(_ItemFields):
-    """A dated thing in Coming up: a document's date, or one from an extra (a warranty or a lease ending).
+    """A dated thing in Coming up: a document's date, or one from an add-on (a warranty or a lease ending).
     Those aren't files, so their id is null; they open at their link."""
     id: int | None
     name: str
     path: str
     expires: ISODate
-    source: str                         # "document", or the extra's kind ("inventory", "lease")
+    source: str                         # "document", or the add-on's kind ("inventory", "lease")
     what: str
     label: str
     warn_days: int
@@ -98,7 +98,7 @@ class Due(_ItemFields):
     unit_id: NotRequired[int]
     property_id: NotRequired[int]
     file_id: NotRequired[int | None]
-    link: NotRequired[str]             # where an extra's entry opens (#/inventory)
+    link: NotRequired[str]             # where an add-on's entry opens (#/inventory)
     icon: NotRequired[str]
 
 
@@ -1296,9 +1296,9 @@ class AskApplied(TypedDict):
     message: str
 
 
-# ---------------------------------------------------------------- extras
-class ExtraInfo(TypedDict):
-    """An add-on (an extra) you can add from Add-ons, and whether it's here."""
+# ---------------------------------------------------------------- add-ons
+class AddonInfo(TypedDict):
+    """An add-on you can add from Add-ons, and whether it's here."""
     id: str
     name: str
     summary: str
@@ -1309,10 +1309,10 @@ class ExtraInfo(TypedDict):
     problem: str
 
 
-class Extras(TypedDict):
-    extras: list[ExtraInfo]
+class Addons(TypedDict):
+    addons: list[AddonInfo]
     error: str                       # why the list couldn't be fetched (offline), or ""
-    pending: list[str]               # extras for data already here that couldn't be added yet
+    pending: list[str]               # add-ons for data already here that couldn't be added yet
 
 
 # ---------------------------------------------------------------- 0.20
@@ -1734,12 +1734,12 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/integrity"): Integrity,
     ("GET", "/api/items/{item_id}/versions"): list[FileVersion],
     ("GET", "/api/versions"): VersionsSummary,
-    ("GET", "/api/extras"): Extras,
+    ("GET", "/api/addons"): Addons,
     ("GET", "/api/offsite/files"): FilesOffsite,
     ("GET", "/api/cleanup"): CleanupPlan,
     ("GET", "/api/changes"): Changes,
     ("POST", "/api/ask/plan"): AskPlan,
     ("POST", "/api/ask/apply"): AskApplied,
-    ("POST", "/api/extras/{xid}"): Extras,
-    ("DELETE", "/api/extras/{xid}"): Extras,
+    ("POST", "/api/addons/{xid}"): Addons,
+    ("DELETE", "/api/addons/{xid}"): Addons,
 }

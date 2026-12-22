@@ -144,11 +144,11 @@ def test_update_check_frequency():
 
 
 def test_addon_services_come_from_the_repo_not_the_request(tmp_path):
-    """The web container names add-ons; their containers come from plugins/<id>/compose.json in
+    """The web container names add-ons; their containers come from addons/<id>/compose.json in
     the updater's own copy, and an add-on taken off has its container removed."""
     import socket
-    app = tmp_path / "app"; (app / "plugins" / "docedit").mkdir(parents=True)
-    (app / "plugins" / "docedit" / "compose.json").write_text(json.dumps(
+    app = tmp_path / "app"; (app / "addons" / "docedit").mkdir(parents=True)
+    (app / "addons" / "docedit" / "compose.json").write_text(json.dumps(
         {"services": {"docedit": {"image": "onlyoffice/documentserver:10.0.0.1"}}}))
     st = tmp_path / "state"; st.mkdir()
     sock = tmp_path / "d.sock"; s = socket.socket(socket.AF_UNIX); s.bind(str(sock))

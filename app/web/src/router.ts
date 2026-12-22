@@ -4,8 +4,8 @@ import { viewAsk } from "./ask";
 import { viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
 import { $, $maybe, api, esc, fmtBytes, guard, icon } from "./dom";
-import { extraNav, extraPages, extraRoles } from "./extras";
-import { viewAddons } from "./extras-page";
+import { addonNav, addonPages, addonRoles } from "./addons";
+import { viewAddons } from "./addons-page";
 import { viewChanges } from "./changes";
 import { viewCleanup } from "./cleanup";
 import { viewApps } from "./apps";
@@ -46,8 +46,8 @@ export const NAV = [
 ];
 
 const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines", "dupes", "similar", "rules", "automations", "history", "trash", "analytics", "status", "tasks", "apps", "import", "addons"];
-/** What the More menu (phones) lists: the core's, and every extra's */
-export const more = () => [...CORE_MORE, ...extraNav().map(n => n[0])];
+/** What the More menu (phones) lists: the core's, and every add-on's */
+export const more = () => [...CORE_MORE, ...addonNav().map(n => n[0])];
 
 // Photos/Videos/Map depend on settings, so the menu is built from these.
 export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse", "albums", "shared", "offline", "library"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines"],
@@ -78,7 +78,7 @@ export const mergeOf = (r: string) => MERGES.find(m => pref(m[0]) && m[3].includ
 /** Every item the menu could have for this account, in its order, before hiding */
 export function navOrdered() {
   const role = meRole();
-  let items = navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && extraRoles(role).includes(r)));
+  let items = navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r)));
   const hidden = new Set(pref("menu.hidden"));
   for (const [k, label, ic, members] of MERGES) {
     if (!pref(k)) continue;
@@ -89,12 +89,12 @@ export function navOrdered() {
     items = items.map((i, n) => n === at ? [have[0], label, ic] : i).filter((i, n) => n === at || !have.includes(i[0]));
   }
   const order = pref("menu.order");
-  const extras = new Set(extraNav().map(n => n[0]));
+  const addons = new Set(addonNav().map(n => n[0]));
   if (order.length) {
     const pos = (r: string) => { const i = order.indexOf(r); return i < 0 ? 1000 : i; };
     items = items.map((it, i) => [it, i] as const).sort((a, b) => pos(a[0][0]) - pos(b[0][0]) || a[1] - b[1]).map(x => x[0]);
   }
-  if (pref("addons.group") && !pref("menu.groups")) items = [...items.filter(i => !extras.has(i[0])), ...items.filter(i => extras.has(i[0]))];
+  if (pref("addons.group") && !pref("menu.groups")) items = [...items.filter(i => !addons.has(i[0])), ...items.filter(i => addons.has(i[0]))];
   return items;
 }
 
@@ -107,7 +107,7 @@ export function navAll() {
   const out = [];
   for (const n of NAV) {
     out.push(n);
-    if (n[0] === "deadlines") out.push(...extraNav());
+    if (n[0] === "deadlines") out.push(...addonNav());
     if (n[0] === "photos") {
       if (S.cfg.media_tabs !== "together") out.push(["videos", "Videos", "video"]);
       out.push(["map", "Map", "map"]);
@@ -135,13 +135,17 @@ export function go(route: string, params: Record<string, string | number | null 
 export function setParams(patch: Params) { go("search", { ...S.params, ...patch, }); }
 
 // Bottom of the sidebar: space used on the NAS, OneNAS's backups, and whether everything's up
+let sideNow: Promise<Sidebar | null> | null = null;
+/** The sidebar's numbers. Home and the sidebar ask at the same moment, so they share one request. */
+export const sidebarData = () => sideNow ??= api<Sidebar>("/api/sidebar").catch(() => null).finally(() => { sideNow = null; });
+
 export async function renderSideFoot() {
   const el = $("#sidefoot"); if (!el) return;
   if (meRole() !== "owner") {
     el.innerHTML = `<div class="sfstat"><span class="dot"></span>${esc(S.cfg.me?.name)}<a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>`;
     return;
   }
-  const d = await api<Sidebar>("/api/sidebar").catch(() => null);
+  const d = await sidebarData();
   if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfcard">${tasksRowHTML()}</div><div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`; return; }
   if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
   const b = d.backup, bad = b.state === "off" || b.state === "failed";
@@ -173,13 +177,13 @@ function badge(r: string) {
 export function renderNav(route: string) {
   const items = navItems(), set = mergeOf(route)?.[3];
   const cur = (set && !items.some(i => i[0] === route) && items.find(i => set.includes(i[0]))?.[0]) || route;
-  const extras = new Set(extraNav().map(n => n[0]));
+  const addons = new Set(addonNav().map(n => n[0]));
   const link = ([r, label, ic]: string[]) => `<a href="${hrefOf(r)}" class="${r === cur || (r === "settings" && route === "setup") ? "on" : ""}" title="${esc(label)}">${icon(ic)}<span class="navl">${label}</span>${badge(r)}</a>`;
   const groups = pref("menu.groups"), addonsOwn = pref("addons.group");
-  if (groups || (addonsOwn && items.some(i => extras.has(i[0])))) {
+  if (groups || (addonsOwn && items.some(i => addons.has(i[0])))) {
     const collapsed = new Set(pref("menu.collapsed"));
     const by = new Map<string, string[][]>();
-    for (const it of items) { const g = groups ? groupOf(it[0]) : extras.has(it[0]) ? "Add-ons" : ""; by.set(g, [...(by.get(g) ?? []), it]); }
+    for (const it of items) { const g = groups ? groupOf(it[0]) : addons.has(it[0]) ? "Add-ons" : ""; by.set(g, [...(by.get(g) ?? []), it]); }
     const names = groups ? GROUPS.filter(g => by.has(g)) : ["", "Add-ons"].filter(g => by.has(g));
     $("#nav").innerHTML = names.map(g => !g ? by.get(g)!.map(link).join("")
       : `<button class="navgroup ${collapsed.has(g) ? "shut" : ""}" data-act="navGroup" data-g="${esc(g)}" aria-expanded="${collapsed.has(g) ? "false" : "true"}">${esc(g)}<span class="chev">▾</span></button>
@@ -243,7 +247,7 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, automations: viewAutomations, library: viewLibrary, pdf: viewPdf, form: viewForm, check: viewCheck, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...addonPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, automations: viewAutomations, library: viewLibrary, pdf: viewPdf, form: viewForm, check: viewCheck, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   onPrefsChange(() => guard(() => fn(params, rest)));
   await guard(() => fn(params, rest));

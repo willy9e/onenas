@@ -1,9 +1,0 @@
-{
-  // Type-checks the extras' browser code (plugins/*/web) against the core's: npx tsc -p tsconfig.extras.json
-  "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "baseUrl": ".",
-    "paths": { "@core/*": ["./src/*"] }
-  },
-  "include": ["src", "../../plugins/*/web"]
-}

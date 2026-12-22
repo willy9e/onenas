@@ -132,8 +132,9 @@ def get_state(conn, key, default=None):
 
 
 def set_state(conn, key, value):
+    """Save a value. The same value again writes nothing: loops call this all day, and each write wakes the disk."""
+    v = None if value is None else str(value)
     conn.execute(
-        "INSERT INTO state (key, value) VALUES (%s, %s) "
-        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-        (key, None if value is None else str(value)),
-    )
+        "INSERT INTO state (key, value) SELECT %(k)s::text, %(v)s::text "
+        "WHERE NOT EXISTS (SELECT 1 FROM state WHERE key = %(k)s AND value IS NOT DISTINCT FROM %(v)s::text) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", {"k": key, "v": v})

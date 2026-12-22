@@ -23,9 +23,9 @@ def _state() -> Path:
 
 def wanted(conn=None) -> list[str]:
     """Installed add-ons that run a service, by id."""
-    from . import extras
-    have = extras.installed(conn, max_age=0)
-    return sorted(x for x in have if (extras.LOADED.get(x) is not None and getattr(extras.LOADED[x], "services", False)))
+    from . import addons
+    have = addons.installed(conn, max_age=0)
+    return sorted(x for x in have if (addons.LOADED.get(x) is not None and getattr(addons.LOADED[x], "services", False)))
 
 
 def request(conn=None) -> None:
@@ -36,7 +36,11 @@ def request(conn=None) -> None:
         old = json.loads((st / "addons-services.json").read_text()).get("ids")
     except (OSError, ValueError, AttributeError):
         old = None
-    if old == ids and (st / "addons-applied").exists():
+    try:
+        applied = json.loads((st / "addons-applied").read_text())
+    except (OSError, ValueError):
+        applied = None
+    if old == ids and applied == ids:
         return
     st.mkdir(parents=True, exist_ok=True)
     tmp = st / "addons-services.json.tmp"

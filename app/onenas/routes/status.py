@@ -14,7 +14,7 @@ from .. import (
     backups,
     config,
     db,
-    extras,
+    addons,
     notify,
     thumbs,
     updates,
@@ -120,7 +120,7 @@ def get_config():
             "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU, "library_menu": config.LIBRARY_MENU, "pictures": config.PICTURE_SEARCH,
             "move_waiting": waiting, "hold": bool(held),
             "thumb_exts": thumbs.thumb_exts(), "me": accounts.me(), "inbox": config.INBOX_FOLDER or "Scans",
-            "alerts": notify.enabled(), "extras": extras.for_config(), **_ui()}
+            "alerts": notify.enabled(), "addons": addons.for_config(), **_ui()}
 
 
 def _ui():

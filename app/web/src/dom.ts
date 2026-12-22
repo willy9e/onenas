@@ -1,5 +1,5 @@
 // Element lookups. $ is for elements the page always has once it's drawn (a missing one is a bug, as
-import { XICONS } from "./extras";
+import { XICONS } from "./addons";
 // before); $maybe is for ones that may not be there, and makes the caller check.
 export const $ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E => r.querySelector(s) as E;
 export const $maybe = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E | null => r.querySelector<E>(s);

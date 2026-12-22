@@ -81,7 +81,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "home.hidden", label: "Cards to hide", list: "check", choices: () => HOME_CARDS },
     { k: "home.recent", label: "Recently added: how many", unit: "files (0 hides them)" },
     { k: "home.tip", label: "The keyboard tip at the bottom", opts: yes("Show it", "Hide it") },
-    { k: "addons.home_hidden", label: "Add-ons' cards to hide", list: "check", choices: () => (S.cfg.extras ?? []).map(x => [x.id, x.name] as Opt) },
+    { k: "addons.home_hidden", label: "Add-ons' cards to hide", list: "check", choices: () => (S.cfg.addons ?? []).map(x => [x.id, x.name] as Opt) },
   ]],
   ["search", "Search", [
     { k: "search.sort", label: "Sort results by", opts: [["relevance", "Best match"], ["newest", "Newest"], ["oldest", "Oldest"], ["largest", "Largest"], ["name", "Name"]] },

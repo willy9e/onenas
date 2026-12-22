@@ -58,7 +58,7 @@ export interface Item {
   expires?: string | null;
 }
 
-/** A dated thing in Coming up: a document's date, or one from an extra (a warranty or a lease ending). Those aren't files, so their id is null; they open at their link. */
+/** A dated thing in Coming up: a document's date, or one from an add-on (a warranty or a lease ending). Those aren't files, so their id is null; they open at their link. */
 export interface Due {
   ext?: string | null;
   kind?: string | null;
@@ -1320,8 +1320,8 @@ export interface AskApplied {
   message: string;
 }
 
-/** An add-on (an extra) you can add from Add-ons, and whether it's here. */
-export interface ExtraInfo {
+/** An add-on you can add from Add-ons, and whether it's here. */
+export interface AddonInfo {
   id: string;
   name: string;
   summary: string;
@@ -1332,8 +1332,8 @@ export interface ExtraInfo {
   problem: string;
 }
 
-export interface Extras {
-  extras: ExtraInfo[];
+export interface Addons {
+  addons: AddonInfo[];
   error: string;
   pending: string[];
 }

@@ -17,7 +17,7 @@ def cl():
     for n in os.listdir(NAS) if os.path.isdir(NAS) else []:
         if n.startswith("A5"):
             shutil.rmtree(os.path.join(NAS, n), ignore_errors=True)
-    return client(extras=("rentals", *FIVE))
+    return client(addons=("rentals", *FIVE))
 
 
 def _file(rel, body=b"x", **cols):
@@ -37,9 +37,9 @@ def _due(cl, source):
 
 
 def test_all_five_are_listed(cl):
-    ids = {x["id"] for x in cl.get("/api/extras").json()["extras"]}
+    ids = {x["id"] for x in cl.get("/api/addons").json()["addons"]}
     assert set(FIVE) <= ids
-    assert {x["id"] for x in cl.get("/api/config").json()["extras"]} >= set(FIVE)
+    assert {x["id"] for x in cl.get("/api/config").json()["addons"]} >= set(FIVE)
 
 
 # ---------------------------------------------------------------- 8. vehicles
@@ -193,12 +193,12 @@ Cook the beef with the onion, fill the tortillas, and serve hot with salsa.
 
 
 def test_recipes(cl):
-    from onenas import db, extras
+    from onenas import db, addons
     a = _file("A5/Recipes/chili.pdf", b"c", text_content=RECIPE)
     b = _file("A5/Recipes/tacos.jpg", b"\xff\xd8t", text_content=RECIPE2)
     _file("A5/Docs/letter.pdf", b"l", text_content="Dear Tyler, the ingredients of a good plan are patience and time.")
     with db.connect() as c:
-        n = sum(extras.call_all("worker", c))
+        n = sum(addons.call_all("worker", c))
     assert n >= 3
     lst = cl.get("/api/recipes").json()
     by = {r["title"]: r for r in lst["recipes"]}
@@ -224,6 +224,6 @@ def test_recipes(cl):
     assert "Beef Tacos" not in {x["title"] for x in cl.get("/api/recipes").json()["recipes"]}
     with db.connect() as c:
         c.execute("UPDATE items SET recipe_checked = false WHERE id = %s", (b,))
-        extras.call_all("worker", c)
+        addons.call_all("worker", c)
     assert "Beef Tacos" not in {x["title"] for x in cl.get("/api/recipes").json()["recipes"]}     # stays gone
     assert cl.put("/api/meal-plan", json={"day": "x"}).status_code == 400

@@ -14,7 +14,7 @@ def cl():
     from onenas import tasks
     reset_db()
     tasks._now.clear(); tasks._did.clear(); tasks._counts.clear(); tasks._last_detail.clear()
-    return client(extras=())
+    return client(addons=())
 
 
 def _add(name, **cols):

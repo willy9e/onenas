@@ -656,3 +656,8 @@ CREATE TABLE IF NOT EXISTS library_progress (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (who, item_id)
 );
+
+-- Add-ons were called "extras" in the code until 0.21.0. Their list is copied, not moved, so going
+-- back to that version still finds it.
+INSERT INTO state (key, value) SELECT 'addons' || substr(key, 7), value FROM state
+ WHERE key IN ('extras', 'extras_pending', 'extras_adopted') ON CONFLICT (key) DO NOTHING;

@@ -43,7 +43,7 @@ def _secret_keys():
 
 
 def _table(conn, name):
-    """Whether a table is there (properties belong to the Rentals extra, made when it's added)."""
+    """Whether a table is there (properties belong to the Rentals add-on, made when it's added)."""
     return conn.execute("SELECT to_regclass(%s) AS t", (name,)).fetchone()["t"] is not None
 
 
@@ -57,7 +57,7 @@ def gather(conn):
                             FROM rules ORDER BY priority, id""").fetchall()
     saved = conn.execute("SELECT name, params FROM saved_searches ORDER BY id").fetchall()
     props = conn.execute("SELECT name, address, folders, keywords FROM properties ORDER BY id").fetchall() \
-        if _table(conn, "properties") else []          # the Rentals extra's (when it has been added)
+        if _table(conn, "properties") else []          # the Rentals add-on's (when it has been added)
     pls = []
     for p in conn.execute("SELECT id, name FROM playlists ORDER BY id").fetchall():
         paths = [r["path"] for r in conn.execute("SELECT i.path FROM playlist_items pi JOIN items i ON i.id = pi.item_id "

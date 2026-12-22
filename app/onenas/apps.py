@@ -5,7 +5,8 @@ updater) or read its recent log.
 
 The web container has no Docker access. The updater container, which has it for updates, writes
 what it sees to /state/apps every minute (and checks the registries once a day), and carries out
-restart and log requests left in /state/apps-request.json.
+restart and log requests left in /state/apps-request.json. While nobody has OneNAS open it looks every ten minutes instead (asking
+Docker for every container's use costs a little each time): _wanted() tells it someone's looking.
 """
 import json
 import os
@@ -64,7 +65,23 @@ def _num(s: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
+_wanted_at = 0.0
+
+
+def _wanted() -> None:
+    global _wanted_at
+    if time.time() - _wanted_at < 60:
+        return
+    _wanted_at = time.time()
+    try:
+        with open(os.path.join(STATE_DIR, "apps-wanted"), "w") as f:
+            f.write(str(int(_wanted_at)))
+    except OSError:
+        pass
+
+
 def listing() -> dict[str, Any]:
+    _wanted()
     alive = (_read_state("updater-alive") or "")
     online = alive.isdigit() and time.time() - int(alive) < 120
     stats = {s.get("Name"): s for s in _lines("stats.jsonl")}

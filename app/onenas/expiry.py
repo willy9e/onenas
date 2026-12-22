@@ -5,7 +5,7 @@ a week before.
 
 The AI already reads an "expires" date off documents. For documents it read before that existed,
 or without the AI, a pattern pass looks for "Expires 03/14/2029", "EXP 03/2029", "Valid thru…",
-"Warranty until…" in the text. Extras add their own dates (warranties, lease ends) to the same list."""
+"Warranty until…" in the text. Add-ons add their own dates (warranties, lease ends) to the same list."""
 import calendar
 import re
 from datetime import date
@@ -91,17 +91,17 @@ def backfill(conn, limit=300):
     rows = conn.execute("""SELECT id, doc_date, left(text_content, 30000) AS text FROM items
                            WHERE expires IS NULL AND NOT expiry_checked AND text_content IS NOT NULL
                            ORDER BY id DESC LIMIT %s""", (limit,)).fetchall()
-    n = 0
-    for r in rows:
-        d = find_expiry(r["text"], r["doc_date"])
-        conn.execute("UPDATE items SET expiry_checked = true, expires = coalesce(expires, %s) WHERE id = %s", (d, r["id"]))
-        n += bool(d)
-    return n
+    found = [(r["id"], d) for r in rows if (d := find_expiry(r["text"], r["doc_date"]))]
+    if rows:                             # one write for the batch, not one per document
+        conn.execute("""UPDATE items i SET expiry_checked = true, expires = coalesce(i.expires, f.d)
+                        FROM unnest(%s::bigint[]) AS a(id) LEFT JOIN unnest(%s::bigint[], %s::date[]) AS f(id, d) USING (id) WHERE i.id = a.id""",
+                     ([r["id"] for r in rows], [x for x, _ in found], [d for _, d in found]))
+    return len(found)
 
 
 # ---------------------------------------------------------------- one list for Coming up and alerts
 def upcoming(conn, days=120, past=60):
-    """Dated things from documents and from extras (warranties, leases), soonest first."""
+    """Dated things from documents and from add-ons (warranties, leases), soonest first."""
     today = date.today()
     out = []
     for r in conn.execute("""SELECT id, path, name, title, doc_type, correspondent, amount, doc_date, expires, category, ext, kind
@@ -109,8 +109,8 @@ def upcoming(conn, days=120, past=60):
                              ORDER BY expires""", (past, days)):
         k, lbl, lead = kind_of(r)
         out.append({**r, "source": "document", "what": k, "label": lbl, "warn_days": lead})
-    from . import extras
-    for rows in extras.call_all("coming_up", conn, days, past):   # warranties, leases (from extras)
+    from . import addons
+    for rows in addons.call_all("coming_up", conn, days, past):   # warranties, leases (from add-ons)
         out += rows
     from . import automations
     out += automations.coming_up(conn, days, past)

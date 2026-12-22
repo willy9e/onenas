@@ -50,7 +50,7 @@ def ts(t) -> str:
     raise SystemExit(f"no TypeScript for {t!r}")
 
 
-USED: set[type] = set()      # TypedDicts the rendered types name (an extra's may be the core's)
+USED: set[type] = set()      # TypedDicts the rendered types name (an add-on's may be the core's)
 
 
 def render(schemas=None, source="app/onenas/schemas.py") -> str:
@@ -79,21 +79,21 @@ def render(schemas=None, source="app/onenas/schemas.py") -> str:
     return "\n".join(out)
 
 
-def extras() -> dict[str, str]:
-    """Each extra's api-types.ts (plugins/<id>/web/api-types.ts), from its extra_<id>/schemas.py."""
+def addons() -> dict[str, str]:
+    """Each add-on's api-types.ts (addons/<id>/web/api-types.ts), from its addon_<id>/schemas.py."""
     import importlib
-    root = os.path.join(os.path.dirname(APP), "plugins")
+    root = os.path.join(os.path.dirname(APP), "addons")
     out = {}
     for xid in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-        if os.path.exists(os.path.join(root, xid, f"extra_{xid}", "schemas.py")):
+        if os.path.exists(os.path.join(root, xid, f"addon_{xid}", "schemas.py")):
             sys.path.insert(0, os.path.join(root, xid))
-            mod = importlib.import_module(f"extra_{xid}.schemas")
-            out[os.path.join(root, xid, "web", "api-types.ts")] = render(mod, f"plugins/{xid}/extra_{xid}/schemas.py")
+            mod = importlib.import_module(f"addon_{xid}.schemas")
+            out[os.path.join(root, xid, "web", "api-types.ts")] = render(mod, f"addons/{xid}/addon_{xid}/schemas.py")
     return out
 
 
 if __name__ == "__main__":
-    files = {OUT: render(), **extras()}
+    files = {OUT: render(), **addons()}
     for path, text in files.items():
         with open(path, "w") as f:
             f.write(text)

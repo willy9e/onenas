@@ -155,7 +155,7 @@ def immich_flags(conn, ids: list[str]) -> set[str]:
 
 def check_item(conn, item_id: int) -> None:
     """Refuse a sensitive file or thumbnail to an account that hides them."""
-    if hiding() and conn.execute("SELECT 1 FROM items WHERE id = %s AND sensitive", (item_id,)).fetchone():
+    if conn.execute("SELECT 1 FROM items WHERE id = %s AND sensitive", (item_id,)).fetchone() and hiding():
         raise HTTPException(404, "not found")
 
 

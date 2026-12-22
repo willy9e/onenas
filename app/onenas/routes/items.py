@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import accounts, ai, config, db, intake, organize, thumbs
+from .. import accounts, ai, config, db, intake, organize, sensitive, thumbs
 from .common import ITEM_COLS, _live_pairs, conn
 
 router = APIRouter()
@@ -185,7 +185,6 @@ def reprocess(body: dict = Body(default={})):
 
 # ---------------------------------------------------------------- files & previews
 def _nas_file(item_id):
-    from .. import sensitive
     with conn() as c:
         row = c.execute("SELECT path, name FROM items WHERE id=%s", (item_id,)).fetchone()
         if row:
@@ -213,12 +212,9 @@ def open_file(item_id: int, download: bool = False):
 @router.get("/api/thumb/{item_id}")
 def thumb(item_id: int, size: str = "", why: str = ""):
     with conn() as c:
-        row = c.execute("SELECT id, path, ext, mtime, kind, title, left(text_content, 6000) AS text FROM items WHERE id=%s",
+        row = c.execute("SELECT id, path, ext, mtime, kind, title, sensitive, left(text_content, 6000) AS text FROM items WHERE id=%s",
                         (item_id,)).fetchone()
-        if row:
-            from .. import sensitive
-            sensitive.check_item(c, item_id)
-    if not row:
+    if not row or (row["sensitive"] and sensitive.hiding()):
         raise HTTPException(404)
     accounts.check_path(row["path"])
     px = thumbs.LARGE if size == "large" else thumbs.SIZE

@@ -10,7 +10,7 @@ import { A } from "./events";
 import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
 import { S, view } from "./state";
-import { extrasHTML, loadExtrasList } from "./extras-page";
+import { addonsHTML, loadAddonsList } from "./addons-page";
 import { loadMove, moveHTML } from "./movein";
 import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
 import { offFilesHTML } from "./offfiles";
@@ -26,9 +26,9 @@ export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should kn
   immich: "Show your Immich library in Photos, Videos and Map.", organize: "Where things go, and which folders to leave alone.",
   inbox: "A drop folder, scans to searchable PDFs, and attachments from email.", alerts: "Notifications on your phone or anywhere else.",
   connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
-  appearance: "Make OneNAS yours. Changes apply right away on this browser.", extras: "Pages for particular jobs, like rentals or taxes. Add only what you'll use; you can change this any time in Add-ons, in the menu.", updates: "New versions of OneNAS, and how often to look for them." };
+  appearance: "Make OneNAS yours. Changes apply right away on this browser.", addons: "Pages for particular jobs, like rentals or taxes. Add only what you'll use; you can change this any time in Add-ons, in the menu.", updates: "New versions of OneNAS, and how often to look for them." };
 
-export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["drives", "Drives & folders"], ["ai", "AI"], ["extras", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
+export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["drives", "Drives & folders"], ["ai", "AI"], ["addons", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["drives", "Drives & folders", ["drives"]],
@@ -75,7 +75,7 @@ export async function viewSettings(params: Params, rest?: string) {
   const wizard = parseHash().route === "setup";
   S.step = rest || "welcome";
   if (S.step === "updates") S.upd = await api<UpdateState>("/api/updates");
-  if (S.step === "extras") await loadExtrasList();
+  if (S.step === "addons") await loadAddonsList();
   if (S.step === "drives") await loadStorage();
   if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api<ConnectionsState>("/api/connections");
   const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
@@ -109,7 +109,7 @@ export async function viewSettings(params: Params, rest?: string) {
 
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string, params: Params = {}) {
-  if (rest === "extras") { location.hash = "#/addons"; return; }      // moved to its own page
+  if (rest === "addons" || rest === "extras") { location.hash = "#/addons"; return; }      // moved to its own page
   const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
   S.step = gk; S.wizard = false;
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
@@ -266,7 +266,7 @@ export const WZ: Record<string, () => string> = {
   backups: () => `${S.bk ? backupCard(S.bk) : '<div class="card muted small">Backups aren\'t reachable right now.</div>'}${S.hl ? drivesCard(S.hl) : ""}
     <p class="small muted">Where backups go (<code>BACKUP_DIR</code>), when they run (<code>BACKUP_HOUR</code>), how many are kept (<code>BACKUP_KEEP</code>) and how often one is test-restored (<code>BACKUP_VERIFY_DAYS</code>) are set in <code>.env</code> on the NAS. Run <code>install.sh</code> again after changing them.</p>`,
   safety: () => safetyHTML(S.verSum ?? null),
-  extras: () => `<div id="xbox">${extrasHTML()}</div>`,
+  addons: () => `<div id="xbox">${addonsHTML()}</div>`,
   offfiles: () => offFilesHTML(),
   homes: () => `<p class="small muted">Each account has its own folder in <code>${esc(V("homes_folder") || "Users")}</code> (for example <code>${esc(V("homes_folder") || "Users")}/Ann</code>). Other accounts can't see what's in it anywhere in OneNAS; you, the owner, can see everything. Everything outside it is shared as each account's access allows.</p>
     <div class="field"><label>Folder for everyone's home folders</label><input data-k="homes_folder" value="${esc(V("homes_folder") || "Users")}" style="max-width:240px"></div>

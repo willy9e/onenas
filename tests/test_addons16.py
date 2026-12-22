@@ -16,7 +16,7 @@ def cl():
     for n in os.listdir(NAS) if os.path.isdir(NAS) else []:
         if n.startswith(("A16", "Emergency binder")):
             shutil.rmtree(os.path.join(NAS, n), ignore_errors=True)
-    return client(extras=("rentals", "inventory", "family", "binder", "travel"))
+    return client(addons=("rentals", "inventory", "family", "binder", "travel"))
 
 
 def _file(rel, body=b"x", **cols):
@@ -36,7 +36,7 @@ def _due(cl, source):
 
 
 def test_listed_with_new_names(cl):
-    xs = {x["id"]: x for x in cl.get("/api/extras").json()["extras"]}
+    xs = {x["id"]: x for x in cl.get("/api/addons").json()["addons"]}
     assert xs["inventory"]["name"] == "Household" and xs["family"]["name"] == "Family & pets"
     assert xs["binder"]["name"] == "Emergency binder" and xs["travel"]["name"] == "Travel"
 
@@ -70,8 +70,8 @@ def test_upkeep(cl):
 
 def test_upkeep_next_due_month_ends():
     import sys
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "plugins", "inventory"))
-    from extra_inventory.upkeep import next_due
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "addons", "inventory"))
+    from addon_inventory.upkeep import next_due
     assert next_due(date(2026, 8, 31), 6) == date(2027, 2, 28)
     assert next_due(date(2026, 1, 15), 12) == date(2027, 1, 15)
     assert next_due(None, 3) is None

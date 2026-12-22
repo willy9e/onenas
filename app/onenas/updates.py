@@ -122,7 +122,7 @@ def info(conn):
         "available": bool(ver(latest) and ver(latest) > ver(__version__)),
         "notes": db.get_state(conn, "update_notes") or "", "checked": db.get_state(conn, "update_checked"),
         "error": db.get_state(conn, "update_error") or "",
-        "updater_online": bool(alive and alive.strip().isdigit() and time.time() - int(alive.strip()) < 60),
+        "updater_online": bool(alive and alive.strip().isdigit() and time.time() - int(alive.strip()) < 120),
         "status": status, "log": log,
         "repo": config.UPDATE_REPO, "branch": config.UPDATE_BRANCH, "auto_check": config.UPDATE_CHECK,
         "deployed": (_read("deployed-version") or "").strip(),
