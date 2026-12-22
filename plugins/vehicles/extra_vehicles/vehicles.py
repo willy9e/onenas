@@ -251,11 +251,11 @@ def coming_up(conn, days, past):
         for k, label in DATES.items():
             d = v[k]
             if d and -past <= (d - date.today()).days <= days:
-                out.append({"id": None, "vehicle_id": v["id"], "title": f"{v['name']}: {label.lower()}", "name": v["name"], "expires": d,
+                out.append({"id": None, "title": f"{v['name']}: {label.lower()}", "name": v["name"], "expires": d,
                             "source": "vehicle", "what": k, "label": label, "warn_days": 30, "path": "", "link": f"#/vehicles/{v['id']}", "icon": "car"})
         for r in reminders(conn, v):
             if r["due_on"] and -past <= (r["due_on"] - date.today()).days <= days:
-                out.append({"id": None, "vehicle_id": v["id"], "title": f"{v['name']}: {r['what']}", "name": v["name"], "expires": r["due_on"],
+                out.append({"id": None, "title": f"{v['name']}: {r['what']}", "name": v["name"], "expires": r["due_on"],
                             "source": "vehicle", "what": "service", "label": "Service due", "warn_days": 14, "path": "",
                             "link": f"#/vehicles/{v['id']}", "icon": "car"})
     return out

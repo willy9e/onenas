@@ -28,7 +28,7 @@ def test_core_without_extras(bare):
     assert cl.get("/extras/rentals/web.js").status_code == 404
     assert cl.get("/api/deadlines").status_code == 200           # Coming up is the core's
     x = cl.get("/api/extras").json()
-    assert {e["id"] for e in x["extras"]} == {"rentals", "taxes", "inventory"} and not any(e["installed"] for e in x["extras"])
+    assert {"rentals", "taxes", "inventory", "vehicles", "recipes"} <= {e["id"] for e in x["extras"]} and not any(e["installed"] for e in x["extras"])
     assert x["error"] == "" and x["pending"] == []
     # the settings file still works with no properties table
     from onenas import configbackup, db

@@ -5,6 +5,18 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New add-ons (Add-ons, in the menu)
+- Vehicles: registration, insurance and inspection dates, a service log filled from receipts that
+  mention the car, mileage, spending by year, and reminders by miles or months.
+- Subscriptions: recurring charges from receipts, bills and (with Rentals) bank exports, with their
+  monthly and yearly cost, next charge, price rises, what to cancel, and free trials ending.
+- Small business: clients, invoices (paid, unpaid, overdue in Coming up), mileage, expenses by
+  Schedule C line from your business folders or tag, and the year as a spreadsheet.
+- Family records: each person's IDs, medical, vaccine, school and insurance documents, suggested
+  from documents that mention them, with IDs ending in Coming up and a printable summary.
+- Recipes: read from documents and photos, searchable by ingredient, with a meal plan and one
+  shopping list for the week.
+
 ## 0.14.0 - 2026-12-21
 
 ### New

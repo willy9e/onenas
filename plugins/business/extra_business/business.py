@@ -82,6 +82,7 @@ def expenses(c, year: int) -> list[dict[str, Any]]:
     sc, sp = accounts.scope_sql()
     rows = c.execute(f"""SELECT id, path, name, title, correspondent, doc_type, amount::float AS amount, coalesce(doc_date, mtime::date) AS d
                          FROM items WHERE ({' OR '.join(where)}) AND amount > 0 AND doc_type = ANY(%s)
+                           AND id NOT IN (SELECT item_id FROM biz_invoices WHERE item_id IS NOT NULL)   -- invoices you sent aren't costs
                            AND extract(year FROM coalesce(doc_date, mtime::date)) = %s AND path NOT LIKE '\\_to\\_delete/%%'{sc}
                          ORDER BY d""", (*args, list(EXPENSE_TYPES), year, *sp)).fetchall()
     for r in rows:

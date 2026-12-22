@@ -197,7 +197,7 @@ def meal_plan(start: str = Query("", max_length=10)):
         raise HTTPException(400, "start is a date")
     days = [s + timedelta(days=i) for i in range(7)]
     with db.connect() as c:
-        rows = c.execute(f"""SELECT m.day, m.slot, r.id, r.item_id, r.title, r.ingredients, r.tags, r.minutes, r.servings FROM meal_plan m
+        rows = c.execute("""SELECT m.day, m.slot, r.id, r.item_id, r.title, r.ingredients, r.tags, r.minutes, r.servings FROM meal_plan m
                              JOIN recipes r ON r.id = m.recipe_id WHERE m.day BETWEEN %s AND %s""", (days[0], days[-1])).fetchall()
         rows = _visible(c, rows)
     by = {(r["day"], r["slot"]): r for r in rows}

@@ -1,0 +1,14 @@
+{
+  "id": "family",
+  "version": "0.14.0",
+  "name": "Family records",
+  "icon": "people",
+  "summary": "Vaccines, school papers, IDs and medical documents for each person, with a one-page summary.",
+  "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance. OneNAS suggests documents that mention them. IDs and passports with an end date show in Coming up, and each person has a printable one-page summary for a new doctor, school or trip.",
+  "files": {
+    "extra_family/__init__.py": "80c8f78ef577f8f9f1d2f7781db99fab14e8d9e2bcc5696a020b020808b63af8",
+    "extra_family/family.py": "e1c7aa775929d3e5e4e5129bdbdc92c5275b00aac4e5e2dc3f13821d79fd3eea",
+    "extra_family/schema.sql": "8e9aa6d524c917713401e35a1849eb1a5e660fde65e5d7f3cd603ef441a56885",
+    "web.js": "ba5d42b96c6c6626e3f5b6af8949ad41deb7da00b30ba707bfd23aae90251523"
+  }
+}

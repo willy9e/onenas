@@ -37,9 +37,8 @@ notification service.
 - **Updates from the web page**, eight themes with light and dark modes, and it works on a phone.
 
 **Add-ons** add pages for particular jobs, only if you want them (**Add-ons** in the menu, or
-during setup): **Rentals** (properties, leases and rent roll, bank transactions matched to receipts,
-Schedule E), **Taxes** (each year's tax documents in one zip) and **Home inventory** (what you own,
-for an insurance claim). See [Add-ons](#add-ons).
+during setup): Rentals, Taxes, Home inventory, Vehicles, Subscriptions, Small business, Family
+records and Recipes. See [Add-ons](#add-ons).
 
 ## What you need
 
@@ -231,6 +230,11 @@ called extras.)
 | Rentals | A page for each property (documents by year, units and leases, rent received by month, income and expenses by Schedule E line), and **Bank**: your bank's exports (OFX, QFX, QBO or CSV) read, each transaction tagged to a property and line and paired with its receipt. Leases ending show in Coming up. |
 | Taxes | Each year's tax documents in one list and one zip for your accountant, with what came last year but not yet this year (and each rental's year, with Rentals). |
 | Home inventory | What you own, with receipts, photos and serial numbers, and a claim pack to download. Warranties ending show in Coming up. |
+| Vehicles | Each car's registration, insurance and inspection dates, a service log (fill it from receipts that mention the car), mileage, spending by year, and reminders by miles or months. |
+| Subscriptions | Recurring charges found in receipts and bills (and bank exports, with Rentals): cost per month and year, next charge, price rises, what you mean to cancel, and free trials ending. |
+| Small business | Clients and the invoices you send (paid, unpaid, overdue), business mileage, expenses from the folders or tag you choose sorted by Schedule C line, and a spreadsheet for the year. |
+| Family records | Each person's IDs, medical, vaccine, school and insurance documents, suggested from documents that mention them; IDs ending in Coming up; a one-page summary to print. |
+| Recipes | Recipes read from documents and photos (by their Ingredients and Directions headings), searchable by ingredient, with a week's meal plan and one shopping list. |
 
 An extra is downloaded from the same GitHub repository and version as OneNAS itself (the
 `UPDATE_REPO` in `.env`, at tag `v<version>`), and each file is checked against the SHA-256 in its

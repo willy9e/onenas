@@ -188,7 +188,10 @@ def fake_servers():
 def reset_db():
     import psycopg
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as pc:
-        pc.execute("DROP TABLE IF EXISTS moves, suggestions, rules, saved_searches, state, settings, intake_seen, mail_imports, conversions, storage_history, photo_captions, notify_log, sessions, properties, activity, playlists, playlist_items, play_positions, shares, passkeys, users, units, inventory, bank_files, bank_txns, bank_payees, bank_accounts, integrity_issues, file_versions, file_events, ask_actions, items CASCADE")
+        # every table, the add-ons' too (the database is a throwaway one: see pytest_configure)
+        names = [r[0] for r in pc.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
+        if names:
+            pc.execute("DROP TABLE IF EXISTS " + ", ".join(f'"{n}"' for n in names) + " CASCADE")
     if "onenas.extras" in sys.modules:          # the list of added extras lived in the tables just dropped
         sys.modules["onenas.extras"]._cache = (0.0, {})
 
