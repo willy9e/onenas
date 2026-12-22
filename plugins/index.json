@@ -1,5 +1,5 @@
 {
-  "version": "0.13.1",
+  "version": "0.14.0",
   "extras": [
     {
       "id": "inventory",
@@ -7,7 +7,7 @@
       "icon": "box",
       "summary": "What you own, with receipts, photos and serial numbers, for an insurance claim.",
       "description": "List what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Warranties ending show in Coming up.",
-      "sha256": "7d9c00b94524a60cc70f5a49ea14d625e92efaf9948d1103344c9c01e2fde95f"
+      "sha256": "00387d563625d7321c2e5a0b2525ae5c0f0377356334682716223c48e868ff30"
     },
     {
       "id": "rentals",
@@ -15,7 +15,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "a36aa99d6a8aefa74028e8c362087b7156314b53dee5ad6544ac647cd44ec84c"
+      "sha256": "c26614b3855b1448ea466f5a20e5a5da322d081f7a5158ad64fd7db1d73ac88c"
     },
     {
       "id": "taxes",
@@ -23,7 +23,7 @@
       "icon": "taxes",
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
-      "sha256": "d75295d91575a95d1d0564c9dff7a3088a76ae76ed44b013b838b9593eaccca3"
+      "sha256": "55fb079da5950c7bd4648b45caeeb4189b6eb4cd159aee048ea6c296a45fbb12"
     }
   ]
 }
