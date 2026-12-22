@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-21
+
 ### New
 - Your files off-site: choose folders in Settings → Backups and they're copied every night to the
   same place as OneNAS's off-site backups, encrypted with the same passphrase, names included.
