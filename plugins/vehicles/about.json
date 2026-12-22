@@ -1,0 +1,6 @@
+{
+  "name": "Vehicles",
+  "icon": "car",
+  "summary": "Each car's registration, insurance, service log, mileage and reminders.",
+  "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months."
+}

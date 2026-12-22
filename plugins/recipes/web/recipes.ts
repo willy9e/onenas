@@ -1,0 +1,79 @@
+// Recipes: search by name or ingredient, a recipe's page, the week's meal plan and its shopping list
+import type { Actions, Params } from "@core/types";
+import type { MealPlan, Recipe, RecipeList } from "./types";
+import { $, $maybe, api, esc, guard, icon, toast } from "@core/dom";
+import { go } from "@core/router";
+import { view } from "@core/state";
+
+let all: Recipe[] = [];
+const v = (id: string) => ($maybe<HTMLInputElement>("#" + id)?.value ?? "").trim();
+const mins = (m: number | null) => m ? (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ""}` : `${m} min`) : "";
+const monday = (dt = new Date()) => { const x = new Date(dt); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+
+export async function viewRecipes(params: Params, rest?: string) {
+  if (rest === "plan") return viewPlan(params);
+  if (rest) return viewRecipe(Number(rest));
+  const q = params.q || "", tag = params.tag || "";
+  const d = await api<RecipeList>(`/api/recipes?q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}`); all = d.recipes;
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Recipes</h2><input id="rcQ" placeholder="Search by name or ingredient" value="${esc(q)}" style="max-width:280px">
+      <span class="right row"><a class="btn sm primary" href="#/recipes/plan">${icon("cal")} Meal plan</a><button class="sm" data-act="rcNew">${icon("plus")} Add</button><button class="sm" data-act="rcScan">Look again</button></span></div>
+    <p class="muted small">Recipes OneNAS found among your documents and photos (anything with an ingredients list and steps)${d.still_looking ? `, still looking through ${d.still_looking.toLocaleString()} more files` : ""}. Photographed recipe cards are read too.</p>
+    ${d.tags.length ? `<div class="chips" style="margin-bottom:10px">${d.tags.map(t => `<a class="chip ${t.tag === tag ? "on" : ""}" href="#/recipes${t.tag === tag ? "" : `?tag=${encodeURIComponent(t.tag)}`}">${esc(t.tag)} <span class="muted">${t.n}</span></a>`).join("")}</div>` : ""}
+    <div id="rcform"></div>
+    ${d.recipes.length ? `<div class="list">${d.recipes.map(r => `<a class="it" href="#/recipes/${r.id}"><div class="tn"><span class="tnicon">${icon("chef")}</span></div><div class="grow"><div class="name">${esc(r.title)}</div>
+        <div class="path">${[mins(r.minutes), r.servings ? `serves ${r.servings}` : "", `${r.ingredients.length} ingredients`, ...r.tags].filter(Boolean).map(esc).join(" · ")}</div></div></a>`).join("")}</div>`
+      : `<div class="empty">${q || tag ? "No recipes match." : "No recipes found yet. Recipes are found by their “Ingredients” and “Directions” (or “Instructions”, “Method”) headings; add any others by hand."}</div>`}`;
+  const box = $<HTMLInputElement>("#rcQ"); box.onchange = () => go("recipes", box.value.trim() ? { q: box.value.trim() } : {});
+}
+
+async function viewRecipe(id: number) {
+  const r = await api<Recipe>(`/api/recipes/${id}`);
+  view().innerHTML = `<div class="toolbar"><a href="#/recipes" class="small">‹ Recipes</a></div>
+    <div class="toolbar"><h2 style="margin:0">${esc(r.title)}</h2><span class="muted">${[mins(r.minutes), r.servings ? `serves ${r.servings}` : ""].filter(Boolean).join(" · ")}</span>
+      <span class="right row">${r.item_id ? `<button class="sm" data-act="open" data-id="${r.item_id}">The original</button>` : ""}<button class="sm" data-act="rcEdit" data-id="${r.id}">Edit</button><button class="sm ghost" data-act="rcDel" data-id="${r.id}">${r.item_id ? "Not a recipe" : "Delete"}</button></span></div>
+    <div id="rcform"></div>
+    <div class="grid2"><div class="card proprep"><h3 style="margin-top:0">Ingredients</h3><ul class="rcing">${r.ingredients.map(i => `<li>${esc(i)}</li>`).join("")}</ul></div>
+      <div class="card proprep"><h3 style="margin-top:0">Steps</h3><div style="white-space:pre-wrap">${esc(r.steps ?? "")}</div></div></div>
+    ${r.notes ? `<div class="card note" style="white-space:pre-wrap">${esc(r.notes)}</div>` : ""}`;
+  all = [r];
+}
+
+function form(r: Partial<Recipe> = {}) {
+  $("#rcform").innerHTML = `<div class="card" style="padding:16px;margin-bottom:14px"><div class="grid2"><div class="field"><label>Name</label><input id="rfTitle" value="${esc(r.title ?? "")}"></div>
+      <div class="field"><label>Tags (comma separated)</label><input id="rfTags" value="${esc((r.tags ?? []).join(", "))}"></div><div class="field"><label>Minutes</label><input id="rfMin" type="number" value="${r.minutes ?? ""}"></div><div class="field"><label>Serves</label><input id="rfServ" type="number" value="${r.servings ?? ""}"></div></div>
+    <div class="grid2"><div class="field"><label>Ingredients (one per line)</label><textarea id="rfIng" rows="8">${esc((r.ingredients ?? []).join("\n"))}</textarea></div><div class="field"><label>Steps</label><textarea id="rfSteps" rows="8">${esc(r.steps ?? "")}</textarea></div></div>
+    <div class="row"><button class="primary sm" data-act="rcSave" data-id="${r.id ?? ""}">Save</button><button class="sm" data-act="rcCancel">Cancel</button></div></div>`;
+}
+
+async function viewPlan(params: Params) {
+  const start = params.start || monday();
+  const [p, list] = await Promise.all([api<MealPlan>(`/api/meal-plan?start=${start}`), api<RecipeList>("/api/recipes")]); all = list.recipes;
+  const opts = (sel: number | undefined) => `<option value="">–</option>${all.map(r => `<option value="${r.id}" ${r.id === sel ? "selected" : ""}>${esc(r.title)}</option>`).join("")}`;
+  const shift = (n: number) => { const x = new Date(start + "T12:00:00"); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+  view().innerHTML = `<div class="toolbar"><a href="#/recipes" class="small">‹ Recipes</a></div>
+    <div class="toolbar"><h2 style="margin:0">Meal plan</h2><a class="btn sm" href="#/recipes/plan?start=${shift(-7)}">‹</a><span>${new Date(start + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${new Date(shift(6) + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span><a class="btn sm" href="#/recipes/plan?start=${shift(7)}">›</a></div>
+    <div class="tablewrap"><table class="small mealgrid"><tr class="muted"><td></td>${p.days.map(x => `<td>${new Date(x.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric" })}</td>`).join("")}</tr>
+      ${p.slots.map(sl => `<tr><td class="muted">${sl}</td>${p.days.map(x => `<td><select data-act="mpSet" data-day="${x.day}" data-slot="${sl}" aria-label="${sl} on ${x.day}">${opts(x.meals[sl]?.id)}</select></td>`).join("")}</tr>`).join("")}</table></div>
+    <h3>Shopping list</h3>${p.shopping.length ? `<div class="card proprep"><ul class="rcing">${p.shopping.map(s => `<li><label><input type="checkbox"> <b>${esc(s.item)}</b> <span class="muted">${s.lines.length > 1 ? esc(s.lines.join(" + ")) : esc(s.lines[0] ?? "")} · ${s.recipes.map(esc).join(", ")}</span></label></li>`).join("")}</ul></div>`
+      : `<p class="muted small">Pick meals above and their ingredients add up here.</p>`}`;
+}
+
+export const change = {
+  mpSet: (el: HTMLInputElement) => guard(async () => {
+    await api("/api/meal-plan", { method: "PUT", body: { day: el.dataset.day, slot: el.dataset.slot, recipe_id: el.value ? Number(el.value) : null } });
+    const p = new URLSearchParams(location.hash.split("?")[1] || ""); viewPlan(Object.fromEntries(p));
+  }),
+};
+
+export const actions = {
+  rcNew: () => form(),
+  rcEdit: () => form(all[0]),
+  rcCancel: () => { $("#rcform").innerHTML = ""; },
+  rcSave: el => guard(async () => {
+    const body = { title: v("rfTitle"), tags: v("rfTags"), minutes: v("rfMin"), servings: v("rfServ"), ingredients: ($("#rfIng") as HTMLTextAreaElement).value, steps: ($("#rfSteps") as HTMLTextAreaElement).value };
+    const r = await api<Recipe>(el.dataset.id ? `/api/recipes/${el.dataset.id}` : "/api/recipes", { method: el.dataset.id ? "PUT" : "POST", body });
+    toast("Saved"); go("recipes", {}, String(r.id));
+  }),
+  rcDel: el => guard(async () => { if (!confirm("Remove this recipe? The file stays where it is.")) return; await api(`/api/recipes/${el.dataset.id}`, { method: "DELETE" }); go("recipes"); }),
+  rcScan: el => guard(async () => { el.disabled = true; el.textContent = "Looking…"; const r = await api<{ looked_at: number }>("/api/recipes/scan", { method: "POST" }); toast(`Looked through ${r.looked_at.toLocaleString()} files`); go("recipes"); }),
+} satisfies Actions;
