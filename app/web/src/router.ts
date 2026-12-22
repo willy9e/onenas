@@ -5,6 +5,7 @@ import { viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
 import { $, api, esc, fmtBytes, guard, icon } from "./dom";
 import { extraNav, extraPages, extraRoles } from "./extras";
+import { viewAddons } from "./extras-page";
 import { viewHome } from "./home";
 import { updateBulk } from "./items";
 import { viewMusic } from "./music";
@@ -24,10 +25,10 @@ export const NAV = [
   ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
   ["deadlines", "Coming up", "cal"], ["review", "Review", "review"],
   ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["history", "History", "history"], ["trash", "Trash", "trash"],
-  ["analytics", "Analytics", "chart"], ["status", "Status", "status"],
+  ["analytics", "Analytics", "chart"], ["status", "Status", "status"], ["addons", "Add-ons", "puzzle"],
 ];
 
-const CORE_MORE = ["home", "photos", "videos", "map", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status"];
+const CORE_MORE = ["home", "photos", "videos", "map", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status", "addons"];
 /** What the More menu (phones) lists: the core's, and every extra's */
 export const more = () => [...CORE_MORE, ...extraNav().map(n => n[0])];
 
@@ -125,7 +126,7 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, addons: viewAddons, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   await guard(() => fn(params, rest));
 }

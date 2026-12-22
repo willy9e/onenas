@@ -210,7 +210,7 @@ def add_extras(names=ALL_EXTRAS):
 def client(extras=ALL_EXTRAS):
     """A TestClient signed in with TEST_PASSWORD. Creates the password on a fresh database
     (OneNAS always needs one now), or signs in if it's already set. The extras named are added
-    (from this checkout's plugins/), the way an owner adds them in Settings → Extras."""
+    (from this checkout's plugins/), the way an owner adds them on the Add-ons page."""
     from fastapi.testclient import TestClient
     from onenas import api, auth, config, db
     db.init()

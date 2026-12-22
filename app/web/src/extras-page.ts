@@ -1,7 +1,13 @@
-// Settings → Extras (and the setup step): features only some people need, added or removed here
+// Add-ons (in the menu, and a setup step): features only some people need, added or removed here.
+// (The code calls them extras; people see "add-ons".)
 import type { Actions, Extras } from "./types";
 import { api, esc, guard, icon, toast } from "./dom";
-import { S } from "./state";
+import { S, view } from "./state";
+
+export async function viewAddons() {
+  await loadExtrasList();
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Add-ons</h2></div><div id="xbox" style="max-width:820px">${extrasHTML()}</div>`;
+}
 
 export async function loadExtrasList(fresh = false) {
   S.xs = await api<Extras>(`/api/extras${fresh ? "?fresh=1" : ""}`).catch(() => null);
@@ -9,15 +15,15 @@ export async function loadExtrasList(fresh = false) {
 
 export function extrasHTML() {
   const d = S.xs, owner = !S.cfg.me || S.cfg.me.owner;
-  if (!d) return `<p class="muted small">Couldn't load the list of extras.</p>`;
-  return `<p class="small muted">OneNAS keeps to what everyone needs: files, photos, music, search and backups. Extras add pages for particular jobs. They come from the same place as OneNAS's updates and update with it. Removing one keeps its data unless you say otherwise.</p>
+  if (!d) return `<p class="muted small">Couldn't load the list of add-ons.</p>`;
+  return `<p class="small muted">OneNAS keeps to what everyone needs: files, photos, music, search and backups. Add-ons add pages for particular jobs. They come from the same place as OneNAS's updates and update with it. Removing one keeps its data unless you say otherwise.</p>
     ${d.error ? `<div class="card note small" style="margin-bottom:10px">${esc(d.error)} <a href="javascript:void 0" data-act="xRetry">Try again</a></div>` : ""}
-    ${d.pending.length ? `<div class="card note small" style="margin-bottom:10px">This NAS has data for ${d.pending.map(p => `<b>${esc(p)}</b>`).join(", ")}, but OneNAS couldn't download ${d.pending.length === 1 ? "that extra" : "those extras"} yet. Add ${d.pending.length === 1 ? "it" : "them"} below to see that data again.</div>` : ""}
+    ${d.pending.length ? `<div class="card note small" style="margin-bottom:10px">This NAS has data for ${d.pending.map(p => `<b>${esc(p)}</b>`).join(", ")}, but OneNAS couldn't download ${d.pending.length === 1 ? "that add-on" : "those add-ons"} yet. Add ${d.pending.length === 1 ? "it" : "them"} below to see that data again.</div>` : ""}
     <div class="xlist">${d.extras.map(x => `<div class="card xcard ${x.installed ? "on" : ""}"><div class="row"><span class="xic">${icon(x.icon || "box")}</span><div class="grow"><b>${esc(x.name)}</b>${x.installed ? ` <span class="chip">${x.running ? "added" : "added, not running"}</span>` : ""}
         <div class="small">${esc(x.summary)}</div></div>
         ${owner ? x.installed ? `<button class="sm" data-act="xRemove" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Remove</button>` : `<button class="sm primary" data-act="xAdd" data-id="${esc(x.id)}">${icon("plus")} Add</button>` : ""}</div>
       <p class="small muted" style="margin:8px 0 0">${esc(x.description)}</p>
-      ${x.problem ? `<p class="small warnt" style="margin:6px 0 0">${esc(x.problem)}</p>` : ""}</div>`).join("") || `<div class="muted small">No extras listed.</div>`}</div>`;
+      ${x.problem ? `<p class="small warnt" style="margin:6px 0 0">${esc(x.problem)}</p>` : ""}</div>`).join("") || `<div class="muted small">No add-ons listed.</div>`}</div>`;
 }
 
 const redraw = () => { const box = document.getElementById("xbox"); if (box) box.innerHTML = extrasHTML(); };
