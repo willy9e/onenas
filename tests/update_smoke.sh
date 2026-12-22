@@ -35,6 +35,12 @@ sql "CREATE TABLE keepme AS SELECT 42 AS n"
 is "$(sql 'SHOW shared_buffers')" 256MB "the database's settings"
 docker compose exec -T db df -m /dev/shm | tail -1 | awk '{exit !($2 >= 500)}'
 
+# The first time the updater's Compose handles containers another Compose version made (install.sh
+# uses the NAS's own), it may recreate them once: the two can fingerprint the same settings differently.
+echo "== the updater takes over the containers install.sh started"
+upgrade
+is "$(sql 'SELECT n FROM keepme')" 42 "data kept when the updater takes over"
+
 echo "== nothing changed: the same containers keep running"
 db1=$(cid db); up1=$(cid updater); tika1=$(cid tika)
 upgrade
