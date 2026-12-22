@@ -24,6 +24,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# Face models for People (OpenCV Zoo, Apache 2.0): YuNet finds faces, SFace tells them apart.
+# Checked against their known checksums; the build stops if either ever differs.
+COPY get_models.py .
+RUN python get_models.py /app/models && rm get_models.py
 COPY onenas ./onenas
 COPY --from=web /src/onenas/static/app.js /src/onenas/static/login.js /src/onenas/static/theme.js ./onenas/static/
 EXPOSE 8080

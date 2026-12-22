@@ -203,6 +203,16 @@ TIDY_NAMES = env("TIDY_NAMES", "true").lower() != "false"
 PHOTO_TEXT = env("PHOTO_TEXT", "true").lower() != "false"
 # Check photos and videos for nudity with the vision model (sensitive.py), so accounts can blur or hide them
 SENSITIVE_CHECK = env("SENSITIVE_CHECK", "true").lower() != "false"
+# Find the faces in photos and group them by person (faces.py; runs on the NAS, no Immich needed)
+FACES = env("FACES", "true").lower() != "false"
+# More places for the same alerts, besides NOTIFY_PROVIDER (notify.py): an ntfy topic URL
+# (https://ntfy.sh/<topic> or your own server) with its access token if it has one, a Pushover
+# application token and user key, and an email address (sent with Settings → Security's email)
+NOTIFY_EMAIL = env("NOTIFY_EMAIL", "")
+NTFY_URL = env("NTFY_URL", "")
+NTFY_TOKEN = env("NTFY_TOKEN", "")
+PUSHOVER_TOKEN = env("PUSHOVER_TOKEN", "")
+PUSHOVER_USER = env("PUSHOVER_USER", "")
 # Each account's private folder lives here (Users/<name>); other accounts can't see it
 HOMES_FOLDER = (env("HOMES_FOLDER", "Users") or "Users").strip().strip("/")
 # Warn when this many files change or vanish within an hour (ransomware, a bad sync); 0 turns it off
@@ -275,6 +285,25 @@ UPDATE_CHECK = _update_freq(UPDATE_CHECK)
 
 def _bad():
     raise ValueError("not allowed")
+
+
+def _email(v):
+    v = str(v or "").strip()[:200]
+    if v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
+        return _bad()
+    return v
+
+
+def _ntfy(v):
+    """An ntfy topic address: https://ntfy.sh/<topic> or one on your own server (http only on a LAN name)."""
+    v = str(v or "").strip()
+    if not v:
+        return ""
+    from urllib.parse import urlsplit
+    u = urlsplit(v)
+    if u.scheme not in ("https", "http") or not u.netloc or not u.path.strip("/") or len(v) > 300:
+        return _bad()
+    return v
 
 
 def _host(v):
@@ -364,6 +393,12 @@ SETTINGS = {
     "tidy_names": ("TIDY_NAMES", _bool, False),
     "photo_text": ("PHOTO_TEXT", _bool, False),
     "sensitive_check": ("SENSITIVE_CHECK", _bool, False),
+    "faces": ("FACES", _bool, False),
+    "notify_email": ("NOTIFY_EMAIL", lambda v: _email(v), False),
+    "ntfy_url": ("NTFY_URL", lambda v: _ntfy(v), False),
+    "ntfy_token": ("NTFY_TOKEN", lambda v: str(v or "").strip()[:200], True),
+    "pushover_token": ("PUSHOVER_TOKEN", lambda v: _plain(v, 64), True),
+    "pushover_user": ("PUSHOVER_USER", lambda v: _plain(v, 64), True),
     "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:80] if ".." not in str(v) else _bad(), False),
     "mass_change": ("MASS_CHANGE", lambda v: min(100000, max(0, int(v if v not in (None, "") else 200))), False),
     "music_folder": ("MUSIC_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Music")[:200], False),

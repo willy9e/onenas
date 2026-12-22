@@ -73,7 +73,7 @@ def test_document_previews(tmp_path, monkeypatch):
     cl = client()
     for n in ("setup.sh", "notes.docx", "receipt.pdf"):
         r = cl.get(f"/api/thumb/{ids[n]}")
-        assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg", n
+        assert r.status_code == 200 and r.headers["content-type"] == "image/webp", n
     r = cl.get(f"/api/thumb/{ids['broken.pdf']}?why=1")
     assert r.status_code == 404 and r.json()["type_supported"] and "pdfium" in r.json()["why"]
     assert {".sh", ".docx", ".md", ".pdf"} <= set(cl.get("/api/config").json()["thumb_exts"])

@@ -1,8 +1,9 @@
 import { extraDrawer } from "./extras";
+import { facesInPhoto } from "./people";
 import { damagedHTML, versionsHTML } from "./safety";
 import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
-import { $, $$, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast } from "./dom";
+import { $, $$, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast } from "./dom";
 import { dueChip, extBadge, itemHTML } from "./items";
 import { cameraRows, detailRows } from "./photos";
 import { canShare } from "./security";
@@ -29,10 +30,11 @@ export async function openPreview(id: number) {
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <div class="actions">
-        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</button>` : ""}${extraDrawer(it)}
+        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</button>` : ""}<button data-act="albumAddOne" data-id="${it.id}">${icon("album")} Add to album</button><button data-act="keepOffline" data-id="${it.id}" data-name="${esc(it.name)}">${icon("offline")} Keep offline</button>${extraDrawer(it)}
         ${(it.kind === "pdf" || it.kind === "image") ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
         ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
+      ${it.kind === "image" ? `<div id="pvfaces" data-item="${it.id}"></div>` : ""}
       ${it.ocr_state === "queued" ? `<div class="note small">Making this a searchable PDF… (a minute or two)</div>` : ""}
       ${it.ocr_state === "failed" ? `<div class="note small err">Couldn't make it searchable: ${esc(it.ocr_error || "")}</div>` : ""}
       ${it.conversion ? `<div class="note small">Searchable PDF made by OneNAS. The original is kept in <code>${esc(it.conversion.original)}</code>. <button class="sm" data-act="restoreOrig" data-id="${it.conversion.id}">Restore original</button></div>` : ""}
@@ -62,6 +64,8 @@ export async function openPreview(id: number) {
       ${media && it.text_preview ? `<h3>Extracted text</h3><pre>${esc(it.text_preview)}${(it.text_len ?? 0) > 8000 ? "\n…" : ""}</pre>` : ""}
     </div>`;
   pv.classList.add("open"); pv.setAttribute("aria-hidden", "false");
+  const fw = $maybe("#pvfaces");
+  if (fw) facesInPhoto(it.id).then(h => { if (h && fw.isConnected) fw.innerHTML = h; });
   $("#pvcat").onchange = e => saveItem({ category: tgt(e).value });
   $$<HTMLInputElement>("[data-d]", pv).forEach(el => el.onchange = () => saveItem({ [el.dataset.d ?? ""]: el.value.trim() }));
   const sum = $("#pvsum"); if (sum) sum.onchange = e => saveItem({ summary: tgt(e).value });

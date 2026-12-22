@@ -32,19 +32,24 @@ READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analyti
         r"/api/(items|file|thumb)/\d+$", r"/api/immich/(asset|thumb|video)/[\w-]+$",
         r"/api/music/.*", r"/api/saved$", r"/api/review/views$",
         r"/api/rules$", r"/api/suggestions/\d+/rule$", r"/api/me$", r"/api/auth/state$", r"/api/shares$", r"/api/passkeys$",
-        r"/api/trash$", r"/api/similar$", r"/api/items/\d+/versions(/\d+/file)?$", r"/api/prefs$"]
+        r"/api/trash$", r"/api/similar$", r"/api/items/\d+/versions(/\d+/file)?$", r"/api/prefs$",
+        r"/api/(people|albums|shared|storage/forecast|duplicates/folders)$", r"/api/people/\d+$", r"/api/items/\d+/faces$",
+        r"/api/faces/\d+/thumb$", r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$"]
 # Changes every account may make
-ALWAYS = [r"/api/prefs$", r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
+ALWAYS = [r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 # Changes an editor may make
 EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestions/undo$", r"/api/moves/\d+/undo$",
         r"/api/moves/batch/[\w-]+/undo$", r"/api/items/bulk$", r"/api/items/\d+$", r"/api/rename/(preview|apply)$",
         r"/api/duplicates/resolve$", r"/api/music/playlists(/\d+(/add)?)?$", r"/api/saved(/\d+(/watch)?)?$",
         r"/api/review/views$", r"/api/capture(/.*)?$", r"/api/shares$", r"/api/shares/\d+/(end)$",
         r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/similar/keep$",
-        r"/api/ask/(plan|apply)$", r"/api/items/\d+/sensitive$", r"/api/immich/asset/[\w-]+/sensitive$", r"/api/ask/actions/\d+/undo$", r"/api/items/\d+/versions/\d+/restore$"]
+        r"/api/ask/(plan|apply)$", r"/api/items/\d+/sensitive$", r"/api/immich/asset/[\w-]+/sensitive$", r"/api/ask/actions/\d+/undo$", r"/api/items/\d+/versions/\d+/restore$",
+        r"/api/people/\d+(/merge)?$", r"/api/faces/\d+$", r"/api/duplicates/folders/resolve$"]
 # All a folder-limited account can do
-LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys|prefs|suggest)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$"]
-LIMITED_WRITE = [r"/api/prefs$", r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
+LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys|prefs|suggest)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$",
+           r"/api/(people|albums|shared)$", r"/api/people/\d+$", r"/api/items/\d+/faces$", r"/api/faces/\d+/thumb$",
+           r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$"]
+LIMITED_WRITE = [r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 
 _rx = lambda pats: re.compile("|".join(f"(?:{p})" for p in pats))
 R_READ, R_ALWAYS, R_EDIT, R_LIMITED, R_LIMITED_W = map(_rx, (READ, ALWAYS, EDIT, LIMITED, LIMITED_WRITE))
@@ -107,9 +112,18 @@ def ensure_home(name: str) -> None:
         log.warning("couldn't make the home folder for %s: %s", name, e)
 
 
+def shared_with(u) -> list[str]:
+    """Folders other accounts shared with this one (albums.py; loaded with the session)."""
+    return list(u.get("shared") or [])
+
+
+def _in(path: str, folders: list[str]) -> bool:
+    return any(path == f or path.startswith(f + "/") for f in folders)
+
+
 def _others_home(path: str, u) -> bool:
-    """Inside another account's home folder?"""
-    if u["role"] == "owner":
+    """Inside another account's home folder (and not a folder of it shared with this one)?"""
+    if u["role"] == "owner" or _in(path, shared_with(u)):
         return False
     homes = config.HOMES_FOLDER + "/"
     if not path.startswith(homes):
@@ -126,7 +140,7 @@ def my_folders(u=None) -> list[str]:
     u = u or CURRENT.get()
     f = list(u["folders"])
     h = home_of(u)
-    return f + [h] if f and h else f
+    return f + ([h] if h else []) + shared_with(u) if f else f
 
 
 def scope_sql(col="path"):
@@ -140,8 +154,9 @@ def scope_sql(col="path"):
     if f:
         sql += " AND (" + " OR ".join(f"{col} LIKE %s" for _ in f) + ")"
         args += [_esc(x) + "/%" for x in f]
-    sql += f" AND NOT ({col} LIKE %s AND {col} NOT LIKE %s)"
-    args += [_esc(config.HOMES_FOLDER) + "/%/%", _esc(home_of(u) or "") + "/%"]
+    sh = shared_with(u)
+    sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s)" + "".join(f" OR {col} LIKE %s" for _ in sh) + ")"
+    args += [_esc(config.HOMES_FOLDER) + "/%/%", _esc(home_of(u) or "") + "/%"] + [_esc(x) + "/%" for x in sh]
     return sql, args
 
 

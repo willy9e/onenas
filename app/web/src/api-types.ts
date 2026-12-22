@@ -763,11 +763,138 @@ export interface SuggestFolder {
   n: number;
 }
 
+export interface PersonRef {
+  id: number;
+  name: string;
+}
+
 export interface Suggestions {
   files: Item[];
   folders: SuggestFolder[];
   categories: string[];
   senders: string[];
+  people: PersonRef[];
+}
+
+export interface PersonCard {
+  id: number;
+  name: string | null;
+  hidden: boolean;
+  photos: number;
+  cover: number | null;
+}
+
+export interface People {
+  people: PersonCard[];
+  available: boolean;
+  on: boolean;
+  left: number;
+  faces: number;
+}
+
+export interface PersonPhoto {
+  id: number;
+  name: string;
+  path: string;
+  mtime: string | null;
+  kind: string | null;
+  face: number;
+}
+
+export interface PersonInfo {
+  id: number;
+  name: string | null;
+  hidden: boolean;
+}
+
+export interface PersonPage {
+  person: PersonInfo;
+  photos: PersonPhoto[];
+  total: number;
+}
+
+export interface FaceInPhoto {
+  id: number;
+  box: number[];
+  person_id: number | null;
+  name: string | null;
+}
+
+export interface AlbumCard {
+  id: number;
+  name: string;
+  smart: boolean;
+  owner: string;
+  cover: number | null;
+  created_at: string;
+  others_add: boolean;
+  files: number;
+  shared_with: string[];
+  mine: boolean;
+  shared_by: string | null;
+}
+
+export interface AlbumInfo {
+  id: number;
+  name: string;
+  smart: Record<string, string> | null;
+  mine: boolean;
+  others_add: boolean;
+  cover: number | null;
+  shared_by: string | null;
+}
+
+export interface AlbumPage {
+  album: AlbumInfo;
+  items: Item[];
+  total: number;
+  shared_with: PersonRef[];
+}
+
+export interface FolderShare {
+  id: number;
+  path: string;
+  created_at: string;
+  user_id?: number;
+  user_name?: string;
+  shared_by?: string;
+}
+
+export interface SharedPage {
+  folders: FolderShare[];
+  mine: FolderShare[];
+  albums: AlbumCard[];
+  users: PersonRef[];
+}
+
+export interface ForecastPoint {
+  day: string;
+  used: number;
+}
+
+export interface Forecast {
+  used: number | null;
+  total: number | null;
+  per_day: number | null;
+  days_left: number | null;
+  full_on: string | null;
+  days: number;
+  points: ForecastPoint[];
+}
+
+export interface FolderPair {
+  a: string;
+  b: string;
+  files: number;
+  bytes: number;
+  a_files: number;
+  b_files: number;
+  a_inside_b: boolean;
+  b_inside_a: boolean;
+}
+
+export interface FolderPairs {
+  pairs: FolderPair[];
 }
 
 export interface Prefs {
@@ -909,6 +1036,7 @@ export interface Analytics {
   running: boolean;
   backup_warn_days: number;
   groups: string[];
+  forecast: Forecast;
 }
 
 export interface Playlist {

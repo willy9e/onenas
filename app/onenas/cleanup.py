@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, analytics, config, db, files, organize, similar
+from . import accounts, activity, analytics, config, db, files, memo, organize, similar
 
 router = APIRouter()
 SHOW = 300
@@ -29,9 +29,12 @@ def plan(conn) -> dict[str, Any]:
             groups.append({"key": key, "label": label, "why": why, "files": len(rows),
                            "bytes": int(sum(r["size"] or 0 for r in rows)), "kept": kept, "items": rows[:SHOW]})
     # Extra copies: keep the oldest-named copy (shortest path, then first seen) of each
+    from .routes.duplicates import dupe_hashes
+    hashes = [h for h, _, _ in memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))]
     dup = conn.execute(f"""SELECT {COLS} FROM (
               SELECT *, row_number() OVER (PARTITION BY hash ORDER BY length(path), id) AS n, count(*) OVER (PARTITION BY hash) AS c
-              FROM items WHERE hash IS NOT NULL AND size > 0 AND {nt}) d WHERE c > 1 AND n > 1 ORDER BY size DESC""").fetchall()
+              FROM items WHERE hash = ANY(%s) AND size > 0 AND {nt}) d WHERE c > 1 AND n > 1 ORDER BY size DESC""",
+                       (hashes,)).fetchall() if hashes else []
     add("duplicates", "Extra copies", "Files exactly the same as another; one copy of each is kept.", dup)
     # Similar photos: all but the best of each group
     sim_ids = [p["id"] for g in similar.groups(conn, limit=200)[0] for p in g["photos"] if p["id"] != g["best"]]
@@ -54,7 +57,7 @@ def plan(conn) -> dict[str, Any]:
 @router.get("/api/cleanup")
 def get_plan():
     with db.connect() as c:
-        return plan(c)
+        return memo.get(c, "cleanup-plan", lambda: plan(c))     # kept until files change
 
 
 @router.post("/api/cleanup/trash")

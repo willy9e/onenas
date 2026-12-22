@@ -1,9 +1,11 @@
 import secrets
+import threading
 from pathlib import Path
+from typing import Any
 
 import psycopg
 from pgvector.psycopg import register_vector
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 
 from . import config
@@ -46,10 +48,81 @@ def init():
             conn.execute("DELETE FROM settings WHERE key = %s", (old,))
 
 
-def connect():
+def _open() -> psycopg.Connection[DictRow]:
     conn = psycopg.connect(config.DATABASE_URL, autocommit=True, row_factory=dict_row)
     register_vector(conn)
     return conn
+
+
+# The web container reuses connections from a pool (use_pool(), called when the web app starts)
+# instead of opening one for each request: opening one costs about as much as the queries of a
+# typical page. The worker and intake keep their own long-lived connections and don't use it.
+_pool = None
+_pool_wanted = False
+_pool_lock = threading.Lock()
+
+
+def want_pool() -> None:
+    """Use the pool in this process (the web app); it opens on the first connect()."""
+    global _pool_wanted
+    _pool_wanted = True
+
+
+def use_pool(size: int = 16) -> None:
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            return
+        from psycopg_pool import ConnectionPool
+        _pool = ConnectionPool(config.DATABASE_URL, min_size=2, max_size=size, open=True, timeout=3,
+                               kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None},
+                               configure=register_vector, name="onenas-web")
+
+
+class _Pooled:
+    """A connection borrowed from the pool. Used like a psycopg connection: `with db.connect() as c`
+    (or close()) hands it back."""
+    __slots__ = ("_c", "_back")
+
+    def __init__(self, c, back):
+        self._c, self._back = c, back
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        if self._back is not None:
+            back, self._back = self._back, None
+            back(self._c)
+
+    def __del__(self):
+        # Some code opens a connection and lets it go out of scope instead of closing it (a
+        # plain connection closes itself then); hand a borrowed one back the same way.
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def connect() -> Any:          # a psycopg connection (dict rows), or one borrowed from the pool
+    if _pool_wanted and _pool is None:
+        try:
+            use_pool()
+        except Exception:
+            pass
+    p = _pool
+    if p is not None:
+        try:
+            return _Pooled(p.getconn(), p.putconn)
+        except Exception:                # pool busy or the database restarted: a connection of its own
+            pass
+    return _open()
 
 
 def get_state(conn, key, default=None):

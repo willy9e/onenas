@@ -182,7 +182,7 @@ def test_all_formats():
             "budget.numbers", "report.docx", "manual.epub"] + (["roof.mp4", "song.mp3"] if HAS_FFMPEG else [])
     for n in want:
         r = cl.get(f"/api/thumb/{rows[n]['id']}")
-        assert r.status_code == 200 and r.content[:2] == b"\xff\xd8", n
+        assert r.status_code == 200 and r.content[8:12] == b"WEBP", n
     # GPS tracks reach the map as lines
     tracks = {f["name"]: f for f in cl.get("/api/map/points").json()["files"]}
     assert len(tracks["property-tour.gpx"]["track"]) == 3 and "track" not in tracks.get("roof.mp4", {})

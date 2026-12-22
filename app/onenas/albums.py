@@ -1,0 +1,291 @@
+"""Albums and sharing between the accounts on this NAS.
+
+- Albums: photos (or any files) picked by hand, or a smart album: a saved search that fills
+  itself ("Receipts 2026", "photos of Anna at the beach") and stays up to date.
+- An album can be shared with other accounts here; they see it under Shared, with its photos,
+  even ones outside the folders their account is limited to (the album is the permission).
+- A folder can be shared with other accounts too: it then appears in their Browse and search like
+  one of their own folders (accounts.scope_sql reads these), including one inside your home folder.
+
+"Who" is the owner (owner) or an account (user:<id>), as in ui_prefs.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi.responses import FileResponse
+from psycopg.types.json import Jsonb
+
+from . import accounts, db, organize, sensitive, thumbs
+
+router = APIRouter()
+SMART_KEYS = ("q", "kind", "category", "tag", "folder", "ext", "date_from", "date_to", "doc_type", "correspondent", "person", "sort")
+
+
+def me() -> str:
+    u = accounts.current()
+    return "owner" if u["role"] == "owner" else f"user:{u['id']}"
+
+
+def my_id() -> int | None:
+    u = accounts.current()
+    return None if u["role"] == "owner" else int(u["id"])
+
+
+def _album(c, aid: int, write: bool = False) -> dict[str, Any]:
+    a = c.execute("SELECT * FROM albums WHERE id = %s", (aid,)).fetchone()
+    if not a:
+        raise HTTPException(404, "not found")
+    mine = a["owner"] == me()
+    if not mine:
+        uid = my_id()
+        shared = uid is not None and c.execute("SELECT 1 FROM album_shares WHERE album_id = %s AND user_id = %s", (aid, uid)).fetchone()
+        if not shared and not accounts.is_owner():
+            raise HTTPException(404, "not found")
+        if write and not (shared and a["others_add"]) and not accounts.is_owner():
+            raise HTTPException(403, "Only its owner can change this album")
+    return dict(a)
+
+
+def _smart(a: dict[str, Any], limit: int, offset: int) -> tuple[list[dict], int]:
+    """A smart album's files: its saved search, run now, as the person looking."""
+    from .routes import search as s
+    q = {k: str(v) for k, v in (a.get("smart") or {}).items() if k in SMART_KEYS and v not in (None, "")}
+    person = q.pop("person", "")
+    if person:
+        q["person"] = person
+    out = s._search(q.pop("q", ""), "keyword", limit=limit, offset=offset, sort=q.pop("sort", "newest") or "newest", **q)
+    return out["results"], out["total"]
+
+
+COLS = "i.id, i.path, i.name, i.ext, i.kind, i.size, i.mtime, i.summary, i.category, i.tags, i.sensitive"
+
+
+@router.get("/api/albums")
+def list_albums():
+    uid = my_id()
+    with db.connect() as c:
+        rows = c.execute("""
+            SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, a.cover, a.created_at, a.others_add,
+                   (SELECT count(*) FROM album_items x WHERE x.album_id = a.id) AS files,
+                   (SELECT array_agg(u.name ORDER BY u.name) FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = a.id) AS shared_with,
+                   (SELECT x.item_id FROM album_items x WHERE x.album_id = a.id ORDER BY x.added_at DESC LIMIT 1) AS newest
+            FROM albums a
+            WHERE a.owner = %s OR EXISTS (SELECT 1 FROM album_shares s WHERE s.album_id = a.id AND s.user_id = %s)
+            ORDER BY lower(a.name)""", (me(), uid if uid is not None else -1)).fetchall()
+        names = _owner_names(c)
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["mine"] = r["owner"] == me()
+        r["shared_by"] = None if r["mine"] else names.get(r["owner"], "Someone")
+        r["cover"] = r["cover"] or r.pop("newest")
+        r.pop("newest", None)
+        r["shared_with"] = r["shared_with"] or []
+        out.append(r)
+    return out
+
+
+def _owner_names(c) -> dict[str, str]:
+    names = {f"user:{r['id']}": r["name"] for r in c.execute("SELECT id, name FROM users")}
+    names["owner"] = "the owner"
+    return names
+
+
+@router.post("/api/albums")
+def create_album(body: dict = Body(...)):
+    name = (body.get("name") or "").strip()[:80]
+    if not name:
+        raise HTTPException(400, "Give the album a name")
+    smart = body.get("smart")
+    if smart is not None:
+        if not isinstance(smart, dict):
+            raise HTTPException(400, "bad search")
+        smart = {k: str(v)[:200] for k, v in smart.items() if k in SMART_KEYS and v not in (None, "")}
+        if not smart:
+            raise HTTPException(400, "A smart album needs something to look for")
+    ids = [int(i) for i in body.get("items") or []][:5000]
+    with db.connect() as c:
+        aid = c.execute("INSERT INTO albums (name, owner, smart) VALUES (%s, %s, %s) RETURNING id",
+                        (name, me(), Jsonb(smart) if smart else None)).fetchone()["id"]
+        if ids:
+            _add(c, aid, ids)
+    return {"ok": True, "id": aid}
+
+
+def _add(c, aid: int, ids: list[int]) -> int:
+    rows = c.execute("SELECT id, path FROM items WHERE id = ANY(%s)", (ids,)).fetchall()
+    ok = [r["id"] for r in accounts.visible([dict(r) for r in rows])]
+    for i in ok:
+        c.execute("INSERT INTO album_items (album_id, item_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (aid, i))
+    return len(ok)
+
+
+@router.get("/api/albums/{aid}")
+def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Query(200, ge=1, le=500)):
+    with db.connect() as c:
+        a = _album(c, aid)
+        shared = [dict(r) for r in c.execute("SELECT u.id, u.name FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = %s ORDER BY u.name", (aid,))]
+        if a["smart"] is None:
+            hide = sensitive.sql("i.")
+            items = [dict(r) for r in c.execute(f"""SELECT {COLS} FROM album_items x JOIN items i ON i.id = x.item_id
+                                                    WHERE x.album_id = %s{hide} ORDER BY i.mtime DESC NULLS LAST, i.id DESC LIMIT %s OFFSET %s""",
+                                                (aid, limit, offset))]
+            total = c.execute(f"SELECT count(*) AS n FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s{hide}", (aid,)).fetchone()["n"]
+        else:
+            items, total = _smart(a, limit, offset)
+        names = _owner_names(c)
+    return {"album": {"id": a["id"], "name": a["name"], "smart": a["smart"], "mine": a["owner"] == me(), "others_add": a["others_add"],
+                      "shared_by": None if a["owner"] == me() else names.get(a["owner"], "Someone"), "cover": a["cover"]},
+            "items": items, "total": total, "shared_with": shared}
+
+
+@router.put("/api/albums/{aid}")
+def edit_album(aid: int, body: dict = Body(...)):
+    with db.connect() as c:
+        a = _album(c, aid, write=True)
+        mine = a["owner"] == me() or accounts.is_owner()
+        if "name" in body and mine:
+            name = (body.get("name") or "").strip()[:80]
+            if name:
+                c.execute("UPDATE albums SET name = %s WHERE id = %s", (name, aid))
+        if "smart" in body and mine and a["smart"] is not None and isinstance(body["smart"], dict):
+            smart = {k: str(v)[:200] for k, v in body["smart"].items() if k in SMART_KEYS and v not in (None, "")}
+            if smart:
+                c.execute("UPDATE albums SET smart = %s WHERE id = %s", (Jsonb(smart), aid))
+        if "cover" in body:
+            c.execute("UPDATE albums SET cover = %s WHERE id = %s", (body.get("cover"), aid))
+        if "others_add" in body and mine:
+            c.execute("UPDATE albums SET others_add = %s WHERE id = %s", (bool(body["others_add"]), aid))
+        added = _add(c, aid, [int(i) for i in body.get("add") or []][:5000]) if body.get("add") else 0
+        if body.get("remove"):
+            c.execute("DELETE FROM album_items WHERE album_id = %s AND item_id = ANY(%s)", (aid, [int(i) for i in body["remove"]]))
+    return {"ok": True, "added": added}
+
+
+@router.delete("/api/albums/{aid}")
+def delete_album(aid: int):
+    with db.connect() as c:
+        a = _album(c, aid)
+        if a["owner"] != me() and not accounts.is_owner():
+            raise HTTPException(403, "Only its owner can delete this album")
+        c.execute("DELETE FROM albums WHERE id = %s", (aid,))
+    return {"ok": True}
+
+
+@router.put("/api/albums/{aid}/share")
+def share_album(aid: int, body: dict = Body(...)):
+    """Who (besides its owner) sees this album: {"users": [ids]}."""
+    with db.connect() as c:
+        a = _album(c, aid)
+        if a["owner"] != me() and not accounts.is_owner():
+            raise HTTPException(403, "Only its owner can share this album")
+        want = {int(u) for u in body.get("users") or []}
+        valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(want),))}
+        uid = my_id()
+        valid.discard(uid if uid is not None else -1)
+        with c.transaction():
+            c.execute("DELETE FROM album_shares WHERE album_id = %s", (aid,))
+            for u in sorted(valid):
+                c.execute("INSERT INTO album_shares (album_id, user_id) VALUES (%s, %s)", (aid, u))
+    return {"ok": True, "users": sorted(valid)}
+
+
+def _album_item(c, aid: int, item_id: int) -> dict[str, Any]:
+    """A file shown through an album the account may see (the album is the permission)."""
+    a = _album(c, aid)
+    if a["smart"] is None:
+        it = c.execute("""SELECT i.id, i.path, i.name, i.ext, i.mtime, i.kind, i.title, left(i.text_content, 6000) AS text
+                          FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s AND x.item_id = %s""",
+                       (aid, item_id)).fetchone()
+    else:                                   # a smart album only ever shows what the account can see anyway
+        it = c.execute("SELECT id, path, name, ext, mtime, kind, title, left(text_content, 6000) AS text FROM items WHERE id = %s",
+                       (item_id,)).fetchone()
+        if it:
+            accounts.check_path(it["path"])
+    if not it:
+        raise HTTPException(404, "not found")
+    sensitive.check_item(c, item_id)
+    return dict(it)
+
+
+@router.get("/api/albums/{aid}/thumb/{item_id}")
+def album_thumb(aid: int, item_id: int, size: str = ""):
+    with db.connect() as c:
+        it = _album_item(c, aid, item_id)
+    out = thumbs.get(it, thumbs.LARGE if size == "large" else thumbs.SIZE)
+    if not out:
+        raise HTTPException(404)
+    return FileResponse(out, media_type=thumbs.media_type(out), headers={"Cache-Control": "private, max-age=604800"})
+
+
+@router.get("/api/albums/{aid}/file/{item_id}")
+def album_file(aid: int, item_id: int, download: bool = False):
+    import os
+    from . import config
+    with db.connect() as c:
+        it = _album_item(c, aid, item_id)
+    full = os.path.join(config.DATA_ROOT, it["path"])
+    if not os.path.isfile(full):
+        raise HTTPException(404)
+    risky = os.path.splitext(it["name"])[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+    return FileResponse(full, filename=it["name"], content_disposition_type="attachment" if (download or risky) else "inline",
+                        headers={"X-Content-Type-Options": "nosniff"})
+
+
+# ---------------------------------------------------------------- shared folders
+@router.get("/api/shared")
+def shared():
+    """What others shared with this account, and what this account shared."""
+    uid = my_id()
+    with db.connect() as c:
+        names = _owner_names(c)
+        to_me = [dict(r) for r in c.execute(
+            "SELECT id, path, from_who, created_at FROM folder_shares WHERE user_id = %s ORDER BY path", (uid if uid is not None else -1,))]
+        mine = [dict(r) for r in c.execute(
+            """SELECT f.id, f.path, f.created_at, u.id AS user_id, u.name AS user_name FROM folder_shares f JOIN users u ON u.id = f.user_id
+               WHERE f.from_who = %s ORDER BY f.path, u.name""", (me(),))]
+        users = [dict(r) for r in c.execute("SELECT id, name FROM users WHERE NOT disabled ORDER BY name")
+                 if r["id"] != uid]
+    for r in to_me:
+        r["shared_by"] = names.get(r.pop("from_who"), "Someone")
+    albums = [a for a in list_albums() if not a["mine"]]
+    return {"folders": to_me, "mine": mine, "albums": albums, "users": users}
+
+
+@router.post("/api/shared/folders")
+def share_folder(body: dict = Body(...)):
+    """Share a folder with accounts: {"path", "users": [ids]}. Any folder you can see."""
+    path = organize.safe_rel(body.get("path") or "")
+    if not path:
+        raise HTTPException(400, "Pick a folder")
+    if not accounts.in_scope(path):
+        raise HTTPException(404, "not found")
+    users = {int(u) for u in body.get("users") or []}
+    uid = my_id()
+    with db.connect() as c:
+        valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(users),))}
+        valid.discard(uid if uid is not None else -1)
+        for u in valid:
+            c.execute("""INSERT INTO folder_shares (path, user_id, from_who) VALUES (%s, %s, %s)
+                         ON CONFLICT (path, user_id) DO UPDATE SET from_who = EXCLUDED.from_who""", (path, u, me()))
+    return {"ok": True, "shared_with": sorted(valid)}
+
+
+@router.delete("/api/shared/folders/{sid}")
+def unshare_folder(sid: int):
+    with db.connect() as c:
+        r = c.execute("SELECT from_who, user_id FROM folder_shares WHERE id = %s", (sid,)).fetchone()
+        if not r:
+            raise HTTPException(404, "not found")
+        uid = my_id()
+        if r["from_who"] != me() and not accounts.is_owner() and r["user_id"] != uid:
+            raise HTTPException(403, "Only who shared it can stop sharing it")
+        c.execute("DELETE FROM folder_shares WHERE id = %s", (sid,))
+    return {"ok": True}
+
+
+def shared_paths(conn, user_id: int) -> list[str]:
+    return [r["path"] for r in conn.execute("SELECT path FROM folder_shares WHERE user_id = %s", (user_id,))]
+

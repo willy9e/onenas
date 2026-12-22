@@ -1,5 +1,5 @@
 // Builds OneNAS's browser code: src/main.ts → app/onenas/static/app.js (from app/web), src/login.ts → login.js.
-// One bundle each, no framework, readable output (the NAS serves it as is). `--watch` rebuilds on save.
+// One bundle each, no framework, minified (the .js.map next to it maps back to the .ts). `--watch` rebuilds on save.
 import * as esbuild from "esbuild";
 import fs from "node:fs";
 
@@ -11,6 +11,7 @@ const opts = {
   format: "iife",
   target: ["es2020", "safari15"],
   sourcemap: "linked",
+  minify: true,                      // the browser gets the small copy; the .map file points back to the .ts
   legalComments: "none",
   logLevel: "info",
   charset: "utf8",

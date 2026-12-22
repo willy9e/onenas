@@ -43,10 +43,11 @@ def forget(conn, f):
     rows = conn.execute("SELECT id, path, ext, mtime, kind FROM items WHERE path LIKE %s", (_like(f),)).fetchall()
     for r in rows:
         for size in (thumbs.SIZE, thumbs.LARGE):
-            try:
-                os.unlink(thumbs._cache_path(r, size))
-            except (OSError, Exception):
-                pass
+            for p in (thumbs._cache_path(r, size), thumbs._legacy_path(r, size)):
+                try:
+                    os.unlink(p)
+                except (OSError, Exception):
+                    pass
     conn.execute("DELETE FROM items WHERE path LIKE %s", (_like(f),))
     conn.execute("UPDATE shares SET revoked_at = now() WHERE revoked_at IS NULL AND (path = %s OR path LIKE %s)", (f, _like(f)))
     return len(rows)

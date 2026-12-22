@@ -27,6 +27,15 @@ export function alertsHTML() {
       <div class="field ${["ntfy", "pushover", "telegram"].includes(p) ? "" : "hidden"}" data-for="ntfy pushover telegram"><label>Token / API key</label><input type="password" data-k="notify_token" autocomplete="off" placeholder="${tok ? "Saved. Leave blank to keep it" : ""}"></div>
       <div class="field ${["pushover", "telegram"].includes(p) ? "" : "hidden"}" data-for="pushover telegram"><label>User key / chat id</label><input data-k="notify_user" value="${esc(V("notify_user") || "")}"></div>
     </div>
+    <h4 style="margin:18px 0 6px">Also send the same alerts to</h4>
+    <p class="small muted" style="margin-top:0">Any you fill in get every alert too, besides the one above: on two phones, say, or on your phone and by email.</p>
+    <div class="grid2">
+      <div class="field"><label>ntfy topic URL</label><input data-k="ntfy_url" value="${esc(V("ntfy_url") || "")}" placeholder="https://ntfy.sh/my-nas-8f3k2"></div>
+      <div class="field"><label>ntfy access token (if the topic has one)</label><input type="password" data-k="ntfy_token" autocomplete="off" placeholder="${V("ntfy_token")?.set ? "Saved. Leave blank to keep" : ""}"></div>
+      <div class="field"><label>Pushover application token</label><input type="password" data-k="pushover_token" autocomplete="off" placeholder="${V("pushover_token")?.set ? "Saved. Leave blank to keep" : ""}"></div>
+      <div class="field"><label>Pushover user key</label><input type="password" data-k="pushover_user" autocomplete="off" placeholder="${V("pushover_user")?.set ? "Saved. Leave blank to keep" : ""}"></div>
+      <div class="field span2"><label>Email address (sent with the email account in Settings → Security)</label><input type="email" data-k="notify_email" value="${esc(V("notify_email") || "")}" placeholder="you@example.com"></div>
+    </div>
     <div class="field"><label>Tell me about</label><div class="checks" data-k="notify_events" data-list="checks">${EVENTS.map(([k, l]) => `<label class="chk"><input type="checkbox" value="${k}" ${ev.includes(k) ? "checked" : ""}> ${l}</label>`).join("")}</div></div>
     <div class="grid2"><div class="field"><label>Daily summary at (hour, 0–23, NAS time)</label><input type="number" min="0" max="23" data-k="notify_digest_hour" data-num="1" value="${V("notify_digest_hour") ?? 8}"></div>
       <div class="field"><label>"Coming due" means within (days)</label><input type="number" min="1" max="90" data-k="notify_due_days" data-num="1" value="${V("notify_due_days") ?? 7}"></div></div>

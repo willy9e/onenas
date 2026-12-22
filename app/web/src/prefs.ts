@@ -72,7 +72,7 @@ export const DUE_LEADS: Opt[] = [["passport", "Passports"], ["license", "IDs and
 export const HOME_CARDS: Opt[] = [["review", "Review"], ["due", "Coming up"], ["storage", "Storage & backups"], ["addons", "Add-on cards"], ["recent", "Recently added"]];
 export const STATUS_CARDS: Opt[] = [["stats", "Numbers at the top"], ["connections", "Connections"], ["inbox", "Inbox"], ["integrity", "Bit-rot check"], ["pools", "Storage pools"],
   ["drives", "Drives"], ["backups", "Backups"], ["details", "Key details"], ["kinds", "Storage by type"], ["categories", "Categories"], ["errors", "Recent errors"]];
-export const ANALYTICS_PARTS: Opt[] = [["hero", "Space used"], ["tiles", "Numbers"], ["backups", "Backups"], ["cleanup", "Where to free space"], ["types", "By file type"],
+export const ANALYTICS_PARTS: Opt[] = [["forecast", "When it will be full"], ["hero", "Space used"], ["tiles", "Numbers"], ["backups", "Backups"], ["cleanup", "Where to free space"], ["types", "By file type"],
   ["folders", "Biggest folders"], ["exts", "By extension"], ["age", "By age"], ["history", "Over time"], ["cameras", "Cameras"], ["largest", "Largest files"]];
 
 export const SECTIONS: [id: string, label: string, fields: Field[]][] = [

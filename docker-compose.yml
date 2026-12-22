@@ -5,6 +5,11 @@ services:
   db:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
+    # Tuned for a home NAS: more memory for the busiest tables, no JIT (it slows OneNAS's short
+    # queries down), and costs that suit SSDs and NAS drives with a cache.
+    command: ["postgres", "-c", "shared_buffers=${DB_MEMORY:-256MB}", "-c", "effective_cache_size=1GB",
+              "-c", "work_mem=16MB", "-c", "maintenance_work_mem=128MB", "-c", "jit=off",
+              "-c", "random_page_cost=1.5"]
     environment:
       POSTGRES_USER: ${DB_USER:-onenas}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -21,6 +26,10 @@ services:
     # runs the same, tested Tika; raise it on purpose (CI checks the tag exists).
     image: apache/tika:3.3.0.0-full
     restart: unless-stopped
+    # Java otherwise takes a quarter of the NAS's memory for itself. 1 GB reads any document;
+    # raise TIKA_MEMORY in .env if a huge scanned PDF fails.
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms64m -Xmx${TIKA_MEMORY:-1g} -XX:+UseSerialGC"
 
   worker:
     build: ./app
@@ -44,6 +53,8 @@ services:
       - ${VOLUME_ROOT:-/volume1}:/volume:ro
       # Read-only: the extras you added (Settings → Extras), which the web container downloads
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state:ro
+      # Thumbnails, made ahead of time while it's quiet (shared with the web container)
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/cache:/cache
     depends_on:
       db: { condition: service_healthy }
       tika: { condition: service_started }

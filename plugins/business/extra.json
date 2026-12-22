@@ -9,6 +9,6 @@
     "extra_business/__init__.py": "30aac890835d532e9ddf6d3e6b70a788503aa85f85d8ae136739fd51527ee06f",
     "extra_business/business.py": "6269df18df7a81d6c1459451974262bca3c7f25e8cd14f6cd64f930c601b77f2",
     "extra_business/schema.sql": "7909dc846947ce73b16839f40ab69fcc1c7dbc3b8b01a7d4f7af17246dcfa024",
-    "web.js": "e196407542b9c49ec701e015187fbc7acd51affbcd61ef462c105ef38a382b8c"
+    "web.js": "649fb53f947e7edf78b04f32a2365496098cd27518cb1ee7dbabbbaf621c5030"
   }
 }

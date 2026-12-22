@@ -48,9 +48,11 @@ fi
 # set yourself, not starting with docker-compose.yml, is left alone.
 mkdir -p "$DIR/state"
 [ -f "$DIR/state/drives.compose.yml" ] || printf '{"services": {}}\n' > "$DIR/state/drives.compose.yml"
+# Add-ons' own containers (the updater writes it: addons_apply in updater/updater.sh)
+[ -f "$DIR/state/addons.compose.yml" ] || printf '{"services": {}}\n' > "$DIR/state/addons.compose.yml"
 CF="docker-compose.yml"
 [ -f "$DIR/docker-compose.override.yml" ] && CF="$CF:docker-compose.override.yml"
-CF="$CF:state/drives.compose.yml"
+CF="$CF:state/drives.compose.yml:state/addons.compose.yml"
 if ! has COMPOSE_FILE; then add COMPOSE_FILE "$CF"
 elif get COMPOSE_FILE | grep -q '^docker-compose.yml'; then sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$CF|" "$ENVF"
 fi

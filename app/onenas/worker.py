@@ -7,11 +7,13 @@ from datetime import datetime, timezone
 from . import (
     ai,
     analytics,
+    background,
     changes,
     config,
     db,
     expiry,
     extras,
+    faces,
     integrity,
     extract,
     health,
@@ -82,7 +84,10 @@ def connections_loop():
                 notify.weekly(conn)
             except Exception as e:
                 log.info("weekly email not sent: %s", e)
+            background.wait_while_busy(conn)     # the heavy ones below wait while someone's using the page
             worked += media_ai.transcribe_next(conn)
+            worked += min(1, background.thumbs_ahead(conn))
+            worked += min(1, faces.next_batch(conn))
             if db.get_state(conn, "ollama_ok") != "0":
                 worked += media_ai.captions_next(conn)
                 worked += sensitive.next_batch(conn)
@@ -99,6 +104,7 @@ def connections_loop():
 
 
 def main():
+    background.lower_priority()          # pages come first; this work can wait a moment
     for attempt in range(30):
         try:
             db.init()

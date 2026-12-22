@@ -5,6 +5,45 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Faster
+- Pages reach the browser compressed and minified, and the browser keeps OneNAS's scripts and
+  styles until the next update instead of fetching them on every visit. Add-ons load side by side.
+- Database connections are reused between requests (about 100 ms less on every request), and the
+  busiest pages were measured with 200,000 files and fixed: search sorted by date, typing
+  suggestions, Browse, the Home counts, filters, Duplicates and the clean-up plan are several to
+  dozens of times faster. Totals that read the whole library are kept until a file changes.
+- Long folders draw a screenful at a time; photo months off screen aren't laid out.
+- Thumbnails are made ahead of time while nobody is using OneNAS, newest first, and kept as WebP
+  (about a third smaller). The worker runs at a lower priority and holds off while the page is in use.
+- The database is tuned for a NAS, and Tika (document reading) is held to 1 GB of memory instead of
+  a quarter of the NAS's (TIKA_MEMORY in .env to change it).
+- CI times the busiest pages with 20,000 files, so a change can't quietly make one slow.
+
+### New
+- People: faces in the NAS's photos grouped by person, found on the NAS itself (no Immich needed);
+  name, merge, hide, correct a face, and search by person. Settings → General turns it off.
+- Albums: pick photos and files for an album, or make a smart album from a search that keeps
+  itself up to date. Albums can be shared with the other accounts on the NAS.
+- Shared: share a folder (even one in your home folder) with other accounts; it shows in their
+  Browse and search. A Shared page lists what's shared with you and what you've shared.
+- Offline: keep files on a phone or computer to open without a connection (needs HTTPS); OneNAS
+  itself opens offline too, at the Offline page.
+- When the NAS will be full, at the rate it's been filling (Analytics), with an alert two months
+  ahead.
+- Duplicates: folders holding the same files (a backup copied twice, the same files on two
+  drives), with one click to set aside one folder's copies.
+- Alerts can go to several places at once: ntfy, Pushover and email besides the main provider.
+- Icons and words in buttons line up.
+
+### Add-ons
+- New: **Document editor**: edit Word, Excel, PowerPoint and PDF files in OneNAS (ONLYOFFICE, in a
+  container of its own that OneNAS downloads and starts when you add it). Saving keeps the file as
+  it was among its earlier versions; older formats open to read, with a converted copy to edit.
+
+### To get it
+- Update in Settings → Updates. The image adds the face models (about 40 MB). The Document editor
+  downloads about 1.5 GB when it's added and uses about 1.5 GB of memory while it runs.
+
 ## 0.17.0 - 2026-12-21
 
 ### New

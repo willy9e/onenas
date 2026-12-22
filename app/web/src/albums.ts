@@ -1,0 +1,168 @@
+// Albums (picked by hand, or smart: a saved search that fills itself) and what's shared between
+// the accounts on this NAS (albums.py)
+import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
+import { api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
+import { S, view } from "./state";
+
+const browseLink = (p: string) => `#/browse/${p.split("/").map(encodeURIComponent).join("/")}`;
+const A: { page?: AlbumPage; shown: number; users?: { id: number; name: string }[] } = { shown: 0 };
+const SMART_LABEL: Record<string, string> = { q: "words", kind: "kind", category: "category", tag: "tag", folder: "folder", ext: "type", date_from: "from",
+  date_to: "to", doc_type: "document type", correspondent: "from", person: "person", sort: "order" };
+
+function cover(a: AlbumCard) {
+  const src = a.cover ? (a.mine ? `/api/thumb/${a.cover}` : `/api/albums/${a.id}/thumb/${a.cover}`) : "";
+  return src ? `<img src="${src}" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : `<span class="albumicon">${icon(a.smart ? "search" : "album")}</span>`;
+}
+const albumCard = (a: AlbumCard) => `<a class="albumcard" href="#/albums/${a.id}"><div class="acover">${cover(a)}</div>
+  <b>${esc(a.name)}</b><span class="muted small">${a.smart ? "Smart album" : `${a.files.toLocaleString()} file${a.files === 1 ? "" : "s"}`}${a.shared_by ? ` · from ${esc(a.shared_by)}` : a.shared_with.length ? ` · shared with ${esc(a.shared_with.join(", "))}` : ""}</span></a>`;
+
+export async function viewAlbums(_p: unknown, rest?: string) {
+  if (rest) return viewAlbum(Number(rest));
+  const list = await api<AlbumCard[]>("/api/albums");
+  const mine = list.filter(a => a.mine), shared = list.filter(a => !a.mine);
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Albums</h2><span class="right row"><button class="sm primary" data-act="albumNew">${icon("plus")} New album</button><button class="sm" data-act="albumNewSmart">${icon("search")} New smart album</button></span></div>
+    <p class="muted small">Pick photos and files for an album from Photos, Search or Browse (Select, then Add to album), or make a smart album: a search that keeps itself up to date ("receipts this year", "Anna at the beach"). Share an album with the other accounts on this NAS.</p>
+    <div id="albumform"></div>
+    ${mine.length ? `<div class="albumgrid">${mine.map(albumCard).join("")}</div>` : `<div class="empty">No albums yet.</div>`}
+    ${shared.length ? `<h3>Shared with you</h3><div class="albumgrid">${shared.map(albumCard).join("")}</div>` : ""}`;
+}
+
+function tileFor(a: AlbumPage["album"], it: Item) {
+  const src = a.mine ? `/api/thumb/${it.id}` : `/api/albums/${a.id}/thumb/${it.id}`;
+  return `<a href="javascript:void 0" data-act="albumOpen" data-id="${it.id}" class="${it.kind === "video" ? "isvid" : ""}" aria-label="${esc(it.name)}">
+    ${S.selecting ? `<input type="checkbox" class="ck" data-act="albumPick" data-id="${it.id}" ${S.sel.has(it.id) ? "checked" : ""}>` : ""}
+    <img loading="lazy" decoding="async" src="${src}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${it.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`;
+}
+
+async function viewAlbum(id: number, more = false) {
+  const off = more ? A.shown : 0;
+  const d = await api<AlbumPage>(`/api/albums/${id}?offset=${off}&limit=200`);
+  if (!more) { A.page = d; A.shown = 0; } else if (A.page) A.page.items.push(...d.items);
+  A.shown += d.items.length;
+  const a = d.album, p = A.page ?? d;
+  const smart = a.smart ? Object.entries(a.smart).filter(([k]) => k !== "sort").map(([k, v]) => `<span class="chip">${esc(SMART_LABEL[k] ?? k)}: ${esc(k === "person" ? "someone" : v)}</span>`).join(" ") : "";
+  view().innerHTML = `<div class="toolbar"><a href="#/albums"><button class="sm ghost">${icon("back")} Albums</button></a><h2 style="margin:0">${esc(a.name)}</h2>
+      <span class="muted small">${d.total.toLocaleString()} file${d.total === 1 ? "" : "s"}${a.shared_by ? ` · shared by ${esc(a.shared_by)}` : ""}</span>
+      <span class="right row">${a.mine ? `<button class="sm" data-act="albumShare" data-id="${id}">${icon("users")} Share${d.shared_with.length ? ` (${d.shared_with.length})` : ""}</button><button class="sm" data-act="albumRename" data-id="${id}">Rename</button>` : ""}
+      ${!a.smart && (a.mine || a.others_add) ? `<button class="sm ${S.selecting ? "primary" : ""}" data-act="albumSelect" data-id="${id}">Select</button>` : ""}
+      ${a.mine ? `<button class="sm ghost" data-act="albumDelete" data-id="${id}">Delete album</button>` : ""}</span></div>
+    ${smart ? `<p class="small">Smart album: ${smart} <a href="#/search?${new URLSearchParams(a.smart ?? {}).toString()}">Open as a search</a></p>` : ""}
+    ${d.shared_with.length && a.mine ? `<p class="muted small">Shared with ${esc(d.shared_with.map(u => u.name).join(", "))}.</p>` : ""}
+    ${S.selecting && !a.smart ? `<div class="row" style="margin-bottom:10px"><span class="small">${S.sel.size} selected</span><button class="sm" data-act="albumRemove" data-id="${id}">Take out of the album</button></div>` : ""}
+    <div id="albumform"></div>
+    ${p.items.length ? `<div class="pgrid">${p.items.map(it => tileFor(a, it)).join("")}</div>` : `<div class="empty">${a.smart ? "Nothing matches this search yet." : "Nothing in this album yet. Select photos or files elsewhere and choose Add to album."}</div>`}
+    ${A.shown < d.total ? `<div style="text-align:center;margin:14px"><button class="sm" data-act="albumMore" data-id="${id}">Show more</button></div>` : ""}`;
+}
+
+function lightbox(a: AlbumPage["album"], it: Item) {
+  const big = a.mine ? `/api/thumb/${it.id}?size=large` : `/api/albums/${a.id}/thumb/${it.id}?size=large`;
+  const file = a.mine ? `/api/file/${it.id}` : `/api/albums/${a.id}/file/${it.id}`;
+  const bg = document.createElement("div"); bg.className = "modal-bg";
+  bg.innerHTML = `<div class="modal" style="max-width:min(92vw,1100px)">
+      ${it.kind === "video" ? `<video controls src="${file}" style="width:100%;max-height:75vh"></video>` : `<img src="${big}" alt="" style="width:100%;max-height:75vh;object-fit:contain">`}
+      <div class="row" style="margin-top:10px"><b class="grow">${esc(it.name)}</b><span class="muted small">${it.mtime ? fmtDate(it.mtime) : ""}</span>
+      <a href="${file}" target="_blank" rel="noopener"><button class="sm">Open</button></a><a href="${file}?download=true"><button class="sm">Download</button></a><button class="sm" data-act="closeModal">Close</button></div></div>`;
+  bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  document.body.appendChild(bg);
+}
+
+async function users() {
+  if (!A.users) A.users = (await api<SharedPage>("/api/shared")).users;
+  return A.users;
+}
+
+function pickUsers(title: string, chosen: number[], note: string): Promise<number[] | null> {
+  return users().then(us => new Promise(done => {
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p class="muted small">${note}</p>
+      ${us.length ? us.map(u => `<label class="row"><input type="checkbox" value="${u.id}" ${chosen.includes(u.id) ? "checked" : ""}> ${esc(u.name)}</label>`).join("") : `<p>There are no other accounts on this NAS yet. The owner adds them in Settings → People.</p>`}
+      <div class="actions" style="justify-content:flex-end"><button data-m="cancel">Cancel</button>${us.length ? `<button class="primary" data-m="ok">Save</button>` : ""}</div></div>`;
+    bg.onclick = e => {
+      const m = tgtEl(e).dataset.m;
+      if (e.target === bg || m === "cancel") { bg.remove(); done(null); }
+      if (m === "ok") { const ids = [...bg.querySelectorAll<HTMLInputElement>("input:checked")].map(i => Number(i.value)); bg.remove(); done(ids); }
+    };
+    document.body.appendChild(bg);
+  }));
+}
+
+/** Choose an album (or a new one) for these files */
+export async function addToAlbum(ids: number[]) {
+  const list = (await api<AlbumCard[]>("/api/albums")).filter(a => !a.smart && (a.mine || a.others_add));
+  const bg = document.createElement("div"); bg.className = "modal-bg";
+  bg.innerHTML = `<div class="modal"><h2>Add ${ids.length} to an album</h2>
+    <select id="albPick" style="width:100%">${list.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join("")}<option value="">A new album…</option></select>
+    <input id="albNew" placeholder="New album's name" style="width:100%;margin-top:8px;${list.length ? "display:none" : ""}">
+    <div class="actions" style="justify-content:flex-end"><button data-m="cancel">Cancel</button><button class="primary" data-m="ok">Add</button></div></div>`;
+  const sel = bg.querySelector<HTMLSelectElement>("#albPick"), nw = bg.querySelector<HTMLInputElement>("#albNew");
+  sel?.addEventListener("change", () => { if (nw) nw.style.display = sel.value ? "none" : ""; });
+  bg.onclick = e => guard(async () => {
+    const m = tgtEl(e).dataset.m;
+    if (e.target === bg || m === "cancel") { bg.remove(); return; }
+    if (m !== "ok") return;
+    let aid = Number(sel?.value || 0);
+    if (!aid) {
+      const name = (nw?.value ?? "").trim(); if (!name) { toast("Give the new album a name"); return; }
+      aid = (await api<{ id: number }>("/api/albums", { method: "POST", body: { name, items: ids } })).id;
+      bg.remove(); toast(`Made the album ${name}`); return;
+    }
+    const r = await api<{ added: number }>(`/api/albums/${aid}`, { method: "PUT", body: { add: ids } });
+    bg.remove(); toast(`Added ${r.added} to ${list.find(a => a.id === aid)?.name ?? "the album"}`);
+  });
+  document.body.appendChild(bg);
+}
+
+/** Turn the search on screen into a smart album */
+export async function saveSmart(params: Record<string, string>) {
+  const keep = Object.fromEntries(Object.entries(params).filter(([k, v]) => v && k in SMART_LABEL));
+  if (!Object.keys(keep).length) { toast("Search for something first, then save it as a smart album"); return; }
+  const name = prompt("Name this smart album:", keep.q || ""); if (!name?.trim()) return;
+  const r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim(), smart: keep } });
+  toast(`Made the smart album ${name.trim()}`); location.hash = `#/albums/${r.id}`;
+}
+
+export async function viewShared() {
+  const d = await api<SharedPage>("/api/shared"); A.users = d.users;
+  const byPath = new Map<string, string[]>();
+  for (const m of d.mine) byPath.set(m.path, [...(byPath.get(m.path) ?? []), m.user_name ?? ""]);
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Shared</h2></div>
+    <p class="muted small">Folders and albums the accounts on this NAS share with each other. A shared folder shows in Browse and search as if it were yours; a shared album shows here and in Albums. (To send a link to someone without an account, use Share in a file's details.)</p>
+    <h3>Shared with you</h3>
+    ${d.folders.length || d.albums.length ? `<div class="list">${d.folders.map(f => `<div class="it row"><span>${icon("folder")}</span><a class="grow" href="${browseLink(f.path)}">${esc(f.path)}</a><span class="muted small">from ${esc(f.shared_by ?? "")}</span></div>`).join("")}
+      ${d.albums.map(a => `<div class="it row"><span>${icon("album")}</span><a class="grow" href="#/albums/${a.id}">${esc(a.name)}</a><span class="muted small">from ${esc(a.shared_by ?? "")}</span></div>`).join("")}</div>` : `<div class="empty">Nothing shared with you yet.</div>`}
+    <h3>You've shared</h3>
+    ${d.mine.length ? `<div class="list">${[...byPath].map(([path, who]) => `<div class="it row"><span>${icon("folder")}</span><a class="grow" href="${browseLink(path)}">${esc(path)}</a><span class="muted small">with ${esc(who.join(", "))}</span>
+        ${d.mine.filter(m => m.path === path).map(m => `<button class="sm ghost" data-act="unshareFolder" data-id="${m.id}" title="Stop sharing with ${esc(m.user_name ?? "")}">Stop (${esc(m.user_name ?? "")})</button>`).join("")}</div>`).join("")}</div>` : `<div class="empty">You haven't shared a folder. Open one in Browse and choose Share folder.</div>`}`;
+}
+
+export async function shareFolder(path: string) {
+  const ids = await pickUsers(`Share “${path || "the top folder"}”`, [], "They'll see this folder (and what's inside it) in Browse and search. What they can change depends on their account.");
+  if (!ids) return;
+  if (!ids.length) { toast("Nobody picked"); return; }
+  await api("/api/shared/folders", { method: "POST", body: { path, users: ids } }); toast("Shared");
+}
+
+export const actions = {
+  albumNew: () => guard(async () => { const name = prompt("Album name:"); if (!name?.trim()) return; const r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim() } }); location.hash = `#/albums/${r.id}`; }),
+  albumNewSmart: () => { toast("Search for what the album should hold, then choose Save as smart album"); location.hash = "#/search"; },
+  albumOpen: el => {
+    const a = A.page?.album, it = A.page?.items.find(x => x.id === Number(el.dataset.id)); if (!a || !it) return;
+    if (S.selecting) { const ck = el.querySelector<HTMLInputElement>(".ck"); if (ck) { ck.checked = !ck.checked; ck.checked ? S.sel.add(it.id) : S.sel.delete(it.id); } return; }
+    lightbox(a, it);
+  },
+  albumPick: (el, e) => { e.stopPropagation(); const id = Number(el.dataset.id); el.checked ? S.sel.add(id) : S.sel.delete(id); },
+  albumSelect: el => { S.selecting = !S.selecting; S.sel.clear(); viewAlbum(Number(el.dataset.id)); },
+  albumRemove: el => guard(async () => { if (!S.sel.size) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { remove: [...S.sel] } }); toast(`Took out ${S.sel.size}`); S.sel.clear(); S.selecting = false; viewAlbum(Number(el.dataset.id)); }),
+  albumMore: el => guard(() => viewAlbum(Number(el.dataset.id), true)),
+  albumRename: el => guard(async () => { const name = prompt("New name:", A.page?.album.name ?? ""); if (!name?.trim()) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { name: name.trim() } }); viewAlbum(Number(el.dataset.id)); }),
+  albumDelete: el => guard(async () => { if (!confirm("Delete this album? The files in it stay where they are.")) return; await api(`/api/albums/${el.dataset.id}`, { method: "DELETE" }); location.hash = "#/albums"; }),
+  albumShare: el => guard(async () => {
+    const ids = await pickUsers("Share this album", (A.page?.shared_with ?? []).map(u => u.id), "They'll see it under Shared and Albums, with its photos, even ones outside their own folders."); if (!ids) return;
+    await api(`/api/albums/${el.dataset.id}/share`, { method: "PUT", body: { users: ids } }); toast(ids.length ? "Shared" : "Not shared with anyone now"); viewAlbum(Number(el.dataset.id));
+  }),
+  albumAddOne: el => guard(() => addToAlbum([Number(el.dataset.id)])),
+  albumAddSel: () => guard(() => addToAlbum([...S.sel])),
+  saveSmart: () => guard(() => saveSmart(S.params as unknown as Record<string, string>)),
+  shareFolderHere: el => guard(() => shareFolder(el.dataset.path ?? "")),
+  unshareFolder: el => guard(async () => { await api(`/api/shared/folders/${el.dataset.id}`, { method: "DELETE" }); toast("Stopped sharing"); viewShared(); }),
+} satisfies Actions;

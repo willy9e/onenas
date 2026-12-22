@@ -83,11 +83,50 @@ drives_apply() {
   fi
 }
 
+# Add-ons' own containers (the Document editor's ONLYOFFICE server). The web container only names
+# the add-ons (state/addons-services.json); each one's service comes from plugins/<id>/compose.json
+# in this folder's own copy of the repository, never from anything the web container wrote.
+# addons.compose.yml is in COMPOSE_FILE (scripts/upgrade-env.sh); --remove-orphans stops the
+# services of add-ons taken off.
+addons_apply() {
+  rm -f "$ST/addons-request" "$ST/addons-error"
+  [ -f "$ST/addons-services.json" ] || return 0
+  ids=$(jq -r '.ids[]? | select(type == "string" and test("^[a-z][a-z0-9_-]{0,31}$"))' "$ST/addons-services.json" 2>/dev/null)
+  files=""; names=""; ok=""
+  for id in $ids; do
+    f="$APP/plugins/$id/compose.json"
+    if [ -f "$f" ] && jq -e '.services | type == "object"' "$f" >/dev/null 2>&1; then
+      files="$files $f"; names="$names $(jq -r '.services | keys[]' "$f" | tr '\n' ' ')"; ok="$ok $id"
+    fi
+  done
+  ids=$(echo $ok | tr ' ' '\n')
+  log "add-on services:${ids:+ $ids}"
+  if [ -n "$files" ]; then
+    # shellcheck disable=SC2086
+    jq -s 'reduce .[] as $x ({services: {}}; .services += $x.services)' $files > "$ST/addons.compose.yml.tmp"
+  else
+    printf '{"services": {}}\n' > "$ST/addons.compose.yml.tmp"
+  fi
+  mv "$ST/addons.compose.yml.tmp" "$ST/addons.compose.yml"
+  echo "$ids" | head -1 > "$ST/addons-pulling"
+  # shellcheck disable=SC2086
+  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } \
+        && { [ -z "$names" ] || docker compose pull -q $names >> "$ST/update.log" 2>&1; } \
+        && docker compose up -d --no-deps --remove-orphans ${names:-web} >> "$ST/update.log" 2>&1); then
+    echo "$ids" | jq -R -s -c 'split("\n") | map(select(length > 0))' > "$ST/addons-applied"
+    log "add-on services applied"
+  else
+    tail -5 "$ST/update.log" > "$ST/addons-error"
+  fi
+  rm -f "$ST/addons-pulling"
+}
+
 while true; do
   now=$(date -u +%s)
-  if [ -S /var/run/docker.sock ]; then
+  if [ -S "${DOCKER_SOCK:-/var/run/docker.sock}" ]; then
     [ -f "$ST/apps-request.json" ] && app_request
     [ -f "$ST/drives-request" ] && drives_apply
+    [ -f "$ST/addons-request" ] && addons_apply
     if [ $((now - apps_at)) -ge 60 ] || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
   fi

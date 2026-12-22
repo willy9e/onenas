@@ -254,4 +254,4 @@ def share_thumb(token: str, item_id: int, size: str = ""):
     if not out:            # no picture: a clear pixel, so the list shows its plain tile (the page runs no scripts)
         from fastapi.responses import Response
         return Response(BLANK, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
-    return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+    return FileResponse(out, media_type=thumbs.media_type(out), headers={"Cache-Control": "private, max-age=3600"})

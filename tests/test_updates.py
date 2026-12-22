@@ -141,3 +141,37 @@ def test_update_check_frequency():
         config.UPDATE_CHECK = "off"; assert not updates.due(c)
     finally:
         config.UPDATE_CHECK = "daily"
+
+
+def test_addon_services_come_from_the_repo_not_the_request(tmp_path):
+    """The web container names add-ons; their containers come from plugins/<id>/compose.json in
+    the updater's own copy, and an add-on taken off has its container removed."""
+    import socket
+    app = tmp_path / "app"; (app / "plugins" / "docedit").mkdir(parents=True)
+    (app / "plugins" / "docedit" / "compose.json").write_text(json.dumps(
+        {"services": {"docedit": {"image": "onlyoffice/documentserver:10.0.0.1"}}}))
+    st = tmp_path / "state"; st.mkdir()
+    sock = tmp_path / "d.sock"; s = socket.socket(socket.AF_UNIX); s.bind(str(sock))
+    bin_ = tmp_path / "bin"; bin_.mkdir()
+    (bin_ / "docker").write_text('#!/bin/sh\necho "docker $*" >> "$ST/docker.log"\n'); (bin_ / "docker").chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", APP=str(app), ST=str(st), ONCE="1",
+               DOCKER_SOCK=str(sock), HOME=str(tmp_path))
+    script = os.path.join(ROOT, "updater", "updater.sh")
+    # an id that isn't a folder with compose.json, and one that tries to escape, are ignored
+    (st / "addons-services.json").write_text(json.dumps({"ids": ["docedit", "../../etc", "nope"]}))
+    (st / "addons-request").write_text("1")
+    _run(f"sh {script}", env=env)
+    comp = json.loads((st / "addons.compose.yml").read_text())
+    assert list(comp["services"]) == ["docedit"], comp
+    assert json.loads((st / "addons-applied").read_text()) == ["docedit"]
+    log = (st / "docker.log").read_text()
+    assert "pull -q docedit" in log and "up -d --no-deps --remove-orphans docedit" in log
+    assert not (st / "addons-request").exists()
+    # taken off: nothing left in the file, and the orphan is removed
+    (st / "addons-services.json").write_text(json.dumps({"ids": []}))
+    (st / "addons-request").write_text("1")
+    _run(f"sh {script}", env=env)
+    assert json.loads((st / "addons.compose.yml").read_text()) == {"services": {}}
+    assert json.loads((st / "addons-applied").read_text()) == []
+    assert "up -d --no-deps --remove-orphans web" in (st / "docker.log").read_text()
+    s.close()

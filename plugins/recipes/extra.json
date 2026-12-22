@@ -9,6 +9,6 @@
     "extra_recipes/__init__.py": "74e233354096859d75ab4a243e0f50910bd8fb0d6899417179844803c6a09a83",
     "extra_recipes/recipes.py": "82d32c6f3c2d16c8bdc9f919d10abc6edf08e6e65adcd4c96de6437c960fa20c",
     "extra_recipes/schema.sql": "0ebc5ede3472e43d2a1ee2470d67362c18fd535b579a553a3c1810fcddfa8218",
-    "web.js": "99c4dad2ba8fba96137a8a0f888bdef0ff2abefaa4678ed40b6d264abbc16df1"
+    "web.js": "fa8d8d9d1a4bca14dc9241189dc9902fc377cda634ad4811cbdbb1e7a12d1f34"
   }
 }

@@ -70,11 +70,13 @@ class Extra:
     activity: list[tuple[str, str, str, str]] = field(default_factory=list)   # (method, path regex, kind, text) for History
     routes: dict[tuple[str, str], Any] = field(default_factory=dict)          # reply shapes (schemas.ROUTES)
     hooks: dict[str, Callable[..., Any]] = field(default_factory=dict)
+    services: bool = False          # runs a container of its own (plugins/<id>/compose.json; addon_services.py)
     # Hooks OneNAS calls (each optional):
     #   coming_up(conn, days, past) -> list of Due rows      (Coming up, the calendar feed, alerts)
     #   worker(conn) -> int                                   (background work; how much it did)
     #   tax_rentals(conn, year) -> list of rental totals      (the tax pack's rental section)
     #   settings_file -> {"key", "label", "export"(conn), "import"(conn, rows, replace) -> int, "names"(conn)}
+    #   installed(conn) / removed(conn)                       (just added, or just taken off)
 
 
 LOADED: dict[str, Extra] = {}           # code loaded into this process
@@ -363,7 +365,25 @@ def install(conn, xid: str) -> dict[str, Any]:
         make_tables(x, conn)
         have[xid] = {"version": __version__, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         _save_installed(conn, have)
+    _after(conn, xid, "installed")
     return {"ok": True, "id": xid}
+
+
+def _after(conn, xid: str, hook: str) -> None:
+    """An add-on's own step after it's added or removed, then its services brought in line."""
+    x = LOADED.get(xid)
+    fn = x.hooks.get(hook) if x else None
+    if fn:
+        try:
+            fn(conn)
+        except Exception as e:
+            log.warning("extra %s %s hook failed: %s", xid, hook, e)
+    if x is not None and x.services:
+        from . import addon_services
+        try:
+            addon_services.request(conn)
+        except OSError as e:
+            log.warning("couldn't ask for add-on services: %s", e)
 
 
 def remove(conn, xid: str, delete_data: bool = False) -> dict[str, Any]:
@@ -377,6 +397,7 @@ def remove(conn, xid: str, delete_data: bool = False) -> dict[str, Any]:
         if delete_data and x and x.tables:
             conn.execute("DROP TABLE IF EXISTS " + ", ".join(t for t in x.tables if re.fullmatch(r"[a-z_]+", t)) + " CASCADE")
         shutil.rmtree(extras_dir() / xid, ignore_errors=True)
+    _after(conn, xid, "removed")
     return {"ok": True, "id": xid}
 
 
@@ -434,6 +455,8 @@ def start(conn) -> None:
         sync(conn)
         if config.env("ONENAS_TESTS") != "1":
             adopt(conn)
+            from . import addon_services          # add-ons' own containers, in line with what's added
+            addon_services.request(conn)
     except Exception as e:
         log.warning("extras: %s", e)
 
@@ -501,7 +524,7 @@ def web_js(xid: str):
     f = extras_dir() / xid / "web.js"
     if not f.is_file():
         raise HTTPException(404, "no web code")
-    return FileResponse(f, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+    return FileResponse(f, media_type="text/javascript")     # cached by ?v= (delivery.py)
 
 
 def for_config() -> list[dict[str, Any]]:
@@ -512,5 +535,6 @@ def for_config() -> list[dict[str, Any]]:
             man = _manifest(extras_dir() / x.id)
         except Exception:
             man = {}
-        out.append({"id": x.id, "name": man.get("name", x.id), "version": __version__})
+        from .delivery import file_hash      # the page asks for web.js?v=<this>, kept by the browser until it changes
+        out.append({"id": x.id, "name": man.get("name", x.id), "version": f"{__version__}-{file_hash(extras_dir() / x.id / 'web.js')}"})
     return out

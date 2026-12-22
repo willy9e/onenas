@@ -740,3 +740,30 @@ html.navcompact .side .nav a .badge{position:absolute;top:0;right:4px}
 .rspick{display:flex;align-items:center;padding:0 4px}
 .sugbox svg.i{position:static;transform:none;width:16px;height:16px;flex:0 0 16px;color:var(--muted)}
 .optbtn{display:inline-flex;align-items:center;gap:6px;line-height:1;color:var(--muted)}.optbtn:hover{color:var(--ink,inherit)}
+/* 0.18: long lists draw in chunks (items.ts); the browser skips laying out rows far off screen */
+.growmark{grid-column:1/-1;height:1px}
+.list .it{content-visibility:auto;contain-intrinsic-size:auto 66px}
+.grid .it{content-visibility:auto;contain-intrinsic-size:auto 170px}
+.pgrid{content-visibility:auto;contain-intrinsic-size:auto 520px}
+/* 0.18: People, Albums, Shared, folder pairs, the forecast */
+.peoplegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:14px;margin-bottom:18px}
+.personcard{display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;color:inherit;text-decoration:none;padding:8px;border-radius:12px}
+.personcard:hover{background:var(--soft)}.personcard.dim{opacity:.55}
+.personcard b{font-size:13.5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.facepic{width:96px;height:96px;border-radius:50%;object-fit:cover;background:var(--chip);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.facepic.big{width:44px;height:44px}.facepic.sm{width:26px;height:26px}
+.facepic.none svg.i{width:40%;height:40%;color:var(--muted)}
+.pvfaces{margin:10px 0}.facechip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 3px;border-radius:20px;background:var(--soft);font-size:13px}
+.albumgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px;margin-bottom:18px}
+.albumcard{display:flex;flex-direction:column;gap:3px;color:inherit;text-decoration:none}
+.albumcard .acover{aspect-ratio:1;border-radius:12px;overflow:hidden;background:var(--chip);display:flex;align-items:center;justify-content:center}
+.albumcard .acover img{width:100%;height:100%;object-fit:cover}.albumcard:hover .acover{outline:2px solid var(--accent)}
+.albumicon svg.i{width:38px;height:38px;color:var(--muted)}
+.albumcard b{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pgrid a .ck{position:absolute;top:6px;left:6px;z-index:3}
+.chip{display:inline-block;padding:2px 9px;border-radius:12px;background:var(--soft);font-size:12.5px}
+.fpairs{display:grid;gap:10px;margin-bottom:14px}.fpair{padding:12px}
+.forecast{padding:14px 16px;margin-bottom:14px}.forecast svg.i{color:var(--accent)}
+/* An icon and its words in one button sit on one line, centered, with a gap */
+button:has(> svg.i){display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button.sm:not(.iconbtn):has(> svg.i) > svg.i{width:16px;height:16px}

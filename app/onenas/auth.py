@@ -114,15 +114,19 @@ def session_user(conn, token):
     """Who a session cookie belongs to ({"id", "name", "role", "folders"}), or None."""
     if not token or len(token) > 200:
         return None
-    row = conn.execute("UPDATE sessions SET last_seen = now(), expires_at = now() + %s * interval '1 day' "
-                       "WHERE token_hash = %s AND expires_at > now() RETURNING user_id",
-                       (SESSION_DAYS, _digest(token))).fetchone()
+    digest = _digest(token)
+    row = conn.execute("SELECT user_id, last_seen < now() - interval '5 minutes' AS stale FROM sessions "
+                       "WHERE token_hash = %s AND expires_at > now()", (digest,)).fetchone()
     if not row:
         return None
+    if row["stale"]:      # a write at most every 5 minutes per session, not on every request
+        conn.execute("UPDATE sessions SET last_seen = now(), expires_at = now() + %s * interval '1 day' "
+                     "WHERE token_hash = %s", (SESSION_DAYS, digest))
     from . import accounts
     if row["user_id"] is None:
         return accounts.OWNER
-    u = conn.execute("SELECT id, name, role, folders FROM users WHERE id = %s AND NOT disabled", (row["user_id"],)).fetchone()
+    u = conn.execute("SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared "
+                     "FROM users WHERE id = %s AND NOT disabled", (row["user_id"],)).fetchone()
     return dict(u) if u else None
 
 
