@@ -143,11 +143,11 @@ DOCKER = """#!/bin/sh
 echo "$*" >> {d}/calls
 case "$*" in
   "compose ps -q"*) echo "c-$4" ;;
-  "inspect -f {{{{.Config.Image}}}}={{{{.Image}}}}"*) echo "onenas-${{4#c-}}=sha256:old-${{4#c-}}" ;;
+  "inspect -f {{{{.Config.Image}}}}"*) echo "onenas-${{4#c-}}" ;;
   "compose build"*) [ ! -f {d}/nobuild ] ;;
   "compose run"*imagecheck) [ ! -f {d}/badimage ] ;;
   "compose exec"*) if [ -f {d}/nostart ] && [ ! -f {d}/back ]; then exit 1; fi ;;
-  "tag "*) touch {d}/back ;;
+  "tag "*:before-refresh" "*) touch {d}/back ;;
 esac
 """
 
@@ -184,7 +184,7 @@ def test_refresh_switches_only_to_an_image_that_works(nas):
     inode = nas.env.stat().st_ino
     state, calls, env = nas()
     assert state == "done" and "compose build --pull web worker intake health" in calls and "compose up -d --no-deps web worker intake health" in calls
-    assert calls.index("imagecheck") < calls.index("up -d") and "image rm sha256:old-web" in calls
+    assert calls.index("imagecheck") < calls.index("up -d") and "image rm onenas-web:before-refresh" in calls and "tag onenas-web:before-refresh onenas-web" not in calls
     assert "SYSTEM_DATE=2026-11-01" not in env and env.count("SYSTEM_DATE=") == 1 and "DB_PASSWORD=x\n" in env and nas.env.stat().st_ino == inode
     state, calls, _ = nas()                              # not again until a month has passed
     assert "compose build" not in calls
@@ -192,14 +192,16 @@ def test_refresh_switches_only_to_an_image_that_works(nas):
         (nas.d / f).write_text(""); (nas.st / "system-refresh-now").write_text("")
         before = nas.env.read_text()
         state, calls, env = nas()
-        assert state == "failed" and "up -d" not in calls and "tag sha256:old-web onenas-web" in calls and "image rm" not in calls and env == before, f
+        assert state == "failed" and "up -d" not in calls and "tag onenas-web:before-refresh onenas-web" in calls and env == before, f
         (nas.d / f).unlink()
 
 
 def test_refresh_goes_back_when_onenas_doesnt_start(nas):
     (nas.d / "nostart").write_text("")
     state, calls, env = nas()
-    assert state == "failed" and calls.count("up -d --no-deps web worker intake health") == 2 and "SYSTEM_DATE=2026-11-01T0400" in env and "image rm" not in calls
+    assert state == "failed" and calls.count("up -d --no-deps web worker intake health") == 2 and "SYSTEM_DATE=2026-11-01T0400" in env
+    put_back, again = calls.index("tag onenas-web:before-refresh onenas-web"), calls.rindex("up -d")
+    assert put_back < again
     assert not (nas.st / "system-refreshed").exists()
 
 

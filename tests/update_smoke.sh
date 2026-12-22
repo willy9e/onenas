@@ -78,17 +78,19 @@ refresh() {  # asks for one and waits for how it ended
 echo "== the system tools are refreshed"
 docker compose up -d --build web worker intake health
 img() { docker inspect -f '{{.Image}}' "$(cid web)"; }
-i1=$(img); inode=$(stat -c %i .env)
+name() { docker image inspect -f '{{.Id}}' onenassmoke-web; }
+i1=$(img); n1=$(name); inode=$(stat -c %i .env)
 is "$(refresh)" done "refresh finished ($(tail -5 state/system-refresh.log 2>/dev/null))"
 i2=$(img); [ "$i1" != "$i2" ] || { echo "FAILED: the web container still has the old image"; exit 1; }
 grep -q '^SYSTEM_DATE=20' .env; is "$(stat -c %i .env)" "$inode" ".env is still the same file"; grep -q '^DB_PASSWORD=' .env
-docker image inspect "$i1" >/dev/null 2>&1 && { echo "FAILED: the old image was left behind"; exit 1; }
+docker image inspect "$n1" >/dev/null 2>&1 && { echo "FAILED: the old image was left behind"; exit 1; }
+is "$(docker images -q --filter reference='*:before-refresh')" "" "no leftover names"; n2=$(name)
 [ -s state/system-refreshed ]; d1=$(sed -n 's/^SYSTEM_DATE=//p' .env)
 echo "== one whose tools don't work changes nothing"
 sed -i 's/^WORKDIR \/app$/RUN rm -f \/usr\/bin\/ffmpeg\nWORKDIR \/app/' app/Dockerfile
 is "$(refresh)" failed "a broken image is refused"
 grep -q "FAIL Video" state/system-refresh.log
 is "$(img)" "$i2" "web kept its image"; is "$(sed -n 's/^SYSTEM_DATE=//p' .env)" "$d1" "the date went back"
-is "$(docker inspect -f '{{.Id}}' onenassmoke-web)" "$i2" "the name points to the working image again"
+is "$(name)" "$n2" "the name points to the working image again ($(tail -12 state/system-refresh.log))"
 docker compose exec -T web python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/api/health')"
 echo "update smoke test: ok"

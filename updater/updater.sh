@@ -150,9 +150,13 @@ system_refresh() {
   olddate=$(sed -n 's/^SYSTEM_DATE=//p' .env | tail -1); was=""
   for s in $SYS; do
     c=$(docker compose ps -q "$s" 2>/dev/null | head -1); [ -n "$c" ] || continue
-    was="$was $(docker inspect -f '{{.Config.Image}}={{.Image}}' "$c")"
+    n=$(docker inspect -f '{{.Config.Image}}' "$c")
+    # a name of its own for what's running, to go back to (image ids mean different things in
+    # Docker's two ways of storing images, names don't)
+    docker tag "$n" "$n:before-refresh" >> "$L" 2>&1 && was="$was $n"
   done
-  back() { setdate "$olddate"; for w in $was; do docker tag "${w#*=}" "${w%%=*}" >> "$L" 2>&1; done; }
+  forget() { for n in $was; do docker image rm "$n:before-refresh" >> "$L" 2>&1; done; }        # gone unless something still uses it
+  back() { setdate "$olddate"; for n in $was; do docker tag "$n:before-refresh" "$n" >> "$L" 2>&1 || log "couldn't put back $n"; done; forget; }
   setdate "$(date -u +%Y-%m-%dT%H%M)"
   # shellcheck disable=SC2086
   if ! docker compose build --pull $SYS >> "$L" 2>&1; then
@@ -165,7 +169,7 @@ system_refresh() {
   # shellcheck disable=SC2086
   if docker compose up -d --no-deps $SYS >> "$L" 2>&1 && webup; then
     date -u +%s > "$ST/system-refreshed"; sysstatus done "System tools refreshed"; log "system refresh: done"
-    for w in $was; do docker image rm "${w#*=}" >> "$L" 2>&1; done        # the previous images (2.5 GB); one still used stays
+    forget                                                                # the previous images (2.5 GB)
     docker builder prune -f --filter until=720h >> "$L" 2>&1              # build leftovers unused for a month
   else
     # shellcheck disable=SC2086
