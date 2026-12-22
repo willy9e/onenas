@@ -14,13 +14,13 @@ def cl():
 
 def test_page_names_files_by_hash_and_compresses(cl):
     r = cl.get("/login")
-    m = re.search(r'/static/login\.js\?v=([0-9a-f]{12})', r.text)
+    m = re.search(r'/static/app\.css\?v=([0-9a-f]{12})', r.text)       # (the .js files are built, not in git)
     assert m, r.text[:500]
-    js = cl.get(f"/static/login.js?v={m[1]}", headers={"Accept-Encoding": "gzip"})
+    js = cl.get(f"/static/app.css?v={m[1]}", headers={"Accept-Encoding": "gzip"})
     assert js.status_code == 200
     assert "immutable" in js.headers["cache-control"]
     assert js.headers.get("content-encoding") == "gzip"
-    plain = cl.get("/static/login.js", headers={"Accept-Encoding": "identity"})
+    plain = cl.get("/static/app.css", headers={"Accept-Encoding": "identity"})
     assert plain.headers.get("content-encoding") is None and plain.headers["cache-control"] == "no-cache"
     assert len(plain.content) > 1000
 
