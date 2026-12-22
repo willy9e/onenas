@@ -27,28 +27,43 @@ def o(ocr,p):
 def n(ocr,p,url="/rmeta/config/text",cfg=NO):
     if ocr: return requests.put(T4+"/rmeta/text",data=open(p,"rb"),headers={"Accept":"application/json"},timeout=300)
     return requests.post(T4+url,files={"file":(os.path.basename(p),open(p,"rb")),"config":("config.json",json.dumps(cfg),"application/json")},headers={"Accept":"application/json"},timeout=300)
-print("files",sorted(os.listdir(d)))
-for u in ("/rmeta/config/text","/rmeta/config","/rmeta/text/config"):
-  for cn,c in (("bare",NO),("pc",{"parse-context":NO}),("parsers",{"parsers":[{k:v} for k,v in NO.items()]})):
-    try: r=n(False,f"{d}/shot.png",u,c); print("PROBE",u,cn,r.status_code,r.text[:300].replace("\n"," "))
-    except Exception as e: print("PROBE",u,cn,e)
-for u in ("/tika","/tika/text"): r=requests.put(T4+u,data=b"OneNAS check 4711",headers={"Accept":"text/plain","Content-Type":"text/plain"}); print(u,r.status_code,r.headers.get("content-type"),r.text[:200])
+
 def tx(docs): return " ".join(" ".join((x.get("X-TIKA:content") or x.get("tk:content") or "").split()) for x in docs)
-for ocr in (True,False):
-  for f in sorted(os.listdir(d)):
+keys=lambda x:{k for k in x[0]}
+for f in sorted(os.listdir(d)):
     if f.startswith("."): continue
-    try:
-        a=time.time(); r3=o(ocr,f"{d}/{f}"); b=time.time(); r4=n(ocr,f"{d}/{f}"); c=time.time()
-        if r3.status_code!=200 or r4.status_code!=200: print("==",f,"ocr",ocr,"STATUS",r3.status_code,r3.text[:100],"|",r4.status_code,r4.text[:300]); 
-        d3=r3.json() if r3.ok else []; d4=r4.json() if r4.ok else []
-        t3,t4=tx(d3),tx(d4); print("==",f,"ocr",ocr,f"{b-a:.1f}s {c-b:.1f}s","docs",len(d3),len(d4),"same" if t3==t4 else f"DIFF {difflib.SequenceMatcher(None,t3,t4).ratio():.2f}\n   3: {t3[:220]!r}\n   4: {t4[:220]!r}")
-        if ocr and d3 and d4:
-            print("   type",d3[0].get("Content-Type"),"|",d4[0].get("Content-Type")); s3={k for k in d3[0] if not k.startswith("X-TIKA")}; s4={k for k in d4[0] if not k.startswith("tk:")}
-            print("   only3",{k:d3[0][k] for k in sorted(s3-s4)}); print("   only4",{k:d4[0][k] for k in sorted(s4-s3)}); print("   changed",{k:(d3[0][k],d4[0][k]) for k in sorted(s3&s4) if d3[0][k]!=d4[0][k]}); print("   tk",[k for k in d4[0] if k.startswith("tk:")])
-    except Exception as e: print("==",f,"ERR",repr(e)[:300])
+    # the old OneNAS (3.x headers) talking to Tika 4 with the legacy filter
+    a=o(True,f"{d}/{f}").json(); b=requests.put(T4+"/rmeta/text",data=open(f"{d}/{f}","rb"),headers={"Accept":"application/json","X-Tika-PDFOcrStrategy":"auto"}).json()
+    j=lambda docs:" ".join(" ".join((x.get("X-TIKA:content") or "").split()) for x in docs)
+    print("==",f,"same" if j(a)==j(b) else "DIFF","| only3",sorted(keys(a)-keys(b))[:12],"| only4",sorted(keys(b)-keys(a))[:14])
+class Up:
+    def __init__(s,p,cfg):
+        s.f=open(p,"rb"); n=os.path.getsize(p); B="x7f"; s.boundary=B
+        s.h=io.BytesIO((f'--{B}\r\nContent-Disposition: form-data; name="config"; filename="c.json"\r\nContent-Type: application/json\r\n\r\n{json.dumps(cfg)}\r\n--{B}\r\nContent-Disposition: form-data; name="file"; filename="{os.path.basename(p)}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()); s.t=io.BytesIO(f"\r\n--{B}--\r\n".encode())
+        s.n=len(s.h.getvalue())+n+len(s.t.getvalue())
+    def __len__(s): return s.n
+    def read(s,k=-1): return s.h.read(k) or s.f.read(k) or s.t.read(k)
+def big(p,url=T4):
+    u=Up(p,NO); return requests.post(url+"/rmeta/config/text",data=u,headers={"Accept":"application/json","Content-Type":f"multipart/form-data; boundary={u.boundary}"},timeout=900)
+r=big(f"{d}/z.zip"); print("STREAMED",r.status_code,len(r.json()))
+with open(f"{d}/big.mbox","w") as f:
+    for i in range(22000): f.write(f"From x@y Mon Mar  2 10:00:00 2026\nFrom: p@example.com\nSubject: Note {i}\nDate: Mon, 02 Mar 2026 10:00:00 -0500\n\n"+("Body number %d. "%i)*4000+"\n\n")
+print("big mbox",os.path.getsize(f"{d}/big.mbox")/1e6,"MB")
+for name,fn in (("3",lambda: o(False,f"{d}/big.mbox")),("4",lambda: big(f"{d}/big.mbox"))):
+    s=time.time()
+    try: r=fn(); print("BIG tika",name,r.status_code,len(r.content)/1e6,"MB",round(time.time()-s,1),"s",r.text[:200] if not r.ok else [ (len(x),{k:str(v)[:80] for k,v in x[0].items() if "xception" in k.lower() or "limit" in k.lower()}) for x in [r.json()]])
+    except Exception as e: print("BIG tika",name,repr(e)[:300],round(time.time()-s,1))
+from PIL import Image as I
+pg=[]
+for k in range(6):
+    q=I.new("RGB",(1700,2200),"white"); w=ImageDraw.Draw(q)
+    for y in range(40): w.text((120,120+y*48),f"Line {y} of page {k}: the tenant shall pay rent on the first day of each month",fill="black",font=ImageFont.truetype(F,30))
+    pg.append(q)
+pg[0].save(f"{d}/long.pdf",save_all=True,append_images=pg[1:],resolution=200)
 import concurrent.futures as cf
-for name,fn in (("3",o),("4",n)):
-    for f,k in (("a.pdf",40),("scan.pdf",12)):
+for t in ("t3","t3o","t4","t4o","t4o3"):
+    u=f"http://{t}:9998/rmeta/text"; h={"Accept":"application/json","X-Tika-PDFOcrStrategy":"auto"}; requests.put(u,data=b"warm",headers=h)
+    for f,k,w in (("a.pdf",60,4),("long.pdf",1,1),("long.pdf",6,4)):
         s=time.time()
-        with cf.ThreadPoolExecutor(4) as e: codes=collections.Counter(r.status_code for r in e.map(lambda _: fn(True,f"{d}/{f}"),range(k)))
-        print("SPEED tika",name,f,k,"files, 4 at once:",round(time.time()-s,1),"s",dict(codes))
+        with cf.ThreadPoolExecutor(w) as e: rs=list(e.map(lambda _: requests.put(u,data=open(f"{d}/{f}","rb"),headers=h,timeout=600),range(k)))
+        print("SPEED",t,f,k,"files",w,"at once:",round(time.time()-s,1),"s",dict(collections.Counter(r.status_code for r in rs)),len(tx(rs[0].json())) if rs[0].ok else rs[0].text[:200],flush=True)
