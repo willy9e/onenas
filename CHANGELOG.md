@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.17.0 - 2026-12-21
+
 ### New
 - Make it yours: Settings → Menu (show, hide, reorder, headings, pages merged as tabs, the phone's
   tabs, start page, counts, sidebar), Settings → Pages and each page's Options button (options for
