@@ -1,6 +1,6 @@
 {
   "id": "inventory",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "name": "Household",
   "icon": "house",
   "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
