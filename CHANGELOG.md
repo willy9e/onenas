@@ -10,8 +10,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Changed
 - Faster: files open and download more than twice as quickly over a fast network, thumbnails take
   about a quarter less work each, and pages over a VPN start loading their data sooner.
-- Much less going on while nobody is using it: about three quarters fewer writes to the disk from
-  OneNAS's background services, half the database work, and Docker is asked for every container's
+- Much less going on while nobody is using it: about 70% fewer writes to the disk from
+  OneNAS's background services, less database work, and Docker is asked for every container's
   use every ten minutes instead of every minute (every minute again as soon as you open OneNAS).
 - Pages no longer wait for the database when settings are being re-read, and a browser tab in the
   background asks for nothing.
