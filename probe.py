@@ -46,13 +46,6 @@ class Up:
 def big(p,url=T4):
     u=Up(p,NO); return requests.post(url+"/rmeta/config/text",data=u,headers={"Accept":"application/json","Content-Type":f"multipart/form-data; boundary={u.boundary}"},timeout=900)
 r=big(f"{d}/z.zip"); print("STREAMED",r.status_code,len(r.json()))
-with open(f"{d}/big.mbox","w") as f:
-    for i in range(22000): f.write(f"From x@y Mon Mar  2 10:00:00 2026\nFrom: p@example.com\nSubject: Note {i}\nDate: Mon, 02 Mar 2026 10:00:00 -0500\n\n"+("Body number %d. "%i)*4000+"\n\n")
-print("big mbox",os.path.getsize(f"{d}/big.mbox")/1e6,"MB")
-for name,fn in (("3",lambda: o(False,f"{d}/big.mbox")),("4",lambda: big(f"{d}/big.mbox"))):
-    s=time.time()
-    try: r=fn(); print("BIG tika",name,r.status_code,len(r.content)/1e6,"MB",round(time.time()-s,1),"s",r.text[:200] if not r.ok else [ (len(x),{k:str(v)[:80] for k,v in x[0].items() if "xception" in k.lower() or "limit" in k.lower()}) for x in [r.json()]])
-    except Exception as e: print("BIG tika",name,repr(e)[:300],round(time.time()-s,1))
 from PIL import Image as I
 pg=[]
 for k in range(6):
@@ -65,5 +58,21 @@ for t in ("t3","t3o","t4","t4o","t4o3"):
     u=f"http://{t}:9998/rmeta/text"; h={"Accept":"application/json","X-Tika-PDFOcrStrategy":"auto"}; requests.put(u,data=b"warm",headers=h)
     for f,k,w in (("a.pdf",60,4),("long.pdf",1,1),("long.pdf",6,4)):
         s=time.time()
-        with cf.ThreadPoolExecutor(w) as e: rs=list(e.map(lambda _: requests.put(u,data=open(f"{d}/{f}","rb"),headers=h,timeout=600),range(k)))
+        def one(_):
+            try: return requests.put(u,data=open(f"{d}/{f}","rb"),headers=h,timeout=600)
+            except Exception as e:
+                r=requests.Response(); r.status_code=0; r._content=repr(e)[:80].encode(); return r
+        with cf.ThreadPoolExecutor(w) as e: rs=list(e.map(one,range(k)))
         print("SPEED",t,f,k,"files",w,"at once:",round(time.time()-s,1),"s",dict(collections.Counter(r.status_code for r in rs)),len(tx(rs[0].json())) if rs[0].ok else rs[0].text[:200],flush=True)
+
+def mb(n):
+    with open(f"{d}/big.mbox","w") as f:
+        for i in range(n*10): f.write(f"From x@y Mon Mar  2 10:00:00 2026\nFrom: p@example.com\nSubject: Note {i}\nDate: Mon, 02 Mar 2026 10:00:00 -0500\n\n"+("Body number %d. "%i)*6000+"\n\n")
+for n in (60,250,900):
+    mb(n); print("mbox",round(os.path.getsize(f"{d}/big.mbox")/1e6),"MB",flush=True)
+    for name,fn in (("3",lambda: o(False,f"{d}/big.mbox")),("4 multipart",lambda: big(f"{d}/big.mbox")),("4 put",lambda: requests.put(T4+"/rmeta/text",data=open(f"{d}/big.mbox","rb"),headers={"Accept":"application/json"},timeout=900))):
+        s0=time.time()
+        try:
+            r=fn(); print("BIG",name,r.status_code,round(len(r.content)/1e6,1),"MB",round(time.time()-s0,1),"s", (len(r.json()),[k+"="+str(v)[:120] for x in r.json()[:1] for k,v in x.items() if "xception" in k.lower() or "limit" in k.lower()]) if r.ok else (r.reason,dict(r.headers),r.text[:300]),flush=True)
+        except Exception as e: print("BIG",name,repr(e)[:200],round(time.time()-s0,1),flush=True)
+        time.sleep(8)
