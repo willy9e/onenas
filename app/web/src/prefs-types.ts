@@ -6,6 +6,7 @@ export interface PrefValues {
   "menu.groups": boolean;
   "menu.group_of": Record<string, string>;
   "menu.collapsed": string[];
+  "menu.merge_files": boolean;
   "menu.merge_photos": boolean;
   "menu.merge_cleanup": boolean;
   "menu.merge_history": boolean;
@@ -106,14 +107,15 @@ export type PrefKey = keyof PrefValues;
 export const PREF_DEFAULTS: PrefValues = {
   "menu.order": [],
   "menu.hidden": [],
-  "menu.groups": false,
+  "menu.groups": true,
   "menu.group_of": {},
   "menu.collapsed": [],
-  "menu.merge_photos": false,
-  "menu.merge_cleanup": false,
-  "menu.merge_history": false,
-  "menu.merge_system": false,
-  "menu.merge_review": false,
+  "menu.merge_files": true,
+  "menu.merge_photos": true,
+  "menu.merge_cleanup": true,
+  "menu.merge_history": true,
+  "menu.merge_system": true,
+  "menu.merge_review": true,
   "menu.tabs": [
     "search",
     "ask",

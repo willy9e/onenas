@@ -1,0 +1,69 @@
+#!/bin/bash
+# With real Docker (CI): an in-app update refreshes the database and the updater when their settings
+# or files changed, keeps the data, and leaves them alone when nothing changed.
+# Works in a temporary copy. Usage: bash tests/update_smoke.sh   (from the repository)
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+docker info >/dev/null 2>&1 || { echo "Docker isn't running here"; exit 1; }
+T=$(mktemp -d); D="$T/onenassmoke"
+cp -r "$ROOT" "$D"; cd "$D"
+rm -rf app/web/node_modules .env state; mkdir -p state cache postgres backups "$T/nas"
+{
+  echo "DB_PASSWORD=$(openssl rand -hex 16)"
+  echo "APPDATA=$T"
+  echo "ONENAS_FOLDER=onenassmoke"
+  echo "COMPOSE_PROJECT_NAME=onenassmoke"
+  echo "NAS_ROOT=$T/nas"
+  echo "VOLUME_ROOT=$T/nas"
+} > .env
+sh scripts/upgrade-env.sh .
+
+finish() {
+  code=$?
+  if [ $code -ne 0 ]; then docker compose ps -a || true; docker compose logs --tail 30 db updater || true; cat state/update.log 2>/dev/null || true; fi
+  docker compose down -v >/dev/null 2>&1 || true
+  exit $code
+}
+trap finish EXIT
+sql() { docker compose exec -T db psql -U onenas -d onenas -Atc "$1"; }
+cid() { docker compose ps -q "$1"; }
+upgrade() { docker compose exec -T updater sh /app/scripts/upgrade-env.sh /app; }
+is() { [ "$1" = "$2" ] || { echo "FAILED: $3 (got '$1', expected '$2')"; exit 1; }; }
+
+docker compose up -d --build --wait --wait-timeout 180 db tika updater
+sql "CREATE TABLE keepme AS SELECT 42 AS n"
+is "$(sql 'SHOW shared_buffers')" 256MB "the database's settings"
+docker compose exec -T db df -m /dev/shm | tail -1 | awk '{exit !($2 >= 500)}'
+
+# The first time the updater's Compose handles containers another Compose version made (install.sh
+# uses the NAS's own), it may recreate them once: the two can fingerprint the same settings differently.
+echo "== the updater takes over the containers install.sh started"
+upgrade
+is "$(sql 'SELECT n FROM keepme')" 42 "data kept when the updater takes over"
+
+echo "== nothing changed: the same containers keep running"
+db1=$(cid db); up1=$(cid updater); tika1=$(cid tika)
+upgrade
+is "$(cid db)" "$db1" "database left alone"
+is "$(cid tika)" "$tika1" "Tika left alone"
+is "$(cid updater)" "$up1" "updater left alone"
+
+echo "== an update that changes the database's settings and the updater's script"
+echo '{"state": "running"}' > state/update-status.json
+echo "DB_MEMORY=128MB" >> .env
+echo "# smoke-test marker" >> updater/updater.sh
+upgrade
+is "$(sql 'SHOW shared_buffers')" 128MB "new database settings"
+is "$(sql 'SELECT n FROM keepme')" 42 "data kept"
+is "$(cid updater)" "$up1" "updater kept while the update runs"
+echo '{"state": "done"}' > state/update-status.json
+ok=""
+for _ in $(seq 1 40); do
+  if docker compose exec -T updater grep -q "smoke-test marker" /updater.sh 2>/dev/null; then ok=1; break; fi
+  sleep 3
+done
+is "$ok" 1 "updater replaced after the update"
+sleep 5
+is "$(docker inspect -f '{{.State.Running}}' "$(cid updater)")" true "new updater running"
+is "$(docker ps -aq --filter name=onenassmoke-updater-refresh)" "" "helper gone"
+echo "update smoke test: ok"

@@ -48,11 +48,12 @@ export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
 /** Pages that can share one menu item, as tabs (Settings → Menu): [option, label, icon, pages] */
-export const MERGES: [k: "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
+export const MERGES: [k: "menu.merge_files" | "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
+  ["menu.merge_files", "Browse", "folder", ["browse", "shared", "offline"]],
   ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map", "people", "albums"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup"]],
   ["menu.merge_history", "History", "history", ["history", "trash"]], ["menu.merge_system", "System", "status", ["status", "apps", "analytics"]],
   ["menu.merge_review", "Review", "review", ["review", "rules"]]];
-export const MERGE_TAB: Record<string, string> = { photos: "Photos", videos: "Videos", map: "Map", people: "People", albums: "Albums", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
+export const MERGE_TAB: Record<string, string> = { browse: "Browse", shared: "Shared", offline: "Offline", photos: "Photos", videos: "Videos", map: "Map", people: "People", albums: "Albums", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
   history: "History", trash: "Trash", status: "Status", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules" };
 
 export const GROUPS = ["Main", "Library", "Organize", "System", "Add-ons"];
@@ -70,12 +71,14 @@ export const mergeOf = (r: string) => MERGES.find(m => pref(m[0]) && m[3].includ
 export function navOrdered() {
   const role = meRole();
   let items = navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && extraRoles(role).includes(r)));
+  const hidden = new Set(pref("menu.hidden"));
   for (const [k, label, ic, members] of MERGES) {
     if (!pref(k)) continue;
-    const have = items.filter(i => members.includes(i[0]));
-    if (!have.length) continue;
-    const first = have[0][0];
-    items = items.filter(i => !members.includes(i[0]) || i[0] === first).map(i => i[0] === first ? [first, label, ic] : i);
+    // the pages of this set the account has and hasn't hidden; one left on its own keeps its name
+    const have = members.filter(m => !hidden.has(m) && items.some(i => i[0] === m));
+    if (have.length < 2) continue;
+    const at = items.findIndex(i => have.includes(i[0]));
+    items = items.map((i, n) => n === at ? [have[0], label, ic] : i).filter((i, n) => n === at || !have.includes(i[0]));
   }
   const order = pref("menu.order");
   const extras = new Set(extraNav().map(n => n[0]));
@@ -158,8 +161,9 @@ function badge(r: string) {
 }
 
 export function renderNav(route: string) {
-  const cur = mergeOf(route)?.[3][0] ?? route;
-  const items = navItems(), extras = new Set(extraNav().map(n => n[0]));
+  const items = navItems(), set = mergeOf(route)?.[3];
+  const cur = (set && !items.some(i => i[0] === route) && items.find(i => set.includes(i[0]))?.[0]) || route;
+  const extras = new Set(extraNav().map(n => n[0]));
   const link = ([r, label, ic]: string[]) => `<a href="${hrefOf(r)}" class="${r === cur || (r === "settings" && route === "setup") ? "on" : ""}" title="${esc(label)}">${icon(ic)}<span class="navl">${label}</span>${badge(r)}</a>`;
   const groups = pref("menu.groups"), addonsOwn = pref("addons.group");
   if (groups || (addonsOwn && items.some(i => extras.has(i[0])))) {
@@ -202,9 +206,13 @@ export function addOptsButton(route: string) {
 export function renderMergeTabs(route: string) {
   const el = $("#mergetabs"), m = mergeOf(route);
   if (!m) { el.classList.add("hidden"); el.innerHTML = ""; return; }
-  const all = new Set(navAll().map(n => n[0]).concat(["cleanup"]));
+  // only pages this account can open and hasn't hidden
+  const role = meRole(), hidden = new Set(pref("menu.hidden"));
+  const all = new Set(navAll().map(n => n[0]).filter(r => role === "owner" || ROLE_NAV[role].includes(r)).concat(role === "owner" ? ["cleanup"] : []));
+  const tabs = m[3].filter(r => all.has(r) && (!hidden.has(r) || r === route));
+  if (tabs.length < 2) { el.classList.add("hidden"); el.innerHTML = ""; return; }
   el.classList.remove("hidden");
-  el.innerHTML = `<div class="segl">${m[3].filter(r => all.has(r)).map(r => `<a href="#/${r}" class="${r === route ? "on" : ""}">${MERGE_TAB[r] ?? r}</a>`).join("")}</div>`;
+  el.innerHTML = `<div class="segl">${tabs.map(r => `<a href="${hrefOf(r)}" class="${r === route ? "on" : ""}">${MERGE_TAB[r] ?? r}</a>`).join("")}</div>`;
 }
 
 export function renderSaved() {

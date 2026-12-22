@@ -57,7 +57,24 @@ if ! has COMPOSE_FILE; then add COMPOSE_FILE "$CF"
 elif get COMPOSE_FILE | grep -q '^docker-compose.yml'; then sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$CF|" "$ENVF"
 fi
 
-# Inside the updater container (OneNAS's folder is mounted at /app, with Docker's socket)
+# Inside the updater container (OneNAS's folder is mounted at /app, with Docker's socket). This file
+# comes from the new version, so what's here works even when the updater itself is an older one.
 if [ "$DIR" = /app ] && [ -S /var/run/docker.sock ] && command -v docker >/dev/null 2>&1; then
-  (cd "$DIR" && docker compose up -d --build --no-deps backup health) || echo "Couldn't start the backup or drive health service; run install.sh to start them."
+  cd "$DIR"
+  # The database and Tika: Docker only recreates them when their settings in docker-compose.yml
+  # changed; otherwise they keep running. The data is in APPDATA, outside the container.
+  docker compose up -d --no-deps --wait --wait-timeout 180 db tika || echo "Couldn't refresh the database or Tika; run install.sh to apply their settings."
+  docker compose up -d --build --no-deps backup health || echo "Couldn't start the backup or drive health service; run install.sh to start them."
+  # The updater can't replace its own container (it would stop halfway), so during an update a
+  # short-lived helper waits for the update to end, then brings the updater to the version in place
+  # (the new one, or the previous one after a rollback). Unchanged, it's left running.
+  if [ "$(jq -r '.state // ""' state/update-status.json 2>/dev/null)" = running ]; then
+    # shellcheck disable=SC2016
+    docker compose run -d --rm --no-deps --name "$(get COMPOSE_PROJECT_NAME | grep . || echo onenas)-updater-refresh" updater sh -c '
+      cd /app; n=0
+      while [ "$(jq -r .state state/update-status.json 2>/dev/null)" = running ] && [ $n -lt 720 ]; do sleep 5; n=$((n+1)); done
+      sleep 2; echo "refreshing the updater" >> state/update.log
+      docker compose up -d --build --no-deps updater >> state/update.log 2>&1' \
+      || echo "Couldn't refresh the updater; run install.sh to bring it up to date."
+  fi
 fi

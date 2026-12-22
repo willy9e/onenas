@@ -158,8 +158,8 @@ export const actions: Actions = {
   menuDown: el => { move(el.dataset.r ?? "", 1); },
   menuDefaults: () => guard(async () => {
     if (!confirm("Put the menu back the way it comes (order, hidden items, groups, merges)?")) return;
-    await setPrefs({ "menu.order": [], "menu.hidden": [], "menu.group_of": {}, "menu.groups": false, "menu.collapsed": [], "menu.merge_photos": false,
-      "menu.merge_cleanup": false, "menu.merge_history": false, "menu.merge_system": false, "menu.merge_review": false, "addons.group": false });
+    await setPrefs({ "menu.order": [], "menu.hidden": [], "menu.group_of": {}, "menu.groups": true, "menu.collapsed": [], "menu.merge_files": true, "menu.merge_photos": true,
+      "menu.merge_cleanup": true, "menu.merge_history": true, "menu.merge_system": true, "menu.merge_review": true, "addons.group": false });
     await redraw();
   }),
 };
