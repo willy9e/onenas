@@ -124,6 +124,7 @@ def main():
     try:
         scanner.forget_libraries(conn)
         scanner.reread_new_images(conn)
+        extract.retry_unread(conn)
     except Exception as e:
         log.warning("couldn't clear app libraries from the index: %s", e)
     tasks.start("worker")                 # what's being worked on, for the Tasks page
