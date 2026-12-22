@@ -479,6 +479,7 @@ class Backups(TypedDict):
 
 class Drive(TypedDict):
     name: str
+    key: str                        # its serial number: the link to its details
     device: str
     type: str
     serial: str
@@ -488,6 +489,85 @@ class Drive(TypedDict):
     wear: NotRequired[int]
     status: str
     notes: list[str]
+
+
+class DriveFact(TypedDict):
+    label: str
+    value: str
+
+
+class DriveReadings(TypedDict):
+    temp: int | None
+    hours: int | None
+    reallocated: int | None
+    pending: int | None
+    uncorrectable: int | None
+    crc: int | None
+    wear: int | None
+    media_errors: int | None
+    written: int | None
+
+
+class DriveIssue(TypedDict):
+    name: str
+    value: str
+    what: str                       # what it means, in plain words
+    was: str | None
+
+
+class DriveAttribute(TypedDict):
+    id: int | None
+    name: str
+    value: int | None
+    worst: int | None
+    thresh: int | None
+    raw: str
+    failing: bool
+    watch: bool
+
+
+class DriveNvme(TypedDict):
+    name: str
+    raw: str
+
+
+class DriveTest(TypedDict):
+    kind: str
+    result: str
+    passed: bool | None
+    hours: int | None
+
+
+class DriveDay(TypedDict):
+    day: ISODate
+    temp: int | None
+    hours: int | None
+    reallocated: int | None
+    pending: int | None
+    uncorrectable: int | None
+    wear: int | None
+    written: int | None
+
+
+class DriveDetail(Drive):
+    """One drive in full (Status → click a drive)."""
+    advice: str
+    facts: list[DriveFact]
+    readings: DriveReadings
+    previous: DriveReadings | None
+    temp_min: int | None
+    temp_max: int | None
+    power_cycles: int | None
+    unsafe_shutdowns: int | None
+    errors_logged: int | None
+    issues: list[DriveIssue]
+    attributes: list[DriveAttribute]
+    nvme: list[DriveNvme]
+    tests: list[DriveTest]
+    can_test: bool
+    history: list[DriveDay]
+    checked: str | None
+    test_running: bool
 
 
 class DriveHealth(TypedDict):
@@ -868,6 +948,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/intake"): Intake,
     ("GET", "/api/backups"): Backups,
     ("GET", "/api/drives"): DriveHealth,
+    ("GET", "/api/drives/{key}"): DriveDetail,
     ("POST", "/api/setup/test"): TestResult,
     ("GET", "/api/analytics"): Analytics,
     ("GET", "/api/music/playlists"): list[Playlist],

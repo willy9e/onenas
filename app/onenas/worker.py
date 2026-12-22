@@ -14,6 +14,7 @@ from . import (
     extras,
     integrity,
     extract,
+    health,
     media_ai,
     notify,
     photo_text,
@@ -58,6 +59,7 @@ def connections_loop():
     time.sleep(60)
     conn = db.connect()
     next_notify = 0.0
+    next_drives = 0.0
     while True:
         worked = 0
         try:
@@ -69,6 +71,9 @@ def connections_loop():
             worked += min(1, spell.index_words(conn))
             worked += min(1, expiry.backfill(conn))
             worked += min(1, tidy.backfill(conn))
+            if time.time() >= next_drives:
+                next_drives = time.time() + 3600
+                health.record(conn)                  # each drive's readings, day by day
             worked += photo_text.next_batch(conn)
             worked += min(1, similar.compute_batch(conn))
             worked += sum(min(1, n or 0) for n in extras.call_all("worker", conn))

@@ -10,6 +10,9 @@ import os
 import time
 from typing import Any
 
+import re
+from datetime import date
+
 from fastapi import APIRouter, HTTPException
 
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
@@ -27,13 +30,19 @@ def _read(path):
         return None
 
 
+def key_of(d) -> str:
+    """A drive's lasting name in links: its serial number (the device name, /dev/sda, can change)."""
+    serial = re.sub(r"[^A-Za-z0-9_-]", "", str(d.get("serial_number") or ""))
+    return serial or re.sub(r"[^A-Za-z0-9_-]", "", ((d.get("device") or {}).get("name") or "drive").replace("/dev/", ""))
+
+
 def drive(d):
     """One smartctl -j -a report, boiled down to what a person needs."""
     dev = d.get("device") or {}
     name = d.get("model_name") or d.get("model_family") or d.get("product") or dev.get("name") or "Drive"
     serial = str(d.get("serial_number") or "")
     out: dict[str, Any] = {"name": name, "device": dev.get("name") or "", "type": dev.get("protocol") or dev.get("type") or "",
-           "serial": serial[-4:] if serial else "", "size": (d.get("user_capacity") or {}).get("bytes"),
+           "key": key_of(d), "serial": serial[-4:] if serial else "", "size": (d.get("user_capacity") or {}).get("bytes"),
            "temp": (d.get("temperature") or {}).get("current"), "hours": (d.get("power_on_time") or {}).get("hours"),
            "status": "ok", "notes": []}
     msgs = [m.get("string", "") for m in (d.get("smartctl") or {}).get("messages", []) if m.get("severity") == "error"]
@@ -114,3 +123,158 @@ def check_now():
     with open(os.path.join(STATE_DIR, "health-request"), "w") as f:
         f.write("1")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- one drive, in full
+# What each watched reading means, and what to do (shown when it isn't zero)
+EXPLAIN = {
+    5: ("Reallocated sectors", "Spots on the disk that went bad and were swapped for spare ones. A handful that never grows is common; a number that keeps going up means the drive is wearing out."),
+    196: ("Reallocation events", "How many times the drive has had to swap out a bad spot."),
+    197: ("Sectors waiting to be reallocated", "Spots the drive couldn't read and will swap out the next time they're written. Often the first sign of trouble."),
+    198: ("Unreadable sectors", "Spots that couldn't be read even when the drive checked itself. Data stored there may be lost."),
+    187: ("Uncorrectable errors", "Reads the drive couldn't fix with its error correction."),
+    188: ("Command timeouts", "Requests the drive took too long to answer: often a loose or bad cable or a power problem, not the disk itself."),
+    199: ("Cable errors (CRC)", "Data damaged on the way between the drive and the NAS: almost always the cable or the connector, not the disk."),
+}
+ADVICE = {
+    "ok": "Nothing to do. OneNAS reads it again every hour and tells you if that changes.",
+    "warn": "Make sure what's on this drive is backed up (Settings → Backups → Your files off-site). Watch whether the numbers below grow: if they do over the next weeks, plan to replace the drive.",
+    "fail": "Copy anything important off this drive now, and replace it. A drive that reports failing can stop working without more warning.",
+    "unknown": "This drive doesn't share its health, so OneNAS can't tell. USB enclosures often hide it; a drive inside the NAS usually doesn't.",
+}
+
+
+def _files() -> list[str]:
+    return sorted(glob.glob(os.path.join(STATE_DIR, "smart", "[0-9]*.json")), key=lambda p: int(os.path.basename(p)[:-5]))
+
+
+def _find(key: str, folder: str = "") -> dict | None:
+    base = os.path.join(STATE_DIR, "smart", folder) if folder else None
+    paths = glob.glob(os.path.join(base, "[0-9]*.json")) if base else _files()
+    for p in paths:
+        try:
+            d = json.loads(_read(p) or "{}")
+        except ValueError:
+            continue
+        if key_of(d) == key:
+            return d
+    return None
+
+
+def _ata_written(d) -> int | None:
+    for a in (d.get("ata_smart_attributes") or {}).get("table", []):
+        if a.get("id") == 241 or a.get("name") == "Total_LBAs_Written":
+            raw = (a.get("raw") or {}).get("value")
+            if raw:
+                return int(raw) * int(d.get("logical_block_size") or 512)
+    return None
+
+
+def readings(d) -> dict[str, Any]:
+    """The numbers worth keeping day by day, and comparing."""
+    nv = d.get("nvme_smart_health_information_log") or {}
+    att = {a.get("id"): (a.get("raw") or {}).get("value") for a in (d.get("ata_smart_attributes") or {}).get("table", [])}
+    return {"temp": (d.get("temperature") or {}).get("current"), "hours": (d.get("power_on_time") or {}).get("hours"),
+            "reallocated": att.get(5), "pending": att.get(197), "uncorrectable": att.get(198) if att.get(198) is not None else att.get(187),
+            "crc": att.get(199), "wear": nv.get("percentage_used"), "media_errors": nv.get("media_errors"),
+            "written": nv["data_units_written"] * 512000 if nv.get("data_units_written") is not None else _ata_written(d)}
+
+
+def detail(d, prev: dict | None) -> dict[str, Any]:
+    s = drive(d)
+    nv = d.get("nvme_smart_health_information_log") or {}
+    rot = d.get("rotation_rate")
+    kind = "NVMe SSD" if nv else "SSD" if rot == 0 else f"Hard drive ({rot:,} rpm)" if isinstance(rot, int) and rot > 0 else (s["type"] or "Drive")
+    facts = [("Model", d.get("model_name") or s["name"]), ("Family", d.get("model_family")), ("Serial number", d.get("serial_number")),
+             ("Firmware", d.get("firmware_version")), ("Kind", kind), ("Form factor", (d.get("form_factor") or {}).get("name")),
+             ("Connection", (d.get("interface_speed") or {}).get("current", {}).get("string") or d.get("sata_version", {}).get("string")),
+             ("Sector size", f"{d.get('logical_block_size')} / {d.get('physical_block_size')} bytes" if d.get("logical_block_size") else None),
+             ("Device", s["device"])]
+    now, before = readings(d), readings(prev) if prev else {}
+    t = d.get("temperature") or {}
+    attrs = []
+    for a in (d.get("ata_smart_attributes") or {}).get("table", []):
+        raw = (a.get("raw") or {}).get("value")
+        attrs.append({"id": a.get("id"), "name": (a.get("name") or "").replace("_", " "), "value": a.get("value"), "worst": a.get("worst"),
+                      "thresh": a.get("thresh"), "raw": (a.get("raw") or {}).get("string") or str(raw), "failing": a.get("when_failed") in ("now", "past"),
+                      "watch": a.get("id") in EXPLAIN and bool(raw)})
+    nvme = [{"name": k.replace("_", " ").capitalize(), "raw": str(v)} for k, v in nv.items() if not isinstance(v, (list, dict))]
+    issues = []
+    for a in attrs:
+        if a["watch"] or a["failing"]:
+            name, what = EXPLAIN.get(a["id"], (a["name"], "This reading is past the limit the maker set for it."))
+            was = before.get({5: "reallocated", 197: "pending", 198: "uncorrectable", 199: "crc"}.get(a["id"] or 0, ""), None)
+            issues.append({"name": name, "value": a["raw"], "what": what, "was": None if was is None else str(was)})
+    if nv.get("media_errors"):
+        issues.append({"name": "Media errors", "value": str(nv["media_errors"]), "what": "Data the SSD couldn't read back correctly.", "was": None})
+    if nv.get("percentage_used") is not None and nv["percentage_used"] >= 80:
+        issues.append({"name": "Rated life used", "value": f"{nv['percentage_used']}%", "what": "How much of the writing the maker rated it for has been done. Past 100% it may still work, but plan a replacement.", "was": None})
+    tests = []
+    for x in ((d.get("ata_smart_self_test_log") or {}).get("standard") or {}).get("table", [])[:10]:
+        tests.append({"kind": (x.get("type") or {}).get("string", ""), "result": (x.get("status") or {}).get("string", ""),
+                      "passed": (x.get("status") or {}).get("passed"), "hours": x.get("lifetime_hours")})
+    for x in (d.get("nvme_self_test_log") or {}).get("table", [])[:10]:
+        res = (x.get("self_test_result") or {}).get("string", "")
+        tests.append({"kind": (x.get("self_test_code") or {}).get("string", ""), "result": res, "passed": "without error" in res.lower(), "hours": x.get("power_on_hours")})
+    return {**s, "advice": ADVICE.get(s["status"], ""), "facts": [{"label": k, "value": str(v)} for k, v in facts if v not in (None, "")],
+            "readings": now, "previous": before or None, "temp_min": t.get("lifetime_min"), "temp_max": t.get("lifetime_max"),
+            "power_cycles": d.get("power_cycle_count") or nv.get("power_cycles"), "unsafe_shutdowns": nv.get("unsafe_shutdowns"),
+            "errors_logged": ((d.get("ata_smart_error_log") or {}).get("summary") or {}).get("count") or nv.get("num_err_log_entries"),
+            "issues": issues, "attributes": attrs, "nvme": nvme, "tests": tests,
+            "can_test": bool(d.get("ata_smart_data") or nv or d.get("ata_smart_attributes"))}
+
+
+@router.get("/api/drives/{key}")
+def get_drive(key: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", key):
+        raise HTTPException(400, "bad drive")
+    d = _find(key)
+    if not d:
+        raise HTTPException(404, "That drive isn't in the latest check")
+    out = detail(d, _find(key, "prev"))
+    from . import db
+    with db.connect() as c:
+        out["history"] = c.execute("""SELECT day, temp, hours, reallocated, pending, uncorrectable, wear, written FROM drive_history
+                                      WHERE key = %s ORDER BY day DESC LIMIT 365""", (key,)).fetchall()[::-1]
+    out["checked"] = (_read(os.path.join(STATE_DIR, "smart", "checked")) or "").strip() or None
+    until = (_read(os.path.join(STATE_DIR, "smart", "test-until")) or "0").strip()
+    out["test_running"] = os.path.exists(os.path.join(STATE_DIR, "health-test")) or (until.isdigit() and int(until) > time.time())
+    return out
+
+
+@router.post("/api/drives/{key}/test")
+def start_test(key: str):
+    """Ask the health container to start the drive's short self-test (about two minutes)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", key):
+        raise HTTPException(400, "bad drive")
+    if not info()["online"]:
+        raise HTTPException(409, "Drive health isn't running on the NAS. Update OneNAS or run install.sh to add it.")
+    d = _find(key)
+    dev = (d or {}).get("device") or {}
+    name, typ = dev.get("name") or "", dev.get("type") or ""
+    if not d or not re.fullmatch(r"/dev/[A-Za-z0-9/_-]{1,40}", name) or not re.fullmatch(r"[A-Za-z0-9,_-]{0,30}", typ):
+        raise HTTPException(404, "That drive isn't in the latest check")
+    with open(os.path.join(STATE_DIR, "health-test"), "w") as f:
+        f.write(f"{name} {typ or 'auto'}\n")
+    return {"ok": True}
+
+
+def record(conn) -> int:
+    """Today's readings for each drive (the worker, hourly), to show how they change. Kept two years."""
+    n = 0
+    for p in _files():
+        try:
+            d = json.loads(_read(p) or "{}")
+        except ValueError:
+            continue
+        if (d.get("smart_status") or {}).get("passed") is None:
+            continue
+        r = readings(d)
+        conn.execute("""INSERT INTO drive_history (key, day, temp, hours, reallocated, pending, uncorrectable, wear, written)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (key, day) DO UPDATE SET temp = EXCLUDED.temp, hours = EXCLUDED.hours, reallocated = EXCLUDED.reallocated,
+                          pending = EXCLUDED.pending, uncorrectable = EXCLUDED.uncorrectable, wear = EXCLUDED.wear, written = EXCLUDED.written""",
+                     (key_of(d), date.today(), r["temp"], r["hours"], r["reallocated"], r["pending"], r["uncorrectable"], r["wear"], r["written"]))
+        n += 1
+    conn.execute("DELETE FROM drive_history WHERE day < current_date - 730")
+    return n

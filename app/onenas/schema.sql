@@ -436,3 +436,17 @@ CREATE TABLE IF NOT EXISTS ask_actions (
     batch      TEXT,                      -- the moves' batch id
     undone_at  TIMESTAMPTZ
 );
+
+-- 0.16: each drive's readings by day (Status → a drive), to see whether they're growing
+CREATE TABLE IF NOT EXISTS drive_history (
+    key           TEXT NOT NULL,           -- the drive's serial number
+    day           DATE NOT NULL,
+    temp          INTEGER,
+    hours         INTEGER,
+    reallocated   BIGINT,
+    pending       BIGINT,
+    uncorrectable BIGINT,
+    wear          INTEGER,
+    written       BIGINT,                  -- bytes written over its life
+    PRIMARY KEY (key, day)
+);

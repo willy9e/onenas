@@ -5,6 +5,12 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Click a drive (Status, or Settings → Backups) for its full report: what its warnings mean and
+  what to do, temperature (and its lifetime low and high), hours on, power cycles, data written,
+  how readings like reallocated sectors changed day by day, its self-tests and a button to run a
+  short one, everything about the drive, and every SMART reading it reports.
+
 ## 0.15.0 - 2026-12-21
 
 ### New add-ons (Add-ons, in the menu)
