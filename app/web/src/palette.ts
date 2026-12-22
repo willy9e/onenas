@@ -23,6 +23,9 @@ export const ACTIONS: [label: string, icon: string, run: () => unknown, when?: (
   ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse")],
   ["Review history (undo)", "history", () => { S.rv = { ...S.rv, tab: "history" }; go("review"); }],
   ["Clean up: free space", "trash", () => go("cleanup")],
+  ["Import from Google Takeout or iCloud", "download", () => go("import")],
+  ["Apps: Docker containers", "box", () => go("apps")],
+  ["Drives & folders", "drive", () => go("settings", {}, "drives")],
   ["What changed this week", "history", () => go("changes")],
 ];
 

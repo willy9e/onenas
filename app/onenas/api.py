@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from . import (
     __version__,
     accounts,
+    apps,
     activity,
     ask,
     ask_actions,
@@ -27,6 +28,7 @@ from . import (
     db,
     extras,
     files,
+    importer,
     health,
     integrity,
     locked,
@@ -40,6 +42,7 @@ from . import (
     setup,
     shares,
     similar,
+    storage,
     updates,
     versions,
 )
@@ -57,6 +60,8 @@ async def lifespan(app):
         offsite.start()                      # copy each new backup off-site, if set up
         files.start()                        # empty the Trash of old things
         accounts.ensure_homes()              # a private folder for each account
+        with db.connect() as c:
+            storage.tidy_removed(c)          # empty folders where a removed drive was mounted
         versions.start()                     # keep earlier versions of documents
     yield
 
@@ -80,6 +85,9 @@ app.include_router(music.router)
 app.include_router(activity.router)
 app.include_router(configbackup.router)
 app.include_router(accounts.router)
+app.include_router(apps.router)
+app.include_router(importer.router)
+app.include_router(storage.router)
 app.include_router(passkeys.router)
 app.include_router(shares.router)
 app.include_router(capture.router)

@@ -1,6 +1,6 @@
 import type { Due } from "./api-types";
 import { $, ls } from "./dom";
-import type { Extras, FilesOffsite } from "./api-types";
+import type { Apps, Extras, FilesOffsite, ImportState, Storage } from "./api-types";
 import type { Account, ActivityRow, Backups, ChatMsg, VersionsSummary, Config, ConfigPlan, DriveHealth, DupeGroup, Item, Passkey, Photo, PlaylistDetail, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry } from "./types";
 
 // Everything the page remembers between clicks. Fields the app fills in as it goes are optional.
@@ -78,6 +78,9 @@ export interface State {
   offf?: FilesOffsite | null;
   offNights?: string[];
   hl?: DriveHealth | null;
+  stor?: Storage | null;
+  apps?: Apps | null;
+  imp?: ImportState | null;
   photoList: Photo[];
   chat: ChatMsg[];
   asking?: boolean;

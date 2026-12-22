@@ -600,6 +600,136 @@ export interface DriveHealth {
   note?: string | null;
 }
 
+export interface StorageDisk {
+  name: string;
+  model: string;
+  serial: string;
+  size: number | null;
+  kind: string;
+  usb: boolean;
+  pools: string[];
+  volumes: string[];
+}
+
+export interface StorageVolume {
+  path: string;
+  fstype: string;
+  device: string;
+  label: string;
+  total: number | null;
+  free: number | null;
+  disks: string[];
+  removable: boolean;
+  indexed: "main" | "inside" | "added" | "no";
+  how: string;
+  name: string;
+  rel: string | null;
+}
+
+export interface PoolDrive {
+  device: string;
+  disk: string;
+  state: string;
+}
+
+export interface StoragePool {
+  name: string;
+  kind: "mdadm" | "btrfs" | "zfs";
+  level: string;
+  state: string;
+  drives: PoolDrive[];
+  want: number | null;
+  have: number | null;
+  map: string;
+  action: string | null;
+  progress: number | null;
+  finish_min: number | null;
+  size: number | null;
+  volumes: string[];
+  errors: number | null;
+}
+
+export interface DriveChoice {
+  path: string;
+  name: string;
+}
+
+export interface Storage {
+  checked: string | null;
+  available: boolean;
+  disks: StorageDisk[];
+  volumes: StorageVolume[];
+  pools: StoragePool[];
+  lvm: string[];
+  main: string;
+  drives: DriveChoice[];
+  pending: boolean;
+  offline: string[];
+  exclude_folders: string[];
+  updater: boolean;
+}
+
+export interface App {
+  name: string;
+  image: string;
+  state: string;
+  health: string | null;
+  up_since: string | null;
+  up_seconds: number | null;
+  restarts: number;
+  exit_code: number | null;
+  project: string;
+  service: string;
+  ports: string[];
+  cpu: number | null;
+  mem: string | null;
+  mem_pct: number | null;
+  update: boolean | null;
+  built_here: boolean;
+  can_restart: boolean;
+}
+
+export interface Apps {
+  online: boolean;
+  apps: App[];
+  checked: string | null;
+  updates_checked: string | null;
+  problems: string[];
+  updates: string[];
+}
+
+export interface AppLog {
+  ready: boolean;
+  text: string;
+  at: string | null;
+}
+
+export interface ImportCandidate {
+  path: string;
+  size: number | null;
+  folder: boolean;
+}
+
+export interface ImportStatus {
+  state: "running" | "done" | "failed" | "cancelled";
+  sources: string[];
+  done: number;
+  total: number;
+  imported: number;
+  duplicates: number;
+  dated: number;
+  bytes: number;
+  errors: string[];
+  folders: string[];
+  message: string;
+  at: string;
+}
+
+export interface ImportState {
+  candidates: ImportCandidate[];
+  status: ImportStatus | null;
+}
+
 /** What a "Test connection" button gets back. */
 export interface TestResult {
   ok: boolean;

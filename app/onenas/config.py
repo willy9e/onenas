@@ -19,6 +19,7 @@ DATABASE_URL = env("DATABASE_URL", "postgresql://onenas:onenas@db:5432/onenas")
 DATA_ROOT = env("DATA_ROOT", "/data")
 
 # File/folder names to skip during scans (shell-style patterns)
+EXCLUDE_FOLDERS: list[str] = []
 EXCLUDE = _list(
     "EXCLUDE_PATTERNS",
     "@eaDir,#recycle,.Trash*,.DS_Store,._*,.git,node_modules,__pycache__,.cache,docker",
@@ -278,6 +279,16 @@ def _host(v):
     return v
 
 
+def _folders(v):
+    """Folders (relative to the main folder) to leave out of the index."""
+    out = []
+    for p in _as_list(v):
+        p = os.path.normpath(p.replace("\\", "/").strip().strip("/")).replace(os.sep, "/")
+        if p and p != "." and not p.startswith("..") and p not in out:
+            out.append(p)
+    return out[:200]
+
+
 def _plain(v, n):
     v = str(v or "").strip()
     if v and not re.fullmatch(r"[A-Za-z0-9._-]{1,%d}" % n, v):
@@ -300,6 +311,7 @@ SETTINGS = {
     "categories": ("CATEGORIES", _as_list, False),
     "suggest_min_confidence": ("SUGGEST_MIN_CONFIDENCE", lambda v: min(1.0, max(0.0, float(v))), False),
     "exclude_patterns": ("EXCLUDE", _as_list, False),
+    "exclude_folders": ("EXCLUDE_FOLDERS", _folders, False),
     "scan_interval_min": ("SCAN_INTERVAL_MIN", lambda v: max(5, int(v)), False),
     "extract_workers": ("EXTRACT_WORKERS", lambda v: max(1, min(16, int(v))), False),
     "github_token": ("GITHUB_TOKEN", str, True),

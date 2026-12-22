@@ -119,6 +119,16 @@ def alerts(conn):
                 out.append((f"Drive {what}: {d['name']}", "; ".join(d["notes"])[:300] or "See Status for details.",
                             "#/status", "disk", "high" if d["status"] == "fail" else "default"))
     if "disk" in ev:
+        from . import storage
+        for p in storage.pool_problems(storage.overview()):
+            if _once(conn, f"pool:{p['name']}:{p['state']}", 24):
+                what = {"degraded": "is degraded", "rebuilding": "is rebuilding", "inactive": "has stopped", "failed": "has failed"}.get(p["state"], f"is {p['state']}")
+                missing = (p["want"] or 0) - (p["have"] or 0)
+                body = (f"{missing} of its {p['want']} drives {'is' if missing == 1 else 'are'} missing. " if missing > 0 else "") + \
+                    ("It's copying data onto a drive now; keep the NAS on until it's done." if p["state"] == "rebuilding"
+                     else "Your files are still there, but there's less protection until it's repaired in the NAS's storage manager.")
+                out.append((f"Storage pool {p['name']} {what}", body, "#/status", "disk", "default" if p["state"] == "rebuilding" else "high"))
+    if "disk" in ev:
         from . import integrity
         seen = int(db.get_state(conn, "integrity_alerted") or 0)
         new = integrity.new_issues(conn, seen)

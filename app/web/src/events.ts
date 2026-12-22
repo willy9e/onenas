@@ -5,6 +5,9 @@ import { actions as extrasPageActions } from "./extras-page";
 import { actions as cleanupActions } from "./cleanup";
 import { actions as driveActions } from "./drive";
 import { actions as offfilesActions } from "./offfiles";
+import { actions as storageActions } from "./storage";
+import { actions as appsActions } from "./apps";
+import { actions as importActions } from "./import";
 import { actions as changesActions, change as changesChange } from "./changes";
 import { actions as searchActions } from "./search";
 import { actions as browseActions } from "./browse";
@@ -120,7 +123,7 @@ document.addEventListener("keydown", e => {
 // imports every page, and some pages import it back), so at load time some pages' actions aren't
 // defined yet. By the first click, every module has finished loading.
 const build = () => ({
-  ...itemsActions, ...safetyActions, ...extrasPageActions, ...cleanupActions, ...driveActions, ...changesActions, ...offfilesActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
+  ...itemsActions, ...safetyActions, ...extrasPageActions, ...cleanupActions, ...driveActions, ...changesActions, ...offfilesActions, ...storageActions, ...appsActions, ...importActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
   closePv: () => closePreview(),
   // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
   copyText: el => {

@@ -1,0 +1,6 @@
+{
+  "name": "Emergency binder",
+  "icon": "shield",
+  "summary": "What someone would need if something happened to you: who to call, where things are, and the key documents.",
+  "description": "Write down who to call, where things are kept, which accounts exist and where their sign-ins are kept (never the passwords themselves), insurance and wishes, and link the key documents: the will, policies, deeds, titles. It pulls in your family's records from Family & pets and what you own from Household, if you have them. Print it, or save it into an “Emergency binder” folder with copies of the documents, ready to share with someone you trust through a share link."
+}

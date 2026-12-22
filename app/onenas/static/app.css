@@ -682,3 +682,12 @@ a.it.drive:hover { border-color: var(--accent); }
 .dspark { margin: 8px 0 14px; }
 .dspark svg { width: 100%; height: 70px; display: block; margin-top: 4px; background: var(--chip, rgba(127,127,127,.06)); border-radius: 8px; }
 .dattr td { padding: 3px 10px 3px 0; }
+
+/* Drives & folders, Apps */
+.drvtable { width: 100%; border-collapse: collapse; }
+.drvtable td, .drvtable th { padding: 8px 6px; vertical-align: top; text-align: left; border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); }
+.drvtable td:first-child { width: 44px; text-align: center; }
+.drvtable .sfbar { margin-top: 4px; max-width: 160px; }
+table.apps { width: 100%; border-collapse: collapse; }
+table.apps td, table.apps th { padding: 7px 6px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); }
+.applogpre { max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; }

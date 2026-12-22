@@ -1,0 +1,6 @@
+{
+  "name": "Travel",
+  "icon": "plane",
+  "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
+  "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up."
+}

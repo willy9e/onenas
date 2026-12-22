@@ -58,6 +58,18 @@ ON CONFLICT (path) DO UPDATE SET
 """
 
 
+def forget_excluded(conn):
+    """Drop what's indexed inside folders now left out (Settings → Drives & folders). Not counted as
+    deletions in What changed: the files are still there."""
+    n = 0
+    for p in config.EXCLUDE_FOLDERS:
+        n += conn.execute("DELETE FROM items WHERE path = %s OR path LIKE %s",
+                          (p, p.replace("%", r"\%").replace("_", r"\_") + "/%")).rowcount
+    if n:
+        log.info("left out %d files in excluded folders", n)
+    return n
+
+
 def forget_libraries(conn):
     """Drop what an older version indexed inside app libraries, with the filing suggestions for those
     files (pending and rejected; approved ones were moved out, so they stay). Runs at every start."""
@@ -73,9 +85,12 @@ def scan(conn, sub=None):
     root = config.DATA_ROOT
     top = os.path.join(root, sub) if sub else root
     batch, count = [], 0
-    from . import changes, locked
-    skip = set(locked.folders(conn))
-    if sub and locked.is_locked(conn, sub, skip):
+    from . import changes, locked, storage
+    away = storage.offline(conn)
+    left_out = set(config.EXCLUDE_FOLDERS)
+    forget_excluded(conn)
+    skip = set(locked.folders(conn)) | left_out | set(away)
+    if sub and (locked.is_locked(conn, sub, skip) or any(sub == p or sub.startswith(p + "/") for p in left_out | set(away))):
         return 0
     with conn.cursor() as cur:
         for full, st in walk(top, skip):
@@ -95,7 +110,10 @@ def scan(conn, sub=None):
             cur.execute("DELETE FROM items WHERE seen_at < %s AND (path = %s OR path LIKE %s) RETURNING path, size",
                         (start, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
         else:
-            cur.execute("DELETE FROM items WHERE seen_at < %s RETURNING path, size", (start,))
+            # a volume that isn't there right now keeps its files in the index until it's back
+            keep = " ".join("AND path NOT LIKE %s" for _ in away)
+            likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
+            cur.execute(f"DELETE FROM items WHERE seen_at < %s {keep} RETURNING path, size", (start, *likes))
         gone = cur.fetchall()
         removed = len(gone)
         changes.record_scan(conn, start, gone)

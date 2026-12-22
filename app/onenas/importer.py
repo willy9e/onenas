@@ -1,0 +1,356 @@
+"""Import a Google Takeout or iCloud export: the .zip/.tgz files (or a folder they were unpacked
+into), anywhere on the NAS.
+
+Each file is unpacked into place: photos and videos into Photos/Imported/<Google|iCloud>/<year>/<month>
+(by the date they were taken), Google Drive and iCloud Drive files into Imports/<…> as they were
+organized there, everything else into Imports/<source>/<product>. A file already on the NAS (the
+same contents anywhere) is skipped, so albums that repeat a photo, or a second export, add nothing
+twice. Photo dates come from the export's own records (Google's .json beside each photo, iCloud's
+"Photo Details.csv"), then the photo's EXIF, then the date in the archive, and are set as the file's
+date, which is what OneNAS and most photo apps sort by.
+
+The exports themselves are left where they are; delete them when you're happy with the result.
+Runs in the background; its progress is on the Import page.
+"""
+import csv
+import io
+import json
+import logging
+import os
+import posixpath
+import re
+import shutil
+import tarfile
+import threading
+import time
+import zipfile
+from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
+from typing import IO, Any
+
+from fastapi import APIRouter, Body, HTTPException, Request
+
+from . import accounts, activity, config, db, extract, organize
+
+log = logging.getLogger("onenas.importer")
+router = APIRouter()
+_lock = threading.Lock()
+MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".dng", ".raw", ".cr2", ".nef", ".arw",
+         ".mp4", ".mov", ".m4v", ".avi", ".3gp", ".mkv", ".webm", ".mts"}
+SKIP = re.compile(r"(^|/)(archive_browser\.html|print-subscriptions\.json|shared_album_comments\.json|user-generated-memory-titles\.json|"
+                  r"metadata(\(\d+\))?\.json|\.DS_Store|Thumbs\.db)$|\.json$", re.I)
+ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
+
+
+class Entry:
+    def __init__(self, path: str, size: int, when: float | None, opener: Callable[[], IO[bytes]]):
+        self.path, self.size, self.when, self.open = path, size, when, opener
+
+
+def _zip(full: str) -> tuple[list[Entry], Callable[[], None]]:
+    z = zipfile.ZipFile(full)
+
+    def opener(i: zipfile.ZipInfo) -> Callable[[], IO[bytes]]:
+        return lambda: z.open(i)
+    out = [Entry(i.filename, i.file_size, time.mktime(i.date_time + (0, 0, -1)) if i.date_time[0] > 1980 else None, opener(i))
+           for i in z.infolist() if not i.is_dir()]
+    return out, z.close
+
+
+def _tar(full: str) -> tuple[list[Entry], Callable[[], None]]:
+    t = tarfile.open(full)
+
+    def opener(m: tarfile.TarInfo) -> Callable[[], IO[bytes]]:
+        def go() -> IO[bytes]:
+            f = t.extractfile(m)
+            if f is None:
+                raise OSError(f"can't read {m.name}")
+            return f
+        return go
+    out = [Entry(m.name, m.size, float(m.mtime) if m.mtime else None, opener(m)) for m in t.getmembers() if m.isfile()]
+    return out, t.close
+
+
+def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
+    out = []
+
+    def opener(p: str) -> Callable[[], IO[bytes]]:
+        return lambda: open(p, "rb")
+    for dp, dirs, names in os.walk(full):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for n in names:
+            p = os.path.join(dp, n)
+            st = os.stat(p)
+            out.append(Entry(os.path.relpath(p, os.path.dirname(full)), st.st_size, st.st_mtime, opener(p)))
+    return out, lambda: None
+
+
+def _open(full: str):
+    if os.path.isdir(full):
+        return _folder(full)
+    if full.lower().endswith(".zip"):
+        return _zip(full)
+    return _tar(full)
+
+
+# ---------------------------------------------------------------- where each file goes, and its date
+def kind_of(paths: list[str]) -> str:
+    joined = "\n".join(paths[:2000]).lower()
+    if "takeout/" in joined or "google photos/" in joined:
+        return "google"
+    if "icloud" in joined or "photo details.csv" in joined:
+        return "icloud"
+    return "other"
+
+
+def target(path: str, kind: str, when: float | None) -> str | None:
+    """Where a file in the export goes on the NAS, or None to leave it out (the export's own records)."""
+    p = path.replace("\\", "/").lstrip("/")
+    if SKIP.search(p):
+        return None
+    name = posixpath.basename(p)
+    ext = os.path.splitext(name)[1].lower()
+    src = {"google": "Google", "icloud": "iCloud"}.get(kind, "Import")
+    if ext in MEDIA and (kind != "google" or "/google photos/" in f"/{p.lower()}" or "/google fotos/" in f"/{p.lower()}"):
+        d = datetime.fromtimestamp(when) if when else None
+        sub = f"{d:%Y}/{d:%m}" if d else "Undated"
+        return f"Photos/Imported/{src}/{sub}/{name}"
+    parts = p.split("/")
+    if kind == "google":
+        if parts[0].lower() == "takeout":
+            parts = parts[1:]
+        product = parts[0] if len(parts) > 1 else "Other"
+        rest = parts[1:] if len(parts) > 1 else parts
+        label = {"drive": "Google Drive", "mail": "Google Mail", "keep": "Google Keep", "contacts": "Google Contacts",
+                 "calendar": "Google Calendar"}.get(product.lower(), f"Google {product}" if not product.lower().startswith("google") else product)
+        return "/".join(["Imports", label, *rest])
+    if kind == "icloud":
+        low = [x.lower() for x in parts]
+        i = next((k for k, x in enumerate(low) if x in ("icloud drive", "iclouddrive")), None)
+        if i is not None:
+            return "/".join(["Imports", "iCloud Drive", *parts[i + 1:]])
+        return "/".join(["Imports", "iCloud", *parts[1:]]) if len(parts) > 1 else f"Imports/iCloud/{name}"
+    return "/".join(["Imports", *parts])
+
+
+def google_dates(entries: list[Entry]) -> dict[str, float]:
+    """photo path → when it was taken, from the .json Google writes beside each photo."""
+    out = {}
+    for e in entries:
+        if not e.path.lower().endswith(".json") or e.size > 200_000:
+            continue
+        try:
+            with e.open() as f:
+                d = json.load(f)
+        except Exception:
+            continue
+        ts = ((d.get("photoTakenTime") or {}).get("timestamp")) if isinstance(d, dict) else None
+        if not ts:
+            continue
+        base = re.sub(r"(\.supplemental-metadata|\.supplemental-meta\w*|\.suppl\w*)?(\(\d+\))?\.json$", "", e.path, flags=re.I)
+        out[base] = float(ts)
+        num = re.search(r"\((\d+)\)\.json$", e.path)
+        if num:        # "IMG_1.jpg(1).json" belongs to "IMG_1(1).jpg"
+            stem, ext = os.path.splitext(base)
+            out[f"{stem}({num.group(1)}){ext}"] = float(ts)
+    return out
+
+
+def _photo_date(by_name: dict[str, float], e: Entry) -> float | None:
+    if e.path in by_name:
+        return by_name[e.path]
+    # Google cuts long names to 46 characters in the .json's name
+    for k, v in by_name.items():
+        if len(k) >= 40 and e.path.startswith(k):
+            return v
+    return None
+
+
+ICLOUD_FORMATS = ("%A %B %d,%Y %I:%M %p %Z", "%A %B %d,%Y %I:%M %p", "%B %d,%Y %I:%M %p %Z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ")
+
+
+def icloud_dates(entries: list[Entry]) -> dict[str, float]:
+    """photo name → when it was taken, from iCloud's "Photo Details.csv" files."""
+    out = {}
+    for e in entries:
+        if not e.path.lower().endswith(".csv") or "photo details" not in e.path.lower():
+            continue
+        try:
+            with e.open() as f:
+                rows = csv.DictReader(io.TextIOWrapper(f, encoding="utf-8", errors="replace"))
+                for r in rows:
+                    name, when = r.get("imgName") or "", (r.get("originalCreationDate") or "").strip()
+                    for fmt in ICLOUD_FORMATS:
+                        try:
+                            out[name] = datetime.strptime(when, fmt).replace(tzinfo=timezone.utc).timestamp()
+                            break
+                        except ValueError:
+                            continue
+        except Exception:
+            continue
+    return out
+
+
+def exif_date(path: str) -> float | None:
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            ex = im.getexif()
+            raw = ex.get_ifd(0x8769).get(36867) or ex.get(306)
+        return datetime.strptime(str(raw), "%Y:%m:%d %H:%M:%S").timestamp() if raw else None
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- the job
+def status(conn) -> dict[str, Any] | None:
+    try:
+        return json.loads(db.get_state(conn, "import_status") or "null")
+    except ValueError:
+        return None
+
+
+def _save(conn, st: dict[str, Any]) -> None:
+    st["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    db.set_state(conn, "import_status", json.dumps(st))
+
+
+def run(conn, sources: list[str]) -> dict[str, Any]:
+    """Import each export (paths relative to the NAS). Returns the final status."""
+    root = config.DATA_ROOT
+    st: dict[str, Any] = {"state": "running", "sources": sources, "done": 0, "total": 0, "imported": 0, "duplicates": 0, "dated": 0,
+                          "bytes": 0, "errors": [], "folders": [], "message": "Reading the exports"}
+    _save(conn, st)
+    have = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL")}
+    folders: set[str] = set()
+    db.set_state(conn, "import_cancel", None)
+    try:
+        for src in sources:
+            full = os.path.join(root, src)
+            entries, close = _open(full)
+            try:
+                kind = kind_of([e.path for e in entries])
+                dates = google_dates(entries) if kind == "google" else {}
+                icloud = icloud_dates(entries) if kind == "icloud" else {}
+                todo = [(e, target(e.path, kind, None)) for e in entries]
+                todo = [(e, t) for e, t in todo if t]
+                need = sum(e.size for e, _ in todo)
+                free = shutil.disk_usage(root).free
+                if need + (1 << 30) > free:
+                    raise RuntimeError(f"{src} needs {need / 1e9:.1f} GB unpacked and the NAS has {free / 1e9:.1f} GB free")
+                st["total"] += len(todo)
+                st["message"] = f"Importing {src}"
+                for n, (e, _) in enumerate(todo):
+                    if n % 50 == 0:
+                        _save(conn, st)
+                        if db.get_state(conn, "import_cancel"):
+                            st["state"] = "cancelled"
+                            st["message"] = "Stopped. What was imported stays."
+                            return st
+                    when = _photo_date(dates, e) or icloud.get(posixpath.basename(e.path))
+                    dest_rel = target(e.path, kind, when or e.when) or ""
+                    dest = organize._unique(os.path.join(root, dest_rel))
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    tmp = dest + ".onenas-import"
+                    try:
+                        with e.open() as fi, open(tmp, "wb") as fo:
+                            shutil.copyfileobj(fi, fo, 1 << 20)
+                        h = extract.file_hash(tmp, os.path.getsize(tmp))
+                        if h in have:
+                            os.unlink(tmp)
+                            st["duplicates"] += 1
+                        else:
+                            os.replace(tmp, dest)
+                            have.add(h)
+                            if not when and os.path.splitext(dest)[1].lower() in MEDIA:
+                                when = exif_date(dest)
+                            if when and os.path.splitext(dest)[1].lower() in MEDIA:
+                                os.utime(dest, (when, when))
+                                st["dated"] += 1
+                            elif e.when:
+                                os.utime(dest, (e.when, e.when))
+                            st["imported"] += 1
+                            st["bytes"] += e.size
+                            folders.add(dest_rel.split("/")[0] + "/" + dest_rel.split("/")[1] if "/" in dest_rel else dest_rel)
+                    except Exception as ex:
+                        if os.path.exists(tmp):
+                            os.unlink(tmp)
+                        if len(st["errors"]) < 50:
+                            st["errors"].append(f"{e.path}: {ex}"[:300])
+                    st["done"] += 1
+            finally:
+                close()
+        st["state"] = "done"
+        st["folders"] = sorted(folders)
+        st["message"] = f"Imported {st['imported']:,} files; {st['duplicates']:,} were already on the NAS"
+        db.set_state(conn, "scan_requested", "1")
+        return st
+    except Exception as ex:
+        st["state"] = "failed"
+        st["message"] = str(ex)[:300]
+        return st
+    finally:
+        st["folders"] = sorted(folders)
+        _save(conn, st)
+
+
+# ---------------------------------------------------------------- API
+def candidates(conn) -> list[dict[str, Any]]:
+    """Exports OneNAS can see: archives named like Takeout's or iCloud's, and folders called Takeout."""
+    sc, sp = accounts.scope_sql()
+    rows = conn.execute(f"""SELECT path, size FROM items WHERE (lower(name) ~ '^(takeout|icloud)[^/]*\\.(zip|tgz|tar\\.gz|tar)$')
+                            AND path NOT LIKE '\\_to\\_delete/%%'{sc} ORDER BY path""", sp).fetchall()
+    out = [{"path": r["path"], "size": r["size"], "folder": False} for r in rows]
+    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*?/Takeout)/') AS p FROM items WHERE path ~ '/Takeout/'{sc} LIMIT 20""", sp).fetchall()
+    for d in dirs:
+        if d["p"] and not d["p"].startswith(("Imports/", "_to_delete/")):
+            out.append({"path": d["p"], "size": None, "folder": True})
+    return out
+
+
+@router.get("/api/import")
+def get_import():
+    with db.connect() as c:
+        return {"candidates": candidates(c), "status": status(c)}
+
+
+@router.post("/api/import")
+def start(request: Request, body: dict = Body(...)):
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can import")
+    srcs = []
+    for p in (body.get("paths") or [])[:50]:
+        rel = organize.safe_rel(str(p))
+        full = os.path.join(config.DATA_ROOT, rel or "")
+        if not rel or not (os.path.isdir(full) or (os.path.isfile(full) and ARCHIVE.search(rel))):
+            raise HTTPException(400, f"Not an export OneNAS can read: {p}")
+        srcs.append(rel)
+    if not srcs:
+        raise HTTPException(400, "Choose an export")
+    if not _lock.acquire(blocking=False):
+        raise HTTPException(409, "An import is already running")
+
+    def go():
+        try:
+            with db.connect() as c:
+                run(c, srcs)
+        finally:
+            _lock.release()
+    threading.Thread(target=go, daemon=True).start()
+    activity.log("system", f"Started importing {', '.join(srcs)}", request)
+    return {"ok": True}
+
+
+@router.post("/api/import/cancel")
+def cancel():
+    with db.connect() as c:
+        db.set_state(c, "import_cancel", "1")
+    return {"ok": True}
+
+
+def iter_entries(full: str) -> Iterator[Entry]:
+    entries, close = _open(full)
+    try:
+        yield from entries
+    finally:
+        close()

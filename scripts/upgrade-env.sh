@@ -42,6 +42,19 @@ if ! has BACKUP_DIR && [ -n "$APPDATA_V" ]; then
   FOLDER=$(get ONENAS_FOLDER); add BACKUP_DIR "$APPDATA_V/${FOLDER:-onenas}/backups"
 fi
 
+# The volumes besides the main folder (Settings → Drives & folders) are mounted from
+# state/drives.compose.yml, which the updater writes. COMPOSE_FILE makes every `docker compose`
+# in this folder read it (and docker-compose.override.yml, if you have one). A COMPOSE_FILE you
+# set yourself, not starting with docker-compose.yml, is left alone.
+mkdir -p "$DIR/state"
+[ -f "$DIR/state/drives.compose.yml" ] || printf '{"services": {}}\n' > "$DIR/state/drives.compose.yml"
+CF="docker-compose.yml"
+[ -f "$DIR/docker-compose.override.yml" ] && CF="$CF:docker-compose.override.yml"
+CF="$CF:state/drives.compose.yml"
+if ! has COMPOSE_FILE; then add COMPOSE_FILE "$CF"
+elif get COMPOSE_FILE | grep -q '^docker-compose.yml'; then sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$CF|" "$ENVF"
+fi
+
 # Inside the updater container (OneNAS's folder is mounted at /app, with Docker's socket)
 if [ "$DIR" = /app ] && [ -S /var/run/docker.sock ] && command -v docker >/dev/null 2>&1; then
   (cd "$DIR" && docker compose up -d --build --no-deps backup health) || echo "Couldn't start the backup or drive health service; run install.sh to start them."

@@ -3,6 +3,10 @@
 # saved as /state/smart/<n>.json, with the list of drives in /state/smart/scan.json.
 # DRIVE_HEALTH=off in .env turns it off. /state/health-test ("<device> <type>", written by the Status
 # page's "Run a short self-test") starts a drive's own short test; it's read again when that's done.
+# Every few minutes it also notes how the NAS's storage is laid out, in /state/storage: the drives and
+# partitions (lsblk), what's mounted where on the NAS itself (/proc/1/mountinfo; the container shares
+# the NAS's process list for this), how full each of those is, and the RAID arrays and pools the
+# NAS's kernel keeps (mdadm's /proc/mdstat, btrfs and ZFS in /sys and /proc). It only reads.
 set -u
 ST=${ST:-/state}
 EVERY=${EVERY_MIN:-60}
@@ -30,6 +34,37 @@ check() {
   date -u +%FT%TZ > "$ST/smart/checked"
 }
 
+SKIPMP='^/(proc|sys|dev|run|boot|etc|usr|bin|sbin|lib|lib64|opt|tmp|var/lib/docker|var/lib/containerd|snap|rom|overlay)(/|$)'
+
+storage() {
+  out="$ST/.storage-new"; rm -rf "$out"; mkdir -p "$out"
+  lsblk -J -b -o NAME,KNAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,TRAN,FSTYPE,LABEL,UUID,MAJ:MIN,RM > "$out/lsblk.json" 2>/dev/null
+  cat /proc/1/mountinfo > "$out/mountinfo" 2>/dev/null
+  cat /proc/mdstat > "$out/mdstat" 2>/dev/null
+  awk '{print $5}' "$out/mountinfo" 2>/dev/null | sort -u | grep -Ev "$SKIPMP" | grep -v '\\' | while read -r mp; do
+    u=$(stat -f -c '%S %b %a' "/proc/1/root$mp" 2>/dev/null) && printf '%s\t%s\n' "$mp" "$u"
+  done > "$out/usage"
+  for d in /sys/fs/btrfs/*/; do
+    [ -d "$d/devices" ] || continue
+    u=$(basename "$d")
+    prof=$(ls -d "$d"allocation/data/*/ 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ')
+    devs=$(ls "$d/devices" 2>/dev/null | tr '\n' ' ')
+    miss=0; errs=0
+    for di in "$d"devinfo/*/; do
+      [ -d "$di" ] || continue
+      [ "$(cat "$di/missing" 2>/dev/null)" = 1 ] && miss=$((miss + 1))
+      e=$(awk '{s+=$2} END {print s+0}' "$di/error_stats" 2>/dev/null); errs=$((errs + ${e:-0}))
+    done
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$u" "$(cat "$d/label" 2>/dev/null)" "$prof" "$devs" "$miss" "$errs"
+  done > "$out/btrfs"
+  for p in /proc/spl/kstat/zfs/*/state; do
+    [ -f "$p" ] && printf '%s\t%s\n' "$(basename "$(dirname "$p")")" "$(cat "$p")"
+  done > "$out/zfs" 2>/dev/null
+  date -u +%FT%TZ > "$out/checked"
+  rm -rf "$ST/storage.old"; [ -d "$ST/storage" ] && mv "$ST/storage" "$ST/storage.old"
+  mv "$out" "$ST/storage"; rm -rf "$ST/storage.old"
+}
+
 while true; do
   date -u +%s > "$ST/health-alive"
   if [ "${DRIVE_HEALTH:-on}" = "off" ]; then
@@ -43,6 +78,12 @@ while true; do
       check
       echo "$now" > "$ST/smart/checked-at"
     fi
+  fi
+  slast=$(cat "$ST/storage/at" 2>/dev/null || echo 0)
+  snow=$(date -u +%s)
+  if [ -f "$ST/storage-request" ] || [ $((snow - slast)) -ge 300 ]; then
+    rm -f "$ST/storage-request"; mkdir -p "$ST/storage"
+    storage; echo "$snow" > "$ST/storage/at"
   fi
   if [ -f "$ST/health-test" ]; then
     read -r dev typ < "$ST/health-test" || true

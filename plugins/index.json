@@ -2,6 +2,14 @@
   "version": "0.15.1",
   "extras": [
     {
+      "id": "binder",
+      "name": "Emergency binder",
+      "icon": "shield",
+      "summary": "What someone would need if something happened to you: who to call, where things are, and the key documents.",
+      "description": "Write down who to call, where things are kept, which accounts exist and where their sign-ins are kept (never the passwords themselves), insurance and wishes, and link the key documents: the will, policies, deeds, titles. It pulls in your family's records from Family & pets and what you own from Household, if you have them. Print it, or save it into an \u201cEmergency binder\u201d folder with copies of the documents, ready to share with someone you trust through a share link.",
+      "sha256": "ecdad702ac490e4fe0f95b3d6e32f086c23525dfe5c0a073057694facb2afc99"
+    },
+    {
       "id": "business",
       "name": "Small business",
       "icon": "briefcase",
@@ -11,19 +19,19 @@
     },
     {
       "id": "family",
-      "name": "Family records",
+      "name": "Family & pets",
       "icon": "people",
-      "summary": "Vaccines, school papers, IDs and medical documents for each person, with a one-page summary.",
-      "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance. OneNAS suggests documents that mention them. IDs and passports with an end date show in Coming up, and each person has a printable one-page summary for a new doctor, school or trip.",
-      "sha256": "52783f7c09e06d0beb3e38e8fb1c8ef06bec9d61b9ec6bb94a5539314a79ebf5"
+      "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
+      "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
+      "sha256": "cf584e1b734542e2f57cc2c3ab8ddc62b3bd3c0f7068b873d7ad2471ebbf8bde"
     },
     {
       "id": "inventory",
-      "name": "Home inventory",
-      "icon": "box",
-      "summary": "What you own, with receipts, photos and serial numbers, for an insurance claim.",
-      "description": "List what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Warranties ending show in Coming up.",
-      "sha256": "43384cf817a79dca28bc96192bbf9cfe5a545289c2cd6b85a0016e985cb27bb9"
+      "name": "Household",
+      "icon": "house",
+      "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
+      "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
+      "sha256": "5279b21603b29cbf5c003791813aa394da9e6706125a7e1ce1e383111b7fa439"
     },
     {
       "id": "recipes",
@@ -56,6 +64,14 @@
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
       "sha256": "67d0b68206f116a561117ba54c4f86cfc7b50f4051a52795dbd0f088759f448c"
+    },
+    {
+      "id": "travel",
+      "name": "Travel",
+      "icon": "plane",
+      "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
+      "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
+      "sha256": "8a276299477b59f4c3be6f84725732114f51081eacbb2bb9f0e48180393109ea"
     },
     {
       "id": "vehicles",
