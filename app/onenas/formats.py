@@ -782,7 +782,10 @@ def package_preview(full, ext):
     with zipfile.ZipFile(full) as z:
         names = {n.lower(): n for n in z.namelist()}
         for cand in ("preview.jpg", "quicklook/thumbnail.jpg", "quicklook/preview.jpg", "preview-web.jpg",
-                     "docprops/thumbnail.jpeg", "docprops/thumbnail.jpg", "docprops/thumbnail.png"):
+                     "docprops/thumbnail.jpeg", "docprops/thumbnail.jpg", "docprops/thumbnail.png", "thumbnails/thumbnail.png",
+                     "docprops/thumbnail.emf", "docprops/thumbnail.wmf"):
+            if cand.endswith((".emf", ".wmf")):
+                continue
             if cand in names:
                 im = Image.open(io.BytesIO(_member(z, names[cand])))
                 im.load()

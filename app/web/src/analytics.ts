@@ -1,6 +1,7 @@
 import type { Actions, Analytics, FoundBackup, SqlNum } from "./types";
 import { $, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, toast } from "./dom";
 import { parseHash, renderNav } from "./router";
+import { hiddenPart } from "./prefs";
 import { S, view } from "./state";
 
 // Charts follow one rule set: single-hue ranked bars, a segmented bar for "what's using the space"
@@ -121,18 +122,19 @@ export async function viewAnalytics() {
   const cams = ix.cameras.map(k => ({ label: k.camera || "Unknown", value: Number(k.files), text: Number(k.files).toLocaleString(), tip: `${k.camera}: ${Number(k.files).toLocaleString()} photos${Number(k.raw) ? ` (${Number(k.raw).toLocaleString()} RAW)` : ""}, ${fmtBytes(k.bytes)}` }));
   const hist = ix.history.map(h => ({ x: new Date(h.day), y: Number(h.used) }));
 
+  const H = (p: string) => hiddenPart("analytics.hidden", p);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Analytics</h2></div>
-    ${hero}<div class="stats">${tiles}</div>
-    <div class="vgrid">${backups}${cleanupCard}
-      ${vizCard("By file type", "Space used by each kind of file OneNAS has indexed", hbars(kinds), kinds.map(k => [esc(k.label), k.text]), ["Type", "Size"])}
-      ${vizCard("Biggest folders", volFolders ? "Across the whole NAS" : "In your OneNAS folder", hbars(folders), folders.map(f => [esc(f.label), f.text]), ["Folder", "Size"])}
-      ${vizCard("By file extension", "Top 15 by size", hbars(exts), exts.map(e => [esc(e.label), e.text]), ["Extension", "Size"])}
-      ${years.length ? vizCard("By age", "Size of files by the year they were last changed", columns(years), years.map(y => [y.label, fmtBytes(y.value)]), ["Year", "Size"]) : ""}
-      ${vizCard("Used space over time", hist.length < 2 ? "Builds up as OneNAS measures once a day" : `${hist[0].x.toLocaleDateString()} to today`,
+    ${H("hero") ? "" : hero}${H("tiles") ? "" : `<div class="stats">${tiles}</div>`}
+    <div class="vgrid">${H("backups") ? "" : backups}${H("cleanup") ? "" : cleanupCard}
+      ${H("types") ? "" : vizCard("By file type", "Space used by each kind of file OneNAS has indexed", hbars(kinds), kinds.map(k => [esc(k.label), k.text]), ["Type", "Size"])}
+      ${H("folders") ? "" : vizCard("Biggest folders", volFolders ? "Across the whole NAS" : "In your OneNAS folder", hbars(folders), folders.map(f => [esc(f.label), f.text]), ["Folder", "Size"])}
+      ${H("exts") ? "" : vizCard("By file extension", "Top 15 by size", hbars(exts), exts.map(e => [esc(e.label), e.text]), ["Extension", "Size"])}
+      ${years.length && !H("age") ? vizCard("By age", "Size of files by the year they were last changed", columns(years), years.map(y => [y.label, fmtBytes(y.value)]), ["Year", "Size"]) : ""}
+      ${H("history") ? "" : vizCard("Used space over time", hist.length < 2 ? "Builds up as OneNAS measures once a day" : `${hist[0].x.toLocaleDateString()} to today`,
           hist.length >= 2 ? lineChart(hist) : `<div class="small muted" style="padding:20px 0">Check back tomorrow: the line starts once there are two days of measurements.</div>`,
           hist.length ? hist.map(h => [h.x.toLocaleDateString(), fmtBytes(h.y)]) : null, ["Day", "Used"])}
-      ${cams.length ? vizCard("Cameras", "Photos with camera details, by camera", hbars(cams), cams.map(k => [esc(k.label), k.text]), ["Camera", "Photos"]) : ""}
-      ${vizCard("Largest files", "", `<div class="lf">${ix.largest.map(f => `<a href="javascript:void 0" data-act="open" data-id="${f.id}" class="lf-r"><span class="ellip" title="${esc(f.path)}">${esc(f.name)}<span class="muted small"> · ${esc(dirOf(f.path) || "/")}</span></span><b>${fmtBytes(f.size)}</b></a>`).join("")}</div>`)}
+      ${cams.length && !H("cameras") ? vizCard("Cameras", "Photos with camera details, by camera", hbars(cams), cams.map(k => [esc(k.label), k.text]), ["Camera", "Photos"]) : ""}
+      ${H("largest") ? "" : vizCard("Largest files", "", `<div class="lf">${ix.largest.map(f => `<a href="javascript:void 0" data-act="open" data-id="${f.id}" class="lf-r"><span class="ellip" title="${esc(f.path)}">${esc(f.name)}<span class="muted small"> · ${esc(dirOf(f.path) || "/")}</span></span><b>${fmtBytes(f.size)}</b></a>`).join("")}</div>`)}
     </div>`;
   wireViz();
   if (a.running) { clearTimeout(S.anPoll); S.anPoll = setTimeout(() => parseHash().route === "analytics" && viewAnalytics(), 15000); }

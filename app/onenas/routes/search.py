@@ -24,9 +24,10 @@ def search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = ""
            doc_type: str = "", correspondent: str = "",
            folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
            size_min: str = "", size_max: str = "", sort: str = "relevance",
-           limit: int = Query(60, ge=1, le=300), offset: int = Query(0, ge=0, le=100_000), exact: str = ""):
+           limit: int = Query(60, ge=1, le=300), offset: int = Query(0, ge=0, le=100_000), exact: str = "",
+           not_kind: str = "", not_category: str = "", sensitive: str = ""):
     out = _search(q, mode, kind, category, tag, doc_type, correspondent, folder, ext, date_from, date_to,
-                  size_min, size_max, sort, limit, offset, exact)
+                  size_min, size_max, sort, limit, offset, exact, not_kind, not_category, sensitive)
     with conn() as c:
         _live_pairs(c, out.get("results") or [])
     return out
@@ -36,7 +37,7 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
            doc_type: str = "", correspondent: str = "",
            folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
            size_min: str = "", size_max: str = "", sort: str = "relevance",
-           limit: int = 60, offset: int = 0, exact: str = ""):
+           limit: int = 60, offset: int = 0, exact: str = "", not_kind: str = "", not_category: str = "", sensitive: str = ""):
     q = q.strip()
     original, corrected = q, None
     if q and not exact:
@@ -46,7 +47,7 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
             q = corrected
     f = _filters(kind=kind, category=category, tag=tag, folder=folder, ext=ext,
                  date_from=date_from, date_to=date_to, size_min=size_min, size_max=size_max,
-                 doc_type=doc_type, correspondent=correspondent)
+                 doc_type=doc_type, correspondent=correspondent, not_kind=not_kind, not_category=not_category, sensitive=sensitive)
     where, params = build_where(f)
     order = SORTS.get(sort)
     note = None
@@ -141,8 +142,52 @@ def facets(q: str = "", kind: str = "", category: str = "", tag: str = "",
     return out
 
 
+@router.get("/api/suggest")
+def suggest(q: str = "", limit: int = Query(5, ge=1, le=12)):
+    """What the search box offers while you type: the best few files (fewer when only a few match
+    well), and folders, categories and senders whose names match."""
+    q = q.strip()
+    if len(q) < 2:
+        return {"files": [], "folders": [], "categories": [], "senders": []}
+    from .. import sensitive as sens
+    sc, sp = accounts.scope_sql()
+    hide = sens.sql()
+    like = f"%{q.replace('%', '').replace('_', ' ')}%"
+    with conn() as c:
+        rows = c.execute(
+            f"""SELECT {ITEM_COLS}, ts_rank(tsv, query) + 2 * ts_rank(meta_tsv, query)
+                       + CASE WHEN name ILIKE %s OR title ILIKE %s THEN 1 ELSE 0 END AS score
+                FROM items, websearch_to_tsquery('english', %s) query
+                WHERE (tsv @@ query OR meta_tsv @@ query OR name ILIKE %s OR title ILIKE %s)
+                      AND path NOT LIKE '\\_to\\_delete/%%'{sc}{hide}
+                ORDER BY score DESC, mtime DESC NULLS LAST LIMIT %s""",
+            [like, like, q, like, like, *sp, limit * 2]).fetchall()
+        if not rows:            # a typo: try the spelling fix
+            fixed = _spellfix(c, q)
+            if fixed:
+                rows = c.execute(
+                    f"""SELECT {ITEM_COLS}, ts_rank(tsv, query) AS score FROM items, websearch_to_tsquery('english', %s) query
+                        WHERE (tsv @@ query OR meta_tsv @@ query){sc}{hide} ORDER BY score DESC LIMIT %s""",
+                    [fixed, *sp, limit]).fetchall()
+        # as many as are good: drop the tail once scores fall well below the best
+        if rows:
+            best = float(rows[0]["score"] or 0)
+            rows = [r for i, r in enumerate(rows) if i < 2 or float(r["score"] or 0) >= best * 0.25][:limit]
+        folders = c.execute(
+            f"""SELECT f AS folder, count(*) AS n FROM (
+                  SELECT regexp_replace(path, '/[^/]*$', '') AS f FROM items WHERE path ILIKE %s{sc}{hide} LIMIT 5000) x
+                WHERE f ILIKE %s GROUP BY f ORDER BY length(f), n DESC LIMIT 4""", [like, *sp, like]).fetchall()
+        cats = [r["category"] for r in c.execute(
+            f"SELECT category, count(*) AS n FROM items WHERE category ILIKE %s{sc} GROUP BY 1 ORDER BY n DESC LIMIT 3", [like, *sp])]
+        senders = [r["correspondent"] for r in c.execute(
+            f"SELECT correspondent, count(*) AS n FROM items WHERE correspondent ILIKE %s{sc} GROUP BY 1 ORDER BY n DESC LIMIT 3", [like, *sp])]
+    for r in rows:
+        r.pop("score", None)
+    return {"files": rows, "folders": [{"path": f["folder"], "n": f["n"]} for f in folders if f["folder"]], "categories": cats, "senders": senders}
+
+
 @router.get("/api/browse")
-def browse(path: str = "", sort: str = "name"):
+def browse(path: str = "", sort: str = "name", hidden: int = 0):
     folder = organize.safe_rel(path) if path else ""
     if path and not folder:
         raise HTTPException(400, "bad path")
@@ -170,9 +215,10 @@ def browse(path: str = "", sort: str = "name"):
                  FROM items WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0
                  GROUP BY 1) f ORDER BY lower(name)""",
             (start, like, start)).fetchall()
+        from .. import sensitive
         files = c.execute(
             f"""SELECT {ITEM_COLS} FROM items
-                WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0
+                WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0{sensitive.sql()}
                 ORDER BY {order} LIMIT 3000""",
             (like, start)).fetchall()
         lockd = locked.folders(c)
@@ -183,7 +229,7 @@ def browse(path: str = "", sort: str = "name"):
         with os.scandir(full) as it:
             for e in it:
                 if e.name not in have and e.is_dir(follow_symlinks=False) and not scanner.excluded(e.name) \
-                        and not config.library_dir(e.name) and not e.name.startswith("."):
+                        and not config.library_dir(e.name) and (hidden or not e.name.startswith(".")):
                     rel = f"{prefix}{e.name}"
                     if locked.is_locked(None, rel, lockd) and not accounts.is_owner():
                         continue

@@ -6,6 +6,8 @@ import { actions as cleanupActions } from "./cleanup";
 import { actions as driveActions } from "./drive";
 import { actions as offfilesActions } from "./offfiles";
 import { actions as storageActions } from "./storage";
+import { actions as prefsActions } from "./prefs";
+import { actions as menuActions } from "./menu-settings";
 import { actions as appsActions } from "./apps";
 import { actions as importActions } from "./import";
 import { actions as changesActions, change as changesChange } from "./changes";
@@ -43,6 +45,7 @@ import { scanUpload } from "./scan";
 import { closeFacets } from "./search";
 import { actReload, cfgPreview, offsiteHTML } from "./security";
 import { S } from "./state";
+import { pref } from "./prefs";
 
 export function rerenderItems() {
   const r = $("#results"); if (!r) return;
@@ -85,7 +88,7 @@ document.addEventListener("change", e => {
   if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
   if ((el.id === "scanCam" || el.id === "scanPick") && el.files?.length) { const fs = [...el.files]; el.value = ""; guard(() => scanUpload(fs)); }
   if (el.id === "scanName" && S.scan) S.scan.name = el.value;
-  if (el.id === "scanColor" && S.scan) S.scan.color = el.value === "1";
+  if (el.id === "scanColor" && S.scan) S.scan.look = el.value;
   if (act === "offKind" && S.st) { S.st.values.offsite_kind = el.value; const b = $maybe("#offbox"); if (b) b.outerHTML = offsiteHTML(); }
   if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
   const file = el.id === "cfgFile" ? el.files?.[0] : undefined;
@@ -111,6 +114,7 @@ $("#qform").addEventListener("submit", e => {
 });
 
 document.addEventListener("keydown", e => {
+  if (!pref("ui.shortcuts")) { if (e.key === "Escape") { $maybe(".modal-bg")?.remove(); if ($("#pv").classList.contains("open")) closePreview(); } return; }
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); $maybe(".palette") ? closePalette() : openPalette(); return; }
   if ($maybe(".palette")) return paletteKey(e);
   if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName ?? "")) { e.preventDefault(); $("#q").focus(); }
@@ -123,7 +127,7 @@ document.addEventListener("keydown", e => {
 // imports every page, and some pages import it back), so at load time some pages' actions aren't
 // defined yet. By the first click, every module has finished loading.
 const build = () => ({
-  ...itemsActions, ...safetyActions, ...extrasPageActions, ...cleanupActions, ...driveActions, ...changesActions, ...offfilesActions, ...storageActions, ...appsActions, ...importActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
+  ...itemsActions, ...safetyActions, ...extrasPageActions, ...cleanupActions, ...driveActions, ...changesActions, ...offfilesActions, ...storageActions, ...prefsActions, ...menuActions, ...appsActions, ...importActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
   closePv: () => closePreview(),
   // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
   copyText: el => {

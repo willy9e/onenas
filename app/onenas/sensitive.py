@@ -1,0 +1,208 @@
+"""Sensitive photos and videos: nudity or sexual content, found by the vision model (the one that
+reads scans) looking at each photo once, or at a frame of each video. Immich's own photos are
+checked from Immich's preview of each. Marking one by hand (yes or no) always wins over the AI.
+
+What each account sees is its own choice in Photos' options (prefs.py: photos.sensitive): shown,
+blurred until tapped, or hidden from Photos, Map, Similar photos, Search and Browse. The owner can
+lock "hidden" on another account; then this enforces it in the API too, thumbnails and files
+included. Until a photo has been checked it counts as not sensitive.
+
+SENSITIVE_CHECK (Settings → General → AI) turns the checking off. It needs Ollama to be reachable.
+"""
+import base64
+import json
+import logging
+import os
+import re
+import subprocess
+from typing import Any
+
+import requests
+from fastapi import APIRouter, Body, HTTPException, Request
+
+from . import accounts, activity, ai, config, db
+
+log = logging.getLogger("onenas.sensitive")
+router = APIRouter()
+IMAGE_EXTS = tuple(sorted(config.PIL_IMAGE_EXT))
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".3gp", ".mts")
+MAX_BYTES = 60 * 1024 * 1024
+PROMPT = """Look at this image and answer with JSON only, no other text:
+{"nudity": true or false, "sexual": true or false}
+"nudity": exposed genitals, exposed buttocks, or exposed female nipples (not swimwear, underwear ads, or a baby in a bath).
+"sexual": sexual activity or a clearly sexual pose.
+Answer false when unsure."""
+
+
+def judge(jpeg: bytes) -> bool:
+    """Whether the vision model sees nudity or sexual content. Raises when Ollama can't be reached."""
+    r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=300, json={
+        "model": config.vision_model(), "stream": False, "think": False, "keep_alive": config.OLLAMA_KEEP_ALIVE, "format": "json",
+        "options": {"temperature": 0},
+        "messages": [{"role": "user", "content": PROMPT, "images": [base64.b64encode(jpeg).decode()]}]})
+    r.raise_for_status()
+    return parse((r.json().get("message") or {}).get("content") or "")
+
+
+def parse(text: str) -> bool:
+    m = re.search(r"\{.*\}", text, re.S)
+    try:
+        d = json.loads(m.group(0)) if m else {}
+    except ValueError:
+        d = {}
+    return bool(d.get("nudity") is True or d.get("sexual") is True)
+
+
+def _frame(path: str) -> bytes | None:
+    """A frame from a few seconds into a video, as JPEG."""
+    for at in ("3", "0"):
+        try:
+            r = subprocess.run(["ffmpeg", "-v", "error", "-ss", at, "-i", path, "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2",
+                                "-f", "image2", "-c:v", "mjpeg", "pipe:1"], capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if r.returncode == 0 and r.stdout:
+            return r.stdout
+    return None
+
+
+def _jpeg(path: str, ext: str) -> bytes | None:
+    try:
+        if ext in VIDEO_EXTS:
+            return _frame(path)
+        imgs = ai._page_images(path, ext)
+        return imgs[0] if imgs else None
+    except Exception:
+        return None
+
+
+def next_batch(conn, limit: int = 3) -> int:
+    """Check a few photos and videos on the NAS, then a few of Immich's. Returns how many were checked."""
+    if not config.SENSITIVE_CHECK or db.get_state(conn, "ollama_ok") == "0":
+        return 0
+    done = 0
+    rows = conn.execute("""SELECT id, path, ext FROM items WHERE kind IN ('image', 'video') AND sensitive IS NULL AND status IN ('done', 'extracted')
+                           AND lower(ext) = ANY(%s) AND size <= %s ORDER BY id DESC LIMIT %s""",
+                        (list(IMAGE_EXTS + VIDEO_EXTS), MAX_BYTES, limit)).fetchall()
+    for r in rows:
+        full = os.path.join(config.DATA_ROOT, r["path"])
+        img = _jpeg(full, (r["ext"] or "").lower()) if os.path.isfile(full) else None
+        if img is None:
+            conn.execute("UPDATE items SET sensitive = false, sensitive_by = 'unreadable' WHERE id = %s AND sensitive IS NULL", (r["id"],))
+            continue
+        try:
+            flag = judge(img)
+        except requests.RequestException as e:
+            log.info("sensitive: couldn't reach the AI (%s)", e)
+            return done
+        conn.execute("UPDATE items SET sensitive = %s, sensitive_by = 'ai' WHERE id = %s AND sensitive_by IS DISTINCT FROM 'you'", (flag, r["id"]))
+        done += 1
+    return done + immich_batch(conn, max(0, limit - done))
+
+
+def immich_batch(conn, limit: int) -> int:
+    from .connectors import immich
+    if not limit or not immich.enabled():
+        return 0
+    page = int(db.get_state(conn, "sensitive_page") or 1)
+    done = 0
+    for pg in ([1, page] if page > 1 else [1]):          # the newest first, then on through the library
+        try:
+            res = immich.timeline(pg, size=100)
+        except Exception as e:
+            log.info("sensitive: couldn't list Immich's photos (%s)", e)
+            return done
+        ids = [a["id"] for a in res["items"]]
+        have = {r["asset_id"] for r in conn.execute("SELECT asset_id FROM immich_sensitive WHERE asset_id = ANY(%s)", (ids,))}
+        todo = [a for a in res["items"] if a["id"] not in have]
+        for a in todo[: limit - done]:
+            try:
+                data, _ = immich.thumbnail_sized(a["id"], "preview")
+                flag = judge(data)
+            except requests.RequestException as e:
+                log.info("sensitive: %s", e)
+                return done
+            conn.execute("INSERT INTO immich_sensitive (asset_id, sensitive) VALUES (%s, %s) ON CONFLICT (asset_id) DO NOTHING", (a["id"], flag))
+            done += 1
+        if done >= limit:
+            return done
+        if pg == page and not todo:
+            db.set_state(conn, "sensitive_page", str(res["next"] or 1))
+    return done
+
+
+# ---------------------------------------------------------------- what an account may see
+def mode() -> str:
+    from . import prefs
+    return prefs.sensitive_mode()
+
+
+def hiding() -> bool:
+    return mode() == "hide"
+
+
+def sql(alias: str = "") -> str:
+    """ " AND NOT sensitive" for the account making this request, if it hides them."""
+    return f" AND NOT coalesce({alias}sensitive, false)" if hiding() else ""
+
+
+def immich_flags(conn, ids: list[str]) -> set[str]:
+    if not ids:
+        return set()
+    return {r["asset_id"] for r in conn.execute("SELECT asset_id FROM immich_sensitive WHERE asset_id = ANY(%s) AND sensitive", (ids,))}
+
+
+def check_item(conn, item_id: int) -> None:
+    """Refuse a sensitive file or thumbnail to an account that hides them."""
+    if hiding() and conn.execute("SELECT 1 FROM items WHERE id = %s AND sensitive", (item_id,)).fetchone():
+        raise HTTPException(404, "not found")
+
+
+def check_asset(conn, asset_id: str) -> None:
+    if hiding() and immich_flags(conn, [asset_id]):
+        raise HTTPException(404, "not found")
+
+
+def mark_immich(conn, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Immich photos with their flag, minus the flagged ones for an account that hides them."""
+    flags = immich_flags(conn, [a["id"] for a in items])
+    for a in items:
+        a["sensitive"] = a["id"] in flags
+    return [a for a in items if not a["sensitive"]] if hiding() else items
+
+
+# ---------------------------------------------------------------- API
+@router.post("/api/items/{item_id}/sensitive")
+def mark(item_id: int, request: Request, body: dict = Body(...)):
+    on = bool(body.get("on"))
+    with db.connect() as c:
+        r = c.execute("UPDATE items SET sensitive = %s, sensitive_by = 'you' WHERE id = %s RETURNING path", (on, item_id)).fetchone()
+        if not r:
+            raise HTTPException(404, "No such file")
+        accounts.check_path(r["path"])
+    activity.log("settings", f"Marked {r['path']} as {'sensitive' if on else 'not sensitive'}", request)
+    return {"ok": True, "sensitive": on}
+
+
+@router.post("/api/immich/asset/{asset_id}/sensitive")
+def mark_asset(asset_id: str, body: dict = Body(...)):
+    from .connectors import immich
+    if not immich.valid_id(asset_id):
+        raise HTTPException(404)
+    with db.connect() as c:
+        c.execute("""INSERT INTO immich_sensitive (asset_id, sensitive, by) VALUES (%s, %s, 'you')
+                     ON CONFLICT (asset_id) DO UPDATE SET sensitive = EXCLUDED.sensitive, by = 'you', at = now()""", (asset_id, bool(body.get("on"))))
+    return {"ok": True, "sensitive": bool(body.get("on"))}
+
+
+@router.get("/api/sensitive")
+def status():
+    """How far the checking has got (Photos' options)."""
+    if not accounts.is_owner():
+        raise HTTPException(403)
+    with db.connect() as c:
+        r = c.execute("""SELECT count(*) FILTER (WHERE sensitive IS NOT NULL) AS checked, count(*) AS total, count(*) FILTER (WHERE sensitive) AS flagged
+                         FROM items WHERE kind IN ('image', 'video')""").fetchone()
+        im = c.execute("SELECT count(*) AS checked, count(*) FILTER (WHERE sensitive) AS flagged FROM immich_sensitive").fetchone()
+    return {"on": config.SENSITIVE_CHECK, "nas_checked": r["checked"], "nas_total": r["total"], "nas_flagged": r["flagged"],
+            "immich_checked": im["checked"], "immich_flagged": im["flagged"]}

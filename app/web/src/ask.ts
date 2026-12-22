@@ -4,12 +4,19 @@ import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, toast } from
 import { money } from "./items";
 import { go, meRole, parseHash } from "./router";
 import { S, view } from "./state";
+import { pref } from "./prefs";
 
 S.chat = [];
+// Ask's options: keep the conversation in this browser between visits
+try { if (pref("ask.keep")) S.chat = JSON.parse(sessionStorage.getItem("onenas.chat") || "[]") as ChatMsg[]; } catch { S.chat = []; }
+const keepChat = () => { try { if (pref("ask.keep")) sessionStorage.setItem("onenas.chat", JSON.stringify(S.chat.filter(m => !m.pending).slice(-40))); else sessionStorage.removeItem("onenas.chat"); } catch { /* full or blocked */ } };
 
 export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Move all 2024 Duke bills into Bills/Duke"];
 
 export async function viewAsk(params: Params = {}) {
+  if (params.folder === undefined && S.askFolder === undefined && pref("ask.scope")) S.askFolder = pref("ask.scope");
+  if (!pref("ask.keep") && params.folder === undefined && !S.asking) S.chat = S.chat.length && S.askVisited ? [] : S.chat;
+  S.askVisited = true;
   if (params.folder !== undefined && params.folder !== S.askFolder) { S.askFolder = params.folder || ""; S.chat = []; }
   const f0 = S.askFolder || "";
   view().innerHTML = `<div class="chat"><div class="askscope">${f0 ? `<span class="chip">${icon("folder")} Only in <b>${esc(f0)}</b> <a href="javascript:void 0" data-act="askAll" aria-label="Ask about everything">✕</a></span>`
@@ -64,14 +71,19 @@ export function renderChat() {
     return;
   }
   log.innerHTML = S.chat.map((m, i) => m.role === "user" ? `<div class="msg me">${esc(m.content)}</div>`
-    : m.action ? `<div class="msg ai">${actionHTML(m, i)}</div>` : `<div class="msg ai">${fmtAnswer(m)}${m.totals ? totalsHTML(m.totals) : ""}${m.sources && m.sources.length ? `<div class="srcs">${m.sources.map(s => `<a href="javascript:void 0" class="src" data-act="open" data-id="${s.id}"><b>${s.n}</b> ${esc(s.title)}</a>`).join("")}</div>` : ""}</div>`).join("")
+    : m.action ? `<div class="msg ai">${actionHTML(m, i)}</div>` : `<div class="msg ai">${fmtAnswer(m)}${m.totals ? totalsHTML(m.totals) : ""}${m.sources && m.sources.length ? srcsHTML(m) : ""}</div>`).join("")
     + `<div class="row" style="justify-content:center"><button class="sm ghost" data-act="askClear">New conversation</button></div>`;
   window.scrollTo(0, document.body.scrollHeight);
 }
 
+const srcsHTML = (m: ChatMsg) => {
+  const list = `<div class="srcs">${(m.sources ?? []).map(s => `<a href="javascript:void 0" class="src" data-act="open" data-id="${s.id}"><b>${s.n}</b> ${esc(s.title)}</a>`).join("")}</div>`;
+  return pref("ask.sources") === "folded" ? `<details class="srcfold"><summary class="small muted">${(m.sources ?? []).length} sources</summary>${list}</details>` : list;
+};
+
 export async function sendAsk(text: string) {
   // "move all 2024 Duke bills into Bills/Duke": a change to files, shown first (ask_actions.py)
-  if (["owner", "editor"].includes(meRole())) {
+  if (["owner", "editor"].includes(meRole()) && pref("ask.changes") !== "off") {
     const p = await api<AskPlan>("/api/ask/plan", { method: "POST", body: { text } }).catch((e: unknown) => ({ action: null, error: errText(e) }));
     if (p.action || "error" in p) {             // an error here means it was a change OneNAS can't make as asked
       S.chat.push({ role: "user", content: text });
@@ -84,7 +96,7 @@ export async function sendAsk(text: string) {
   const history = S.chat.filter(m => !m.error).map(({ role, content }) => ({ role, content }));
   S.chat.push(a); S.asking = true; renderChat();
   try {
-    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history, folder: S.askFolder || undefined }) });
+    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history, folder: S.askFolder || undefined, length: pref("ask.length") }) });
     if (r.status === 401) { location.href = "/login"; return; }
     if (!r.ok) a.error = ((await r.json().catch(() => ({}))) as { detail?: string }).detail || r.statusText;
     else {
@@ -101,7 +113,7 @@ export async function sendAsk(text: string) {
       }
     }
   } catch (e) { a.error = errText(e); }
-  a.pending = false; S.asking = false; if (parseHash().route === "ask") renderChat();
+  a.pending = false; S.asking = false; keepChat(); if (parseHash().route === "ask") renderChat();
 }
 
 // What this page's buttons and links do (see events.ts)
@@ -118,7 +130,7 @@ export const actions = {
     const r = await api<{ undone: number }>(`/api/ask/actions/${m.applied.action_id}/undo`, { method: "POST" });
     m.undone = true; renderChat(); toast(`Put back ${r.undone} file${r.undone === 1 ? "" : "s"}`);
   }),
-  askClear: () => { S.chat = []; renderChat(); },
+  askClear: () => { S.chat = []; keepChat(); renderChat(); },
   askAll: () => { S.askFolder = ""; S.chat = []; go("ask"); },
   askPick: () => guard(async () => { const f = await pickFolder("Ask about which folder?"); if (f === null) return; go("ask", { folder: f }); }),
   askHere: el => go("ask", { folder: el.dataset.path }),

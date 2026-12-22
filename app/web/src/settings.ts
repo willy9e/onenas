@@ -5,7 +5,7 @@ import type { SecretSetting, SettingKey, SettingValues } from "./settings-types"
 import type { Account, Actions, Backups, DriveHealth, FilesOffsite, ModelPull, Params, Rule, SettingsState, Share, TestResult } from "./types";
 import { appearanceHTML } from "./appearance";
 import { alertsHTML, cloudHTML, connectHTML } from "./connections";
-import { $, $$, $maybe, api, errText, esc, fmtDate, guard, icon, need, toast } from "./dom";
+import { $, $$, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { A } from "./events";
 import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
@@ -15,6 +15,8 @@ import { offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
 import { pollUpdate, updatesHTML } from "./updates";
 import { drivesHTML, loadStorage } from "./storage";
+import { loadTarget, lockSensitiveHTML, menuHTML, pagesWrapHTML, wireDrag } from "./menu-settings";
+import { pagesHTML, sectionHTML } from "./prefs";
 
 // One line under each page's title in Settings
 export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "The local AI that reads, tags and files your documents.",
@@ -26,7 +28,8 @@ export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should kn
 export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["drives", "Drives & folders"], ["ai", "AI"], ["extras", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
-export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["drives", "Drives & folders", ["drives"]], ["appearance", "Appearance", ["appearance"]],
+export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["drives", "Drives & folders", ["drives"]],
+  ["menu", "Menu", ["menu"]], ["pages", "Pages", ["pages"]], ["appearance", "Appearance", ["appearance", "uiopts"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
   ["people", "People & sharing", ["accounts", "homes", "links"]],
@@ -39,10 +42,14 @@ export const GROUP_SUB: Record<string, string> = { general: "About you and your 
   security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
   people: "Accounts for family or friends, and links that share a file or folder with anyone." };
 
-export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"]]);
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"]]);
 
 SET_SUB["drives"] = "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.";
 GROUP_SUB["drives"] = SET_SUB["drives"];
+SET_SUB["menu"] = "What the menu shows, in what order and groups, which pages share one item, the phone's tabs, the start page and badges.";
+SET_SUB["pages"] = "Options for each page: how Search sorts, where Browse starts, how Photos groups and whether it shows sensitive photos, and more. Each page's ⋯ Options button has the same.";
+SET_SUB["uiopts"] = "Spacing, text size, dates and times, currency, “are you sure?” questions, animations and keyboard shortcuts.";
+GROUP_SUB["menu"] = SET_SUB["menu"]; GROUP_SUB["pages"] = SET_SUB["pages"];
 SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
 SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
 
@@ -58,7 +65,7 @@ export const V = <K extends SettingKey>(k: K): SettingValues[K] => need(S.st, "S
 export const isSet = (k: SettingKey): boolean => { const v: unknown = need(S.st, "Settings").values[k]; return typeof v === "object" && v !== null && (v as SecretSetting).set === true; };
 
 export async function viewSettings(params: Params, rest?: string) {
-  if (parseHash().route === "settings") return viewSettingsGroup(rest);
+  if (parseHash().route === "settings") return viewSettingsGroup(rest, params);
   S.st = await api<SettingsState>("/api/settings");
   const wizard = parseHash().route === "setup";
   S.step = rest || "welcome";
@@ -94,13 +101,18 @@ export async function viewSettings(params: Params, rest?: string) {
 }
 
 // Settings: one page per group, its sections one under another, saved together
-export async function viewSettingsGroup(rest?: string) {
+export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (rest === "extras") { location.hash = "#/addons"; return; }      // moved to its own page
   const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
   S.step = gk; S.wizard = false;
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
   if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
   if (parts.includes("drives")) loads.push(loadStorage());
+  S.prefTarget = null;
+  if (parts.some(p => p === "menu" || p === "pages") && (!S.cfg.me || S.cfg.me.owner)) {
+    loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }).catch(() => { S.accts = []; }));
+    loads.push(loadTarget(params.account));
+  }
   if (parts.some(p => ["alerts", "connect", "cloud"].includes(p))) loads.push(api<ConnectionsState>("/api/connections").then(v => { S.conn = v; }));
   if (parts.includes("myrules")) loads.push(api<Rule[]>("/api/rules").then(v => { S.rulesList = v; }).catch(() => { S.rulesList = []; }));
   if (parts.includes("twofa")) loads.push(api<SecurityState>("/api/security").then(v => { S.sec = v; }));
@@ -114,7 +126,7 @@ export async function viewSettingsGroup(rest?: string) {
   if (parts.includes("safety")) loads.push(api<VersionsSummary>("/api/versions").then(v => { S.verSum = v; }).catch(() => { S.verSum = null; }));
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
-  const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);
+  const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people", "menu", "pages"].includes(gk);
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
       ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
@@ -124,6 +136,7 @@ export async function viewSettingsGroup(rest?: string) {
       <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
       ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  if (parts.includes("menu")) wireDrag();
   if (jump) { const sec = $(`#ws-${jump}`); if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30); }
   if (parts.includes("ai") && V("ollama_url")) A.testOllama();
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
@@ -142,6 +155,9 @@ export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", 
 
 export const WZ: Record<string, () => string> = {
   drives: () => drivesHTML(),
+  menu: () => menuHTML(),
+  pages: () => pagesWrapHTML(pagesHTML() + lockSensitiveHTML()),
+  uiopts: () => sectionHTML("ui"),
   welcome: () => `<h3 style="margin-top:0">About your files</h3>
     <div class="field"><label>Describe yourself and what's on this NAS. The AI uses this to file things the way you think.</label>
       <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
@@ -160,6 +176,7 @@ export const WZ: Record<string, () => string> = {
       <div class="field"><label>Model for reading scans</label><input data-k="vision_model" list="modellist" value="${esc(V("vision_model") || "")}" placeholder="same as filing model"></div>
       <div class="field"><label>Read scans & document photos with AI</label><select data-k="vision_mode"><option value="scans" ${V("vision_mode") === "scans" ? "selected" : ""}>On, when normal OCR finds little text</option><option value="off" ${V("vision_mode") === "off" ? "selected" : ""}>Off</option></select></div>
     </div>
+    <div class="field"><label>Check photos and videos for nudity (so accounts can blur or hide them, in Photos' options)</label><select data-k="sensitive_check" data-bool="1"><option value="true" ${V("sensitive_check") !== false ? "selected" : ""}>On: the vision model looks at each one once</option><option value="false" ${V("sensitive_check") === false ? "selected" : ""}>Off</option></select></div>
     <div class="field"><label>Photo folders (left to Immich, never read by the AI)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
     <datalist id="modellist"></datalist>`,
   immich: () => svcStep("immich", "immich_url", "immich_public_url", "immich_api_key", "API key", "In Immich: profile icon → Account Settings → API Keys → New API Key.", 2283)
@@ -208,7 +225,7 @@ export const WZ: Record<string, () => string> = {
   sessions: () => {
     const ss = S.sec?.sessions || [];
     return `<div class="list">${ss.map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
-        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${new Date(x.last_seen).toLocaleString()}</div></div>
+        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${fmtDateTime(x.last_seen)}</div></div>
         ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
       ${ss.filter(x => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
   },

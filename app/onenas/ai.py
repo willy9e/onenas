@@ -183,6 +183,10 @@ def _page_images(path, ext, pages=3):
     try:
         from pillow_heif import register_heif_opener
         register_heif_opener()
+        try:
+            import pillow_jxl  # noqa: F401  (JPEG XL)
+        except Exception:
+            pass
     except Exception:
         pass
     with Image.open(path) as opened:

@@ -113,8 +113,12 @@ def upcoming(conn, days=120, past=60):
     for rows in extras.call_all("coming_up", conn, days, past):   # warranties, leases (from extras)
         out += rows
     out = [x for x in out if x["expires"] and (x["expires"] - today).days >= -past]
+    from . import prefs
+    leads = prefs.owner_prefs(conn)["due.leads"]          # the owner's own warning times (Coming up's options)
     for x in out:
         x["days_left"] = (x["expires"] - today).days
+        if x["what"] in leads:
+            x["warn_days"] = leads[x["what"]]
     out.sort(key=lambda x: x["expires"])
     return out
 

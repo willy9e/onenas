@@ -1,6 +1,7 @@
 import type { Due } from "./api-types";
 import type { Actions, Item, Params } from "./types";
-import { $, api, esc, fmtDate, icon } from "./dom";
+import { $, api, esc, fmtDate, guard, icon, toast } from "./dom";
+import { DUE_LEADS, pref, setPrefs } from "./prefs";
 import { dueChip, money, thumbHTML } from "./items";
 import { S, view } from "./state";
 
@@ -24,11 +25,12 @@ export const dlRow = (r: DueRow) => {
 // A month calendar of the dates found in documents. It shows even before there are any.
 export function calendarHTML(events: Due[]) {
   const now = new Date(), c = S.cal || (S.cal = { y: now.getFullYear(), m: now.getMonth() });
-  const first = new Date(c.y, c.m, 1), start = new Date(c.y, c.m, 1 - first.getDay());
+  const mon = pref("ui.week") === "mon", lead = mon ? (new Date(c.y, c.m, 1).getDay() + 6) % 7 : new Date(c.y, c.m, 1).getDay();
+  const first = new Date(c.y, c.m, 1), start = new Date(c.y, c.m, 1 - lead);
   const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const today = key(now), by: Record<string, Due[]> = {};
   events.forEach(r => { if (r.expires) (by[r.expires] = by[r.expires] || []).push(r); });
-  const weeks = Math.ceil((first.getDay() + new Date(c.y, c.m + 1, 0).getDate()) / 7);
+  const weeks = Math.ceil((lead + new Date(c.y, c.m + 1, 0).getDate()) / 7);
   const cells = Array.from({ length: weeks * 7 }, (_, i) => {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), k = key(d), ev = by[k] || [];
     return `<div class="calday ${d.getMonth() !== c.m ? "out" : ""} ${k === today ? "today" : ""} ${ev.length ? "has" : ""}">
@@ -36,7 +38,7 @@ export function calendarHTML(events: Due[]) {
       ${ev.slice(0, 2).map(r => `<a href="javascript:void 0" class="calev ${(r.days_left ?? 0) < 0 ? "past" : (r.days_left ?? 0) <= 30 ? "soon" : ""}" ${dueAct(r)} title="${esc(r.title || r.name)}">${esc(r.title || r.name)}</a>`).join("")}
       ${ev.length > 2 ? `<span class="calmore">+${ev.length - 2} more</span>` : ""}</div>`;
   }).join("");
-  const wd = Array.from({ length: 7 }, (_, i) => new Date(2026, 1, i + 1).toLocaleDateString(undefined, { weekday: "short" }));  // Feb 1, 2026 is a Sunday
+  const wd = Array.from({ length: 7 }, (_, i) => new Date(2026, 1, i + 1 + (mon ? 1 : 0)).toLocaleDateString(undefined, { weekday: "short" }));  // Feb 1, 2026 is a Sunday
   const inMonth = events.filter(r => (r.expires ?? "").startsWith(`${c.y}-${String(c.m + 1).padStart(2, "0")}`)).length;
   return `<div class="cal"><div class="calbar"><b>${first.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</b>
       <span class="muted small">${inMonth ? `${inMonth} date${inMonth === 1 ? "" : "s"}` : "Nothing this month"}</span>
@@ -46,21 +48,40 @@ export function calendarHTML(events: Due[]) {
 }
 
 export async function viewDeadlines(params: Params) {
-  const days = Number(params.days || 120);
-  const [rows, cal] = await Promise.all([api<Due[]>("/api/deadlines?days=" + days), api<Due[]>("/api/deadlines?days=730&past=365")]);
+  const days = Number(params.days || pref("due.days"));
+  const hide = new Set(pref("due.hidden_sources")), keep = (r: Due) => !hide.has(r.source);
+  const [rows0, cal0] = await Promise.all([api<Due[]>("/api/deadlines?days=" + days), api<Due[]>("/api/deadlines?days=730&past=365")]);
+  const rows = rows0.filter(keep), cal = cal0.filter(keep), calFirst = (params.view || pref("due.view")) === "calendar";
   [...rows, ...cal].forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
   S.calEvents = cal;
   const left = (r: Due) => r.days_left;
   const groups: [string, (r: Due) => boolean][] = [["Ended or overdue", r => left(r) < 0], ["Next 30 days", r => left(r) >= 0 && left(r) <= 30],
     ["31–90 days", r => left(r) > 30 && left(r) <= 90], ["Later", r => left(r) > 90]];
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
-      <select data-act="ddays" aria-label="Range">${[60, 120, 365].map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>
+      <select data-act="ddays" aria-label="Range">${[...new Set([30, 60, 120, 365, days])].sort((a, b) => a - b).map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>
+      <div class="segl"><a href="#/deadlines?view=list${params.days ? `&days=${params.days}` : ""}" class="${calFirst ? "" : "on"}">List</a><a href="#/deadlines?view=calendar${params.days ? `&days=${params.days}` : ""}" class="${calFirst ? "on" : ""}">Calendar</a></div>
       <button class="sm right" data-act="calSub">${icon("cal")} Add to my calendar</button></div>
     <p class="muted small">Passports, licenses, registrations, policies, warranties, leases and bills: dates from your documents, your home inventory and your leases. Each kind reminds you in time for it (a passport 6 months ahead, a warranty a month). Fix a document's date in its preview.</p>
-    <div id="calbox">${calendarHTML(cal)}</div>
+    ${calFirst ? `<div id="calbox">${calendarHTML(cal)}</div>` : ""}
     ${rows.length ? groups.map(([label, f]) => { const g = rows.filter(f); return g.length ? `<h3>${label}</h3><div class="list">${g.map(dlRow).join("")}</div>` : ""; }).join("")
-      : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents; on the Status page you can queue older documents for key details.</div>`}`;
+      : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents; on the Status page you can queue older documents for key details.</div>`}
+    ${calFirst ? "" : `<h3>Calendar</h3><div id="calbox">${calendarHTML(cal)}</div>`}
+    <details class="prefgroup" style="margin-top:18px"><summary class="small"><b>Reminder times</b> <span class="muted">how far ahead each kind warns you</span></summary>${leadsHTML()}</details>`;
 }
+
+/** How far ahead each kind of date warns (the owner's; alerts go to the owner) */
+function leadsHTML() {
+  const leads = pref("due.leads"), owner = !S.cfg.me || S.cfg.me.owner;
+  if (!owner) return `<p class="small muted">The owner sets these.</p>`;
+  return `<div class="grid2" style="margin-top:8px">${DUE_LEADS.map(([k, l]) => `<div class="field"><label>${esc(l)}</label><div class="row"><input type="number" min="0" max="730" data-lead="${k}" value="${leads[k] ?? ""}" placeholder="usual" style="max-width:110px"><span class="small muted">days</span></div></div>`).join("")}</div>
+    <p class="small muted">Empty: the usual time (a passport 180 days, an ID 60, most things 30).</p>`;
+}
+document.addEventListener("change", e => {
+  const el = e.target as HTMLInputElement; if (!el.dataset?.lead) return;
+  const leads = { ...pref("due.leads") };
+  if (el.value === "") delete leads[el.dataset.lead]; else leads[el.dataset.lead] = Math.max(0, Math.min(730, Number(el.value)));
+  guard(async () => { await setPrefs({ "due.leads": leads }); toast("Saved", 1200); });
+});
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {

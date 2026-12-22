@@ -44,7 +44,7 @@ export async function viewPerson(id: number, params: Params) {
         <td class="noprint"><select class="sm" data-act="fmKind" data-id="${r.id}" aria-label="Kind">${p.kinds.map(k => `<option value="${k.kind}" ${k.kind === r.kind ? "selected" : ""}>${esc(k.label)}</option>`).join("")}</select> <a href="javascript:void 0" data-act="fmRecDel" data-id="${r.id}" aria-label="Remove">✕</a></td></tr>`).join("")}</table></div>`).join("")
       || `<p class="muted">No records yet.</p>`}
     <div class="noprint" style="margin-top:16px"><div class="row"><button class="sm primary" data-act="fmFind">Find their documents</button><button class="sm" data-act="fmRecNew">${icon("plus")} Add a record without a document</button></div><div id="fmsug"></div></div>
-    <p class="small muted onlyprint">From OneNAS, ${new Date().toLocaleDateString()}.</p>`;
+    <p class="small muted onlyprint">From OneNAS, ${fmtDate(Date.now())}.</p>`;
   if (print) setTimeout(() => window.print(), 300);
 }
 

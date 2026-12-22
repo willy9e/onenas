@@ -23,7 +23,7 @@
       "icon": "people",
       "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
       "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
-      "sha256": "d63e7043182baa990d93a9d7e4ca1b27352cace3a24f39c371cbd75d56b6e9af"
+      "sha256": "b716c6391cac60e00780377d939ac8192664a09bd1bd63d11900bf97714fbca3"
     },
     {
       "id": "inventory",
@@ -48,6 +48,14 @@
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
       "sha256": "30d77dc5eeabfbffc46a0a759744c978794637794f59a5aee34280ba8512e7cc"
+    },
+    {
+      "id": "resumes",
+      "name": "Resumes",
+      "icon": "briefcase",
+      "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
+      "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
+      "sha256": "a5d3346b97025aa255edaa10ea23393c5a86552dbaf99e98235d6ee65312d7d2"
     },
     {
       "id": "subscriptions",

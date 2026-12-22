@@ -26,6 +26,7 @@ export interface Item {
   amount?: number | null;
   doc_date?: string | null;
   ocr_source?: string | null;
+  sensitive?: boolean | null;
   snippet?: string | null;
   score?: number;
   meta?: Record<string, unknown> | null;
@@ -76,6 +77,7 @@ export interface Due {
   amount?: number | null;
   doc_date?: string | null;
   ocr_source?: string | null;
+  sensitive?: boolean | null;
   snippet?: string | null;
   score?: number;
   meta?: Record<string, unknown> | null;
@@ -198,6 +200,7 @@ export interface Photo {
   bytes?: number;
   people?: string[];
   caption?: string | null;
+  sensitive?: boolean;
 }
 
 export interface PhotoSearch {
@@ -428,6 +431,7 @@ export interface Stats {
   categories_all: string[];
   immich: boolean;
   due_30: number;
+  due_counts: Record<string, number>;
   missing_details: number;
 }
 
@@ -728,6 +732,49 @@ export interface ImportStatus {
 export interface ImportState {
   candidates: ImportCandidate[];
   status: ImportStatus | null;
+}
+
+export interface NasPhoto {
+  id: number;
+  name: string;
+  kind: string;
+  path: string;
+  size: number | null;
+  sensitive: boolean | null;
+  taken: string | null;
+}
+
+export interface NasPhotos {
+  items: NasPhoto[];
+  next: number | null;
+}
+
+export interface SensitiveStatus {
+  on: boolean;
+  nas_checked: number;
+  nas_total: number;
+  nas_flagged: number;
+  immich_checked: number;
+  immich_flagged: number;
+}
+
+export interface SuggestFolder {
+  path: string;
+  n: number;
+}
+
+export interface Suggestions {
+  files: Item[];
+  folders: SuggestFolder[];
+  categories: string[];
+  senders: string[];
+}
+
+export interface Prefs {
+  prefs: Record<string, unknown>;
+  defaults: Record<string, unknown>;
+  locked: Record<string, unknown>;
+  name?: string;
 }
 
 /** What a "Test connection" button gets back. */

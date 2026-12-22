@@ -2,10 +2,12 @@ import { extraDrawer } from "./extras";
 import { damagedHTML, versionsHTML } from "./safety";
 import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
-import { $, $$, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, icon, isPhone, need, tgt, toast } from "./dom";
+import { $, $$, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast } from "./dom";
 import { dueChip, extBadge, itemHTML } from "./items";
 import { cameraRows, detailRows } from "./photos";
 import { canShare } from "./security";
+import { pref } from "./prefs";
+import { parseHash } from "./router";
 import { S } from "./state";
 
 export async function openPreview(id: number) {
@@ -27,7 +29,7 @@ export async function openPreview(id: number) {
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <div class="actions">
-        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${extraDrawer(it)}
+        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</button>` : ""}${extraDrawer(it)}
         ${(it.kind === "pdf" || it.kind === "image") ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
         ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
@@ -51,7 +53,7 @@ export async function openPreview(id: number) {
         <div>Location</div><div>${esc(it.path)}</div>
         <div>Type</div><div>${esc(KIND_LABEL[it.kind ?? ""] || it.kind || "")} ${esc(ext)}</div>
         <div>Size</div><div>${fmtBytes(it.size)}</div>
-        <div>Modified</div><div>${it.mtime ? new Date(it.mtime).toLocaleString() : ""}</div>
+        <div>Modified</div><div>${it.mtime ? fmtDateTime(it.mtime) : ""}</div>
         ${cameraRows(it.meta)}${detailRows(it.meta)}
         <div>Status</div><div>${esc(it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
       </div>
@@ -88,6 +90,16 @@ export const actions = {
     if (!confirm("Put the original file back? The searchable copy moves to _to_delete.")) return;
     await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); openPreview(need(S.current).id);
   }),
-  open: el => guard(() => openPreview(Number(el.dataset.id))),
+  markSensitive: el => guard(async () => {
+    const on = el.dataset.on === "1";
+    await api(`/api/items/${el.dataset.id}/sensitive`, { method: "POST", body: { on } });
+    toast(on ? `Marked as sensitive: ${pref("photos.sensitive") === "show" ? "it's still shown, by your Photos options" : pref("photos.sensitive") === "blur" ? "it's blurred now" : "it's hidden now"}` : "Marked as not sensitive");
+    el.dataset.on = on ? "" : "1"; el.textContent = on ? "Not sensitive" : "Mark as sensitive";
+  }),
+  open: el => {
+    // Browse's options can make clicking a file download it instead
+    if (pref("browse.click") === "download" && parseHash().route === "browse" && el.closest("#results")) { location.href = `/api/file/${el.dataset.id}?download=true`; return; }
+    guard(() => openPreview(Number(el.dataset.id)));
+  },
   rmTag: el => saveItem({ tags: (S.current?.tags || []).filter(t => t !== el.dataset.v) }, true),
 } satisfies Actions;

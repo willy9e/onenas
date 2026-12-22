@@ -76,7 +76,11 @@ RAW_EXT = {
     ".dcr", ".kdc", ".dcs",            # Kodak
     ".mrw", ".erf", ".gpr",            # Minolta, Epson, GoPro
 }
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp"} | RAW_EXT
+# Pictures Pillow reads (with pillow-heif for HEIC and pillow-jxl-plugin for JPEG XL): thumbnails,
+# the photo checks and similar photos all use this list
+PIL_IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".heic", ".heif", ".hif", ".heics", ".avif", ".avifs", ".jxl",
+                 ".gif", ".webp", ".tif", ".tiff", ".bmp", ".dib", ".ico", ".tga", ".qoi", ".jp2", ".j2k"}
+IMAGE_EXT = PIL_IMAGE_EXT | RAW_EXT
 MEDIA_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp", ".aiff",
              ".mp3", ".m4a", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma"}
 # App libraries: folders an app owns and keeps in step with its own database (a Lightroom catalog's
@@ -197,6 +201,8 @@ FILES_OFFSITE_DAYS = int(env("FILES_OFFSITE_DAYS", "30") or 30)
 TIDY_NAMES = env("TIDY_NAMES", "true").lower() != "false"
 # Read the words in photos (receipts, whiteboards, signs) so search finds them
 PHOTO_TEXT = env("PHOTO_TEXT", "true").lower() != "false"
+# Check photos and videos for nudity with the vision model (sensitive.py), so accounts can blur or hide them
+SENSITIVE_CHECK = env("SENSITIVE_CHECK", "true").lower() != "false"
 # Each account's private folder lives here (Users/<name>); other accounts can't see it
 HOMES_FOLDER = (env("HOMES_FOLDER", "Users") or "Users").strip().strip("/")
 # Warn when this many files change or vanish within an hour (ransomware, a bad sync); 0 turns it off
@@ -357,6 +363,7 @@ SETTINGS = {
     "files_offsite_days": ("FILES_OFFSITE_DAYS", lambda v: min(3650, max(1, int(v or 30))), False),
     "tidy_names": ("TIDY_NAMES", _bool, False),
     "photo_text": ("PHOTO_TEXT", _bool, False),
+    "sensitive_check": ("SENSITIVE_CHECK", _bool, False),
     "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:80] if ".." not in str(v) else _bad(), False),
     "mass_change": ("MASS_CHANGE", lambda v: min(100000, max(0, int(v if v not in (None, "") else 200))), False),
     "music_folder": ("MUSIC_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Music")[:200], False),

@@ -3,7 +3,8 @@ uvicorn[standard]==0.58.0
 psycopg[binary]==3.2.3
 pgvector==0.3.6
 requests==2.34.2
-pillow>=10.4
+pillow>=11.3            # 11.3 reads AVIF itself
+pillow-jxl-plugin>=1.3  # JPEG XL
 pillow-heif>=0.18
 ocrmypdf>=16
 rawpy>=0.25

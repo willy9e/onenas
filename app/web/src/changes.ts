@@ -1,6 +1,6 @@
 // What changed: files added, changed, gone and moved, by day and by folder
 import type { Actions, Changes, Params } from "./types";
-import { api, esc, fmtBytes, icon } from "./dom";
+import { api, esc, fmtBytes, fmtDateTime, icon } from "./dom";
 import { go } from "./router";
 import { view } from "./state";
 
@@ -21,7 +21,7 @@ export async function viewChanges(params: Params) {
     ${d.total ? `<div class="grid2 chgrid"><div class="card"><h3 style="margin-top:0">By day</h3>${d.days.map(x => `<div class="row chrow"><span class="grow">${new Date(x.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>${n(x)}</div>`).join("")}</div>
       <div class="card"><h3 style="margin-top:0">By folder</h3>${d.folders.map(x => `<a href="javascript:void 0" class="row chrow" data-act="chFolder" data-v="${esc(x.folder === "(top level)" ? "" : x.folder)}"><span class="grow">${esc(x.folder)}</span>${n(x)}</a>`).join("")}</div></div>
       <h3>Latest</h3><div class="list">${d.events.map(e => `<div class="it"><div class="grow"><div class="name"><span class="chip ${e.kind === "deleted" ? "due" : ""}">${WORD[e.kind]}</span> ${esc(e.path.split("/").pop() || e.path)}</div>
-        <div class="path">${esc(e.path)}${e.to_path ? ` → ${esc(e.to_path)}` : ""}${e.size != null ? ` · ${fmtBytes(e.size)}` : ""} · ${new Date(e.at).toLocaleString()}</div></div></div>`).join("")}
+        <div class="path">${esc(e.path)}${e.to_path ? ` → ${esc(e.to_path)}` : ""}${e.size != null ? ` · ${fmtBytes(e.size)}` : ""} · ${fmtDateTime(e.at)}</div></div></div>`).join("")}
         ${d.total > d.events.length ? `<div class="muted small">…and ${(d.total - d.events.length).toLocaleString()} more</div>` : ""}</div>`
       : `<div class="empty">Nothing changed in this period${folder ? " in this folder" : ""}.</div>`}`;
 }

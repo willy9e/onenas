@@ -2,7 +2,7 @@ import type { SettingKey } from "./settings-types";
 import type { ActivityState, OffsiteState, PasskeyState, ResetSetup, SecurityState, ShareTarget } from "./state";
 import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Me, SettingsState, Share } from "./types";
 import { b64u, unb64u } from "./b64";
-import { $, $maybe, api, errText, esc, fmtDate, guard, icon, need, toast } from "./dom";
+import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
 import { V, WZ, viewSettings, wzCollect } from "./settings";
 import { S, view } from "./state";
@@ -21,7 +21,7 @@ export function actHTML() {
     <div class="toolbar"><select data-act="actKind" aria-label="Show">${ACT_KINDS.map(([k, l]) => `<option value="${k}" ${k === S.act.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input type="search" data-act="actQ" placeholder="Filter by file, address or browser" value="${esc(S.act.q)}" style="flex:1 1 220px;max-width:360px">
       <span class="muted small right">${d.total.toLocaleString()} event${d.total === 1 ? "" : "s"} · kept for a year</span></div>
-    ${d.rows.length ? `<div class="card tablewrap acttab"><table class="small">${d.rows.map(r => `<tr class="${r.kind === "signin_failed" ? "bad" : ""}"><td class="nowrap">${new Date(r.at).toLocaleString()}</td>
+    ${d.rows.length ? `<div class="card tablewrap acttab"><table class="small">${d.rows.map(r => `<tr class="${r.kind === "signin_failed" ? "bad" : ""}"><td class="nowrap">${fmtDateTime(r.at)}</td>
       <td><span class="chip ${r.kind === "signin_failed" ? "due over" : ""}">${ACT_LABEL[r.kind] || esc(r.kind)}</span></td><td class="wrap">${esc(r.detail)}</td><td class="muted nowrap">${esc(r.agent || "")}<br>${esc(r.ip || "")}</td></tr>`).join("")}</table></div>
       ${d.total > S.act.offset + d.rows.length ? `<div class="row" style="justify-content:center"><button class="sm" data-act="actMore">Show older</button></div>` : ""}`
       : `<div class="empty small">Nothing yet.</div>`}</div>`;
@@ -112,7 +112,7 @@ export function accountsHTML() {
   return `<div id="acctbox"><p class="small muted">Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.</p>
     ${a.length ? `<div class="list">${a.map(u => `<div class="it"><div class="tn">${icon("users")}</div><div class="grow"><div class="name">${esc(u.name)}${u.disabled ? ' <span class="chip">off</span>' : ""}</div>
       <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div></div>
-      <button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
+      <a class="btn sm" href="#/settings/menu?account=${u.id}">Menu &amp; options</a><button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
     <div id="acctform"></div>
     <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
 }
@@ -168,7 +168,7 @@ export function offsiteHTML() {
   const sec = (key: "offsite_secret" | "offsite_passphrase", lbl: string, ph: string) => `<div class="field"><label>${lbl}</label><input type="password" data-k="${key}" autocomplete="off" placeholder="${V(key).set ? "Saved. Leave blank to keep it" : ph}"></div>`;
   const txt = (key: SettingKey, lbl: string, ph: string, extra = "") => `<div class="field"><label>${lbl}</label><input data-k="${key}" value="${esc(V(key) ?? "")}" placeholder="${ph}" ${extra}></div>`;
   return `<div id="offbox"><p class="small muted">Also send each night's backup somewhere that isn't this NAS, so a fire, theft or a failed array doesn't take the backups with it. Everything is encrypted with your passphrase before it leaves, so the storage company can't read it.</p>
-    ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${new Date(st.at).toLocaleString()}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}
+    ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${fmtDateTime(st.at)}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}
     <div class="field"><label>Send backups to</label><select data-k="offsite_kind" data-act="offKind"><option value="" ${!k ? "selected" : ""}>Nowhere (off)</option>
       <option value="s3" ${k === "s3" ? "selected" : ""}>${esc(o.kinds ? o.kinds.s3 : "S3")}</option><option value="sftp" ${k === "sftp" ? "selected" : ""}>${esc(o.kinds ? o.kinds.sftp : "SFTP")}</option></select></div>
     <div ${k === "s3" ? "" : "hidden"} id="offS3"><div class="grid2">${txt("offsite_endpoint", "Endpoint", "s3.us-west-004.backblazeb2.com")}${txt("offsite_region", "Region (if it asks)", "us-west-004")}</div>
@@ -198,7 +198,7 @@ export async function cfgPreview() {
   const row = (k: string, v: (CfgCount & Partial<ConfigPlan["settings"]>) | undefined) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? ((v.change ?? []).length ? `${v.change?.length} will change` : "same as now") : "none chosen (defaults)") + ((v.skipped ?? []).length ? `, ${v.skipped?.length} not used here` : "")
     : v.add !== undefined ? (v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here") : c.replace ? "replace what's here" : "added if missing"}</td></tr>` : "";
   box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
-    <div class="small muted">${esc(c.name)} · made ${p.made ? new Date(p.made).toLocaleString() : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
+    <div class="small muted">${esc(c.name)} · made ${p.made ? fmtDateTime(p.made) : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
     <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map(k => row(k, (p as unknown as Record<string, CfgCount | undefined>)[k])).join("")}
       ${p.browser ? `<tr><td>Look and feel</td><td></td><td class="muted">this browser</td></tr>` : ""}</table>
     ${p.files_found.of ? `<div class="small muted">${p.files_found.found} of ${p.files_found.of} songs in playlists and audiobooks are on this NAS; the rest are skipped.</div>` : ""}
@@ -274,7 +274,7 @@ export const actions = {
     const t = need(S.shTarget, "The share"), d = $<HTMLInputElement>("#shDays").value;
     const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } });
     $("#shOut").innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
-      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${new Date(r.expires_at).toLocaleString()}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network: set OneNAS's public address in Settings → Connections if you have one." : ""}</div></div>`;
+      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${fmtDateTime(r.expires_at)}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network: set OneNAS's public address in Settings → Connections if you have one." : ""}</div></div>`;
     $maybe('[data-act="shMake"]')?.remove();
     if (r.url && navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
   }),

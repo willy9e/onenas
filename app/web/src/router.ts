@@ -3,7 +3,7 @@ import { viewAnalytics } from "./analytics";
 import { viewAsk } from "./ask";
 import { viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
-import { $, api, esc, fmtBytes, guard, icon } from "./dom";
+import { $, $maybe, api, esc, fmtBytes, guard, icon } from "./dom";
 import { extraNav, extraPages, extraRoles } from "./extras";
 import { viewAddons } from "./extras-page";
 import { viewChanges } from "./changes";
@@ -22,6 +22,7 @@ import { viewMe } from "./security";
 import { viewSettings } from "./settings";
 import { viewSimilar } from "./similar";
 import { S } from "./state";
+import { PAGE_SECTION, onPrefsChange, optsButton, pref } from "./prefs";
 import { viewHistory, viewStatus } from "./status";
 import { viewTrash } from "./trash";
 import { refreshUpdatePill } from "./updates";
@@ -43,9 +44,48 @@ export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[
 
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
-export function navItems() {
+/** Pages that can share one menu item, as tabs (Settings → Menu): [option, label, icon, pages] */
+export const MERGES: [k: "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
+  ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup"]],
+  ["menu.merge_history", "History", "history", ["history", "trash"]], ["menu.merge_system", "System", "status", ["status", "apps", "analytics"]],
+  ["menu.merge_review", "Review", "review", ["review", "rules"]]];
+export const MERGE_TAB: Record<string, string> = { photos: "Photos", videos: "Videos", map: "Map", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
+  history: "History", trash: "Trash", status: "Status", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules" };
+
+export const GROUPS = ["Main", "Library", "Organize", "System", "Add-ons"];
+const GROUP_OF: Record<string, string> = { home: "Main", search: "Main", ask: "Main", browse: "Main", scan: "Main", photos: "Library", videos: "Library", map: "Library",
+  music: "Library", deadlines: "Organize", review: "Organize", dupes: "Organize", similar: "Organize", rules: "Organize", history: "Organize", trash: "Organize",
+  analytics: "System", status: "System", apps: "System", addons: "System" };
+/** The group a menu item is in (its own choice, or the usual one) */
+export const groupOf = (r: string) => { const g = pref("menu.group_of")[r]; return g && GROUPS.includes(g) ? g : GROUP_OF[r] ?? (pref("addons.group") ? "Add-ons" : "Organize"); };
+
+/** The merged set a page belongs to, when that merge is on */
+export const mergeOf = (r: string) => MERGES.find(m => pref(m[0]) && m[3].includes(r));
+
+/** Every item the menu could have for this account, in its order, before hiding */
+export function navOrdered() {
   const role = meRole();
-  return navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && extraRoles(role).includes(r)));
+  let items = navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && extraRoles(role).includes(r)));
+  for (const [k, label, ic, members] of MERGES) {
+    if (!pref(k)) continue;
+    const have = items.filter(i => members.includes(i[0]));
+    if (!have.length) continue;
+    const first = have[0][0];
+    items = items.filter(i => !members.includes(i[0]) || i[0] === first).map(i => i[0] === first ? [first, label, ic] : i);
+  }
+  const order = pref("menu.order");
+  const extras = new Set(extraNav().map(n => n[0]));
+  if (order.length) {
+    const pos = (r: string) => { const i = order.indexOf(r); return i < 0 ? 1000 : i; };
+    items = items.map((it, i) => [it, i] as const).sort((a, b) => pos(a[0][0]) - pos(b[0][0]) || a[1] - b[1]).map(x => x[0]);
+  }
+  if (pref("addons.group") && !pref("menu.groups")) items = [...items.filter(i => !extras.has(i[0])), ...items.filter(i => extras.has(i[0]))];
+  return items;
+}
+
+export function navItems() {
+  const hidden = new Set(pref("menu.hidden"));
+  return navOrdered().filter(([r]) => !hidden.has(r));
 }
 
 export function navAll() {
@@ -65,7 +105,7 @@ export function navAll() {
 export function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
   const [path, qs] = h.split("?");
-  const parts = (path || "home").split("/");
+  const parts = (path || pref("menu.start") || "home").split("/");
   return { route: parts[0] || "home", rest: decodeURIComponent(parts.slice(1).join("/")), params: Object.fromEntries(new URLSearchParams(qs || "")) };
 }
 
@@ -85,6 +125,7 @@ export async function renderSideFoot() {
     return;
   }
   const d = await api<Sidebar>("/api/sidebar").catch(() => null);
+  if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`; return; }
   if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
   const b = d.backup, bad = b.state === "off" || b.state === "failed";
   const ago = b.day ? (() => { const h = (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 36e5;
@@ -99,13 +140,40 @@ export async function renderSideFoot() {
     <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`;
 }
 
+/** Where a menu item goes (Browse opens in its start folder) */
+const hrefOf = (r: string) => r === "browse" && pref("browse.start") ? `#/browse/${pref("browse.start").split("/").map(encodeURIComponent).join("/")}` : `#/${r}`;
+
+function badge(r: string) {
+  if (r === "review" && pref("menu.badge_review") && S.pending && S.pending >= pref("menu.badge_review_min")) return `<span class="badge">${S.pending}</span>`;
+  if (r === "deadlines" && pref("menu.badge_due") !== "off" && S.dueCounts) {
+    const n = S.dueCounts[pref("menu.badge_due")] ?? 0;
+    return n ? `<span class="badge">${n}</span>` : "";
+  }
+  return "";
+}
+
 export function renderNav(route: string) {
-  $("#nav").innerHTML = navItems().map(([r, label, ic]) =>
-    `<a href="#/${r}" class="${r === route || (r === "settings" && route === "setup") ? "on" : ""}">${icon(ic)}${label}${r === "review" && S.pending ? `<span class="badge">${S.pending}</span>` : ""}${r === "deadlines" && S.due ? `<span class="badge">${S.due}</span>` : ""}</a>`).join("");
-  const tabs = [["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["review", "Review", "review"], ["more", "More", "more"]];
+  const cur = mergeOf(route)?.[3][0] ?? route;
+  const items = navItems(), extras = new Set(extraNav().map(n => n[0]));
+  const link = ([r, label, ic]: string[]) => `<a href="${hrefOf(r)}" class="${r === cur || (r === "settings" && route === "setup") ? "on" : ""}" title="${esc(label)}">${icon(ic)}<span class="navl">${label}</span>${badge(r)}</a>`;
+  const groups = pref("menu.groups"), addonsOwn = pref("addons.group");
+  if (groups || (addonsOwn && items.some(i => extras.has(i[0])))) {
+    const collapsed = new Set(pref("menu.collapsed"));
+    const by = new Map<string, string[][]>();
+    for (const it of items) { const g = groups ? groupOf(it[0]) : extras.has(it[0]) ? "Add-ons" : ""; by.set(g, [...(by.get(g) ?? []), it]); }
+    const names = groups ? GROUPS.filter(g => by.has(g)) : ["", "Add-ons"].filter(g => by.has(g));
+    $("#nav").innerHTML = names.map(g => !g ? by.get(g)!.map(link).join("")
+      : `<button class="navgroup ${collapsed.has(g) ? "shut" : ""}" data-act="navGroup" data-g="${esc(g)}" aria-expanded="${collapsed.has(g) ? "false" : "true"}">${esc(g)}<span class="chev">▾</span></button>
+         <div class="navgrp" ${collapsed.has(g) && !by.get(g)!.some(i => i[0] === cur) ? "hidden" : ""}>${by.get(g)!.map(link).join("")}</div>`).join("");
+  } else {
+    $("#nav").innerHTML = items.map(link).join("");
+  }
+  renderMergeTabs(route);
+  const all = new Map(navAll().map(n => [n[0], n] as const));
+  const tabs = [...pref("menu.tabs").filter(r => all.has(r) || r === "home").slice(0, 4).map(r => all.get(r) ?? ["home", "Home", "home"]), ["more", "More", "more"]];
   $("#tabbar").innerHTML = tabs.map(([r, label, ic]) => {
     const on = r === route || (r === "more" && more().includes(route));
-    return `<a href="${r === "more" ? "javascript:void 0" : "#/" + r}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${label}${r === "review" && S.pending ? `<span class="badge">${S.pending}</span>` : ""}</a>`;
+    return `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${label}${badge(r)}</a>`;
   }).join("");
   $("#filterBtn").innerHTML = icon("filter");
   $("#themeBtn").innerHTML = icon("palette");
@@ -117,7 +185,28 @@ export function renderNav(route: string) {
   $("#filterBtn").classList.toggle("hidden", route !== "search");
 }
 
+/** Each page's "Options" button, in its toolbar (pages that draw their own don't get a second) */
+export function addOptsButton(route: string) {
+  if (!PAGE_SECTION[route] || $maybe("#view .optbtn")) return;
+  const bar = $maybe("#view .toolbar");
+  if (bar) bar.insertAdjacentHTML("beforeend", `<span class="${bar.querySelector(".right") ? "" : "right"}">${optsButton(route)}</span>`);
+  else $("#view").insertAdjacentHTML("afterbegin", `<div class="toolbar"><span class="right">${optsButton(route)}</span></div>`);
+}
+
+/** Tabs above a page that shares a menu item with others (Settings → Menu → merge) */
+export function renderMergeTabs(route: string) {
+  const el = $("#mergetabs"), m = mergeOf(route);
+  if (!m) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  const all = new Set(navAll().map(n => n[0]).concat(["cleanup"]));
+  el.classList.remove("hidden");
+  el.innerHTML = `<div class="segl">${m[3].filter(r => all.has(r)).map(r => `<a href="#/${r}" class="${r === route ? "on" : ""}">${MERGE_TAB[r] ?? r}</a>`).join("")}</div>`;
+}
+
 export function renderSaved() {
+  const where = pref("menu.saved"), side = $(".side"), h = $("#savedh"), box = $("#saved");
+  h.classList.toggle("hidden", where === "hide"); box.classList.toggle("hidden", where === "hide");
+  if (where === "top") { side.insertBefore(box, $("#nav")); side.insertBefore(h, box); }
+  else { side.insertBefore(h, $("#sidefoot")); side.insertBefore(box, $("#sidefoot")); }
   $("#saved").innerHTML = S.saved.length ? S.saved.map(s =>
     `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span><button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button></a>`).join("")
     : `<div class="muted small" style="padding:0 10px">Save a search to pin it here.</div>`;
@@ -133,5 +222,7 @@ export async function render() {
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
   const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
+  onPrefsChange(() => guard(() => fn(params, rest)));
   await guard(() => fn(params, rest));
+  addOptsButton(route);
 }

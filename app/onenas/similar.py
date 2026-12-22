@@ -30,6 +30,10 @@ def fingerprint(path):
         try:
             import pillow_heif
             pillow_heif.register_heif_opener()
+            try:
+                import pillow_jxl  # noqa: F401  (JPEG XL)
+            except Exception:
+                pass
         except ImportError:
             pass
         im: Image.Image = Image.open(path)
@@ -54,7 +58,7 @@ def fingerprint(path):
 def compute_batch(conn, limit=BATCH):
     """Fingerprint photos that don't have one yet. Returns how many were done."""
     rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
-                           AND ext IN ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp', '.tif', '.tiff') ORDER BY id DESC LIMIT %s""",
+                           AND ext IN ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp', '.tif', '.tiff', '.avif', '.jxl', '.jfif') ORDER BY id DESC LIMIT %s""",
                         (limit,)).fetchall()
     for r in rows:
         fp = fingerprint(os.path.join(config.DATA_ROOT, r["path"]))
@@ -69,12 +73,30 @@ def _bits(a, b):
     return bin((a ^ b) & ((1 << 64) - 1)).count("1")
 
 
-def groups(conn, limit=200):
+def _hide() -> str:
+    from . import sensitive
+    return sensitive.sql()
+
+
+STRICT_BITS = {"loose": 14, "normal": None, "strict": 5}       # Similar photos' options (None: MAX_BITS)
+
+
+def _excluded_sql(folders: list[str]) -> str:
+    out = ""
+    for f in folders[:50]:
+        f = f.strip().strip("/").replace("'", "''").replace("%", "\\%").replace("_", "\\_")
+        if f:
+            out += f" AND path NOT LIKE '{f}/%%'"
+    return out
+
+
+def groups(conn, limit=200, strict: str = "normal", exclude: list[str] | None = None):
     rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash,
                                   extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
                                        THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
                            FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
-                             AND path NOT LIKE '\_to\_delete/%%' ORDER BY t""").fetchall()
+                             AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + _excluded_sql(exclude or []) + " ORDER BY t").fetchall()
+    max_bits = STRICT_BITS.get(strict) or MAX_BITS
     parent = {r["id"]: r["id"] for r in rows}
 
     def find(x):
@@ -94,7 +116,7 @@ def groups(conn, limit=200):
             start += 1
         for j in range(start, i):
             o = rows[j]
-            if _bits(o["phash"], r["phash"]) <= MAX_BITS and o["hash"] != r["hash"]:
+            if _bits(o["phash"], r["phash"]) <= max_bits and o["hash"] != r["hash"]:
                 join(o["id"], r["id"])
     same: dict[Any, Any] = {}
     for r in rows:                                          # identical look, any time
@@ -125,8 +147,10 @@ def score(p):
 
 @router.get("/api/similar")
 def similar(limit: int = Query(60, ge=1, le=500)):
+    from . import prefs
     with db.connect() as c:
-        g, total = groups(c, limit)
+        p = prefs.effective(c)
+        g, total = groups(c, limit, p["dupes.strict"], p["dupes.exclude"])
         if not accounts.is_owner():
             for x in g:
                 x["photos"] = accounts.visible(x["photos"])

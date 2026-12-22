@@ -109,9 +109,22 @@ def _preview(kind: str, target: str, rows) -> list[dict[str, Any]]:
     return out
 
 
+def _allowed() -> None:
+    """Ask's options can turn off changing files by asking (prefs.py: ask.changes)."""
+    from . import prefs
+    with db.connect() as c:
+        if prefs.effective(c)["ask.changes"] == "off":
+            raise HTTPException(403, "Changing files by asking is off in Ask's options")
+
+
 @router.post("/api/ask/plan")
 def plan(body: dict = Body(...)):
-    """What a request would change, without changing anything. {"action": null} if it isn't one."""
+    """What a request would change, without changing anything. {"action": null} if it isn't one
+    (or changing files by asking is turned off: then it's answered as a question)."""
+    from . import prefs
+    with db.connect() as c:
+        if prefs.effective(c)["ask.changes"] == "off":
+            return {"action": None}
     p = parse(str(body.get("text") or "")[:500])
     if not p:
         return {"action": None}
@@ -127,6 +140,7 @@ def plan(body: dict = Body(...)):
 @router.post("/api/ask/apply")
 def apply(request: Request, body: dict = Body(...)):
     """{"text", "ids"}: do what the request says to the files shown in its preview."""
+    _allowed()
     p = parse(str(body.get("text") or "")[:500])
     if not p:
         raise HTTPException(400, "That isn't a request OneNAS can carry out")

@@ -1,5 +1,6 @@
 import type { Due } from "./api-types";
 import { $, ls } from "./dom";
+import type { PrefValues } from "./prefs-types";
 import type { Apps, Extras, FilesOffsite, ImportState, Storage } from "./api-types";
 import type { Account, ActivityRow, Backups, ChatMsg, VersionsSummary, Config, ConfigPlan, DriveHealth, DupeGroup, Item, Passkey, Photo, PlaylistDetail, ReviewView, Rule, SavedSearch, Session, SettingsState, Share, SimilarGroup, HistoryRow, TrashEntry } from "./types";
 
@@ -11,7 +12,7 @@ export interface ReviewState {
 export interface ReviewHistory { status: string; q: string; rows: HistoryRow[]; offset: number; total?: number; sel?: Set<number> }
 export interface PlayerState { queue: Item[]; i: number; cur?: Item; shuffle?: boolean; orig?: Item[]; saved?: number; long?: boolean; resumeAt?: number | null }
 export interface ScanPage { id: string; w: number; h: number; corners: [number, number][]; found: boolean; rotate: number }
-export interface ScanState { pages: ScanPage[]; cur: number; color: boolean; name?: string }
+export interface ScanState { pages: ScanPage[]; cur: number; color: boolean; look?: string; name?: string }
 export interface PaletteState { i: number; items: PaletteEntry[]; files: Item[]; q: string; t?: ReturnType<typeof setTimeout> }
 export interface PaletteEntry { label: string; sub?: string; hint: string; ic: string; run: () => unknown }
 export interface ActivityState { kind: string; q: string; offset: number; d?: { rows: ActivityRow[]; total: number; failed_7d: number } }
@@ -51,6 +52,7 @@ export interface State {
   saved: SavedSearch[];
   pending: number;
   due?: number;
+  dueCounts?: Record<string, number>;
   folders: string[] | null;
   byId: Map<number, Item>;
   current?: Item;
@@ -79,12 +81,15 @@ export interface State {
   offNights?: string[];
   hl?: DriveHealth | null;
   stor?: Storage | null;
+  /** Settings → Menu or Pages when the owner is editing another account's */
+  prefTarget?: { id: number; name: string; prefs: PrefValues; locked: Record<string, unknown> } | null;
   apps?: Apps | null;
   imp?: ImportState | null;
   photoList: Photo[];
   chat: ChatMsg[];
   asking?: boolean;
   askFolder?: string;
+  askVisited?: boolean;
   player?: PlayerState | null;
   muList: Item[];
   muPl?: PlaylistDetail;

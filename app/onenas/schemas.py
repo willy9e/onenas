@@ -44,6 +44,7 @@ class _ItemFields(TypedDict, total=False):
     amount: float | None
     doc_date: ISODate | None
     ocr_source: str | None
+    sensitive: bool | None          # nudity or sexual content (sensitive.py); None: not checked yet
     snippet: str | None
     score: float
     meta: dict[str, Any] | None
@@ -184,6 +185,7 @@ class Photo(_PhotoBase, total=False):
     bytes: int
     people: list[str]
     caption: str | None
+    sensitive: bool
 
 
 class PhotoSearch(TypedDict):
@@ -416,6 +418,7 @@ class Stats(TypedDict):
     categories_all: list[str]
     immich: bool
     due_30: int
+    due_counts: dict[str, int]       # Coming up in the next month, week, and overdue
     missing_details: int
 
 
@@ -708,6 +711,52 @@ class ImportStatus(TypedDict):
 class ImportState(TypedDict):
     candidates: list[ImportCandidate]
     status: ImportStatus | None
+
+
+# ---------------------------------------------------------------- photos on the NAS (Photos without Immich)
+class NasPhoto(TypedDict):
+    id: int
+    name: str
+    kind: str
+    path: str
+    size: int | None
+    sensitive: bool | None
+    taken: str | None
+
+
+class NasPhotos(TypedDict):
+    items: list[NasPhoto]
+    next: int | None
+
+
+class SensitiveStatus(TypedDict):
+    on: bool
+    nas_checked: int
+    nas_total: int
+    nas_flagged: int
+    immich_checked: int
+    immich_flagged: int
+
+
+# ---------------------------------------------------------------- the search box's suggestions
+class SuggestFolder(TypedDict):
+    path: str
+    n: int
+
+
+class Suggestions(TypedDict):
+    files: list["Item"]
+    folders: list[SuggestFolder]
+    categories: list[str]
+    senders: list[str]
+
+
+# ---------------------------------------------------------------- interface options (prefs.py)
+class Prefs(TypedDict):
+    prefs: dict[str, Any]
+    defaults: dict[str, Any]
+    locked: dict[str, Any]
+    name: NotRequired[str]
 
 
 class TestResult(TypedDict):
@@ -1085,6 +1134,14 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/apps"): Apps,
     ("GET", "/api/apps/{name}/logs"): AppLog,
     ("GET", "/api/import"): ImportState,
+    ("GET", "/api/photos/nas"): NasPhotos,
+    ("GET", "/api/sensitive"): SensitiveStatus,
+    ("GET", "/api/suggest"): Suggestions,
+    ("GET", "/api/prefs"): Prefs,
+    ("PUT", "/api/prefs"): Prefs,
+    ("DELETE", "/api/prefs"): Prefs,
+    ("GET", "/api/accounts/{uid}/prefs"): Prefs,
+    ("PUT", "/api/accounts/{uid}/prefs"): Prefs,
     ("GET", "/api/drives/{key}"): DriveDetail,
     ("POST", "/api/setup/test"): TestResult,
     ("GET", "/api/analytics"): Analytics,

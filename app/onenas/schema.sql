@@ -74,13 +74,13 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false
 -- New file types (RAW, 3D, design, …); rebuild 'kind' once if it predates them
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'kind'
-             AND generation_expression NOT LIKE '%.m4b%') THEN   -- marker: the newest list
+             AND generation_expression NOT LIKE '%.jxl%') THEN   -- marker: the newest list (0.17: AVIF, JPEG XL...)
     ALTER TABLE items DROP COLUMN kind;
   END IF;
 END $$;
 ALTER TABLE items ADD COLUMN IF NOT EXISTS kind TEXT GENERATED ALWAYS AS (
     CASE
-      WHEN ext IN ('.jpg','.jpeg','.png','.heic','.heif','.gif','.webp','.tif','.tiff','.bmp','.svg','.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr') THEN 'image'
+      WHEN ext IN ('.jpg','.jpeg','.jpe','.jfif','.png','.apng','.heic','.heif','.hif','.heics','.avif','.avifs','.jxl','.gif','.webp','.tif','.tiff','.bmp','.dib','.ico','.tga','.qoi','.jp2','.j2k','.svg','.arw','.srf','.sr2','.cr3','.cr2','.crw','.nef','.nrw','.raf','.orf','.ori','.rw2','.raw','.pef','.ptx','.rwl','.dng','.srw','.3fr','.fff','.iiq','.mos','.mef','.x3f','.dcr','.kdc','.dcs','.mrw','.erf','.gpr') THEN 'image'
       WHEN ext IN ('.mp4','.mov','.m4v','.mkv','.avi','.wmv','.webm','.mts','.m2ts','.3gp','.3g2','.mpg','.mpeg','.mpe','.m1v','.m2v','.mpv','.flv','.f4v','.vob','.ogv','.ogm','.mxf','.asf','.divx','.xvid','.dv','.rm','.rmvb','.qt','.mod','.tod','.wtv','.insv','.lrv','.360','.hevc','.h264','.y4m','.avchd') THEN 'video'
       WHEN ext IN ('.mp3','.m4a','.m4b','.flac','.wav','.aac','.ogg','.opus','.wma','.aiff','.alac') THEN 'audio'
       WHEN ext IN ('.3mf','.stl','.obj','.step','.stp','.gcode','.bgcode') THEN 'model3d'
@@ -449,4 +449,24 @@ CREATE TABLE IF NOT EXISTS drive_history (
     wear          INTEGER,
     written       BIGINT,                  -- bytes written over its life
     PRIMARY KEY (key, day)
+);
+
+-- 0.17: each account's interface options (prefs.py); who = owner, user:<id>, or lock:user:<id>
+-- for what the owner locked on another account
+CREATE TABLE IF NOT EXISTS ui_prefs (
+    who        TEXT PRIMARY KEY,
+    prefs      JSONB NOT NULL DEFAULT '{}',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 0.17: photos and videos with nudity or sexual content (sensitive.py). NULL: not checked yet.
+-- sensitive_by: ai, or you (marked by hand, which the AI never overrides)
+ALTER TABLE items ADD COLUMN IF NOT EXISTS sensitive BOOLEAN;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS sensitive_by TEXT;
+CREATE INDEX IF NOT EXISTS items_sensitive_idx ON items (id) WHERE sensitive;
+CREATE TABLE IF NOT EXISTS immich_sensitive (
+    asset_id   TEXT PRIMARY KEY,
+    sensitive  BOOLEAN NOT NULL,
+    by         TEXT NOT NULL DEFAULT 'ai',      -- ai, or you
+    at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );

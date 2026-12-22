@@ -1,8 +1,9 @@
 // Apps: the Docker containers on the NAS (OneNAS's own, Immich, Tailscale...), whether each is
 // running and healthy, its CPU and memory, whether a newer image is out, a restart button and its log.
 import type { Actions, App, AppLog, Apps } from "./types";
-import { $, $maybe, api, esc, guard, icon, toast } from "./dom";
+import { $, $maybe, api, esc, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
 import { S, view } from "./state";
+import { pref } from "./prefs";
 
 const ago = (s: number | null) => s == null ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`;
 
@@ -27,8 +28,12 @@ function row(a: App) {
 
 export async function viewApps() {
   const d = S.apps = await api<Apps>("/api/apps");
+  const pins = pref("apps.pins").map(x => x.toLowerCase());
+  const pinned = (a: App) => pins.includes(a.name.toLowerCase()) || pins.includes((a.service || "").toLowerCase());
+  const list = d.apps.filter(a => !(pref("apps.hide_stopped") && a.state !== "running" && !d.problems.includes(a.name)) && !(pref("apps.hide_onenas") && a.built_here && /onenas/i.test(a.project + a.name)));
   const groups = new Map<string, App[]>();
-  for (const a of d.apps) { const g = a.project || "Other"; groups.set(g, [...(groups.get(g) ?? []), a]); }
+  if (list.some(pinned)) groups.set("Pinned", list.filter(pinned));
+  for (const a of list.filter(a => !pinned(a))) { const g = pref("apps.group") ? a.project || "Other" : "All apps"; groups.set(g, [...(groups.get(g) ?? []), a]); }
   const head = '<thead><tr><th>App</th><th>State</th><th>Up for</th><th>CPU</th><th>Memory</th><th>Ports</th><th></th></tr></thead>';
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Apps</h2><span class="muted small">${d.apps.length} containers on this NAS</span>
       <button class="sm right" data-act="appsRefresh">${icon("history")}Refresh</button></div>
@@ -38,7 +43,7 @@ export async function viewApps() {
     ${[...groups].map(([g, list]) => `<div class="card"><b>${esc(g)}</b><div class="tablewrap"><table class="apps">${head}<tbody>${list.map(row).join("")}</tbody></table></div></div>`).join("")}
     ${!d.apps.length && d.online ? '<div class="empty">No containers reported yet. Give it a minute.</div>' : ""}
     <div id="applog"></div>
-    <p class="muted small">${d.checked ? `Read ${new Date(d.checked).toLocaleString()}. ` : ""}${d.updates_checked ? `Image updates checked ${new Date(d.updates_checked).toLocaleDateString()}. ` : ""}Refreshed every minute; newer images are looked up once a day. Images built on this NAS (like OneNAS's) aren't checked.</p>`;
+    <p class="muted small">${d.checked ? `Read ${fmtDateTime(d.checked)}. ` : ""}${d.updates_checked ? `Image updates checked ${fmtDate(d.updates_checked)}. ` : ""}Refreshed every minute; newer images are looked up once a day. Images built on this NAS (like OneNAS's) aren't checked.</p>`;
 }
 
 export const actions: Actions = {

@@ -1,6 +1,7 @@
 import type { Actions, TrashEntry } from "./types";
 import { $$, api, esc, fmtBytes, fmtDate, guard, icon, need, toast } from "./dom";
 import { meRole } from "./router";
+import { pref } from "./prefs";
 import { S, view } from "./state";
 
 export async function viewTrash() {
@@ -25,6 +26,6 @@ export const actions = {
   trRestoreSel: () => guard(async () => { const r = await api<{ paths: string[]; restored: number }>("/api/trash/restore", { method: "POST", body: { paths: trPaths() } }); toast(`Put back ${r.restored}`); viewTrash(); }),
   trDelSel: () => guard(async () => { const n = S.trashSel.size; if (!confirm(`Delete ${n} item${n === 1 ? "" : "s"} for good? This can't be undone.`)) return;
     const r = await api<{ deleted: number; bytes: number }>("/api/trash/delete", { method: "POST", body: { paths: trPaths() } }); toast(`Deleted ${r.deleted} (${fmtBytes(r.bytes)})`); viewTrash(); }),
-  trEmpty: () => guard(async () => { if (!confirm(`Empty the Trash? Everything in it (${S.trash.length} item${S.trash.length === 1 ? "" : "s"}) is deleted for good. This can't be undone.`)) return;
+  trEmpty: () => guard(async () => { if (pref("trash.confirm") && !confirm(`Empty the Trash? Everything in it (${S.trash.length} item${S.trash.length === 1 ? "" : "s"}) is deleted for good. This can't be undone.`)) return;
     const r = await api<{ deleted: number; bytes: number }>("/api/trash/delete", { method: "POST", body: { all: true } }); toast(`Emptied: ${fmtBytes(r.bytes)} freed`); viewTrash(); }),
 } satisfies Actions;

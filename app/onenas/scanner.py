@@ -58,6 +58,23 @@ ON CONFLICT (path) DO UPDATE SET
 """
 
 
+NEW_IMAGES_017 = (".avif", ".avifs", ".jxl", ".jfif", ".jpe", ".apng", ".hif", ".heics", ".dib", ".ico", ".tga", ".qoi", ".jp2", ".j2k")
+
+
+def reread_new_images(conn):
+    """Once (0.17): pictures in formats OneNAS used to file as "other" (AVIF, JPEG XL...) are read
+    again as photos, so they get their date, place, thumbnail and a proper description."""
+    from . import db
+    if db.get_state(conn, "reread_images_017"):
+        return 0
+    n = conn.execute("UPDATE items SET status = 'new', summary = NULL, tags = '{}', category = NULL WHERE lower(ext) = ANY(%s) AND NOT locked",
+                     (list(NEW_IMAGES_017),)).rowcount
+    db.set_state(conn, "reread_images_017", "1")
+    if n:
+        log.info("reading %d pictures again in formats newly treated as images", n)
+    return n
+
+
 def forget_excluded(conn):
     """Drop what's indexed inside folders now left out (Settings → Drives & folders). Not counted as
     deletions in What changed: the files are still there."""

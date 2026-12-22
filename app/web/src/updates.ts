@@ -1,6 +1,6 @@
 import type { UpdateState } from "./state";
 import type { Actions } from "./types";
-import { $, api, esc, guard, toast } from "./dom";
+import { $, api, esc, fmtDateTime, guard, toast } from "./dom";
 import { parseHash } from "./router";
 import { V, wzPart } from "./settings";
 import { S } from "./state";
@@ -23,7 +23,7 @@ export function updatesHTML() {
   return `<div class="row wrap"><div class="grow"><div class="muted small">Installed</div><div class="stat-v">v${esc(u.current || "")}</div></div>
       <div class="grow"><div class="muted small">Latest on GitHub</div><div class="stat-v">${u.latest ? esc(u.latest) : "–"}</div></div>
       <button data-act="updCheck">Check now</button></div>
-    <div class="small muted" style="margin:6px 0 10px">${u.checked ? "Checked " + new Date(u.checked).toLocaleString() : "Not checked yet"}${u.error ? ` · <span class="err">${esc(u.error)}</span>` : ""}</div>
+    <div class="small muted" style="margin:6px 0 10px">${u.checked ? "Checked " + fmtDateTime(u.checked) : "Not checked yet"}${u.error ? ` · <span class="err">${esc(u.error)}</span>` : ""}</div>
     ${busy || st.state ? `<div id="updStatus">${updStatusHTML(u, false)}</div>` : ""}
     ${u.available && !busy ? `<div class="card" style="background:var(--soft);border-color:var(--accent)"><div class="row wrap"><b class="grow">${esc(u.latest)} is available</b>
         <button class="primary" data-act="updApply" ${u.updater_online ? "" : "disabled"}>Update now</button></div>
