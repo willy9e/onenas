@@ -577,6 +577,139 @@ class DriveHealth(TypedDict):
     note: NotRequired[str | None]
 
 
+# ---------------------------------------------------------------- storage: drives, pools, volumes
+class StorageDisk(TypedDict):
+    name: str
+    model: str
+    serial: str
+    size: int | None
+    kind: str
+    usb: bool
+    pools: list[str]
+    volumes: list[str]
+
+
+class StorageVolume(TypedDict):
+    path: str
+    fstype: str
+    device: str
+    label: str
+    total: int | None
+    free: int | None
+    disks: list[str]
+    removable: bool
+    indexed: Literal["main", "inside", "added", "no"]
+    how: str
+    name: str
+    rel: str | None
+
+
+class PoolDrive(TypedDict):
+    device: str
+    disk: str
+    state: str
+
+
+class StoragePool(TypedDict):
+    name: str
+    kind: Literal["mdadm", "btrfs", "zfs"]
+    level: str
+    state: str                      # healthy, degraded, rebuilding, checking, inactive, failed...
+    drives: list[PoolDrive]
+    want: int | None
+    have: int | None
+    map: str
+    action: str | None
+    progress: float | None
+    finish_min: float | None
+    size: int | None
+    volumes: list[str]
+    errors: int | None
+
+
+class DriveChoice(TypedDict):
+    path: str
+    name: str
+
+
+class Storage(TypedDict):
+    checked: str | None
+    available: bool
+    disks: list[StorageDisk]
+    volumes: list[StorageVolume]
+    pools: list[StoragePool]
+    lvm: list[str]
+    main: str
+    drives: list[DriveChoice]
+    pending: bool
+    offline: list[str]
+    exclude_folders: list[str]
+    updater: bool
+
+
+# ---------------------------------------------------------------- Apps (Docker containers)
+class App(TypedDict):
+    name: str
+    image: str
+    state: str
+    health: str | None
+    up_since: str | None
+    up_seconds: int | None
+    restarts: int
+    exit_code: int | None
+    project: str
+    service: str
+    ports: list[str]
+    cpu: float | None
+    mem: str | None
+    mem_pct: float | None
+    update: bool | None
+    built_here: bool
+    can_restart: bool
+
+
+class Apps(TypedDict):
+    online: bool
+    apps: list[App]
+    checked: str | None
+    updates_checked: str | None
+    problems: list[str]
+    updates: list[str]
+
+
+class AppLog(TypedDict):
+    ready: bool
+    text: str
+    at: str | None
+
+
+# ---------------------------------------------------------------- import a Google Takeout or iCloud export
+class ImportCandidate(TypedDict):
+    path: str
+    size: int | None
+    folder: bool
+
+
+class ImportStatus(TypedDict):
+    state: Literal["running", "done", "failed", "cancelled"]
+    sources: list[str]
+    done: int
+    total: int
+    imported: int
+    duplicates: int
+    dated: int
+    bytes: int
+    errors: list[str]
+    folders: list[str]
+    message: str
+    at: str
+
+
+class ImportState(TypedDict):
+    candidates: list[ImportCandidate]
+    status: ImportStatus | None
+
+
 class TestResult(TypedDict):
     """What a "Test connection" button gets back."""
     ok: bool
@@ -948,6 +1081,10 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/intake"): Intake,
     ("GET", "/api/backups"): Backups,
     ("GET", "/api/drives"): DriveHealth,
+    ("GET", "/api/storage"): Storage,
+    ("GET", "/api/apps"): Apps,
+    ("GET", "/api/apps/{name}/logs"): AppLog,
+    ("GET", "/api/import"): ImportState,
     ("GET", "/api/drives/{key}"): DriveDetail,
     ("POST", "/api/setup/test"): TestResult,
     ("GET", "/api/analytics"): Analytics,

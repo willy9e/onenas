@@ -18,8 +18,79 @@ status() { jq -n --arg s "$1" --arg t "${TAG:-}" --arg m "$2" --arg at "$(date -
 log() { echo "$(date -u +%FT%TZ) $*" >> "$ST/update.log"; }
 rebuild() { cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } && docker compose up -d --build --no-deps web worker intake backup health >> "$ST/update.log" 2>&1; }
 
+# Apps (the Status → Apps page): every container on this Docker, its state and resource use, every
+# minute; whether a newer image is published, daily. Nothing secret is written (no environment).
+# /state/apps-request.json asks to restart a container or save its recent log.
+apps_at=0; images_at=0
+apps() {
+  mkdir -p "$ST/apps"
+  docker ps -aq | xargs -r docker inspect --format \
+    '{"name":{{json .Name}},"image":{{json .Config.Image}},"image_id":{{json .Image}},"state":{{json .State.Status}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},"started":{{json .State.StartedAt}},"restarts":{{.RestartCount}},"exit_code":{{.State.ExitCode}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"ports":{{json .NetworkSettings.Ports}}}' \
+    > "$ST/apps/containers.tmp" 2>/dev/null && mv "$ST/apps/containers.tmp" "$ST/apps/containers.jsonl"
+  docker stats --no-stream --format '{{json .}}' > "$ST/apps/stats.tmp" 2>/dev/null && mv "$ST/apps/stats.tmp" "$ST/apps/stats.jsonl"
+  docker image inspect $(docker ps -a --format '{{.Image}}' | sort -u) --format '{"tags":{{json .RepoTags}},"id":{{json .Id}},"digests":{{json .RepoDigests}},"created":{{json .Created}}}' \
+    > "$ST/apps/images.tmp" 2>/dev/null && mv "$ST/apps/images.tmp" "$ST/apps/images.jsonl"
+  date -u +%FT%TZ > "$ST/apps/checked"
+}
+newest() {   # the digest each image's tag points to now, at its registry
+  : > "$ST/apps/remote.tmp"
+  for ref in $(docker ps -a --format '{{.Image}}' | sort -u); do
+    case "$ref" in sha256:*|*onenas*) continue ;; esac               # built here, not pulled
+    d=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>/dev/null) || continue
+    [ -n "$d" ] && jq -nc --arg r "$ref" --argjson d "$d" '{ref:$r, digest:$d}' >> "$ST/apps/remote.tmp"
+  done
+  mv "$ST/apps/remote.tmp" "$ST/apps/remote.jsonl"; date -u +%FT%TZ > "$ST/apps/remote-checked"
+}
+app_request() {
+  REQ=$(cat "$ST/apps-request.json"); rm -f "$ST/apps-request.json"
+  act=$(echo "$REQ" | jq -r '.action // empty'); name=$(echo "$REQ" | jq -r '.name // empty')
+  case "$name" in ''|*[!A-Za-z0-9_.-]*) return ;; esac
+  docker ps -a --format '{{.Names}}' | grep -qx "$name" || return
+  case "$act" in
+    restart) case "$name" in *updater*) return ;; esac              # never itself
+             docker restart "$name" > /dev/null 2>&1; apps ;;
+    logs) mkdir -p "$ST/apps/logs"; docker logs --tail 300 --timestamps "$name" > "$ST/apps/logs/$name.tmp" 2>&1
+          mv "$ST/apps/logs/$name.tmp" "$ST/apps/logs/$name.txt" ;;
+  esac
+}
+
 ONCE=${ONCE:-}
+# Drives (Settings → Drives & folders): the volumes besides the main folder that OneNAS indexes, each
+# mounted at /data/<name> in web, worker (read-only) and intake. The web page leaves the list in
+# /state/drives.json; this writes it as state/drives.compose.yml (which upgrade-env.sh adds to
+# COMPOSE_FILE) and restarts those three. Paths are checked again here: only absolute paths that
+# aren't system folders, and folder names without slashes. A drive that's unplugged shows up as an
+# empty folder (so OneNAS still starts), and the scanner keeps its files in the index until it's back.
+drives_apply() {
+  rm -f "$ST/drives-request"
+  [ -f "$ST/drives.json" ] || return 0
+  log "applying drives"
+  jq '[.drives[] | select((.path | type == "string") and (.name | type == "string")
+        and (.path | test("^/[A-Za-z0-9/ ._@-]+$")) and (.path | test("(^|/)\\.\\.(/|$)") | not)
+        and (.path | test("^/(proc|sys|dev|run|boot|etc|usr|bin|sbin|lib|lib64|var/lib/docker|root)(/|$)") | not)
+        and (.name | test("^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$")))] as $d
+      | {services: (["web", "worker", "intake"] | map(. as $s | {key: $s, value: {volumes: [$d[] |
+          {type: "bind", source: .path, target: ("/data/" + .name), read_only: ($s == "worker")}]}})
+          | from_entries)}' "$ST/drives.json" > "$ST/drives.compose.yml.tmp" \
+    || { echo "The list of drives couldn't be read" > "$ST/drives-error"; return 0; }
+  mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml"
+  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } \
+        && docker compose up -d --no-deps web worker intake >> "$ST/update.log" 2>&1); then
+    jq -r '.digest // ""' "$ST/drives.json" > "$ST/drives-applied"; rm -f "$ST/drives-error"
+    log "drives applied"
+  else
+    tail -5 "$ST/update.log" > "$ST/drives-error"
+  fi
+}
+
 while true; do
+  now=$(date -u +%s)
+  if [ -S /var/run/docker.sock ]; then
+    [ -f "$ST/apps-request.json" ] && app_request
+    [ -f "$ST/drives-request" ] && drives_apply
+    if [ $((now - apps_at)) -ge 60 ] || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
+    if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
+  fi
   date -u +%s > "$ST/updater-alive"
   if [ -f "$ST/update-request.json" ]; then
     REQ=$(cat "$ST/update-request.json"); rm -f "$ST/update-request.json"

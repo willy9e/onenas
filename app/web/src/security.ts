@@ -6,6 +6,7 @@ import { $, $maybe, api, errText, esc, fmtDate, guard, icon, need, toast } from 
 import { go, meRole, parseHash, renderNav } from "./router";
 import { V, WZ, viewSettings, wzCollect } from "./settings";
 import { S, view } from "./state";
+import { saveDrivesIfChanged } from "./storage";
 
 export const ACT_KINDS: [kinds: string, label: string][] = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
   ["download", "Files opened"], ["move", "Moves"], ["delete", "Deletions"], ["settings", "Settings"], ["system", "Updates & backups"]];
@@ -226,6 +227,7 @@ export const actions = {
     if (p1 && p1 !== p2) throw new Error("The new passwords don't match");
     if (p1 && !p0) throw new Error("Enter your current password to change it");
     if (Object.keys(vals).length) S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals });
+    await saveDrivesIfChanged();
     if (p1) { await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } }); ["#pw0", "#pw1", "#pw2"].forEach(k => { $<HTMLInputElement>(k).value = ""; }); toast("Password changed. Other browsers are signed out.", 4000); }
     S.cfg = await api("/api/config"); renderNav(parseHash().route);
     toast("Saved");

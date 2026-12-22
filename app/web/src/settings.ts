@@ -14,6 +14,7 @@ import { extrasHTML, loadExtrasList } from "./extras-page";
 import { offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
 import { pollUpdate, updatesHTML } from "./updates";
+import { drivesHTML, loadStorage } from "./storage";
 
 // One line under each page's title in Settings
 export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "The local AI that reads, tags and files your documents.",
@@ -22,10 +23,10 @@ export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should kn
   connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
   appearance: "Make OneNAS yours. Changes apply right away on this browser.", extras: "Pages for particular jobs, like rentals or taxes. Add only what you'll use; you can change this any time in Add-ons, in the menu.", updates: "New versions of OneNAS, and how often to look for them." };
 
-export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["ai", "AI"], ["extras", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
+export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["drives", "Drives & folders"], ["ai", "AI"], ["extras", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
-export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
+export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["drives", "Drives & folders", ["drives"]], ["appearance", "Appearance", ["appearance"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
   ["people", "People & sharing", ["accounts", "homes", "links"]],
@@ -40,6 +41,8 @@ export const GROUP_SUB: Record<string, string> = { general: "About you and your 
 
 export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"]]);
 
+SET_SUB["drives"] = "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.";
+GROUP_SUB["drives"] = SET_SUB["drives"];
 SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
 SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
 
@@ -61,6 +64,7 @@ export async function viewSettings(params: Params, rest?: string) {
   S.step = rest || "welcome";
   if (S.step === "updates") S.upd = await api<UpdateState>("/api/updates");
   if (S.step === "extras") await loadExtrasList();
+  if (S.step === "drives") await loadStorage();
   if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api<ConnectionsState>("/api/connections");
   const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
   const i = Math.max(0, steps.findIndex(s => s[0] === S.step));
@@ -96,6 +100,7 @@ export async function viewSettingsGroup(rest?: string) {
   S.step = gk; S.wizard = false;
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
   if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
+  if (parts.includes("drives")) loads.push(loadStorage());
   if (parts.some(p => ["alerts", "connect", "cloud"].includes(p))) loads.push(api<ConnectionsState>("/api/connections").then(v => { S.conn = v; }));
   if (parts.includes("myrules")) loads.push(api<Rule[]>("/api/rules").then(v => { S.rulesList = v; }).catch(() => { S.rulesList = []; }));
   if (parts.includes("twofa")) loads.push(api<SecurityState>("/api/security").then(v => { S.sec = v; }));
@@ -136,6 +141,7 @@ export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", 
 }
 
 export const WZ: Record<string, () => string> = {
+  drives: () => drivesHTML(),
   welcome: () => `<h3 style="margin-top:0">About your files</h3>
     <div class="field"><label>Describe yourself and what's on this NAS. The AI uses this to file things the way you think.</label>
       <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
@@ -163,8 +169,8 @@ export const WZ: Record<string, () => string> = {
   organize: () => `<div class="field"><label>Categories the AI can use (one per line)</label><textarea data-k="categories" data-list="lines" rows="8">${esc((V("categories") || []).join("\n"))}</textarea></div>
     <div class="field"><label>Only suggest moves when the AI is at least <b id="confv">${Math.round(V("suggest_min_confidence") * 100)}%</b> sure</label>
       <input type="range" min="0.5" max="0.98" step="0.01" data-k="suggest_min_confidence" data-num="1" value="${V("suggest_min_confidence")}" oninput="document.getElementById('confv').textContent=Math.round(this.value*100)+'%'"></div>
-    <div class="field"><label>Skip these folders and files (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
-      ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to skip it:</div><div class="chips">${(S.st?.top_folders ?? []).map(f => `<button class="chip" data-act="addExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
+    <div class="field"><label>Skip files and folders with these names, wherever they are (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
+      <div class="small muted" style="margin-top:4px">To leave out one particular folder, or a whole drive, use <a href="#/settings/drives">Drives & folders</a>.</div></div>
     <p class="small muted" style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
     <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
       <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>

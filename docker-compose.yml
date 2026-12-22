@@ -111,6 +111,9 @@ services:
     build: ./health
     restart: unless-stopped
     privileged: true
+    # Sees the NAS's own process list only to read what's mounted where (/proc/1/mountinfo), for
+    # Settings → Drives & folders and the pools on Status.
+    pid: host
     network_mode: none
     environment:
       DRIVE_HEALTH: ${DRIVE_HEALTH:-on}

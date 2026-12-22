@@ -17,6 +17,7 @@ export interface SettingValues {
   categories: string[];
   suggest_min_confidence: number;
   exclude_patterns: string[];
+  exclude_folders: string[];
   scan_interval_min: number;
   extract_workers: number;
   github_token: SecretSetting;

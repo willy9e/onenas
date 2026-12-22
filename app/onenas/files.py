@@ -4,6 +4,7 @@ Nothing here deletes straight away: "delete" moves into _to_delete/<original pat
 duplicates and undone conversions already go. The Trash lists what's there, puts things back where
 they were, and empties itself after Trash days (Settings → Rules; 0 keeps everything). Emptying
 by hand asks first. Every move is recorded, so History can undo it too."""
+import errno
 import os
 import posixpath
 import shutil
@@ -21,6 +22,22 @@ TRASH = organize.QUARANTINE
 MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
 BAD_NAME = set('\\/:*?"<>|')
 
+
+
+def _mv(src: str, dst: str) -> None:
+    """Move, also between volumes (another drive indexed as a folder of its own)."""
+    try:
+        os.rename(src, dst)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        shutil.move(src, dst)
+
+
+def _not_drive(c, rel: str) -> None:
+    from . import storage
+    if any(d["name"] == rel for d in storage.configured(c)):
+        raise HTTPException(400, "That's a drive of its own. Change or remove it in Settings → Drives & folders")
 
 def _root():
     return os.path.realpath(config.DATA_ROOT)
@@ -105,6 +122,7 @@ def rename(request: Request, body: dict = Body(...)):
             final = posixpath.join(posixpath.dirname(rel), name)
             if os.path.exists(os.path.join(_root(), final)):
                 raise HTTPException(409, "There's already something with that name here")
+            _not_drive(c, rel)
             os.rename(full, os.path.join(_root(), final))
             _move_folder_rows(c, rel, final)
     activity.log("move", f"Renamed {rel} to {name}", request)
@@ -146,7 +164,8 @@ def move(request: Request, body: dict = Body(...)):
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)))
-                os.rename(full, dst)
+                _not_drive(c, rel)
+                _mv(full, dst)
                 _move_folder_rows(c, rel, os.path.relpath(dst, _root()))
                 done += 1
             except (HTTPException, OSError) as e:
@@ -182,7 +201,8 @@ def to_trash(request: Request, body: dict = Body(...)):
                     continue
                 dst = organize._unique(os.path.join(_root(), TRASH, rel))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                os.rename(full, dst)
+                _not_drive(c, rel)
+                _mv(full, dst)
                 like = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
                 c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
                 c.execute("DELETE FROM items WHERE path LIKE %s", (like,))
@@ -322,7 +342,7 @@ def restore(request: Request, body: dict = Body(...)):
             orig = organize.safe_rel(m["from_path"]) if m else rel[len(TRASH) + 1:]
             dst = organize._unique(os.path.join(_root(), orig))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            os.rename(full, dst)
+            _mv(full, dst)
             _drop_empty(full)
             c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
             back.append(os.path.relpath(dst, _root()))
