@@ -1,5 +1,5 @@
 {
-  "version": "0.14.0",
+  "version": "0.15.0",
   "extras": [
     {
       "id": "business",
@@ -7,7 +7,7 @@
       "icon": "briefcase",
       "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",
       "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
-      "sha256": "02ef7ae3112cc3a9d5d6a39fee217bc926a60bd5a238cb4abde5d0cbfb7d638c"
+      "sha256": "54081543753c1faf0cc4a91fce5817f2d84ac1dcdfb338e9c80766e77ba25465"
     },
     {
       "id": "family",
@@ -15,7 +15,7 @@
       "icon": "people",
       "summary": "Vaccines, school papers, IDs and medical documents for each person, with a one-page summary.",
       "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance. OneNAS suggests documents that mention them. IDs and passports with an end date show in Coming up, and each person has a printable one-page summary for a new doctor, school or trip.",
-      "sha256": "b2738f296c80b45417044406b99afec69458c70d8e95f52feb6f95a138f7eb49"
+      "sha256": "1c2e3e95fa58f31664366c45f6aefe2a454051a0dc70e5530c54e289fdecbb13"
     },
     {
       "id": "inventory",
@@ -23,7 +23,7 @@
       "icon": "box",
       "summary": "What you own, with receipts, photos and serial numbers, for an insurance claim.",
       "description": "List what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Warranties ending show in Coming up.",
-      "sha256": "00387d563625d7321c2e5a0b2525ae5c0f0377356334682716223c48e868ff30"
+      "sha256": "16ad8aed4f828bb38c24165929d9fa2b1e2ccb6b3d7edfe323e924c164e9dee4"
     },
     {
       "id": "recipes",
@@ -31,7 +31,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "ff158a0a6b1cc85fedd3fc45e6f7aa8aecce2eaf562ffe088b3e2aeccb4be6f5"
+      "sha256": "e08cd5c26786461d64d3714581cc68edf9aec55a62fbd0e52ee4852eecc67b81"
     },
     {
       "id": "rentals",
@@ -39,7 +39,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "c26614b3855b1448ea466f5a20e5a5da322d081f7a5158ad64fd7db1d73ac88c"
+      "sha256": "3a1aeb77a1844f6011f5f0ecffb3662b6312699ed6b7a0aa32f7066837d1d8dd"
     },
     {
       "id": "subscriptions",
@@ -47,7 +47,7 @@
       "icon": "repeat",
       "summary": "Recurring charges found in your bills and bank exports, with what they cost a year.",
       "description": "Finds what charges you again and again (streaming, software, memberships, insurance) from receipts and bills OneNAS has read, and from bank exports if you have the Rentals add-on. Shows each one's cost per month and per year, when the next charge is due, and when a price went up. Free trials that end soon and yearly renewals show in Coming up.",
-      "sha256": "9c53fb718c7dad40a852bfe269476ea2cb3f7094069940c1db390062325f5fa7"
+      "sha256": "fb65bb6e47c0cbd6c68b4ea09f87e0c977861cd517352c961f3069eada65ff04"
     },
     {
       "id": "taxes",
@@ -55,7 +55,7 @@
       "icon": "taxes",
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
-      "sha256": "55fb079da5950c7bd4648b45caeeb4189b6eb4cd159aee048ea6c296a45fbb12"
+      "sha256": "e86ee28da4eb0b272bdd4dffcc44e8f557e30601910ff60e5d3f8f42528c0b7e"
     },
     {
       "id": "vehicles",
@@ -63,7 +63,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "499a2747ec4f3cc424a8675c40a9cc7a0a1e02f754bc949ba76fd1773e619163"
+      "sha256": "188909faf5165c0804ca2c008eacbf5c1a1117d2e662c62ab45d12cf479d28b6"
     }
   ]
 }

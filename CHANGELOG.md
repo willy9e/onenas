@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-21
+
 ### New add-ons (Add-ons, in the menu)
 - Vehicles: registration, insurance and inspection dates, a service log filled from receipts that
   mention the car, mileage, spending by year, and reminders by miles or months.
