@@ -54,14 +54,14 @@ for k in range(6):
     pg.append(q)
 pg[0].save(f"{d}/long.pdf",save_all=True,append_images=pg[1:],resolution=200)
 import concurrent.futures as cf
-for t in ("t3","t3o","t4","t4o","t4o3"):
+for t in ("t4","t4o","t4o3","t3o","t3"):
     u=f"http://{t}:9998/rmeta/text"; h={"Accept":"application/json","X-Tika-PDFOcrStrategy":"auto"}; requests.put(u,data=b"warm",headers=h)
     for f,k,w in (("a.pdf",60,4),("long.pdf",1,1),("long.pdf",6,4)):
         s=time.time()
         def one(_):
             try: return requests.put(u,data=open(f"{d}/{f}","rb"),headers=h,timeout=600)
             except Exception as e:
-                r=requests.Response(); r.status_code=0; r._content=repr(e)[:80].encode(); return r
+                r=requests.Response(); r.status_code=599; r._content=repr(e)[:80].encode(); return r
         with cf.ThreadPoolExecutor(w) as e: rs=list(e.map(one,range(k)))
         print("SPEED",t,f,k,"files",w,"at once:",round(time.time()-s,1),"s",dict(collections.Counter(r.status_code for r in rs)),len(tx(rs[0].json())) if rs[0].ok else rs[0].text[:200],flush=True)
 
