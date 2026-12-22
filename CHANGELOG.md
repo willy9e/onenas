@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.18.1 - 2026-12-22
+
 ### Changed
 - The menu comes grouped: headings (Main, Library, Organize, System), and related pages share one
   item with tabs at the top: Browse (with Shared and Offline), Photos (Videos, Map, People, Albums),
