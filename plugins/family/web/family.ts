@@ -12,28 +12,32 @@ const v = (id: string) => ($maybe<HTMLInputElement>("#" + id)?.value ?? "").trim
 export async function viewFamily(params: Params, rest?: string) {
   if (rest) return viewPerson(Number(rest), params);
   const list = await api<Person[]>("/api/family");
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Family records</h2><button class="sm primary right" data-act="fmNew">${icon("plus")} Add a person</button></div>
-    <p class="muted small">IDs, medical papers, vaccines, school and insurance documents for each person, where they already are on the NAS. IDs with an end date show in Coming up. Each person has a page to print.</p>
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Family & pets</h2><span class="right row"><button class="sm primary" data-act="fmNew">${icon("plus")} Add a person</button><button class="sm" data-act="fmNewPet">${icon("paw")} Add a pet</button></span></div>
+    <p class="muted small">IDs, medical papers, vaccines, school and insurance documents for each person, and vaccines, vet visits and medicines for each pet, where they already are on the NAS. IDs that end and vaccines due show in Coming up. Each has a page to print, for a new doctor, a school, a trip or a pet sitter.</p>
     <div id="fmform"></div>
-    ${list.length ? `<div class="propgrid">${list.map(p => `<a class="card propcard" href="#/family/${p.id}"><div class="row">${icon("people")}<b class="grow">${esc(p.name)}</b></div>
+    ${list.length ? `<div class="propgrid">${list.map(p => `<a class="card propcard" href="#/family/${p.id}"><div class="row">${icon(p.kind === "pet" ? "paw" : "people")}<b class="grow">${esc(p.name)}</b>${p.species ? `<span class="muted small">${esc(p.species)}</span>` : ""}</div>
         <div class="propstats"><span><b>${p.records ?? 0}</b> records</span>${p.birthday ? `<span>born ${d(p.birthday)}</span>` : ""}${p.next_expiry ? `<span>next end <b>${d(p.next_expiry)}</b></span>` : ""}</div></a>`).join("")}</div>`
-      : `<div class="empty">No one yet. Add each person and OneNAS suggests the documents that mention them.</div>`}`;
+      : `<div class="empty">No one yet. Add each person (and pet) and OneNAS suggests the documents that mention them.</div>`}`;
 }
 
 function personForm(p: Partial<Person> = {}) {
-  return `<div class="card" style="padding:16px;margin-bottom:14px"><div class="grid2"><div class="field"><label>Name</label><input id="fpName" value="${esc(p.name ?? "")}"></div><div class="field"><label>Birthday</label><input id="fpBday" type="date" value="${p.birthday ?? ""}"></div>
+  const pet = p.kind === "pet";
+  return `<div class="card" style="padding:16px;margin-bottom:14px"><input type="hidden" id="fpKind" value="${pet ? "pet" : "person"}"><div class="grid2"><div class="field"><label>Name</label><input id="fpName" value="${esc(p.name ?? "")}"></div><div class="field"><label>${pet ? "Born (or adopted)" : "Birthday"}</label><input id="fpBday" type="date" value="${p.birthday ?? ""}"></div>
+      ${pet ? `<div class="field"><label>What kind (dog, cat…)</label><input id="fpSpecies" value="${esc(p.species ?? "")}"></div><div class="field"><label>Microchip number</label><input id="fpChip" value="${esc(p.chip ?? "")}"></div>
+      <div class="field"><label>Vet (name and phone)</label><input id="fpVet" value="${esc(p.vet ?? "")}"></div>` : ""}
       <div class="field"><label>Other names their documents use (comma separated)</label><input id="fpKw" value="${esc((p.keywords ?? []).join(", "))}"></div></div>
-    <div class="field"><label>Notes for the summary (allergies, blood type, doctors, medicines)</label><textarea id="fpNotes" rows="3">${esc(p.notes ?? "")}</textarea></div>
+    <div class="field"><label>${pet ? "Notes for the summary (food, medicines, allergies, habits, the sitter's instructions)" : "Notes for the summary (allergies, blood type, doctors, medicines)"}</label><textarea id="fpNotes" rows="3">${esc(p.notes ?? "")}</textarea></div>
     <div class="row"><button class="primary sm" data-act="fmSave" data-id="${p.id ?? ""}">Save</button><button class="sm" data-act="fmCancel">Cancel</button>${p.id ? `<button class="sm ghost right" data-act="fmDel" data-id="${p.id}">Remove</button>` : ""}</div></div>`;
 }
 
 export async function viewPerson(id: number, params: Params) {
   const p = F.page = await api<PersonPage>(`/api/family/${id}`), pr = p.person;
   const print = params.print === "1";
-  view().innerHTML = `<div class="toolbar noprint"><a href="#/family" class="small">‹ Family records</a></div>
-    <div class="toolbar"><h2 style="margin:0">${esc(pr.name)}</h2><span class="muted">${pr.birthday ? `born ${d(pr.birthday)}${p.age != null ? ` (${p.age})` : ""}` : ""}</span>
+  view().innerHTML = `<div class="toolbar noprint"><a href="#/family" class="small">‹ Family & pets</a></div>
+    <div class="toolbar"><h2 style="margin:0">${esc(pr.name)}</h2><span class="muted">${[pr.species, pr.birthday && `born ${d(pr.birthday)}${p.age != null ? ` (${p.age})` : ""}`].filter(Boolean).map(x => esc(x)).join(" · ")}</span>
       <span class="right row noprint"><button class="sm" data-act="fmEdit">Edit</button><button class="sm" data-act="fmPrint">${icon("download")} Print summary</button></span></div>
     <div id="fmform" class="noprint"></div>
+    ${pr.kind === "pet" && (pr.chip || pr.vet) ? `<div class="small" style="margin-bottom:8px">${pr.chip ? `Microchip <b>${esc(pr.chip)}</b>` : ""}${pr.chip && pr.vet ? " · " : ""}${pr.vet ? `Vet: ${esc(pr.vet)}` : ""}</div>` : ""}
     ${pr.notes ? `<div class="card note" style="white-space:pre-wrap;margin-bottom:12px">${esc(pr.notes)}</div>` : ""}
     ${p.groups.map(g => `<h3>${esc(g.label)}</h3><div class="tablewrap"><table class="small fmtable"><tr class="muted"><td>What</td><td>Date</td><td>Ends</td><td class="noprint"></td></tr>
       ${g.records.map(r => `<tr><td>${r.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${r.item_id}">${esc(r.title)}</a>` : esc(r.title)}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ""}</td><td>${d(r.on_date)}</td><td>${d(r.expires)}</td>
@@ -52,10 +56,12 @@ export const change = {
 
 export const actions = {
   fmNew: () => { $("#fmform").innerHTML = personForm(); $("#fpName").focus(); },
+  fmNewPet: () => { $("#fmform").innerHTML = personForm({ kind: "pet" }); $("#fpName").focus(); },
   fmEdit: () => { if (F.page) $("#fmform").innerHTML = personForm(F.page.person); },
   fmCancel: () => { $("#fmform").innerHTML = ""; },
   fmSave: el => guard(async () => {
-    const body = { name: v("fpName"), birthday: v("fpBday") || null, keywords: v("fpKw"), notes: ($("#fpNotes") as HTMLTextAreaElement).value };
+    const body = { name: v("fpName"), birthday: v("fpBday") || null, keywords: v("fpKw"), notes: ($("#fpNotes") as HTMLTextAreaElement).value,
+      kind: v("fpKind") || "person", species: v("fpSpecies"), chip: v("fpChip"), vet: v("fpVet") };
     const p = await api<Person>(el.dataset.id ? `/api/family/${el.dataset.id}` : "/api/family", { method: el.dataset.id ? "PUT" : "POST", body });
     toast("Saved"); go("family", {}, String(p.id));
   }),
@@ -73,8 +79,8 @@ export const actions = {
     await api(`/api/family/${F.page.person.id}/records`, { method: "POST", body: { item_id: s.item_id, kind: v(`fmk${i}`) } });
     el.closest(".it")?.remove(); toast("Added");
   }),
-  fmRecNew: () => { if (!F.page) return; $("#fmsug").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>What</label><input id="frTitle" placeholder="Flu shot"></div><div class="field"><label>Kind</label><select id="frKind">${F.page.kinds.map(k => `<option value="${k.kind}">${esc(k.label)}</option>`).join("")}</select></div>
-      <div class="field"><label>Date</label><input id="frDate" type="date"></div><div class="field"><label>Ends</label><input id="frEnds" type="date"></div></div><button class="primary sm" data-act="fmRecSave">Add</button>`; },
+  fmRecNew: () => { if (!F.page) return; $("#fmsug").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>What</label><input id="frTitle" placeholder="${F.page.person.kind === "pet" ? "Rabies vaccine" : "Flu shot"}"></div><div class="field"><label>Kind</label><select id="frKind">${F.page.kinds.map(k => `<option value="${k.kind}">${esc(k.label)}</option>`).join("")}</select></div>
+      <div class="field"><label>Date</label><input id="frDate" type="date"></div><div class="field"><label>Ends, or due again</label><input id="frEnds" type="date"></div></div><button class="primary sm" data-act="fmRecSave">Add</button>`; },
   fmRecSave: () => guard(async () => { if (!F.page) return; await api(`/api/family/${F.page.person.id}/records`, { method: "POST", body: { title: v("frTitle"), kind: v("frKind"), on_date: v("frDate") || null, expires: v("frEnds") || null } }); reload(); }),
   fmRecDel: el => guard(async () => { await api(`/api/family-records/${el.dataset.id}`, { method: "DELETE" }); reload(); }),
 } satisfies Actions;

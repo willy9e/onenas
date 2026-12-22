@@ -1,12 +1,13 @@
-// The Home inventory extra in the browser
+// The Household add-on (inventory and upkeep) in the browser
 import { register } from "@core/extras";
 import { actions, drawerButton, viewInventory } from "./inventory";
+import { actions as upkeepActions, viewUpkeep } from "./upkeep";
 
 register({
   id: "inventory",
-  nav: [["inventory", "Inventory", "box"]],
-  roles: { viewer: ["inventory"], editor: ["inventory"] },
-  pages: { inventory: viewInventory },
-  actions,
+  nav: [["inventory", "Household", "house"]],
+  roles: { viewer: ["inventory", "upkeep"], editor: ["inventory", "upkeep"] },
+  pages: { inventory: viewInventory, upkeep: viewUpkeep },
+  actions: { ...actions, ...upkeepActions },
   drawer: drawerButton,
 });

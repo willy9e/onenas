@@ -1,14 +1,14 @@
 {
   "id": "family",
   "version": "0.15.1",
-  "name": "Family records",
+  "name": "Family & pets",
   "icon": "people",
-  "summary": "Vaccines, school papers, IDs and medical documents for each person, with a one-page summary.",
-  "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance. OneNAS suggests documents that mention them. IDs and passports with an end date show in Coming up, and each person has a printable one-page summary for a new doctor, school or trip.",
+  "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
+  "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
   "files": {
-    "extra_family/__init__.py": "80c8f78ef577f8f9f1d2f7781db99fab14e8d9e2bcc5696a020b020808b63af8",
-    "extra_family/family.py": "e1c7aa775929d3e5e4e5129bdbdc92c5275b00aac4e5e2dc3f13821d79fd3eea",
-    "extra_family/schema.sql": "8e9aa6d524c917713401e35a1849eb1a5e660fde65e5d7f3cd603ef441a56885",
-    "web.js": "ba5d42b96c6c6626e3f5b6af8949ad41deb7da00b30ba707bfd23aae90251523"
+    "extra_family/__init__.py": "d99ed2fafb586c7241feb9ec96ea6af308e8281ba664b06cd189f0e59d706770",
+    "extra_family/family.py": "df73d1112fc998e335422dab35dc64ae2974ccb8c0768b0ad41cd4123e65497f",
+    "extra_family/schema.sql": "a6aca0b4fb3667058a7832d80934c33d82da2f8d3f2e7ef1bf1f10fb426c7292",
+    "web.js": "6d3cd8b0f6afa7f3364d3d58e3b5385013e49113ed20b1b5f8f85db9f9f70002"
   }
 }

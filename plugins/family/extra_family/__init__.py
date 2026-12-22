@@ -1,4 +1,4 @@
-"""Family records: each person's IDs, medical, vaccine, school and insurance documents, with a printable summary."""
+"""Family & pets: each person's IDs, medical, vaccine, school and insurance documents, and each pet's vet records, with a printable summary."""
 from pathlib import Path
 
 from onenas.extras import Extra

@@ -1,6 +1,8 @@
-"""Family records: for each person, their documents in five kinds (IDs, medical, vaccines, school,
+"""Family & pets: for each person, their documents in five kinds (IDs, medical, vaccines, school,
 insurance), suggested from documents that mention them, with dates; IDs that end show in Coming up;
-and a one-page summary to print for a new doctor, a school or a trip.
+and a one-page summary to print for a new doctor, a school or a trip. Pets have a page too, with
+their vaccines (each one's next due date in Coming up), vet visits, medicines, microchip and
+registration, and insurance; the summary is for a sitter, a kennel or a new vet.
 
 Kinds are guessed from what each document is (a passport is an ID, an immunization record is a
 vaccine) and can be changed. Nothing is moved: records point at documents where they are.
@@ -15,6 +17,14 @@ from onenas import accounts, activity, db
 from onenas.addon_kit import day, mentioning, text, words
 
 router = APIRouter()
+PET_KINDS = [
+    ("id", "Microchip and registration", r"microchip|registration|license tag|dog licen[cs]e|adoption|pedigree|akc|rabies tag"),
+    ("vaccine", "Vaccines", r"vaccin|rabies|distemper|dhpp|parvo|bordetella|lepto|fvrcp|felv|booster"),
+    ("vet", "Vet visits", r"\bvet\b|veterinar|animal hospital|exam|spay|neuter|dental|surgery|invoice"),
+    ("medicine", "Medicines", r"heartworm|flea|tick|medication|prescription|\brx\b|apoquel|nexgard|simparica|bravecto|heartgard"),
+    ("insurance", "Insurance", r"insurance|policy|trupanion|lemonade|healthy paws|nationwide|embrace"),
+    ("other", "Other", r"."),
+]
 KINDS = [
     ("id", "IDs and certificates", r"passport|driver'?s licen[cs]e|\bid card\b|identification|birth certificate|social security|green card|visa|state id|real id"),
     ("vaccine", "Vaccines", r"vaccin|immuni[sz]|shot record|booster|tdap|mmr|covid|flu shot"),
@@ -23,12 +33,16 @@ KINDS = [
     ("insurance", "Insurance", r"insurance|member id|policy|coverage|benefits|eob"),
     ("other", "Other", r"."),
 ]
-LABEL = {k: lbl for k, lbl, _ in KINDS}
+LABEL = {k: lbl for k, lbl, _ in KINDS + PET_KINDS}
 
 
-def kind_of(doc: dict) -> str:
+def kinds_for(p: dict) -> list[tuple[str, str, str]]:
+    return PET_KINDS if p.get("kind") == "pet" else KINDS
+
+
+def kind_of(doc: dict, pet: bool = False) -> str:
     hay = " ".join(str(doc.get(k) or "") for k in ("title", "name", "doc_type", "correspondent")).lower()
-    for k, _, rx in KINDS:
+    for k, _, rx in (PET_KINDS if pet else KINDS):
         if re.search(rx, hay):
             return k
     return "other"
@@ -57,6 +71,11 @@ def _clean(body: dict, new: bool) -> dict[str, Any]:
         v["keywords"] = words(body.get("keywords"))
     if "notes" in body:
         v["notes"] = text(body.get("notes"), 4000)
+    if new or "kind" in body:
+        v["kind"] = "pet" if body.get("kind") == "pet" else "person"
+    for k, n in (("species", 60), ("chip", 40), ("vet", 300)):
+        if k in body:
+            v[k] = text(body.get(k), n)
     return v
 
 
@@ -64,7 +83,8 @@ def _clean(body: dict, new: bool) -> dict[str, Any]:
 def people():
     with db.connect() as c:
         return c.execute("""SELECT p.*, count(r.id) AS records, min(r.expires) FILTER (WHERE r.expires >= current_date) AS next_expiry
-                            FROM family_people p LEFT JOIN family_records r ON r.person_id = p.id GROUP BY p.id ORDER BY p.birthday NULLS LAST, lower(p.name)""").fetchall()
+                            FROM family_people p LEFT JOIN family_records r ON r.person_id = p.id GROUP BY p.id
+                            ORDER BY p.kind = 'pet', p.birthday NULLS LAST, lower(p.name)""").fetchall()
 
 
 @router.post("/api/family")
@@ -106,8 +126,13 @@ def person_page(pid: int):
     with db.connect() as c:
         p = _person(c, pid)
         recs = _records(c, pid)
-    groups = [{"kind": k, "label": lbl, "records": [r for r in recs if r["kind"] == k]} for k, lbl, _ in KINDS]
-    return {"person": p, "groups": [g for g in groups if g["records"]], "kinds": [{"kind": k, "label": lbl} for k, lbl, _ in KINDS],
+    ks = kinds_for(p)
+    groups = [{"kind": k, "label": lbl, "records": [r for r in recs if r["kind"] == k]} for k, lbl, _ in ks]
+    known = {k for k, _, _ in ks}
+    odd = [r for r in recs if r["kind"] not in known]          # a record kept from before it became a pet (or the other way)
+    if odd:
+        groups.append({"kind": "other", "label": "Other", "records": odd})
+    return {"person": p, "groups": [g for g in groups if g["records"]], "kinds": [{"kind": k, "label": lbl} for k, lbl, _ in ks],
             "age": _age(p["birthday"])}
 
 
@@ -125,7 +150,7 @@ def find(pid: int):
         p = _person(c, pid)
         have = {r["item_id"] for r in c.execute("SELECT item_id FROM family_records WHERE person_id = %s AND item_id IS NOT NULL", (pid,))}
         docs = mentioning(c, _names(p), limit=200)
-    return [{"item_id": d["id"], "title": d["title"] or d["name"], "path": d["path"], "kind": kind_of(d), "on_date": d["doc_date"],
+    return [{"item_id": d["id"], "title": d["title"] or d["name"], "path": d["path"], "kind": kind_of(d, p["kind"] == "pet"), "on_date": d["doc_date"],
              "expires": d["expires"]} for d in docs if d["id"] not in have][:100]
 
 
@@ -182,12 +207,12 @@ def delete_record(rid: int):
 
 
 def coming_up(conn, days, past):
-    """IDs, passports and anything else in someone's records that ends."""
+    """IDs, passports and anything else in someone's records that ends; a vaccine's next dose."""
     out = []
-    for r in conn.execute("""SELECT r.*, p.name AS person, i.path FROM family_records r JOIN family_people p ON p.id = r.person_id
+    for r in conn.execute("""SELECT r.*, p.name AS person, p.kind AS pkind, i.path FROM family_records r JOIN family_people p ON p.id = r.person_id
                              LEFT JOIN items i ON i.id = r.item_id
                              WHERE r.expires BETWEEN current_date - %s::int AND current_date + %s::int""", (past, days)):
         lead = 180 if re.search(r"passport", r["title"], re.I) else 60 if r["kind"] == "id" else 30
         out.append({"id": None, "title": f"{r['person']}: {r['title']}", "name": r["title"], "expires": r["expires"], "source": "family",
-                    "what": r["kind"], "label": "Ends", "warn_days": lead, "path": r["path"] or "", "link": f"#/family/{r['person_id']}", "icon": "people"})
+                    "what": r["kind"], "label": "Due" if r["kind"] in ("vaccine", "medicine") else "Ends", "warn_days": lead, "path": r["path"] or "", "link": f"#/family/{r['person_id']}", "icon": "people"})
     return out

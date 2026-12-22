@@ -5,6 +5,37 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Drives & folders (Settings, and a step in the setup wizard): every volume on the NAS with its
+  size and drives; tick another volume (a second pool, a USB drive) to index it as a folder of its
+  own, and list folders to leave out. An unplugged drive keeps its files in the index.
+- RAID and storage pools: each mdadm array, btrfs and ZFS pool on Status, with its level, drives,
+  and whether it's healthy, degraded or rebuilding (with progress). A degraded pool sends an alert.
+- Import a Google Takeout or iCloud export (Browse → Import): photos filed by the date they were
+  taken, Drive files in their folders, nothing imported twice.
+- Apps: every Docker container on the NAS, its state, health, CPU, memory and ports, whether a
+  newer image is out, with restart and its recent log.
+
+### Add-ons
+- Home inventory is now **Household**, with **Upkeep**: jobs that come round again, how often, the
+  last time, who did it and what it cost, with the next time in Coming up.
+- Family records is now **Family & pets**: pets have pages too, with vaccines (due again in Coming
+  up), vet visits, medicines, microchip and insurance.
+- New: **Emergency binder** (who to call, where things are, accounts without passwords, the key
+  documents; print it or save it as a folder to share) and **Travel** (each trip's bookings found
+  on the NAS, and a passport check for each traveler).
+
+### Changed
+- Moving files in Browse works between volumes.
+- Settings → Rules → Organizing's "skip" list is for names anywhere; leaving out one folder moved to
+  Drives & folders.
+
+### To get it
+- Update in Settings → Updates. The pools and the list of volumes work right after. The Apps page and
+  indexing another volume need the updater's new image, which an in-app update can't swap for
+  itself: run `install.sh` once on the NAS after updating (or `docker compose up -d --build` in
+  OneNAS's folder).
+
 ## 0.15.1 - 2026-12-21
 
 ### New

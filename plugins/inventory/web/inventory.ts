@@ -6,6 +6,7 @@ import { money, thumbHTML } from "@core/items";
 import { closePreview } from "@core/preview";
 import { go } from "@core/router";
 import { view } from "@core/state";
+import { homeTabs } from "./upkeep";
 
 /** This page's own state */
 const S: { inv?: InventoryState; invDraft?: Partial<InventoryItem> | null; ivFiles: number[] } = { ivFiles: [] };
@@ -13,7 +14,7 @@ const S: { inv?: InventoryState; invDraft?: Partial<InventoryItem> | null; ivFil
 export async function viewInventory() {
   const d = await api<InventoryState>("/api/inventory"); S.inv = d;
   const byCat: Record<string, InventoryItem[]> = {}; d.items.forEach(i => (byCat[i.category || "Other"] ||= []).push(i));
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Home inventory</h2><span class="muted small">${d.items.length} item${d.items.length === 1 ? "" : "s"} · ${money(d.total)}</span>
+  view().innerHTML = `${homeTabs("inventory")}<div class="toolbar"><h2 style="margin:0">Inventory</h2><span class="muted small">${d.items.length} item${d.items.length === 1 ? "" : "s"} · ${money(d.total)}</span>
       <span class="right row"><button class="primary sm" data-act="invNew">${icon("plus")} Add</button>${d.items.length ? `<a class="btn sm" href="/api/inventory/export.csv" download>Spreadsheet</a><a class="btn sm" href="/api/inventory/claim.zip" download>${icon("download")} Claim pack</a>` : ""}</span></div>
     <p class="muted small">What you'd claim after a theft, fire or flood, with receipts, photos and serial numbers. The claim pack is a spreadsheet plus every linked file. Open a receipt and choose “Add to inventory” to fill one in from it.${d.missing_receipts ? ` <b>${d.missing_receipts} without a receipt or photo.</b>` : ""}</p>
     <div id="invform"></div>

@@ -1,0 +1,14 @@
+{
+  "id": "binder",
+  "version": "0.15.1",
+  "name": "Emergency binder",
+  "icon": "shield",
+  "summary": "What someone would need if something happened to you: who to call, where things are, and the key documents.",
+  "description": "Write down who to call, where things are kept, which accounts exist and where their sign-ins are kept (never the passwords themselves), insurance and wishes, and link the key documents: the will, policies, deeds, titles. It pulls in your family's records from Family & pets and what you own from Household, if you have them. Print it, or save it into an \u201cEmergency binder\u201d folder with copies of the documents, ready to share with someone you trust through a share link.",
+  "files": {
+    "extra_binder/__init__.py": "73c5d43cd6095137d29467ea67510fe15e8766656b56c639c19f0cab67697c2e",
+    "extra_binder/binder.py": "e932c30f813a08b0fd669112aca19eda324ed523fe42722bb4d5c460b071b97f",
+    "extra_binder/schema.sql": "b693e5c99a1d9b20f0117484a59a306630b52f2e3ded67011849e07977316a36",
+    "web.js": "3158a15399f124f2f27ccb73bb3973efd84f83ba45c761458561c1b64c669707"
+  }
+}

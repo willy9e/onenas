@@ -37,8 +37,8 @@ notification service.
 - **Updates from the web page**, eight themes with light and dark modes, and it works on a phone.
 
 **Add-ons** add pages for particular jobs, only if you want them (**Add-ons** in the menu, or
-during setup): Rentals, Taxes, Home inventory, Vehicles, Subscriptions, Small business, Family
-records and Recipes. See [Add-ons](#add-ons).
+during setup): Rentals, Taxes, Household, Vehicles, Subscriptions, Small business, Family & pets,
+Recipes, Emergency binder and Travel. See [Add-ons](#add-ons).
 
 ## What you need
 
@@ -229,24 +229,49 @@ called extras.)
 | --- | --- |
 | Rentals | A page for each property (documents by year, units and leases, rent received by month, income and expenses by Schedule E line), and **Bank**: your bank's exports (OFX, QFX, QBO or CSV) read, each transaction tagged to a property and line and paired with its receipt. Leases ending show in Coming up. |
 | Taxes | Each year's tax documents in one list and one zip for your accountant, with what came last year but not yet this year (and each rental's year, with Rentals). |
-| Home inventory | What you own, with receipts, photos and serial numbers, and a claim pack to download. Warranties ending show in Coming up. |
+| Household | **Inventory**: what you own, with receipts, photos and serial numbers, and a claim pack to download. **Upkeep**: the jobs that come round again (furnace filter, gutters, smoke alarms…), how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up. (Its id is still `inventory`.) |
 | Vehicles | Each car's registration, insurance and inspection dates, a service log (fill it from receipts that mention the car), mileage, spending by year, and reminders by miles or months. |
 | Subscriptions | Recurring charges found in receipts and bills (and bank exports, with Rentals): cost per month and year, next charge, price rises, what you mean to cancel, and free trials ending. |
 | Small business | Clients and the invoices you send (paid, unpaid, overdue), business mileage, expenses from the folders or tag you choose sorted by Schedule C line, and a spreadsheet for the year. |
-| Family records | Each person's IDs, medical, vaccine, school and insurance documents, suggested from documents that mention them; IDs ending in Coming up; a one-page summary to print. |
+| Family & pets | Each person's IDs, medical, vaccine, school and insurance documents, and each pet's vaccines, vet visits, medicines, microchip and insurance, suggested from documents that mention them; IDs ending and vaccines due again in Coming up; a one-page summary to print. |
 | Recipes | Recipes read from documents and photos (by their Ingredients and Directions headings), searchable by ingredient, with a week's meal plan and one shopping list. |
+| Emergency binder | Who to call, where things are, which accounts exist and where their sign-ins are kept (it refuses passwords), insurance, medical and wishes, with the key documents (it suggests wills, policies, deeds and titles). Pulls in Family & pets and Household when you have them. Print it, or save it into an `Emergency binder` folder, with copies of its documents, to share with a share link. |
+| Travel | Trips with their bookings, found among the confirmations, tickets and itineraries on the NAS, and a check that each traveler's passport is valid for 6 months after the trip (from Family & pets, or a passport document). Trips and passport problems show in Coming up. |
 
 An extra is downloaded from the same GitHub repository and version as OneNAS itself (the
 `UPDATE_REPO` in `.env`, at tag `v<version>`), and each file is checked against the SHA-256 in its
 list before it's used. It updates when OneNAS does. Removing one hides its pages and keeps what you
 entered, unless you choose to delete that too; your files are never touched. A NAS that was set up
 before extras existed gets the ones it already has data for (Rentals and Taxes if you have
-properties, Home inventory if you have items in it) the first time it starts after updating.
+properties, Household if you have items in its inventory) the first time it starts after updating.
 
 Each lives in `plugins/<id>`: its Python package (`extra_<id>`, with its routes, tables and the
 hooks it uses, such as dates for Coming up), its browser code (`web/`, built to `web.js`, which
 reaches the core's modules as `@core/...`), and `about.json`. After changing one, run
 `cd app/web && node build.mjs` and `python3 scripts/build_extras.py`; CI checks both are current.
+
+## Drives & folders
+
+Settings → **Drives & folders** (also a step in the setup wizard) lists every volume on the NAS
+with its size, how full it is and which drives it's on. The main folder (`NAS_ROOT` in `.env`) is
+always indexed; tick any other volume, such as a second pool or a USB drive, to index it too. It
+then appears in Browse as a folder of its own at the top, and moves between it and the rest work
+like any other. Applying that restarts OneNAS's containers once: the updater writes
+`state/drives.compose.yml`, which `COMPOSE_FILE` in `.env` adds to every `docker compose` in
+OneNAS's folder. A drive that's unplugged keeps its files in the index until it's back.
+
+The same page takes **folders to leave out**, from the top of the main folder or a drive
+(`Downloads`, `Backups/Old laptop`). Their files drop out of search and Browse at the next scan;
+nothing on disk changes. (To skip names wherever they are, like `node_modules`, use Settings →
+Rules → Organizing.)
+
+### RAID and storage pools
+
+OneNAS doesn't create or change RAID: your NAS's own storage manager does. It reads the layout the
+NAS's kernel keeps (mdadm's `/proc/mdstat`, btrfs in `/sys/fs/btrfs`, ZFS pool states, LVM) every
+few minutes, and shows each pool on Status and in Drives & folders: its RAID level, its drives,
+and whether it's healthy, checking, degraded or rebuilding (with progress and time left). A pool
+that degrades, rebuilds or stops sends an alert (Settings → Alerts → Disk).
 
 ## Drive health
 
@@ -254,7 +279,28 @@ The `health` service reads each drive's SMART data once an hour with `smartctl` 
 Status and on Home: model, temperature, age, wear and any reallocated or pending sectors. A drive
 that needs attention or is failing sends an alert (Settings → Alerts → Disk). It runs privileged so
 `smartctl` can reach the disks, and has no network. Most USB drives don't share SMART data and show
-as "no health data". To turn it off, set `DRIVE_HEALTH=off` in `.env`.
+as "no health data". To turn it off, set `DRIVE_HEALTH=off` in `.env`. The same service notes how
+the storage is laid out (for Drives & folders); for that it shares the NAS's process list
+(`pid: host`), only to read what's mounted where.
+
+## Import from Google or iCloud
+
+**Browse → Import** (or the command palette) unpacks a Google Takeout or an iCloud export that's on
+the NAS: the `.zip` or `.tgz` files, or a folder you unpacked them into. Photos and videos go to
+`Photos/Imported/Google` or `Photos/Imported/iCloud`, in a folder per year and month, dated when
+they were taken (from Google's `.json` beside each photo or iCloud's `Photo Details.csv`, then the
+photo's own EXIF). Google Drive and iCloud Drive keep their folders under `Imports/`, and other
+Google products go to `Imports/Google <product>`. Anything already on the NAS is skipped, so a
+second export or an album that repeats a photo adds nothing twice. The exports themselves stay
+where they are.
+
+## Apps
+
+**Apps** in the menu lists every Docker container on the NAS (OneNAS's own, Immich, Tailscale,
+Home Assistant…): running or stopped, healthy or not, how long it's been up and how often it
+restarted, its CPU and memory, its ports, and whether a newer image is published for its tag
+(checked once a day). You can restart one or read its recent log. The updater, which already has
+Docker's socket, reads all this; the web container still has none.
 
 To restore one (newest first, from OneNAS's folder on the NAS):
 
