@@ -5,6 +5,8 @@ import "./browse";
 import "./connections";
 import "./deadlines";
 import "./extras-page";
+import "./cleanup";
+import "./changes";
 import "./events";
 import "./home";
 import "./items";

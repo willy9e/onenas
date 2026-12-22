@@ -2,6 +2,9 @@ import type { Action, ActEl, Actions } from "./types";
 import { actions as itemsActions } from "./items";
 import { actions as safetyActions } from "./safety";
 import { actions as extrasPageActions } from "./extras-page";
+import { actions as cleanupActions } from "./cleanup";
+import { actions as offfilesActions } from "./offfiles";
+import { actions as changesActions, change as changesChange } from "./changes";
 import { actions as searchActions } from "./search";
 import { actions as browseActions } from "./browse";
 import { actions as trashActions } from "./trash";
@@ -93,6 +96,7 @@ document.addEventListener("change", e => {
   if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }
   if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
+  if (act === "chDays" || act === "chKind") changesChange[act](el);
   if (act) extraChange(act, el);
 });
 
@@ -111,8 +115,11 @@ document.addEventListener("keydown", e => {
 });
 
 // What this page's buttons and links do (see events.ts)
-export const A = {
-  ...itemsActions, ...safetyActions, ...extrasPageActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
+// Built on first use, not when this module loads: modules import each other in a circle (this one
+// imports every page, and some pages import it back), so at load time some pages' actions aren't
+// defined yet. By the first click, every module has finished loading.
+const build = () => ({
+  ...itemsActions, ...safetyActions, ...extrasPageActions, ...cleanupActions, ...changesActions, ...offfilesActions, ...searchActions, ...browseActions, ...trashActions, ...similarActions, ...photosActions, ...previewActions, ...reviewActions, ...statusActions, ...analyticsActions, ...askActions, ...homeActions, ...securityActions, ...scanActions, ...musicActions, ...deadlinesActions, ...settingsActions, ...connectionsActions, ...updatesActions, ...appearanceActions, ...renameActions, ...mainActions,
   closePv: () => closePreview(),
   // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
   copyText: el => {
@@ -131,4 +138,6 @@ export const A = {
     bg.onclick = e => { if (e.target === bg || tgtEl(e).closest("a[href]")) bg.remove(); };
     document.body.appendChild(bg);
   },
-} satisfies Actions;
+}) satisfies Actions;
+let built: ReturnType<typeof build> | null = null;
+export const A = new Proxy({}, { get: (_t, k) => (built ??= build())[k as keyof ReturnType<typeof build>] }) as ReturnType<typeof build>;

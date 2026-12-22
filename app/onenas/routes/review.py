@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from .. import config, db, organize, rules
+from .. import accounts, config, db, organize, rules
 from .common import conn
 
 router = APIRouter()
@@ -84,11 +84,11 @@ def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000),
             where, params = _group_filter(by, key, min_conf, extra)
         else:
             where, params = "s.status = %s", [status]
-        return c.execute(
+        return accounts.visible(c.execute(
             f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind, i.correspondent, i.doc_type
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where} ORDER BY s.confidence DESC, s.created_at DESC LIMIT %s""",
-            (*params, limit)).fetchall()
+            (*params, limit)).fetchall(), key="from_path")
 
 
 @router.get("/api/suggestions/groups")

@@ -412,3 +412,27 @@ CREATE TABLE IF NOT EXISTS file_versions (
     UNIQUE (item_id, hash)
 );
 CREATE INDEX IF NOT EXISTS file_versions_hash_idx ON file_versions (hash);
+
+-- 0.14: tidy names, file changes, photo text
+ALTER TABLE items ADD COLUMN IF NOT EXISTS tidy_checked BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS photo_text_checked BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS changed_at TIMESTAMPTZ;     -- when the scanner last saw its size or date change
+CREATE TABLE IF NOT EXISTS file_events (
+    id      BIGSERIAL PRIMARY KEY,
+    at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    kind    TEXT NOT NULL,                -- added, changed, deleted, moved
+    path    TEXT NOT NULL,
+    to_path TEXT,                         -- moved: where it went
+    size    BIGINT
+);
+CREATE INDEX IF NOT EXISTS file_events_at_idx ON file_events (at DESC);
+CREATE TABLE IF NOT EXISTS ask_actions (
+    id         BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    request    TEXT NOT NULL,
+    kind       TEXT NOT NULL,             -- move, tag, category
+    target     TEXT NOT NULL,
+    items      JSONB NOT NULL,            -- [{id, path, before}] what it changed, to undo
+    batch      TEXT,                      -- the moves' batch id
+    undone_at  TIMESTAMPTZ
+);

@@ -1,0 +1,79 @@
+"""Clean-up plan: what could go to free space, in one list: extra copies of the same file, the
+not-best of similar photos, big videos you haven't touched in years, installers, and leftover
+junk files. You tick what to clear; it goes to the Trash (nothing is deleted outright), where it
+waits for TRASH_DAYS days in case you want it back.
+"""
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Request
+
+from . import accounts, activity, analytics, config, db, files, organize, similar
+
+router = APIRouter()
+SHOW = 300
+JUNK_NAMES = (".DS_Store", "Thumbs.db", "desktop.ini", "ehthumbs.db", ".localized")
+COLS = "id, path, name, kind, ext, size, mtime"
+
+
+def _not_trash() -> str:
+    return f"path NOT LIKE '{files.TRASH}/%%' AND path NOT LIKE '\\_to\\_delete/%%'"
+
+
+def plan(conn) -> dict[str, Any]:
+    groups = []
+    nt = _not_trash()
+
+    def add(key, label, why, rows, kept=0):
+        rows = [r for r in rows if not config.in_library(r["path"])]
+        if rows:
+            groups.append({"key": key, "label": label, "why": why, "files": len(rows),
+                           "bytes": int(sum(r["size"] or 0 for r in rows)), "kept": kept, "items": rows[:SHOW]})
+    # Extra copies: keep the oldest-named copy (shortest path, then first seen) of each
+    dup = conn.execute(f"""SELECT {COLS} FROM (
+              SELECT *, row_number() OVER (PARTITION BY hash ORDER BY length(path), id) AS n, count(*) OVER (PARTITION BY hash) AS c
+              FROM items WHERE hash IS NOT NULL AND size > 0 AND {nt}) d WHERE c > 1 AND n > 1 ORDER BY size DESC""").fetchall()
+    add("duplicates", "Extra copies", "Files exactly the same as another; one copy of each is kept.", dup)
+    # Similar photos: all but the best of each group
+    sim_ids = [p["id"] for g in similar.groups(conn, limit=200)[0] for p in g["photos"] if p["id"] != g["best"]]
+    sim = conn.execute(f"SELECT {COLS} FROM items WHERE id = ANY(%s) ORDER BY size DESC", (sim_ids,)).fetchall() if sim_ids else []
+    add("similar", "Similar photos", "Near-identical shots (bursts, retakes); the sharpest of each is kept.", sim)
+    vids = conn.execute(f"""SELECT {COLS} FROM items WHERE kind = 'video' AND size > 500*1024*1024 AND mtime < now() - interval '2 years'
+                            AND {nt} ORDER BY size DESC""").fetchall()
+    add("old_videos", "Big videos not touched in 2 years", "Over 500 MB and unchanged for two years. Worth a look, not always worth keeping.", vids)
+    inst = conn.execute(f"""SELECT {COLS} FROM items WHERE lower(ext) = ANY(%s) AND mtime < now() - interval '90 days' AND {nt}
+                            ORDER BY size DESC""", (list(analytics.INSTALLER_EXT),)).fetchall()
+    add("installers", "Old installers and disk images", "Installers (.dmg, .exe, .iso, …) older than 90 days; you can download them again.", inst)
+    junk = conn.execute(f"SELECT {COLS} FROM items WHERE (name = ANY(%s) OR name LIKE '.\\_%%') AND {nt} ORDER BY size DESC",
+                        (list(JUNK_NAMES),)).fetchall()
+    add("junk", "Leftover system files", "Thumbs.db, .DS_Store and similar files computers leave behind.", junk)
+    trash = files.trash_entries(limit=5000)
+    return {"groups": groups, "bytes": sum(g["bytes"] for g in groups),
+            "trash": {"files": len(trash), "bytes": int(sum(t.get("bytes") or 0 for t in trash))}, "trash_days": config.TRASH_DAYS}
+
+
+@router.get("/api/cleanup")
+def get_plan():
+    with db.connect() as c:
+        return plan(c)
+
+
+@router.post("/api/cleanup/trash")
+def trash(request: Request, body: dict = Body(...)):
+    """{"ids": [...]}: those files to the Trash."""
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can clear space")
+    ids = [int(i) for i in (body.get("ids") or [])][:5000]
+    n, freed, errors = 0, 0, []
+    with db.connect() as c:
+        for i in ids:
+            r = c.execute("SELECT path, size FROM items WHERE id = %s", (i,)).fetchone()
+            if not r or config.in_library(r["path"]):
+                continue
+            try:
+                organize.quarantine(c, i)
+                n += 1
+                freed += r["size"] or 0
+            except organize.MoveError as e:
+                errors.append(f"{r['path']}: {e}")
+    activity.log("delete", f"Clean-up: moved {n} file{'s' if n != 1 else ''} to the Trash", request)
+    return {"trashed": n, "bytes": freed, "errors": errors[:20]}

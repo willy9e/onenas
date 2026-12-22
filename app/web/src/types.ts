@@ -1,3 +1,4 @@
+import type { AskAction, AskApplied } from "./api-types";
 import type { SettingValues } from "./settings-types";
 // Types the browser code shares. The shapes of the server's main replies come from
 // app/onenas/schemas.py (generated into api-types.ts, and checked against real replies in the
@@ -8,7 +9,7 @@ export type ISODate = string;           // "2026-12-21"
 export type ISOTime = string;           // "2026-12-21T15:03:00+00:00"
 
 
-export interface Me { name: string; role: "owner" | "viewer" | "editor"; folders: string[]; owner: boolean }
+export interface Me { name: string; role: "owner" | "viewer" | "editor"; folders: string[]; owner: boolean; home?: string | null }
 
 export interface Config {
   update_available?: boolean;
@@ -51,7 +52,7 @@ export interface Session { id: string; ip: string | null; agent: string | null; 
 export interface ActivityRow { id: number; at: ISOTime; kind: string; detail: string; ip: string | null; agent: string | null; who: string }
 export interface TrashEntry { path: string; from: string; folder: boolean; files?: number; bytes: number; at: ISOTime; empties?: ISOTime }
 export interface SimilarGroup { best: number; bytes_saved: number; photos: { id: number; path: string; name: string; sharp: number; px: number | null; size: number }[] }
-export interface ChatMsg { role: "user" | "assistant"; content: string; pending?: boolean; error?: string; sources?: { n: number; id: number; title: string; path: string; amount?: number | null; date?: string | null }[]; totals?: AskTotals }
+export interface ChatMsg { role: "user" | "assistant"; content: string; pending?: boolean; error?: string; action?: AskAction; request?: string; applied?: AskApplied; undone?: boolean; sources?: { n: number; id: number; title: string; path: string; amount?: number | null; date?: string | null }[]; totals?: AskTotals }
 export interface AskTotals { words: string[]; years: number[]; n: number; sum: number; by_year: Record<string, number>; capped: boolean; items: { id: number; title: string; amount: number; date: string | null; n?: number }[] }
 
 /** The element a click with data-act came from. Buttons, links, inputs and selects all arrive here, so

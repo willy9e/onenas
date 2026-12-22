@@ -1,0 +1,101 @@
+"""What changed: each scan records files added, changed (new size or date) and gone; moves and
+renames come from OneNAS's own move log. The page shows them by day and by folder, newest first.
+
+When a lot changes or disappears within an hour (MASS_CHANGE files), or files start getting names
+ransomware uses (.locked, .encrypted, "HOW_TO_DECRYPT"), you get an alert: that's how encrypting
+malware or a sync gone wrong looks, and the sooner you know the more your backups can save.
+"""
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Query
+
+from . import accounts, config, db
+
+log = logging.getLogger("onenas.changes")
+router = APIRouter()
+KEEP_DAYS = 90
+RANSOM = re.compile(r"\.(locked|encrypted|enc|crypt|crypted|crypto|locky|cerber|wncry|wcry|ryk|ransom|pay2key|djvu|lockbit)$|"
+                    r"(how[_ -]?to[_ -]?(decrypt|restore|recover)|readme[_ -]?(decrypt|restore|for[_ -]?decrypt)|decrypt[_ -]?instructions|restore[_ -]?files)",
+                    re.I)
+
+
+def record_scan(conn, start, gone) -> None:
+    """After a scan: what it added, changed and found gone."""
+    first = not db.get_state(conn, "changes_since")
+    if first:              # the very first scan (or the first since this came in) "adds" everything: not news
+        db.set_state(conn, "changes_since", start.isoformat())
+    else:
+        conn.execute("""INSERT INTO file_events (kind, path, size, at)
+                        SELECT 'added', path, size, coalesce(added_at, now()) FROM items WHERE seen_at = %s AND added_at >= %s""", (start, start))
+    conn.execute("""INSERT INTO file_events (kind, path, size, at)
+                    SELECT 'changed', path, size, changed_at FROM items WHERE seen_at = %s AND changed_at >= %s
+                      AND (added_at IS NULL OR added_at < %s)""", (start, start, start))
+    if gone:
+        with conn.cursor() as cur:
+            cur.executemany("INSERT INTO file_events (kind, path, size) VALUES ('deleted', %s, %s)", [(g["path"], g["size"]) for g in gone])
+    conn.execute("DELETE FROM file_events WHERE at < now() - %s * interval '1 day'", (KEEP_DAYS,))
+
+
+def watch(conn) -> str | None:
+    """The mass-change and ransomware-name alert (worker, after scans). Returns what it said."""
+    if not config.MASS_CHANGE:
+        return None
+    r = conn.execute("""SELECT count(*) FILTER (WHERE kind IN ('changed', 'deleted')) AS n,
+                               count(*) FILTER (WHERE kind = 'deleted') AS gone FROM file_events WHERE at > now() - interval '1 hour'""").fetchone()
+    odd = [x["path"] for x in conn.execute("""SELECT path FROM file_events WHERE at > now() - interval '1 hour' AND kind IN ('added', 'changed')
+                                              ORDER BY id DESC LIMIT 5000""") if RANSOM.search(x["path"])]
+    text = None
+    if len(odd) >= 5:
+        text = f"{len(odd)} files got names ransomware uses in the last hour (like {odd[0]}). Check that computer, and don't let your backups overwrite the good copies."
+    elif r["n"] >= config.MASS_CHANGE:
+        text = f"{r['n']} files changed or disappeared in the last hour ({r['gone']} gone). If you didn't do this, it could be ransomware or a sync gone wrong."
+    if not text:
+        return None
+    from . import notify
+    db.set_state(conn, "changes_alert", datetime.now(timezone.utc).isoformat(timespec="seconds") + " " + text)
+    if notify.enabled() and "disk" in config.NOTIFY_EVENTS and notify._once(conn, "changes:mass", 6):
+        notify.send("Lots of files changed at once", text, "#/changes", "disk", "high")
+    return text
+
+
+def _top(path: str, depth: int) -> str:
+    parts = path.split("/")[:-1]
+    return "/".join(parts[:depth]) or "(top level)"
+
+
+@router.get("/api/changes")
+def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", pattern="^(|added|changed|deleted|moved)$"),
+                folder: str = Query("", max_length=500), limit: int = Query(200, ge=1, le=1000)):
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    scope, sargs = accounts.scope_sql("path")
+    with db.connect() as c:
+        ms = scope.replace("path", "from_path")
+        rows = c.execute(f"""SELECT at, kind, path, NULL::text AS to_path, size FROM file_events WHERE at >= %s{scope}
+                             UNION ALL
+                             SELECT moved_at AS at, CASE WHEN to_path LIKE '\\_to\\_delete/%%' THEN 'deleted' ELSE 'moved' END,
+                                    from_path, to_path, NULL FROM moves WHERE moved_at >= %s AND undone_at IS NULL{ms}
+                             ORDER BY at DESC""", (since, *sargs, since, *sargs)).fetchall()
+        alert = db.get_state(c, "changes_alert")
+    if folder:
+        f = folder.strip("/") + "/"
+        rows = [r for r in rows if r["path"].startswith(f) or (r["to_path"] or "").startswith(f)]
+    by_day: dict[str, dict[str, int]] = {}
+    by_folder: dict[str, dict[str, int]] = {}
+    for r in rows:
+        d = r["at"].astimezone().date().isoformat()
+        by_day.setdefault(d, {"added": 0, "changed": 0, "deleted": 0, "moved": 0})[r["kind"]] += 1
+        by_folder.setdefault(_top(r["path"], 2), {"added": 0, "changed": 0, "deleted": 0, "moved": 0})[r["kind"]] += 1
+    shown = [r for r in rows if not kind or r["kind"] == kind][:limit]
+    if alert:
+        when = alert.split(" ", 1)[0]
+        try:
+            fresh = datetime.fromisoformat(when) > since
+        except ValueError:
+            fresh = False
+        alert = alert.split(" ", 1)[1] if fresh and " " in alert else None
+    return {"days": [{"day": d, **v} for d, v in sorted(by_day.items(), reverse=True)],
+            "folders": [{"folder": f, **v} for f, v in sorted(by_folder.items(), key=lambda kv: -sum(kv[1].values()))][:20],
+            "events": [{"at": r["at"].isoformat(), "kind": r["kind"], "path": r["path"], "to_path": r["to_path"], "size": r["size"]} for r in shown],
+            "total": len(rows), "alert": alert}

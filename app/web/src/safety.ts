@@ -35,6 +35,10 @@ export function safetyHTML(vs: VersionsSummary | null) {
   return `<div class="grid2"><div class="field"><label>Re-check every file's contents every (days; 0 turns it off)</label>
       <input type="number" min="0" max="365" data-k="integrity_days" data-num="1" value="${V("integrity_days") ?? 30}" style="max-width:140px"></div></div>
     <p class="small muted">Reads slowly in the background so it never slows the NAS down. Files over 64 MB are checked in three places, as when they were first read.</p>
+    <h3>Lots of changes at once</h3>
+    <div class="grid2"><div class="field"><label>Alert when this many files change or disappear within an hour (0 turns it off)</label>
+      <input type="number" min="0" max="100000" data-k="mass_change" data-num="1" value="${V("mass_change") ?? 200}" style="max-width:140px"></div></div>
+    <p class="small muted">Ransomware and syncs gone wrong change many files fast; names ransomware uses (<code>.locked</code>, <code>.encrypted</code>, “HOW_TO_DECRYPT”) alert you whatever the count. See <a href="#/changes">What changed</a>.</p>
     <h3>Earlier versions of documents</h3>
     <div class="grid2"><div class="field"><label>Keep earlier versions</label>${yesNo("versions", "Yes, of PDFs and Office documents", "No")}</div>
       <div class="field"><label>Versions to keep of each file</label><input type="number" min="1" max="100" data-k="versions_keep" data-num="1" value="${V("versions_keep") ?? 10}"></div>

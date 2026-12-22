@@ -15,6 +15,9 @@ from . import (
     accounts,
     activity,
     ask,
+    ask_actions,
+    changes,
+    cleanup,
     auth,
     backups,
     capture,
@@ -29,6 +32,7 @@ from . import (
     locked,
     music,
     offsite,
+    offsite_files,
     passkeys,
     rename,
     reset,
@@ -52,6 +56,7 @@ async def lifespan(app):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
         files.start()                        # empty the Trash of old things
+        accounts.ensure_homes()              # a private folder for each account
         versions.start()                     # keep earlier versions of documents
     yield
 
@@ -62,7 +67,10 @@ if responses.ON:                       # tests only: check each reply against sc
 STATIC = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(setup.router)
+app.include_router(ask_actions.router)
 app.include_router(ask.router)
+app.include_router(changes.router)
+app.include_router(cleanup.router)
 app.include_router(updates.router)
 app.include_router(backups.router)
 app.include_router(connections.router)
@@ -76,6 +84,7 @@ app.include_router(passkeys.router)
 app.include_router(shares.router)
 app.include_router(capture.router)
 app.include_router(offsite.router)
+app.include_router(offsite_files.router)
 app.include_router(reset.router)
 app.include_router(files.router)
 app.include_router(locked.router)

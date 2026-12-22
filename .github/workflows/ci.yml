@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng ghostscript pngquant ffmpeg librsvg2-bin
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng ghostscript pngquant ffmpeg librsvg2-bin rclone
       - name: Postgres 16 client tools (to match the database, for the backup restore test)
         run: |
           sudo apt-get install -y postgresql-client-16 || { sudo install -d /usr/share/postgresql-common/pgdg && sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list && sudo apt-get update && sudo apt-get install -y postgresql-client-16; }

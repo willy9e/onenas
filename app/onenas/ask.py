@@ -8,7 +8,7 @@ import requests
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from . import ai, config, db
+from . import accounts, ai, config, db
 
 router = APIRouter()
 
@@ -23,10 +23,11 @@ COLS = ("id, path, name, title, doc_type, correspondent, amount, doc_date, expir
 
 
 def _in(folder):
-    """SQL limiting to one folder (and below), or nothing."""
+    """SQL limiting to one folder (and below), and to what this account may see."""
+    sc, sp = accounts.scope_sql()
     if not folder:
-        return "", []
-    return " AND path LIKE %s", [folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"]
+        return sc, sp
+    return " AND path LIKE %s" + sc, [folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%", *sp]
 
 
 def retrieve(c, q, k=6, folder=None):
@@ -215,4 +216,4 @@ def deadlines(days: int = Query(120, ge=0, le=3650), past: int = Query(60, ge=0,
     """Dated things from documents, home inventory warranties and leases (see expiry.py)."""
     from . import expiry
     with db.connect() as c:
-        return expiry.upcoming(c, days, past)
+        return accounts.visible(expiry.upcoming(c, days, past))      # an extra's entries have path ""

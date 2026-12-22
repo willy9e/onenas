@@ -9,14 +9,17 @@ Settings, accounts, security, updates, backups, connections and the activity log
 What each account may call is an allowlist: anything not listed is refused, so a new route is
 closed to other accounts until it is added here."""
 import contextvars
+import logging
+import os
 import re
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import activity, auth, db
+from . import activity, auth, config, db
 
 router = APIRouter()
+log = logging.getLogger("onenas.accounts")
 
 OWNER: dict[str, Any] = {"id": None, "name": "", "role": "owner", "folders": []}
 CURRENT = contextvars.ContextVar("onenas_user", default=OWNER)
@@ -24,7 +27,7 @@ ROLES = ("viewer", "editor")
 NAME_OK = re.compile(r"^[\w .'-]{1,40}$", re.UNICODE)
 
 # Reads every signed-in account may make (unless limited to folders)
-READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|extras)$",
+READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|extras|changes)$",
         r"/api/(search|browse|photos|photos/timeline|duplicates|moves|suggestions|suggestions/groups|suggestions/history)$",
         r"/api/(items|file|thumb)/\d+$", r"/api/immich/(asset|thumb|video)/[\w-]+$",
         r"/api/music/.*", r"/api/saved$", r"/api/review/views$",
@@ -37,7 +40,8 @@ EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestio
         r"/api/moves/batch/[\w-]+/undo$", r"/api/items/bulk$", r"/api/items/\d+$", r"/api/rename/(preview|apply)$",
         r"/api/duplicates/resolve$", r"/api/music/playlists(/\d+(/add)?)?$", r"/api/saved(/\d+(/watch)?)?$",
         r"/api/review/views$", r"/api/capture(/.*)?$", r"/api/shares$", r"/api/shares/\d+/(end)$",
-        r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/similar/keep$", r"/api/items/\d+/versions/\d+/restore$"]
+        r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/similar/keep$",
+        r"/api/ask/(plan|apply)$", r"/api/ask/actions/\d+/undo$", r"/api/items/\d+/versions/\d+/restore$"]
 # All a folder-limited account can do
 LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$"]
 LIMITED_WRITE = [r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
@@ -80,17 +84,80 @@ def _esc(s):
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+# ---------------------------------------------------------------- home folders
+# Each account has a private folder, Users/<name> (HOMES_FOLDER). Other accounts don't see it in
+# Browse, Search, Coming up or anywhere else; the owner sees everything, as for every folder.
+def home_name(name: str) -> str:
+    n = re.sub(r"[^\w .'-]+", "", str(name or "")).strip(" .")
+    return n or "user"
+
+
+def home_of(u=None) -> str | None:
+    u = u or CURRENT.get()
+    if u["role"] == "owner":
+        return None
+    return f"{config.HOMES_FOLDER}/{home_name(u['name'])}"
+
+
+def ensure_home(name: str) -> None:
+    """Make an account's home folder (the web container can write; it's fine if it already exists)."""
+    try:
+        os.makedirs(os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(name)), exist_ok=True)
+    except OSError as e:
+        log.warning("couldn't make the home folder for %s: %s", name, e)
+
+
+def _others_home(path: str, u) -> bool:
+    """Inside another account's home folder?"""
+    if u["role"] == "owner":
+        return False
+    homes = config.HOMES_FOLDER + "/"
+    if not path.startswith(homes):
+        return False
+    rest = path[len(homes):]
+    if "/" not in rest and not rest:
+        return False
+    first = rest.split("/", 1)[0]
+    return first != home_name(u["name"])
+
+
+def my_folders(u=None) -> list[str]:
+    """A folder-limited account's folders, and its home."""
+    u = u or CURRENT.get()
+    f = list(u["folders"])
+    h = home_of(u)
+    return f + [h] if f and h else f
+
+
 def scope_sql(col="path"):
-    """SQL (and parameters) that keeps a folder-limited account inside its folders; empty otherwise."""
-    f = CURRENT.get()["folders"]
-    if not f:
+    """SQL (and parameters) that keeps an account to what it may see: its folders if it's limited to
+    some, and never another account's home folder. Empty for the owner."""
+    u = CURRENT.get()
+    if u["role"] == "owner":
         return "", []
-    return " AND (" + " OR ".join(f"{col} LIKE %s" for _ in f) + ")", [_esc(x) + "/%" for x in f]
+    sql, args = "", []
+    f = my_folders(u)
+    if f:
+        sql += " AND (" + " OR ".join(f"{col} LIKE %s" for _ in f) + ")"
+        args += [_esc(x) + "/%" for x in f]
+    sql += f" AND NOT ({col} LIKE %s AND {col} NOT LIKE %s)"
+    args += [_esc(config.HOMES_FOLDER) + "/%/%", _esc(home_of(u) or "") + "/%"]
+    return sql, args
 
 
 def in_scope(path):
-    f = CURRENT.get()["folders"]
+    u = CURRENT.get()
+    if _others_home(path or "", u):
+        return False
+    f = my_folders(u)
     return not f or any(path == x or path.startswith(x + "/") for x in f)
+
+
+def visible(rows, key="path"):
+    """Rows whose file this account may see."""
+    if CURRENT.get()["role"] == "owner":
+        return rows
+    return [r for r in rows if in_scope(r[key] or "")]
 
 
 def check_path(path):
@@ -170,6 +237,7 @@ def add_account(request: Request, body: dict = Body(...)):
             if "users_name_key" in str(e):
                 raise HTTPException(409, "There's already an account with that name")
             raise
+    ensure_home(v["name"])
     activity.log("security", f"Made an account for {v['name']} ({v['role']}" + (", some folders" if v["folders"] else "") + ")", request)
     return r
 
@@ -181,6 +249,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
     if not v:
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:
+        old = c.execute("SELECT name FROM users WHERE id = %s", (uid,)).fetchone()
         sets = ", ".join(f"{k} = %s" for k in v)
         try:
             r = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
@@ -192,6 +261,17 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
             raise HTTPException(404, "no such account")
         if "pw_hash" in v or v.get("disabled") or "role" in v or "folders" in v:
             c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
+        if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
+            a, b = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n)) for n in (old["name"], v["name"]))
+            try:
+                if os.path.isdir(a) and not os.path.exists(b):
+                    os.rename(a, b)
+                    c.execute("UPDATE items SET path = %s || substr(path, %s) WHERE path LIKE %s",
+                              (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
+                               _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))
+            except OSError as e:
+                log.warning("couldn't rename the home folder: %s", e)
+            ensure_home(v["name"])
     what = ", ".join({"pw_hash": "password", "disabled": "turned " + ("off" if v.get("disabled") else "on")}.get(k, k) for k in v)
     activity.log("security", f"Changed the account {r['name']} ({what})", request)
     return r
@@ -211,7 +291,7 @@ def delete_account(uid: int, request: Request):
 @router.get("/api/me")
 def me():
     u = CURRENT.get()
-    return {"name": u["name"] or "Owner", "role": u["role"], "folders": u["folders"], "owner": u["role"] == "owner"}
+    return {"name": u["name"] or "Owner", "role": u["role"], "folders": u["folders"], "owner": u["role"] == "owner", "home": home_of(u)}
 
 
 @router.post("/api/me/password")
@@ -247,3 +327,13 @@ def find_user(conn, name):
 
 def has_accounts(conn):
     return bool(conn.execute("SELECT 1 FROM users WHERE NOT disabled LIMIT 1").fetchone())
+
+
+def ensure_homes() -> None:
+    """Every account's home folder (at start, for accounts made before home folders existed)."""
+    try:
+        with db.connect() as c:
+            for r in c.execute("SELECT name FROM users WHERE NOT disabled"):
+                ensure_home(r["name"])
+    except Exception as e:
+        log.warning("home folders: %s", e)

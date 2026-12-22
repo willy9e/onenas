@@ -205,6 +205,21 @@ once per content. Open or put back a version from a file's details; a damaged fi
 from one. Settings → Backups shows the space used; `VERSIONS=off` stops it. These copies are on the
 same disk, so they aren't a backup.
 
+## Your files off-site
+
+Settings → Backups → **Your files off-site**: the folders you list are copied every night to the
+same place and with the same passphrase as the off-site backups above, by rclone. File and folder
+names are encrypted too. The latest copy is in `files/current/`; each night's changed and deleted
+files go to `files/versions/<date>/` and are kept for `FILES_OFFSITE_DAYS` (30). After each copy
+a few files are read back and compared. **Put a folder back** copies one, as it is now or as it was
+on a night, into `_restored/` on the NAS without overwriting anything.
+
+## Home folders
+
+Each account gets a folder in `Users/` (`HOMES_FOLDER`), named after it. Other accounts can't see
+inside it anywhere in OneNAS: Browse, Search, Ask, Coming up, Review, Duplicates. The owner sees
+everything, as for every folder. Renaming an account renames its folder.
+
 ## Add-ons
 
 OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add them from

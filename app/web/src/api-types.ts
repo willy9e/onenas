@@ -717,6 +717,137 @@ export interface VersionsSummary {
   max_mb: number;
 }
 
+export interface FilesOffsiteCheck {
+  ok: boolean;
+  checked: number;
+  bad: string[];
+}
+
+export interface FilesOffsiteRestored {
+  folder: string;
+  night: string;
+  ok: boolean;
+  to?: string;
+  error?: string;
+}
+
+export interface FilesOffsiteStatus {
+  state: "running" | "done" | "failed";
+  message: string;
+  at: string;
+  folders?: string[];
+  versions_removed?: number;
+  check?: FilesOffsiteCheck;
+  restored?: FilesOffsiteRestored;
+}
+
+/** Settings → Backups: your chosen folders copied off-site. */
+export interface FilesOffsite {
+  configured: boolean;
+  destination_ready: boolean;
+  folders: string[];
+  missing: string[];
+  days: number;
+  status: FilesOffsiteStatus | null;
+}
+
+export interface CleanupFile {
+  id: number;
+  path: string;
+  name: string;
+  kind: string | null;
+  ext: string | null;
+  size: number | null;
+  mtime: string | null;
+}
+
+export interface CleanupGroup {
+  key: string;
+  label: string;
+  why: string;
+  files: number;
+  bytes: number;
+  kept: number;
+  items: CleanupFile[];
+}
+
+/** What could go to free space (the Clean-up page). */
+export interface CleanupPlan {
+  groups: CleanupGroup[];
+  bytes: number;
+  trash: FilesBytes;
+  trash_days: number;
+}
+
+export interface ChangeCounts {
+  added: number;
+  changed: number;
+  deleted: number;
+  moved: number;
+}
+
+export interface ChangeDay {
+  added: number;
+  changed: number;
+  deleted: number;
+  moved: number;
+  day: string;
+}
+
+export interface ChangeFolder {
+  added: number;
+  changed: number;
+  deleted: number;
+  moved: number;
+  folder: string;
+}
+
+export interface ChangeEvent {
+  at: string;
+  kind: "added" | "changed" | "deleted" | "moved";
+  path: string;
+  to_path: string | null;
+  size: number | null;
+}
+
+/** What changed on the NAS: by day, by folder, and the latest changes. */
+export interface Changes {
+  days: ChangeDay[];
+  folders: ChangeFolder[];
+  events: ChangeEvent[];
+  total: number;
+  alert: string | null;
+}
+
+export interface AskChange {
+  id: number;
+  path: string;
+  to: string;
+}
+
+export interface AskAction {
+  kind: "move" | "tag" | "category";
+  what: string;
+  target: string;
+  count: number;
+  too_many: boolean;
+  ids: number[];
+  items: AskChange[];
+}
+
+/** What a request to change files would do, or action null for an ordinary question. */
+export interface AskPlan {
+  action: AskAction | null;
+}
+
+export interface AskApplied {
+  done: number;
+  errors: string[];
+  action_id: number | null;
+  batch: string | null;
+  message: string;
+}
+
 /** An add-on (an extra) you can add from Add-ons, and whether it's here. */
 export interface ExtraInfo {
   id: string;

@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import activity, config, db, organize
+from . import accounts, activity, config, db, organize
 
 router = APIRouter()
 WINDOW = 10 * 60          # seconds
@@ -127,6 +127,10 @@ def score(p):
 def similar(limit: int = Query(60, ge=1, le=500)):
     with db.connect() as c:
         g, total = groups(c, limit)
+        if not accounts.is_owner():
+            for x in g:
+                x["photos"] = accounts.visible(x["photos"])
+            g = [x for x in g if len(x["photos"]) > 1 and x["best"] in {p["id"] for p in x["photos"]}]
         left = c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL").fetchone()["n"]
     return {"groups": g, "total": total, "still_checking": left}
 

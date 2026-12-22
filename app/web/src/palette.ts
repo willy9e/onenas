@@ -22,6 +22,8 @@ export const ACTIONS: [label: string, icon: string, run: () => unknown, when?: (
   ["Switch to light mode", "bolt", () => { ls("mode", "light"); refreshAppearance(); }, () => document.documentElement.dataset.mode === "dark"],
   ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse")],
   ["Review history (undo)", "history", () => { S.rv = { ...S.rv, tab: "history" }; go("review"); }],
+  ["Clean up: free space", "trash", () => go("cleanup")],
+  ["What changed this week", "history", () => go("changes")],
 ];
 
 export function paletteItems(q: string): PaletteEntry[] {

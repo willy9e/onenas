@@ -6,7 +6,7 @@ import os
 
 import requests
 
-from . import config, organize, rules
+from . import config, organize, rules, tidy
 
 log = logging.getLogger("onenas.ai")
 
@@ -259,7 +259,12 @@ def process_batch(conn, folders, limit=5):
                 (result["summary"], result["category"], result["tags"], str(vector),
                  *[result.get(f) for f in DETAIL_FIELDS], item["id"]),
             )
-            organize.propose(conn, item, result)
+            seen = {**item, **{f: result.get(f) for f in ("doc_date", "correspondent", "doc_type", "title")}}
+            if tidy.wanted(seen) and tidy.is_junk(result.get("suggested_name") or item["name"]):
+                result["suggested_name"] = tidy.tidy_name(seen) or ""     # a move keeps a tidy name too
+            if not organize.propose(conn, item, result):
+                tidy.propose(conn, seen)
+            conn.execute("UPDATE items SET tidy_checked = true WHERE id = %s", (item["id"],))
         except OllamaDown:
             raise
         except Exception as e:
