@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.21.0 - 2026-12-22
+
 ### New
 - System check (Status → Check everything): tries each part of OneNAS for real, one after another
   (your files, the background services, backups, the off-site copy, the AI, Immich, photo search,
