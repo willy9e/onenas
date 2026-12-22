@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.18.0 - 2026-12-22
+
 ### Faster
 - Pages reach the browser compressed and minified, and the browser keeps OneNAS's scripts and
   styles until the next update instead of fetching them on every visit. Add-ons load side by side.
