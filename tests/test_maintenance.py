@@ -136,3 +136,117 @@ def test_containers_are_read_often_only_while_someone_looks(tmp_path, wanted_ago
     r = subprocess.run(["sh", "-c", f'ST={tmp_path}; now=$(date -u +%s); {fn}\nwanted'])
     assert (r.returncode == 0) is looks
     assert os.path.isdir(NAS)
+
+
+# ---------------------------------------------------------------- the monthly refresh of the system tools
+DOCKER = """#!/bin/sh
+echo "$*" >> {d}/calls
+case "$*" in
+  "compose ps -q"*) echo "c-$4" ;;
+  "inspect -f {{{{.Config.Image}}}}"*) echo "onenas-${{4#c-}}" ;;
+  "compose build"*) [ ! -f {d}/nobuild ] ;;
+  "compose run"*imagecheck) [ ! -f {d}/badimage ] ;;
+  "compose exec"*) if [ -f {d}/nostart ] && [ ! -f {d}/back ]; then exit 1; fi ;;
+  "tag "*:before-refresh" "*) touch {d}/back ;;
+esac
+"""
+
+
+@pytest.fixture()
+def nas(tmp_path):
+    """updater.sh with a pretend Docker (and a socket, so it thinks it has one)."""
+    import socket
+    import subprocess
+    (tmp_path / "bin").mkdir(); (tmp_path / "app").mkdir(); (tmp_path / "st").mkdir()
+    d = tmp_path / "bin" / "docker"
+    d.write_text(DOCKER.format(d=tmp_path)); d.chmod(0o755)
+    env = tmp_path / "app" / ".env"
+    env.write_text("DB_PASSWORD=x\nSYSTEM_DATE=2026-11-01T0400\nTZ=UTC\n")
+    s = socket.socket(socket.AF_UNIX); s.bind(str(tmp_path / "sock"))
+    now = int(time.time())
+    for f in ("apps", "images"):
+        (tmp_path / "st" / f"{f}-x").write_text("")
+
+    def run(**kw):
+        (tmp_path / "calls").write_text("")
+        (tmp_path / "back").unlink(missing_ok=True)
+        subprocess.run(["sh", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "updater", "updater.sh")], check=True, timeout=60,
+                       env={**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "APP": str(tmp_path / "app"), "ST": str(tmp_path / "st"), "HOME": str(tmp_path),
+                            "ONCE": "1", "DOCKER_SOCK": str(tmp_path / "sock"), "WEB_TRIES": "1", "TZ": "UTC", "REFRESH_HOUR": time.strftime("%H", time.gmtime()), **kw})
+        p = tmp_path / "st" / "system-refresh.json"
+        return (json.loads(p.read_text())["state"] if p.exists() else None), (tmp_path / "calls").read_text(), env.read_text()
+    run.st, run.now, run.d, run.env = tmp_path / "st", now, tmp_path, env
+    yield run
+    s.close()
+
+
+def test_refresh_switches_only_to_an_image_that_works(nas):
+    inode = nas.env.stat().st_ino
+    state, calls, env = nas()
+    assert state == "done" and "compose build --pull web worker intake health" in calls and "compose up -d --no-deps web worker intake health" in calls
+    assert calls.index("imagecheck") < calls.index("up -d") and "image rm onenas-web:before-refresh" in calls and "tag onenas-web:before-refresh onenas-web" not in calls
+    assert "SYSTEM_DATE=2026-11-01" not in env and env.count("SYSTEM_DATE=") == 1 and "DB_PASSWORD=x\n" in env and nas.env.stat().st_ino == inode
+    state, calls, _ = nas()                              # not again until a month has passed
+    assert "compose build" not in calls
+    for f in ("nobuild", "badimage"):
+        (nas.d / f).write_text(""); (nas.st / "system-refresh-now").write_text("")
+        before = nas.env.read_text()
+        state, calls, env = nas()
+        assert state == "failed" and "up -d" not in calls and "tag onenas-web:before-refresh onenas-web" in calls and env == before, f
+        (nas.d / f).unlink()
+
+
+def test_refresh_goes_back_when_onenas_doesnt_start(nas):
+    (nas.d / "nostart").write_text("")
+    state, calls, env = nas()
+    assert state == "failed" and calls.count("up -d --no-deps web worker intake health") == 2 and "SYSTEM_DATE=2026-11-01T0400" in env
+    put_back, again = calls.index("tag onenas-web:before-refresh onenas-web"), calls.rindex("up -d")
+    assert put_back < again
+    assert not (nas.st / "system-refreshed").exists()
+
+
+@pytest.mark.parametrize("why", ["off", "daytime", "recent", "tried"])
+def test_refresh_waits(nas, why):
+    kw = {}
+    if why == "off":
+        (nas.st / "system-refresh-off").write_text("")
+    if why == "daytime":
+        kw = {"REFRESH_HOUR": "99"}
+    if why == "recent":
+        (nas.st / "system-refreshed").write_text(str(nas.now - 20 * 86400))
+    if why == "tried":
+        (nas.st / "system-refresh-tried").write_text(str(nas.now - 3 * 86400))
+    assert "compose build" not in nas(**kw)[1]
+    (nas.st / "system-refresh-now").write_text("")       # asked for: always
+    assert "compose build" in nas(**kw)[1]
+
+
+def test_refresh_settings(cl, tmp_path, monkeypatch):
+    from onenas import selfcheck, updates
+    monkeypatch.setattr(updates, "STATE_DIR", str(tmp_path))
+    y = cl.get("/api/updates").json()["system"]
+    assert y["auto"] and y["done"] is None and y["state"] is None and "tonight" in selfcheck.system()["said"]
+    assert cl.post("/api/updates/system", json={"now": True}).status_code == 409                # no updater here
+    (tmp_path / "updater-alive").write_text(str(int(time.time())))
+    assert cl.post("/api/updates/system", json={"now": True}).json()["state"] == "queued" and (tmp_path / "system-refresh-now").exists()
+    assert cl.post("/api/updates/system", json={"now": True}).status_code == 409                # already asked
+    (tmp_path / "system-refresh-now").unlink()
+    assert cl.post("/api/updates/system", json={"auto": False}).json()["auto"] is False and selfcheck.system()["state"] == "off"
+    assert cl.post("/api/updates/system", json={"auto": True}).json()["auto"] is True
+    (tmp_path / "system-refreshed").write_text(str(int(time.time()) - 3 * 86400))
+    assert selfcheck.system()["state"] == "ok" and "3 days ago" in selfcheck.system()["said"]
+    (tmp_path / "system-refresh.json").write_text(json.dumps({"state": "running", "message": "x", "at": "2026-01-01T00:00:00Z"}))
+    assert updates.system_info()["state"] == "failed" and selfcheck.system()["state"] == "warn"
+
+
+def test_env_stays_the_same_file_when_its_brought_up_to_date(tmp_path):
+    import subprocess
+    env = tmp_path / ".env"
+    env.write_text("HUB_PORT=8484\nDB_USER=onenas\nAPPDATA=/a\nCOMPOSE_FILE=docker-compose.yml\nLAST=1")
+    inode = env.stat().st_ino
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "upgrade-env.sh")
+    subprocess.run(["sh", script, str(tmp_path)], check=True)
+    first = env.read_text()
+    assert env.stat().st_ino == inode and "ONENAS_PORT=8484" in first and "HUB_" not in first and "\nLAST=1\n" in first and "state/addons.compose.yml\n" in first
+    subprocess.run(["sh", script, str(tmp_path)], check=True)
+    assert env.read_text() == first

@@ -280,6 +280,15 @@ address, phone and email once (Options on that page) and "Use my details" fills 
 on the NAS, for your account. Forms of the older XFA kind only work in Adobe Reader, and forms that add
 up totals by themselves don't here. For a PDF without boxes, use Edit pages → tap a page → Type.
 
+## Staying current
+
+- **OneNAS**: Settings → Updates tells you about new versions; nothing installs until you click.
+- **The programs inside it** (ffmpeg, LibreOffice, Ghostscript…): fetched again about once a month at
+  4 in the morning (`TZ`), and tried before OneNAS switches to them. Turn it off, or do it now, in
+  Settings → Updates. Its log is `state/system-refresh.log`. The database isn't touched.
+- **What it's built from** (Python packages, Tika, base images): fixed versions, raised through pull
+  requests from Dependabot (`.github/dependabot.yml`) that CI tests, and shipped in OneNAS's releases.
+
 ## If something doesn't work
 
 Status → **Check everything** tries each part of OneNAS and says what to do about what fails.

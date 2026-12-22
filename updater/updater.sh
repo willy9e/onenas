@@ -123,6 +123,62 @@ addons_apply() {
   rm -f "$ST/addons-pulling"
 }
 
+# System refresh: Docker reuses the layer with ffmpeg, LibreOffice, Ghostscript and the rest for as
+# long as the Dockerfile stays the same, so their security fixes would never arrive. About once a
+# month, at night, this builds the images again with everything fetched anew, tries the new image,
+# and only then switches to it; if anything's wrong it stays with (or goes back to) what's running.
+# Settings → Updates turns it off (system-refresh-off) or asks for one now (system-refresh-now).
+# The database is left alone: its files depend on the system it was made with.
+REFRESH_DAYS=${REFRESH_DAYS:-30}
+SYS="web worker intake health"
+sysstatus() { jq -n --arg s "$1" --arg m "$2" --arg at "$(date -u +%FT%TZ)" '{state:$s, message:$m, at:$at}' > "$ST/system-refresh.json.tmp" && mv "$ST/system-refresh.json.tmp" "$ST/system-refresh.json"; }
+stamp() { v=$(cat "$ST/$1" 2>/dev/null); case "$v" in ''|*[!0-9]*) echo 0 ;; *) echo "$v" ;; esac; }
+refresh_due() {
+  [ -f "$ST/system-refresh-now" ] && return 0
+  [ -f "$ST/system-refresh-off" ] && return 1
+  [ "$(date +%H)" = "${REFRESH_HOUR:-04}" ] || return 1
+  [ $((now - $(stamp system-refreshed))) -ge $((REFRESH_DAYS * 86400)) ] && [ $((now - $(stamp system-refresh-tried))) -ge 604800 ]
+}
+# In place, not a new file: the backup container has this very file mounted
+setdate() { { grep -v '^SYSTEM_DATE=' "$APP/.env"; [ -z "$1" ] || echo "SYSTEM_DATE=$1"; } > /tmp/env.new && cat /tmp/env.new > "$APP/.env"; rm -f /tmp/env.new; }
+webup() { i=0; while [ $i -lt "${WEB_TRIES:-60}" ]; do docker compose exec -T web python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/api/health', timeout=5)" >/dev/null 2>&1 && return 0; i=$((i + 1)); sleep 3; done; return 1; }
+system_refresh() {
+  rm -f "$ST/system-refresh-now"; date -u +%s > "$ST/system-refresh-tried"
+  cd "$APP" || return 0
+  L="$ST/system-refresh.log"; : > "$L"; log "system refresh"
+  sysstatus running "Fetching the newest system tools and building with them"
+  olddate=$(sed -n 's/^SYSTEM_DATE=//p' .env | tail -1); was=""
+  for s in $SYS; do
+    c=$(docker compose ps -q "$s" 2>/dev/null | head -1); [ -n "$c" ] || continue
+    n=$(docker inspect -f '{{.Config.Image}}' "$c")
+    # a name of its own for what's running, to go back to (image ids mean different things in
+    # Docker's two ways of storing images, names don't)
+    docker tag "$n" "$n:before-refresh" >> "$L" 2>&1 && was="$was $n"
+  done
+  forget() { for n in $was; do docker image rm "$n:before-refresh" >> "$L" 2>&1; done; }        # gone unless something still uses it
+  back() { setdate "$olddate"; for n in $was; do docker tag "$n:before-refresh" "$n" >> "$L" 2>&1 || log "couldn't put back $n"; done; forget; }
+  setdate "$(date -u +%Y-%m-%dT%H%M)"
+  # shellcheck disable=SC2086
+  if ! docker compose build --pull $SYS >> "$L" 2>&1; then
+    back; sysstatus failed "It didn't build, so nothing changed. It tries again in a week."; log "system refresh: build failed"; return 0
+  fi
+  if ! docker compose run --rm --no-deps -T web python -m onenas.imagecheck >> "$L" 2>&1; then
+    back; sysstatus failed "The new tools didn't pass their test, so nothing changed. It tries again in a week."; log "system refresh: test failed"; return 0
+  fi
+  sysstatus running "Switching over"
+  # shellcheck disable=SC2086
+  if docker compose up -d --no-deps $SYS >> "$L" 2>&1 && webup; then
+    date -u +%s > "$ST/system-refreshed"; sysstatus done "System tools refreshed"; log "system refresh: done"
+    forget                                                                # the previous images (2.5 GB)
+    docker builder prune -f --filter until=720h >> "$L" 2>&1              # build leftovers unused for a month
+  else
+    # shellcheck disable=SC2086
+    back; docker compose up -d --no-deps $SYS >> "$L" 2>&1
+    sysstatus failed "OneNAS didn't start with the new tools, so it went back to the previous ones."; log "system refresh: went back"
+  fi
+  return 0
+}
+
 while true; do
   now=$(date -u +%s)
   if [ -S "${DOCKER_SOCK:-/var/run/docker.sock}" ]; then
@@ -131,6 +187,7 @@ while true; do
     [ -f "$ST/addons-request" ] && addons_apply
     if [ $((now - apps_at)) -ge 600 ] || { [ $((now - apps_at)) -ge 60 ] && wanted; } || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
+    [ -f "$ST/update-request.json" ] || { refresh_due && system_refresh; }
   fi
   [ $((now - alive_at)) -ge 30 ] && { alive_at=$now; date -u +%s > "$ST/updater-alive"; }
   if [ -f "$ST/update-request.json" ]; then

@@ -1,6 +1,6 @@
 import type { UpdateState } from "./state";
 import type { Actions } from "./types";
-import { $, api, esc, fmtDateTime, guard, toast } from "./dom";
+import { $, $maybe, api, esc, fmtDateTime, guard, toast } from "./dom";
 import { parseHash } from "./router";
 import { V, wzPart } from "./settings";
 import { S } from "./state";
@@ -29,12 +29,35 @@ export function updatesHTML() {
         <button class="primary" data-act="updApply" ${u.updater_online ? "" : "disabled"}>Update now</button></div>
         ${u.updater_online ? "" : '<div class="small err" style="margin-top:6px">The updater isn\'t running on the NAS yet. Run <code>install.sh</code> on the NAS once (see the README); after that, updates install from here.</div>'}
         ${u.notes ? `<div class="notes">${mdLite(u.notes)}</div>` : ""}</div>` : !busy && u.latest ? `<div class="small">✓ You're on the latest version.</div>` : ""}
+    <h3>System tools</h3><div id="sysbox">${systemHTML()}</div>
     <h3>Update source</h3>
     <p class="small">Updates come from <code>${esc(u.repo || "")}</code>, branch <code>${esc(u.branch || "main")}</code>. For safety this can only be changed in <code>.env</code> on the NAS (<code>UPDATE_REPO</code>, <code>UPDATE_BRANCH</code>), not here.</p>
     <div class="field"><label>GitHub token (needed for a private repo)</label><input type="password" data-k="github_token" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste a read-only token"}">
       <div class="small muted" style="margin-top:4px">On GitHub: Settings → Developer settings → Fine-grained tokens → Generate. Repository access: only this repo. Permissions: Contents → Read-only.</div></div>
     <div class="field"><label>Check for updates automatically</label><select data-k="update_check">${[["daily", "Once a day"], ["weekly", "Once a week"], ["monthly", "Once a month"], ["off", "Never (only when I click Check now)"]].map(([v, l]) => `<option value="${v}" ${V("update_check") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
       <div class="small muted" style="margin-top:4px">OneNAS only tells you about a new version; nothing installs until you click Update.</div></div>`;
+}
+
+/** The monthly refresh of ffmpeg, LibreOffice and the rest inside OneNAS's images */
+export function systemHTML() {
+  const y = S.upd?.system; if (!y) return "";
+  const busy = y.state === "queued" || y.state === "running";
+  return `<p class="small muted">The programs OneNAS uses inside its containers (ffmpeg, LibreOffice, Ghostscript and others) get their security fixes by being fetched again about once a month, at 4 in the morning. The new ones are tried first; if anything's wrong, OneNAS keeps the ones it has. OneNAS is away for under a minute.</p>
+    <div class="row wrap"><select id="sysAuto" aria-label="Monthly refresh" style="max-width:260px"><option value="1" ${y.auto ? "selected" : ""}>Refresh once a month</option><option value="" ${y.auto ? "" : "selected"}>Only when I ask</option></select>
+      <button data-act="sysNow" ${busy ? "disabled" : ""}>${busy ? "Refreshing…" : "Refresh now"}</button><span class="small muted">${y.done ? `Last refreshed ${fmtDateTime(y.done)}` : "Not refreshed yet"}</span></div>
+    ${busy ? `<p class="small">${esc(y.message || "Waiting for the updater")}. It takes 5 to 20 minutes; you can leave this page.</p>` : y.state === "failed" ? `<p class="small err">${esc(y.message)}</p>` : ""}`;
+}
+let sysPoll: ReturnType<typeof setTimeout> | undefined;
+export function watchSystem() {
+  const sel = $maybe<HTMLSelectElement>("#sysAuto");
+  if (sel) sel.onchange = () => guard(async () => { if (S.upd) S.upd.system = await api("/api/updates/system", { method: "POST", body: { auto: !!sel.value } }); toast("Saved", 1200); });
+  clearTimeout(sysPoll);
+  if (S.upd?.system && ["queued", "running"].includes(S.upd.system.state ?? "")) sysPoll = setTimeout(async () => {
+    if (!$maybe("#sysbox")) return;
+    const u = await api<UpdateState>("/api/updates").catch(() => null);       // OneNAS restarts at the end
+    if (u && S.upd) S.upd.system = u.system;
+    const b = $maybe("#sysbox"); if (b) b.innerHTML = systemHTML(); watchSystem();
+  }, 5000);
 }
 
 // Progress is read from the updater's status and its build log, and never goes backwards.
@@ -108,6 +131,7 @@ export async function pollUpdate() {
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   updCheck: () => guard(async () => { const upd = S.upd = await api<UpdateState>("/api/updates/check", { method: "POST" }); if (upd.check && !upd.check.ok) toast(upd.check.message ?? "Couldn't check for updates", 4000); $("#wz").innerHTML = updatesHTML(); S.cfg = await api("/api/config"); refreshUpdatePill(); }),
+  sysNow: () => guard(async () => { const y = await api<UpdateState["system"]>("/api/updates/system", { method: "POST", body: { now: true } }); if (S.upd) S.upd.system = y; $("#sysbox").innerHTML = systemHTML(); watchSystem(); }),
   updApply: () => guard(async () => {
     if (!confirm(`Install ${S.upd?.latest ?? "the update"}? OneNAS will be unavailable for a few minutes while it rebuilds. Your settings and index are kept.`)) return;
     await api("/api/updates/apply", { method: "POST" });

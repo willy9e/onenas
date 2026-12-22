@@ -26,7 +26,7 @@ ask() { # ask VAR "Question" default
 envget() { [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -1 || true; }
 setkv() { # setkv KEY VALUE FILE
   local esc; esc=$(printf '%s' "$2" | sed 's/[|&\\]/\\&/g')
-  if grep -q "^$1=" "$3"; then sed -i "s|^$1=.*|$1=$esc|" "$3"; else printf '%s=%s\n' "$1" "$2" >> "$3"; fi
+  if grep -q "^$1=" "$3"; then T=$(mktemp); sed "s|^$1=.*|$1=$esc|" "$3" > "$T" && cat "$T" > "$3"; rm -f "$T"; else printf '%s=%s\n' "$1" "$2" >> "$3"; fi
 }
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
 
@@ -93,6 +93,7 @@ echo "Version: $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$DIR/app/onenas/__init
 # ---------------------------------------------------------------- settings
 if [ ! -f "$ENVF" ]; then
   cp "$DIR/.env.example" "$ENVF"
+  mkdir -p "$DIR/state"; date -u +%s > "$DIR/state/system-refreshed"      # built fresh today: the monthly refresh counts from here
   setkv DB_PASSWORD "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$ENVF"   # only on first install
 fi
 chmod 600 "$ENVF"

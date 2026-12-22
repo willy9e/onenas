@@ -1,0 +1,42 @@
+# GitHub looks for newer versions of what OneNAS is built from and opens one pull request per kind.
+# CI then tests it like any other change; nothing reaches a NAS until it's merged and released.
+# New versions wait a week first (security fixes don't), so others find the bad ones.
+#
+# Not left to Dependabot: Postgres (its data files belong to a major version, and pgvector's pg16
+# image follows the minor ones), Python and Node majors, TypeScript 6+ and Tika 4 (each needs
+# changes in OneNAS). A pull request for "npm" may also need `node build.mjs` and
+# `scripts/build_addons.py` run and committed, because the add-ons' built files are in the repository.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /app
+    schedule: { interval: weekly, day: monday, time: "06:20", timezone: America/New_York }
+    cooldown: { default-days: 7 }
+    groups: { python: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directory: /app/web
+    schedule: { interval: weekly, day: monday, time: "06:20", timezone: America/New_York }
+    cooldown: { default-days: 7 }
+    groups: { web: { patterns: ["*"] } }
+    ignore:
+      - { dependency-name: typescript, update-types: ["version-update:semver-major"] }
+  - package-ecosystem: docker
+    directories: [/app, /updater, /health]
+    schedule: { interval: weekly, day: monday, time: "06:20", timezone: America/New_York }
+    cooldown: { default-days: 7 }
+    groups: { images: { patterns: ["*"] } }
+    ignore:
+      - { dependency-name: python, update-types: ["version-update:semver-major", "version-update:semver-minor"] }
+      - { dependency-name: node, update-types: ["version-update:semver-major"] }
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:20", timezone: America/New_York }
+    cooldown: { default-days: 7 }
+    groups: { services: { patterns: ["*"] } }
+    ignore:
+      - { dependency-name: apache/tika, update-types: ["version-update:semver-major"] }
+      - { dependency-name: pgvector/pgvector }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ["*"] } }

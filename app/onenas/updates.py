@@ -122,11 +122,58 @@ def info(conn):
         "available": bool(ver(latest) and ver(latest) > ver(__version__)),
         "notes": db.get_state(conn, "update_notes") or "", "checked": db.get_state(conn, "update_checked"),
         "error": db.get_state(conn, "update_error") or "",
-        "updater_online": bool(alive and alive.strip().isdigit() and time.time() - int(alive.strip()) < 120),
+        # busy with the system tools, it doesn't say it's alive
+        "updater_online": bool(alive and alive.strip().isdigit() and time.time() - int(alive.strip()) < 120) or system_info()["state"] == "running",
         "status": status, "log": log,
         "repo": config.UPDATE_REPO, "branch": config.UPDATE_BRANCH, "auto_check": config.UPDATE_CHECK,
-        "deployed": (_read("deployed-version") or "").strip(),
+        "deployed": (_read("deployed-version") or "").strip(), "system": system_info(),
     }
+
+
+# ---------------------------------------------------------------- the system tools inside the images
+def _stamp(name):
+    v = (_read(name) or "").strip()
+    return datetime.fromtimestamp(int(v), timezone.utc).isoformat() if v.isdigit() else None
+
+
+def system_info():
+    """The monthly refresh of ffmpeg, LibreOffice and the rest (updater/updater.sh does it)."""
+    try:
+        st = json.loads(_read("system-refresh.json") or "{}")
+    except ValueError:
+        st = {}
+    st = st if isinstance(st, dict) else {}
+    try:
+        old = time.time() - datetime.fromisoformat(str(st.get("at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        old = 0
+    if st.get("state") == "running" and old > 3 * 3600:        # the NAS was turned off in the middle
+        st.update(state="failed", message="It stopped partway. OneNAS kept what it had; try it again.")
+    waiting = os.path.exists(os.path.join(STATE_DIR, "system-refresh-now"))
+    return {"auto": not os.path.exists(os.path.join(STATE_DIR, "system-refresh-off")), "done": _stamp("system-refreshed"),
+            "state": "queued" if waiting else st.get("state"), "message": str(st.get("message") or ""), "at": st.get("at")}
+
+
+@router.post("/api/updates/system")
+def system(body: dict = Body(default={})):
+    """{auto: true|false} turns the monthly refresh on or off; {now: true} asks for one."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    off = os.path.join(STATE_DIR, "system-refresh-off")
+    if isinstance(body.get("auto"), bool):
+        if body["auto"]:
+            if os.path.exists(off):
+                os.unlink(off)
+        else:
+            open(off, "w").close()
+    if body.get("now"):
+        with db.connect() as c:
+            st = info(c)
+        if not st["updater_online"]:
+            raise HTTPException(409, "The updater isn't running on the NAS. Run install.sh on the NAS once to add it.")
+        if (st["status"] or {}).get("state") in ("queued", "running") or st["system"]["state"] in ("queued", "running"):
+            raise HTTPException(409, "An update or a refresh is already running.")
+        open(os.path.join(STATE_DIR, "system-refresh-now"), "w").close()
+    return system_info()
 
 
 @router.get("/api/updates")

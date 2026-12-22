@@ -5,6 +5,22 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- The programs inside OneNAS's containers (ffmpeg, LibreOffice, Ghostscript and others) are fetched
+  again about once a month, at 4 in the morning, so they get their security fixes. Until now they
+  stayed as they were when first built. The new ones are tried before OneNAS switches to them, and if
+  anything's wrong it keeps the ones it has. Settings → Updates turns this off or does it right away;
+  the first one runs the night after this update.
+- System check also says when that last happened.
+
+### Fixed
+- Updating replaced `.env` with a new copy of itself, and the backup service went on saving the old
+  one, so changes made to `.env` afterwards could be missing from backups until the NAS restarted.
+
+### Maintenance
+- The updater runs on a current Docker toolset (29), tested against Docker 20.10, 24, 27 and 29.
+- GitHub's Dependabot looks for newer versions of everything OneNAS is built from, every week.
+
 ## 0.21.1 - 2026-12-22
 
 ### Changed
