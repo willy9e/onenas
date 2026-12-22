@@ -40,6 +40,7 @@ import * as search from "./search";
 import * as state from "./state";
 import { applyTheme } from "./appearance";
 import { applyUi } from "./prefs";
+import { startOffline } from "./offline";
 import { loadExtras } from "./extras";
 import { $, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
@@ -57,7 +58,9 @@ window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop
 
 (async () => {
   applyTheme();   // also moves an older saved theme to the new accent colors
+  startOffline();  // the service worker, for files kept offline (offline.ts)
   S.cfg = await api<Config>("/api/config").catch(() => S.cfg);
+  if (!navigator.onLine && !location.hash.startsWith("#/offline")) location.hash = "#/offline";
   applyUi();      // density, text size, date style… (prefs.ts)
   await loadExtras(S.cfg.extras);
   if (meRole() === "owner") S.locked = await api<{ folders: string[] }>("/api/locked").then(v => v.folders).catch((): string[] => []);

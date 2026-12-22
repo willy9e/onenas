@@ -12,9 +12,10 @@ import logging
 import os
 import plistlib
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
-from . import config, db
+from . import config, db, memo
 
 log = logging.getLogger("onenas.analytics")
 
@@ -264,6 +265,12 @@ def scan_volume(conn):
 
 # ---------------------------------------------------------------- index queries
 def index_stats(conn):
+    """Totals by kind, folder, year… An overview, so it may be up to two minutes behind while
+    files are being added (memo.py); otherwise it's kept until the library changes."""
+    return memo.get(conn, "index-stats", lambda: _index_stats(conn), stale=120)
+
+
+def _index_stats(conn):
     q = lambda sql, *a: conn.execute(sql, a).fetchall()
     one = lambda sql, *a: conn.execute(sql, a).fetchone()
     nas = "true"        # every indexed file is on the NAS
@@ -288,17 +295,51 @@ def index_stats(conn):
                      f"count(*) FILTER (WHERE ext IN ({','.join(repr(e) for e in sorted(config.RAW_EXT))})) AS raw "
                      f"FROM items WHERE {nas} AND kind='image' AND meta->>'Model' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10"),
     }
-    dup = one(f"SELECT coalesce(sum(size * (n - 1)),0) AS bytes, coalesce(sum(n - 1),0) AS files FROM ("
-              f"SELECT hash, max(size) AS size, count(*) AS n FROM items WHERE {nas} AND hash IS NOT NULL AND size > 0 "
-              "GROUP BY hash HAVING count(*) > 1) d")
-    old = one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} "
-              "AND mtime < now() - interval '5 years'")
-    inst = one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} "
-               f"AND ext IN ({','.join(repr(e) for e in INSTALLER_EXT)})")
-    vids = one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas} AND kind='video' "
-               "AND size > 1024*1024*1024")
+    from .routes.duplicates import dupe_hashes
+    dh = memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))
+    dup = {"bytes": sum(sz * (n - 1) for _, n, sz in dh), "files": sum(n - 1 for _, n, _ in dh)}
+    # three totals in one pass over the table
+    inst_in = ",".join(repr(e) for e in INSTALLER_EXT)
+    t = one(f"""SELECT count(*) FILTER (WHERE mtime < now() - interval '5 years') AS old_f,
+                       coalesce(sum(size) FILTER (WHERE mtime < now() - interval '5 years'), 0) AS old_b,
+                       count(*) FILTER (WHERE ext IN ({inst_in})) AS inst_f,
+                       coalesce(sum(size) FILTER (WHERE ext IN ({inst_in})), 0) AS inst_b,
+                       count(*) FILTER (WHERE kind = 'video' AND size > 1024*1024*1024) AS vid_f,
+                       coalesce(sum(size) FILTER (WHERE kind = 'video' AND size > 1024*1024*1024), 0) AS vid_b
+                FROM items WHERE {nas}""")
+    old = {"files": t["old_f"], "bytes": t["old_b"]}
+    inst = {"files": t["inst_f"], "bytes": t["inst_b"]}
+    vids = {"files": t["vid_f"], "bytes": t["vid_b"]}
     out["cleanup"] = {"duplicates": dup, "old": old, "installers": inst, "big_videos": vids}
     out["history"] = q("SELECT day, used, total FROM storage_history ORDER BY day DESC LIMIT 365")[::-1]
+    return out
+
+
+def forecast(conn, today: date | None = None) -> dict[str, Any]:
+    """When the NAS will be full at the rate it has been filling: a straight line through the
+    last 90 days of daily readings (storage_history, from the daily volume scan). Needs two weeks
+    of readings; growth under 50 MB a day counts as not growing."""
+    rows = conn.execute("SELECT day, used, total FROM storage_history WHERE day > current_date - 90 ORDER BY day").fetchall()
+    out: dict[str, Any] = {"used": None, "total": None, "per_day": None, "days_left": None, "full_on": None,
+                           "days": len(rows), "points": [{"day": r["day"], "used": r["used"]} for r in rows]}
+    if not rows:
+        return out
+    last = rows[-1]
+    out["used"], out["total"] = last["used"], last["total"]
+    if len(rows) < 7 or (rows[-1]["day"] - rows[0]["day"]).days < 14:
+        return out
+    xs = [(r["day"] - rows[0]["day"]).days for r in rows]
+    ys = [float(r["used"]) for r in rows]
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    var = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / var if var else 0.0
+    out["per_day"] = int(slope)
+    if slope < 50 * 1024 * 1024 or not last["total"]:
+        return out
+    left = (float(last["total"]) - float(last["used"])) / slope
+    out["days_left"] = max(0, int(left))
+    out["full_on"] = ((today or date.today()) + timedelta(days=int(left))).isoformat()
     return out
 
 

@@ -1,11 +1,12 @@
 """Search, its filters (facets), Browse and saved searches."""
 import os
+import time
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from psycopg.types.json import Jsonb
 
-from .. import accounts, ai, config, locked, organize, scanner
+from .. import accounts, ai, config, locked, memo, organize, scanner
 from .common import (
     ITEM_COLS,
     SORTS,
@@ -25,9 +26,9 @@ def search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = ""
            folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
            size_min: str = "", size_max: str = "", sort: str = "relevance",
            limit: int = Query(60, ge=1, le=300), offset: int = Query(0, ge=0, le=100_000), exact: str = "",
-           not_kind: str = "", not_category: str = "", sensitive: str = ""):
+           not_kind: str = "", not_category: str = "", sensitive: str = "", person: str = ""):
     out = _search(q, mode, kind, category, tag, doc_type, correspondent, folder, ext, date_from, date_to,
-                  size_min, size_max, sort, limit, offset, exact, not_kind, not_category, sensitive)
+                  size_min, size_max, sort, limit, offset, exact, not_kind, not_category, sensitive, person)
     with conn() as c:
         _live_pairs(c, out.get("results") or [])
     return out
@@ -37,7 +38,8 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
            doc_type: str = "", correspondent: str = "",
            folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
            size_min: str = "", size_max: str = "", sort: str = "relevance",
-           limit: int = 60, offset: int = 0, exact: str = "", not_kind: str = "", not_category: str = "", sensitive: str = ""):
+           limit: int = 60, offset: int = 0, exact: str = "", not_kind: str = "", not_category: str = "", sensitive: str = "",
+           person: str = ""):
     q = q.strip()
     original, corrected = q, None
     if q and not exact:
@@ -47,7 +49,8 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
             q = corrected
     f = _filters(kind=kind, category=category, tag=tag, folder=folder, ext=ext,
                  date_from=date_from, date_to=date_to, size_min=size_min, size_max=size_max,
-                 doc_type=doc_type, correspondent=correspondent, not_kind=not_kind, not_category=not_category, sensitive=sensitive)
+                 doc_type=doc_type, correspondent=correspondent, not_kind=not_kind, not_category=not_category, sensitive=sensitive,
+                 person=person)
     where, params = build_where(f)
     order = SORTS.get(sort)
     note = None
@@ -115,31 +118,55 @@ def facets(q: str = "", kind: str = "", category: str = "", tag: str = "",
     f = _filters(q=q, kind=kind, category=category, tag=tag, folder=folder,
                  ext=ext, date_from=date_from, date_to=date_to, size_min=size_min, size_max=size_max,
                  doc_type=doc_type, correspondent=correspondent)
-    f["_kw_filter"] = True
-    out = {}
+    # The words are matched once (m below), and each filter's counts come from those matches,
+    # all in one query: the slow part, the text match, isn't repeated six times.
+    src, pre, pre_p = "items", "", []
+    if q:
+        mw, mp = build_where({"q": q, "_kw_filter": True})
+        src = "m"
+        pre = ("WITH m AS MATERIALIZED (SELECT id, name, path, ext, kind, size, mtime, category, tags, doc_type, "
+               f"correspondent, sensitive FROM items WHERE true {mw}) ")
+        pre_p = mp
+    parts, params = [], list(pre_p)
+
+    def add(facet: str, col: str, skip: tuple[str, ...], cond: str = "true", frm: str = "") -> None:
+        w, p = build_where({k: v for k, v in f.items() if k != "q"}, skip=skip)
+        parts.append(f"SELECT '{facet}' AS f, ({col})::text AS v, count(*) AS n FROM {src}{frm} WHERE {cond} {w} GROUP BY 2")
+        params.extend(p)
+
+    add("kind", "kind", ("kind",))
+    add("category", "coalesce(category, '__none__')", ("category",))
+    add("doc_type", "doc_type", ("doc_type",), "doc_type IS NOT NULL")
+    add("correspondent", "correspondent", ("correspondent",), "correspondent IS NOT NULL")
+    add("tag", "t", (), frm=", unnest(tags) t")
+    add("year", "extract(year FROM mtime)::int", (), "mtime IS NOT NULL")
     with conn() as c:
-        w, p = build_where(f, skip=("kind",))
-        out["kind"] = c.execute(f"SELECT kind AS v, count(*) AS n FROM items WHERE true {w} "
-                                "GROUP BY 1 ORDER BY 2 DESC", p).fetchall()
-        w, p = build_where(f, skip=("category",))
-        out["category"] = c.execute(
-            f"SELECT coalesce(category, '__none__') AS v, count(*) AS n FROM items WHERE true {w} "
-            "GROUP BY 1 ORDER BY 2 DESC", p).fetchall()
-        w, p = build_where(f, skip=("doc_type",))
-        out["doc_type"] = c.execute(f"SELECT doc_type AS v, count(*) AS n FROM items WHERE doc_type IS NOT NULL {w} "
-                                    "GROUP BY 1 ORDER BY 2 DESC", p).fetchall()
-        w, p = build_where(f, skip=("correspondent",))
-        out["correspondent"] = c.execute(
-            f"SELECT correspondent AS v, count(*) AS n FROM items WHERE correspondent IS NOT NULL {w} "
-            "GROUP BY 1 ORDER BY 2 DESC LIMIT 25", p).fetchall()
-        w, p = build_where(f)
-        out["tag"] = c.execute(
-            f"SELECT t AS v, count(*) AS n FROM items, unnest(tags) t WHERE true {w} "
-            "GROUP BY 1 ORDER BY 2 DESC LIMIT 40", p).fetchall()
-        out["year"] = c.execute(
-            f"SELECT extract(year FROM mtime)::int AS v, count(*) AS n FROM items "
-            f"WHERE mtime IS NOT NULL {w} GROUP BY 1 ORDER BY 1 DESC LIMIT 30", p).fetchall()
+        rows = c.execute(pre + " UNION ALL ".join(parts), params).fetchall()
+    out: dict[str, list[dict]] = {k: [] for k in ("kind", "category", "doc_type", "correspondent", "tag", "year")}
+    for r in rows:
+        out[r["f"]].append({"v": int(r["v"]) if r["f"] == "year" else r["v"], "n": r["n"]})
+    for k, lim in (("kind", 99), ("category", 99), ("doc_type", 99), ("correspondent", 25), ("tag", 40)):
+        out[k] = sorted(out[k], key=lambda x: -x["n"])[:lim]
+    out["year"] = sorted(out["year"], key=lambda x: -x["v"])[:30]
     return out
+
+
+_NAMES: dict[tuple, tuple[float, list[tuple[str, int]]]] = {}
+
+
+def _names(c, col: str, sc: str, sp: list) -> list[tuple[str, int]]:
+    """Every category or sender with how many files it has, most first: a short list, kept for
+    two minutes, so typing doesn't count the whole library on each key."""
+    key = (col, sc, tuple(map(str, sp)))
+    hit = _NAMES.get(key)
+    if hit and time.monotonic() - hit[0] < 120 and not os.environ.get("ONENAS_TESTS"):
+        return hit[1]
+    rows = [(r["v"], r["n"]) for r in c.execute(
+        f"SELECT {col} AS v, count(*) AS n FROM items WHERE {col} IS NOT NULL{sc} GROUP BY 1 ORDER BY n DESC LIMIT 500", sp)]
+    if len(_NAMES) > 50:
+        _NAMES.clear()
+    _NAMES[key] = (time.monotonic(), rows)
+    return rows
 
 
 @router.get("/api/suggest")
@@ -148,7 +175,7 @@ def suggest(q: str = "", limit: int = Query(5, ge=1, le=12)):
     well), and folders, categories and senders whose names match."""
     q = q.strip()
     if len(q) < 2:
-        return {"files": [], "folders": [], "categories": [], "senders": []}
+        return {"files": [], "folders": [], "categories": [], "senders": [], "people": []}
     from .. import sensitive as sens
     sc, sp = accounts.scope_sql()
     hide = sens.sql()
@@ -177,13 +204,33 @@ def suggest(q: str = "", limit: int = Query(5, ge=1, le=12)):
             f"""SELECT f AS folder, count(*) AS n FROM (
                   SELECT regexp_replace(path, '/[^/]*$', '') AS f FROM items WHERE path ILIKE %s{sc}{hide} LIMIT 5000) x
                 WHERE f ILIKE %s GROUP BY f ORDER BY length(f), n DESC LIMIT 4""", [like, *sp, like]).fetchall()
-        cats = [r["category"] for r in c.execute(
-            f"SELECT category, count(*) AS n FROM items WHERE category ILIKE %s{sc} GROUP BY 1 ORDER BY n DESC LIMIT 3", [like, *sp])]
-        senders = [r["correspondent"] for r in c.execute(
-            f"SELECT correspondent, count(*) AS n FROM items WHERE correspondent ILIKE %s{sc} GROUP BY 1 ORDER BY n DESC LIMIT 3", [like, *sp])]
+        low = q.lower()
+        cats = [k for k, _ in _names(c, "category", sc, sp) if low in k.lower()][:3]
+        senders = [k for k, _ in _names(c, "correspondent", sc, sp) if low in k.lower()][:3]
+        from .. import faces
+        people = faces.match_names(c, q)
     for r in rows:
         r.pop("score", None)
-    return {"files": rows, "folders": [{"path": f["folder"], "n": f["n"]} for f in folders if f["folder"]], "categories": cats, "senders": senders}
+    return {"files": rows, "folders": [{"path": f["folder"], "n": f["n"]} for f in folders if f["folder"]], "categories": cats, "senders": senders,
+            "people": people}
+
+
+# The folder a file is in ('' at the top). items_parent_idx indexes this same expression, so
+# listing one folder's files reads just those rows.
+PARENT = "(CASE WHEN strpos(path, '/') > 0 THEN regexp_replace(path, '/[^/]*$', '') ELSE '' END)"
+
+
+def _subfolders(c, start: int, like: str) -> list[dict]:
+    """A folder's subfolders with their file counts and sizes. Adding these up for a folder near
+    the top reads much of the library, so the answer is kept until files change (memo.py)."""
+    rows = memo.get(c, ("subfolders", start, like), lambda: [dict(r) for r in c.execute(
+        """SELECT * FROM (
+             SELECT split_part(substr(path, %s), '/', 1) AS name, count(*) AS files,
+                    coalesce(sum(size), 0) AS bytes, max(mtime) AS mtime
+             FROM items WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0
+             GROUP BY 1) f ORDER BY lower(name)""",
+        (start, like, start))])
+    return [dict(r) for r in rows]          # the caller adds to these
 
 
 @router.get("/api/browse")
@@ -208,19 +255,13 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
                                  "FROM items WHERE path LIKE %s", (n, _like_prefix(prefix + n))).fetchone() for n in below]
         return {"path": folder, "folders": folders, "files": []}
     with conn() as c:
-        folders = c.execute(
-            """SELECT * FROM (
-                 SELECT split_part(substr(path, %s), '/', 1) AS name, count(*) AS files,
-                        coalesce(sum(size), 0) AS bytes, max(mtime) AS mtime
-                 FROM items WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0
-                 GROUP BY 1) f ORDER BY lower(name)""",
-            (start, like, start)).fetchall()
+        folders = _subfolders(c, start, like)
         from .. import sensitive
         files = c.execute(
             f"""SELECT {ITEM_COLS} FROM items
-                WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0{sensitive.sql()}
+                WHERE {PARENT} = %s{sensitive.sql()}
                 ORDER BY {order} LIMIT 3000""",
-            (like, start)).fetchall()
+            (folder,)).fetchall()
         lockd = locked.folders(c)
     # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
     have = {f["name"] for f in folders}

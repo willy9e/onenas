@@ -75,6 +75,12 @@ jobs:
           DATABASE_URL: postgresql://onenas:onenas@localhost:5432/onenas
           ONENAS_TESTS: "1"            # yes, this database may be wiped
         run: pytest -q tests
+      - name: Speed check (the busiest pages with 20,000 files; fails a page that got far slower)
+        env:
+          DATABASE_URL: postgresql://onenas:onenas@localhost:5432/onenas
+          ONENAS_TESTS: "1"
+          DATA_ROOT: /tmp/bench-nas
+        run: mkdir -p /tmp/bench-nas && python tests/bench.py 20000 --check
 
   docker:
     runs-on: ubuntu-latest

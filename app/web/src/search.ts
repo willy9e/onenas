@@ -33,7 +33,7 @@ export async function viewSearch(params: Params) {
         ${params.q ? `<select data-act="mode" aria-label="Search mode">
           ${[["hybrid", "Smart + keyword"], ["keyword", "Keyword"], ["semantic", "Smart only"]].map(([v, l]) => `<option value="${v}" ${(params.mode || "hybrid") === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
         <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || withDefaults(params).sort || (params.q ? "relevance" : "newest")) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
-        <span class="right row">${layoutButtons()}<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button></span>
+        <span class="right row">${layoutButtons()}<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button><button class="sm" data-act="saveSmart" title="Save as a smart album: an album that keeps itself up to date">${icon("album")}<span class="hide-sm">Smart album</span></button></span>
       </div>
       <div class="chips active-filters" id="activef" style="margin-bottom:10px"></div>
       <div id="note"></div><div id="photostrip"></div>
@@ -74,7 +74,8 @@ async function suggest(q: string) {
   const more = [
     ...d.folders.map(f => `<a class="sug" href="#/browse/${f.path.split("/").map(encodeURIComponent).join("/")}">${icon("folder")}<span class="grow">${esc(f.path)}</span><span class="small muted">${f.n}</span></a>`),
     ...d.categories.map(c => `<a class="sug" href="#/search?category=${encodeURIComponent(c)}">${icon("rules")}<span class="grow">Category: ${esc(c)}</span></a>`),
-    ...d.senders.map(c => `<a class="sug" href="#/search?correspondent=${encodeURIComponent(c)}">${icon("users")}<span class="grow">From ${esc(c)}</span></a>`)].join("");
+    ...d.senders.map(c => `<a class="sug" href="#/search?correspondent=${encodeURIComponent(c)}">${icon("users")}<span class="grow">From ${esc(c)}</span></a>`),
+    ...(d.people ?? []).map(p => `<a class="sug" href="#/people/${p.id}">${icon("users")}<span class="grow">${esc(p.name)}'s photos</span></a>`)].join("");
   if (!files && !more) { sugBox().innerHTML = `<div class="sughead">Nothing matches yet. Press Enter to search everything.</div>`; return; }
   sugBox().innerHTML = `${files ? `<div class="sughead">Files</div>${files}` : ""}${more ? `<div class="sughead">Folders and more</div>${more}` : ""}
     <a class="sug all" href="#/search?q=${encodeURIComponent(q)}">${icon("search")}<span>All results for “${esc(q)}”</span><kbd>Enter</kbd></a>`;

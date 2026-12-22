@@ -47,7 +47,7 @@ def test_raw_files_indexed_as_photos_with_previews():
     dng = c.execute("SELECT id FROM items WHERE ext='.dng'").fetchone()["id"]
     for size in ("", "large"):
         t = cl.get(f"/api/thumb/{dng}", params={"size": size} if size else {})
-        assert t.status_code == 200 and t.headers["content-type"] == "image/jpeg" and t.content[:2] == b"\xff\xd8"
+        assert t.status_code == 200 and t.headers["content-type"] == "image/webp" and t.content[8:12] == b"WEBP"
     arw = c.execute("SELECT id FROM items WHERE ext='.arw'").fetchone()["id"]
     assert cl.post(f"/api/items/{arw}/vision").status_code == 400                    # never sent to the AI
     pts = cl.get("/api/map/points").json()["files"]

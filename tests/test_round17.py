@@ -198,7 +198,7 @@ def test_new_picture_formats(cl):
     with db.connect() as c:
         assert c.execute("SELECT kind FROM items WHERE id = %s", (i,)).fetchone()["kind"] == "image"
     r = cl.get(f"/api/thumb/{i}")
-    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
 
 
 def test_reread_new_images_once(cl):

@@ -15,6 +15,9 @@ import { viewHome } from "./home";
 import { updateBulk } from "./items";
 import { viewMusic } from "./music";
 import { viewMap, viewPhotos } from "./photos";
+import { viewPeople } from "./people";
+import { viewAlbums, viewShared } from "./albums";
+import { viewOffline } from "./offline";
 import { viewDupes, viewReview, viewRules } from "./review";
 import { viewScan } from "./scan";
 import { closeFacets, viewSearch } from "./search";
@@ -34,26 +37,27 @@ export const NAV = [
   ["analytics", "Analytics", "chart"], ["status", "Status", "status"], ["apps", "Apps", "box"], ["addons", "Add-ons", "puzzle"],
 ];
 
-const CORE_MORE = ["home", "photos", "videos", "map", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status", "apps", "import", "addons"];
+const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines", "dupes", "similar", "rules", "history", "trash", "analytics", "status", "apps", "import", "addons"];
 /** What the More menu (phones) lists: the core's, and every extra's */
 export const more = () => [...CORE_MORE, ...extraNav().map(n => n[0])];
 
 // Photos/Videos/Map depend on settings, so the menu is built from these.
-export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "music", "deadlines"],
-  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "music", "deadlines", "review", "dupes", "similar", "history", "trash"] };
+export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse", "albums", "shared", "offline"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines"],
+  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "deadlines", "review", "dupes", "similar", "history", "trash"] };
 
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
 /** Pages that can share one menu item, as tabs (Settings → Menu): [option, label, icon, pages] */
 export const MERGES: [k: "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
-  ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup"]],
+  ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map", "people", "albums"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup"]],
   ["menu.merge_history", "History", "history", ["history", "trash"]], ["menu.merge_system", "System", "status", ["status", "apps", "analytics"]],
   ["menu.merge_review", "Review", "review", ["review", "rules"]]];
-export const MERGE_TAB: Record<string, string> = { photos: "Photos", videos: "Videos", map: "Map", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
+export const MERGE_TAB: Record<string, string> = { photos: "Photos", videos: "Videos", map: "Map", people: "People", albums: "Albums", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
   history: "History", trash: "Trash", status: "Status", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules" };
 
 export const GROUPS = ["Main", "Library", "Organize", "System", "Add-ons"];
 const GROUP_OF: Record<string, string> = { home: "Main", search: "Main", ask: "Main", browse: "Main", scan: "Main", photos: "Library", videos: "Library", map: "Library",
+  people: "Library", albums: "Library", shared: "Library", offline: "Library",
   music: "Library", deadlines: "Organize", review: "Organize", dupes: "Organize", similar: "Organize", rules: "Organize", history: "Organize", trash: "Organize",
   analytics: "System", status: "System", apps: "System", addons: "System" };
 /** The group a menu item is in (its own choice, or the usual one) */
@@ -96,6 +100,7 @@ export function navAll() {
     if (n[0] === "photos") {
       if (S.cfg.media_tabs !== "together") out.push(["videos", "Videos", "video"]);
       out.push(["map", "Map", "map"]);
+      out.push(["people", "People", "users"], ["albums", "Albums", "album"], ["shared", "Shared", "link"], ["offline", "Offline", "offline"]);
       if (S.cfg.music_menu !== false) out.push(["music", "Music", "music"]);
     }
   }
@@ -220,7 +225,7 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...extraPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   onPrefsChange(() => guard(() => fn(params, rest)));
   await guard(() => fn(params, rest));

@@ -10,6 +10,6 @@
     "extra_inventory/inventory.py": "82d91fe65b3c5380ff2500216d780bb50d28e132b0c6a9deb1056e9d67dcafde",
     "extra_inventory/schema.sql": "15d5a350d822fbe749f25c216b8d2190c46a3788b960559072cf3d039265ce45",
     "extra_inventory/upkeep.py": "7a90d980fbdb589be53c53ce7664c9f662f285a39a9799f9c0208fb1ce249c40",
-    "web.js": "c5ebd2e2f6363affc8e3d2d7c9bec9ee94042f36dd47eb7ddca99fb1bd899220"
+    "web.js": "4747064389bae83b9f92af5621e26f696a8919acdbae10480f3f02f0d1dd4e59"
   }
 }

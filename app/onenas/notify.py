@@ -26,17 +26,36 @@ class NotifyError(Exception):
     pass
 
 
-def enabled():
+def _main_ok():
     p = config.NOTIFY_PROVIDER
-    if p == "ntfy":
+    if p in ("ntfy", "webhook"):
         return bool(config.NOTIFY_URL)
-    if p == "pushover":
+    if p in ("pushover", "telegram"):
         return bool(config.NOTIFY_TOKEN and config.NOTIFY_USER)
-    if p == "telegram":
-        return bool(config.NOTIFY_TOKEN and config.NOTIFY_USER)
-    if p == "webhook":
-        return bool(config.NOTIFY_URL)
     return False
+
+
+def channels() -> list[tuple[str, str, str, str]]:
+    """Every place an alert goes: (kind, url or token, token or user, label). The main provider
+    (NOTIFY_PROVIDER), plus ntfy, Pushover and email set up besides it."""
+    out = []
+    if _main_ok():
+        p = config.NOTIFY_PROVIDER
+        out.append((p, config.NOTIFY_URL if p in ("ntfy", "webhook") else config.NOTIFY_TOKEN,
+                    config.NOTIFY_TOKEN if p == "ntfy" else config.NOTIFY_USER, p))
+    if config.NTFY_URL and not (config.NOTIFY_PROVIDER == "ntfy" and config.NTFY_URL == config.NOTIFY_URL):
+        out.append(("ntfy", config.NTFY_URL, config.NTFY_TOKEN, "ntfy"))
+    if config.PUSHOVER_TOKEN and config.PUSHOVER_USER and not (config.NOTIFY_PROVIDER == "pushover" and config.PUSHOVER_USER == config.NOTIFY_USER):
+        out.append(("pushover", config.PUSHOVER_TOKEN, config.PUSHOVER_USER, "Pushover"))
+    if config.NOTIFY_EMAIL:
+        from . import mailer
+        if mailer.ready():
+            out.append(("email", config.NOTIFY_EMAIL, "", "email"))
+    return out
+
+
+def enabled():
+    return bool(channels())
 
 
 def _link(path=""):
@@ -44,33 +63,54 @@ def _link(path=""):
 
 
 def send(title, body, path="", event="test", priority="default"):
-    """Send one message through the configured provider. Raises NotifyError."""
-    p, url = config.NOTIFY_PROVIDER, _link(path)
+    """Send one message to every place set up (channels()). Raises NotifyError if none got it;
+    one that fails while another works is logged, not raised."""
+    chans = channels()
+    if not chans:
+        raise NotifyError("Notifications are off")
+    errors = []
+    for ch in chans:
+        try:
+            _send_one(ch, title, body, _link(path), event, priority)
+        except NotifyError as e:
+            errors.append(f"{ch[3]}: {e}")
+            log.warning("alert not sent to %s: %s", ch[3], e)
+    if len(errors) == len(chans):
+        raise NotifyError("; ".join(errors))
+
+
+def _send_one(ch, title, body, url, event, priority):
+    kind, a, b, _label = ch
     try:
-        if p == "ntfy":
-            h = {"Title": title.encode("utf-8"), "Tags": {"backup": "warning", "disk": "warning"}.get(event, "file_folder"),
+        if kind == "ntfy":
+            h = {"Title": title.encode("utf-8"), "Tags": {"backup": "warning", "disk": "warning", "space": "warning"}.get(event, "file_folder"),
                  "Priority": priority}
             if url:
                 h["Click"] = url
-            if config.NOTIFY_TOKEN:
-                h["Authorization"] = f"Bearer {config.NOTIFY_TOKEN}"
-            r = requests.post(config.NOTIFY_URL, data=body.encode("utf-8"), headers=h, timeout=15)
-        elif p == "pushover":
-            d = {"token": config.NOTIFY_TOKEN, "user": config.NOTIFY_USER, "title": title, "message": body,
-                 "priority": 1 if priority == "high" else 0}
+            if b:
+                h["Authorization"] = f"Bearer {b}"
+            r = requests.post(a, data=body.encode("utf-8"), headers=h, timeout=15)
+        elif kind == "pushover":
+            d = {"token": a, "user": b, "title": title, "message": body, "priority": 1 if priority == "high" else 0}
             if url:
                 d["url"], d["url_title"] = url, "Open OneNAS"
             r = requests.post("https://api.pushover.net/1/messages.json", data=d, timeout=15)
-        elif p == "telegram":
+        elif kind == "telegram":
             text = f"*{_tg(title)}*\n{_tg(body)}" + (f"\n[Open OneNAS]({url})" if url else "")
-            r = requests.post(f"https://api.telegram.org/bot{config.NOTIFY_TOKEN}/sendMessage",
-                              json={"chat_id": config.NOTIFY_USER, "text": text, "parse_mode": "MarkdownV2",
+            r = requests.post(f"https://api.telegram.org/bot{a}/sendMessage",
+                              json={"chat_id": b, "text": text, "parse_mode": "MarkdownV2",
                                     "disable_web_page_preview": True}, timeout=15)
-        elif p == "webhook":
-            r = requests.post(config.NOTIFY_URL, json={"title": title, "message": body, "event": event, "url": url},
-                              timeout=15)
+        elif kind == "webhook":
+            r = requests.post(a, json={"title": title, "message": body, "event": event, "url": url}, timeout=15)
+        elif kind == "email":
+            from . import mailer
+            try:
+                mailer.send(a, f"OneNAS: {title}", body + (f"\n\n{url}" if url else ""))
+            except Exception as e:
+                raise NotifyError(f"Couldn't send the email ({e})")
+            return
         else:
-            raise NotifyError("Notifications are off")
+            raise NotifyError("unknown channel")
     except requests.RequestException as e:
         raise NotifyError(f"Couldn't reach the notification service ({type(e).__name__})")
     if r.status_code >= 400:
@@ -111,6 +151,12 @@ def alerts(conn):
         pct = d["used"] / d["total"] * 100 if d["total"] else 0
         if pct >= 90 and _once(conn, "disk:90", 24):
             out.append(("NAS almost full", f"{pct:.0f}% used, {analytics_fmt(d['free'])} free.", "#/analytics", "disk", "high"))
+    if "disk" in ev:
+        fc = analytics.forecast(conn)
+        if fc["days_left"] is not None and fc["days_left"] < 60 and _once(conn, "space:forecast", 24 * 7):
+            out.append(("The NAS will be full in about " + (f"{fc['days_left']} days" if fc["days_left"] > 1 else "a day"),
+                        f"It's been filling by about {analytics_fmt(fc['per_day'])} a day; at that rate it's full around {fc['full_on']}.",
+                        "#/analytics", "space", "default"))
     if "disk" in ev:
         from . import health
         for d in health.info()["drives"]:

@@ -2,28 +2,35 @@
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from .. import accounts, organize
+from .. import accounts, memo, organize
 from .common import conn
 
 router = APIRouter()
 
 # ---------------------------------------------------------------- duplicates
+def dupe_hashes(c) -> list[tuple[str, int, int]]:
+    """(hash, copies, size) for each set of identical files, the most wasted space first. Read
+    from items_hash_size_idx alone, without touching the table."""
+    return [(r["hash"], r["n"], int(r["sz"])) for r in c.execute(
+        """SELECT hash, count(*) AS n, max(size) AS sz FROM items WHERE hash IS NOT NULL AND size > 0
+           GROUP BY hash HAVING count(*) > 1 ORDER BY (count(*) - 1) * max(size) DESC, hash""")]
+
+
 @router.get("/api/duplicates")
 def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=100_000)):
     with conn() as c:
-        groups = c.execute(
-            """SELECT hash, count(*) AS copies, max(size) AS size,
-                      (count(*) - 1) * max(size) AS wasted,
-                      json_agg(json_build_object('id', id, 'path', path, 'mtime', mtime,
-                               'ext', ext, 'kind', kind) ORDER BY mtime) AS files
-               FROM items WHERE hash IS NOT NULL AND size > 0
-               GROUP BY hash HAVING count(*) > 1
-               ORDER BY wasted DESC LIMIT %s OFFSET %s""", (limit, offset)).fetchall()
-        tot = c.execute(
-            """SELECT count(*) AS groups, coalesce(sum(w), 0) AS wasted FROM (
-                 SELECT (count(*) - 1) * max(size) AS w FROM items
-                 WHERE hash IS NOT NULL AND size > 0
-                 GROUP BY hash HAVING count(*) > 1) x""").fetchone()
+        dup = memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))
+        page = dup[offset:offset + limit]
+        files: dict[str, list] = {}
+        if page:
+            for r in c.execute(
+                    """SELECT hash, json_agg(json_build_object('id', id, 'path', path, 'mtime', mtime, 'ext', ext,
+                              'kind', kind) ORDER BY mtime) AS files
+                       FROM items WHERE hash = ANY(%s) AND size > 0 GROUP BY hash""", ([h for h, _, _ in page],)):
+                files[r["hash"]] = r["files"]
+        groups = [{"hash": h, "copies": n, "size": sz, "wasted": (n - 1) * sz, "files": files.get(h, [])}
+                  for h, n, sz in page]
+        tot = {"groups": len(dup), "wasted": sum((n - 1) * sz for _, n, sz in dup)}
     if not accounts.is_owner():          # not another account's home folder
         for g in groups:
             g["files"] = accounts.visible(g["files"])
@@ -46,6 +53,58 @@ def resolve_duplicates(body: dict = Body(...)):
             if not r or r["hash"] != k["hash"]:
                 failed.append({"id": rid, "error": "not a copy of the kept file"})
                 continue
+            try:
+                moved.append(organize.quarantine(c, rid))
+            except (organize.MoveError, OSError) as e:
+                failed.append({"id": rid, "error": str(e)})
+    return {"moved": moved, "failed": failed}
+
+
+# ---------------------------------------------------------------- folders that are copies of each other
+@router.get("/api/duplicates/folders")
+def folder_pairs(limit: int = Query(40, ge=1, le=200)):
+    """Pairs of folders holding the same files (a backup copied twice, a phone's photos imported
+    into two places, the same files on two drives): how many they share, how much space that is,
+    and whether one is entirely inside the other."""
+    from .search import PARENT
+    with conn() as c:
+        hashes = [h for h, _, _ in memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))]
+        if not hashes:
+            return {"pairs": []}
+        sc, sp = accounts.scope_sql()
+        rows = memo.get(c, ("dupe-folders", sc, tuple(map(str, sp)), limit), lambda: [dict(r) for r in c.execute(f"""
+            WITH f AS (SELECT hash, {PARENT} AS folder, max(size) AS size FROM items
+                       WHERE hash = ANY(%s) AND size > 0{sc} GROUP BY 1, 2)
+            SELECT a.folder AS a, b.folder AS b, count(*) AS files, sum(a.size)::bigint AS bytes
+            FROM f a JOIN f b ON a.hash = b.hash AND a.folder < b.folder
+            GROUP BY 1, 2 ORDER BY 4 DESC LIMIT %s""", [hashes, *sp, limit])])
+        out = []
+        for r in rows:
+            n = {k: c.execute(f"SELECT count(*) AS n FROM items WHERE {PARENT} = %s", (r[k],)).fetchone()["n"] for k in ("a", "b")}
+            out.append({**r, "a_files": n["a"], "b_files": n["b"],
+                        "a_inside_b": r["files"] >= n["a"], "b_inside_a": r["files"] >= n["b"]})
+    return {"pairs": out}
+
+
+@router.post("/api/duplicates/folders/resolve")
+def resolve_folder(body: dict = Body(...)):
+    """{keep, remove}: the files in `remove` that `keep` also has go to _to_delete (undoable).
+    Files only `remove` has stay where they are."""
+    from .search import PARENT
+    def folder(v):        # "" is the top of the NAS folder
+        return "" if not (v or "").strip("/") else organize.safe_rel(v)
+    keep, rem = folder(body.get("keep")), folder(body.get("remove"))
+    if keep is None or rem is None or keep == rem:
+        raise HTTPException(400, "Pick two different folders")
+    for f in (keep, rem):
+        if f and not accounts.in_scope(f):
+            raise HTTPException(404, "not found")
+    moved, failed = [], []
+    with conn() as c:
+        ids = [r["id"] for r in c.execute(f"""SELECT r.id FROM items r WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL
+                                               AND EXISTS (SELECT 1 FROM items k WHERE k.hash = r.hash AND {PARENT.replace('path', 'k.path')} = %s)""",
+                                            (rem, keep))]
+        for rid in ids:
             try:
                 moved.append(organize.quarantine(c, rid))
             except (organize.MoveError, OSError) as e:

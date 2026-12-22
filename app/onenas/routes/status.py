@@ -1,5 +1,7 @@
 """Status, Analytics, the sidebar's card, the app's config, a scan now, and the weekly email."""
 import json
+import os
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -46,12 +48,20 @@ def get_analytics():
         idx = analytics.index_stats(c)
         raw = db.get_state(c, "analytics_volume")
         running = db.get_state(c, "analytics_running") == "1" or db.get_state(c, "analytics_requested") == "1"
+        fc = analytics.forecast(c)
     vol = json.loads(raw) if raw else None
     if vol:
         for b in vol.get("backups", []):
             b["status"] = analytics.backup_status(b)
     return {"index": idx, "volume": vol, "running": running, "backup_warn_days": config.BACKUP_WARN_DAYS,
-            "groups": analytics.GROUPS}
+            "groups": analytics.GROUPS, "forecast": fc}
+
+
+@router.get("/api/storage/forecast")
+def storage_forecast():
+    """When the NAS will be full, at the rate it's been filling (analytics.forecast)."""
+    with conn() as c:
+        return analytics.forecast(c)
 
 
 @router.post("/api/analytics/scan")
@@ -121,16 +131,42 @@ def _ui():
         return {"ui": prefs.defaults(), "ui_locked": {}, "drives": []}
 
 
+_COUNTS: tuple[float, tuple] = (0.0, ())
+
+
+def _counts(c) -> tuple:
+    """Files by status, category and kind, and the totals: one pass over a small index
+    (items_counts_idx) instead of four over the table, kept for 20 seconds (every open page
+    asks each minute)."""
+    global _COUNTS
+    if _COUNTS[1] and time.monotonic() - _COUNTS[0] < 20 and not os.environ.get("ONENAS_TESTS"):
+        return _COUNTS[1]
+    st: dict[str, int] = {}
+    cat: dict[str, int] = {}
+    kind: dict[str | None, list[int]] = {}
+    total = [0, 0]
+    for r in c.execute("SELECT kind, coalesce(category,'(untagged)') AS category, status, count(*) AS n, "
+                       "coalesce(sum(size),0)::bigint AS bytes FROM items GROUP BY 1,2,3"):
+        n, b = r["n"], int(r["bytes"])
+        st[r["status"]] = st.get(r["status"], 0) + n
+        cat[r["category"]] = cat.get(r["category"], 0) + n
+        k = kind.setdefault(r["kind"], [0, 0])
+        k[0] += n
+        k[1] += b
+        total[0] += n
+        total[1] += b
+    out = ([{"status": k, "n": v} for k, v in st.items()],
+           [{"category": k, "n": v} for k, v in sorted(cat.items(), key=lambda kv: -kv[1])],
+           [{"kind": k, "n": v[0], "bytes": v[1]} for k, v in sorted(kind.items(), key=lambda kv: -kv[1][1])],
+           {"n": total[0], "bytes": total[1]})
+    _COUNTS = (time.monotonic(), out)
+    return out
+
+
 @router.get("/api/stats")
 def stats():
     with conn() as c:
-        status = c.execute("SELECT status, count(*) AS n FROM items GROUP BY status").fetchall()
-        cats = c.execute(
-            "SELECT coalesce(category,'(untagged)') AS category, count(*) AS n FROM items "
-            "GROUP BY 1 ORDER BY n DESC").fetchall()
-        kinds = c.execute("SELECT kind, count(*) AS n, coalesce(sum(size),0) AS bytes FROM items "
-                          "GROUP BY 1 ORDER BY 3 DESC").fetchall()
-        totals = c.execute("SELECT count(*) AS n, coalesce(sum(size),0) AS bytes FROM items").fetchone()
+        status, cats, kinds, totals = _counts(c)
         pending = c.execute("SELECT count(*) AS n FROM suggestions WHERE status='pending'").fetchone()["n"]
         errors = c.execute("SELECT path, error FROM items WHERE status='error' "
                            "ORDER BY updated_at DESC LIMIT 20").fetchall()

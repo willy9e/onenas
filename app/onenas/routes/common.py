@@ -79,6 +79,9 @@ def build_where(f, skip=()):
         sql.append("NOT (kind = ANY(%s))"); params.append(_csv(f["not_kind"]))
     if f.get("not_category"):
         sql.append("NOT (coalesce(category, '') = ANY(%s))"); params.append(_csv(f["not_category"]))
+    if f.get("person"):          # photos with these people in them (faces.py)
+        sql.append("id IN (SELECT item_id FROM faces WHERE person_id = ANY(%s) AND NOT rejected)")
+        params.append([int(x) for x in _csv(f["person"]) if x.isdigit()])
     if f.get("sensitive") == "only":
         sql.append("sensitive")
     if f.get("q") and f.get("_kw_filter"):
@@ -96,9 +99,14 @@ def _filters(**kw):
 def _spellfix(c, q):
     """When nothing matches the words as typed, the query with typos fixed (or None)."""
     def hit(qq):
-        return c.execute("SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s) "
-                         "OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s LIMIT 1",
-                         (qq, qq, f"%{qq}%")).fetchone()
+        # Three separate checks, each able to use its own index. (One "… OR … LIMIT 1" made the
+        # planner read the whole table when nothing matched.) The name and details checks count
+        # instead of stopping at the first: told it may stop at one, the planner guesses a table
+        # scan finds one fast, and reads the whole table when there's none.
+        return c.execute("SELECT EXISTS (SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s)) "
+                         "OR (SELECT count(*) > 0 FROM items WHERE name ILIKE %s) "
+                         "OR (SELECT count(*) > 0 FROM items WHERE meta_tsv @@ websearch_to_tsquery('english', %s)) AS hit",
+                         (qq, f"%{qq}%", qq)).fetchone()["hit"]
     if hit(q):
         return None
     try:

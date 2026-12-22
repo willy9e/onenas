@@ -71,7 +71,35 @@ def _cache_path(item, size=SIZE):
     e = (item.get("ext") or "").lower()
     ver = f"-{VIDEO_THUMB_VERSION}" if e in formats.VIDEO_EXT else f"-d{DOC_THUMB_VERSION}" if e in DOC_TEXT_EXT else ""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    return os.path.join(CACHE_DIR, f"{item['id']}-{stamp}{ver}{'' if size == SIZE else f'-{size}'}.jpg")
+    return os.path.join(CACHE_DIR, f"{item['id']}-{stamp}{ver}{'' if size == SIZE else f'-{size}'}.webp")
+
+
+def _legacy_path(item, size=SIZE):
+    """Where 0.17 and earlier kept the same thumbnail, as a JPEG (still served until replaced)."""
+    return _cache_path(item, size)[:-5] + ".jpg"
+
+
+def media_type(path: str) -> str:
+    return "image/webp" if path.endswith(".webp") else "image/jpeg"
+
+
+def cached(item, size=SIZE):
+    """The thumbnail already made for this file, or None (makes nothing)."""
+    for p in (_cache_path(item, size), _legacy_path(item, size)):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def _to_webp(tmp: str, out: str) -> None:
+    """Thumbnails are made as JPEG and kept as WebP: about a third smaller for the same look."""
+    try:
+        with Image.open(tmp) as im:
+            im.save(out + ".tmp", "WEBP", quality=80, method=4)
+        os.replace(out + ".tmp", out)
+        os.unlink(tmp)
+    except Exception:                 # no WebP in this Pillow: keep the JPEG under the old name
+        os.replace(tmp, out[:-5] + ".jpg")
 
 
 # Plain text and code: the first lines, drawn as a page
@@ -307,9 +335,10 @@ def get(item, size=SIZE):
     """Path to a cached thumbnail, generating it if needed; None if not possible."""
     if not can_thumb(item):
         return None
+    have = cached(item, size)
+    if have:
+        return have
     out = _cache_path(item, size)
-    if os.path.exists(out):
-        return out
     try:
         if time.time() - os.path.getmtime(out + ".none") < NONE_FOR:
             return None
@@ -368,8 +397,8 @@ def get(item, size=SIZE):
             _save(_flat(im), tmp, size)
         else:
             _image(src, tmp, size)
-        os.replace(tmp, out)
-        return out
+        _to_webp(tmp, out)
+        return cached(item, size)
     except Exception as e:
         _failed(out, f"{type(e).__name__}: {e}")
         return None

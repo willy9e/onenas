@@ -1,5 +1,5 @@
-import type { Actions, BulkResult, DupeGroup, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
-import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, need, tgtEl, toast } from "./dom";
+import type { Actions, BulkResult, DupeGroup, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
+import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast } from "./dom";
 import { thumbHTML } from "./items";
 import { renderNav } from "./router";
 import { ensureFolderList } from "./search";
@@ -177,6 +177,23 @@ export async function viewDupes() {
         <div class="small muted" style="margin-top:6px">The selected copy is kept.</div>
       </div>`).join("") || `<div class="empty">No duplicates found (files are hashed as they're processed).</div>`}</div>`;
   S.dupes = Object.fromEntries(d.groups.map(g => [g.hash, g]));
+  folderPairs();
+}
+
+/** Folders that hold the same files (a backup copied twice, one phone imported into two places) */
+async function folderPairs() {
+  const d = await api<FolderPairs>("/api/duplicates/folders").catch((): FolderPairs => ({ pairs: [] }));
+  if (!d.pairs.length || !$maybe("#dgroups")) return;
+  const name = (f: string) => esc(f || "(top folder)");
+  const row = (p: FolderPairs["pairs"][number]) => {
+    const note = p.a_inside_b && p.b_inside_a ? "The same files in both" : p.a_inside_b ? `Everything in the first is also in the second` : p.b_inside_a ? "Everything in the second is also in the first" : "Some files in both";
+    return `<div class="card fpair"><div class="row"><b>${p.files.toLocaleString()} files in both</b><span class="muted small">${fmtBytes(p.bytes)} · ${note}</span></div>
+      <div class="small" style="margin-top:6px">${icon("folder")} ${name(p.a)} <span class="muted">(${p.a_files.toLocaleString()} files)</span><br>${icon("folder")} ${name(p.b)} <span class="muted">(${p.b_files.toLocaleString()} files)</span></div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" data-act="fpKeep" data-keep="${esc(p.a)}" data-remove="${esc(p.b)}">Keep the first; set aside the second's copies</button>
+      <button class="sm" data-act="fpKeep" data-keep="${esc(p.b)}" data-remove="${esc(p.a)}">Keep the second; set aside the first's copies</button></div></div>`;
+  };
+  $("#dgroups").insertAdjacentHTML("beforebegin", `<h3>Folders with the same files</h3><p class="muted small">Pairs of folders holding identical files, across drives too. Setting copies aside moves only the files the other folder also has to <code>_to_delete</code>; anything only that folder has stays.</p>
+    <div class="fpairs">${d.pairs.slice(0, 12).map(row).join("")}</div><h3>Each set of copies</h3>`);
 }
 
 export async function resolveGroup(hash: string) {
@@ -240,6 +257,11 @@ export function ruleForm(r: Partial<Rule> = {}) {
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  fpKeep: el => guard(async () => {
+    if (!confirm(`Move the files in “${el.dataset.remove || "the top folder"}” that “${el.dataset.keep || "the top folder"}” also has to _to_delete? Files only it has stay.`)) return;
+    const r = await api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/folders/resolve", { method: "POST", body: { keep: el.dataset.keep, remove: el.dataset.remove } });
+    toast(`Set aside ${r.moved.length} cop${r.moved.length === 1 ? "y" : "ies"}${r.failed.length ? `; ${r.failed.length} couldn't be moved` : ""}`); viewDupes();
+  }),
   addExclude: el => { const t = $<HTMLInputElement>("#excl"), v = el.dataset.v ?? ""; const cur = t.value.split(",").map(x => x.trim()).filter(Boolean); if (!cur.includes(v)) cur.push(v); t.value = cur.join(", "); el.remove(); },
   rvAll: () => $$<HTMLInputElement>(".rvck").forEach(c => { c.checked = true; }),
   rvTab: el => { S.rv.tab = el.dataset.v === "history" ? "history" : "queue"; if (S.rvh) S.rvh.offset = 0; viewReview(); },

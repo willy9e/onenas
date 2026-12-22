@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -15,18 +15,22 @@ from . import (
     accounts,
     apps,
     activity,
+    albums,
     ask,
     ask_actions,
     changes,
     cleanup,
     auth,
+    background,
     backups,
     capture,
     config,
+    delivery,
     configbackup,
     connections,
     db,
     extras,
+    faces,
     files,
     importer,
     health,
@@ -68,6 +72,7 @@ async def lifespan(app):
     yield
 
 
+db.want_pool()                         # reuse database connections across requests (db.py)
 app = FastAPI(title="OneNAS", version=__version__, lifespan=lifespan)
 if responses.ON:                       # tests only: check each reply against schemas.py
     app.add_middleware(responses.CheckResponses)
@@ -111,13 +116,17 @@ app.include_router(photos.router)
 app.include_router(review.router)
 app.include_router(duplicates.router)
 app.include_router(filing_rules.router)
+app.include_router(faces.router)
+app.include_router(albums.router)
 extras.attach(app)          # extras' routes join as they're loaded
 
 
 # Reachable without signing in. The calendar feed and Home Assistant check their own token.
-OPEN_EXACT = {"/login", "/api/login", "/api/health", "/api/auth/state", "/api/passkeys/login/start",
+OPEN_EXACT = {"/login", "/sw.js", "/api/login", "/api/health", "/api/auth/state", "/api/passkeys/login/start",
               "/api/passkeys/login/finish", "/api/reset/request", "/api/reset/finish"}
-OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/", "/s/")
+# /docedit/: the Document editor's server fetching and saving a file; each link carries a signature
+# only OneNAS can make (plugins/docedit), checked there
+OPEN_PREFIX = ("/static/", "/calendar/", "/api/ha/", "/s/", "/docedit/")
 SETUP_EXACT = {"/api/setup/password"}          # only while no password exists yet
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 SECURITY_HEADERS = {
@@ -175,7 +184,12 @@ FILE_PATH = _re.compile(r"^/api/file/(\d+)$")
 SHARE_FILE = _re.compile(r"^/s/[\w-]+/f/\d+$")
 
 
+QUIET = ("/api/stats", "/api/health", "/api/sidebar", "/api/updates/status")   # what an open tab asks on its own
+
+
 def _record(request, path):
+    if path.startswith("/api/") and path not in QUIET:
+        background.seen()                    # someone is using the page: background work holds off
     try:
         m = FILE_PATH.match(path)
         if m and request.method == "GET":
@@ -235,7 +249,7 @@ async def auth_and_settings(request: Request, call_next):
             resp = await call_next(request)
             if resp.status_code < 400:
                 await run_in_threadpool(_record, request, path)
-    if FILE_PATH.match(path) or SHARE_FILE.match(path) or path == "/api/locked/file":
+    if FILE_PATH.match(path) or SHARE_FILE.match(path) or path == "/api/locked/file" or path.startswith("/office/"):
         # The preview drawer shows PDFs in a frame on OneNAS's own page. Other sites still can't.
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
@@ -251,9 +265,20 @@ def liveness():
 
 @app.get("/login")
 def login_page():
-    return FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(delivery.page(STATIC / "login.html"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js")
+def service_worker():
+    """Offline mode's service worker (static/sw.js), served from the top so it covers every page."""
+    return FileResponse(STATIC / "sw.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(delivery.page(STATIC / "index.html"), headers={"Cache-Control": "no-cache"})
+
+
+# Outermost: compress text replies and set how long the browser keeps static files (delivery.py)
+app.add_middleware(delivery.Compress)

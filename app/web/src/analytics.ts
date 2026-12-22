@@ -1,5 +1,5 @@
 import type { Actions, Analytics, FoundBackup, SqlNum } from "./types";
-import { $, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, guard, toast } from "./dom";
+import { $, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, toast } from "./dom";
 import { parseHash, renderNav } from "./router";
 import { hiddenPart } from "./prefs";
 import { S, view } from "./state";
@@ -123,7 +123,13 @@ export async function viewAnalytics() {
   const hist = ix.history.map(h => ({ x: new Date(h.day), y: Number(h.used) }));
 
   const H = (p: string) => hiddenPart("analytics.hidden", p);
+  const fc = a.forecast;
+  const forecast = !fc || fc.used == null ? "" : `<div class="card forecast"><div class="row">${icon("chart")}<b class="grow">${fc.days_left != null
+      ? `At this rate the NAS is full in about ${fc.days_left.toLocaleString()} day${fc.days_left === 1 ? "" : "s"}${fc.full_on ? ` (around ${fmtDate(fc.full_on + "T00:00:00")})` : ""}`
+      : fc.per_day != null ? "The NAS isn't filling up noticeably" : "When will it be full?"}</b></div>
+    <div class="small muted">${fc.per_day != null ? `Growing about ${fmtBytes(Math.max(0, fc.per_day))} a day, over the last ${fc.days} daily measurements.` : `Needs two weeks of daily measurements (${fc.days} so far).`}${fc.days_left != null && fc.days_left < 60 ? " Time to free up space or add a drive: Free up space and Duplicates can help." : ""}</div></div>`;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Analytics</h2></div>
+    ${H("forecast") ? "" : forecast}
     ${H("hero") ? "" : hero}${H("tiles") ? "" : `<div class="stats">${tiles}</div>`}
     <div class="vgrid">${H("backups") ? "" : backups}${H("cleanup") ? "" : cleanupCard}
       ${H("types") ? "" : vizCard("By file type", "Space used by each kind of file OneNAS has indexed", hbars(kinds), kinds.map(k => [esc(k.label), k.text]), ["Type", "Size"])}

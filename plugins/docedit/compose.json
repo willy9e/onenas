@@ -1,0 +1,20 @@
+{
+  "services": {
+    "docedit": {
+      "image": "onlyoffice/documentserver:10.0.0.1",
+      "restart": "unless-stopped",
+      "env_file": [
+        "state/docedit.env"
+      ],
+      "environment": {
+        "JWT_ENABLED": "true",
+        "JWT_HEADER": "AuthorizationJwt",
+        "JWT_IN_BODY": "true",
+        "ALLOW_PRIVATE_IP_ADDRESS": "true",
+        "WOPI_ENABLED": "false",
+        "GENERATE_FONTS": "false"
+      },
+      "mem_limit": "${DOCEDIT_MEMORY:-2g}"
+    }
+  }
+}

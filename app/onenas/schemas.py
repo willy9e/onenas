@@ -744,11 +744,142 @@ class SuggestFolder(TypedDict):
     n: int
 
 
+class PersonRef(TypedDict):
+    id: int
+    name: str
+
+
 class Suggestions(TypedDict):
     files: list["Item"]
     folders: list[SuggestFolder]
     categories: list[str]
     senders: list[str]
+    people: list[PersonRef]
+
+
+# ---------------------------------------------------------------- people (faces.py)
+class PersonCard(TypedDict):
+    id: int
+    name: str | None
+    hidden: bool
+    photos: int
+    cover: int | None                   # a face id (/api/faces/<id>/thumb)
+
+
+class People(TypedDict):
+    people: list[PersonCard]
+    available: bool                     # the face models are in this OneNAS
+    on: bool                            # Settings → AI: find faces
+    left: int                           # photos not looked at yet
+    faces: int
+
+
+class PersonPhoto(TypedDict):
+    id: int
+    name: str
+    path: str
+    mtime: str | None
+    kind: str | None
+    face: int
+
+
+class PersonInfo(TypedDict):
+    id: int
+    name: str | None
+    hidden: bool
+
+
+class PersonPage(TypedDict):
+    person: PersonInfo
+    photos: list[PersonPhoto]
+    total: int
+
+
+class FaceInPhoto(TypedDict):
+    id: int
+    box: list[float]
+    person_id: int | None
+    name: str | None
+
+
+# ---------------------------------------------------------------- albums and sharing (albums.py)
+class AlbumCard(TypedDict):
+    id: int
+    name: str
+    smart: bool
+    owner: str
+    cover: int | None
+    created_at: str
+    others_add: bool
+    files: int
+    shared_with: list[str]
+    mine: bool
+    shared_by: str | None              # who shared it with me (None: it's mine)
+
+
+class AlbumInfo(TypedDict):
+    id: int
+    name: str
+    smart: dict[str, str] | None
+    mine: bool
+    others_add: bool
+    cover: int | None
+    shared_by: str | None
+
+
+class AlbumPage(TypedDict):
+    album: AlbumInfo
+    items: list["Item"]
+    total: int
+    shared_with: list[PersonRef]
+
+
+class FolderShare(TypedDict):
+    id: int
+    path: str
+    created_at: str
+    user_id: NotRequired[int]
+    user_name: NotRequired[str]
+    shared_by: NotRequired[str]
+
+
+class SharedPage(TypedDict):
+    folders: list[FolderShare]          # shared with me (each has shared_by)
+    mine: list[FolderShare]             # what I've shared, one row per account
+    albums: list[AlbumCard]
+    users: list[PersonRef]
+
+
+# ---------------------------------------------------------------- when the NAS will be full (analytics.forecast)
+class ForecastPoint(TypedDict):
+    day: str
+    used: int
+
+
+class Forecast(TypedDict):
+    used: int | None
+    total: int | None
+    per_day: int | None                 # bytes a day, over the last 90 days
+    days_left: int | None
+    full_on: str | None
+    days: int                           # how many daily readings it's based on
+    points: list[ForecastPoint]
+
+
+# ---------------------------------------------------------------- folders that are copies of each other
+class FolderPair(TypedDict):
+    a: str
+    b: str
+    files: int
+    bytes: int
+    a_files: int
+    b_files: int
+    a_inside_b: bool
+    b_inside_a: bool
+
+
+class FolderPairs(TypedDict):
+    pairs: list[FolderPair]
 
 
 # ---------------------------------------------------------------- interface options (prefs.py)
@@ -880,6 +1011,7 @@ class Analytics(TypedDict):
     running: bool
     backup_warn_days: int
     groups: list[str]
+    forecast: "Forecast"
 
 
 # ---------------------------------------------------------------- music
@@ -1107,6 +1239,14 @@ class Extras(TypedDict):
 
 
 ROUTES: dict[tuple[str, str], Any] = {
+    ("GET", "/api/people"): People,
+    ("GET", "/api/people/{pid}"): PersonPage,
+    ("GET", "/api/items/{item_id}/faces"): list[FaceInPhoto],
+    ("GET", "/api/albums"): list[AlbumCard],
+    ("GET", "/api/albums/{aid}"): AlbumPage,
+    ("GET", "/api/shared"): SharedPage,
+    ("GET", "/api/storage/forecast"): Forecast,
+    ("GET", "/api/duplicates/folders"): FolderPairs,
     ("GET", "/api/search"): SearchResult,
     ("GET", "/api/facets"): Facets,
     ("GET", "/api/browse"): BrowseResult,

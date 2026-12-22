@@ -87,7 +87,7 @@ async function nasTimeline(kind: string, what: string) {
       const m = groupLabel(a.taken);
       if (m !== last || !grid) { body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`); grid = body.lastElementChild as HTMLElement; last = m; }
       grid.insertAdjacentHTML("beforeend", `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${blurred(a.sensitive) ? " sens" : ""}" aria-label="${esc(a.name)}">
-        <img loading="lazy" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`);
+        <img loading="lazy" decoding="async" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`);
     }
     if (page === 1 && !r.items.length) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
     if (r.next) page = r.next; else done = true;
@@ -209,7 +209,7 @@ export function photoInfo(a: Photo) {
 
 export const photoTile = (a: Photo) => { const live = a.live && pref("photos.live") ? a.live : null, hov = a.type === "VIDEO" && pref("photos.autoplay");
   return `<a href="javascript:void 0" data-act="lightbox" data-id="${esc(a.id)}" data-url="${esc(a.url)}" class="${a.type === "VIDEO" ? `isvid${hov ? " hoverplay" : ""}` : ""}${live ? " islive" : ""}${blurred(a.sensitive) ? " sens" : ""}" ${live ? `data-live="${esc(live)}"` : hov ? `data-live-src="/api/immich/video/${esc(a.id)}"` : ""} aria-label="${esc([a.caption || a.name, a.place].filter(Boolean).join(", "))}">
-  <img loading="lazy" src="/api/immich/thumb/${esc(a.id)}${a.type === "VIDEO" ? "?kind=video" : ""}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">
+  <img loading="lazy" decoding="async" src="/api/immich/thumb/${esc(a.id)}${a.type === "VIDEO" ? "?kind=video" : ""}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">
   ${a.type === "VIDEO" ? `<span class="vid">${icon("play")}${a.duration ? esc(a.duration) : ""}</span>` : ""}${live ? `<span class="livebadge">LIVE</span>` : ""}${photoInfo(a)}</a>`; };
 
 // Live Photos, like on an iPhone: hover a tile (or press and hold on a phone) to play its motion.

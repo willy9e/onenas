@@ -96,6 +96,21 @@ def forget_libraries(conn):
     return n
 
 
+def index_one(conn, rel: str) -> int | None:
+    """Add (or refresh) one file in the index right away, without waiting for the next scan;
+    the worker reads and files it as usual. Its id, or None if it isn't there."""
+    full = os.path.join(config.DATA_ROOT, rel)
+    try:
+        st = os.stat(full)
+    except OSError:
+        return None
+    name = os.path.basename(rel)
+    ext = os.path.splitext(name)[1].lower() or None
+    conn.execute(UPSERT, (rel, name, ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), datetime.now(timezone.utc)))
+    row = conn.execute("SELECT id FROM items WHERE path = %s", (rel,)).fetchone()
+    return row["id"] if row else None
+
+
 def scan(conn, sub=None):
     """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen."""
     start = datetime.now(timezone.utc)

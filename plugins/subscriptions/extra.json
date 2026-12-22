@@ -9,6 +9,6 @@
     "extra_subscriptions/__init__.py": "021786a36b3b1e0e0ace738cd27ad97bd47499941cebdaa0b808dd8e894c3909",
     "extra_subscriptions/schema.sql": "326bb7deffae040cb4e523e1ef554ac97feca43f1f2bfccaa048e4133e098568",
     "extra_subscriptions/subscriptions.py": "bf4236b9dc5ada1588a2fa5599bcf5a1f1fa8c0f7e70bb07c0bf7f8a11b9f52f",
-    "web.js": "eb701dcb3556f9be282ebb2becf9b92f25924e09c7f7f5aadb7cb7e39bb57bfe"
+    "web.js": "cbe5cea68a819a1a7827f4bf3049fd27a37467c76785e278926526bc82eff9b4"
   }
 }

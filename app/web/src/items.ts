@@ -11,7 +11,7 @@ export function extBadge(it: ThumbOf) { return `<span class="badge-ext">${esc((i
 export type ThumbOf = Pick<Item, "id" | "kind" | "ext">;
 export function thumbHTML(it: ThumbOf) {
   const tryThumb = it.kind === "image" || it.kind === "pdf" || (S.cfg.thumb_exts || []).includes((it.ext || "").toLowerCase());
-  const img = tryThumb ? `<img loading="lazy" src="/api/thumb/${it.id}" alt="" data-fallback="${esc((it.ext || "").replace(".", "") || it.kind)}">` : extBadge(it);
+  const img = tryThumb ? `<img loading="lazy" decoding="async" src="/api/thumb/${it.id}" alt="" data-fallback="${esc((it.ext || "").replace(".", "") || it.kind)}">` : extBadge(it);
   return (it as { sensitive?: boolean | null }).sensitive && S.cfg.ui?.["photos.sensitive"] === "blur" ? `<span class="sens">${img}</span>` : img;
 }
 
@@ -67,7 +67,33 @@ export function itemHTML(it: Item) {
       ${chipsHTML(it)}</div></div>`;
 }
 
-export function itemsHTML(items: Item[]) { return `<div class="${S.layout}">${items.map(itemHTML).join("")}</div>`; }
+// Long lists are drawn a screenful at a time: the first CHUNK now, the next when the reader
+// scrolls near the end (a marker at the bottom is watched). A folder of 3,000 files opens as fast
+// as one of 150. Selecting "All on page" still works from S.results, not from what's drawn.
+const CHUNK = 150;
+const LATER = new Map<string, Item[]>();
+let laterN = 0;
+const growMore = new IntersectionObserver(entries => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    const mark = e.target as HTMLElement, key = mark.dataset.k ?? "", rest = LATER.get(key);
+    growMore.unobserve(mark);
+    if (!rest) { mark.remove(); continue; }
+    const now = rest.splice(0, CHUNK);
+    mark.insertAdjacentHTML("beforebegin", now.map(itemHTML).join(""));
+    if (rest.length) growMore.observe(mark); else { LATER.delete(key); mark.remove(); }
+  }
+}, { rootMargin: "1200px 0px" });
+new MutationObserver(() => document.querySelectorAll<HTMLElement>(".growmark:not([data-w])").forEach(m => { m.dataset.w = "1"; growMore.observe(m); }))
+  .observe(document.documentElement, { childList: true, subtree: true });
+
+export function itemsHTML(items: Item[]) {
+  if (items.length <= CHUNK * 1.5) return `<div class="${S.layout}">${items.map(itemHTML).join("")}</div>`;
+  if (LATER.size > 20) LATER.clear();                   // lists already replaced
+  const key = String(++laterN);
+  LATER.set(key, items.slice(CHUNK));
+  return `<div class="${S.layout}">${items.slice(0, CHUNK).map(itemHTML).join("")}<div class="growmark" data-k="${key}" aria-hidden="true"></div></div>`;
+}
 
 export function layoutButtons() {
   return `<button class="sm ${S.layout === "list" ? "primary" : ""}" data-act="layout" data-v="list" aria-label="List">${icon("list")}</button>
@@ -79,7 +105,7 @@ export function updateBulk() {
   let bar = $(".bulkbar");
   if (!S.sel.size) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement("div"); bar.className = "bulkbar"; document.body.appendChild(bar); }
-  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button>${canManage() ? `<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
+  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button><button class="sm" data-act="albumAddSel">Add to album</button><button class="sm" data-act="keepOfflineSel">Keep offline</button>${canManage() ? `<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
 }
 
 export async function bulkEdit(body: { add_tags?: string[]; remove_tags?: string[]; category?: string }) {

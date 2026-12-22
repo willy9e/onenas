@@ -227,4 +227,4 @@ def thumb(item_id: int, size: str = "", why: str = ""):
         if why:     # what went wrong, for a person checking (the file's own name isn't in it)
             return JSONResponse({"thumbnail": False, "type_supported": thumbs.can_thumb(row), "why": thumbs.why(row, px)}, status_code=404)
         raise HTTPException(404)
-    return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
+    return FileResponse(out, media_type=thumbs.media_type(out), headers={"Cache-Control": "private, max-age=604800"})

@@ -64,6 +64,12 @@ export interface SettingValues {
   tidy_names: boolean;
   photo_text: boolean;
   sensitive_check: boolean;
+  faces: boolean;
+  notify_email: string;
+  ntfy_url: string;
+  ntfy_token: SecretSetting;
+  pushover_token: SecretSetting;
+  pushover_user: SecretSetting;
   homes_folder: string;
   mass_change: number;
   music_folder: string;

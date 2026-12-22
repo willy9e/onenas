@@ -470,3 +470,78 @@ CREATE TABLE IF NOT EXISTS immich_sensitive (
     by         TEXT NOT NULL DEFAULT 'ai',      -- ai, or you
     at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 0.18: the Home counts read this small index instead of the table (routes/status.py _counts)
+CREATE INDEX IF NOT EXISTS items_counts_idx ON items (kind, category, status) INCLUDE (size);
+-- 0.18: one folder's files (routes/search.py PARENT), and name/path/title matches while typing
+CREATE INDEX IF NOT EXISTS items_parent_idx ON items ((CASE WHEN strpos(path, '/') > 0 THEN regexp_replace(path, '/[^/]*$', '') ELSE '' END));
+CREATE INDEX IF NOT EXISTS items_name_trgm_idx ON items USING gin (name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS items_path_trgm_idx ON items USING gin (path gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS items_title_trgm_idx ON items USING gin (title gin_trgm_ops);
+-- "newest" and "largest" sort with NULLs last, which the plain indexes can't serve backwards
+CREATE INDEX IF NOT EXISTS items_mtime_desc_idx ON items (mtime DESC NULLS LAST);
+CREATE INDEX IF NOT EXISTS items_size_desc_idx ON items (size DESC NULLS LAST);
+-- 0.18: a counter that moves with every change to items, so totals worked out from the whole
+-- library can be kept until it moves (memo.py)
+CREATE SEQUENCE IF NOT EXISTS items_changes;
+CREATE OR REPLACE FUNCTION items_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN PERFORM nextval('items_changes'); RETURN NULL; END $$;
+DROP TRIGGER IF EXISTS items_changed_trg ON items;
+CREATE TRIGGER items_changed_trg AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON items
+    FOR EACH STATEMENT EXECUTE FUNCTION items_changed();
+CREATE INDEX IF NOT EXISTS items_hash_size_idx ON items (hash) INCLUDE (size) WHERE hash IS NOT NULL AND size > 0;
+
+-- 0.18: People (faces.py): the faces in photos, grouped by person
+ALTER TABLE items ADD COLUMN IF NOT EXISTS faces_checked BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS items_faces_todo_idx ON items (id) WHERE kind = 'image' AND NOT faces_checked;
+CREATE TABLE IF NOT EXISTS people (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT,
+    hidden      BOOLEAN NOT NULL DEFAULT false,
+    cover_face  BIGINT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS faces (
+    id          BIGSERIAL PRIMARY KEY,
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    box         REAL[] NOT NULL,                  -- x, y, width, height, as fractions of the photo
+    score       REAL,
+    embedding   vector(128) NOT NULL,
+    person_id   BIGINT REFERENCES people(id) ON DELETE SET NULL,
+    manual      BOOLEAN NOT NULL DEFAULT false,   -- someone set its person by hand
+    rejected    BOOLEAN NOT NULL DEFAULT false    -- not a face, or not anyone to group
+);
+CREATE INDEX IF NOT EXISTS faces_item_idx ON faces (item_id);
+CREATE INDEX IF NOT EXISTS faces_person_idx ON faces (person_id);
+CREATE INDEX IF NOT EXISTS faces_embed_idx ON faces USING hnsw (embedding vector_cosine_ops);
+
+-- 0.18: albums (picked or smart) and sharing between accounts (albums.py)
+CREATE TABLE IF NOT EXISTS albums (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    owner       TEXT NOT NULL,                    -- owner | user:<id>
+    smart       JSONB,                            -- a saved search, for a smart album
+    cover       BIGINT,
+    others_add  BOOLEAN NOT NULL DEFAULT false,   -- those it's shared with may add to it
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS album_items (
+    album_id    BIGINT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    added_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (album_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS album_items_item_idx ON album_items (item_id);
+CREATE TABLE IF NOT EXISTS album_shares (
+    album_id    BIGINT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    user_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (album_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS folder_shares (
+    id          BIGSERIAL PRIMARY KEY,
+    path        TEXT NOT NULL,
+    user_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    from_who    TEXT NOT NULL,                    -- owner | user:<id>
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (path, user_id)
+);

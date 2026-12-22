@@ -8,6 +8,6 @@
   "files": {
     "extra_taxes/__init__.py": "c2826613e69ba5563f628645320b1c20269cd8dc549bcbb32f2971d865baf006",
     "extra_taxes/taxes.py": "10ca9f878d11069240b5cdac5de3f61e1b274c07b932bea8121762145762fe53",
-    "web.js": "76c4ca7391a2e10863697c0f547deb29f5e3300b59c70ec6030a252b2dfe56dd"
+    "web.js": "76a6cb45c016cefac46779089293411cac8a1721b2d3688f7bb37026ea565ad4"
   }
 }

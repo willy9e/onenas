@@ -54,12 +54,13 @@ export async function extraHome(hidden: string[] = []): Promise<string> {
 
 /** Load each installed extra's web.js, in order, before the first page is drawn. */
 export async function loadExtras(list: { id: string; version: string }[] | undefined) {
-  for (const x of list ?? []) {
-    await new Promise<void>(done => {
-      const s = document.createElement("script");
-      s.src = `/extras/${encodeURIComponent(x.id)}/web.js?v=${encodeURIComponent(x.version)}`;
-      s.onload = () => done(); s.onerror = () => { console.warn(`extra ${x.id} didn't load`); done(); };
-      document.head.appendChild(s);
-    });
-  }
+  // All at once, run in list order (async = false): the browser fetches them side by side
+  // instead of one after another, and keeps each until its ?v= changes.
+  await Promise.all((list ?? []).map(x => new Promise<void>(done => {
+    const s = document.createElement("script");
+    s.async = false;
+    s.src = `/extras/${encodeURIComponent(x.id)}/web.js?v=${encodeURIComponent(x.version)}`;
+    s.onload = () => done(); s.onerror = () => { console.warn(`extra ${x.id} didn't load`); done(); };
+    document.head.appendChild(s);
+  })));
 }
