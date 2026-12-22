@@ -92,6 +92,8 @@ jobs:
         run: docker build -t onenas-updater:ci updater
       - name: Build the drive health image
         run: docker build -t onenas-health:ci health
+      - name: An update refreshes the database and the updater (real Docker)
+        run: timeout 900 bash tests/update_smoke.sh
       - name: Images in docker-compose.yml exist
         run: |
           for img in $(sed -n 's/^ *image: *//p' docker-compose.yml); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done

@@ -10,6 +10,10 @@ services:
     command: ["postgres", "-c", "shared_buffers=${DB_MEMORY:-256MB}", "-c", "effective_cache_size=1GB",
               "-c", "work_mem=16MB", "-c", "maintenance_work_mem=128MB", "-c", "jit=off",
               "-c", "random_page_cost=1.5"]
+    # Docker gives a container 64 MB of shared memory; parallel queries and vector index builds
+    # with the settings above can need more, and fail without it.
+    shm_size: 512mb
+    stop_grace_period: 1m       # time to finish writing when it's restarted
     environment:
       POSTGRES_USER: ${DB_USER:-onenas}
       POSTGRES_PASSWORD: ${DB_PASSWORD}

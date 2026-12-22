@@ -76,7 +76,8 @@ def use_pool(size: int = 16) -> None:
         from psycopg_pool import ConnectionPool
         _pool = ConnectionPool(config.DATABASE_URL, min_size=2, max_size=size, open=True, timeout=3,
                                kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None},
-                               configure=register_vector, name="onenas-web")
+                               configure=register_vector, name="onenas-web",
+                               check=ConnectionPool.check_connection)   # the database may have restarted
 
 
 class _Pooled:

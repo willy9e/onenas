@@ -5,6 +5,20 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- The menu comes grouped: headings (Main, Library, Organize, System), and related pages share one
+  item with tabs at the top: Browse (with Shared and Offline), Photos (Videos, Map, People, Albums),
+  Review (Rules), Clean up (Duplicates, Similar photos, Free up space), History (Trash) and System
+  (Status, Apps, Analytics). Settings → Menu turns any of it off; choices you made there are kept.
+
+### Fixed
+- Updating in the app now also refreshes the database, Tika and the updater itself when they
+  changed. Before, only install.sh did, so an install updated in the app kept an old updater that
+  couldn't start the Document editor's server, and didn't get new database settings.
+- The database has room for parallel work (Docker's default of 64 MB of shared memory could make a
+  big query or index build fail), and pages recover right away after the database restarts.
+- Tabs of a shared menu item list only the pages an account can open and hasn't hidden.
+
 ## 0.18.0 - 2026-12-22
 
 ### Faster
