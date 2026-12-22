@@ -1,7 +1,8 @@
 #!/bin/sh
 # Every EVERY_MIN minutes (and when the Status page asks): smartctl's report for each drive it finds,
 # saved as /state/smart/<n>.json, with the list of drives in /state/smart/scan.json.
-# DRIVE_HEALTH=off in .env turns it off.
+# DRIVE_HEALTH=off in .env turns it off. /state/health-test ("<device> <type>", written by the Status
+# page's "Run a short self-test") starts a drive's own short test; it's read again when that's done.
 set -u
 ST=${ST:-/state}
 EVERY=${EVERY_MIN:-60}
@@ -42,6 +43,20 @@ while true; do
       check
       echo "$now" > "$ST/smart/checked-at"
     fi
+  fi
+  if [ -f "$ST/health-test" ]; then
+    read -r dev typ < "$ST/health-test" || true
+    rm -f "$ST/health-test"
+    case "$dev" in *..*|*[!A-Za-z0-9/_-]*) dev="" ;; /dev/?*) ;; *) dev="" ;; esac
+    case "$typ" in ''|*[!A-Za-z0-9,_-]*) typ=auto ;; esac
+    if [ -n "$dev" ]; then
+      smartctl -t short -d "$typ" "$dev" > /dev/null 2>&1
+      echo $(( $(date -u +%s) + 180 )) > "$ST/smart/test-until"
+    fi
+  fi
+  tuntil=$(cat "$ST/smart/test-until" 2>/dev/null || echo 0)
+  if [ "$tuntil" != 0 ] && [ "$(date -u +%s)" -ge "$tuntil" ]; then
+    rm -f "$ST/smart/test-until"; touch "$ST/health-request"      # the test is done: read its result
   fi
   [ -n "$ONCE" ] && exit 0
   sleep 30

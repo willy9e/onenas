@@ -6,6 +6,7 @@ import "./connections";
 import "./deadlines";
 import "./extras-page";
 import "./cleanup";
+import "./drive";
 import "./changes";
 import "./events";
 import "./home";

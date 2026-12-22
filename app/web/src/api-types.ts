@@ -491,6 +491,7 @@ export interface Backups {
 
 export interface Drive {
   name: string;
+  key: string;
   device: string;
   type: string;
   serial: string;
@@ -500,6 +501,96 @@ export interface Drive {
   wear?: number;
   status: string;
   notes: string[];
+}
+
+export interface DriveFact {
+  label: string;
+  value: string;
+}
+
+export interface DriveReadings {
+  temp: number | null;
+  hours: number | null;
+  reallocated: number | null;
+  pending: number | null;
+  uncorrectable: number | null;
+  crc: number | null;
+  wear: number | null;
+  media_errors: number | null;
+  written: number | null;
+}
+
+export interface DriveIssue {
+  name: string;
+  value: string;
+  what: string;
+  was: string | null;
+}
+
+export interface DriveAttribute {
+  id: number | null;
+  name: string;
+  value: number | null;
+  worst: number | null;
+  thresh: number | null;
+  raw: string;
+  failing: boolean;
+  watch: boolean;
+}
+
+export interface DriveNvme {
+  name: string;
+  raw: string;
+}
+
+export interface DriveTest {
+  kind: string;
+  result: string;
+  passed: boolean | null;
+  hours: number | null;
+}
+
+export interface DriveDay {
+  day: string;
+  temp: number | null;
+  hours: number | null;
+  reallocated: number | null;
+  pending: number | null;
+  uncorrectable: number | null;
+  wear: number | null;
+  written: number | null;
+}
+
+/** One drive in full (Status → click a drive). */
+export interface DriveDetail {
+  name: string;
+  key: string;
+  device: string;
+  type: string;
+  serial: string;
+  size: number | null;
+  temp: number | null;
+  hours: number | null;
+  wear?: number;
+  status: string;
+  notes: string[];
+  advice: string;
+  facts: DriveFact[];
+  readings: DriveReadings;
+  previous: DriveReadings | null;
+  temp_min: number | null;
+  temp_max: number | null;
+  power_cycles: number | null;
+  unsafe_shutdowns: number | null;
+  errors_logged: number | null;
+  issues: DriveIssue[];
+  attributes: DriveAttribute[];
+  nvme: DriveNvme[];
+  tests: DriveTest[];
+  can_test: boolean;
+  history: DriveDay[];
+  checked: string | null;
+  test_running: boolean;
 }
 
 export interface DriveHealth {
