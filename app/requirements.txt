@@ -19,4 +19,4 @@ opencv-python-headless>=4.9
 python-multipart>=0.0.20   # files a phone's Shortcut sends as a form (phone.py)
 onnxruntime>=1.20         # photo search (pictures.py)
 numpy>=1.26
-pikepdf>=9               # PDF tools
+pikepdf>=10              # PDF tools and forms

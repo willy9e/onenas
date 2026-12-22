@@ -32,8 +32,33 @@ def ready():
     return bool(host and user and pw and "@" in (sender or ""))
 
 
+def _connected(then):
+    """Sign in to the server and call then(connection), with errors in plain words."""
+    host, port, user, pw, _ = account()
+    ctx = ssl.create_default_context()
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, context=ctx, timeout=20) as s:
+                s.login(user, pw)
+                then(s)
+        else:
+            with smtplib.SMTP(host, port, timeout=20) as s:
+                s.starttls(context=ctx)               # never send the password unencrypted
+                s.login(user, pw)
+                then(s)
+    except smtplib.SMTPAuthenticationError:
+        raise SendError("The email server didn't accept the user name or password (Gmail and iCloud need an app password)")
+    except (smtplib.SMTPException, OSError) as e:
+        raise SendError(f"Couldn't send email through {host}:{port} ({type(e).__name__})")
+
+
+def sign_in():
+    """Check the account works, without sending anything."""
+    _connected(lambda s: s.noop())
+
+
 def send(to, subject, body):
-    host, port, user, pw, sender = account()
+    host, _, user, pw, sender = account()
     if not (host and user and pw):
         raise SendError("Sending email isn't set up (Settings → Security → Password reset by email)")
     msg = EmailMessage()
@@ -42,18 +67,4 @@ def send(to, subject, body):
     msg["Subject"] = subject
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1] if "@" in sender else "onenas.local")
     msg.set_content(body)
-    ctx = ssl.create_default_context()
-    try:
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, context=ctx, timeout=20) as s:
-                s.login(user, pw)
-                s.send_message(msg)
-        else:
-            with smtplib.SMTP(host, port, timeout=20) as s:
-                s.starttls(context=ctx)               # never send the password unencrypted
-                s.login(user, pw)
-                s.send_message(msg)
-    except smtplib.SMTPAuthenticationError:
-        raise SendError("The email server didn't accept the user name or password (Gmail and iCloud need an app password)")
-    except (smtplib.SMTPException, OSError) as e:
-        raise SendError(f"Couldn't send email through {host}:{port} ({type(e).__name__})")
+    _connected(lambda s: s.send_message(msg))

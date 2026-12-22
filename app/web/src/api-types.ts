@@ -1451,6 +1451,55 @@ export interface PdfInfo {
   pdf: boolean;
   pages: number[][];
   signed: boolean;
+  form: number;
+}
+
+export interface FormBox {
+  page: number;
+  rect: number[];
+  on: string;
+}
+
+export interface FormField {
+  name: string;
+  kind: string;
+  label: string;
+  value: string;
+  options: string[][];
+  multiline: boolean;
+  max: number | null;
+  comb: boolean;
+  required: boolean;
+  readonly: boolean;
+  edit: boolean;
+  boxes: FormBox[];
+}
+
+export interface PdfForm {
+  id: number;
+  name: string;
+  path: string;
+  sums: boolean;
+  pages: number[][];
+  fields: FormField[];
+}
+
+/** One line of the System check (selfcheck.py). */
+export interface CheckRow {
+  key: string;
+  name: string;
+  icon: string;
+  state: string | null;
+  said: string;
+  fix: string;
+  link: string;
+  at: string | null;
+  seconds: number | null;
+}
+
+export interface SelfCheck {
+  version: string;
+  checks: CheckRow[];
 }
 
 export interface RestoreStatus {
@@ -1614,6 +1663,7 @@ export interface PlayInfo {
   audio: PlayAudio[];
   subs: PlaySub[];
   copyable: boolean;
+  most: number;
   chapters: PlayChapter[];
 }
 

@@ -40,7 +40,7 @@ export async function viewStatus() {
   const maxK = Math.max(1, ...s.kinds.map(k => Number(k.bytes)));
   S.pending = s.pending; renderNav("status");
   const H = (p: string) => hiddenPart("status.hidden", p);
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Status</h2><button class="primary right" data-act="scan">Scan now</button></div>
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Status</h2><span class="right row"><a class="btn" href="#/check">${icon("shield")} Check everything</a><button class="primary" data-act="scan">Scan now</button></span></div>
     ${H("stats") ? "" : `<div class="stats">
       <div class="card stat"><div class="muted">Indexed</div><div class="v">${total.toLocaleString()}</div><div class="muted">${fmtBytes(bytes)}</div></div>
       <div class="card stat"><div class="muted">Fully processed</div><div class="v">${(by.done || 0).toLocaleString()}</div><div class="muted">${(by.new || 0).toLocaleString()} to extract · ${(by.extracted || 0).toLocaleString()} to tag</div></div>

@@ -171,6 +171,11 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "status.hidden", label: "Cards to hide", list: "check", choices: () => STATUS_CARDS },
     { k: "status.refresh", label: "Refresh by itself every", unit: "seconds (0: never)" },
   ]],
+  ["me", "PDF forms: your details", [
+    { k: "me.name", label: "Full name", help: "Kept on the NAS for this account. “Use my details” puts them in the matching boxes of a form." },
+    { k: "me.email", label: "Email" }, { k: "me.phone", label: "Phone" }, { k: "me.street", label: "Street address" },
+    { k: "me.city", label: "City" }, { k: "me.state", label: "State (2 letters works best)" }, { k: "me.zip", label: "ZIP code" },
+  ]],
   ["apps", "Apps", [
     { k: "apps.hide_stopped", label: "Stopped apps", opts: yes("Hide them", "Show them") },
     { k: "apps.hide_onenas", label: "OneNAS's own containers", opts: yes("Hide them", "Show them") },
@@ -188,6 +193,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "ui.confirm", label: "Ask “are you sure?”", opts: [["always", "Always"], ["deletes", "Only before deleting or emptying"], ["never", "Never"]] },
     { k: "ui.motion", label: "Animations", opts: yes("Reduce them", "Normal") },
     { k: "ui.toast", label: "Messages stay for", unit: "milliseconds" },
+    { k: "ui.tips", label: "First-time tips", opts: yes("One line, the first time a page is opened", "Off") },
     { k: "ui.shortcuts", label: "Keyboard shortcuts (⌘K / Ctrl K, / to search…)", opts: yes("On", "Off") },
   ]],
 ];
@@ -195,7 +201,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
 /** Which section a page's options are in */
 export const PAGE_SECTION: Record<string, string> = { home: "home", search: "search", ask: "ask", browse: "browse", scan: "scan", photos: "photos", videos: "photos",
   map: "map", music: "music", library: "library", deadlines: "due", review: "review", rules: "review", dupes: "dupes", similar: "dupes", cleanup: "dupes", history: "history", trash: "history",
-  analytics: "analytics", status: "status", apps: "apps" };
+  analytics: "analytics", status: "status", apps: "apps", form: "me", pdf: "me" };
 
 export function fieldHTML(f: Field) {
   const v = cur(f.k), id = `pf-${f.k.replace(/\./g, "-")}`, rng = PREF_RANGES[f.k];

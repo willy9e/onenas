@@ -104,6 +104,15 @@ export interface PrefValues {
   "ui.motion": boolean;
   "ui.toast": number;
   "ui.shortcuts": boolean;
+  "ui.tips": boolean;
+  "tips.seen": string[];
+  "me.name": string;
+  "me.email": string;
+  "me.phone": string;
+  "me.street": string;
+  "me.city": string;
+  "me.state": string;
+  "me.zip": string;
 }
 
 export type PrefKey = keyof PrefValues;
@@ -222,7 +231,16 @@ export const PREF_DEFAULTS: PrefValues = {
   "ui.confirm": "deletes",
   "ui.motion": false,
   "ui.toast": 2600,
-  "ui.shortcuts": true
+  "ui.shortcuts": true,
+  "ui.tips": true,
+  "tips.seen": [],
+  "me.name": "",
+  "me.email": "",
+  "me.phone": "",
+  "me.street": "",
+  "me.city": "",
+  "me.state": "",
+  "me.zip": ""
 };
 
 /** The limits of each number option [lowest, highest] */

@@ -262,13 +262,28 @@ the book folders. Nothing is moved.
   understood. `.nfo` files and `poster.jpg` beside a video are used when they're there.
 - **Playing**: MP4 (H.264) and WebM play as they are. An MKV with H.264 video only gets a new wrapper,
   which is easy on the NAS. Anything else (HEVC in some browsers, AVI, a smaller size) is converted
-  while you watch, on the processor: 1080p needs a reasonably fast NAS, and 4K usually won't keep up.
+  while you watch, on the NAS's graphics chip if it has an Intel or AMD one that can (up to 4K), or else
+  on the processor (up to 1080p, which needs a reasonably fast NAS). Status → Check everything says
+  which one yours uses and how fast it is. If you run OneNAS as another user (`PUID`), it also needs
+  the chip's group in `.env` (`RENDER_GID`); `install.sh` fills that in.
 - **Subtitles**: `.srt` and `.vtt` files beside the video, and text tracks inside it.
 - **Books**: EPUB, CBZ and PDF open in the reader. MOBI, AZW3 and CBR can only be downloaded. Books with
   copy protection can't be opened.
 - **Posters**: with a free key from [themoviedb.org](https://www.themoviedb.org/settings/api), movies and
   shows get posters and descriptions; only the title and year are sent. This product uses the TMDB API
   but is not endorsed or certified by TMDB.
+
+## PDF forms
+
+Open a PDF that has boxes to fill in and press **Fill in form**. Answers go into the form's real fields,
+so other programs see them too; "Lock the answers" turns them into plain print instead. Save your name,
+address, phone and email once (Options on that page) and "Use my details" fills them in. They're kept
+on the NAS, for your account. Forms of the older XFA kind only work in Adobe Reader, and forms that add
+up totals by themselves don't here. For a PDF without boxes, use Edit pages → tap a page → Type.
+
+## If something doesn't work
+
+Status → **Check everything** tries each part of OneNAS and says what to do about what fails.
 
 ## Moving to a new NAS
 

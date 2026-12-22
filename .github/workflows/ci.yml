@@ -97,6 +97,11 @@ jobs:
         run: docker build -t onenas:ci app
       - name: Photo search finds photos by what's in them (its real model)
         run: docker run --rm -e CLIP_MODELS=/tmp/clip -v "$PWD/tests/clip_check.py:/clip_check.py:ro" onenas:ci python /clip_check.py
+      - name: The image can convert video on a graphics chip, and starts on a NAS without one
+        run: |
+          docker run --rm onenas:ci sh -c 'ls -l /usr/lib/*/dri/ && test -e /usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so && test -e /usr/lib/x86_64-linux-gnu/dri/radeonsi_drv_video.so'
+          docker run --rm onenas:ci sh -c 'ffmpeg -hide_banner -encoders | grep h264_vaapi && ffmpeg -hide_banner -filters | grep -E " (scale_vaapi|tonemap_vaapi|zscale|tonemap) "' | tee /dev/stderr | wc -l | grep -qx 5
+          docker run --rm -v /dev/dri-not-here:/dev/dri --device-cgroup-rule 'c 226:* rw' --group-add 65534 -e DATABASE_URL=postgresql://x onenas:ci python -c "from onenas import player; h = player.hw(); print(h); assert h['state'] == 'none'; print(player.speed_test())"
       - name: Build the updater image
         run: docker build -t onenas-updater:ci updater
       - name: Build the drive health image

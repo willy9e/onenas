@@ -5,6 +5,26 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- System check (Status → Check everything): tries each part of OneNAS for real, one after another
+  (your files, the background services, backups, the off-site copy, the AI, Immich, photo search,
+  video, alerts, email, cloud drives, the document editor) and says how to fix what doesn't work.
+  It sends one test alert and changes nothing else. "Copy report" has no passwords or keys in it.
+- Videos your browser can't play are converted on the NAS's graphics chip, if it has an Intel or AMD
+  one that can. That's much faster than the processor, and it's what makes 4K possible. If the chip
+  can't do a video, the processor takes over. HDR movies keep natural colors on ordinary screens.
+- Fill in PDF forms: open a form and press Fill in form. Type in its real boxes, on the page or as a
+  list, and sign it. "Use my details" fills in your name, address, phone and email from what you
+  saved once. Save a copy or fill in the form itself, and lock the answers if you like.
+- Find a setting: a search box at the top of Settings.
+- A one-line tip the first time you open a page. Settings → Appearance turns them off or starts them
+  over.
+
+### Changed
+- Rarely used settings are folded away under More options.
+- Page pictures and thumbnails of PDFs show what's filled in on a form.
+- PDF tools: Type on the page has your saved details a tap away.
+
 ## 0.20.0 - 2026-12-22
 
 ### New
