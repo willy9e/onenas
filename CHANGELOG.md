@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-21
+
 ### New
 - Drives & folders (Settings, and a step in the setup wizard): every volume on the NAS with its
   size and drives; tick another volume (a second pool, a USB drive) to index it as a folder of its
