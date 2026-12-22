@@ -72,10 +72,12 @@ def run_batch(conn, budget_s=60.0) -> int:
     """Check due files for up to budget_s seconds, pausing so reading stays near READ_MB_S."""
     if config.INTEGRITY_DAYS <= 0:
         return 0
+    from . import tasks
     start, read, n = time.time(), 0, 0
     for it in due(conn):
         if time.time() - start > budget_s:
             break
+        tasks.note(it["path"])
         check_one(conn, it)
         n += 1
         read += min(it["size"], extract.FULL_HASH_LIMIT if it["size"] <= extract.FULL_HASH_LIMIT else 3 * extract.CHUNK)
@@ -94,7 +96,8 @@ def loop():
     while True:
         try:
             config.refresh(conn)
-            n = run_batch(conn)
+            from . import tasks
+            n = tasks.run("verify", run_batch, conn)
         except Exception as e:
             log.exception("bit-rot check: %s", e)
             n = 0

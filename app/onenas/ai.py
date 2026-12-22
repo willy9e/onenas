@@ -6,7 +6,7 @@ import os
 
 import requests
 
-from . import config, organize, rules, tidy
+from . import config, organize, rules, tasks, tidy
 
 log = logging.getLogger("onenas.ai")
 
@@ -235,6 +235,7 @@ def process_batch(conn, folders, limit=5):
         (limit,),
     ).fetchall()
     for item in rows:
+        tasks.note(item["path"])
         try:
             if needs_vision(item):
                 text = vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")

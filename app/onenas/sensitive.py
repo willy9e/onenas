@@ -20,7 +20,7 @@ from typing import Any
 import requests
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, ai, config, db
+from . import accounts, activity, ai, config, db, tasks
 
 log = logging.getLogger("onenas.sensitive")
 router = APIRouter()
@@ -85,6 +85,7 @@ def next_batch(conn, limit: int = 3) -> int:
                            AND lower(ext) = ANY(%s) AND size <= %s ORDER BY id DESC LIMIT %s""",
                         (list(IMAGE_EXTS + VIDEO_EXTS), MAX_BYTES, limit)).fetchall()
     for r in rows:
+        tasks.note(r["path"])
         full = os.path.join(config.DATA_ROOT, r["path"])
         img = _jpeg(full, (r["ext"] or "").lower()) if os.path.isfile(full) else None
         if img is None:

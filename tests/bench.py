@@ -37,6 +37,8 @@ PAGES = [
     ("music: albums", "/api/music/albums"),
     ("changes this week", "/api/changes"),
     ("clean-up plan", "/api/cleanup"),
+    ("tasks", "/api/tasks"),
+    ("sidebar: running now", "/api/tasks/now"),
 ]
 
 # Loose ceilings for CI (milliseconds, at CI's 20,000 files): catches a page that got 10× slower

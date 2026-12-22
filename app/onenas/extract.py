@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from . import config, formats, raw
+from . import config, formats, raw, tasks
 
 log = logging.getLogger("onenas.extract")
 
@@ -195,6 +195,7 @@ def process_batch(conn, limit=None):
         futures = {pool.submit(_work, row): row for row in rows}
         for fut in as_completed(futures):
             row = futures[fut]
+            tasks.note(row["path"])
             try:
                 _save(conn, row, fut.result())
             except FileNotFoundError:

@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import cloud, config, db, mail, organize, scanner
+from . import cloud, config, db, mail, organize, scanner, tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.intake")
@@ -284,6 +284,7 @@ def process_queue(conn, limit=2):
         if not os.path.isfile(_full(it["path"])):
             conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))
             continue
+        tasks.note(it["path"])
         convert_item(conn, it)
     return len(rows)
 
@@ -298,7 +299,9 @@ def cloud_loop():
             config.refresh(conn)
             if cloud.due(conn):
                 db.set_state(conn, "cloud_requested", "0")
-                cloud.sync_all(conn)
+                with tasks.running("cloud"):
+                    cloud.sync_all(conn)
+                tasks.done("cloud", 1)
         except Exception as e:
             log.exception("cloud copy failed: %s", e)
             try:
@@ -318,18 +321,19 @@ def main():
             log.info("waiting for database (%s)", e)
             time.sleep(2)
     conn = db.connect()
+    tasks.start("intake")
     threading.Thread(target=cloud_loop, name="cloud", daemon=True).start()
     next_mail = time.time() + 30
     while True:
         try:
             config.refresh(conn)
             db.set_state(conn, "intake_alive", str(int(time.time())))
-            worked = process_inbox(conn)
+            worked = tasks.run("inbox", process_inbox, conn)
             if config.MAIL_ENABLED and (time.time() >= next_mail or db.get_state(conn, "mail_requested") == "1"):
                 db.set_state(conn, "mail_requested", "0")
                 next_mail = time.time() + config.MAIL_INTERVAL_MIN * 60
-                worked += mail.run(conn)
-            worked += process_queue(conn)
+                worked += tasks.run("mail", mail.run, conn)
+            worked += tasks.run("ocr", process_queue, conn)
             worked += auto_file(conn)
             if not worked:
                 time.sleep(10)

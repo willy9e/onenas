@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from . import accounts, config, db, sensitive
+from . import accounts, config, db, sensitive, tasks
 
 log = logging.getLogger("onenas.faces")
 router = APIRouter()
@@ -123,6 +123,7 @@ def next_batch(conn, n: int = BATCH) -> int:
     rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND NOT faces_checked
                            ORDER BY id DESC LIMIT %s""", (n,)).fetchall()
     for r in rows:
+        tasks.note(r["path"])
         img = _open(os.path.join(config.DATA_ROOT, r["path"]))
         found = []
         if img is not None:

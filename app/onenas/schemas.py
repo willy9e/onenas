@@ -381,6 +381,61 @@ class Sidebar(TypedDict):
     backup: SidebarBackup
 
 
+# ---------------------------------------------------------------- tasks (tasks.py)
+class TaskNow(TypedDict):
+    key: str
+    name: str
+    icon: str
+    detail: str                         # the file it's at
+    active: bool                        # this very moment (false: did some seconds ago, between batches)
+    left: int | None
+
+
+class TasksNow(TypedDict):
+    """The sidebar's line: what's being worked on, and OneNAS's CPU and memory."""
+    jobs: list[TaskNow]
+    cpu: float | None                   # percent of the whole processor
+    mem: int | None
+    mem_total: int | None
+    cores: int
+
+
+class Task(TypedDict):
+    key: str
+    name: str
+    icon: str
+    what: str
+    state: str                          # running | waiting | idle | failed | off
+    why: str
+    detail: str
+    left: int | None
+    hour: int                           # finished in the last hour, and day
+    day: int
+    last: str | None
+    eta: int | None                     # seconds, at the last hour's pace
+    progress: list[int] | None          # [done, total]
+
+
+class TaskContainer(TypedDict):
+    name: str
+    cpu: float | None                   # percent of one core
+    mem: int | None
+    live: bool                          # false: up to a minute old
+
+
+class Tasks(TypedDict):
+    tasks: list[Task]
+    errors: int                         # files that couldn't be read
+    ai_ok: bool
+    in_use: bool
+    worker_ok: bool
+    containers: list[TaskContainer]
+    cpu: float | None
+    mem: int | None
+    mem_total: int | None
+    cores: int
+
+
 class StatusCount(TypedDict):
     status: str
     n: int
@@ -1239,6 +1294,8 @@ class Extras(TypedDict):
 
 
 ROUTES: dict[tuple[str, str], Any] = {
+    ("GET", "/api/tasks"): Tasks,
+    ("GET", "/api/tasks/now"): TasksNow,
     ("GET", "/api/people"): People,
     ("GET", "/api/people/{pid}"): PersonPage,
     ("GET", "/api/items/{item_id}/faces"): list[FaceInPhoto],

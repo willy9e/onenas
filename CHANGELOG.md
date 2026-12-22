@@ -5,6 +5,12 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Tasks (System → Tasks): what OneNAS is doing right now and the file it's at, what's waiting, why
+  and roughly how long is left, what finished lately, and the CPU and memory OneNAS uses, by part.
+  The card at the bottom of the menu shows the job running now with CPU and memory; click it for the
+  page. Scan now and Back up now are there too. Only the owner sees it.
+
 ## 0.18.1 - 2026-12-22
 
 ### Changed

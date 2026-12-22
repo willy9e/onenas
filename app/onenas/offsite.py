@@ -138,6 +138,7 @@ def send(conn, force=False):
         return None
     try:
         _status(conn, state="running", message=f"Sending {dump}", file=dump)
+        from . import tasks
         stem = dump[:-5]
         files = [n for n in (dump, stem + ".env", stem + ".settings.json") if os.path.exists(os.path.join(BACKUP_DIR, n))]
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
@@ -145,7 +146,9 @@ def send(conn, force=False):
             listing = f.name
         try:
             t0 = time.time()
-            _rclone(["copy", BACKUP_DIR, "safe:", "--files-from", listing], timeout=6 * 3600)
+            with tasks.running("offsite", dump):
+                _rclone(["copy", BACKUP_DIR, "safe:", "--files-from", listing], timeout=6 * 3600)
+            tasks.done("offsite", 1)
         finally:
             os.unlink(listing)
         kept = prune()

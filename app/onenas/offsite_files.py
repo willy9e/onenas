@@ -103,9 +103,12 @@ def run(conn, force=False) -> bool | None:
         t0 = time.time()
         for i, f in enumerate(fs):
             _status(conn, state="running", message=f"Copying {f} ({i + 1} of {len(fs)})", folders=fs)
-            offsite._rclone(["sync", os.path.join(config.DATA_ROOT, f), f"files:current/{f}",
-                                   "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
-                                   "--exclude", "_to_delete/**"], timeout=24 * 3600)
+            from . import tasks
+            with tasks.running("offsite", f):
+                offsite._rclone(["sync", os.path.join(config.DATA_ROOT, f), f"files:current/{f}",
+                                 "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
+                                 "--exclude", "_to_delete/**"], timeout=24 * 3600)
+            tasks.done("offsite", 1)
         gone = prune()
         check = restore_check(fs)
         db.set_state(conn, "files_offsite_day", today)
