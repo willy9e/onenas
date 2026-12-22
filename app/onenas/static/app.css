@@ -732,11 +732,11 @@ html.navcompact .side .nav a .badge{position:absolute;top:0;right:4px}
 .sugtn img{width:100%;height:100%;object-fit:cover}.sugtn .badge-ext{font-size:9px}
 .sug.all{border-top:1px solid var(--line);margin-top:4px;border-radius:0 0 8px 8px}.sug.all kbd{margin-left:auto}
 .srcfold summary{cursor:pointer;margin-top:8px}
-.optbtn .i{width:15px;height:15px}
+.optbtn .i{width:15px;height:15px;display:block}
 /* Resumes add-on */
 .rsdiff{font-family:var(--mono,ui-monospace,monospace);font-size:12.5px;white-space:pre-wrap;margin-top:10px;max-height:60vh;overflow:auto}
 .rsdiff .added{background:rgba(46,160,67,.15)}.rsdiff .removed{background:rgba(220,60,60,.13);text-decoration:line-through;text-decoration-color:rgba(220,60,60,.5)}
 .rsdiff .same{color:var(--muted)}.rsadd{color:#2ea043}.rsdel{color:var(--warn)}
 .rspick{display:flex;align-items:center;padding:0 4px}
 .sugbox svg.i{position:static;transform:none;width:16px;height:16px;flex:0 0 16px;color:var(--muted)}
-.optbtn{gap:5px}
+.optbtn{display:inline-flex;align-items:center;gap:6px;line-height:1;color:var(--muted)}.optbtn:hover{color:var(--ink,inherit)}
