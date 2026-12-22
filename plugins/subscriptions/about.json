@@ -1,0 +1,6 @@
+{
+  "name": "Subscriptions",
+  "icon": "repeat",
+  "summary": "Recurring charges found in your bills and bank exports, with what they cost a year.",
+  "description": "Finds what charges you again and again (streaming, software, memberships, insurance) from receipts and bills OneNAS has read, and from bank exports if you have the Rentals add-on. Shows each one's cost per month and per year, when the next charge is due, and when a price went up. Free trials that end soon and yearly renewals show in Coming up."
+}

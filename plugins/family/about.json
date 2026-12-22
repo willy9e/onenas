@@ -1,0 +1,6 @@
+{
+  "name": "Family records",
+  "icon": "people",
+  "summary": "Vaccines, school papers, IDs and medical documents for each person, with a one-page summary.",
+  "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance. OneNAS suggests documents that mention them. IDs and passports with an end date show in Coming up, and each person has a printable one-page summary for a new doctor, school or trip."
+}

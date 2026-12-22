@@ -1,0 +1,14 @@
+"""Family records: each person's IDs, medical, vaccine, school and insurance documents, with a printable summary."""
+from pathlib import Path
+
+from onenas.extras import Extra
+
+from . import family
+
+EXTRA = Extra(
+    id="family",
+    routers=[family.router],
+    schema=Path(__file__).with_name("schema.sql"),
+    tables=["family_records", "family_people"],
+    hooks={"coming_up": family.coming_up},
+)

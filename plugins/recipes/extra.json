@@ -1,0 +1,14 @@
+{
+  "id": "recipes",
+  "version": "0.14.0",
+  "name": "Recipes",
+  "icon": "chef",
+  "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
+  "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
+  "files": {
+    "extra_recipes/__init__.py": "74e233354096859d75ab4a243e0f50910bd8fb0d6899417179844803c6a09a83",
+    "extra_recipes/recipes.py": "82d32c6f3c2d16c8bdc9f919d10abc6edf08e6e65adcd4c96de6437c960fa20c",
+    "extra_recipes/schema.sql": "0ebc5ede3472e43d2a1ee2470d67362c18fd535b579a553a3c1810fcddfa8218",
+    "web.js": "99c4dad2ba8fba96137a8a0f888bdef0ff2abefaa4678ed40b6d264abbc16df1"
+  }
+}
