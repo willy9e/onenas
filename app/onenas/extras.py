@@ -1,5 +1,6 @@
 """Extras: features only some people need (rental properties, the tax pack, a home inventory),
-kept out of the core and added from Settings → Extras or at first setup.
+kept out of the core and added from Add-ons (in the menu) or at first setup. People see them
+as "add-ons"; the code calls them extras.
 
 An extra is a folder (plugins/<id> in the repository) holding:
   extra.json     its name, what it does, its tables, and the SHA-256 of each of its files
@@ -138,7 +139,7 @@ def call_all(name: str, *args: Any) -> list[Any]:
 def _gate(xid: str) -> Callable[[], None]:
     def check() -> None:
         if xid not in installed():
-            raise HTTPException(404, "This extra isn't installed. Add it in Settings → Extras.")
+            raise HTTPException(404, "This add-on isn't added. Add it in Add-ons, in the menu.")
     return check
 
 
@@ -270,17 +271,17 @@ class Source:
             c = requests.get(f"{config.GITHUB_API}/repos/{config.UPDATE_REPO}/commits/{config.UPDATE_BRANCH}",
                              headers=updates._headers(), timeout=15)
             if c.status_code != 200:
-                raise HTTPException(502, "Couldn't reach GitHub to get extras. Check the NAS's internet connection"
+                raise HTTPException(502, "Couldn't reach GitHub to get add-ons. Check the NAS's internet connection"
                                     + ("" if config.GITHUB_TOKEN else ", or set GITHUB_TOKEN for a private repository") + ".")
             self.ref = c.json()["sha"]
             r = self._gh("plugins/index.json", self.ref)
         except requests.RequestException:
-            raise HTTPException(502, "Couldn't reach GitHub to get extras. Check the NAS's internet connection.")
+            raise HTTPException(502, "Couldn't reach GitHub to get add-ons. Check the NAS's internet connection.")
         if r.status_code != 200:
-            raise HTTPException(502, "This version of OneNAS has no extras on GitHub. Update OneNAS first.")
+            raise HTTPException(502, "This version of OneNAS has no add-ons on GitHub. Update OneNAS first.")
         idx = r.json()
         if idx.get("version") != __version__:
-            raise HTTPException(409, f"Extras on GitHub are for OneNAS {idx.get('version')}. Update OneNAS (Settings → Updates) first.")
+            raise HTTPException(409, f"Add-ons on GitHub are for OneNAS {idx.get('version')}. Update OneNAS (Settings → Updates) first.")
         return idx
 
 
@@ -299,7 +300,7 @@ def catalog(fresh: bool = False) -> tuple[list[dict[str, Any]], str]:
     except HTTPException as e:
         return _catalog[1], str(e.detail)
     except Exception as e:
-        return _catalog[1], f"Couldn't list extras: {e}"
+        return _catalog[1], f"Couldn't list add-ons: {e}"
     _catalog = (time.time(), items, "")
     return items, ""
 
@@ -310,13 +311,13 @@ def _download(xid: str) -> Path:
     idx = src.index()
     entry = next((e for e in idx.get("extras", []) if e.get("id") == xid), None)
     if not entry:
-        raise HTTPException(404, "No such extra")
+        raise HTTPException(404, "No such add-on")
     raw = src.get(f"{xid}/extra.json")
     if _hash(raw) != entry.get("sha256"):
-        raise HTTPException(502, "The extra's files don't match the list of extras (extra.json changed). Try again later.")
+        raise HTTPException(502, "The add-on's files don't match the list of add-ons (extra.json changed). Try again later.")
     man = json.loads(raw)
     if man.get("version") != __version__ or man.get("id") != xid:
-        raise HTTPException(409, "That extra is for a different version of OneNAS")
+        raise HTTPException(409, "That add-on is for a different version of OneNAS")
     base = extras_dir()
     base.mkdir(parents=True, exist_ok=True)
     tmp = base / f".{xid}.new"
@@ -325,7 +326,7 @@ def _download(xid: str) -> Path:
     (tmp / "extra.json").write_bytes(raw)
     for rel, sha in (man.get("files") or {}).items():
         if not FILE_RE.fullmatch(rel) or ".." in rel.split("/"):
-            raise HTTPException(502, f"bad file name in extra: {rel}")
+            raise HTTPException(502, f"bad file name in add-on: {rel}")
         b = src.get(f"{xid}/{rel}")
         if _hash(b) != sha:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -348,7 +349,7 @@ def _place(xid: str, tmp: Path) -> None:
 
 def install(conn, xid: str) -> dict[str, Any]:
     if not ID_RE.fullmatch(xid):
-        raise HTTPException(400, "bad extra")
+        raise HTTPException(400, "bad add-on")
     with _lock:
         have = dict(installed(conn, max_age=0))
         here = extras_dir() / xid / "extra.json"
@@ -358,7 +359,7 @@ def install(conn, xid: str) -> dict[str, Any]:
             _place(xid, _download(xid))
         x = load(xid, conn)
         if x is None:
-            raise HTTPException(500, f"The extra was downloaded but didn't start: {FAILED.get(xid, '')}")
+            raise HTTPException(500, f"The add-on was downloaded but didn't start: {FAILED.get(xid, '')}")
         make_tables(x, conn)
         have[xid] = {"version": __version__, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         _save_installed(conn, have)
@@ -369,7 +370,7 @@ def remove(conn, xid: str, delete_data: bool = False) -> dict[str, Any]:
     with _lock:
         have = dict(installed(conn, max_age=0))
         if xid not in have:
-            raise HTTPException(404, "That extra isn't installed")
+            raise HTTPException(404, "That add-on isn't added")
         x = LOADED.get(xid)
         have.pop(xid)
         _save_installed(conn, have)
@@ -440,7 +441,7 @@ def start(conn) -> None:
 # ---------------------------------------------------------------- API
 def _owner() -> None:
     if not accounts.is_owner():
-        raise HTTPException(403, "Only the owner can add or remove extras")
+        raise HTTPException(403, "Only the owner can add or remove add-ons")
 
 
 def _list(conn) -> dict[str, Any]:
@@ -478,7 +479,7 @@ def add_extra(xid: str):
     with db.connect() as c:
         install(c, xid)
         from . import activity
-        activity.log("settings", f"Added the extra “{xid}”")
+        activity.log("settings", f"Added the add-on “{xid}”")
         return _list(c)
 
 
@@ -488,7 +489,7 @@ def remove_extra(xid: str, body: dict = Body(default={})):
     with db.connect() as c:
         remove(c, xid, delete_data=bool((body or {}).get("delete_data")))
         from . import activity
-        activity.log("settings", f"Removed the extra “{xid}”" + (" and its data" if (body or {}).get("delete_data") else ""))
+        activity.log("settings", f"Removed the add-on “{xid}”" + (" and its data" if (body or {}).get("delete_data") else ""))
         return _list(c)
 
 

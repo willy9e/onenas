@@ -640,7 +640,7 @@ pre.yaml{font:11.5px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);borde
 /* Bit-rot check and earlier versions */
 .intg{border-left:3px solid var(--bad,#c0392b)}.verlist .it{padding:8px 4px}
 
-/* Settings → Extras */
+/* Add-ons page */
 .xlist { display: grid; gap: 10px; }
 .xcard { padding: 14px 16px; }
 .xcard.on { border-color: var(--accent); }

@@ -36,10 +36,10 @@ notification service.
   sensors, Google Drive / Dropbox / OneDrive copied onto the NAS, and speech-to-text.
 - **Updates from the web page**, eight themes with light and dark modes, and it works on a phone.
 
-**Extras** add pages for particular jobs, only if you want them (Settings → Extras, or during
-setup): **Rentals** (properties, leases and rent roll, bank transactions matched to receipts,
+**Add-ons** add pages for particular jobs, only if you want them (**Add-ons** in the menu, or
+during setup): **Rentals** (properties, leases and rent roll, bank transactions matched to receipts,
 Schedule E), **Taxes** (each year's tax documents in one zip) and **Home inventory** (what you own,
-for an insurance claim). See [Extras](#extras).
+for an insurance claim). See [Add-ons](#add-ons).
 
 ## What you need
 
@@ -205,12 +205,13 @@ once per content. Open or put back a version from a file's details; a damaged fi
 from one. Settings → Backups shows the space used; `VERSIONS=off` stops it. These copies are on the
 same disk, so they aren't a backup.
 
-## Extras
+## Add-ons
 
-OneNAS's core is what everyone needs. Extras add pages for particular jobs; add them in
-**Settings → Extras** (or during setup) and remove them the same way.
+OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add them from
+**Add-ons** in the menu (or during setup) and remove them the same way. (In the code they're
+called extras.)
 
-| Extra | What it adds |
+| Add-on | What it adds |
 | --- | --- |
 | Rentals | A page for each property (documents by year, units and leases, rent received by month, income and expenses by Schedule E line), and **Bank**: your bank's exports (OFX, QFX, QBO or CSV) read, each transaction tagged to a property and line and paired with its receipt. Leases ending show in Coming up. |
 | Taxes | Each year's tax documents in one list and one zip for your accountant, with what came last year but not yet this year (and each rental's year, with Rentals). |

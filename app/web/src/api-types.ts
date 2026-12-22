@@ -717,7 +717,7 @@ export interface VersionsSummary {
   max_mb: number;
 }
 
-/** An extra you can add (Settings → Extras), and whether it's here. */
+/** An add-on (an extra) you can add from Add-ons, and whether it's here. */
 export interface ExtraInfo {
   id: string;
   name: string;

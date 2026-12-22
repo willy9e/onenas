@@ -700,7 +700,7 @@ class VersionsSummary(TypedDict):
 # (method, path as the route declares it) -> what it sends back
 # ---------------------------------------------------------------- extras
 class ExtraInfo(TypedDict):
-    """An extra you can add (Settings → Extras), and whether it's here."""
+    """An add-on (an extra) you can add from Add-ons, and whether it's here."""
     id: str
     name: str
     summary: str

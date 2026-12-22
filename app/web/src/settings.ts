@@ -19,24 +19,23 @@ export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should kn
   immich: "Show your Immich library in Photos, Videos and Map.", organize: "Where things go, and which folders to leave alone.",
   inbox: "A drop folder, scans to searchable PDFs, and attachments from email.", alerts: "Notifications on your phone or anywhere else.",
   connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
-  appearance: "Make OneNAS yours. Changes apply right away on this browser.", extras: "Pages for particular jobs, like rentals or taxes. Add only what you'll use.", updates: "New versions of OneNAS, and how often to look for them." };
+  appearance: "Make OneNAS yours. Changes apply right away on this browser.", extras: "Pages for particular jobs, like rentals or taxes. Add only what you'll use; you can change this any time in Add-ons, in the menu.", updates: "New versions of OneNAS, and how often to look for them." };
 
-export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["ai", "AI"], ["extras", "Extras"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
+export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["ai", "AI"], ["extras", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["appearance", "Appearance", ["appearance"]],
   ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
   ["people", "People & sharing", ["accounts", "links"]],
-  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "safety", "cfgfile"]], ["extras", "Extras", ["extras"]]];
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "safety", "cfgfile"]]];
 
 export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
   backups: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
   security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
-  people: "Accounts for family or friends, and links that share a file or folder with anyone.",
-  extras: "Pages for particular jobs, like rentals or taxes. Add only what you'll use." };
+  people: "Accounts for family or friends, and links that share a file or folder with anyone." };
 
 export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"]]);
 
@@ -91,6 +90,7 @@ export async function viewSettings(params: Params, rest?: string) {
 
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string) {
+  if (rest === "extras") { location.hash = "#/addons"; return; }      // moved to its own page
   const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
   S.step = gk; S.wizard = false;
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
@@ -104,11 +104,10 @@ export async function viewSettingsGroup(rest?: string) {
   if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
   if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
   if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
-  if (parts.includes("extras")) loads.push(loadExtrasList());
   if (parts.includes("safety")) loads.push(api<VersionsSummary>("/api/versions").then(v => { S.verSum = v; }).catch(() => { S.verSum = null; }));
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
-  const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people", "extras"].includes(gk);
+  const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people"].includes(gk);
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
       ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
