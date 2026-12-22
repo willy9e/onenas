@@ -1,0 +1,16 @@
+name: probe
+on: { push: { branches: [tika4] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - run: docker build -q -t onenas:ci app
+      - run: |
+          docker network create n
+          docker run -d --name t3 --network n -e JAVA_TOOL_OPTIONS="-Xms64m -Xmx1g -XX:+UseSerialGC" apache/tika:3.4.0.0-full
+          docker run -d --name t4 --network n -e JAVA_TOOL_OPTIONS="-Xmx1g -XX:+UseSerialGC" -v "$PWD/tika/tika-config.json:/tika-config.json:ro" apache/tika:4.3.0-1-full -c /tika-config.json
+          sleep 25; docker logs t4 2>&1 | tail -30
+          docker run --rm --network n -v "$PWD/probe.py:/probe.py:ro" onenas:ci python /probe.py
+          docker stats --no-stream; docker logs t4 2>&1 | tail -40; sleep 90; docker stats --no-stream; docker top t4
