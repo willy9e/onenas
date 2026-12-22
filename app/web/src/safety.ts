@@ -1,6 +1,6 @@
 // Keeping files safe: the bit-rot check and earlier versions of documents
 import type { Actions, FileVersion, Integrity, Item, VersionsSummary } from "./types";
-import { $, $maybe, api, esc, fmtBytes, fmtDate, guard, icon, toast } from "./dom";
+import { $, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
 import { ago } from "./analytics";
 import { openPreview } from "./preview";
 import { V, yesNo } from "./settings";
@@ -50,8 +50,8 @@ export function safetyHTML(vs: VersionsSummary | null) {
 export const actions = {
   verShow: el => guard(async () => {
     const id = Number(el.dataset.id), vs = await api<FileVersion[]>(`/api/items/${id}/versions`);
-    $("#pvver").innerHTML = `<div class="list verlist">${vs.map(v => `<div class="it"><div class="grow"><div class="name small">${v.current ? "<b>Now</b>" : `Saved ${new Date(v.saved_at).toLocaleString()}`}</div>
-        <div class="path">${fmtBytes(v.size)}${v.mtime ? ` · dated ${new Date(v.mtime).toLocaleString()}` : ""}</div></div>
+    $("#pvver").innerHTML = `<div class="list verlist">${vs.map(v => `<div class="it"><div class="grow"><div class="name small">${v.current ? "<b>Now</b>" : `Saved ${fmtDateTime(v.saved_at)}`}</div>
+        <div class="path">${fmtBytes(v.size)}${v.mtime ? ` · dated ${fmtDateTime(v.mtime)}` : ""}</div></div>
         ${v.current ? "" : `<a class="btn sm" href="/api/items/${id}/versions/${v.id}/file" target="_blank" rel="noopener">${icon("eye")} Open</a><button class="sm" data-act="verRestore" data-id="${id}" data-v="${v.id}">Put back</button>`}</div>`).join("")}</div>`;
   }),
   verRestore: el => guard(async () => {

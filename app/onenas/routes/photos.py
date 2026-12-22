@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from .. import extract, media_ai, thumbs
+from .. import accounts, extract, media_ai, thumbs
 from ..connectors import immich
 from .common import conn
 
@@ -20,6 +20,7 @@ def immich_video(asset_id: str, request: Request):
     """Streams Immich's playable version of a video, with seeking (Range) passed through."""
     if not immich.enabled() or not immich.valid_id(asset_id):
         raise HTTPException(404)
+    _hidden(asset_id)
     try:
         up = immich.video_stream(asset_id, request.headers.get("range"))
     except Exception:
@@ -39,6 +40,14 @@ def immich_video(asset_id: str, request: Request):
                              media_type=up.headers.get("Content-Type", "video/mp4"))
 
 
+def _hidden(asset_id: str) -> None:
+    """A sensitive photo, for an account that hides them, isn't there."""
+    from .. import sensitive
+    if sensitive.hiding():
+        with conn() as c:
+            sensitive.check_asset(c, asset_id)
+
+
 # ---------------------------------------------------------------- map
 def _coord(v, lim):
     try:
@@ -56,11 +65,17 @@ def map_points():
     if immich.enabled():
         try:
             out["immich"] = immich.map_markers()
+            from .. import sensitive
+            if sensitive.hiding():
+                with conn() as c:
+                    bad = {r["asset_id"] for r in c.execute("SELECT asset_id FROM immich_sensitive WHERE sensitive")}
+                out["immich"] = [m for m in out["immich"] if m["id"] not in bad]
         except Exception as e:
             out["immich_error"] = f"Couldn't get map data from Immich ({type(e).__name__})"
     with conn() as c:
+        from .. import sensitive
         rows = c.execute("SELECT id, name, kind, path, meta->>'geo:lat' AS lat, meta->>'geo:long' AS lon, meta->'track' AS track "
-                         "FROM items WHERE meta ? 'geo:lat' AND meta ? 'geo:long' LIMIT 50000").fetchall()
+                         "FROM items WHERE meta ? 'geo:lat' AND meta ? 'geo:long'" + sensitive.sql() + " LIMIT 50000").fetchall()
     skip_photos = immich.enabled()
     for r in rows:
         lat, lon = _coord(r["lat"], 90), _coord(r["lon"], 180)
@@ -89,7 +104,10 @@ def photos(q: str = "", kind: str = ""):
             caps = media_ai.caption_search(c, q) if kind != "videos" else []
         smart = immich.smart_search(q, kind=_kind(kind))
         seen = {p["id"] for p in caps}
-        return {"enabled": True, "results": caps + [p for p in smart if p["id"] not in seen]}
+        from .. import sensitive
+        with conn() as c:
+            res = sensitive.mark_immich(c, caps + [p for p in smart if p["id"] not in seen])
+        return {"enabled": True, "results": res}
     except Exception as e:
         log.warning("photo search failed: %s", e)
         return {"enabled": True, "results": [], "error": f"Couldn't search Immich ({type(e).__name__})"}
@@ -108,16 +126,46 @@ def photo_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = ""):
                     "SELECT asset_id, caption FROM photo_captions WHERE asset_id = ANY(%s)", (ids,))}
             for a in res["items"]:
                 a["caption"] = caps.get(a["id"])
+            from .. import sensitive
+            with conn() as c:
+                res["items"] = sensitive.mark_immich(c, res["items"])
         return {"enabled": True, **res}
     except Exception as e:
         log.warning("photo timeline failed: %s", e)
         return {"enabled": True, "items": [], "next": None, "error": f"Couldn't reach Immich ({type(e).__name__})"}
 
 
+@router.get("/api/photos/nas")
+def nas_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = "", screenshots: int = 1, exclude: str = ""):
+    """Photos and videos on the NAS itself, newest first by when they were taken: for Photos without
+    Immich, or when its options say to show the NAS's own."""
+    from .. import sensitive
+    size = 120
+    where = ["kind = ANY(%s)", "path NOT LIKE '\\_to\\_delete/%%'"]
+    params: list[Any] = [["video"] if kind == "videos" else ["image"] if kind == "photos" else ["image", "video"]]
+    if not screenshots:
+        where.append("NOT (lower(name) ~ %s OR lower(path) ~ '(^|/)screen ?shots?/')")
+        params.append(r"^(screenshot|screen shot|scr_)")
+    for f in [x for x in exclude.split(",") if x.strip()][:50]:
+        where.append("path NOT LIKE %s")
+        params.append(f.strip().strip("/").replace("%", "\\%").replace("_", "\\_") + "/%")
+    sc, sp = accounts.scope_sql()
+    with conn() as c:
+        rows = c.execute(
+            f"""SELECT id, name, kind, path, size, sensitive,
+                       coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}T' THEN (meta->>'DateTimeOriginal')::timestamp END,
+                                mtime::timestamp) AS taken
+                FROM items WHERE {' AND '.join(where)}{sc}{sensitive.sql()}
+                ORDER BY taken DESC NULLS LAST, id DESC LIMIT %s OFFSET %s""", [*params, *sp, size + 1, (page - 1) * size]).fetchall()
+    more = len(rows) > size
+    return {"items": rows[:size], "next": page + 1 if more else None}
+
+
 @router.get("/api/immich/asset/{asset_id}")
 def immich_asset(asset_id: str):
     if not immich.enabled() or not immich.valid_id(asset_id):
         raise HTTPException(404)
+    _hidden(asset_id)
     try:
         return immich.asset(asset_id)
     except Exception:
@@ -128,6 +176,7 @@ def immich_asset(asset_id: str):
 def immich_thumb(asset_id: str, size: str = "thumbnail", kind: str = ""):
     if not immich.enabled() or size not in ("thumbnail", "preview") or not immich.valid_id(asset_id):
         raise HTTPException(404)
+    _hidden(asset_id)
     try:
         data, ctype = immich.thumbnail_sized(asset_id, size)
     except Exception:

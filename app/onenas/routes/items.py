@@ -185,8 +185,11 @@ def reprocess(body: dict = Body(default={})):
 
 # ---------------------------------------------------------------- files & previews
 def _nas_file(item_id):
+    from .. import sensitive
     with conn() as c:
         row = c.execute("SELECT path, name FROM items WHERE id=%s", (item_id,)).fetchone()
+        if row:
+            sensitive.check_item(c, item_id)
     if not row:
         raise HTTPException(404)
     accounts.check_path(row["path"])
@@ -212,6 +215,9 @@ def thumb(item_id: int, size: str = "", why: str = ""):
     with conn() as c:
         row = c.execute("SELECT id, path, ext, mtime, kind, title, left(text_content, 6000) AS text FROM items WHERE id=%s",
                         (item_id,)).fetchone()
+        if row:
+            from .. import sensitive
+            sensitive.check_item(c, item_id)
     if not row:
         raise HTTPException(404)
     accounts.check_path(row["path"])

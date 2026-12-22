@@ -14,7 +14,23 @@ export const snip = (s: unknown) => esc(s).replace(/&lt;mark&gt;/g, "<mark>").re
 
 export const fmtBytes = (v: unknown): string => { let b = Number(v) || 0; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i ? 1 : 0) + " " + u[i]; };
 
-export const fmtDate = (d: string | number | Date | null | undefined): string => d ? new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+/** How dates, times, money and messages look (Appearance → Everywhere; prefs.ts sets it) */
+export const UI = { date: "auto", clock: "auto", currency: "USD", toast: 2600, week: "sun" };
+export const setUiFormat = (v: Partial<typeof UI>) => { Object.assign(UI, v); };
+const pad = (n: number) => String(n).padStart(2, "0");
+const numDate = (x: Date) => UI.date === "iso" ? `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`
+  : UI.date === "us" ? `${pad(x.getMonth() + 1)}/${pad(x.getDate())}/${x.getFullYear()}` : `${pad(x.getDate())}/${pad(x.getMonth() + 1)}/${x.getFullYear()}`;
+export const fmtDate = (d: string | number | Date | null | undefined): string => {
+  if (!d) return "";
+  const x = new Date(d);
+  return UI.date === "auto" ? x.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : numDate(x);
+};
+export const fmtTime = (d: string | number | Date): string => {
+  const x = new Date(d);
+  return UI.clock === "auto" ? x.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : x.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", hour12: UI.clock === "12" });
+};
+/** A date and time, the way Appearance says */
+export const fmtDateTime = (d: string | number | Date | null | undefined): string => d ? `${fmtDate(d)} ${fmtTime(d)}` : "";
 
 export const isPhone = () => matchMedia("(max-width:820px)").matches;
 
@@ -43,7 +59,7 @@ export async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
 
 export const errText = (e: unknown): string => e instanceof Error ? e.message : String(e);
 
-export function toast(msg: string, ms = 2600) {
+export function toast(msg: string, ms = UI.toast) {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
   setTimeout(() => t.remove(), ms);
 }

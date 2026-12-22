@@ -5,6 +5,29 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Make it yours: Settings → Menu (show, hide, reorder, headings, pages merged as tabs, the phone's
+  tabs, start page, counts, sidebar), Settings → Pages and each page's Options button (options for
+  Home, Search, Ask, Browse, Scan, Photos, Map, Music, Coming up, Review, Duplicates, History, Trash,
+  Analytics, Status and Apps), and Appearance → Everywhere (spacing, text size, dates, currency,
+  confirmations, animations, shortcuts). Each account has its own; the owner can set and lock them.
+- Search suggestions while you type: the best matching files, folders, categories and senders.
+- Sensitive photos: the AI flags nudity; each account shows, blurs or hides them, and a hidden
+  setting the owner locks on an account is enforced by the server.
+- Photos without Immich: the NAS's own photos and videos, by day, month or year.
+- AVIF, JPEG XL and other picture formats are images, with thumbnails; pictures filed as "other"
+  before are read again. Office documents show their first page as a thumbnail; fonts, comic books
+  and EPS files get one too.
+- Reminder times per kind of date (Coming up), and alerts when an app's image has an update (Apps).
+
+### Add-ons
+- New: **Resumes**: resumes and cover letters by person, versions compared, a check against a job
+  posting, and an application tracker with follow-ups in Coming up.
+
+### To get it
+- Update in Settings → Updates. The OneNAS image grows by about 350 MB (LibreOffice, for document
+  thumbnails).
+
 ## 0.16.0 - 2026-12-21
 
 ### New

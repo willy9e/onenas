@@ -148,6 +148,13 @@ def alerts(conn):
         from . import expiry
         out += expiry.alerts(conn)
     out += watch_alerts(conn)
+    from . import prefs
+    if prefs.owner_prefs(conn)["apps.alerts"]:
+        from . import apps
+        for name in apps.listing()["updates"]:
+            if _once(conn, f"app-update:{name}", 24 * 14):
+                out.append((f"Update available: {name}", "A newer image is published for this app. Update it the way you installed it.",
+                            "#/apps", "update", "default"))
     if "update" in ev:
         latest = db.get_state(conn, "update_latest") or ""
         from . import __version__, updates

@@ -33,11 +33,13 @@ import * as events from "./events";
 import * as extras from "./extras";
 import * as home from "./home";
 import * as items from "./items";
+import * as prefs from "./prefs";
 import * as preview from "./preview";
 import * as router from "./router";
 import * as search from "./search";
 import * as state from "./state";
 import { applyTheme } from "./appearance";
+import { applyUi } from "./prefs";
 import { loadExtras } from "./extras";
 import { $, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
@@ -46,16 +48,17 @@ import { S } from "./state";
 
 export async function loadSaved() { S.saved = await api<SavedSearch[]>("/api/saved").catch((): SavedSearch[] => []); renderSaved(); }
 
-export async function refreshPending() { const s = await api<{ pending: number; due_30: number }>("/api/stats").catch(() => null); if (s) { S.pending = s.pending; S.due = s.due_30; renderNav(parseHash().route); } }
+export async function refreshPending() { const s = await api<{ pending: number; due_30: number; due_counts: Record<string, number> }>("/api/stats").catch(() => null); if (s) { S.pending = s.pending; S.due = s.due_30; S.dueCounts = s.due_counts; renderNav(parseHash().route); } }
 
 window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop").remove(); $("#themeBtn").classList.remove("on"); } if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
 
 // What extras' web.js may use (their "@core/<name>" imports; see app/web/build.mjs)
-(window as unknown as { OneNAS: unknown }).OneNAS = { mods: { browse, deadlines, dom, events, extras, home, items, preview, router, search, state }, register: extras.register };
+(window as unknown as { OneNAS: unknown }).OneNAS = { mods: { browse, deadlines, dom, events, extras, home, items, prefs, preview, router, search, state }, register: extras.register };
 
 (async () => {
   applyTheme();   // also moves an older saved theme to the new accent colors
   S.cfg = await api<Config>("/api/config").catch(() => S.cfg);
+  applyUi();      // density, text size, date style… (prefs.ts)
   await loadExtras(S.cfg.extras);
   if (meRole() === "owner") S.locked = await api<{ folders: string[] }>("/api/locked").then(v => v.folders).catch((): string[] => []);
   loadSaved(); refreshPending(); renderSideFoot();   // the version is in the sidebar's footer
@@ -66,6 +69,13 @@ window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  navGroup: el => guard(async () => {
+    const g = el.dataset.g ?? "", c = new Set(S.cfg.ui?.["menu.collapsed"] ?? []);
+    if (c.has(g)) c.delete(g); else c.add(g);
+    el.nextElementSibling?.toggleAttribute("hidden", c.has(g)); el.classList.toggle("shut", c.has(g));
+    await api("/api/prefs", { method: "PUT", body: { "menu.collapsed": [...c] } });
+    if (S.cfg.ui) S.cfg.ui["menu.collapsed"] = [...c];
+  }),
   saveSearch: async () => {
     const name = prompt("Name this search:", S.params.q || ""); if (!name) return;
     await guard(async () => { await api("/api/saved", { method: "POST", body: { name, params: S.params } }); await loadSaved(); toast("Saved"); });

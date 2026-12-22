@@ -1,7 +1,7 @@
 // One drive in full: what its health means, its numbers and how they've changed, its self-tests,
 // and every reading it reports (Status → click a drive)
 import type { Actions, DriveDay, DriveDetail } from "./types";
-import { api, esc, fmtBytes, guard, toast } from "./dom";
+import { api, esc, fmtBytes, fmtDate, fmtDateTime, guard, toast } from "./dom";
 import { view } from "./state";
 
 const ST: Record<string, [string, string]> = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
@@ -15,7 +15,7 @@ function spark(rows: DriveDay[], k: keyof DriveDay, label: string, unit = "") {
   if (pts.length < 2) return "";
   const vals = pts.map(r => Number(r[k])), lo = Math.min(...vals), hi = Math.max(...vals), w = 520, h = 70, span = hi - lo || 1;
   const xy = vals.map((v, i) => `${(i / (vals.length - 1) * w).toFixed(1)},${(h - 6 - (v - lo) / span * (h - 12)).toFixed(1)}`).join(" ");
-  return `<div class="dspark"><div class="row small"><b class="grow">${label}</b><span class="muted">${new Date(pts[0].day + "T12:00:00").toLocaleDateString()} – now · ${lo.toLocaleString()}${unit} to ${hi.toLocaleString()}${unit}</span></div>
+  return `<div class="dspark"><div class="row small"><b class="grow">${label}</b><span class="muted">${fmtDate(pts[0].day + "T12:00:00")} – now · ${lo.toLocaleString()}${unit} to ${hi.toLocaleString()}${unit}</span></div>
     <svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(label)} over time"><polyline points="${xy}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div>`;
 }
 
@@ -25,7 +25,7 @@ function trend(rows: DriveDay[], k: "reallocated" | "pending" | "uncorrectable")
   const old = rows.find(r => r.day >= back && r[k] != null), now = rows[rows.length - 1];
   if (!old || !now || now[k] == null || old.day === now.day) return "";
   const dlt = Number(now[k]) - Number(old[k]);
-  return dlt > 0 ? `<span class="chip due over">up ${dlt.toLocaleString()} since ${new Date(old.day + "T12:00:00").toLocaleDateString()}</span>` : `<span class="chip">no change since ${new Date(old.day + "T12:00:00").toLocaleDateString()}</span>`;
+  return dlt > 0 ? `<span class="chip due over">up ${dlt.toLocaleString()} since ${fmtDate(old.day + "T12:00:00")}</span>` : `<span class="chip">no change since ${fmtDate(old.day + "T12:00:00")}</span>`;
 }
 
 export async function viewDrive(_p: unknown, key?: string) {
@@ -54,7 +54,7 @@ export async function viewDrive(_p: unknown, key?: string) {
         <div class="tablewrap"><table class="small dattr"><tr class="muted"><td>ID</td><td>Reading</td><td class="num">Value</td><td class="num">Worst</td><td class="num">Limit</td><td class="num">Raw</td></tr>
         ${d.attributes.map(a => `<tr class="${a.failing ? "err" : a.watch ? "warnt" : ""}"><td>${a.id ?? ""}</td><td>${esc(a.name)}</td><td class="num">${a.value ?? ""}</td><td class="num">${a.worst ?? ""}</td><td class="num">${a.thresh ?? ""}</td><td class="num">${esc(a.raw)}</td></tr>`).join("")}</table></div>`
       : `<table class="small">${d.nvme.map(n => `<tr><td class="muted" style="padding-right:16px">${esc(n.name)}</td><td class="num">${esc(n.raw)}</td></tr>`).join("")}</table>`}</details>` : ""}
-    <p class="small muted">${d.checked ? `Read ${new Date(d.checked).toLocaleString()}. ` : ""}Read once an hour; <a href="javascript:void 0" data-act="healthNow">read it now</a>.</p>`;
+    <p class="small muted">${d.checked ? `Read ${fmtDateTime(d.checked)}. ` : ""}Read once an hour; <a href="javascript:void 0" data-act="healthNow">read it now</a>.</p>`;
 }
 
 export const actions = {

@@ -1,6 +1,7 @@
-import type { Actions, FacetRow, Facets, Params, PhotoSearch, SearchResult } from "./types";
-import { $, KIND_LABEL, SORT_LABEL, api, esc, guard, icon, qs } from "./dom";
-import { itemsHTML, layoutButtons } from "./items";
+import type { Actions, FacetRow, Facets, Params, PhotoSearch, SearchResult, Suggestions } from "./types";
+import { $, KIND_LABEL, SORT_LABEL, api, esc, guard, icon, ls, qs } from "./dom";
+import { pref } from "./prefs";
+import { itemsHTML, layoutButtons, thumbHTML } from "./items";
 import { photoTile } from "./photos";
 import { go, setParams } from "./router";
 import { S, view } from "./state";
@@ -9,8 +10,21 @@ export const FILTER_KEYS = ["kind", "doc_type", "correspondent", "category", "ta
 
 export const CSV_KEYS = ["kind", "category", "tag", "doc_type", "correspondent"];
 
+/** The search's own parameters plus this account's defaults (Search's options) */
+function withDefaults(p: Params): Params {
+  const out: Params = { ...p };
+  if (!out.sort) { const d = pref("search.sort"); if (d !== "relevance" || p.q) out.sort = d === "relevance" ? "" : d; }
+  if (pref("search.mode") === "exact" && p.q && !p.mode) { out.mode = "keyword"; out.exact = "1"; }
+  if (!p.kind && pref("search.exclude_kinds").length) out.not_kind = pref("search.exclude_kinds").join(",");
+  if (!p.category && pref("search.exclude_categories").length) out.not_category = pref("search.exclude_categories").join(",");
+  for (const k of Object.keys(out)) if (out[k] === "") delete out[k];
+  return out;
+}
+
 export async function viewSearch(params: Params) {
   S.params = params; S.results = []; S.offset = 0;
+  S.layout = pref("search.layout");
+  if (params.q) rememberSearch(params.q);
   $<HTMLInputElement>("#q").value = params.q || "";
   view().innerHTML = `<div class="split">
     <div class="facets" id="facets"><div class="muted small">Loading filters…</div></div>
@@ -18,12 +32,13 @@ export async function viewSearch(params: Params) {
       <div class="toolbar"><strong id="total" class="muted"></strong>
         ${params.q ? `<select data-act="mode" aria-label="Search mode">
           ${[["hybrid", "Smart + keyword"], ["keyword", "Keyword"], ["semantic", "Smart only"]].map(([v, l]) => `<option value="${v}" ${(params.mode || "hybrid") === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
-        <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || (params.q ? "relevance" : "newest")) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || withDefaults(params).sort || (params.q ? "relevance" : "newest")) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <span class="right row">${layoutButtons()}<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button></span>
       </div>
       <div class="chips active-filters" id="activef" style="margin-bottom:10px"></div>
       <div id="note"></div><div id="photostrip"></div>
-      <div id="results"><div class="empty">Searching…</div></div>
+      ${!params.q ? recentHTML() : ""}
+      <div id="results" class="${pref("search.snippets") ? "" : "nosnip"}"><div class="empty">Searching…</div></div>
       <div class="more" id="more"></div>
     </div></div>`;
   renderActiveFilters();
@@ -31,6 +46,57 @@ export async function viewSearch(params: Params) {
   if (params.q && S.cfg.immich) loadPhotoStrip(params.q);
   await loadResults(true);
 }
+
+// ---------------------------------------------------------------- recent searches (this browser)
+const RECENT = "recentSearches";
+export function recentSearches(): string[] { if (!pref("search.history")) return []; try { return JSON.parse(ls(RECENT) || "[]") as string[]; } catch { return []; } }
+function rememberSearch(q: string) {
+  if (!pref("search.history")) return;
+  ls(RECENT, JSON.stringify([q, ...recentSearches().filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 10)));
+}
+const recentHTML = () => { const r = recentSearches(); return r.length ? `<div class="chips recent" style="margin-bottom:10px"><span class="small muted">Recent:</span>${r.map(q => `<a class="chip" href="#/search?q=${encodeURIComponent(q)}">${esc(q)}</a>`).join("")}<button class="sm ghost" data-act="clearRecent">Clear</button></div>` : ""; };
+
+// ---------------------------------------------------------------- suggestions while typing
+let sugT: ReturnType<typeof setTimeout> | undefined, sugSeq = 0, sugIdx = -1;
+function sugBox() { let b = document.getElementById("sugbox"); if (!b) { b = document.createElement("div"); b.id = "sugbox"; b.className = "sugbox"; b.setAttribute("role", "listbox"); $("#qform").appendChild(b); } return b; }
+export function closeSuggest() { document.getElementById("sugbox")?.remove(); sugIdx = -1; }
+async function suggest(q: string) {
+  const seq = ++sugSeq;
+  if (q.length < 2) {
+    const r = recentSearches();
+    if (!r.length || q) { closeSuggest(); return; }
+    sugBox().innerHTML = `<div class="sughead">Recent searches</div>${r.slice(0, 6).map(x => `<a class="sug" href="#/search?q=${encodeURIComponent(x)}">${icon("history")}<span>${esc(x)}</span></a>`).join("")}`;
+    return;
+  }
+  const d = await api<Suggestions>(`/api/suggest?q=${encodeURIComponent(q)}&limit=${pref("search.suggest_count")}`).catch(() => null);
+  if (!d || seq !== sugSeq || $<HTMLInputElement>("#q").value.trim() !== q) return;
+  const files = d.files.map(f => { S.byId.set(f.id, f); return `<a class="sug" href="javascript:void 0" data-act="open" data-id="${f.id}"><span class="sugtn">${thumbHTML(f)}</span><span class="grow"><b>${esc(f.title || f.name)}</b><span class="small muted ellip">${esc(f.path)}</span></span></a>`; }).join("");
+  const more = [
+    ...d.folders.map(f => `<a class="sug" href="#/browse/${f.path.split("/").map(encodeURIComponent).join("/")}">${icon("folder")}<span class="grow">${esc(f.path)}</span><span class="small muted">${f.n}</span></a>`),
+    ...d.categories.map(c => `<a class="sug" href="#/search?category=${encodeURIComponent(c)}">${icon("rules")}<span class="grow">Category: ${esc(c)}</span></a>`),
+    ...d.senders.map(c => `<a class="sug" href="#/search?correspondent=${encodeURIComponent(c)}">${icon("users")}<span class="grow">From ${esc(c)}</span></a>`)].join("");
+  if (!files && !more) { sugBox().innerHTML = `<div class="sughead">Nothing matches yet. Press Enter to search everything.</div>`; return; }
+  sugBox().innerHTML = `${files ? `<div class="sughead">Files</div>${files}` : ""}${more ? `<div class="sughead">Folders and more</div>${more}` : ""}
+    <a class="sug all" href="#/search?q=${encodeURIComponent(q)}">${icon("search")}<span>All results for “${esc(q)}”</span><kbd>Enter</kbd></a>`;
+  sugIdx = -1;
+}
+const qEl = () => $<HTMLInputElement>("#q");
+qEl().addEventListener("input", () => {
+  if (!pref("search.suggest")) return;
+  clearTimeout(sugT); const q = qEl().value.trim();
+  sugT = setTimeout(() => guard(() => suggest(q)), q.length < 2 ? 0 : 160);
+});
+qEl().addEventListener("focus", () => { if (pref("search.suggest") && !qEl().value.trim()) guard(() => suggest("")); });
+qEl().addEventListener("keydown", e => {
+  const box = document.getElementById("sugbox"); if (!box) return;
+  const items = [...box.querySelectorAll<HTMLElement>("a.sug")];
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault(); sugIdx = (sugIdx + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items.forEach((a, i) => a.classList.toggle("on", i === sugIdx)); items[sugIdx]?.scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Enter" && sugIdx >= 0 && items[sugIdx]) { e.preventDefault(); items[sugIdx].click(); closeSuggest(); qEl().blur(); }
+  else if (e.key === "Escape") closeSuggest();
+});
+document.addEventListener("click", e => { const t = e.target as HTMLElement; if (!t.closest("#qform")) closeSuggest(); else if (t.closest("a.sug")) setTimeout(closeSuggest, 0); });
 
 export function renderActiveFilters() {
   const p = S.params, out = [];
@@ -52,7 +118,7 @@ export function renderActiveFilters() {
 }
 
 export async function loadResults(reset: boolean) {
-  const p = { ...S.params, limit: 60, offset: reset ? 0 : S.results.length };
+  const p = { ...withDefaults(S.params), limit: pref("search.limit"), offset: reset ? 0 : S.results.length };
   const data = await api<SearchResult>("/api/search?" + qs(p));
   S.results = reset ? data.results : S.results.concat(data.results);
   S.total = data.total;
@@ -109,6 +175,7 @@ export function closeFacets() { $("#facets")?.classList.remove("open"); $(".draw
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  clearRecent: el => { ls(RECENT, "[]"); el.closest(".recent")?.remove(); },
   detect: el => guard(async () => {
     $("#detectMsg").textContent = "Looking…";
     const f = await api<Record<string, { url: string; port: number }>>("/api/setup/detect", { method: "POST" }); const hit = f[el.dataset.svc ?? ""];

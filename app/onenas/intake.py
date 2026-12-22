@@ -23,7 +23,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname
 log = logging.getLogger("onenas.intake")
 
 ORIGINALS = "_originals"
-SCAN_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif", ".webp", ".bmp"}
+SCAN_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif", ".webp", ".bmp", ".avif", ".jxl"}
 PARTIAL = (".part", ".tmp", ".crdownload", ".download", ".partial")
 SETTLE_SECONDS = 20          # a file must be unchanged this long (still copying otherwise)
 OCR_TIMEOUT = 20 * 60
@@ -102,6 +102,10 @@ def _image_to_png(src, tmpdir):
     try:
         from pillow_heif import register_heif_opener
         register_heif_opener()
+        try:
+            import pillow_jxl  # noqa: F401  (JPEG XL)
+        except Exception:
+            pass
     except ImportError:
         pass
     with Image.open(src) as opened:

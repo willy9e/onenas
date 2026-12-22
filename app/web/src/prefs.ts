@@ -1,0 +1,302 @@
+// Interface options: how each account wants the menu and each page (app/onenas/prefs.py). They come
+// with /api/config (S.cfg.ui), are changed with PUT /api/prefs, and are edited in Settings → Menu,
+// Settings → Pages, Appearance, and each page's "⋯ Options" button.
+import type { PrefKey, PrefValues } from "./prefs-types";
+import { PREF_DEFAULTS, PREF_RANGES } from "./prefs-types";
+import type { Actions } from "./types";
+import { $, $$, $maybe, KIND_LABEL, api, esc, guard, icon, setUiFormat, toast } from "./dom";
+import { S } from "./state";
+
+export type { PrefKey, PrefValues };
+interface PrefsReply { prefs: PrefValues; defaults: PrefValues; locked: Record<string, unknown>; name?: string }
+
+/** One of this account's options */
+export const pref = <K extends PrefKey>(k: K): PrefValues[K] => (S.cfg.ui?.[k] ?? PREF_DEFAULTS[k]) as PrefValues[K];
+
+/** Whether the owner locked this option on this account */
+export const isLocked = (k: string) => !!S.cfg.ui_locked && Object.prototype.hasOwnProperty.call(S.cfg.ui_locked, k) && !!S.cfg.ui_locked[k];
+
+let rerender: (() => unknown) | null = null;
+/** What to redraw after an option changes (the page that's showing) */
+export const onPrefsChange = (fn: (() => unknown) | null) => { rerender = fn; };
+
+/** Change options (this account's, or another account's when the owner is editing it) */
+export async function setPrefs(patch: Partial<PrefValues>) {
+  const t = S.prefTarget;
+  if (t) {
+    const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { prefs: patch } });
+    t.prefs = r.prefs; t.locked = r.locked;
+    return;
+  }
+  const r = await api<PrefsReply>("/api/prefs", { method: "PUT", body: patch });
+  S.cfg.ui = r.prefs; S.cfg.ui_locked = r.locked;
+  applyUi();
+  const { renderNav, renderSaved, renderSideFoot, parseHash } = await import("./router");
+  renderNav(parseHash().route); renderSaved(); renderSideFoot();
+}
+
+/** The values the form being edited shows: this account's, or the account the owner is editing */
+const cur = <K extends PrefKey>(k: K): PrefValues[K] => (S.prefTarget ? (S.prefTarget.prefs[k] ?? PREF_DEFAULTS[k]) : pref(k)) as PrefValues[K];
+
+// ---------------------------------------------------------------- everywhere: density, text, dates, motion…
+let confirmWrapped = false;
+export function applyUi() {
+  const d = document.documentElement;
+  d.dataset.density = pref("ui.density"); d.dataset.text = pref("ui.text");
+  d.dataset.motion = pref("ui.motion") ? "reduce" : "";
+  d.classList.toggle("navcompact", pref("menu.compact"));
+  setUiFormat({ date: pref("ui.date"), clock: pref("ui.clock"), currency: pref("ui.currency"), toast: pref("ui.toast"), week: pref("ui.week") });
+  if (!confirmWrapped) {
+    confirmWrapped = true;
+    const native = window.confirm.bind(window);
+    // "Ask before" setting: always, only before deleting, or never
+    window.confirm = (msg?: string) => {
+      const how = pref("ui.confirm");
+      if (how === "never") return true;
+      if (how === "deletes" && !/delet|remov|empty|trash|permanent|forget|erase/i.test(msg ?? "")) return true;
+      return native(msg);
+    };
+  }
+}
+
+// ---------------------------------------------------------------- the fields of each section
+export type Opt = [value: string, label: string];
+export interface Field { k: PrefKey; label: string; help?: string; opts?: Opt[]; list?: "lines" | "check"; choices?: () => Opt[]; unit?: string; owner?: boolean }
+const yes = (on: string, off: string): Opt[] => [["true", on], ["false", off]];
+
+const KIND_OPTS = (): Opt[] => Object.entries(KIND_LABEL).filter(([k]) => k !== "other");
+const DUE_SOURCES: Opt[] = [["document", "Documents"], ["inventory", "Warranties"], ["upkeep", "Upkeep"], ["lease", "Leases"], ["vehicle", "Vehicles"],
+  ["family", "Family & pets"], ["travel", "Trips"], ["subscription", "Subscriptions"], ["business", "Invoices"], ["bank", "Bank"]];
+export const DUE_LEADS: Opt[] = [["passport", "Passports"], ["license", "IDs and licenses"], ["vehicle", "Vehicle registration"], ["insurance", "Insurance"],
+  ["warranty", "Warranties"], ["lease", "Leases"], ["membership", "Memberships"], ["card", "Cards"], ["vaccine", "Vaccines"], ["upkeep", "Upkeep"], ["trip", "Trips"]];
+export const HOME_CARDS: Opt[] = [["review", "Review"], ["due", "Coming up"], ["storage", "Storage & backups"], ["addons", "Add-on cards"], ["recent", "Recently added"]];
+export const STATUS_CARDS: Opt[] = [["stats", "Numbers at the top"], ["connections", "Connections"], ["inbox", "Inbox"], ["integrity", "Bit-rot check"], ["pools", "Storage pools"],
+  ["drives", "Drives"], ["backups", "Backups"], ["details", "Key details"], ["kinds", "Storage by type"], ["categories", "Categories"], ["errors", "Recent errors"]];
+export const ANALYTICS_PARTS: Opt[] = [["hero", "Space used"], ["tiles", "Numbers"], ["backups", "Backups"], ["cleanup", "Where to free space"], ["types", "By file type"],
+  ["folders", "Biggest folders"], ["exts", "By extension"], ["age", "By age"], ["history", "Over time"], ["cameras", "Cameras"], ["largest", "Largest files"]];
+
+export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
+  ["home", "Home", [
+    { k: "home.greeting", label: "Greeting", opts: yes("Show “Good morning” and the date", "Hide it") },
+    { k: "home.hidden", label: "Cards to hide", list: "check", choices: () => HOME_CARDS },
+    { k: "home.recent", label: "Recently added: how many", unit: "files (0 hides them)" },
+    { k: "home.tip", label: "The keyboard tip at the bottom", opts: yes("Show it", "Hide it") },
+    { k: "addons.home_hidden", label: "Add-ons' cards to hide", list: "check", choices: () => (S.cfg.extras ?? []).map(x => [x.id, x.name] as Opt) },
+  ]],
+  ["search", "Search", [
+    { k: "search.sort", label: "Sort results by", opts: [["relevance", "Best match"], ["newest", "Newest"], ["oldest", "Oldest"], ["largest", "Largest"], ["name", "Name"]] },
+    { k: "search.layout", label: "Show results as", opts: [["list", "A list"], ["grid", "A grid"]] },
+    { k: "search.limit", label: "Results per page" },
+    { k: "search.snippets", label: "Text matches under each result", opts: yes("Show them", "Hide them") },
+    { k: "search.mode", label: "Search for", opts: [["smart", "Meaning too (smart, with the AI)"], ["exact", "The exact words only"]] },
+    { k: "search.suggest", label: "Suggestions while you type", opts: yes("Show the best matches as you type", "Off") },
+    { k: "search.suggest_count", label: "Suggestions: at most", unit: "files" },
+    { k: "search.history", label: "Recent searches", opts: yes("Remember them (on this browser)", "Don't keep them") },
+    { k: "search.exclude_kinds", label: "Never show these kinds (unless you filter for them)", list: "check", choices: KIND_OPTS },
+    { k: "search.exclude_categories", label: "Never show these categories", list: "check", choices: () => (S.cfg.categories ?? []).map(c => [c, c] as Opt) },
+  ]],
+  ["ask", "Ask", [
+    { k: "ask.scope", label: "Ask about (folder; empty for everything)", help: "Like Taxes or Properties/Main St" },
+    { k: "ask.sources", label: "Sources under each answer", opts: [["open", "Shown"], ["folded", "Folded away"]] },
+    { k: "ask.length", label: "Answers", opts: [["short", "Short"], ["detailed", "Detailed"]] },
+    { k: "ask.keep", label: "The conversation", opts: yes("Keep it when you leave the page", "Start fresh each time") },
+    { k: "ask.changes", label: "Changing files by asking (“move all 2024 bills to Taxes”)", opts: [["preview", "On, always shown first"], ["off", "Off: Ask only answers"]] },
+  ]],
+  ["browse", "Browse", [
+    { k: "browse.start", label: "Start in this folder (empty for the top)" },
+    { k: "browse.layout", label: "Show files as", opts: [["list", "A list"], ["grid", "A grid"]] },
+    { k: "browse.sort", label: "Sort by", opts: [["name", "Name"], ["newest", "Newest"], ["oldest", "Oldest"], ["largest", "Largest"]] },
+    { k: "browse.sizes", label: "Folder sizes and file counts", opts: yes("Show them", "Hide them (tidier)") },
+    { k: "browse.hidden", label: "Hidden folders (starting with a dot)", opts: yes("Show them", "Hide them") },
+    { k: "browse.click", label: "Clicking a file", opts: [["preview", "Opens its preview"], ["download", "Downloads it"]] },
+    { k: "browse.drives", label: "Other drives", opts: [["mixed", "With the other folders"], ["group", "In their own row at the top"]] },
+  ]],
+  ["scan", "Scan", [
+    { k: "scan.folder", label: "Save scans in (empty for the inbox)" },
+    { k: "scan.name", label: "Name scans", help: "Leave empty to type a name each time. {date} becomes today's date, like “{date} Scan”." },
+    { k: "scan.color", label: "Look", opts: [["bw", "Clean black and white"], ["gray", "Grayscale"], ["color", "Color, as photographed"]] },
+    { k: "scan.enhance", label: "Find the page's edges and flatten it", opts: yes("Yes", "No, keep the whole photo") },
+    { k: "scan.multipage", label: "After a page", opts: yes("Offer to add another page", "Save it right away") },
+    { k: "scan.review", label: "Filing", opts: yes("Suggest where it goes, in Review", "Leave it in the scans folder") },
+  ]],
+  ["photos", "Photos & videos", [
+    { k: "photos.sensitive", label: "Photos with nudity or sexual content", opts: [["show", "Show them"], ["blur", "Blur them until tapped"], ["hide", "Hide them everywhere"]],
+      help: "Found by the AI (it can miss some or flag others); mark any photo yourself from its details. Turn the checking off in Settings → General → AI." },
+    { k: "photos.source", label: "Show photos from", opts: [["both", "Immich, or the NAS's folders without it"], ["immich", "Immich"], ["nas", "The NAS's own folders"]] },
+    { k: "photos.group", label: "Group by", opts: [["day", "Day"], ["month", "Month"], ["year", "Year"]] },
+    { k: "photos.tile", label: "Tile size", unit: "pixels" },
+    { k: "photos.screenshots", label: "Screenshots", opts: yes("Show them", "Hide them") },
+    { k: "photos.live", label: "Live Photos", opts: yes("Play their motion when you hover or press", "Show them as stills") },
+    { k: "photos.autoplay", label: "Videos", opts: yes("Play a preview when you hover", "Don't") },
+    { k: "photos.exclude", label: "Folders to leave out of Photos (one per line)", list: "lines" },
+  ]],
+  ["map", "Map", [
+    { k: "map.layer", label: "Map style", opts: [["street", "Streets"], ["satellite", "Satellite"], ["dark", "Dark"]] },
+    { k: "map.cluster", label: "Nearby pins", opts: yes("Group them", "Show each one") },
+    { k: "map.show", label: "Show", opts: [["all", "Everything with a place"], ["media", "Photos and videos"], ["files", "Other files"]] },
+  ]],
+  ["music", "Music", [
+    { k: "music.tab", label: "Open on", opts: [["albums", "Albums"], ["artists", "Artists"], ["tracks", "Songs"], ["playlists", "Playlists"], ["recent", "Recently played"]] },
+    { k: "music.recordings", label: "Recordings and voice memos", opts: yes("Count them as music", "Keep them out") },
+    { k: "music.resume", label: "When you come back", opts: yes("Pick up where you stopped", "Start fresh") },
+  ]],
+  ["due", "Coming up", [
+    { k: "due.days", label: "Show the next", unit: "days" },
+    { k: "due.view", label: "Show as", opts: [["list", "A list"], ["calendar", "A calendar"]] },
+    { k: "due.hidden_sources", label: "Leave out", list: "check", choices: () => DUE_SOURCES },
+  ]],
+  ["review", "Review", [
+    { k: "review.group", label: "Group suggestions by", opts: [["to", "Where they'd go"], ["from", "Where they are now"], ["category", "Category"]] },
+    { k: "review.batch", label: "Show at a time" },
+    { k: "review.reasons", label: "The AI's reasons", opts: yes("Show them", "Hide them") },
+    { k: "review.confirm", label: "Approving many at once", opts: yes("Ask first", "Just do it") },
+  ]],
+  ["dupes", "Duplicates & similar photos", [
+    { k: "dupes.keep", label: "Keep, by default", opts: [["organized", "The copy in a tidy folder"], ["oldest", "The oldest"], ["newest", "The newest"], ["largest", "The largest"]] },
+    { k: "dupes.strict", label: "Similar photos", opts: [["loose", "Loose: more groups"], ["normal", "Normal"], ["strict", "Strict: only near-identical"]] },
+    { k: "dupes.exclude", label: "Folders that never count (backups…)", list: "lines" },
+  ]],
+  ["history", "History & Trash", [
+    { k: "history.days", label: "History goes back", unit: "days" },
+    { k: "trash.confirm", label: "Emptying the Trash", opts: yes("Ask first", "Just do it") },
+  ]],
+  ["analytics", "Analytics", [{ k: "analytics.hidden", label: "Parts to hide", list: "check", choices: () => ANALYTICS_PARTS }]],
+  ["status", "Status", [
+    { k: "status.hidden", label: "Cards to hide", list: "check", choices: () => STATUS_CARDS },
+    { k: "status.refresh", label: "Refresh by itself every", unit: "seconds (0: never)" },
+  ]],
+  ["apps", "Apps", [
+    { k: "apps.hide_stopped", label: "Stopped apps", opts: yes("Hide them", "Show them") },
+    { k: "apps.hide_onenas", label: "OneNAS's own containers", opts: yes("Hide them", "Show them") },
+    { k: "apps.group", label: "Group by", opts: yes("Their compose project", "Don't group") },
+    { k: "apps.pins", label: "Pinned to the top (one name per line)", list: "lines" },
+    { k: "apps.alerts", label: "A newer image is published", opts: yes("Send an alert", "Just show it here"), owner: true },
+  ]],
+  ["ui", "Everywhere", [
+    { k: "ui.density", label: "Spacing", opts: [["comfortable", "Comfortable"], ["compact", "Compact"]] },
+    { k: "ui.text", label: "Text size", opts: [["small", "Small"], ["normal", "Normal"], ["large", "Large"]] },
+    { k: "ui.date", label: "Dates", opts: [["auto", "This browser's way"], ["iso", "2026-12-21"], ["us", "12/21/2026"], ["eu", "21/12/2026"]] },
+    { k: "ui.clock", label: "Times", opts: [["auto", "This browser's way"], ["12", "3:15 PM"], ["24", "15:15"]] },
+    { k: "ui.week", label: "Weeks start on", opts: [["sun", "Sunday"], ["mon", "Monday"]] },
+    { k: "ui.currency", label: "Currency (3 letters)", help: "USD, EUR, GBP, CAD…" },
+    { k: "ui.confirm", label: "Ask “are you sure?”", opts: [["always", "Always"], ["deletes", "Only before deleting or emptying"], ["never", "Never"]] },
+    { k: "ui.motion", label: "Animations", opts: yes("Reduce them", "Normal") },
+    { k: "ui.toast", label: "Messages stay for", unit: "milliseconds" },
+    { k: "ui.shortcuts", label: "Keyboard shortcuts (⌘K / Ctrl K, / to search…)", opts: yes("On", "Off") },
+  ]],
+];
+
+/** Which section a page's options are in */
+export const PAGE_SECTION: Record<string, string> = { home: "home", search: "search", ask: "ask", browse: "browse", scan: "scan", photos: "photos", videos: "photos",
+  map: "map", music: "music", deadlines: "due", review: "review", rules: "review", dupes: "dupes", similar: "dupes", cleanup: "dupes", history: "history", trash: "history",
+  analytics: "analytics", status: "status", apps: "apps" };
+
+export function fieldHTML(f: Field) {
+  const v = cur(f.k), id = `pf-${f.k.replace(/\./g, "-")}`, rng = PREF_RANGES[f.k];
+  const lock = !S.prefTarget && isLocked(f.k);
+  const dis = lock ? "disabled" : "";
+  let input: string;
+  if (f.list === "check") {
+    const on = new Set(v as string[]);
+    const ch = (f.choices ?? (() => []))();
+    input = ch.length ? `<div class="chips">${ch.map(([val, lbl]) => `<label class="chip check"><input type="checkbox" data-pref="${f.k}" data-listv="${esc(val)}" ${on.has(val) ? "checked" : ""} ${dis}> ${esc(lbl)}</label>`).join("")}</div>`
+      : `<span class="small muted">Nothing to choose from yet.</span>`;
+  } else if (f.list === "lines") {
+    input = `<textarea id="${id}" data-pref="${f.k}" data-list="lines" rows="3" ${dis}>${esc((v as string[]).join("\n"))}</textarea>`;
+  } else if (f.opts) {
+    input = `<select id="${id}" data-pref="${f.k}" ${dis}>${f.opts.map(([val, lbl]) => `<option value="${val}" ${String(v) === val ? "selected" : ""}>${esc(lbl)}</option>`).join("")}</select>`;
+  } else if (rng) {
+    input = `<div class="row"><input id="${id}" type="number" data-pref="${f.k}" data-num="1" min="${rng[0]}" max="${rng[1]}" value="${esc(v)}" style="max-width:130px" ${dis}>${f.unit ? `<span class="small muted">${esc(f.unit)}</span>` : ""}</div>`;
+  } else {
+    input = `<input id="${id}" data-pref="${f.k}" value="${esc(v)}" ${dis}>`;
+  }
+  return `<div class="field"><label for="${id}">${esc(f.label)}${lock ? ' <span class="chip lock">set by the owner</span>' : ""}</label>${input}${f.help ? `<div class="small muted" style="margin-top:4px">${esc(f.help)}</div>` : ""}</div>`;
+}
+
+/** A section's options as form fields (they save as soon as they change) */
+export function sectionHTML(id: string) {
+  const s = SECTIONS.find(x => x[0] === id); if (!s) return "";
+  const owner = !S.cfg.me || S.cfg.me.owner;
+  return `<div class="prefsec" data-sec="${id}">${s[2].filter(f => !f.owner || (owner && !S.prefTarget)).map(fieldHTML).join("")}
+    <div class="row"><button class="sm ghost" data-act="prefReset" data-sec="${id.split(".")[0]}">Back to the defaults</button></div></div>`;
+}
+
+/** Settings → Pages: every page's options */
+export function pagesHTML() {
+  return SECTIONS.filter(s => s[0] !== "ui").map(([id, label]) => `<details class="prefgroup" ${id === "photos" ? "open" : ""}><summary><b>${esc(label)}</b></summary>${sectionHTML(id)}</details>`).join("");
+}
+
+// ---------------------------------------------------------------- saving as soon as a field changes
+function valueOf(el: HTMLInputElement): unknown {
+  const k = el.dataset.pref as PrefKey;
+  if (el.dataset.listv !== undefined) {
+    return $$<HTMLInputElement>(`input[data-pref="${k}"][data-listv]`, el.closest(".prefsec") ?? document).filter(c => c.checked).map(c => c.dataset.listv ?? "");
+  }
+  if (el.dataset.list === "lines") return el.value.split("\n").map(x => x.trim()).filter(Boolean);
+  if (el.dataset.num) return Number(el.value);
+  if (el.value === "true" || el.value === "false") return el.value === "true";
+  return el.value;
+}
+
+let pend: ReturnType<typeof setTimeout> | undefined;
+document.addEventListener("change", e => {
+  const el = e.target as HTMLInputElement;
+  if (!el.dataset?.pref) return;
+  const k = el.dataset.pref as PrefKey;
+  clearTimeout(pend);
+  pend = setTimeout(() => guard(async () => {
+    await setPrefs({ [k]: valueOf(el) } as Partial<PrefValues>);
+    toast("Saved", 1200);
+    if (!S.prefTarget && rerender && $maybe(".optpop")) rerender();
+  }), 150);
+});
+
+// ---------------------------------------------------------------- "⋯ Options" on each page
+/** The button a page puts in its toolbar */
+export const optsButton = (route: string) => PAGE_SECTION[route] ? `<button class="sm ghost optbtn" data-act="pageOpts" data-route="${route}" title="Options for this page" aria-label="Options for this page">${icon("gear")}<span class="hide-sm">Options</span></button>` : "";
+
+export const actions: Actions = {
+  pageOpts: el => {
+    const old = $maybe(".optpop"); if (old) { old.remove(); return; }
+    const sec = PAGE_SECTION[el.dataset.route ?? ""]; if (!sec) return;
+    S.prefTarget = null;
+    const pop = document.createElement("div");
+    pop.className = "optpop card";
+    const label = SECTIONS.find(s => s[0] === sec)?.[1] ?? "";
+    pop.innerHTML = `<div class="row"><b class="grow">${esc(label)} options</b><button class="x" data-act="pageOptsClose" aria-label="Close">${icon("x")}</button></div>${sectionHTML(sec)}
+      <div class="small muted" style="margin-top:8px">Every page's options are also in <a href="#/settings/pages">Settings → Pages</a>.</div>`;
+    document.body.appendChild(pop);
+    const r = el.getBoundingClientRect();
+    pop.style.top = `${Math.min(r.bottom + window.scrollY + 6, window.scrollY + innerHeight - 80)}px`;
+    pop.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+  },
+  pageOptsClose: () => { $maybe(".optpop")?.remove(); },
+  prefReset: el => guard(async () => {
+    if (!confirm("Put this section's options back to the defaults?")) return;
+    const sec = el.dataset.sec ?? "";
+    if (S.prefTarget) {
+      const patch = Object.fromEntries(Object.entries(PREF_DEFAULTS).filter(([k]) => k.startsWith(sec + ".")));
+      await setPrefs(patch as Partial<PrefValues>);
+    } else {
+      const r = await api<PrefsReply>(`/api/prefs?section=${encodeURIComponent(sec)}`, { method: "DELETE" });
+      S.cfg.ui = r.prefs; applyUi();
+    }
+    toast("Back to the defaults");
+    const box = el.closest(".prefsec"); if (box) box.outerHTML = sectionHTML(sec === "addons" ? "home" : sec);
+    if (rerender && $maybe(".optpop")) rerender();
+  }),
+};
+
+// close the options box on a click elsewhere
+document.addEventListener("click", e => {
+  const pop = $maybe(".optpop"), t = e.target as HTMLElement;
+  if (pop && !pop.contains(t) && !t.closest("[data-act=pageOpts]")) pop.remove();
+});
+
+/** For pages: whether a part is hidden by its options */
+export const hiddenPart = (k: "status.hidden" | "analytics.hidden" | "home.hidden", part: string) => pref(k).includes(part);
+
+/** Prefill helper for the scan name */
+export const scanName = () => { const p = pref("scan.name"); return p ? p.replace("{date}", new Date().toISOString().slice(0, 10)) : ""; };
+
+export const prefsReady = () => !!$("#view");

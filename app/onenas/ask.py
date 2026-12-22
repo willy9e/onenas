@@ -187,6 +187,10 @@ def ask(body: dict = Body(...)):
                         f"{' (only the first 500 were counted)' if tot.get('capped') else ''} Some: {listed}. "
                         "If that set clearly includes documents that don't answer the question, say so.")
         system = CHAT_SYSTEM.format(about=config.ABOUT or "not provided")
+        if body.get("length") == "detailed":         # Ask's options: detailed answers
+            system += "\nGive a thorough answer: explain, list what each source says, and add useful details and dates."
+        else:
+            system += "\nKeep the answer short: a few sentences or a short list."
         history = [{"role": m["role"], "content": str(m["content"])[:2000]} for m in msgs[:-1]]
         payload = {"model": config.OLLAMA_MODEL, "stream": True, **ai._chat_opts(),
                    "options": {"temperature": 0.2, "num_ctx": 16384},

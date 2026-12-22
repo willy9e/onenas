@@ -1,6 +1,6 @@
 import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
-import { $, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, snip, tgtEl, toast } from "./dom";
+import { $, UI, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, snip, tgtEl, toast } from "./dom";
 import { rerenderItems } from "./events";
 import { render } from "./router";
 import { S } from "./state";
@@ -11,7 +11,8 @@ export function extBadge(it: ThumbOf) { return `<span class="badge-ext">${esc((i
 export type ThumbOf = Pick<Item, "id" | "kind" | "ext">;
 export function thumbHTML(it: ThumbOf) {
   const tryThumb = it.kind === "image" || it.kind === "pdf" || (S.cfg.thumb_exts || []).includes((it.ext || "").toLowerCase());
-  return tryThumb ? `<img loading="lazy" src="/api/thumb/${it.id}" alt="" data-fallback="${esc((it.ext || "").replace(".", "") || it.kind)}">` : extBadge(it);
+  const img = tryThumb ? `<img loading="lazy" src="/api/thumb/${it.id}" alt="" data-fallback="${esc((it.ext || "").replace(".", "") || it.kind)}">` : extBadge(it);
+  return (it as { sensitive?: boolean | null }).sensitive && S.cfg.ui?.["photos.sensitive"] === "blur" ? `<span class="sens">${img}</span>` : img;
 }
 
 document.addEventListener("error", e => {
@@ -22,7 +23,11 @@ document.addEventListener("error", e => {
   }
 }, true);
 
-export const money = (a: number | string | null | undefined) => a == null ? "" : (Number(a) < 0 ? "-$" : "$") + Math.abs(Number(a)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const money = (a: number | string | null | undefined) => {
+  if (a == null || a === "") return "";
+  try { return Number(a).toLocaleString(undefined, { style: "currency", currency: UI.currency || "USD" }); }
+  catch { return (Number(a) < 0 ? "-$" : "$") + Math.abs(Number(a)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+};
 
 export function dueChip(exp: string | null | undefined) {
   if (!exp) return "";

@@ -47,8 +47,8 @@ export const extraNav = (): [string, string, string][] => EXTRAS.flatMap(x => x.
 export const extraRoles = (role: "viewer" | "editor"): string[] => EXTRAS.flatMap(x => x.roles?.[role] ?? []);
 export const extraDrawer = (it: Item) => EXTRAS.map(x => { try { return x.drawer?.(it) ?? ""; } catch { return ""; } }).join("");
 export const extraPalette = (): [string, string, () => void][] => EXTRAS.flatMap(x => x.palette ?? []);
-export async function extraHome(): Promise<string> {
-  const parts = await Promise.all(EXTRAS.map(x => x.home ? x.home().catch(() => "") : Promise.resolve("")));
+export async function extraHome(hidden: string[] = []): Promise<string> {
+  const parts = await Promise.all(EXTRAS.filter(x => !hidden.includes(x.id)).map(x => x.home ? x.home().catch(() => "") : Promise.resolve("")));
   return parts.join("");
 }
 

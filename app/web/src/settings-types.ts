@@ -63,6 +63,7 @@ export interface SettingValues {
   files_offsite_days: number;
   tidy_names: boolean;
   photo_text: boolean;
+  sensitive_check: boolean;
   homes_folder: string;
   mass_change: number;
   music_folder: string;

@@ -106,7 +106,19 @@ def get_config():
             "categories": config.CATEGORIES,
             "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU,
             "thumb_exts": thumbs.thumb_exts(), "me": accounts.me(), "inbox": config.INBOX_FOLDER or "Scans",
-            "alerts": notify.enabled(), "extras": extras.for_config()}
+            "alerts": notify.enabled(), "extras": extras.for_config(), **_ui()}
+
+
+def _ui():
+    """This account's interface options (prefs.py), so the first page draws with them."""
+    from .. import prefs
+    try:
+        with conn() as c:
+            u = accounts.current()
+            from .. import storage
+            return {"ui": prefs.effective(c, u), "ui_locked": prefs.locks_for(c, u), "drives": [d["name"] for d in storage.configured(c)]}
+    except Exception:
+        return {"ui": prefs.defaults(), "ui_locked": {}, "drives": []}
 
 
 @router.get("/api/stats")
@@ -123,12 +135,15 @@ def stats():
         errors = c.execute("SELECT path, error FROM items WHERE status='error' "
                            "ORDER BY updated_at DESC LIMIT 20").fetchall()
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ollama_ok")}
-        due = c.execute("SELECT count(*) AS n FROM items WHERE expires BETWEEN current_date AND current_date + 30"
-                        ).fetchone()["n"]
+        dues = c.execute("""SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
+                                   count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,
+                                   count(*) FILTER (WHERE expires BETWEEN current_date - 60 AND current_date - 1) AS overdue
+                            FROM items WHERE expires BETWEEN current_date - 60 AND current_date + 30""").fetchone()
+        due = dues["month"]
         missing = c.execute("SELECT count(*) AS n FROM items WHERE status='done' AND doc_type IS NULL AND "
                             "kind IN ('pdf','document','spreadsheet','presentation','email')"
                             ).fetchone()["n"]
-    return {"due_30": due, "missing_details": missing, "status": status, "categories": cats, "kinds": kinds, "totals": totals, "pending": pending,
+    return {"due_30": due, "due_counts": {"month": dues["month"], "week": dues["week"], "overdue": dues["overdue"]}, "missing_details": missing, "status": status, "categories": cats, "kinds": kinds, "totals": totals, "pending": pending,
             "errors": errors, "state": st, "categories_all": config.CATEGORIES,
             "immich": immich.enabled()}
 

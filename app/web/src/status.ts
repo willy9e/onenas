@@ -2,13 +2,14 @@ import { integrityCard } from "./safety";
 import type { Integrity, Storage } from "./api-types";
 import { poolsCard } from "./storage";
 import type { Actions, Backups, DriveHealth, Intake, Move, Stats } from "./types";
-import { KIND_LABEL, api, esc, fmtBytes, guard, icon, toast } from "./dom";
+import { KIND_LABEL, api, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { parseHash, renderNav, renderSideFoot } from "./router";
 import { viewSettingsGroup } from "./settings";
 import { S, view } from "./state";
+import { hiddenPart, pref } from "./prefs";
 
 export async function viewHistory() {
-  const rows = await api<Move[]>("/api/moves");
+  const rows = await api<Move[]>(`/api/moves?days=${pref("history.days")}`);
   // a bulk rename shows as one row that can be undone at once
   const seen = new Set<string>(), list: (Move & { group?: Move[]; open?: number })[] = [];
   for (const m of rows) {
@@ -19,14 +20,18 @@ export async function viewHistory() {
     list.push({ ...m, group: all, open: all.filter(x => !x.undone_at).length });
   }
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">History</h2><span class="right"><a class="btn sm" href="#/changes">What changed on the NAS</a></span></div>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map(m => m.group ? `
-    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small" colspan="2"><b>Renamed ${m.group.length.toLocaleString()} file${m.group.length === 1 ? "" : "s"}</b>, e.g. ${esc(m.from_path.split("/").pop())} → ${esc(m.to_path.split("/").pop())}
+    <tr><td class="small">${fmtDateTime(m.moved_at)}</td><td class="small" colspan="2"><b>Renamed ${m.group.length.toLocaleString()} file${m.group.length === 1 ? "" : "s"}</b>, e.g. ${esc(m.from_path.split("/").pop())} → ${esc(m.to_path.split("/").pop())}
       <details class="small"><summary class="muted">show all</summary>${m.group.map(x => `<div>${esc(x.from_path)} → ${esc(x.to_path.split("/").pop())}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
     <td>${m.open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${m.open}">Undo all ${m.open.toLocaleString()}</button>` : '<span class="muted small">undone</span>'}</td></tr>` : `
-    <tr><td class="small">${new Date(m.moved_at).toLocaleString()}</td><td class="small">${esc(m.from_path)}</td><td class="small">${esc(m.to_path)}</td>
+    <tr><td class="small">${fmtDateTime(m.moved_at)}</td><td class="small">${esc(m.from_path)}</td><td class="small">${esc(m.to_path)}</td>
     <td>${m.undone_at ? '<span class="muted small">undone</span>' : `<button class="sm" data-act="undo" data-id="${m.id}">Undo</button>`}</td></tr>`).join("")}</table></div>` : `<div class="empty">No files moved yet.</div>`}`;
 }
 
+let statusTimer: ReturnType<typeof setTimeout> | undefined;
 export async function viewStatus() {
+  clearTimeout(statusTimer);
+  const every = pref("status.refresh");
+  if (every) statusTimer = setTimeout(() => { if (parseHash().route === "status" && !document.hidden) guard(viewStatus); }, Math.max(15, every) * 1000);
   const [s, ib, bk, hl, ig] = await Promise.all([api<Stats>("/api/stats"), api<Intake>("/api/intake").catch(() => null), api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null),
     api<Integrity>("/api/integrity").catch(() => null)]);
   const stor = await api<Storage>("/api/storage").catch(() => null);
@@ -34,31 +39,32 @@ export async function viewStatus() {
   const total = s.status.reduce((t: number, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
   const maxK = Math.max(1, ...s.kinds.map(k => Number(k.bytes)));
   S.pending = s.pending; renderNav("status");
+  const H = (p: string) => hiddenPart("status.hidden", p);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Status</h2><button class="primary right" data-act="scan">Scan now</button></div>
-    <div class="stats">
+    ${H("stats") ? "" : `<div class="stats">
       <div class="card stat"><div class="muted">Indexed</div><div class="v">${total.toLocaleString()}</div><div class="muted">${fmtBytes(bytes)}</div></div>
       <div class="card stat"><div class="muted">Fully processed</div><div class="v">${(by.done || 0).toLocaleString()}</div><div class="muted">${(by.new || 0).toLocaleString()} to extract · ${(by.extracted || 0).toLocaleString()} to tag</div></div>
       <div class="card stat"><div class="muted">Waiting for review</div><div class="v">${s.pending}</div><div class="muted"><a href="#/review">Review now</a></div></div>
-      <div class="card stat"><div class="muted">AI (Ollama)</div><div class="v">${s.state.ollama_ok === "0" ? '<span class="err">Offline</span>' : "OK"}</div><div class="muted small">Last scan ${s.state.last_scan ? new Date(s.state.last_scan).toLocaleString() : "never"}${s.state.scan_running === "1" ? " · scanning" : ""}</div></div>
-    </div>
-    <div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>
-    ${ib ? intakeCard(ib) : ""}
-    ${ig ? integrityCard(ig) : ""}
-    ${poolsCard(stor)}
-    ${hl ? drivesCard(hl) : ""}
-    ${bk ? backupCard(bk) : ""}
-    <div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
+      <div class="card stat"><div class="muted">AI (Ollama)</div><div class="v">${s.state.ollama_ok === "0" ? '<span class="err">Offline</span>' : "OK"}</div><div class="muted small">Last scan ${s.state.last_scan ? fmtDateTime(s.state.last_scan) : "never"}${s.state.scan_running === "1" ? " · scanning" : ""}</div></div>
+    </div>`}
+    ${H("connections") ? "" : `<div class="card"><b>Connections</b><div style="margin-top:4px">Immich: ${s.immich ? "connected" : '<span class="muted">not configured</span>'}</div></div>`}
+    ${ib && !H("inbox") ? intakeCard(ib) : ""}
+    ${ig && !H("integrity") ? integrityCard(ig) : ""}
+    ${H("pools") ? "" : poolsCard(stor)}
+    ${hl && !H("drives") ? drivesCard(hl) : ""}
+    ${bk && !H("backups") ? backupCard(bk) : ""}
+    ${H("details") ? "" : `<div class="card"><b>Key details</b> <span class="muted small">(title, type, sender, amount, dates)</span>
       <div class="small" style="margin-top:4px">${s.due_30 ? `<a href="#/deadlines">${s.due_30} things due or ending in the next 30 days</a> · ` : ""}${s.missing_details ? `${s.missing_details.toLocaleString()} documents were read before key details existed. <button class="sm" data-act="reprocess" data-scope="missing_details">Extract them now</button>` : "All documents have key details."}
-      ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>
-    <div class="card"><b>Storage by type</b>${s.kinds.map(k => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind ?? ""] || k.kind || "(none)")}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>
-    <div class="card"><b>Categories</b><table>${s.categories.map(c => `<tr><td><a href="#/search?category=${encodeURIComponent(c.category === "(untagged)" ? "__none__" : c.category)}">${esc(c.category)}</a></td><td>${c.n.toLocaleString()}</td></tr>`).join("")}</table></div>
-    ${s.errors.length ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map(e => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
+      ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>`}
+    ${H("kinds") ? "" : `<div class="card"><b>Storage by type</b>${s.kinds.map(k => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind ?? ""] || k.kind || "(none)")}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>`}
+    ${H("categories") ? "" : `<div class="card"><b>Categories</b><table>${s.categories.map(c => `<tr><td><a href="#/search?category=${encodeURIComponent(c.category === "(untagged)" ? "__none__" : c.category)}">${esc(c.category)}</a></td><td>${c.n.toLocaleString()}</td></tr>`).join("")}</table></div>`}
+    ${s.errors.length && !H("errors") ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map(e => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
 }
 
 // OneNAS's own backups (the database and .env), made by the backup container
 export function backupCard(b: Backups) {
   const st = b.status || {}, last = b.files[0];
-  const when = (d: string) => new Date(d).toLocaleString();
+  const when = (d: string) => fmtDateTime(d);
   const head = !b.online ? '<span class="err small">· backup service not running (run install.sh on the NAS once to add it)</span>'
     : st.state === "running" ? '<span class="small muted">· backing up now…</span>'
     : st.state === "failed" ? `<span class="err small">· last backup failed: ${esc(st.message || "")}</span>` : "";
@@ -84,14 +90,14 @@ export function drivesCard(h: DriveHealth) {
         <div class="path">${[d.device, d.size && fmtBytes(d.size), d.serial && `serial …${d.serial}`, d.temp != null && `${d.temp}°C`, d.hours != null && `${Math.round(d.hours / 24).toLocaleString()} days powered on`, d.wear != null && `${d.wear}% worn`].filter(Boolean).map(esc).join(" · ")}</div>
         ${d.notes.length ? `<div class="small ${d.status === "fail" ? "err" : "muted"}" style="margin-top:4px">${d.notes.map(esc).join(" · ")}</div>` : ""}</div><span class="muted">${icon("arrow")}</span></a>`).join("")}</div>`
       : `<div class="small muted" style="margin-top:4px">${esc(h.note || "No drive reports yet.")}</div>`}
-    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${new Date(h.checked).toLocaleString()}. ` : ""}Click a drive for its full report. Read once an hour. A drive that needs attention or is failing sends an alert if "Disk" alerts are on.</div></div>`;
+    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${fmtDateTime(h.checked)}. ` : ""}Click a drive for its full report. Read once an hour. A drive that needs attention or is failing sends an alert if "Disk" alerts are on.</div></div>`;
 }
 
 export function intakeCard(ib: Intake) {
   const o = ib.ocr || {};
   const inbox = ib.inbox ? `<a href="#/browse/${ib.inbox.split("/").map(encodeURIComponent).join("/")}">${esc(ib.inbox)}</a>: ${ib.in_inbox.toLocaleString()} file${ib.in_inbox === 1 ? "" : "s"} waiting${ib.auto_file ? " · auto-filing on" : ""}` : '<span class="muted">Inbox off</span>';
   const mail = !ib.mail_enabled ? '<span class="muted">Email import off</span>'
-    : `Email: ${ib.mail_files.toLocaleString()} attachment${ib.mail_files === 1 ? "" : "s"} from ${ib.mail_emails.toLocaleString()} email${ib.mail_emails === 1 ? "" : "s"} · ${ib.mail_last ? "checked " + new Date(ib.mail_last).toLocaleString() : "not checked yet"} <button class="sm" data-act="mailCheck">Check now</button>${ib.mail_error ? `<div class="err small">${esc(ib.mail_error)}</div>` : ""}`;
+    : `Email: ${ib.mail_files.toLocaleString()} attachment${ib.mail_files === 1 ? "" : "s"} from ${ib.mail_emails.toLocaleString()} email${ib.mail_emails === 1 ? "" : "s"} · ${ib.mail_last ? "checked " + fmtDateTime(ib.mail_last) : "not checked yet"} <button class="sm" data-act="mailCheck">Check now</button>${ib.mail_error ? `<div class="err small">${esc(ib.mail_error)}</div>` : ""}`;
   const pdf = `Searchable PDFs: ${(o.done || 0).toLocaleString()} made${o.queued ? ` · ${o.queued.toLocaleString()} in line` : ""}${o.failed ? ` · <span class="err">${o.failed} failed</span>` : ""}${ib.pdf_unchecked ? ` · <button class="sm" data-act="searchableAll">Check ${ib.pdf_unchecked.toLocaleString()} PDFs for scans</button>` : ""}`;
   return `<div class="card"><b>Inbox</b> ${ib.online ? "" : '<span class="err small">· intake container not running</span>'}
     <div class="small" style="margin-top:4px;line-height:1.9">${inbox}<br>${mail}<br>${pdf}</div></div>`;

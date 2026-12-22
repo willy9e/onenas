@@ -1,0 +1,167 @@
+// Settings → Menu: what the menu shows, in what order and groups, which pages share one item, the
+// phone's tab bar, the start page, badges and the sidebar. The owner can do the same for another
+// account (?account=<id>) and lock items off for it.
+import type { Actions } from "./types";
+import type { PrefValues } from "./prefs-types";
+import { PREF_DEFAULTS } from "./prefs-types";
+import { $, $$, $maybe, api, esc, guard, icon, toast } from "./dom";
+import { GROUPS, MERGES, groupOf, navAll } from "./router";
+import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
+import { S } from "./state";
+
+interface PrefsReply { prefs: PrefValues; locked: Record<string, unknown>; name: string }
+const yes = (on: string, off: string): [string, string][] => [["true", on], ["false", off]];
+const cur = <K extends keyof PrefValues>(k: K): PrefValues[K] => (S.prefTarget ? (S.prefTarget.prefs[k] ?? PREF_DEFAULTS[k]) : pref(k)) as PrefValues[K];
+
+/** Load the account the owner is editing (or this account) */
+export async function loadTarget(account: string | undefined) {
+  if (!account) { S.prefTarget = null; return; }
+  const r = await api<PrefsReply>(`/api/accounts/${encodeURIComponent(account)}/prefs`);
+  S.prefTarget = { id: Number(account), name: r.name, prefs: r.prefs, locked: r.locked };
+}
+
+function whoBar() {
+  if (S.cfg.me && !S.cfg.me.owner) return "";
+  const accts = S.accts ?? [];
+  if (!accts.length) return "";
+  const t = S.prefTarget;
+  return `<div class="row wrap whobar"><span class="small muted">Options for</span><select id="prefWho" aria-label="Whose options">
+      <option value="">You</option>${accts.map(a => `<option value="${a.id}" ${t?.id === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
+    ${t ? `<span class="small muted">You're changing ${esc(t.name)}'s menu and options. They can change them too, except what you lock.</span>` : ""}</div>`;
+}
+
+/** The order the items are in now (the account being edited's) */
+function rows() {
+  const order = cur("menu.order"), all = navAll();
+  const pos = (r: string) => { const i = order.indexOf(r); return i < 0 ? 1000 : i; };
+  return all.map((it, i) => [it, i] as const).sort((a, b) => pos(a[0][0]) - pos(b[0][0]) || a[1] - b[1]).map(x => x[0]);
+}
+
+export function menuHTML() {
+  const hidden = new Set(cur("menu.hidden")), t = S.prefTarget;
+  const locked = new Set((t?.locked["menu.hidden"] as string[] | undefined) ?? (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? []);
+  const groups = cur("menu.groups"), gof = cur("menu.group_of");
+  const merged = new Map<string, string>();
+  for (const [k, label, , members] of MERGES) if (cur(k)) members.slice(1).forEach(m => merged.set(m, label));
+  const all = navAll();
+  const routeOpts = all.map(([r, l]) => `<option value="${r}">${esc(l)}</option>`).join("");
+  const sel = (k: string, v: string) => `<select data-menutab="${k}" aria-label="Tab ${Number(k) + 1}">${routeOpts.replace(`value="${v}"`, `value="${v}" selected`)}</select>`;
+  const F = (f: Field) => fieldHTML(f);
+  return `${whoBar()}
+    <h3>Items</h3><p class="small muted">Untick to hide, use the arrows or drag to reorder.${t ? " “Lock off” hides it for them for good: they can't turn it back on." : ""}</p>
+    <div class="menuitems" id="menuitems">${rows().map(([r, label, ic]) => {
+      const lk = locked.has(r);
+      return `<div class="menuitem" draggable="true" data-r="${r}"><span class="grip" aria-hidden="true">⋮⋮</span>
+        <label class="grow row">${t || !lk ? `<input type="checkbox" data-menushow="${r}" ${hidden.has(r) ? "" : "checked"} ${lk && !t ? "disabled" : ""}>` : ""}${icon(ic)} ${esc(label)}
+          ${merged.has(r) ? `<span class="small muted">· a tab in ${esc(merged.get(r))}</span>` : ""}${lk && !t ? '<span class="chip lock">off, set by the owner</span>' : ""}</label>
+        ${groups ? `<select data-menugroup="${r}" aria-label="Group for ${esc(label)}">${GROUPS.map(g => `<option ${((gof[r] && GROUPS.includes(gof[r])) ? gof[r] : groupOf(r)) === g ? "selected" : ""}>${g}</option>`).join("")}</select>` : ""}
+        ${t ? `<label class="small row"><input type="checkbox" data-menulock="${r}" ${lk ? "checked" : ""}> Lock off</label>` : ""}
+        <button class="x" data-act="menuUp" data-r="${r}" aria-label="Move ${esc(label)} up">↑</button><button class="x" data-act="menuDown" data-r="${r}" aria-label="Move ${esc(label)} down">↓</button></div>`;
+    }).join("")}</div>
+    <div class="row"><button class="sm ghost" data-act="menuDefaults">Back to the usual menu</button></div>
+    <h3>Groups and merged pages</h3>
+    ${F({ k: "menu.groups", label: "Headings", opts: yes("Group the menu under headings (Main, Library, Organize, System, Add-ons); click one to fold it", "One plain list") })}
+    ${F({ k: "addons.group", label: "Add-ons' pages", opts: yes("Together at the end, under “Add-ons”", "Mixed in with the rest") })}
+    <div class="field"><label>Pages that share one menu item, as tabs at the top</label><div class="chips">${MERGES.map(([k, label, , members]) =>
+      `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? (m === "cleanup" ? "Free up space" : m))).join(" + ")}</label>`).join("")}</div></div>
+    <h3>Start page, phone and badges</h3>
+    ${F({ k: "menu.start", label: "Open OneNAS on", opts: all.filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0])).map(a => [a[0], a[1]]) })}
+    <div class="field"><label>The phone's tab bar (4 tabs, then More)</label><div class="row wrap">${cur("menu.tabs").map((v, i) => sel(String(i), v)).join("")}</div></div>
+    ${F({ k: "menu.badge_review", label: "Review's count", opts: yes("Show it", "Hide it") })}
+    ${F({ k: "menu.badge_review_min", label: "Only show Review's count from", unit: "waiting (0: always)" })}
+    ${F({ k: "menu.badge_due", label: "Coming up's count", opts: [["month", "Due in the next 30 days"], ["week", "Due in the next 7 days"], ["overdue", "Overdue only"], ["off", "No count"]] })}
+    <h3>Sidebar</h3>
+    ${F({ k: "menu.saved", label: "Saved searches", opts: [["show", "Under the menu"], ["top", "Above the menu"], ["hide", "Hidden"]] })}
+    ${F({ k: "menu.foot", label: "Storage and backup card at the bottom", opts: yes("Show it", "Just the status line") })}
+    ${F({ k: "menu.compact", label: "Sidebar width", opts: yes("Icons only (names when you point at one)", "Icons and names") })}`;
+}
+
+/** Settings → Pages (with the account selector) */
+export const pagesWrapHTML = (inner: string) => `${whoBar()}${inner}`;
+
+async function redraw() {
+  const box = $maybe("#ws-menu") ?? $maybe("#ws-pages");
+  if ($maybe("#ws-menu")) $("#ws-menu").innerHTML = menuHTML();
+  if ($maybe("#ws-pages")) { const { pagesHTML } = await import("./prefs"); $("#ws-pages").innerHTML = pagesWrapHTML(pagesHTML()); }
+  if (!box) return;
+  wireDrag();
+}
+
+async function saveOrder(order: string[]) { await setPrefs({ "menu.order": order }); await redraw(); }
+
+function move(r: string, by: number) {
+  const order = rows().map(x => x[0]), i = order.indexOf(r), j = i + by;
+  if (i < 0 || j < 0 || j >= order.length) return;
+  [order[i], order[j]] = [order[j], order[i]];
+  return guard(() => saveOrder(order));
+}
+
+export function wireDrag() {
+  const box = $maybe("#menuitems"); if (!box) return;
+  let dragging: string | null = null;
+  $$(".menuitem", box).forEach(el => {
+    el.addEventListener("dragstart", () => { dragging = el.dataset.r ?? null; el.classList.add("dragging"); });
+    el.addEventListener("dragend", () => el.classList.remove("dragging"));
+    el.addEventListener("dragover", e => { e.preventDefault(); });
+    el.addEventListener("drop", e => {
+      e.preventDefault();
+      const to = el.dataset.r; if (!dragging || !to || dragging === to) return;
+      const order = rows().map(x => x[0]).filter(x => x !== dragging);
+      order.splice(order.indexOf(to), 0, dragging);
+      guard(() => saveOrder(order));
+    });
+  });
+}
+
+document.addEventListener("change", e => {
+  const el = e.target as HTMLInputElement;
+  if (el.id === "prefWho") { location.hash = `#/settings/${$maybe("#ws-menu") ? "menu" : "pages"}${el.value ? `?account=${el.value}` : ""}`; return; }
+  if (el.dataset.menushow) {
+    const r = el.dataset.menushow, h = new Set(cur("menu.hidden"));
+    if (el.checked) h.delete(r); else h.add(r);
+    guard(async () => { await setPrefs({ "menu.hidden": [...h] }); toast("Saved", 1200); });
+  } else if (el.dataset.menugroup) {
+    const g = { ...cur("menu.group_of"), [el.dataset.menugroup]: el.value };
+    guard(async () => { await setPrefs({ "menu.group_of": g }); toast("Saved", 1200); });
+  } else if (el.dataset.menutab !== undefined) {
+    const tabs = $$<HTMLSelectElement>("select[data-menutab]").map(s => s.value);
+    guard(async () => { await setPrefs({ "menu.tabs": tabs }); toast("Saved", 1200); });
+  } else if (el.dataset.menulock && S.prefTarget) {
+    const t = S.prefTarget;
+    const lk = new Set((t.locked["menu.hidden"] as string[] | undefined) ?? []);
+    if (el.checked) lk.add(el.dataset.menulock); else lk.delete(el.dataset.menulock);
+    guard(async () => {
+      const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { ...t.locked, "menu.hidden": [...lk] } } });
+      t.locked = r.locked; toast(el.checked ? "Locked off for them" : "Unlocked", 1500); await redraw();
+    });
+  } else if (el.dataset.lockpref && S.prefTarget) {
+    const t = S.prefTarget, k = el.dataset.lockpref;
+    guard(async () => {
+      const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { ...t.locked, [k]: el.value || null } } });
+      t.locked = r.locked; toast("Saved", 1200);
+    });
+  } else if (el.dataset.pref && el.closest("#ws-menu")) {
+    setTimeout(() => guard(redraw), 400);       // headings or merges change what the list shows
+  }
+});
+
+/** For the owner editing a child's account: lock the sensitive-photo setting */
+export function lockSensitiveHTML() {
+  const t = S.prefTarget; if (!t) return "";
+  const v = String(t.locked["photos.sensitive"] ?? "");
+  return `<div class="field"><label>Sensitive photos, locked for ${esc(t.name)}</label><select data-lockpref="photos.sensitive">
+    <option value="" ${!v ? "selected" : ""}>Not locked: they choose</option><option value="blur" ${v === "blur" ? "selected" : ""}>Always blurred</option><option value="hide" ${v === "hide" ? "selected" : ""}>Always hidden (enforced by OneNAS)</option></select></div>`;
+}
+
+export const actions: Actions = {
+  menuUp: el => { move(el.dataset.r ?? "", -1); },
+  menuDown: el => { move(el.dataset.r ?? "", 1); },
+  menuDefaults: () => guard(async () => {
+    if (!confirm("Put the menu back the way it comes (order, hidden items, groups, merges)?")) return;
+    await setPrefs({ "menu.order": [], "menu.hidden": [], "menu.group_of": {}, "menu.groups": false, "menu.collapsed": [], "menu.merge_photos": false,
+      "menu.merge_cleanup": false, "menu.merge_history": false, "menu.merge_system": false, "menu.merge_review": false, "addons.group": false });
+    await redraw();
+  }),
+};
+
+export { sectionHTML };

@@ -20,7 +20,7 @@ def conn():
 
 
 ITEM_COLS = ("id, path, name, ext, kind, size, mtime, summary, category, tags, "
-             "status, hash, locked, title, doc_type, correspondent, amount, doc_date, expires, ocr_source")
+             "status, hash, locked, title, doc_type, correspondent, amount, doc_date, expires, ocr_source, sensitive")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
 
 SORTS = {
@@ -75,11 +75,18 @@ def build_where(f, skip=()):
         sql.append("size >= %s"); params.append(int(float(f["size_min"]) * 1024 * 1024))
     if f.get("size_max"):
         sql.append("size <= %s"); params.append(int(float(f["size_max"]) * 1024 * 1024))
+    if f.get("not_kind"):
+        sql.append("NOT (kind = ANY(%s))"); params.append(_csv(f["not_kind"]))
+    if f.get("not_category"):
+        sql.append("NOT (coalesce(category, '') = ANY(%s))"); params.append(_csv(f["not_category"]))
+    if f.get("sensitive") == "only":
+        sql.append("sensitive")
     if f.get("q") and f.get("_kw_filter"):
         sql.append("(tsv @@ websearch_to_tsquery('english', %s) OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s)")
         params += [f["q"], f["q"], f"%{f['q']}%"]
     sc, sp = accounts.scope_sql()          # an account limited to some folders sees only those
-    return ("".join(" AND " + s for s in sql)) + sc, params + sp
+    from .. import sensitive
+    return ("".join(" AND " + s for s in sql)) + sc + sensitive.sql(), params + sp
 
 
 def _filters(**kw):
@@ -102,7 +109,7 @@ def _spellfix(c, q):
     return fixed if fixed and hit(fixed) else None   # the word list can hold words from deleted files
 
 
-LIVE_STILL = {".heic", ".heif", ".jpg", ".jpeg"}
+LIVE_STILL = {".heic", ".heif", ".jpg", ".jpeg", ".avif"}
 LIVE_MOTION = (".mov", ".MOV", ".mp4", ".MP4")
 
 

@@ -1,8 +1,9 @@
 import type { Actions, BulkResult, DupeGroup, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
-import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, guard, need, tgtEl, toast } from "./dom";
+import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, need, tgtEl, toast } from "./dom";
 import { thumbHTML } from "./items";
 import { renderNav } from "./router";
 import { ensureFolderList } from "./search";
+import { pref } from "./prefs";
 import { S, view } from "./state";
 
 export const RV_BY: Record<string, string> = { to: "Where they'd go", from: "Where they are now", category: "Category" };
@@ -34,7 +35,7 @@ export async function viewReviewHistory() {
         ${s.can_undo ? `<input type="checkbox" class="rvck" data-act="rvhPick" data-id="${s.id}" aria-label="Select" ${sel.has(s.id) ? "checked" : ""}>` : `<span class="rvck"></span>`}
         <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext })}</div>
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc((s.status === "approved" && !s.undone_at ? s.to_path : s.from_path).split("/").pop())}</a></div>
-          <div class="path"><span class="rvst ${s.status}">${RV_STATUS[s.status] || esc(s.status)}</span> ${s.decided_at ? new Date(s.decided_at).toLocaleString() : ""}${s.undone_at ? ` · <span class="muted">moved back ${new Date(s.undone_at).toLocaleString()}</span>` : ""}</div>
+          <div class="path"><span class="rvst ${s.status}">${RV_STATUS[s.status] || esc(s.status)}</span> ${s.decided_at ? fmtDateTime(s.decided_at) : ""}${s.undone_at ? ` · <span class="muted">moved back ${fmtDateTime(s.undone_at)}</span>` : ""}</div>
           <div class="path" style="margin-top:4px">${esc(s.from_path)} → ${esc(s.to_path)}</div>
           ${s.error ? `<div class="err small">${esc(s.error)}</div>` : ""}</div>
         <div>${s.can_undo ? `<button class="sm" data-act="rvUndo" data-id="${s.id}" data-st="${s.status}" data-moved="${s.status === "approved" && !s.undone_at ? 1 : 0}">${s.status === "approved" && !s.undone_at ? "Undo move" : "Back to Review"}</button>` : `<span class="muted small">${s.has_pending ? "Has a newer suggestion" : ""}</span>`}</div>
@@ -83,7 +84,7 @@ export function rvWhy(s: QueueRow) {
   const rule = /^Rule: /.test(s.reason || "");
   const facts = [s.correspondent, s.doc_type].filter(Boolean).map(esc).join(" · ");
   return `<div class="rvwhy"><span class="rvsrc ${rule ? "rule" : ""}">${rule ? "Rule" : "AI"}</span>
-    <span>${rule ? `Matched rule <a href="#/rules">${esc((s.reason ?? "").slice(6))}</a>` : esc(s.reason || "No reason given")}${!rule && facts ? ` <span class="muted">(${facts})</span>` : ""}</span>
+    ${pref("review.reasons") ? `<span>${rule ? `Matched rule <a href="#/rules">${esc((s.reason ?? "").slice(6))}</a>` : esc(s.reason || "No reason given")}${!rule && facts ? ` <span class="muted">(${facts})</span>` : ""}</span>` : `<span class="grow"></span>`}
     <span class="rvconf ${s.confidence < 0.7 ? "low" : ""}">${(s.confidence * 100).toFixed(0)}% sure</span></div>`;
 }
 
@@ -99,11 +100,15 @@ export async function rvRulePrompt(id: string, folder: string, row: HTMLElement 
     <div class="row"><button class="sm primary" data-act="rvMakeRule" data-id="${id}" data-folder="${esc(p.folder)}">Make a rule</button><button class="sm" data-act="rvLearnNo">${done ? "No thanks" : "Cancel"}</button></div>`;
 }
 
+const rvConfirm = (msg: string) => !pref("review.confirm") || confirm(msg);
+let rvStarted = false;
+
 export async function viewReview() {
+  if (!rvStarted) { rvStarted = true; S.rv = { ...S.rv, by: pref("review.group") }; }
     if (S.rv.tab === "history") return viewReviewHistory();
   const q = rvQS();
   const [g, rows, views] = await Promise.all([api<SuggestionGroups>(`/api/suggestions/groups?${q}`),
-    api<QueueRow[]>(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?${rvQS(false)}&limit=200`),
+    api<QueueRow[]>(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?${rvQS(false)}&limit=${pref("review.batch")}`),
     S.rvViews ? Promise.resolve(S.rvViews) : api<ReviewView[]>("/api/review/views")]);
   S.rvViews = views;
   S.pending = g.total; renderNav("review");
@@ -141,16 +146,32 @@ export async function viewReview() {
   ensureFolderList();
 }
 
+/** Which copy Duplicates' options keep: in a tidy folder, the oldest, the newest */
+const MESSY = /(^|\/)(downloads?|backups?|copy|copies|old|temp|tmp|desktop|duplicates?|_?to_delete|untitled folder)(\/|$)| \(\d+\)\.|copy\./i;
+function keepIndex(g: DupeGroup) {
+  const how = pref("dupes.keep"), t = (f: DupeGroup["files"][number]) => f.mtime ? new Date(f.mtime).getTime() : 0;
+  let best = 0;
+  g.files.forEach((f, i) => {
+    const b = g.files[best];
+    if (how === "newest" ? t(f) > t(b) : how === "organized" ? (MESSY.test(b.path) && !MESSY.test(f.path)) || (MESSY.test(b.path) === MESSY.test(f.path) && f.path.split("/").length < b.path.split("/").length) : t(f) < t(b)) best = i;
+  });
+  return best;
+}
+const KEEP_LABEL: Record<string, string> = { organized: "the copy in a tidy folder", oldest: "the oldest copy", newest: "the newest copy", largest: "the oldest copy" };
+
 export async function viewDupes() {
-  const d = await api<{ groups: DupeGroup[]; total_groups: number; total_wasted: number }>("/api/duplicates?limit=100");
+  const d0 = await api<{ groups: DupeGroup[]; total_groups: number; total_wasted: number }>("/api/duplicates?limit=100");
+  const ex = pref("dupes.exclude").map(f => f.replace(/^\/+|\/+$/g, "") + "/");
+  const groups = d0.groups.map(g => ({ ...g, files: g.files.filter(f => !ex.some(e => f.path.startsWith(e))) })).filter(g => g.files.length > 1).map(g => ({ ...g, copies: g.files.length }));
+  const d = { ...d0, groups };
   view().innerHTML = `<h2>Duplicates</h2>
     <div class="card"><b>${d.total_groups.toLocaleString()}</b> sets of identical files · <b>${fmtBytes(d.total_wasted)}</b> reclaimable.
       <div class="small muted" style="margin-top:4px">Extra copies move to a <code>_to_delete</code> folder in your share. Nothing is deleted. Empty that folder yourself when you're sure, or undo from History.</div></div>
-    ${d.groups.length ? `<div class="toolbar"><button class="sm" data-act="dupAuto">Keep oldest copy in every set below</button></div>` : ""}
+    ${d.groups.length ? `<div class="toolbar"><button class="sm" data-act="dupAuto">Keep ${KEEP_LABEL[pref("dupes.keep")]} in every set below</button></div>` : ""}
     <div id="dgroups">${d.groups.map(g => `
       <div class="card dgroup" data-hash="${esc(g.hash)}">
         <div class="row"><b>${g.copies} copies</b><span class="muted">${fmtBytes(g.size)} each</span><button class="sm right" data-act="dupResolve" data-hash="${esc(g.hash)}">Move extras to _to_delete</button></div>
-        ${g.files.map((f, i) => `<label class="row" style="margin-top:6px"><input type="radio" name="k-${esc(g.hash)}" value="${f.id}" ${i === 0 ? "checked" : ""}>
+        ${g.files.map((f, i) => `<label class="row" style="margin-top:6px"><input type="radio" name="k-${esc(g.hash)}" value="${f.id}" ${i === keepIndex(g) ? "checked" : ""}>
           <span class="grow path" style="color:var(--ink)">${esc(f.path)}</span><span class="small muted">${fmtDate(f.mtime)}</span>
           <a href="javascript:void 0" class="small" data-act="open" data-id="${f.id}">view</a></label>`).join("")}
         <div class="small muted" style="margin-top:6px">The selected copy is kept.</div>
@@ -237,7 +258,7 @@ export const actions = {
   rvGroup: async el => {
     const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k ?? "";
     const what = `${n.toLocaleString()} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${rvFiltered() ? " (matching your filters)" : ""}`;
-    if (!confirm(v === "approve" ? `Move ${what} to their suggested locations? You can undo each move in History.` : `Reject the suggestions for ${what}?`)) return;
+    if (!rvConfirm(v === "approve" ? `Move ${what} to their suggested locations? You can undo each move in History.` : `Reject the suggestions for ${what}?`)) return;
     await guard(async () => {
       const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: v, group: { by: S.rv.by, key: k, ...rvFilt() } } });
       toast(`${v === "approve" ? "Moved" : "Rejected"} ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
@@ -248,7 +269,7 @@ export const actions = {
   },
   rvEverything: async () => {
     const n = $$(".rvgroups [data-act=rvGroup][data-v=approve]").reduce((t: number, b) => t + Number(b.dataset.n), 0);
-    if (!confirm(`Move all ${n.toLocaleString()} files shown${rvFiltered() ? " (matching your filters)" : ""} to their suggested locations? You can undo each move in History.`)) return;
+    if (!rvConfirm(`Move all ${n.toLocaleString()} files shown${rvFiltered() ? " (matching your filters)" : ""} to their suggested locations? You can undo each move in History.`)) return;
     await guard(async () => {
       const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: "approve", group: { all: true, ...rvFilt() } } });
       toast(`Moved ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
@@ -294,7 +315,7 @@ export const actions = {
   }),
   rvBulk: async el => {
     const ids = $$<HTMLInputElement>(".rvck:checked").map(c => Number(c.value)); if (!ids.length) return;
-    if (el.dataset.v === "approve" && !confirm(`Move ${ids.length} file(s) to their suggested locations?`)) return;
+    if (el.dataset.v === "approve" && !rvConfirm(`Move ${ids.length} file(s) to their suggested locations?`)) return;
     await guard(async () => {
       const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: el.dataset.v, ids } });
       if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.map(f => f.error).join("\n"));
@@ -304,9 +325,9 @@ export const actions = {
   dupResolve: el => guard(async () => { const r = await resolveGroup(el.dataset.hash ?? ""); toast(`Moved ${r.moved.length} file(s) to _to_delete`); }),
   dupAuto: async () => {
     const hashes = $$(".dgroup").map(g => g.dataset.hash ?? ""); if (!hashes.length) return;
-    if (!confirm(`Keep the oldest copy in ${hashes.length} sets and move the rest to _to_delete?`)) return;
+    if (!confirm(`Keep ${KEEP_LABEL[pref("dupes.keep")]} in ${hashes.length} sets and move the rest to _to_delete?`)) return;
     let n = 0;
-    for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`); if (radios[0]) radios[0].checked = true; const r = await resolveGroup(h).catch(() => null); if (r) n += r.moved.length; }
+    for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; const r = await resolveGroup(h).catch(() => null); if (r) n += r.moved.length; }
     toast(`Moved ${n} extra copies to _to_delete`);
   },
   ruleEdit: el => ruleForm(el.dataset.id ? S.rules[el.dataset.id] : {}),

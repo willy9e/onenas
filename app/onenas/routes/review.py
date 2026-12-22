@@ -341,9 +341,10 @@ def undo_decision(sid: int):
 
 
 @router.get("/api/moves")
-def moves(limit: int = Query(300, ge=1, le=2000)):
+def moves(limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, le=3650)):
     with conn() as c:
-        return c.execute("SELECT * FROM moves ORDER BY moved_at DESC LIMIT %s", (limit,)).fetchall()
+        return c.execute("SELECT * FROM moves WHERE moved_at > now() - make_interval(days => %s) ORDER BY moved_at DESC LIMIT %s",
+                         (days, limit)).fetchall()
 
 
 @router.post("/api/moves/{mid}/undo")

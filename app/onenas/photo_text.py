@@ -13,7 +13,7 @@ import subprocess
 from . import config
 
 log = logging.getLogger("onenas.photo_text")
-EXTS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif")
+EXTS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif")      # what Tesseract reads itself
 MAX_BYTES = 30 * 1024 * 1024
 MIN_WORDS = 4
 MIN_CONF = 70

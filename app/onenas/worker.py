@@ -18,6 +18,7 @@ from . import (
     media_ai,
     notify,
     photo_text,
+    sensitive,
     scanner,
     similar,
     spell,
@@ -84,6 +85,7 @@ def connections_loop():
             worked += media_ai.transcribe_next(conn)
             if db.get_state(conn, "ollama_ok") != "0":
                 worked += media_ai.captions_next(conn)
+                worked += sensitive.next_batch(conn)
         except Exception as e:
             log.exception("connections loop: %s", e)
             try:
@@ -107,6 +109,7 @@ def main():
     conn = db.connect()
     try:
         scanner.forget_libraries(conn)
+        scanner.reread_new_images(conn)
     except Exception as e:
         log.warning("couldn't clear app libraries from the index: %s", e)
     threading.Thread(target=analytics_loop, name="analytics", daemon=True).start()

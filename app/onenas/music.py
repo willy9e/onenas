@@ -87,6 +87,14 @@ ALB = "coalesce(nullif(meta->>'Album', ''), CASE WHEN coalesce(meta->>'Artist', 
 
 
 def _q(q):
+    from . import prefs
+    # Music's options: recordings and voice memos (no artist or album tags) are left out unless counted
+    tags = "" if prefs.mine("music.recordings") else " AND (coalesce(meta->>'Artist', '') <> '' OR coalesce(meta->>'Album', '') <> '')"
+    w, p = _q0(q)
+    return tags + w, p
+
+
+def _q0(q):
     q = (q or "").strip()[:100]
     if not q:
         return "", []

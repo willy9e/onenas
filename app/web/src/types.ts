@@ -4,6 +4,7 @@ import type { SettingValues } from "./settings-types";
 // app/onenas/schemas.py (generated into api-types.ts, and checked against real replies in the
 // tests). The rest below are replies not yet in schemas.py, and the page's own types.
 export type * from "./api-types";
+import type { PrefValues } from "./prefs-types";
 
 export type ISODate = string;           // "2026-12-21"
 export type ISOTime = string;           // "2026-12-21T15:03:00+00:00"
@@ -30,6 +31,11 @@ export interface Config {
   alerts?: boolean;
   /** Installed extras, whose web.js the page loads */
   extras?: { id: string; name: string; version: string }[];
+  /** This account's interface options (prefs.ts), and what the owner locked on it */
+  ui?: PrefValues;
+  ui_locked?: Record<string, unknown>;
+  /** Other volumes indexed as top-level folders (Settings → Drives & folders) */
+  drives?: string[];
 }
 
 

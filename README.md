@@ -38,7 +38,7 @@ notification service.
 
 **Add-ons** add pages for particular jobs, only if you want them (**Add-ons** in the menu, or
 during setup): Rentals, Taxes, Household, Vehicles, Subscriptions, Small business, Family & pets,
-Recipes, Emergency binder and Travel. See [Add-ons](#add-ons).
+Recipes, Emergency binder, Travel and Resumes. See [Add-ons](#add-ons).
 
 ## What you need
 
@@ -236,6 +236,7 @@ called extras.)
 | Family & pets | Each person's IDs, medical, vaccine, school and insurance documents, and each pet's vaccines, vet visits, medicines, microchip and insurance, suggested from documents that mention them; IDs ending and vaccines due again in Coming up; a one-page summary to print. |
 | Recipes | Recipes read from documents and photos (by their Ingredients and Directions headings), searchable by ingredient, with a week's meal plan and one shopping list. |
 | Emergency binder | Who to call, where things are, which accounts exist and where their sign-ins are kept (it refuses passwords), insurance, medical and wishes, with the key documents (it suggests wills, policies, deeds and titles). Pulls in Family & pets and Household when you have them. Print it, or save it into an `Emergency binder` folder, with copies of its documents, to share with a share link. |
+| Resumes | Every resume, CV and cover letter on the NAS by person, newest first with the current one marked; what changed between two versions; a check of a resume against a pasted job posting (which of its key terms it has and misses); and your applications (company, role, status, what you sent), with follow-ups and interviews in Coming up. |
 | Travel | Trips with their bookings, found among the confirmations, tickets and itineraries on the NAS, and a check that each traveler's passport is valid for 6 months after the trip (from Family & pets, or a passport document). Trips and passport problems show in Coming up. |
 
 An extra is downloaded from the same GitHub repository and version as OneNAS itself (the
@@ -249,6 +250,39 @@ Each lives in `plugins/<id>`: its Python package (`extra_<id>`, with its routes,
 hooks it uses, such as dates for Coming up), its browser code (`web/`, built to `web.js`, which
 reaches the core's modules as `@core/...`), and `about.json`. After changing one, run
 `cd app/web && node build.mjs` and `python3 scripts/build_extras.py`; CI checks both are current.
+
+## Making it yours
+
+Each account has its own interface options; the owner can set another account's too (Settings →
+People & sharing → Menu & options) and lock menu items off, or the sensitive-photo setting, for it.
+
+- **Settings → Menu**: show, hide and reorder the menu (drag, or the arrows); put it under headings
+  (Main, Library, Organize, System, Add-ons) that fold away; let related pages share one menu item,
+  as tabs (Photos + Videos + Map, Duplicates + Similar photos + Free up space, History + Trash,
+  Status + Apps + Analytics, Review + Rules); choose the phone's four tabs, the start page, which
+  counts show, where saved searches go, the storage card, and an icons-only sidebar.
+- **Settings → Pages**, and each page's **Options** button: Home's cards, Search's sort, layout,
+  results per page, suggestions while typing and kinds to leave out, Ask's scope and answer length,
+  Browse's start folder and what a click does, Scan's folder, name and look, Photos' grouping,
+  source, screenshots and sensitive photos, the map's style, Music's tab, Coming up's range, view
+  and reminder times, Review's grouping and batch size, which copy Duplicates keeps, History's
+  range, Status' and Analytics' cards, and Apps' pins.
+- **Settings → Appearance → Everywhere**: spacing, text size, date and time style, the week's first
+  day, currency, when to ask “are you sure?”, animations, message length and keyboard shortcuts.
+
+**Search suggestions**: as you type in the search bar, the best few files show (fewer when only a
+few match well), with matching folders, categories and senders; Enter searches everything.
+
+**Sensitive photos**: the vision model looks at each photo once (and a frame of each video, and
+Immich's previews) for nudity or sexual content. Each account shows them, blurs them until tapped,
+or hides them everywhere; hidden ones are also refused by the API (thumbnails and files), so a lock
+on a child's account holds. Mark any photo yourself from its details; that always wins. It's a
+filter, not a guarantee. `SENSITIVE_CHECK=false` (Settings → General → AI) turns it off.
+
+**Pictures and thumbnails**: AVIF, JPEG XL, JFIF, JPEG 2000, APNG, QOI, TGA and ICO are pictures
+like any other. Word, Excel, PowerPoint and OpenDocument files show their first page (their own
+preview if they carry one, else drawn by LibreOffice inside the OneNAS image); fonts show a type
+sample, comic books (.cbz) their cover, and EPS files their drawing.
 
 ## Drives & folders
 

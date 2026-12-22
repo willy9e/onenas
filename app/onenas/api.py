@@ -36,8 +36,10 @@ from . import (
     offsite,
     offsite_files,
     passkeys,
+    prefs,
     rename,
     reset,
+    sensitive,
     responses,
     setup,
     shares,
@@ -89,6 +91,8 @@ app.include_router(apps.router)
 app.include_router(importer.router)
 app.include_router(storage.router)
 app.include_router(passkeys.router)
+app.include_router(prefs.router)
+app.include_router(sensitive.router)
 app.include_router(shares.router)
 app.include_router(capture.router)
 app.include_router(offsite.router)

@@ -8,14 +8,16 @@ import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
 import { renderNav } from "./router";
 import { S, view } from "./state";
+import { optsButton, pref } from "./prefs";
 
 /** A card on Home (extras use it for theirs) */
 export const homeCard = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
 
 export async function viewHome() {
+  const hide = new Set(pref("home.hidden")), nRecent = pref("home.recent"), dueDays = pref("due.days");
   const [side, g, due, recent, extraCards, health] = await Promise.all([api<Sidebar>("/api/sidebar").catch(() => null), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
-    api<Due[]>("/api/deadlines?days=60&past=0").catch((): Due[] => []), api<SearchResult>("/api/search?sort=newest&limit=12").catch((): Pick<SearchResult, "results"> => ({ results: [] })),
-    extraHome(), api<DriveHealth>("/api/drives").catch(() => null)]);
+    api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []), nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
+    hide.has("addons") ? Promise.resolve("") : extraHome(pref("addons.home_hidden")), api<DriveHealth>("/api/drives").catch(() => null)]);
   const ig = await api<Integrity>("/api/integrity").catch(() => null);
   S.pending = g.total; renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -23,26 +25,29 @@ export async function viewHome() {
   const drives = health && health.drives || [], badDrives = drives.filter(d => d.status !== "ok");
   const b = side && side.backup;
   const card = homeCard;
-  view().innerHTML = `<div class="home"><div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>
-    <div class="hgrid">
-    ${card("Review", "#/review", g.total ? `<div class="hbig">${g.total.toLocaleString()}<span>filing suggestion${g.total === 1 ? "" : "s"} waiting</span></div>
+  const hidden = new Set(pref("due.hidden_sources")), dueShown = due.filter(r => !hidden.has(r.source));
+  const cards: Record<string, string> = {};
+  cards.review = card("Review", "#/review", g.total ? `<div class="hbig">${g.total.toLocaleString()}<span>filing suggestion${g.total === 1 ? "" : "s"} waiting</span></div>
         <div class="hlist">${g.groups.slice(0, 3).map(x => `<a href="#/review" data-act="homeGroup" data-k="${esc(x.key)}"><span class="grow">${esc(rvKeyLabel(x.key))}</span><span class="muted small">${x.n.toLocaleString()} · ${Math.round(x.avg_conf * 100)}% sure</span></a>`).join("")}</div>`
-      : `<div class="hempty">${icon("review")}<span>All caught up. New files get a suggestion as the AI reads them.</span></div>`)}
-    ${card("Coming up", "#/deadlines", due.length ? `<div class="hlist">${due.slice(0, 4).map(r => `<a href="javascript:void 0" ${dueAct(r)}><span class="hdate"><b>${new Date(r.expires + "T00:00:00").getDate()}</b>${new Date(r.expires + "T00:00:00").toLocaleDateString(undefined, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>`
-      : `<div class="hempty">${icon("cal")}<span>Nothing in the next 60 days.</span></div>`)}
-    ${card("Storage &amp; backups", "#/status", `<div class="hstore">
+      : `<div class="hempty">${icon("review")}<span>All caught up. New files get a suggestion as the AI reads them.</span></div>`);
+  cards.due = card("Coming up", "#/deadlines", dueShown.length ? `<div class="hlist">${dueShown.slice(0, 4).map(r => `<a href="javascript:void 0" ${dueAct(r)}><span class="hdate"><b>${new Date(r.expires + "T00:00:00").getDate()}</b>${new Date(r.expires + "T00:00:00").toLocaleDateString(undefined, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>`
+      : `<div class="hempty">${icon("cal")}<span>Nothing in the next ${dueDays} days.</span></div>`);
+  cards.storage = card("Storage &amp; backups", "#/status", `<div class="hstore">
         ${side && side.disk ? `<div><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">${fmtBytes(side.disk.used)} of ${fmtBytes(side.disk.total)}</span></div><span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></div>` : ""}
         ${b ? `<div class="hrow">${icon(b.state === "off" || b.state === "failed" ? "cloudoff" : "cloud")}<span class="grow">${esc(b.label)}</span>${b.verified ? `<span class="chip ${b.verified.ok ? "" : "due over"}">${b.verified.ok ? "restore checked" : "restore check failed"}</span>` : ""}</div>` : ""}
         ${drives.length ? `<div class="hrow">${icon("drive")}<span class="grow">${badDrives.length ? `<b class="warnt">${badDrives.length} drive${badDrives.length === 1 ? "" : "s"} need${badDrives.length === 1 ? "s" : ""} attention</b>` : `${drives.length} drive${drives.length === 1 ? "" : "s"} healthy`}</span></div>`
           : health && health.note ? `<div class="hrow muted small">${icon("drive")}<span class="grow">${esc(health.note)}</span></div>` : ""}
         ${integrityHomeRow(ig)}
-      </div>`, badDrives.length || ig?.issues.length ? "warn" : "")}
-    ${extraCards}
-    </div>
-    <section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
+      </div>`, badDrives.length || ig?.issues.length ? "warn" : "");
+  cards.addons = extraCards;
+  cards.recent = `<section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
       ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`
-        : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>
-    <p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p></div>`;
+        : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>`;
+  const order = [...pref("home.cards").filter(c => c in cards), ...Object.keys(cards).filter(c => !pref("home.cards").includes(c))].filter(c => !hide.has(c) && !(c === "recent" && !nRecent));
+  const grid = order.filter(c => c !== "recent").map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
+  view().innerHTML = `<div class="home">${pref("home.greeting") ? `<div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span><span class="right">${optsButton("home")}</span></div>` : `<div class="toolbar"><span class="right">${optsButton("home")}</span></div>`}
+    <div class="hgrid">${grid}</div>${wide}
+    ${pref("home.tip") && pref("ui.shortcuts") ? `<p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p>` : ""}</div>`;
   (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
 }
 

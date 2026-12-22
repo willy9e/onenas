@@ -95,7 +95,7 @@
       ${g.records.map((r) => `<tr><td>${r.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${r.item_id}">${(0, import_dom.esc)(r.title)}</a>` : (0, import_dom.esc)(r.title)}${r.notes ? `<div class="muted">${(0, import_dom.esc)(r.notes)}</div>` : ""}</td><td>${d(r.on_date)}</td><td>${d(r.expires)}</td>
         <td class="noprint"><select class="sm" data-act="fmKind" data-id="${r.id}" aria-label="Kind">${p.kinds.map((k) => `<option value="${k.kind}" ${k.kind === r.kind ? "selected" : ""}>${(0, import_dom.esc)(k.label)}</option>`).join("")}</select> <a href="javascript:void 0" data-act="fmRecDel" data-id="${r.id}" aria-label="Remove">✕</a></td></tr>`).join("")}</table></div>`).join("") || `<p class="muted">No records yet.</p>`}
     <div class="noprint" style="margin-top:16px"><div class="row"><button class="sm primary" data-act="fmFind">Find their documents</button><button class="sm" data-act="fmRecNew">${(0, import_dom.icon)("plus")} Add a record without a document</button></div><div id="fmsug"></div></div>
-    <p class="small muted onlyprint">From OneNAS, ${(/* @__PURE__ */ new Date()).toLocaleDateString()}.</p>`;
+    <p class="small muted onlyprint">From OneNAS, ${(0, import_dom.fmtDate)(Date.now())}.</p>`;
     if (print) setTimeout(() => window.print(), 300);
   }
   var reload = () => F.page && viewPerson(F.page.person.id, {});

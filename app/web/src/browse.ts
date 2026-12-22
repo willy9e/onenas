@@ -1,31 +1,38 @@
 import type { Actions, BrowseResult, FsResult, LockedFile, LockedList, Params } from "./types";
-import { $, SORT_LABEL, api, esc, fmtBytes, guard, icon, ls, toast } from "./dom";
+import { $, SORT_LABEL, api, esc, fmtBytes, fmtDate, guard, icon, ls, toast } from "./dom";
 import { rerenderItems } from "./events";
 import { itemsHTML, layoutButtons, updateBulk } from "./items";
 import { closePreview } from "./preview";
-import { go, meRole, render } from "./router";
+import { go, meRole, parseHash, render } from "./router";
+import { pref, setPrefs } from "./prefs";
+import type { PrefValues } from "./prefs-types";
 import { askPassword, canShare } from "./security";
 import { S, view } from "./state";
 
 export async function viewBrowse(params: Params, rest?: string) {
   const path = rest || "";
-  const sort = params.sort || "name";
+  const sort = params.sort || pref("browse.sort");
+  S.layout = pref("browse.layout");
   if (path && (S.locked || []).some(f => path === f || path.startsWith(f + "/"))) return viewLocked(path);
-  const d = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(path)}&sort=${sort}`);
+  const d = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(path)}&sort=${sort}${pref("browse.hidden") ? "&hidden=1" : ""}`);
   S.results = d.files; S.browsePath = path;
+  const sizes = pref("browse.sizes"), drives = new Set(!path && pref("browse.drives") === "group" ? S.cfg.drives ?? [] : []);
+  const folderHTML = (f: BrowseResult["folders"][number]) => {
+    const fp = (path ? path + "/" : "") + f.name;
+    return `<div class="folder ${f.locked ? "locked" : ""}" data-act="cd" data-path="${esc(fp)}">${icon(f.locked ? "lock" : drives.has(f.name) ? "drive" : "folder")}<div class="grow"><div>${esc(f.name)}</div>${sizes || f.locked ? `<div class="meta">${f.locked ? "Locked" : `${f.files.toLocaleString()} files · ${fmtBytes(f.bytes)}`}</div>` : ""}</div>
+      ${canManage() ? `<button class="x fmenu" data-act="folderMenu" data-path="${esc(fp)}" data-locked="${f.locked ? 1 : ""}" aria-label="More for ${esc(f.name)}">⋯</button>` : ""}</div>`;
+  };
+  const dfold = d.folders.filter(f => drives.has(f.name)), rest2 = d.folders.filter(f => !drives.has(f.name));
   const parts = path ? path.split("/") : [];
   const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) =>
     `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
   view().innerHTML = `
     <div class="crumbs">${icon("folder")}${crumbs}</div>
-    <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files</span>
+    <div class="toolbar"><span class="muted">${sizes ? `${d.folders.length} folders · ${d.files.length} files` : ""}</span>
       <select data-act="bsort" aria-label="Sort">${["name", "newest", "oldest", "largest"].map(k => `<option value="${k}" ${sort === k ? "selected" : ""}>${SORT_LABEL[k]}</option>`).join("")}</select>
       <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}${path && meRole() !== "limited" ? `<button class="sm" data-act="askHere" data-path="${esc(path)}">${icon("ask")}<span class="hide-sm">Ask</span></button>` : ""}${path && canShare() ? `<button class="sm" data-act="shareFolder" data-path="${esc(path)}">${icon("link")}<span class="hide-sm">Share</span></button>` : ""}${!path && meRole() === "owner" ? `<button class="sm" data-act="goImport" title="Import a Google Takeout or iCloud export">${icon("download")}<span class="hide-sm">Import</span></button>` : ""}${canManage() ? `<button class="sm" data-act="fsNewFolder">${icon("plus")}<span class="hide-sm">New folder</span></button><button class="sm" data-act="fsUpload">${icon("upload")}<span class="hide-sm">Upload</span></button>` : ""}</span></div>
-    ${d.folders.length ? `<div class="folders">${d.folders.map(f => {
-      const fp = (path ? path + "/" : "") + f.name;
-      return `<div class="folder ${f.locked ? "locked" : ""}" data-act="cd" data-path="${esc(fp)}">${icon(f.locked ? "lock" : "folder")}<div class="grow"><div>${esc(f.name)}</div><div class="meta">${f.locked ? "Locked" : `${f.files.toLocaleString()} files · ${fmtBytes(f.bytes)}`}</div></div>
-        ${canManage() ? `<button class="x fmenu" data-act="folderMenu" data-path="${esc(fp)}" data-locked="${f.locked ? 1 : ""}" aria-label="More for ${esc(f.name)}">⋯</button>` : ""}</div>`;
-    }).join("")}</div>` : ""}
+    ${dfold.length ? `<h3 class="small muted">Drives</h3><div class="folders">${dfold.map(folderHTML).join("")}</div>${rest2.length ? `<h3 class="small muted">Folders</h3>` : ""}` : ""}
+    ${rest2.length ? `<div class="folders">${rest2.map(folderHTML).join("")}</div>` : ""}
     <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">${canManage() ? "Nothing here yet. Drop files on this page to upload them." : "Nothing indexed here yet."}</div>`}</div>
     <input type="file" id="fsFiles" multiple hidden>`;
   if (canManage()) dropUpload(view(), () => S.browsePath || "");
@@ -91,13 +98,17 @@ export async function viewLocked(path: string) {
   view().innerHTML = `<div class="crumbs">${icon("lock")}${crumbs}</div>
     <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files · open for 10 minutes</span><span class="right"><button class="sm" data-act="lockClose">Lock now</button></span></div>
     ${d.folders.length ? `<div class="folders">${d.folders.map(f => `<div class="folder" data-act="cd" data-path="${esc(path + "/" + f.name)}">${icon("folder")}<div class="grow">${esc(f.name)}</div></div>`).join("")}</div>` : ""}
-    <div class="list">${d.files.map(f => `<div class="it"><div class="grow"><a class="name" href="${url(f)}" target="_blank" rel="noopener">${esc(f.name)}</a><div class="path">${fmtBytes(f.size)} · ${new Date(f.mtime * 1000).toLocaleDateString()}</div></div>
+    <div class="list">${d.files.map(f => `<div class="it"><div class="grow"><a class="name" href="${url(f)}" target="_blank" rel="noopener">${esc(f.name)}</a><div class="path">${fmtBytes(f.size)} · ${fmtDate(f.mtime * 1000)}</div></div>
       <a class="small" href="${url(f)}&download=true">Download</a></div>`).join("") || `<div class="empty">Nothing here.</div>`}</div>`;
 }
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
-  layout: el => { S.layout = el.dataset.v || "list"; ls("layout", S.layout); rerenderItems(); },
+  layout: el => {
+    S.layout = el.dataset.v === "grid" ? "grid" : "list"; ls("layout", S.layout); rerenderItems();
+    const r = parseHash().route;
+    if (r === "search" || r === "browse") guard(() => setPrefs({ [`${r}.layout`]: S.layout } as Partial<PrefValues>));
+  },
   cd: el => { closePreview(); go("browse", {}, el.dataset.path); },
   searchHere: el => go("search", { folder: el.dataset.path }),
   fsNewFolder: () => guard(async () => { const n = prompt("Name the new folder"); if (!n || !n.trim()) return;

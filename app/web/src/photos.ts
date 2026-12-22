@@ -1,7 +1,8 @@
-import type { Actions, MapPoints, Params, Photo, PhotoPage, PhotoSearch } from "./types";
-import { $, api, errText, esc, fmtBytes, icon, isPhone, ls } from "./dom";
+import type { Actions, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch } from "./types";
+import { $, api, errText, esc, fmtBytes, fmtDateTime, icon, isPhone, ls } from "./dom";
 import { go, renderNav } from "./router";
 import { S, view } from "./state";
+import { pref } from "./prefs";
 
 export async function viewPhotos(params: Params) {
   const kind = params.kind || "";             // "photos" | "videos" | "" (both)
@@ -9,21 +10,23 @@ export async function viewPhotos(params: Params) {
   const what = kind === "videos" ? "videos" : kind === "photos" ? "photos" : "photos and videos";
   const base = kind === "videos" && !together ? "videos" : "photos";
   renderNav(base);
-  if (!S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. Add it in Settings → Immich.</div>`; return; }
+  const src = pref("photos.source"), nas = src === "nas" || (src === "both" && !S.cfg.immich);
+  if (!nas && !S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. Add it in Settings → Immich, or choose “The NAS's own folders” in this page's options.</div>`; return; }
   const q = params.q || "";
   const seg = together ? `<div class="segl">${[["", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, l]) =>
     `<a href="#/photos${k || q ? "?" + new URLSearchParams({ ...(k ? { kind: k } : {}), ...(q ? { q } : {}) }) : ""}" class="${kind === k ? "on" : ""}">${l}</a>`).join("")}</div>` : "";
-  view().innerHTML = `<div class="row wrap" style="margin-bottom:12px;gap:10px"><form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="Search ${what}: beach, birthday, a person's name…" value="${esc(q)}"><button class="primary">Search</button></form>${seg}
+  view().innerHTML = `<div class="row wrap toolbar" style="margin-bottom:12px;gap:10px">${nas ? `<span class="muted small">Photos and videos in the NAS's folders</span>` : `<form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="Search ${what}: beach, birthday, a person's name…" value="${esc(q)}"><button class="primary">Search</button></form>`}${seg}
     ${q ? `<a href="#/${base}${together && kind ? "?kind=" + kind : ""}" class="small">Back to timeline</a>` : ""}
     <label class="psize small muted" title="Thumbnail size">${icon("grid")}<input type="range" min="70" max="340" step="10" value="${tileSize()}" data-act="ptile" aria-label="Thumbnail size"></label></div><div id="pbody"></div><div id="psent" style="height:40px"></div>`;
   applyTileSize();
+  if (nas) return nasTimeline(kind, what);
   $("#pform").onsubmit = e => { e.preventDefault(); const v = String(new FormData(e.target as HTMLFormElement).get("q") ?? "").trim(); go(base, { ...(together && kind ? { kind } : {}), ...(v ? { q: v } : {}) }); };
   S.photoList = [];
   const k = kind ? "&kind=" + kind : "";
   if (q) {
     const r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q) + k);
     const seenQ = new Set<string>();
-    S.photoList = (r.results || []).filter(a => { const key = a.checksum || a.id; if (seenQ.has(key)) return false; seenQ.add(key); return true; });
+    S.photoList = (r.results || []).filter(a => { const key = a.checksum || a.id; if (seenQ.has(key) || !showIt(a)) return false; seenQ.add(key); return true; });
     $("#pbody").innerHTML = S.photoList.length ? `<div class="pgrid">${S.photoList.map(photoTile).join("")}</div>` : `<div class="empty">${esc(r.error || `No ${what} matched.`)}</div>`;
     return;
   }
@@ -36,9 +39,9 @@ export async function viewPhotos(params: Params) {
     for (const a of r.items) {
       // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once
       const key = a.checksum || a.id;
-      if (seen.has(a.id) || seen.has(key)) continue;
+      if (seen.has(a.id) || seen.has(key) || !showIt(a)) continue;
       seen.add(a.id); seen.add(key);
-      const m = a.taken ? new Date(a.taken).toLocaleDateString(undefined, { year: "numeric", month: "long" }) : "Undated";
+      const m = groupLabel(a.taken);
       // Each month gets one grid, and a page that continues the month adds to that same grid
       if (m !== lastMonth || !grid) {
         body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`);
@@ -57,6 +60,51 @@ export async function viewPhotos(params: Params) {
   S.cleanup = () => io.disconnect();
 }
 
+// ---------------------------------------------------------------- Photos' options
+const SHOT = /^(screenshot|screen shot|scr_)|_screenshot/i;
+/** Whether a photo shows, by this account's options (screenshots) */
+const showIt = (a: Photo) => pref("photos.screenshots") || !SHOT.test(a.name || "");
+/** The heading a photo goes under: its day, month or year */
+export function groupLabel(taken: string | null | undefined) {
+  if (!taken) return "Undated";
+  const d = new Date(taken.replace(/Z$|[+-]\d\d:\d\d$/, ""));
+  if (isNaN(d.getTime())) return "Undated";
+  const g = pref("photos.group");
+  return g === "year" ? String(d.getFullYear()) : g === "day" ? d.toLocaleDateString(undefined, { weekday: "short", year: "numeric", month: "long", day: "numeric" })
+    : d.toLocaleDateString(undefined, { year: "numeric", month: "long" });
+}
+const blurred = (sens: boolean | null | undefined) => !!sens && pref("photos.sensitive") === "blur";
+
+/** Photos without Immich: the NAS's own photo and video files, newest first */
+async function nasTimeline(kind: string, what: string) {
+  let page = 1, last = "", loading = false, done = false, grid: HTMLElement | null = null;
+  const body = $("#pbody");
+  const qp = `&kind=${kind}&screenshots=${pref("photos.screenshots") ? 1 : 0}&exclude=${encodeURIComponent(pref("photos.exclude").join(","))}`;
+  const load = async () => {
+    if (loading || done) return; loading = true;
+    const r = await api<NasPhotos>(`/api/photos/nas?page=${page}${qp}`).catch((): NasPhotos => ({ items: [], next: null }));
+    for (const a of r.items) {
+      const m = groupLabel(a.taken);
+      if (m !== last || !grid) { body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`); grid = body.lastElementChild as HTMLElement; last = m; }
+      grid.insertAdjacentHTML("beforeend", `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${blurred(a.sensitive) ? " sens" : ""}" aria-label="${esc(a.name)}">
+        <img loading="lazy" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`);
+    }
+    if (page === 1 && !r.items.length) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
+    if (r.next) page = r.next; else done = true;
+    loading = false;
+  };
+  await load();
+  const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && load(), { rootMargin: "800px" });
+  io.observe($("#psent"));
+  S.cleanup = () => io.disconnect();
+}
+
+// Blurred (sensitive) photos: the first tap shows it, the next opens it
+document.addEventListener("click", e => {
+  const el = (e.target as Element).closest<HTMLElement>(".sens");
+  if (el) { e.preventDefault(); e.stopPropagation(); el.classList.remove("sens"); el.classList.add("unsens"); }
+}, true);
+
 /** A map pin that remembers its thumbnail, so a group of pins can show one */
 type ThumbMarkerOptions = import("leaflet").MarkerOptions & { thumb: string };
 
@@ -71,9 +119,9 @@ export function loadMapLib() {
 
 export async function viewMap(params: Params) {
   renderNav("map");
-  const show = params.show || "all";
+  const show = params.show || pref("map.show");
   view().innerHTML = `<div class="toolbar wrap"><h2 style="margin:0">Map</h2>
-      <div class="segl" id="mapseg">${[["all", "Everything"], ["media", "Photos & videos"], ["files", "Files"]].map(([k, l]) => `<a href="#/map${k === "all" ? "" : "?show=" + k}" class="${show === k ? "on" : ""}">${l}</a>`).join("")}</div>
+      <div class="segl" id="mapseg">${[["all", "Everything"], ["media", "Photos & videos"], ["files", "Files"]].map(([k, l]) => `<a href="#/map?show=${k}" class="${show === k ? "on" : ""}">${l}</a>`).join("")}</div>
       <span id="mapinfo" class="small muted"></span></div>
     <div id="map" class="mapbox"><div class="empty">Loading map…</div></div>`;
   let pts: MapPoints;
@@ -82,11 +130,14 @@ export async function viewMap(params: Params) {
   if (!$("#map")) return;
   $("#map").innerHTML = "";
   const map = L.map("map", { worldCopyJump: true, zoomControl: !isPhone() });
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
+  const layer = pref("map.layer");
+  if (layer === "satellite") L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" }).addTo(map);
+  else if (layer === "dark") L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> &copy; CARTO' }).addTo(map);
+  else L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
   // Pins are little photo thumbnails; a group shows one of its photos with a count badge.
   const thumbHTML = (src: string, cls: string, n?: number) => `<div class="mthumb ${cls}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
   const pin = (src: string, cls: string) => L.divIcon({ html: thumbHTML(src, cls), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
-  const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 60, chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
+  const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: pref("map.cluster") ? 60 : 1, disableClusteringAtZoom: pref("map.cluster") ? undefined : 1, chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
     iconCreateFunction: c => {
       const first = c.getAllChildMarkers()[0];
       return L.divIcon({ html: thumbHTML((first.options as ThumbMarkerOptions).thumb, cls, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
@@ -137,7 +188,7 @@ export async function viewMap(params: Params) {
 
 // A thumbnail Immich hasn't made yet shows a clean placeholder instead of a broken image.
 // Photo and video thumbnail size, from the slider (kept in this browser)
-export const tileSize = () => { const n = Number(ls("ptile")); return n >= 70 && n <= 340 ? n : 130; };
+export const tileSize = () => { const n = Number(ls("ptile") || pref("photos.tile")); return n >= 70 && n <= 340 ? n : pref("photos.tile"); };
 
 export const applyTileSize = () => document.documentElement.style.setProperty("--ptile", tileSize() + "px");
 
@@ -156,9 +207,10 @@ export function photoInfo(a: Photo) {
   return `<span class="pinfo">${lines.map(l => `<span>${l}</span>`).join("")}</span>`;
 }
 
-export const photoTile = (a: Photo) => `<a href="javascript:void 0" data-act="lightbox" data-id="${esc(a.id)}" data-url="${esc(a.url)}" class="${a.type === "VIDEO" ? "isvid hoverplay" : ""}${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : a.type === "VIDEO" ? `data-live-src="/api/immich/video/${esc(a.id)}"` : ""} aria-label="${esc([a.caption || a.name, a.place].filter(Boolean).join(", "))}">
+export const photoTile = (a: Photo) => { const live = a.live && pref("photos.live") ? a.live : null, hov = a.type === "VIDEO" && pref("photos.autoplay");
+  return `<a href="javascript:void 0" data-act="lightbox" data-id="${esc(a.id)}" data-url="${esc(a.url)}" class="${a.type === "VIDEO" ? `isvid${hov ? " hoverplay" : ""}` : ""}${live ? " islive" : ""}${blurred(a.sensitive) ? " sens" : ""}" ${live ? `data-live="${esc(live)}"` : hov ? `data-live-src="/api/immich/video/${esc(a.id)}"` : ""} aria-label="${esc([a.caption || a.name, a.place].filter(Boolean).join(", "))}">
   <img loading="lazy" src="/api/immich/thumb/${esc(a.id)}${a.type === "VIDEO" ? "?kind=video" : ""}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">
-  ${a.type === "VIDEO" ? `<span class="vid">${icon("play")}${a.duration ? esc(a.duration) : ""}</span>` : ""}${a.live ? `<span class="livebadge">LIVE</span>` : ""}${photoInfo(a)}</a>`;
+  ${a.type === "VIDEO" ? `<span class="vid">${icon("play")}${a.duration ? esc(a.duration) : ""}</span>` : ""}${live ? `<span class="livebadge">LIVE</span>` : ""}${photoInfo(a)}</a>`; };
 
 // Live Photos, like on an iPhone: hover a tile (or press and hold on a phone) to play its motion.
 // The clip loads only then, so a grid of Live Photos costs nothing until you look at one.
@@ -227,7 +279,7 @@ export function cameraRows(m: Record<string, unknown> | null | undefined) {
   const settings = [g("FNumber"), exp && (exp.includes("/") || Number(exp) >= 1 ? exp + "s" : "1/" + Math.round(1 / Number(exp)) + "s"), g("ISO", "exif:IsoSpeedRatings") && "ISO " + g("ISO", "exif:IsoSpeedRatings"), g("FocalLength")].filter(Boolean).join(" · ");
   const taken = g("DateTimeOriginal", "exif:DateTimeOriginal");
   const rows = [["Format", g("RAW format")], ["Camera", camera], ["Lens", g("Lens")], ["Settings", settings],
-    ["Taken", taken && !isNaN(new Date(taken).getTime()) ? new Date(taken).toLocaleString() : taken],
+    ["Taken", taken && !isNaN(new Date(taken).getTime()) ? fmtDateTime(taken) : taken],
     ["GPS", m["geo:lat"] ? `<a href="#/map">${Number(m["geo:lat"]).toFixed(4)}, ${Number(m["geo:long"]).toFixed(4)}</a>` : ""]];
   return rows.filter(r => r[1]).map(([k, v]) => `<div>${k}</div><div>${k === "GPS" ? v : esc(v)}</div>`).join("");
 }

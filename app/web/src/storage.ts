@@ -2,7 +2,7 @@
 // indexes it, folders to leave out, the drives and the RAID arrays and pools they're in. The pools
 // also have a card on Status.
 import type { Actions, DriveChoice, Storage, StoragePool } from "./types";
-import { $, $$, $maybe, api, esc, fmtBytes, guard, icon, toast } from "./dom";
+import { $, $$, $maybe, api, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { S } from "./state";
 
 const POOL_STATE: Record<string, [string, string]> = { healthy: ["Healthy", ""], checking: ["Checking", "due soon"], rebuilding: ["Rebuilding", "due soon"],
@@ -70,7 +70,7 @@ export function drivesHTML() {
     ${st.pending ? `<p class="small warn-note">Applying your choice of drives: OneNAS restarts once to mount them. ${st.updater ? "This page reloads by itself." : "This needs OneNAS's updater service, which isn't running: run install.sh on the NAS once."}</p>` : ""}
     <table id="drvtable" class="drvtable"><thead><tr><th>Index</th><th>Volume</th><th>Space</th><th>Folder name</th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="muted small">No volumes found.</td></tr>`}</tbody></table>
     <div class="row wrap" style="margin:8px 0 14px"><button class="sm primary" data-act="drvApply">Index the ticked volumes</button><button class="sm" data-act="drvRefresh">Look again</button>
-      <span class="small muted">${st.checked ? `Checked ${new Date(st.checked).toLocaleString()}` : ""}</span></div>
+      <span class="small muted">${st.checked ? `Checked ${fmtDateTime(st.checked)}` : ""}</span></div>
     ${exclField}
     <h3>Drives</h3><div class="list">${disks || '<div class="muted small">None found.</div>'}</div>
     ${st.pools.length ? `<h3>RAID and pools</h3><div class="list">${st.pools.map(poolRow).join("")}</div>` : ""}

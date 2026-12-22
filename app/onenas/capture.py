@@ -13,7 +13,7 @@ from datetime import datetime
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from . import activity, config, db, organize
+from . import accounts, activity, config, db, organize
 
 router = APIRouter()
 MAX_UPLOAD = 30 * 1024 * 1024
@@ -124,6 +124,10 @@ async def add_page(request: Request):
         try:
             import pillow_heif
             pillow_heif.register_heif_opener()
+            try:
+                import pillow_jxl  # noqa: F401  (JPEG XL)
+            except Exception:
+                pass
         except ImportError:
             pass
         im = ImageOps.exif_transpose(Image.open(io.BytesIO(body))).convert("RGB")
@@ -156,7 +160,9 @@ def save(request: Request, body: dict = Body(...)):
     pages = body.get("pages")
     if not isinstance(pages, list) or not pages or len(pages) > MAX_PAGES:
         raise HTTPException(400, f"Send 1 to {MAX_PAGES} pages")
-    color = bool(body.get("color"))
+    look = body.get("look") or ("color" if body.get("color") else "bw")
+    if look not in ("color", "gray", "bw"):
+        raise HTTPException(400, "look: color, gray or bw")
     done = []
     for p in pages:
         if not isinstance(p, dict):
@@ -169,11 +175,21 @@ def save(request: Request, body: dict = Body(...)):
         rot = int(p.get("rotate") or 0) % 360
         if rot in (90, 180, 270):
             flat = cv2.rotate(flat, {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}[rot])
-        if color:
+        if look == "color":
             done.append(Image.fromarray(cv2.cvtColor(flat, cv2.COLOR_BGR2RGB)))
+        elif look == "gray":
+            done.append(Image.fromarray(cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY)))
         else:
             done.append(Image.fromarray(clean(flat)).convert("L"))
-    folder = organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else "Scans"
+    # Scan's options: a folder of its own, or the inbox (where scans get filed like anything else)
+    asked = organize.safe_rel(str(body.get("folder") or "").strip("/"))
+    if asked:
+        accounts.check_path(asked + "/x")
+        folder = asked
+    elif body.get("review") is False and config.INBOX_FOLDER:
+        folder = "Scans"
+    else:
+        folder = organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else "Scans"
     if not folder:
         folder = "Scans"
     dest_dir = os.path.join(config.DATA_ROOT, folder)
@@ -196,4 +212,4 @@ def save(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         db.set_state(c, "scan_requested", "1")
     activity.log("move", f"Scanned {len(done)} page{'s' if len(done) != 1 else ''} into {rel}", request)
-    return {"path": rel, "pages": len(done), "inbox": bool(config.INBOX_FOLDER)}
+    return {"path": rel, "pages": len(done), "inbox": bool(config.INBOX_FOLDER) and folder == organize.safe_rel(config.INBOX_FOLDER)}

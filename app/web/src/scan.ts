@@ -1,10 +1,11 @@
 import type { ScanState } from "./state";
 import type { Actions } from "./types";
-import { $, $maybe, api, esc, guard, icon, need, toast } from "./dom";
+import { $, $maybe, api, esc, fmtDate, guard, icon, need, toast } from "./dom";
 import { S, view } from "./state";
+import { pref, scanName } from "./prefs";
 
 /** The scan in progress (one is started when there isn't one) */
-export const scanState = (): ScanState => S.scan ??= { pages: [], cur: -1, color: false };
+export const scanState = (): ScanState => S.scan ??= { pages: [], cur: -1, color: false, look: pref("scan.color"), name: scanName() };
 
 export async function viewScan() {
   scanState();
@@ -30,8 +31,8 @@ export function scanRender() {
     <div class="row wrap scanbtns"><button class="sm" data-act="scanRot">↻ Turn</button><button class="sm" data-act="scanDel">Remove page</button>
       <span class="right row"><button class="sm" data-act="scanCam">${icon("camera")} Add a page</button></span></div>
     <div class="scanstrip">${sc.pages.map((q, i) => `<button class="${i === sc.cur ? "on" : ""}" data-act="scanGo" data-i="${i}"><img src="/api/capture/page/${q.id}" alt="" style="transform:rotate(${q.rotate || 0}deg)"><span>${i + 1}</span></button>`).join("")}</div>
-    <div class="card scansave"><div class="grid2"><div class="field"><label>Name</label><input id="scanName" value="${esc(sc.name || "")}" placeholder="Scan ${new Date().toLocaleDateString()}"></div>
-      <div class="field"><label>Look</label><select id="scanColor"><option value="0" ${sc.color ? "" : "selected"}>Clean black and white (best for text)</option><option value="1" ${sc.color ? "selected" : ""}>Color, as photographed</option></select></div></div>
+    <div class="card scansave"><div class="grid2"><div class="field"><label>Name</label><input id="scanName" value="${esc(sc.name || "")}" placeholder="Scan ${fmtDate(Date.now())}"></div>
+      <div class="field"><label>Look</label><select id="scanColor">${[["bw", "Clean black and white (best for text)"], ["gray", "Grayscale"], ["color", "Color, as photographed"]].map(([v, l]) => `<option value="${v}" ${sc.look === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
       <div class="row"><span class="muted small">${sc.pages.length} page${sc.pages.length === 1 ? "" : "s"}</span><button class="primary right" data-act="scanSave">Save PDF</button></div></div>`;
   scanDrag();
 }
@@ -59,10 +60,22 @@ export async function scanUpload(files: File[]) {
     const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f });
     if (!r.ok) { let m = "Couldn't read that photo"; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } toast(m, 4000); continue; }
     const d = (await r.json()) as { id: string; width: number; height: number; corners: [number, number][]; found: boolean };
-    sc.pages.push({ id: d.id, w: d.width, h: d.height, corners: d.corners, found: d.found, rotate: 0 });
+    const whole: [number, number][] = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    sc.pages.push({ id: d.id, w: d.width, h: d.height, corners: pref("scan.enhance") ? d.corners : whole, found: pref("scan.enhance") ? d.found : true, rotate: 0 });
     sc.cur = sc.pages.length - 1;
   }
   scanRender();
+  if (!pref("scan.multipage") && sc.pages.length) await saveScan(null);     // Scan's options: save each photo right away
+}
+
+async function saveScan(el: HTMLInputElement | HTMLButtonElement | null) {
+  const sc = scanState(); if (el) { el.disabled = true; el.textContent = "Saving…"; }
+  try {
+    const r = await api<{ pages: number; path: string; inbox: boolean }>("/api/capture/save", { method: "POST", body: { pages: sc.pages.map(p => ({ id: p.id, corners: p.corners, rotate: p.rotate || 0 })),
+      name: ($maybe<HTMLInputElement>("#scanName")?.value ?? sc.name ?? "").trim(), look: $maybe<HTMLSelectElement>("#scanColor")?.value ?? sc.look,
+      folder: pref("scan.folder") || undefined, review: pref("scan.review") } });
+    S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000); viewScan();
+  } finally { if (el?.isConnected) { el.disabled = false; el.textContent = "Save PDF"; } }
 }
 
 // What this page's buttons and links do (see events.ts)
@@ -72,12 +85,5 @@ export const actions = {
   scanGo: el => { scanState().cur = Number(el.dataset.i); scanRender(); },
   scanRot: () => { const p = scanState().pages[scanState().cur]; p.rotate = ((p.rotate || 0) + 90) % 360; toast(`Turned to ${p.rotate}°`, 1200); scanRender(); },
   scanDel: () => { scanState().pages.splice(scanState().cur, 1); scanState().cur = Math.min(scanState().cur, scanState().pages.length - 1); scanRender(); },
-  scanSave: el => guard(async () => {
-    const sc = scanState(); el.disabled = true; el.textContent = "Saving…";
-    try {
-      const r = await api<{ pages: number; path: string; inbox: boolean }>("/api/capture/save", { method: "POST", body: { pages: sc.pages.map(p => ({ id: p.id, corners: p.corners, rotate: p.rotate || 0 })),
-        name: $<HTMLInputElement>("#scanName").value.trim(), color: $<HTMLInputElement>("#scanColor").value === "1" } });
-      S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000); viewScan();
-    } finally { if (el.isConnected) { el.disabled = false; el.textContent = "Save PDF"; } }
-  }),
+  scanSave: el => guard(() => saveScan(el)),
 } satisfies Actions;

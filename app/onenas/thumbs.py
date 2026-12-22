@@ -16,13 +16,17 @@ SIZE = 400
 LARGE = 1600            # for the preview panel
 MAX_SOURCE_BYTES = 400 * 1024 * 1024      # big RAW files (100+ MP) are fine: only the preview is read
 
-PIL_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif"}
+PIL_EXT = config.PIL_IMAGE_EXT
 
 try:
     from PIL import Image, ImageOps
     try:
         from pillow_heif import register_heif_opener
         register_heif_opener()
+        try:
+            import pillow_jxl  # noqa: F401  (JPEG XL)
+        except Exception:
+            pass
     except Exception:  # HEIC support is optional
         pass
 except Exception:  # Pillow missing: no image thumbnails
@@ -64,7 +68,8 @@ def immich_video_frame(asset_id):
 
 def _cache_path(item, size=SIZE):
     stamp = int(item["mtime"].timestamp()) if item.get("mtime") else 0
-    ver = f"-{VIDEO_THUMB_VERSION}" if (item.get("ext") or "").lower() in formats.VIDEO_EXT else ""
+    e = (item.get("ext") or "").lower()
+    ver = f"-{VIDEO_THUMB_VERSION}" if e in formats.VIDEO_EXT else f"-d{DOC_THUMB_VERSION}" if e in DOC_TEXT_EXT else ""
     os.makedirs(CACHE_DIR, exist_ok=True)
     return os.path.join(CACHE_DIR, f"{item['id']}-{stamp}{ver}{'' if size == SIZE else f'-{size}'}.jpg")
 
@@ -75,19 +80,31 @@ TEXT_EXT = {".txt", ".md", ".markdown", ".log", ".csv", ".tsv", ".json", ".yaml"
             ".htm", ".xml", ".sql", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php",
             ".swift", ".kt", ".ps1", ".bat", ".srt", ".vtt", ".tex", ".r", ".lua", ".pl", ".env", ".properties"}
 # Documents that may hold their own preview picture; else their text, drawn as a page
-DOC_TEXT_EXT = {".doc", ".docx", ".odt", ".rtf", ".pages", ".xls", ".xlsx", ".xlsm", ".ods", ".numbers",
-                ".ppt", ".pptx", ".odp", ".key", ".eml", ".msg", ".epub", ".mobi"}
+DOC_TEXT_EXT = {".doc", ".docx", ".docm", ".dotx", ".odt", ".rtf", ".pages", ".xls", ".xlsx", ".xlsm", ".xltx", ".ods", ".numbers",
+                ".ppt", ".pptx", ".pptm", ".potx", ".pps", ".ppsx", ".odp", ".key", ".odg", ".vsd", ".vsdx", ".pub", ".wpd",
+                ".eml", ".msg", ".epub", ".mobi"}
+# Office documents LibreOffice draws (its first page), when they don't carry their own preview
+OFFICE_RENDER_EXT = {".doc", ".docx", ".docm", ".dotx", ".odt", ".rtf", ".xls", ".xlsx", ".xlsm", ".xltx", ".ods", ".ppt", ".pptx",
+                     ".pptm", ".potx", ".pps", ".ppsx", ".odp", ".odg", ".vsd", ".vsdx", ".pub", ".wpd"}
+# Zip-based documents that may hold their own preview picture
+PACKAGE_EXT = {".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".potx", ".ppsx", ".odt", ".ods", ".odp", ".odg",
+               ".pages", ".numbers", ".key", ".vsdx"}
+FONT_EXT = {".ttf", ".otf", ".woff", ".ttc"}
+COMIC_EXT = {".cbz"}
+EPS_EXT = {".eps", ".ps"}
+DOC_THUMB_VERSION = 2      # 0.17: real first pages (older ones were the words, drawn as a page)
+_office_lock = threading.Lock()
 NONE_FOR = 6 * 3600        # a failed thumbnail is tried again after this long
 
 
 def can_thumb(item):
     ext = item.get("ext") or ""
     return (ext in PIL_EXT or ext == ".pdf" or ext in config.RAW_EXT
-            or ext in formats.THUMB_EXT or ext in TEXT_EXT or ext in DOC_TEXT_EXT)
+            or ext in formats.THUMB_EXT or ext in TEXT_EXT or ext in DOC_TEXT_EXT or ext in FONT_EXT or ext in COMIC_EXT or ext in EPS_EXT)
 
 
 def thumb_exts():
-    return sorted(PIL_EXT | {".pdf"} | config.RAW_EXT | formats.THUMB_EXT | TEXT_EXT | DOC_TEXT_EXT)
+    return sorted(PIL_EXT | {".pdf"} | config.RAW_EXT | formats.THUMB_EXT | TEXT_EXT | DOC_TEXT_EXT | FONT_EXT | COMIC_EXT | EPS_EXT)
 
 
 def _save(im, out, size):
@@ -139,6 +156,85 @@ def _pdf(src, out, size=SIZE):
             return
         errors.append(f"ghostscript: {r.stderr.decode(errors='replace').strip()[:200] or r.returncode}")
     raise RuntimeError("; ".join(errors))
+
+
+def office_page(src, size=SIZE):
+    """The first page of an office document, drawn by LibreOffice (one at a time: it's heavy)."""
+    import shutil
+    import subprocess
+    import tempfile
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return None
+    with _office_lock, tempfile.TemporaryDirectory() as td:
+        profile = os.path.join(td, "profile")
+        try:
+            subprocess.run([soffice, f"-env:UserInstallation=file://{profile}", "--headless", "--norestore", "--convert-to", "pdf",
+                            "--outdir", td, src], capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        pdf = os.path.join(td, os.path.splitext(os.path.basename(src))[0] + ".pdf")
+        if not os.path.isfile(pdf):
+            return None
+        try:
+            subprocess.run(["pdftoppm", "-jpeg", "-r", "72", "-scale-to", str(max(size * 2, 600)), "-f", "1", "-l", "1", pdf, os.path.join(td, "p")],
+                           capture_output=True, timeout=60, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        pages = sorted(f for f in os.listdir(td) if f.startswith("p") and f.endswith(".jpg"))
+        if not pages:
+            return None
+        im = Image.open(os.path.join(td, pages[0]))
+        im.load()
+        return im
+
+
+def font_sample(src):
+    """A type sample: the font's name and a line of text in it."""
+    from PIL import ImageDraw, ImageFont
+    W, H = 400, 400
+    im = Image.new("RGB", (W, H), (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    big, small = ImageFont.truetype(src, 96), ImageFont.truetype(src, 30)
+    name = " ".join(x for x in big.getname() if x)[:30]
+    d.text((24, 40), "Aa", fill=(24, 24, 27), font=big)
+    d.text((24, 180), "Quick brown fox", fill=(40, 40, 44), font=small)
+    d.text((24, 225), "0123456789 &?!", fill=(40, 40, 44), font=small)
+    try:
+        label = ImageFont.load_default(size=16)
+    except TypeError:
+        label = ImageFont.load_default()
+    d.text((24, H - 40), name, fill=(110, 110, 118), font=label)
+    d.rectangle([0, 0, W - 1, H - 1], outline=(228, 228, 225))
+    return im
+
+
+def comic_cover(src):
+    """The first page of a comic book archive (.cbz)."""
+    import io
+    import zipfile
+    with zipfile.ZipFile(src) as z:
+        names = sorted(n for n in z.namelist() if os.path.splitext(n)[1].lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif")
+                       and not n.startswith("__MACOSX"))
+        for n in names[:3]:
+            info = z.getinfo(n)
+            if info.file_size > 64 * 1024 * 1024:
+                continue
+            im = Image.open(io.BytesIO(z.read(n)))
+            im.load()
+            return im
+    return None
+
+
+def _eps(src, out, size=SIZE):
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        png = os.path.join(td, "p.png")
+        subprocess.run(["gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dEPSCrop", "-sDEVICE=png16m", "-r96", "-dFirstPage=1", "-dLastPage=1",
+                        f"-sOutputFile={png}", src], capture_output=True, timeout=60, check=True)
+        with Image.open(png) as im:
+            _save(_flat(im), out, size)
 
 
 def _text_page(text, size=SIZE, title=""):
@@ -236,8 +332,18 @@ def get(item, size=SIZE):
                 _failed(out, "empty or not text"); return None
             _save(_text_page(text, size), tmp, size)
         elif ext in DOC_TEXT_EXT:
-            # its own preview picture if it has one, else the words OneNAS read from it
-            im = formats.thumbnail(src, ext, size) if ext in formats.THUMB_EXT else None
+            # its own preview picture if it has one, else its first page drawn by LibreOffice, else
+            # the words OneNAS read from it
+            im = None
+            if ext in PACKAGE_EXT:
+                try:
+                    im = formats.package_preview(src, ext)
+                except Exception:
+                    im = None
+            if im is None and ext in formats.THUMB_EXT and ext not in PACKAGE_EXT:
+                im = formats.thumbnail(src, ext, size)
+            if im is None and ext in OFFICE_RENDER_EXT:
+                im = office_page(src, size)
             if im is None:
                 text = (item.get("text") or "").strip()
                 if not text:
@@ -246,6 +352,15 @@ def get(item, size=SIZE):
             _save(_flat(im), tmp, size)
         elif item["ext"] in config.RAW_EXT:
             _raw(src, tmp, size)
+        elif ext in FONT_EXT:
+            _save(font_sample(src), tmp, size)
+        elif ext in COMIC_EXT:
+            im = comic_cover(src)
+            if im is None:
+                _failed(out, "no pictures inside"); return None
+            _save(_flat(im), tmp, size)
+        elif ext in EPS_EXT:
+            _eps(src, tmp, size)
         elif item["ext"] in formats.THUMB_EXT:
             im = formats.thumbnail(src, item["ext"], size)
             if im is None:

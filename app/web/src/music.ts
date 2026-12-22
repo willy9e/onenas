@@ -4,6 +4,7 @@ import { $, $$, $maybe, api, esc, guard, icon, need, toast } from "./dom";
 import { A } from "./events";
 import { refreshPending } from "./main";
 import { render } from "./router";
+import { pref } from "./prefs";
 import { S, view } from "./state";
 
 export const MU_TABS: [tab: string, label: string][] = [["albums", "Albums"], ["recent", "Recently added"], ["artists", "Artists"], ["songs", "Songs"], ["playlists", "Playlists"]];
@@ -29,7 +30,7 @@ export function continueHTML(c: Item[]) {
 export const coverHTML = (id: number | null | undefined, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>` : `<span class="mucover ${cls}">${icon("music")}</span>`;
 
 export async function viewMusic(params: Params) {
-  const tab = params.tab || "albums", q = params.q || "", artist = params.artist, album = params.album;
+  const tab = params.tab || ({ tracks: "songs" } as Record<string, string>)[pref("music.tab")] || pref("music.tab"), q = params.q || "", artist = params.artist, album = params.album;
   const head = (n: string) => `<div class="toolbar"><h2 style="margin:0">Music</h2>${n}
       <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" aria-label="Search music" style="max-width:260px">
       <button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button></div>`;
@@ -114,7 +115,7 @@ export function playQueue(list: Item[], i: number) {
     a0.addEventListener("loadedmetadata", () => {
       const p = S.player; if (!p || !p.cur) return;
       p.long = isLong(p.cur, a0.duration);
-      if (p.long && p.resumeAt == null) api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
+      if (p.long && p.resumeAt == null && pref("music.resume")) api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
       else if (p.resumeAt) a0.currentTime = p.resumeAt;
       p.resumeAt = null;
     });
