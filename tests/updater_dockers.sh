@@ -12,7 +12,7 @@ cat > "$T/do.sh" <<'IN'
 set -eu
 cd /t; for _ in $(seq 1 40); do docker info >/dev/null 2>&1 && break; sleep 1; done
 docker version --format 'tools {{.Client.Version}} with Docker {{.Server.Version}}'
-docker compose up -d --build -q 2>&1 | tail -2
+docker compose up -d --build > up.log 2>&1 || { cat up.log; exit 1; }
 a=$(docker compose ps -q web); [ "$(docker compose exec -T web cat /made)" = 0 ]
 docker inspect -f '{{.Config.Image}}={{.Image}}' "$a"; docker stats --no-stream --format '{{json .}}' | grep -q CPUPerc
 docker image inspect "$(docker inspect -f '{{.Image}}' "$a")" --format '{{json .RepoTags}}'
