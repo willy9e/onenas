@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.19.0 - 2026-12-22
+
 ### New
 - Tasks (System → Tasks): what OneNAS is doing right now and the file it's at, what's waiting, why
   and roughly how long is left, what finished lately, and the CPU and memory OneNAS uses, by part.
