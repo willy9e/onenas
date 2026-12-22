@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.20.0 - 2026-12-22
+
 ### New
 - Library: movies, TV shows, books and audiobooks from the folders you already have (named Movies, TV
   Shows, Books or Audiobooks, or ones you choose in Settings → Rules → Library). Posters and details
