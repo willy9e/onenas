@@ -109,6 +109,20 @@ def workers() -> Result:
     return fail(text, fix, "#/apps") if bad else warn(text, fix, "#/apps")
 
 
+def system() -> Result:
+    """ffmpeg, LibreOffice and the rest, refreshed about monthly (updates.system_info)."""
+    s = updates.system_info()
+    if s["state"] == "failed":
+        return warn(f"The last refresh of the system tools didn't work. {s['message']}", "Try it again in Settings → Updates. The log is in state/system-refresh.log on the NAS.", "#/settings/updates")
+    if not s["auto"]:
+        return off("The monthly refresh is off, so tools like ffmpeg and LibreOffice don't get security fixes.", "Turn it on in Settings → Updates.", "#/settings/updates")
+    if not s["done"]:
+        return ok("The first monthly refresh of the system tools runs tonight.")
+    days = (datetime.now(timezone.utc) - datetime.fromisoformat(s["done"])).days
+    text = f"System tools (ffmpeg, LibreOffice…) refreshed {'today' if days < 1 else f'{days} day' + ('s' if days != 1 else '') + ' ago'}."
+    return ok(text) if days < 45 else warn(text, "It should happen about monthly. Press Refresh now.", "#/settings/updates")
+
+
 def reading() -> Result:
     """Tika reads documents; LibreOffice draws thumbnails of Office files."""
     try:
@@ -354,6 +368,7 @@ CHECKS: dict[str, tuple[str, str, Callable[[], Result]]] = {
     "files": ("Your files", "folder", files),
     "database": ("Database", "status", database),
     "workers": ("Background services", "tasks", workers),
+    "system": ("System tools", "box", system),
     "reading": ("Reading documents", "file", reading),
     "drives": ("Drives", "drive", drives),
     "backup": ("Backups", "shield", backup),

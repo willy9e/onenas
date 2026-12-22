@@ -1,6 +1,8 @@
 # The Docker project and its folder inside APPDATA are both called onenas (ONENAS_FOLDER in .env).
 name: ${COMPOSE_PROJECT_NAME:-onenas}
 
+# SYSTEM_DATE (.env, set by the updater): changes when the system tools inside the images (ffmpeg,
+# LibreOffice, Ghostscript…) should be fetched again, about once a month. See updater/updater.sh.
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -36,7 +38,7 @@ services:
       JAVA_TOOL_OPTIONS: "-Xms64m -Xmx${TIKA_MEMORY:-1g} -XX:+UseSerialGC"
 
   worker:
-    build: ./app
+    build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     command: ["python", "-m", "onenas.worker"]
     restart: unless-stopped
     # Root by default so every file can be read. Set PUID/PGID in .env to run as the share's owner.
@@ -64,7 +66,7 @@ services:
       tika: { condition: service_started }
 
   web:
-    build: ./app
+    build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     restart: unless-stopped
     user: "${PUID:-0}:${PGID:-0}"
     env_file: .env
@@ -99,7 +101,7 @@ services:
     # Inbox folder, email import and searchable PDFs. The only background process that writes
     # to your files: it saves attachments into the inbox, swaps scans for searchable PDFs (the
     # original goes to _originals/), and files inbox items if you turned on auto-filing.
-    build: ./app
+    build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     command: ["python", "-m", "onenas.intake"]
     restart: unless-stopped
     user: "${PUID:-0}:${PGID:-0}"
@@ -115,12 +117,14 @@ services:
   updater:
     # Installs updates you approve in Settings > Updates. It has the Docker socket so it can
     # rebuild the web and worker containers; it only acts on requests from the web UI.
-    build: ./updater
+    build: { context: ./updater, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     restart: unless-stopped
     environment:
       # Where updates may come from (the web page can't change this)
       UPDATE_REPO: ${UPDATE_REPO:-willy9e/onenas}
       UPDATE_BRANCH: ${UPDATE_BRANCH:-main}
+      # The monthly refresh of the system tools waits for the night
+      TZ: ${TZ:-UTC}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}:/app
@@ -130,7 +134,7 @@ services:
     # Drive health: smartctl reads each drive's SMART data once an hour for Status, Home and
     # alerts. Privileged only so smartctl can reach the disks; it has no network at all.
     # DRIVE_HEALTH=off in .env turns it off.
-    build: ./health
+    build: { context: ./health, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     restart: unless-stopped
     privileged: true
     # Sees the NAS's own process list only to read what's mounted where (/proc/1/mountinfo), for

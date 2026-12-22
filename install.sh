@@ -93,6 +93,7 @@ echo "Version: $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$DIR/app/onenas/__init
 # ---------------------------------------------------------------- settings
 if [ ! -f "$ENVF" ]; then
   cp "$DIR/.env.example" "$ENVF"
+  mkdir -p "$DIR/state"; date -u +%s > "$DIR/state/system-refreshed"      # built fresh today: the monthly refresh counts from here
   setkv DB_PASSWORD "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$ENVF"   # only on first install
 fi
 chmod 600 "$ENVF"

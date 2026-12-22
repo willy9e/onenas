@@ -114,8 +114,12 @@ jobs:
         run: docker build -t onenas-updater:ci updater
       - name: Build the drive health image
         run: docker build -t onenas-health:ci health
-      - name: An update refreshes the database and the updater (real Docker)
-        run: timeout 900 bash tests/update_smoke.sh
+      - name: The image's own test of its programs (what the monthly refresh runs before switching)
+        run: docker run --rm -e DATABASE_URL=postgresql://x onenas:ci python -m onenas.imagecheck
+      - name: The updater works with older Dockers too
+        run: timeout 900 bash tests/updater_dockers.sh onenas-updater:ci 20.10 24 27 29
+      - name: Updates and the monthly refresh, for real (Docker)
+        run: timeout 2400 bash tests/update_smoke.sh
       - name: Images in docker-compose.yml exist
         run: |
           for img in $(sed -n 's/^ *image: *//p' docker-compose.yml); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done

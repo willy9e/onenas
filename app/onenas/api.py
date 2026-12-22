@@ -186,6 +186,7 @@ ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
     ("DELETE", r"^/api/rules/(\d+)$", "settings", "Deleted a filing rule (#{0})"),
     ("POST", r"^/api/suggestions/(\d+)/rule$", "settings", "Made a filing rule from Review"),
     ("POST", r"^/api/updates/apply$", "system", "Started an update"),
+    ("POST", r"^/api/updates/system$", "system", "Changed or started the system tools' refresh"),
     ("POST", r"^/api/backups/run$", "system", "Started a backup"),
     ("POST", r"^/api/backups/verify$", "system", "Started a restore check"),
     ("POST", r"^/api/music/organize$", "system", "Looked for where music belongs"),

@@ -19,6 +19,7 @@ export interface ActivityState { kind: string; q: string; offset: number; d?: { 
 /** /api/updates (and /api/updates/check, which adds `check`) */
 export interface UpdateState {
   current?: string; latest?: string; available?: boolean; notes?: string; checked?: string | null; error?: string;
+  system?: { auto: boolean; done: string | null; state: string | null; message: string; at: string | null };
   updater_online?: boolean; log?: string; repo?: string; branch?: string; auto_check?: string; deployed?: string;
   status?: { state?: string; message?: string; tag?: string } | null;
   check?: { ok: boolean; message?: string; latest?: string } | null;

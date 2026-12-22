@@ -15,7 +15,7 @@ import { loadMove, moveHTML } from "./movein";
 import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
 import { offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
-import { pollUpdate, updatesHTML } from "./updates";
+import { pollUpdate, updatesHTML, watchSystem } from "./updates";
 import { drivesHTML, loadStorage } from "./storage";
 import { loadTarget, lockSensitiveHTML, menuHTML, pagesWrapHTML, wireDrag } from "./menu-settings";
 import { pagesHTML, sectionHTML } from "./prefs";
@@ -105,6 +105,7 @@ export async function viewSettings(params: Params, rest?: string) {
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
   if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate();
+  if (S.step === "updates") watchSystem();
 }
 
 // Settings: one page per group, its sections one under another, saved together
@@ -152,7 +153,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   else if (jump) { const sec = $(`#ws-${jump}`); if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30); }
   if (parts.includes("ai") && V("ollama_url")) A.testOllama();
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
-    if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); }
+    if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
 }
 
 export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", kt: "immich_api_key", label: string, help: string, port: number) {

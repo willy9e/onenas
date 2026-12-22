@@ -15,7 +15,9 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 # their thumbnails; the Liberation, Carlito and Caladea fonts stand in for Arial, Times, Calibri and
 # Cambria so those pages look right.
 # Add tesseract-ocr-<lang> packages here for languages besides English.
-RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils \
+# SYSTEM changes about once a month (docker-compose.yml), so everything from here on is fetched anew.
+ARG SYSTEM=0
+RUN echo "System tools as of $SYSTEM" && apt-get update && apt-get install -y --no-install-recommends poppler-utils \
         tesseract-ocr tesseract-ocr-eng ghostscript pngquant \
         ffmpeg librsvg2-bin rclone tzdata \
         libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui libreoffice-draw-nogui \
