@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.21.1 - 2026-12-22
+
 ### Changed
 - Faster: files open and download more than twice as quickly over a fast network, thumbnails take
   about a quarter less work each, and pages over a VPN start loading their data sooner.
