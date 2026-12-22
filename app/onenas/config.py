@@ -217,6 +217,17 @@ PUSHOVER_USER = env("PUSHOVER_USER", "")
 HOMES_FOLDER = (env("HOMES_FOLDER", "Users") or "Users").strip().strip("/")
 # Warn when this many files change or vanish within an hour (ransomware, a bad sync); 0 turns it off
 MASS_CHANGE = int(env("MASS_CHANGE", "200") or 200)
+# ...and stop the off-site copy and clean-ups until you say the changes were yours (changes.py)
+HOLD_ON_CHANGE = env("HOLD_ON_CHANGE", "true").lower() != "false"
+# Search photos by what's in them (pictures.py). Turned on from Photos, which downloads its model.
+PICTURE_SEARCH = env("PICTURE_SEARCH", "false").lower() == "true"
+# The Library: movies, TV, books and audiobooks (library.py). Blank folders: found by their names.
+LIBRARY_MENU = env("LIBRARY_MENU", "true").lower() == "true"
+MOVIE_FOLDERS: list[str] = []
+TV_FOLDERS: list[str] = []
+BOOK_FOLDERS: list[str] = []
+AUDIOBOOK_FOLDERS: list[str] = []
+TMDB_KEY = env("TMDB_KEY", "")         # optional, free: posters and descriptions from themoviedb.org
 RECORDINGS_FOLDER = env("RECORDINGS_FOLDER", "Audio/Recordings")
 
 # ---- analytics
@@ -400,6 +411,14 @@ SETTINGS = {
     "pushover_token": ("PUSHOVER_TOKEN", lambda v: _plain(v, 64), True),
     "pushover_user": ("PUSHOVER_USER", lambda v: _plain(v, 64), True),
     "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:80] if ".." not in str(v) else _bad(), False),
+    "hold_on_change": ("HOLD_ON_CHANGE", _bool, False),
+    "picture_search": ("PICTURE_SEARCH", _bool, False),
+    "library_menu": ("LIBRARY_MENU", _bool, False),
+    "movie_folders": ("MOVIE_FOLDERS", _folders, False),
+    "tv_folders": ("TV_FOLDERS", _folders, False),
+    "book_folders": ("BOOK_FOLDERS", _folders, False),
+    "audiobook_folders": ("AUDIOBOOK_FOLDERS", _folders, False),
+    "tmdb_key": ("TMDB_KEY", lambda v: _plain(v, 400), True),
     "mass_change": ("MASS_CHANGE", lambda v: min(100000, max(0, int(v if v not in (None, "") else 200))), False),
     "music_folder": ("MUSIC_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Music")[:200], False),
     "recordings_folder": ("RECORDINGS_FOLDER", lambda v: (str(v or "").strip().strip("/") or "Audio/Recordings")[:200], False),

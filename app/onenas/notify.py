@@ -193,6 +193,8 @@ def alerts(conn):
     if "due" in ev:
         from . import expiry
         out += expiry.alerts(conn)
+        from . import automations
+        out += automations.alerts(conn)
     out += watch_alerts(conn)
     from . import prefs
     if prefs.owner_prefs(conn)["apps.alerts"]:

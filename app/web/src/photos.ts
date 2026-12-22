@@ -1,6 +1,6 @@
-import type { Actions, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch } from "./types";
-import { $, api, errText, esc, fmtBytes, fmtDateTime, icon, isPhone, ls } from "./dom";
-import { go, renderNav } from "./router";
+import type { Actions, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch, PictureHits, PictureState } from "./types";
+import { $, $maybe, api, errText, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, ls } from "./dom";
+import { go, meRole, render, renderNav } from "./router";
 import { S, view } from "./state";
 import { pref } from "./prefs";
 
@@ -15,12 +15,20 @@ export async function viewPhotos(params: Params) {
   const q = params.q || "";
   const seg = together ? `<div class="segl">${[["", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, l]) =>
     `<a href="#/photos${k || q ? "?" + new URLSearchParams({ ...(k ? { kind: k } : {}), ...(q ? { q } : {}) }) : ""}" class="${kind === k ? "on" : ""}">${l}</a>`).join("")}</div>` : "";
-  view().innerHTML = `<div class="row wrap toolbar" style="margin-bottom:12px;gap:10px">${nas ? `<span class="muted small">Photos and videos in the NAS's folders</span>` : `<form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="Search ${what}: beach, birthday, a person's name…" value="${esc(q)}"><button class="primary">Search</button></form>`}${seg}
+  view().innerHTML = `<div class="row wrap toolbar" style="margin-bottom:12px;gap:10px">${nas && !S.cfg.pictures ? `<span class="muted small">Photos and videos in the NAS's folders</span>` : `<form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="${nas ? `Describe ${what}: dog on the beach, red car at night…` : `Search ${what}: beach, birthday, a person's name…`}" value="${esc(q)}"><button class="primary">Search</button></form>`}${seg}
     ${q ? `<a href="#/${base}${together && kind ? "?kind=" + kind : ""}" class="small">Back to timeline</a>` : ""}
     <label class="psize small muted" title="Thumbnail size">${icon("grid")}<input type="range" min="70" max="340" step="10" value="${tileSize()}" data-act="ptile" aria-label="Thumbnail size"></label></div><div id="pbody"></div><div id="psent" style="height:40px"></div>`;
   applyTileSize();
-  if (nas) return nasTimeline(kind, what);
-  $("#pform").onsubmit = e => { e.preventDefault(); const v = String(new FormData(e.target as HTMLFormElement).get("q") ?? "").trim(); go(base, { ...(together && kind ? { kind } : {}), ...(v ? { q: v } : {}) }); };
+  const pf = $maybe("#pform");
+  if (nas && meRole() === "owner") pictureNote();
+  if (nas && !q && !pf) return nasTimeline(kind, what);
+  if (pf) pf.onsubmit = e => { e.preventDefault(); const v = String(new FormData(e.target as HTMLFormElement).get("q") ?? "").trim(); go(base, { ...(together && kind ? { kind } : {}), ...(v ? { q: v } : {}) }); };
+  if (nas) {
+    if (!q) return nasTimeline(kind, what);
+    const r = await api<PictureHits>(`/api/pictures/search?limit=200&kind=${kind}&q=${encodeURIComponent(q)}`);
+    $("#pbody").innerHTML = r.items.length ? `<div class="pgrid">${r.items.map(nasTile).join("")}</div>` : `<div class="empty">No ${what} look like that. Try simpler words, like the main thing in the picture.</div>`;
+    return;
+  }
   S.photoList = [];
   const k = kind ? "&kind=" + kind : "";
   if (q) {
@@ -76,6 +84,21 @@ export function groupLabel(taken: string | null | undefined) {
 const blurred = (sens: boolean | null | undefined) => !!sens && pref("photos.sensitive") === "blur";
 
 /** Photos without Immich: the NAS's own photo and video files, newest first */
+/** A photo or video on the NAS, in a grid */
+export const nasTile = (a: { id: number; name: string; kind: string | null; sensitive?: boolean | null }) => `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${blurred(a.sensitive) ? " sens" : ""}" aria-label="${esc(a.name)}">
+        <img loading="lazy" decoding="async" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`;
+
+/** Turning on search by what's in the picture, and how far it's got */
+async function pictureNote() {
+  const d = await api<PictureState>("/api/pictures").catch(() => null), b = $maybe("#pbody"); if (!d || !b) return;
+  $maybe("#picnote")?.remove();
+  const html = d.downloading ? `${icon("spin")} Downloading the part that recognizes pictures… ${d.percent ?? 0}%` : !d.on || !d.ready ? `<span class="grow">${d.error ? `<span class="err">${esc(d.error)}</span> ` : ""}Search your photos by what's in them, like “dog on the beach”. It runs on the NAS; no photo leaves it.</span><button class="sm primary" data-act="picOn">Turn on (${fmtBytes(d.bytes)} download)</button><button class="x" data-act="picNo" aria-label="Not now">${icon("x")}</button>`
+    : d.left ? `${icon("spin")} Learning what's in your photos: ${d.left.toLocaleString()} to go. Search finds the ones done so far.` : "";
+  if (!html || ((!d.on || !d.ready) && !d.downloading && ls("picno") === "1")) return;
+  b.insertAdjacentHTML("beforebegin", `<div class="note small row" id="picnote">${html}</div>`);
+  if (d.downloading) setTimeout(async () => { if ($maybe("#picnote")) { await pictureNote(); const n = await api<PictureState>("/api/pictures").catch(() => null); if (n?.on && n.ready) { S.cfg.pictures = true; render(); } } }, 2500);
+}
+
 async function nasTimeline(kind: string, what: string) {
   let page = 1, last = "", loading = false, done = false, grid: HTMLElement | null = null;
   const body = $("#pbody");
@@ -86,8 +109,7 @@ async function nasTimeline(kind: string, what: string) {
     for (const a of r.items) {
       const m = groupLabel(a.taken);
       if (m !== last || !grid) { body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`); grid = body.lastElementChild as HTMLElement; last = m; }
-      grid.insertAdjacentHTML("beforeend", `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${blurred(a.sensitive) ? " sens" : ""}" aria-label="${esc(a.name)}">
-        <img loading="lazy" decoding="async" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`);
+      grid.insertAdjacentHTML("beforeend", nasTile(a));
     }
     if (page === 1 && !r.items.length) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
     if (r.next) page = r.next; else done = true;
@@ -319,6 +341,8 @@ export function lightbox(id: string) {
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  picOn: () => guard(async () => { await api("/api/pictures/setup", { method: "POST" }); await pictureNote(); }),
+  picNo: () => { ls("picno", "1"); $maybe("#picnote")?.remove(); },
   lightbox: el => lightbox(el.dataset.id ?? ""),
   mapPhoto: el => { const id = el.dataset.id ?? ""; S.photoList = [{ id, url: `${S.cfg.immich_url}/photos/${id}` }]; lightbox(id); },
 } satisfies Actions;

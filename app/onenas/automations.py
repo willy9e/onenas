@@ -1,0 +1,327 @@
+"""Automations: when a file arrives that matches, do these things. And reminders about a file.
+
+A filing rule (rules.py) decides where the AI should put something. An automation acts by itself:
+it can move the file, set its category and tags, remind you some days before it ends (a lease, a
+policy), and send you an alert. It looks at each new file once, after its text has been read; it
+doesn't need the AI unless it asks for a category. Moves are in History and can be undone.
+
+The intake container does the work (the only background one that may write to your files).
+"""
+from __future__ import annotations
+
+import logging
+import re
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+import psycopg
+from fastapi import APIRouter, Body, HTTPException, Request
+from psycopg.types.json import Jsonb
+
+from . import accounts, activity, config, db, organize, rules
+
+log = logging.getLogger("onenas.automations")
+router = APIRouter()
+BATCH = 200
+EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------- what one looks like
+def _clean(body: dict[str, Any]) -> tuple[str, bool, dict[str, Any], dict[str, Any]]:
+    m, a = body.get("match") or {}, body.get("actions") or {}
+    match = {"field": m.get("field") or "any", "match_type": m.get("match_type") or "contains", "pattern": str(m.get("pattern") or "").strip(),
+             "folder": organize.safe_rel(str(m.get("folder") or "").strip("/")) or "", "category": m.get("category") or ""}
+    if match["pattern"]:
+        try:
+            rules.validate(match)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    if not (match["pattern"] or match["folder"] or match["category"]):
+        raise HTTPException(400, "Say which files it's for: words to look for, a folder, or a category")
+    folder = str(a.get("folder") or "").strip().strip("/")
+    act: dict[str, Any] = {}
+    if folder:
+        if not organize.safe_rel(folder.replace("{year}", "2000").replace("{month}", "01")):
+            raise HTTPException(400, "The folder must be inside OneNAS")
+        act.update(folder=folder, review=bool(a.get("review")))
+    for cat in (match["category"], a.get("category")):
+        if cat and cat not in config.CATEGORIES:
+            raise HTTPException(400, "unknown category")
+    if a.get("category"):
+        act["category"] = a["category"]
+    tags = [str(t).strip().lower()[:40] for t in a.get("add_tags") or [] if str(t).strip()][:12]
+    if tags:
+        act["add_tags"] = tags
+    for k in ("remind_before", "remind_after"):
+        if a.get(k) not in (None, ""):
+            try:
+                act[k] = max(0, min(3650, int(a[k])))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Reminder days must be a number")
+    if a.get("notify"):
+        act["notify"] = True
+    if not act:
+        raise HTTPException(400, "Pick at least one thing to do")
+    if a.get("note"):
+        act["note"] = str(a["note"]).strip()[:200]
+    return (str(body.get("name") or "").strip() or "Automation")[:100], body.get("enabled", True) is not False, match, act
+
+
+def matches(match: dict[str, Any], item: dict[str, Any]) -> bool:
+    if match.get("folder") and not item["path"].startswith(match["folder"] + "/"):
+        return False
+    if match.get("category") and item.get("category") != match["category"]:
+        return False
+    if not match.get("pattern"):
+        return True
+    try:
+        return rules.matches(match, item)
+    except re.error:
+        return False
+
+
+def _where(match: dict[str, Any]) -> tuple[str, list[Any]]:
+    w, p = ["true"], []
+    if match.get("pattern"):
+        q, qp = rules.sql_where(match)
+        w.append(q)
+        p += qp
+    if match.get("folder"):
+        w.append("path LIKE %s")
+        p.append(match["folder"].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%")
+    if match.get("category"):
+        w.append("category = %s")
+        p.append(match["category"])
+    return " AND ".join(w), p
+
+
+# ---------------------------------------------------------------- doing it (the intake container)
+def next_batch(conn) -> int:
+    done = 0
+    for a in conn.execute("SELECT * FROM automations WHERE enabled ORDER BY id").fetchall():
+        # a category comes from the AI, so one that asks for it waits until the file is tagged
+        ready = ("done", "error") if a["match"].get("category") else ("done", "error", "extracted")
+        rows = conn.execute("""SELECT i.id, i.path, i.name, i.ext, i.kind, i.category, i.tags, i.title, i.doc_date, i.expires, i.status, i.added_at,
+                                      left(i.text_content, 200000) AS text_content
+                               FROM items i WHERE i.added_at >= %s AND i.status = ANY(%s)
+                                 AND NOT EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = %s AND r.item_id = i.id)
+                               ORDER BY i.id LIMIT %s""", (a["since"], list(ready), a["id"], BATCH)).fetchall()
+        for it in rows:
+            hit = matches(a["match"], it)
+            said = ""
+            if hit:
+                try:
+                    said = perform(conn, a, it)
+                    done += 1
+                except Exception as e:
+                    log.warning("automation %s on %s: %s", a["name"], it["path"], e)
+                    said = f"Didn't work: {e}"[:300]
+            conn.execute("""INSERT INTO automation_runs (automation_id, item_id, matched, said) VALUES (%s, %s, %s, %s)
+                            ON CONFLICT DO NOTHING""", (a["id"], it["id"], hit, said))
+    return done
+
+
+def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
+    act, said = a["actions"], []
+    if act.get("category") or act.get("add_tags"):
+        conn.execute("""UPDATE items SET category = coalesce(%s, category), tags = (SELECT array(SELECT DISTINCT unnest(tags || %s::text[]))),
+                        updated_at = now() WHERE id = %s""", (act.get("category"), act.get("add_tags") or [], it["id"]))
+        said.append(" and ".join(filter(None, [act.get("category") and f"category {act['category']}",
+                                               act.get("add_tags") and "tags " + " ".join("#" + t for t in act["add_tags"])])))
+    note = act.get("note") or ""
+    if act.get("remind_before") is not None:
+        conn.execute("INSERT INTO reminders (item_id, text, before_days) VALUES (%s, %s, %s)", (it["id"], note, act["remind_before"]))
+        said.append(f"a reminder {act['remind_before']} days before it ends")
+    if act.get("remind_after") is not None:
+        on = date.today() + timedelta(days=act["remind_after"])
+        conn.execute("INSERT INTO reminders (item_id, text, on_date) VALUES (%s, %s, %s)", (it["id"], note, on))
+        said.append(f"a reminder on {on:%b %-d, %Y}")
+    if act.get("folder"):
+        d = it["doc_date"] or it["added_at"] or datetime.now()
+        target = act["folder"].replace("{year}", f"{d:%Y}").replace("{month}", f"{d:%m}")
+        conn.execute("DELETE FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],))
+        sid = organize.propose(conn, it, {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}"})
+        if sid and not act.get("review"):
+            final = organize.approve(conn, sid)
+            said.append(f"moved to {final.rsplit('/', 1)[0]}")
+        elif sid:
+            said.append("a move waiting in Review")
+    if act.get("notify"):
+        from . import notify
+        if notify.enabled():
+            try:
+                notify.send(a["name"], f"{it['title'] or it['name']}" + (f": {note}" if note else "") + (f" ({'; '.join(said)})" if said else ""),
+                            f"#/search?open={it['id']}", "automation")
+                said.append("an alert")
+            except notify.NotifyError as e:
+                said.append(f"the alert didn't go out ({e})")
+    text = "; ".join(said) or "nothing left to do"
+    activity.log("move", f"Automation “{a['name']}” on {it['path']}: {text}"[:400], conn=conn, who="")
+    return text[:300]
+
+
+def after_ai(conn, item_id: int, result: dict[str, Any]) -> dict[str, Any]:
+    """The AI finished a file an automation already handled: what the automation set stays, and a
+    file it moved isn't suggested somewhere else."""
+    for r in conn.execute("""SELECT a.actions FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+                             WHERE r.item_id = %s AND r.matched""", (item_id,)):
+        act = r["actions"]
+        if act.get("category"):
+            result["category"] = act["category"]
+        result["tags"] = list(dict.fromkeys([*(act.get("add_tags") or []), *(result.get("tags") or [])]))[:12]
+        if act.get("folder"):
+            result["confidence"] = 0.0
+    return result
+
+
+# ---------------------------------------------------------------- reminders
+DUE = "coalesce(r.on_date, i.expires - r.before_days)"
+
+
+def coming_up(conn, days: int, past: int) -> list[dict[str, Any]]:
+    """Reminders as rows for Coming up."""
+    rows = conn.execute(f"""SELECT i.id, i.path, i.name, i.title, i.doc_type, i.correspondent, NULL::numeric AS amount, i.doc_date, i.category, i.ext, i.kind,
+                                   {DUE} AS expires, r.id AS reminder_id, r.text
+                            FROM reminders r JOIN items i ON i.id = r.item_id
+                            WHERE NOT r.dismissed AND {DUE} BETWEEN current_date - %s::int AND current_date + %s::int ORDER BY 12""", (past, days)).fetchall()
+    return [{**{k: v for k, v in r.items() if k != "text"}, "source": "document", "what": "reminder", "label": r["text"] or "Reminder", "warn_days": 0} for r in rows]
+
+
+def alerts(conn) -> list[tuple[str, str, str, str, str]]:
+    out = []
+    for r in conn.execute(f"""SELECT r.id, r.text, r.before_days, i.id AS item, i.name, i.title, i.expires FROM reminders r JOIN items i ON i.id = r.item_id
+                              WHERE r.sent_at IS NULL AND NOT r.dismissed AND {DUE} <= current_date""").fetchall():
+        conn.execute("UPDATE reminders SET sent_at = now() WHERE id = %s", (r["id"],))
+        what = r["title"] or r["name"]
+        tail = f" It ends {r['expires']:%b %-d, %Y}." if r["before_days"] is not None and r["expires"] else ""
+        out.append((r["text"] or f"Reminder: {what}", (what + "." if r["text"] else "You asked to be reminded about this.") + tail,
+                    f"#/search?open={r['item']}", "due", "default"))
+    return out
+
+
+def _item(c, iid) -> dict[str, Any]:
+    try:
+        it = c.execute("SELECT id, path, expires FROM items WHERE id = %s", (int(iid),)).fetchone()
+    except (TypeError, ValueError):
+        it = None
+    if not it or not accounts.in_scope(it["path"]):
+        raise HTTPException(404, "no such file")
+    return it
+
+
+@router.get("/api/items/{item_id}/reminders")
+def item_reminders(item_id: int):
+    with db.connect() as c:
+        _item(c, item_id)
+        return c.execute(f"""SELECT r.id, r.text, r.on_date, r.before_days, r.sent_at, {DUE} AS due FROM reminders r JOIN items i ON i.id = r.item_id
+                             WHERE r.item_id = %s AND NOT r.dismissed ORDER BY due NULLS LAST, r.id""", (item_id,)).fetchall()
+
+
+@router.post("/api/items/{item_id}/reminders")
+def add_reminder(item_id: int, body: dict = Body(...)):
+    on, before = body.get("on_date") or None, body.get("before_days")
+    try:
+        on_d = date.fromisoformat(on) if on else None
+        before_n = None if on_d or before in (None, "") else max(0, min(3650, int(before)))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Pick a day")
+    with db.connect() as c:
+        it = _item(c, item_id)
+        if on_d is None and (before_n is None or not it["expires"]):
+            raise HTTPException(400, "Pick a day" if before_n is None else "This file has no end date yet; set one, or pick a day")
+        c.execute("INSERT INTO reminders (item_id, text, on_date, before_days) VALUES (%s, %s, %s, %s)", (item_id, str(body.get("text") or "").strip()[:200], on_d, before_n))
+    return item_reminders(item_id)
+
+
+@router.delete("/api/reminders/{rid}")
+def drop_reminder(rid: int):
+    with db.connect() as c:
+        r = c.execute("SELECT item_id FROM reminders WHERE id = %s", (rid,)).fetchone()
+        if r:
+            _item(c, r["item_id"])
+            c.execute("UPDATE reminders SET dismissed = true WHERE id = %s", (rid,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- the Automations page
+def _owner() -> None:
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can do that")
+
+
+@router.get("/api/automations")
+def list_automations():
+    _owner()
+    with db.connect() as c:
+        rows = c.execute("""SELECT a.*, (SELECT count(*) FROM automation_runs r WHERE r.automation_id = a.id AND r.matched) AS times
+                            FROM automations a ORDER BY a.id""").fetchall()
+        for a in rows:
+            a["recent"] = c.execute("""SELECT r.at, r.said, i.id, i.name FROM automation_runs r JOIN items i ON i.id = r.item_id
+                                       WHERE r.automation_id = %s AND r.matched ORDER BY r.at DESC LIMIT 5""", (a["id"],)).fetchall()
+    return rows
+
+
+@router.post("/api/automations")
+def make(request: Request, body: dict = Body(...)):
+    _owner()
+    name, on, match, act = _clean(body)
+    with db.connect() as c:
+        r = c.execute("INSERT INTO automations (name, enabled, match, actions) VALUES (%s, %s, %s, %s) RETURNING id", (name, on, Jsonb(match), Jsonb(act))).fetchone()
+    activity.log("settings", f"Made the automation “{name}”", request)
+    return r
+
+
+@router.put("/api/automations/{aid}")
+def change(aid: int, request: Request, body: dict = Body(...)):
+    _owner()
+    name, on, match, act = _clean(body)
+    with db.connect() as c:
+        r = c.execute("""UPDATE automations SET name = %s, enabled = %s, match = %s, actions = %s,
+                         since = CASE WHEN %s AND NOT enabled THEN now() ELSE since END WHERE id = %s RETURNING id""",
+                      (name, on, Jsonb(match), Jsonb(act), on, aid)).fetchone()
+        if not r:
+            raise HTTPException(404)
+        # files it looked at and passed over may match now, but only ones from here on
+        c.execute("DELETE FROM automation_runs WHERE automation_id = %s AND NOT matched AND at > now() - interval '1 day'", (aid,))
+    activity.log("settings", f"Changed the automation “{name}”", request)
+    return r
+
+
+@router.delete("/api/automations/{aid}")
+def remove(aid: int, request: Request):
+    _owner()
+    with db.connect() as c:
+        r = c.execute("DELETE FROM automations WHERE id = %s RETURNING name", (aid,)).fetchone()
+    if r:
+        activity.log("settings", f"Deleted the automation “{r['name']}”", request)
+    return {"ok": True}
+
+
+@router.post("/api/automations/test")
+def test(body: dict = Body(...)):
+    """How many files already here match."""
+    _owner()
+    match = _clean({**body, "actions": {"notify": True}})[2]
+    w, p = _where(match)
+    with db.connect() as c:
+        try:
+            with c.transaction():
+                c.execute("SET LOCAL statement_timeout = '15s'")
+                n = c.execute(f"SELECT count(*) AS n FROM items WHERE {w}", p).fetchone()["n"]
+                sample = c.execute(f"SELECT id, path, name FROM items WHERE {w} ORDER BY mtime DESC NULLS LAST LIMIT 6", p).fetchall()
+        except psycopg.errors.QueryCanceled:
+            raise HTTPException(400, "That took too long to check. Make the pattern simpler")
+    return {"matched": n, "sample": sample}
+
+
+@router.post("/api/automations/{aid}/existing")
+def run_existing(aid: int, request: Request):
+    """Do it for the files already here too."""
+    _owner()
+    with db.connect() as c:
+        r = c.execute("UPDATE automations SET since = %s WHERE id = %s RETURNING name", (EPOCH, aid)).fetchone()
+        if not r:
+            raise HTTPException(404)
+        c.execute("DELETE FROM automation_runs WHERE automation_id = %s AND NOT matched", (aid,))
+    activity.log("move", f"Started the automation “{r['name']}” on the files already here", request)
+    return {"ok": True}

@@ -1,6 +1,6 @@
 import type { PlayerState } from "./state";
 import type { Actions, Album, Artist, Item, Params, Playlist, PlaylistDetail } from "./types";
-import { $, $$, $maybe, api, esc, guard, icon, need, toast } from "./dom";
+import { $, $$, $maybe, api, esc, guard, icon, ls, need, toast } from "./dom";
 import { A } from "./events";
 import { refreshPending } from "./main";
 import { render } from "./router";
@@ -98,23 +98,31 @@ export function tracksHTML(t: Item[], showAlbum: boolean, inPl: boolean) {
 }
 
 // The player stays at the bottom while you move around OneNAS
-export function playQueue(list: Item[], i: number) {
+export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: number }) {
   const x = list[i]; if (!x) return;
   const player: PlayerState = S.player = { ...(S.player || {}), queue: list, i, cur: x };
+  if (how || !list.includes(S.player?.cur ?? x)) player.book = !!how?.book;
+  if (how?.at) player.resumeAt = how.at;
   let bar = $maybe("#player");
   if (!bar) {
     bar = document.createElement("div"); bar.id = "player"; bar.className = "player";
     bar.innerHTML = `<span class="pcov"></span><div class="pmeta"><b></b><span class="muted small"></span></div>
       <div class="pbtns"><button class="iconbtn" data-act="muShufToggle" aria-label="Shuffle" aria-pressed="false" title="Shuffle">${icon("shuffle")}</button><button class="iconbtn" data-act="muPrev" aria-label="Previous">${icon("prev")}</button><button class="iconbtn" data-act="muNext" aria-label="Next">${icon("next")}</button></div>
       <audio controls preload="metadata"></audio><button class="iconbtn" data-act="muClose" aria-label="Close player">${icon("x")}</button>`;
+    bar.insertAdjacentHTML("beforeend", `<div class="pbook"><button class="iconbtn" data-act="muSkip" data-s="-15" title="Back 15 seconds" aria-label="Back 15 seconds">−15</button><button class="iconbtn" data-act="muSkip" data-s="30" title="Ahead 30 seconds" aria-label="Ahead 30 seconds">+30</button>
+      <select id="muRate" aria-label="Speed">${[.8, 1, 1.2, 1.5, 1.75, 2].map(v => `<option value="${v}" ${String(v) === (ls("bookrate") || "1") ? "selected" : ""}>${v}×</option>`).join("")}</select>
+      <select id="muSleep" aria-label="Sleep timer"><option value="">Sleep timer</option>${[10, 20, 30, 45, 60].map(v => `<option value="${v}">Stop in ${v} min</option>`).join("")}</select></div>`);
     document.body.appendChild(bar); document.body.classList.add("hasplayer");
+    $<HTMLSelectElement>("#muRate").onchange = e => { const v = (e.target as HTMLSelectElement).value; ls("bookrate", v); const a = $maybe<HTMLAudioElement>("#player audio"); if (a) a.playbackRate = Number(v); };
+    $<HTMLSelectElement>("#muSleep").onchange = e => { const p = S.player, m = Number((e.target as HTMLSelectElement).value); if (!p) return; clearTimeout(p.sleep); if (m) { p.sleep = setTimeout(() => { $maybe<HTMLAudioElement>("#player audio")?.pause(); const s = $maybe<HTMLSelectElement>("#muSleep"); if (s) s.value = ""; }, m * 60000); toast(`Stops in ${m} minutes`); } };
     const a0 = need(bar.querySelector("audio"), "The player");
     a0.addEventListener("ended", () => { savePos(true); A.muNext(); });
     a0.addEventListener("pause", () => savePos(false));
     a0.addEventListener("timeupdate", () => { if (Date.now() - (S.player?.saved || 0) > 15000) savePos(false); });
     a0.addEventListener("loadedmetadata", () => {
       const p = S.player; if (!p || !p.cur) return;
-      p.long = isLong(p.cur, a0.duration);
+      p.long = p.book || isLong(p.cur, a0.duration);
+      if (p.book) { if (p.resumeAt) a0.currentTime = p.resumeAt; p.resumeAt = null; a0.playbackRate = Number(ls("bookrate")) || 1; return; }
       if (p.long && p.resumeAt == null && pref("music.resume")) api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
       else if (p.resumeAt) a0.currentTime = p.resumeAt;
       p.resumeAt = null;
@@ -123,11 +131,12 @@ export function playQueue(list: Item[], i: number) {
   const part = <E extends Element = HTMLElement>(sel: string) => need(need(bar).querySelector<E>(sel), "The player");
   part('[data-act="muShufToggle"]').setAttribute("aria-pressed", player.shuffle ? "true" : "false");
   const au = part<HTMLAudioElement>("audio");
-  part(".pcov").innerHTML = coverHTML(x.id);
+  bar.classList.toggle("book", !!player.book); if (!player.book) au.playbackRate = 1;
+  part(".pcov").innerHTML = player.book ? `<span class="mucover"><img src="/api/library/cover/${x.id}" alt="" data-fallback="♪"></span>` : coverHTML(x.id);
   part(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
   part(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
   player.saved = Date.now();
-  au.src = `/api/file/${x.id}`; au.play().catch(() => {});
+  au.src = `/api/file/${x.id}`; if (player.book) au.defaultPlaybackRate = Number(ls("bookrate")) || 1; au.play().catch(() => {});
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
     navigator.mediaSession.setActionHandler("nexttrack", () => A.muNext());
@@ -144,6 +153,7 @@ export const isLong = (x: Item, dur: number) => /\.m4b$/i.test(x.name || "") || 
 export function savePos(done: boolean) {
   const p = S.player, au = $maybe<HTMLAudioElement>("#player audio"); if (!p || !p.cur || !au || !p.long) return;
   p.saved = Date.now();
+  if (p.book) { api(`/api/library/progress/${p.cur.id}`, { method: "PUT", body: done ? { done: true } : { position: au.currentTime, duration: au.duration || null } }).catch(() => {}); return; }
   api(`/api/music/position/${p.cur.id}`, { method: "PUT", body: { position: done ? au.duration : au.currentTime, duration: au.duration || null } }).catch(() => {});
 }
 
@@ -191,7 +201,8 @@ export const actions = {
   plRemove: el => guard(async () => { const ids = S.muList.map(x => x.id).filter((_, k) => k !== Number(el.dataset.i));
     await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { ids } }); render(); }),
   muPrev: () => { const p = S.player; if (!p) return; const au = $maybe<HTMLAudioElement>("#player audio"); if (au && au.currentTime > 3) au.currentTime = 0; else if (p.i > 0) playQueue(p.queue, p.i - 1); },
-  muClose: () => { const b = $maybe("#player"); if (b) { b.querySelector("audio")?.pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
+  muSkip: el => { const a = $maybe<HTMLAudioElement>("#player audio"); if (a) a.currentTime = Math.max(0, a.currentTime + Number(el.dataset.s)); },
+  muClose: () => { savePos(false); clearTimeout(S.player?.sleep); const b = $maybe("#player"); if (b) { b.querySelector("audio")?.pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
   muOrganize: () => guard(async () => {
     const r = await api<{ suggested: number }>("/api/music/organize", { method: "POST" });
     toast(r.suggested ? `${r.suggested.toLocaleString()} suggestion${r.suggested === 1 ? "" : "s"} waiting in Review. Nothing moves until you approve.` : "Your audio files are already where they belong.", 5000);

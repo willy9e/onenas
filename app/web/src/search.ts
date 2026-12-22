@@ -1,8 +1,8 @@
-import type { Actions, FacetRow, Facets, Params, PhotoSearch, SearchResult, Suggestions } from "./types";
+import type { Actions, FacetRow, Facets, Params, PhotoSearch, PictureHits, SearchResult, Suggestions } from "./types";
 import { $, KIND_LABEL, SORT_LABEL, api, esc, guard, icon, ls, qs } from "./dom";
 import { pref } from "./prefs";
 import { itemsHTML, layoutButtons, thumbHTML } from "./items";
-import { photoTile } from "./photos";
+import { nasTile, photoTile } from "./photos";
 import { go, setParams } from "./router";
 import { S, view } from "./state";
 
@@ -36,7 +36,7 @@ export async function viewSearch(params: Params) {
         <span class="right row">${layoutButtons()}<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button><button class="sm" data-act="saveSmart" title="Save as a smart album: an album that keeps itself up to date">${icon("album")}<span class="hide-sm">Smart album</span></button></span>
       </div>
       <div class="chips active-filters" id="activef" style="margin-bottom:10px"></div>
-      <div id="note"></div><div id="photostrip"></div>
+      <div id="note"></div><div id="photostrip"></div><div id="picstrip"></div>
       ${!params.q ? recentHTML() : ""}
       <div id="results" class="${pref("search.snippets") ? "" : "nosnip"}"><div class="empty">Searching…</div></div>
       <div class="more" id="more"></div>
@@ -44,6 +44,7 @@ export async function viewSearch(params: Params) {
   renderActiveFilters();
   loadFacets();
   if (params.q && S.cfg.immich) loadPhotoStrip(params.q);
+  if (params.q && S.cfg.pictures && !params.kind) loadPictureStrip(params.q);
   await loadResults(true);
 }
 
@@ -156,6 +157,13 @@ export async function loadPhotoStrip(q: string) {
   if (!r || !r.results || !r.results.length) return;
   $("#photostrip").innerHTML = `<h3>Photos in Immich</h3><div class="pgrid" style="margin-bottom:14px">${r.results.slice(0, 12).map(photoTile).join("")}</div><h3>Files</h3>`;
   S.photoList = r.results;
+}
+
+/** Photos on the NAS that look like the words (pictures.py), above the files */
+export async function loadPictureStrip(q: string) {
+  const r = await api<PictureHits>(`/api/pictures/search?limit=12&q=${encodeURIComponent(q)}`).catch(() => null), box = $("#picstrip");
+  if (!r?.items.length || !box) return;
+  box.innerHTML = `<a class="hhead" href="#/photos?q=${encodeURIComponent(q)}"><h3>Photos that look like this</h3>${icon("arrow")}</a><div class="pgrid" style="margin-bottom:14px">${r.items.map(nasTile).join("")}</div>`;
 }
 
 export async function ensureFolderList() {

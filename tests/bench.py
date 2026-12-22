@@ -39,6 +39,10 @@ PAGES = [
     ("clean-up plan", "/api/cleanup"),
     ("tasks", "/api/tasks"),
     ("sidebar: running now", "/api/tasks/now"),
+    ("library: front", "/api/library"),
+    ("library: movies", "/api/library/movies/list"),
+    ("photos that look like…", "/api/pictures/search?q=beach"),
+    ("automations", "/api/automations"),
 ]
 
 # Loose ceilings for CI (milliseconds, at CI's 20,000 files): catches a page that got 10× slower
@@ -91,12 +95,23 @@ def seed(n: int) -> None:
     with db.connect() as c:
         c.execute(SEED, (n,))
         c.execute("UPDATE items SET hash = md5('dup' || (id % 200)) WHERE id % 97 = 0")   # some exact copies
-        c.execute("ANALYZE items")
+        # a library, and photos that have been learned (made-up numbers; at most 20,000, they're slow to add)
+        c.execute("""UPDATE items SET path = 'Movies/' || name, name = name WHERE ext = 'mp4' OR ext = '.mp4'""")
+        c.execute("""INSERT INTO library (item_id, kind, path, mtime, title, grp, year) SELECT id, 'movie', path, mtime, name, name, 2000 + id % 25
+                     FROM items WHERE path LIKE 'Movies/%'""")
+        c.execute("""INSERT INTO image_vectors (item_id, embedding, mtime)
+                     SELECT g.id, array_agg(random() - .5)::vector, max(g.mtime)
+                     FROM (SELECT id, mtime FROM items WHERE kind = 'image' ORDER BY id LIMIT 20000) g, generate_series(1, 512) GROUP BY g.id""")
+        c.execute("ANALYZE")
 
 
 def run(n: int, explain: bool = False, check: bool = False) -> int:
     reset_db()
     cl = client(extras=())
+    from onenas import config, pictures
+    config.PICTURE_SEARCH = True
+    pictures.ready = lambda: True                      # the searching is timed, not the model
+    pictures.text_vector = lambda q: [1.0 if i % 7 == 0 else 0.01 for i in range(512)]
     t = time.perf_counter()
     seed(n)
     print(f"seeded {n:,} files in {time.perf_counter() - t:.1f}s")

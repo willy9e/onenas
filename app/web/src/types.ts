@@ -25,6 +25,10 @@ export interface Config {
   immich_url?: string;
   media_tabs?: string;
   music_menu?: boolean;
+  library_menu?: boolean;
+  pictures?: boolean;
+  move_waiting?: boolean;
+  hold?: boolean;
   thumb_exts?: string[];
   me?: Me;
   inbox?: string;

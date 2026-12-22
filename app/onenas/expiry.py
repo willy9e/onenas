@@ -112,6 +112,8 @@ def upcoming(conn, days=120, past=60):
     from . import extras
     for rows in extras.call_all("coming_up", conn, days, past):   # warranties, leases (from extras)
         out += rows
+    from . import automations
+    out += automations.coming_up(conn, days, past)
     out = [x for x in out if x["expires"] and (x["expires"] - today).days >= -past]
     from . import prefs
     leads = prefs.owner_prefs(conn)["due.leads"]          # the owner's own warning times (Coming up's options)
@@ -130,7 +132,7 @@ def alerts(conn):
     for x in upcoming(conn, days=200, past=0):
         left, lead = x["days_left"], x["warn_days"]
         stage = "week" if left <= 7 else "lead" if left <= lead else None
-        if not stage or x["what"] in ("bill", "other"):
+        if not stage or x["what"] in ("bill", "other", "reminder"):
             continue                         # bills and other due dates are in the daily summary
         key = f"expiry:{x['source']}:{x.get('id') or x.get('inventory_id') or x.get('unit_id')}:{x['expires']}:{stage}"
         if notify._once(conn, key, 24 * 400):

@@ -34,9 +34,13 @@ READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analyti
         r"/api/rules$", r"/api/suggestions/\d+/rule$", r"/api/me$", r"/api/auth/state$", r"/api/shares$", r"/api/passkeys$",
         r"/api/trash$", r"/api/similar$", r"/api/items/\d+/versions(/\d+/file)?$", r"/api/prefs$",
         r"/api/(people|albums|shared|storage/forecast|duplicates/folders)$", r"/api/people/\d+$", r"/api/items/\d+/faces$",
-        r"/api/faces/\d+/thumb$", r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$"]
-# Changes every account may make
-ALWAYS = [r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
+        r"/api/faces/\d+/thumb$", r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$",
+        *(LIB := [r"/api/library$", r"/api/library/(movies|shows|books|audiobooks)/(list|one)$", r"/api/library/cover/\d+$", r"/api/library/(epub|comic)/.*",
+                  r"/api/play/\d+$", r"/api/play/\d+/subs/\w+$", r"/api/play/s/.*", r"/api/pictures/search$", r"/api/phone$"]),
+        r"/api/pictures$", r"/api/upload-links$", r"/api/items/\d+/reminders$", r"/api/pdf/\d+(/page/\d+)?$"]
+# Changes every account may make: their own place in a movie or book, and keys for their own phone
+MINE = [r"/api/library/progress/\d+$", r"/api/library/seen$", r"/api/play/\d+/start$", r"/api/play/s/[\w-]+$", r"/api/phone(/\d+)?$"]
+ALWAYS = [*MINE, r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 # Changes an editor may make
 EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestions/undo$", r"/api/moves/\d+/undo$",
         r"/api/moves/batch/[\w-]+/undo$", r"/api/items/bulk$", r"/api/items/\d+$", r"/api/rename/(preview|apply)$",
@@ -44,12 +48,13 @@ EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestio
         r"/api/review/views$", r"/api/capture(/.*)?$", r"/api/shares$", r"/api/shares/\d+/(end)$",
         r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/similar/keep$",
         r"/api/ask/(plan|apply)$", r"/api/items/\d+/sensitive$", r"/api/immich/asset/[\w-]+/sensitive$", r"/api/ask/actions/\d+/undo$", r"/api/items/\d+/versions/\d+/restore$",
-        r"/api/people/\d+(/merge)?$", r"/api/faces/\d+$", r"/api/duplicates/folders/resolve$"]
+        r"/api/people/\d+(/merge)?$", r"/api/faces/\d+$", r"/api/duplicates/folders/resolve$",
+        r"/api/upload-links(/\d+/end)?$", r"/api/items/\d+/reminders$", r"/api/reminders/\d+$", r"/api/pdf/(save|split)$"]
 # All a folder-limited account can do
 LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys|prefs|suggest)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$",
            r"/api/(people|albums|shared)$", r"/api/people/\d+$", r"/api/items/\d+/faces$", r"/api/faces/\d+/thumb$",
-           r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$"]
-LIMITED_WRITE = [r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
+           r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$", *LIB]
+LIMITED_WRITE = [*MINE, r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
 
 _rx = lambda pats: re.compile("|".join(f"(?:{p})" for p in pats))
 R_READ, R_ALWAYS, R_EDIT, R_LIMITED, R_LIMITED_W = map(_rx, (READ, ALWAYS, EDIT, LIMITED, LIMITED_WRITE))

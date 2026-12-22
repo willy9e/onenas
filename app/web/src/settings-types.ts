@@ -71,6 +71,14 @@ export interface SettingValues {
   pushover_token: SecretSetting;
   pushover_user: SecretSetting;
   homes_folder: string;
+  hold_on_change: boolean;
+  picture_search: boolean;
+  library_menu: boolean;
+  movie_folders: string[];
+  tv_folders: string[];
+  book_folders: string[];
+  audiobook_folders: string[];
+  tmdb_key: SecretSetting;
   mass_change: number;
   music_folder: string;
   recordings_folder: string;

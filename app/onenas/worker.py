@@ -12,6 +12,9 @@ from . import (
     config,
     db,
     expiry,
+    library,
+    movein,
+    pictures,
     extras,
     faces,
     integrity,
@@ -43,7 +46,7 @@ def analytics_loop():
         try:
             config.refresh(conn)
             asked = db.get_state(conn, "analytics_requested") == "1"
-            if asked or (config.VOLUME_SCAN and time.time() - last > 24 * 3600):
+            if asked or (config.VOLUME_SCAN and time.time() - last > 24 * 3600 and not tasks.why_not("measure")):
                 db.set_state(conn, "analytics_requested", "0")
                 with tasks.running("measure"):
                     analytics.scan_volume(conn)
@@ -90,7 +93,9 @@ def connections_loop():
             background.wait_while_busy(conn)     # the heavy ones below wait while someone's using the page
             worked += tasks.run("transcribe", media_ai.transcribe_next, conn)
             worked += min(1, tasks.run("thumbs", background.thumbs_ahead, conn))
+            worked += min(1, tasks.run("library", library.next_batch, conn))
             worked += min(1, tasks.run("faces", faces.next_batch, conn))
+            worked += min(1, tasks.run("pictures", pictures.next_batch, conn))
             if db.get_state(conn, "ollama_ok") != "0":
                 worked += tasks.run("captions", media_ai.captions_next, conn)
                 worked += tasks.run("sensitive", sensitive.next_batch, conn)
@@ -134,7 +139,8 @@ def main():
         try:
             config.refresh(conn)  # settings saved in the web UI
             requested = db.get_state(conn, "scan_requested") == "1"
-            if requested or time.time() - last_scan > config.SCAN_INTERVAL_MIN * 60:
+            # Just moved to this NAS: no scan until you've said the files are here (it would drop the rest)
+            if (requested or time.time() - last_scan > config.SCAN_INTERVAL_MIN * 60) and not movein.waiting(conn):
                 db.set_state(conn, "scan_requested", "0")
                 db.set_state(conn, "scan_running", "1")
                 with tasks.running("scan"):

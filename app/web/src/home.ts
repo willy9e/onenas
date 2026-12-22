@@ -1,8 +1,9 @@
 import { integrityHomeRow } from "./safety";
 import { dueAct } from "./deadlines";
 import type { Due, Integrity } from "./api-types";
-import type { Actions, DriveHealth, SearchResult, Sidebar, SuggestionGroups } from "./types";
+import type { Actions, Changes, DriveHealth, SearchResult, Sidebar, SuggestionGroups } from "./types";
 import { extraHome } from "./extras";
+import { holdHTML } from "./changes";
 import { api, esc, fmtBytes, icon } from "./dom";
 import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
@@ -46,6 +47,7 @@ export async function viewHome() {
   const order = [...pref("home.cards").filter(c => c in cards), ...Object.keys(cards).filter(c => !pref("home.cards").includes(c))].filter(c => !hide.has(c) && !(c === "recent" && !nRecent));
   const grid = order.filter(c => c !== "recent").map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
   view().innerHTML = `<div class="home">${pref("home.greeting") ? `<div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span><span class="right">${optsButton("home")}</span></div>` : `<div class="toolbar"><span class="right">${optsButton("home")}</span></div>`}
+    ${S.cfg.move_waiting || S.cfg.hold ? holdHTML((await api<Changes>("/api/changes?days=1&limit=1").catch(() => null))?.hold ?? null) : ""}
     <div class="hgrid">${grid}</div>${wide}
     ${pref("home.tip") && pref("ui.shortcuts") ? `<p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p>` : ""}</div>`;
   (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });

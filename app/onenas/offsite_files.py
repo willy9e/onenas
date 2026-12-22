@@ -96,6 +96,12 @@ def run(conn, force=False) -> bool | None:
     today = date.today().isoformat()
     if not force and (last == today or not 1 <= datetime.now().hour <= 6):
         return None
+    from . import changes
+    if not force:
+        changes.watch(conn)
+    if changes.held(conn):               # lots of files changed at once: the good copies there stay as they are
+        _status(conn, state="held", message="On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on.", folders=folders())
+        return None
     if not _lock.acquire(blocking=False):
         return None
     fs = folders()

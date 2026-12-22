@@ -6,7 +6,7 @@ import os
 
 import requests
 
-from . import config, organize, rules, tasks, tidy
+from . import automations, config, organize, rules, tasks, tidy
 
 log = logging.getLogger("onenas.ai")
 
@@ -247,6 +247,7 @@ def process_batch(conn, folders, limit=5):
             rule = rules.first_match(conn, item)
             if rule:
                 result = rules.apply_result(rule, result)
+            result = automations.after_ai(conn, item["id"], result)
             if item["locked"]:  # you edited this file by hand: keep your tags/category
                 result["category"] = item["category"] or result["category"]
                 result["tags"] = list(item["tags"] or [])

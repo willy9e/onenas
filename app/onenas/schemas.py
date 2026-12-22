@@ -94,6 +94,7 @@ class Due(_ItemFields):
     warn_days: int
     days_left: int
     inventory_id: NotRequired[int]
+    reminder_id: NotRequired[int]
     unit_id: NotRequired[int]
     property_id: NotRequired[int]
     file_id: NotRequired[int | None]
@@ -405,7 +406,7 @@ class Task(TypedDict):
     name: str
     icon: str
     what: str
-    state: str                          # running | waiting | idle | failed | off
+    state: str                          # running | waiting | paused | idle | failed | off
     why: str
     detail: str
     left: int | None
@@ -414,6 +415,18 @@ class Task(TypedDict):
     last: str | None
     eta: int | None                     # seconds, at the last hour's pace
     progress: list[int] | None          # [done, total]
+    mode: str | None                    # auto | night | off; null: it can't be paused
+
+
+class TaskControl(TypedDict):
+    """Pausing, only at night, and the CPU share (PUT /api/tasks/control)."""
+    paused: bool
+    paused_until: float | None
+    night_all: bool
+    night: list[int]                    # [from, to] hours
+    is_night: bool
+    jobs: dict[str, str]
+    cpu: int                            # percent of the processor
 
 
 class TaskContainer(TypedDict):
@@ -429,6 +442,7 @@ class Tasks(TypedDict):
     ai_ok: bool
     in_use: bool
     worker_ok: bool
+    control: TaskControl
     containers: list[TaskContainer]
     cpu: float | None
     mem: int | None
@@ -1235,6 +1249,13 @@ class ChangeEvent(TypedDict):
     size: int | None
 
 
+class Hold(TypedDict):
+    """Off-site copies and clean-ups are on hold, and why (changes.py)."""
+    at: str
+    text: str
+    by: str                        # changes | owner | move
+
+
 class Changes(TypedDict):
     """What changed on the NAS: by day, by folder, and the latest changes."""
     days: list[ChangeDay]
@@ -1242,6 +1263,7 @@ class Changes(TypedDict):
     events: list[ChangeEvent]
     total: int
     alert: str | None              # the mass-change warning, if one fired in this period
+    hold: Hold | None
 
 
 # ---------------------------------------------------------------- doing things by asking
@@ -1293,7 +1315,313 @@ class Extras(TypedDict):
     pending: list[str]               # extras for data already here that couldn't be added yet
 
 
+# ---------------------------------------------------------------- 0.20
+class PictureState(TypedDict):
+    """Searching photos by what's in them (pictures.py)."""
+    on: bool
+    ready: bool
+    downloading: bool
+    percent: int | None
+    error: str | None
+    left: int | None
+    bytes: int
+
+
+class PictureHit(TypedDict):
+    id: int
+    name: str
+    path: str
+    mtime: str | None
+    kind: str | None
+    ext: str | None
+    sensitive: bool | None
+    score: float
+
+
+class PictureHits(TypedDict):
+    on: bool
+    items: list[PictureHit]
+
+
+class UploadLink(TypedDict):
+    id: int
+    folder: str
+    title: str
+    note: str
+    ask_name: bool
+    max_bytes: int
+    created_at: str
+    created_by: str
+    expires_at: str
+    files: int
+    bytes: int
+    last_used: str | None
+    live: bool
+    url: str | None
+
+
+class PhoneKey(TypedDict):
+    id: int
+    name: str
+    folder: str
+    created_at: str
+    last_used: str | None
+    files: int
+
+
+class Phones(TypedDict):
+    devices: list[PhoneKey]
+    url: str
+    folder: str
+
+
+class AutomationMatch(TypedDict):
+    field: Literal["any", "name", "path", "text"]
+    match_type: Literal["contains", "regex", "ext"]
+    pattern: str
+    folder: str
+    category: str
+
+
+class AutomationActions(TypedDict):
+    folder: NotRequired[str]
+    review: NotRequired[bool]
+    category: NotRequired[str]
+    add_tags: NotRequired[list[str]]
+    remind_before: NotRequired[int]
+    remind_after: NotRequired[int]
+    note: NotRequired[str]
+    notify: NotRequired[bool]
+
+
+class AutomationRun(TypedDict):
+    at: str
+    said: str
+    id: int
+    name: str
+
+
+class Automation(TypedDict):
+    id: int
+    name: str
+    enabled: bool
+    match: AutomationMatch
+    actions: AutomationActions
+    since: str
+    created_at: str
+    times: int
+    recent: list[AutomationRun]
+
+
+class Reminder(TypedDict):
+    id: int
+    text: str
+    on_date: ISODate | None
+    before_days: int | None
+    sent_at: str | None
+    due: ISODate | None
+
+
+class PdfInfo(TypedDict):
+    id: int
+    name: str
+    path: str
+    pdf: bool
+    pages: list[list[float]]       # each page's [width, height] as it shows
+    signed: bool
+
+
+class RestoreStatus(TypedDict):
+    state: str                     # running | swapped | done | failed
+    message: str
+    items: int
+    at: NotRequired[str]
+
+
+class MoveFolder(TypedDict):
+    folder: str
+    files: int
+    found: int                     # percent of a sample that's on this NAS
+
+
+class MoveState(TypedDict):
+    online: bool
+    backups: list[BackupFile]
+    status: RestoreStatus | None
+    waiting: bool
+    folders: list[MoveFolder]
+    found: int
+    here: list[str]
+    uploaded: bool
+    data_root: str
+
+
+class LibCard(TypedDict):
+    """A movie, show, book or audiobook in a list."""
+    id: int
+    grp: str
+    kind: str
+    title: str | None
+    year: int | None
+    author: str | None
+    rating: float | None
+    added: str | None
+    n: int                         # files (episodes, or parts of an audiobook)
+    seen: int
+    duration: float | None
+    cover: int                     # /api/library/cover/<cover>
+
+
+class LibGoing(TypedDict):
+    """Something you're in the middle of."""
+    id: int
+    kind: str
+    grp: str
+    title: str
+    series: str | None
+    season: int | None
+    episode: float | None
+    author: str | None
+    year: int | None
+    position: float
+    duration: float | None
+    place: str
+    updated_at: str
+
+
+class LibCounts(TypedDict):
+    movies: int
+    shows: int
+    books: int
+    audiobooks: int
+
+
+LibRecent = TypedDict("LibRecent", {"movies": NotRequired[list[LibCard]], "shows": NotRequired[list[LibCard]],
+                                    "books": NotRequired[list[LibCard]], "audiobooks": NotRequired[list[LibCard]]})
+
+
+class Library(TypedDict):
+    counts: LibCounts
+    recent: LibRecent
+    waiting: int
+    tmdb: bool
+    going: list[LibGoing]
+
+
+class LibList(TypedDict):
+    items: list[LibCard]
+    genres: list[str]
+
+
+class LibFile(TypedDict):
+    id: int
+    title: str
+    season: int | None
+    episode: float | None
+    duration: float | None
+    overview: str | None
+    rating: float | None
+    name: str
+    path: str
+    ext: str | None
+    size: int | None
+    resolution: str | None
+    position: float
+    done: bool
+    place: str
+    updated_at: str | None
+
+
+class LibOne(LibCard):
+    genres: list[str]
+    overview: str | None
+    files: list[LibFile]
+    next: int | None
+
+
+class PlayVideo(TypedDict):
+    codec: str | None
+    width: int | None
+    height: int | None
+    deep: bool                     # 10-bit
+    profile: str | None
+
+
+class PlayAudio(TypedDict):
+    id: int
+    codec: str | None
+    channels: int | None
+    lang: str
+    label: str
+    first: bool
+
+
+class PlaySub(TypedDict):
+    id: str
+    label: str
+    lang: str
+
+
+class PlayChapter(TypedDict):
+    at: float
+    label: str
+
+
+class PlayInfo(TypedDict):
+    id: int
+    name: str
+    ext: str | None
+    kind: str
+    duration: float | None
+    video: PlayVideo | None
+    audio: list[PlayAudio]
+    subs: list[PlaySub]
+    copyable: bool
+    chapters: list[PlayChapter]
+
+
+class PlaySession(TypedDict):
+    session: str
+    url: str
+    at: float
+    how: str                       # copy | convert
+
+
+class EpubPart(TypedDict):
+    label: str
+    chapter: int
+
+
+class EpubBook(TypedDict):
+    id: int
+    title: str
+    chapters: list[str]
+    sizes: list[int]
+    toc: list[EpubPart]
+
+
+class ComicBook(TypedDict):
+    id: int
+    title: str
+    pages: int
+
+
 ROUTES: dict[tuple[str, str], Any] = {
+    ("GET", "/api/pictures"): PictureState,
+    ("GET", "/api/pictures/search"): PictureHits,
+    ("GET", "/api/upload-links"): list[UploadLink],
+    ("GET", "/api/phone"): Phones,
+    ("GET", "/api/automations"): list[Automation],
+    ("GET", "/api/items/{item_id}/reminders"): list[Reminder],
+    ("GET", "/api/pdf/{item_id}"): PdfInfo,
+    ("GET", "/api/move"): MoveState,
+    ("GET", "/api/library"): Library,
+    ("GET", "/api/library/{tab}/list"): LibList,
+    ("GET", "/api/library/{tab}/one"): LibOne,
+    ("GET", "/api/library/epub/{item_id}"): EpubBook,
+    ("GET", "/api/library/comic/{item_id}"): ComicBook,
+    ("GET", "/api/play/{item_id}"): PlayInfo,
+    ("POST", "/api/play/{item_id}/start"): PlaySession,
     ("GET", "/api/tasks"): Tasks,
     ("GET", "/api/tasks/now"): TasksNow,
     ("GET", "/api/people"): People,

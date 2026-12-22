@@ -74,6 +74,75 @@ verify() {
   date +%F > "$ST/backup-verify-day"
 }
 
+rstatus() {  # rstatus STATE MESSAGE [ITEMS]
+  printf '{"state":"%s","message":"%s","items":%s,"at":"%s"}\n' "$1" \
+    "$(printf '%s' "$2" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)" "${3:-0}" "$(date -u +%FT%TZ)" \
+    > "$ST/restore-status.json.tmp" && mv "$ST/restore-status.json.tmp" "$ST/restore-status.json"
+  chmod 644 "$ST/restore-status.json" 2>/dev/null
+}
+
+# Put database $1 in OneNAS's place and keep the one that was there as $2. Everyone's disconnected
+# for a second; OneNAS connects again by itself.
+swap() {
+  psql -d postgres -qAt -v ON_ERROR_STOP=1 > /dev/null 2> "$ST/restore.log" <<SQL && return 0
+DROP DATABASE IF EXISTS "$2" WITH (FORCE);
+ALTER DATABASE "$PGDATABASE" WITH ALLOW_CONNECTIONS false;
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$PGDATABASE' AND pid <> pg_backend_pid();
+ALTER DATABASE "$PGDATABASE" RENAME TO "$2";
+ALTER DATABASE "$1" RENAME TO "$PGDATABASE";
+ALTER DATABASE "$2" WITH ALLOW_CONNECTIONS true;
+SQL
+  # it stopped partway: put the name back if it's free, and let everyone in again
+  psql -d postgres -qAtc "SELECT 1 FROM pg_database WHERE datname = '$PGDATABASE'" 2>/dev/null | grep -q 1 \
+    || psql -d postgres -qAtc "ALTER DATABASE \"$2\" RENAME TO \"$PGDATABASE\"" > /dev/null 2>&1
+  psql -d postgres -qAtc "ALTER DATABASE \"$PGDATABASE\" WITH ALLOW_CONNECTIONS true" > /dev/null 2>&1
+  return 1
+}
+
+# Put a backup in place of what's here now (Settings -> Backups -> Move or restore). It's restored next
+# to the current database first; only when that worked do the two change places. The one that was
+# here stays as <name>_before_restore, so "undo" can bring it back.
+restore() {  # restore FILE | undo
+  before="${PGDATABASE}_before_restore"; new="${PGDATABASE}_restoring"
+  if [ "$1" = undo ]; then
+    [ "$(psql -d postgres -qAtc "SELECT 1 FROM pg_database WHERE datname = '$before'" 2>/dev/null)" = 1 ] \
+      || { rstatus failed "There's nothing to go back to."; return 1; }
+    rstatus running "Putting back what was here before"
+    dropdb --if-exists "$new" 2>/dev/null
+    psql -d postgres -qAtc "ALTER DATABASE \"$before\" RENAME TO \"$new\"" > /dev/null 2> "$ST/restore.log" \
+      && swap "$new" "$before" && { rstatus swapped "Back to how it was before the restore"; return 0; }
+    rstatus failed "Couldn't go back: $(tail -c 200 "$ST/restore.log")"; return 1
+  fi
+  case "$1" in
+    upload) file="$ST/restore/upload.dump" ;;
+    onenas-*.dump) file="$OUT/$(basename "$1")" ;;
+    *) rstatus failed "That isn't a OneNAS backup."; return 1 ;;
+  esac
+  [ -f "$file" ] || { rstatus failed "The backup file isn't there."; return 1; }
+  rstatus running "Restoring next to what's here now"
+  dropdb --if-exists --force "$new" 2>/dev/null
+  if ! createdb "$new" 2> "$ST/restore.log" || ! pg_restore --exit-on-error --no-owner --no-privileges -d "$new" "$file" 2> "$ST/restore.log"; then
+    dropdb --if-exists --force "$new" 2>/dev/null
+    rstatus failed "The backup didn't restore, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return 1
+  fi
+  n=$(psql -d "$new" -qAtc "SELECT count(*) FROM items" 2>> "$ST/restore.log" | tr -d ' ')
+  case "$n" in ''|*[!0-9]*) dropdb --if-exists --force "$new"; rstatus failed "That backup isn't from OneNAS, so nothing was changed."; return 1 ;; esac
+  # Until you say your files are here too: no scan (it would forget every file it can't find) and no
+  # off-site copy (it would clear out the copies there).
+  psql -d "$new" -q > /dev/null 2>> "$ST/restore.log" <<'SQL'
+INSERT INTO state (key, value) VALUES ('move_waiting', '1'), ('scan_requested', '0'),
+  ('safety_hold', '{"at": "' || to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS+00:00') || '", "text": "Waiting for you to say your files are here, after a restore.", "by": "move"}')
+  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+SQL
+  rstatus running "Changing places" "$n"
+  if ! swap "$new" "$before"; then
+    dropdb --if-exists --force "$new" 2>/dev/null
+    rstatus failed "Couldn't put it in place, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return 1
+  fi
+  rm -rf "$ST/restore"
+  rstatus swapped "Restored" "$n"
+}
+
 verify_due() {  # true when the last check is VERIFY_DAYS or more ago
   [ "$VERIFY_DAYS" -gt 0 ] || return 1
   last=$(cat "$ST/backup-verify-day" 2>/dev/null) || return 0
@@ -93,6 +162,11 @@ while true; do
     rm -f "$ST/verify-request"
     verify
   fi
+  if [ -f "$ST/restore-request" ]; then
+    what=$(head -c 200 "$ST/restore-request" | tr -d '\r\n')
+    rm -f "$ST/restore-request"
+    restore "$what"
+  fi
   [ -n "$ONCE" ] && exit 0
-  sleep 60
+  i=0; while [ $i -lt 12 ] && [ ! -f "$ST/restore-request" ]; do sleep 5; i=$((i + 1)); done
 done

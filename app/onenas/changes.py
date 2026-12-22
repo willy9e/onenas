@@ -4,14 +4,21 @@ renames come from OneNAS's own move log. The page shows them by day and by folde
 When a lot changes or disappears within an hour (MASS_CHANGE files), or files start getting names
 ransomware uses (.locked, .encrypted, "HOW_TO_DECRYPT"), you get an alert: that's how encrypting
 malware or a sync gone wrong looks, and the sooner you know the more your backups can save.
+
+The same alert puts OneNAS on hold (hold()): the off-site copy, clearing out old versions and
+emptying the Trash all wait, so the good copies aren't replaced by damaged ones, until you say on
+What changed (or Home) that the changes were yours.
 """
+import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Query
+from typing import Any
 
-from . import accounts, config, db
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+
+from . import accounts, activity, config, db
 
 log = logging.getLogger("onenas.changes")
 router = APIRouter()
@@ -32,20 +39,44 @@ def record_scan(conn, start, gone) -> None:
     conn.execute("""INSERT INTO file_events (kind, path, size, at)
                     SELECT 'changed', path, size, changed_at FROM items WHERE seen_at = %s AND changed_at >= %s
                       AND (added_at IS NULL OR added_at < %s)""", (start, start, start))
-    if gone:
+    if gone and not first:
         with conn.cursor() as cur:
             cur.executemany("INSERT INTO file_events (kind, path, size) VALUES ('deleted', %s, %s)", [(g["path"], g["size"]) for g in gone])
     conn.execute("DELETE FROM file_events WHERE at < now() - %s * interval '1 day'", (KEEP_DAYS,))
+
+
+def held(conn) -> dict[str, Any] | None:
+    """Why OneNAS is on hold ({at, text, by}), or None when it isn't."""
+    try:
+        v = json.loads(db.get_state(conn, "safety_hold") or "null")
+        return v if isinstance(v, dict) else None
+    except ValueError:
+        return None
+
+
+def hold(conn, text: str, by: str = "changes") -> None:
+    """Stop everything that could replace or clear out good copies, until release()."""
+    if not held(conn):
+        db.set_state(conn, "safety_hold", json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "text": text, "by": by}))
+        activity.log("system", "Put off-site copies and clean-ups on hold: " + text[:200], conn=conn, who="")
+
+
+def release(conn) -> None:
+    db.set_state(conn, "safety_hold", None)
+    # what's happened up to now is accounted for, so it doesn't set the alarm off again
+    db.set_state(conn, "changes_ok_at", datetime.now(timezone.utc).isoformat())
 
 
 def watch(conn) -> str | None:
     """The mass-change and ransomware-name alert (worker, after scans). Returns what it said."""
     if not config.MASS_CHANGE:
         return None
-    r = conn.execute("""SELECT count(*) FILTER (WHERE kind IN ('changed', 'deleted')) AS n,
-                               count(*) FILTER (WHERE kind = 'deleted') AS gone FROM file_events WHERE at > now() - interval '1 hour'""").fetchone()
-    odd = [x["path"] for x in conn.execute("""SELECT path FROM file_events WHERE at > now() - interval '1 hour' AND kind IN ('added', 'changed')
-                                              ORDER BY id DESC LIMIT 5000""") if RANSOM.search(x["path"])]
+    ok_at = db.get_state(conn, "changes_ok_at") or "2000-01-01"
+    since = "at > greatest(now() - interval '1 hour', %s::timestamptz)"
+    r = conn.execute(f"""SELECT count(*) FILTER (WHERE kind IN ('changed', 'deleted')) AS n,
+                                count(*) FILTER (WHERE kind = 'deleted') AS gone FROM file_events WHERE {since}""", (ok_at,)).fetchone()
+    odd = [x["path"] for x in conn.execute(f"""SELECT path FROM file_events WHERE {since} AND kind IN ('added', 'changed')
+                                               ORDER BY id DESC LIMIT 5000""", (ok_at,)) if RANSOM.search(x["path"])]
     text = None
     if len(odd) >= 5:
         text = f"{len(odd)} files got names ransomware uses in the last hour (like {odd[0]}). Check that computer, and don't let your backups overwrite the good copies."
@@ -55,6 +86,9 @@ def watch(conn) -> str | None:
         return None
     from . import notify
     db.set_state(conn, "changes_alert", datetime.now(timezone.utc).isoformat(timespec="seconds") + " " + text)
+    if config.HOLD_ON_CHANGE:
+        hold(conn, text)
+        text += " Off-site copies and clean-ups are on hold until you say it's fine."
     if notify.enabled() and "disk" in config.NOTIFY_EVENTS and notify._once(conn, "changes:mass", 6):
         notify.send("Lots of files changed at once", text, "#/changes", "disk", "high")
     return text
@@ -78,6 +112,7 @@ def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", 
                                     from_path, to_path, NULL FROM moves WHERE moved_at >= %s AND undone_at IS NULL{ms}
                              ORDER BY at DESC""", (since, *sargs, since, *sargs)).fetchall()
         alert = db.get_state(c, "changes_alert")
+        on_hold = held(c)
     if folder:
         f = folder.strip("/") + "/"
         rows = [r for r in rows if r["path"].startswith(f) or (r["to_path"] or "").startswith(f)]
@@ -98,4 +133,18 @@ def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", 
     return {"days": [{"day": d, **v} for d, v in sorted(by_day.items(), reverse=True)],
             "folders": [{"folder": f, **v} for f, v in sorted(by_folder.items(), key=lambda kv: -sum(kv[1].values()))][:20],
             "events": [{"at": r["at"].isoformat(), "kind": r["kind"], "path": r["path"], "to_path": r["to_path"], "size": r["size"]} for r in shown],
-            "total": len(rows), "alert": alert}
+            "total": len(rows), "alert": alert, "hold": on_hold}
+
+
+@router.post("/api/changes/hold")
+def set_hold(request: Request, body: dict = Body(...)):
+    """The owner says it's fine (on: false), or puts things on hold by hand (on: true)."""
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can do that")
+    with db.connect() as c:
+        if body.get("on"):
+            hold(c, "You put it on hold.", by="owner")
+        else:
+            release(c)
+            activity.log("system", "Took off-site copies and clean-ups off hold", request)
+        return {"hold": held(c)}

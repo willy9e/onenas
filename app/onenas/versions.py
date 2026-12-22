@@ -80,6 +80,9 @@ def _todo(conn, limit):
 
 def prune(conn) -> int:
     """Keep each file's newest VERSIONS_KEEP versions."""
+    from . import changes
+    if changes.held(conn):
+        return 0                                   # damaged saves mustn't push out the good versions
     return conn.execute("""DELETE FROM file_versions v USING (
                                SELECT id, row_number() OVER (PARTITION BY item_id ORDER BY saved_at DESC, id DESC) AS n FROM file_versions
                            ) r WHERE r.id = v.id AND r.n > %s""", (config.VERSIONS_KEEP,)).rowcount
@@ -88,7 +91,8 @@ def prune(conn) -> int:
 def collect(conn) -> int:
     """Delete stored copies no version points to any more (their file was deleted, or pruned)."""
     root = _store()
-    if not os.path.isdir(root):
+    from . import changes
+    if not os.path.isdir(root) or changes.held(conn):
         return 0
     keep = {r["hash"] for r in conn.execute("SELECT DISTINCT hash FROM file_versions")}
     n = 0

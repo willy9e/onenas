@@ -11,6 +11,8 @@ import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
 import { S, view } from "./state";
 import { extrasHTML, loadExtrasList } from "./extras-page";
+import { loadMove, moveHTML } from "./movein";
+import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
 import { offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
 import { pollUpdate, updatesHTML } from "./updates";
@@ -30,10 +32,10 @@ export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], [
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["drives", "Drives & folders", ["drives"]],
   ["menu", "Menu", ["menu"]], ["pages", "Pages", ["pages"]], ["appearance", "Appearance", ["appearance", "uiopts"]],
-  ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "myrules"]],
+  ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "library", "myrules"]],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
-  ["people", "People & sharing", ["accounts", "homes", "links"]],
-  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "cfgfile"]]];
+  ["people", "People & sharing", ["accounts", "homes", "links", "uploads", "phones"]],
+  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "move", "cfgfile"]]];
 
 export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and the AI that reads them.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
@@ -42,7 +44,7 @@ export const GROUP_SUB: Record<string, string> = { general: "About you and your 
   security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
   people: "Accounts for family or friends, and links that share a file or folder with anyone." };
 
-export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"]]);
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["library", "Library"], ["uploads", "Upload links"], ["phones", "Send from your phone"], ["move", "Move to a new NAS"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"]]);
 
 SET_SUB["drives"] = "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.";
 GROUP_SUB["drives"] = SET_SUB["drives"];
@@ -51,6 +53,8 @@ SET_SUB["pages"] = "Options for each page: how Search sorts, where Browse starts
 SET_SUB["uiopts"] = "Spacing, text size, dates and times, currency, “are you sure?” questions, animations and keyboard shortcuts.";
 GROUP_SUB["menu"] = SET_SUB["menu"]; GROUP_SUB["pages"] = SET_SUB["pages"];
 SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
+SET_SUB["library"] = "Movies, TV, books and audiobooks: which folders they're in, and where posters come from.";
+SET_SUB["move"] = "Take everything OneNAS knows to new hardware, or put a backup back.";
 SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
 
 export const groupOf = (k: string) => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
@@ -94,6 +98,7 @@ export async function viewSettings(params: Params, rest?: string) {
     <div class="setmain"><h2>${steps[i][1]}</h2>${SET_SUB[S.step] ? `<p class="muted setsub">${SET_SUB[S.step]}</p>` : ""}
       <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  if (wizard && S.step === "welcome") loadMove().then(() => $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`));
   if (S.step === "ai" && V("ollama_url")) A.testOllama();
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
@@ -120,6 +125,9 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("reset")) loads.push(api<ResetSetup>("/api/reset/setup").then(v => { S.rs = v; }));
   if (parts.includes("accounts")) loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }));
   if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
+  if (parts.includes("uploads")) loads.push(loadUploads());
+  if (parts.includes("phones")) loads.push(loadPhones());
+  if (parts.includes("move")) loads.push(loadMove());
   if (parts.includes("offfiles")) loads.push(api<FilesOffsite>("/api/offsite/files").then(v => { S.offf = v; }).catch(() => { S.offf = null; }));
   if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
   if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
@@ -209,6 +217,17 @@ export const WZ: Record<string, () => string> = {
         <div class="field"><label>Recordings folder</label><input data-k="recordings_folder" value="${esc(V("recordings_folder") || "Audio/Recordings")}" list="folderlist"></div></div>
       <p class="small muted">Tagged music is filed as <code>${esc(V("music_folder") || "Music")}/Artist/Album/01 Title.mp3</code>, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to <code>${esc(V("recordings_folder") || "Audio/Recordings")}/2026</code> by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.</p>`;
   },
+  library: () => {
+    const f = (k: "movie_folders" | "tv_folders" | "book_folders" | "audiobook_folders", label: string, usual: string) => `<div class="field"><label>${label}</label><input data-k="${k}" data-list="1" value="${esc((V(k) || []).join(", "))}" list="folderlist" placeholder="Any folder named ${usual}"></div>`;
+    return `<div class="field" style="max-width:420px"><label>Library page</label>${yesNo("library_menu", "Show the Library in the menu", "Hide it")}</div>
+      <div class="grid2">${f("movie_folders", "Movies", "Movies or Films")}${f("tv_folders", "TV shows", "TV Shows, TV or Series")}${f("book_folders", "Books and comics (PDFs count only in here)", "Books or Comics")}${f("audiobook_folders", "Audiobooks", "Audiobooks")}</div>
+      <p class="small muted" style="margin-top:-6px">Leave these empty to find folders by their usual names. Separate several with commas. Nothing is moved.</p>
+      <div class="field" style="max-width:420px"><label>TMDB key, for posters and descriptions (optional)</label><input type="password" data-k="tmdb_key" autocomplete="off" placeholder="${isSet("tmdb_key") ? "Saved. Leave blank to keep it" : "API key from themoviedb.org"}"></div>
+      <p class="small muted">Free from <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org</a>. Only a movie's or show's title and year are sent. Without a key, OneNAS uses posters and <code>.nfo</code> files beside your videos (Jellyfin, Plex and Kodi can save them), or a frame of the video. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>`;
+  },
+  uploads: () => uploadsHTML(),
+  phones: () => phonesHTML(),
+  move: () => moveHTML(),
   passkeys: () => passkeysHTML(),
   reset: () => resetHTML(),
   accounts: () => accountsHTML(),

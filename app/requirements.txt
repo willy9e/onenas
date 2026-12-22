@@ -16,3 +16,7 @@ segno>=1.6
 cryptography>=43
 webauthn>=2.2
 opencv-python-headless>=4.9
+python-multipart>=0.0.20   # files a phone's Shortcut sends as a form (phone.py)
+onnxruntime>=1.20         # photo search (pictures.py)
+numpy>=1.26
+pikepdf>=9               # PDF tools
