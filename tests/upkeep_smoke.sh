@@ -37,7 +37,7 @@ echo "== a volume on LVM, the way UGREEN, Synology and QNAP build theirs"
 if sudo -n true 2>/dev/null && command -v lvcreate >/dev/null; then
   truncate -s 200M "$T/lv.img"; LV=$(sudo losetup --find --show "$T/lv.img")
   sudo pvcreate -q "$LV" >/dev/null; sudo vgcreate -q onenastest "$LV" >/dev/null; sudo lvcreate -q -n volume1 -l 100%FREE onenastest >/dev/null
-  sudo mkfs.ext4 -q /dev/onenastest/volume1; sudo mkdir -p /mnt/onenas-lvtest; sudo mount /dev/onenastest/volume1 /mnt/onenas-lvtest
+  sudo mkfs.ext4 -q -L LVTEST /dev/onenastest/volume1; sudo mkdir -p /mnt/onenas-lvtest; sudo mount /dev/onenastest/volume1 /mnt/onenas-lvtest
 else
   echo "(no sudo or LVM here: skipping that part)"
 fi
@@ -53,10 +53,11 @@ if [ -n "$LV" ]; then
   echo "== the drive health service lists the LVM volume"
   for _ in $(seq 1 30); do [ -f state/storage/lsblk.json ] && break; sleep 2; done
   grep -q "onenastest-volume1" state/storage/lsblk.json || no "the LVM volume isn't in the device list: $(head -c 600 state/storage/lsblk.json)"
+  echo "device list from: $(cat state/storage/lsblk-from)"; [ "$(cat state/storage/lsblk-from)" != here ] || no "only this container's own list was possible"
   jq -c '[.. | objects | select(.name == "onenastest-volume1")][0] | del(.children)' state/storage/lsblk.json
   jq -e '[.. | objects | select(.name == "onenastest-volume1" and .type == "lvm")] | length > 0' state/storage/lsblk.json >/dev/null || no "it's there, but not as an LVM volume"
-  A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, device}' | tee "$T/vol"
-  jq -e '.fstype == "ext4"' "$T/vol" >/dev/null || no "the volume isn't listed: $(A $U/api/storage | jq -c '[.volumes[].path]')"
+  A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, device, label}' | tee "$T/vol"
+  jq -e '.fstype == "ext4" and .label == "LVTEST"' "$T/vol" >/dev/null || no "the volume isn't listed: $(A $U/api/storage | jq -c '[.volumes[].path]')"
 fi
 
 echo "== the document reader rests, then wakes for a file"

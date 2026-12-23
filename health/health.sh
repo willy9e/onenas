@@ -38,13 +38,16 @@ SKIPMP='^/(proc|sys|dev|run|boot|etc|usr|bin|sbin|lib|lib64|opt|tmp|var/lib/dock
 
 storage() {
   out="$ST/.storage-new"; rm -rf "$out"; mkdir -p "$out"
-  # The NAS's own view of its devices (/proc/1/root): this container's /dev has no LVM names, so lsblk
-  # here would leave out every volume on LVM (UGREEN, Synology, QNAP). If that isn't possible, the NAS's
-  # own lsblk, and last this container's.
+  # This container's /dev has no LVM names, so lsblk here leaves out every volume on LVM (UGREEN, Synology,
+  # QNAP). So: the NAS's own lsblk if it has one (everything, with labels); else ours looking at the NAS's
+  # /sys and /dev (every device, but no labels); and ours as it always was, whose labels and filesystems
+  # fill in what the others don't say (storage.py puts them together).
   COLS=NAME,KNAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,TRAN,FSTYPE,LABEL,UUID,MAJ:MIN,RM
-  lsblk --sysroot /proc/1/root -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null && grep -q '"blockdevices"' "$out/lsblk.json" && grep -q '"name"' "$out/lsblk.json" \
-    || { nsenter -t 1 -m -- lsblk -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null && grep -q '"name"' "$out/lsblk.json"; } \
-    || lsblk -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null
+  good() { grep -q '"blockdevices"' "$1" 2>/dev/null && grep -q '"name"' "$1"; }
+  if nsenter -t 1 -m -- lsblk -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null && good "$out/lsblk.json"; then echo nas > "$out/lsblk-from"
+  elif lsblk --sysroot /proc/1/root -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null && good "$out/lsblk.json"; then echo outside > "$out/lsblk-from"
+  else lsblk -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null; echo here > "$out/lsblk-from"; fi
+  lsblk -J -b -o "$COLS" > "$out/lsblk-here.json" 2>/dev/null
   cat /proc/1/mountinfo > "$out/mountinfo" 2>/dev/null
   cat /proc/mdstat > "$out/mdstat" 2>/dev/null
   awk '{print $5}' "$out/mountinfo" 2>/dev/null | sort -u | grep -Ev "$SKIPMP" | grep -v '\\' | while read -r mp; do

@@ -102,10 +102,22 @@ def _flatten(nodes: list[dict[str, Any]], parents: tuple[str, ...] = ()) -> list
 
 
 def _blocks() -> list[dict[str, Any]]:
+    """The NAS's devices (health.sh), with labels, filesystems and models filled in from the health
+    container's own look at them where the main list doesn't say."""
     try:
-        return _flatten(json.loads(_file("lsblk.json") or "{}").get("blockdevices") or [])
+        out = _flatten(json.loads(_file("lsblk.json") or "{}").get("blockdevices") or [])
     except ValueError:
         return []
+    try:
+        here = {str(b.get("kname") or b.get("name")): b for b in _flatten(json.loads(_file("lsblk-here.json") or "{}").get("blockdevices") or [])}
+    except ValueError:
+        here = {}
+    for b in out:
+        h = here.get(str(b.get("kname") or b.get("name")))
+        for f in ("fstype", "label", "uuid", "model", "serial", "tran") if h else ():
+            if b.get(f) in (None, "") and h.get(f) not in (None, ""):
+                b[f] = h[f]
+    return out
 
 
 def _usage() -> dict[str, dict[str, int]]:
@@ -417,7 +429,7 @@ def details():
     devs = [f"{'  ' * len(b['parents'])}{b.get('name')} {b.get('type')} {b.get('size')} {b.get('fstype') or '-'} {b.get('label') or '-'} {b.get('tran') or ''}".rstrip()
             for b in _blocks() if not str(b.get("name", "")).startswith(("zram", "ram"))]
     shown = [f"{v['path']} {v['fstype']} {v['indexed']} disks={','.join(v['disks']) or '?'}{' system' if v['system'] else ''}{' also=' + ','.join(v['also']) if v['also'] else ''}" for v in info["volumes"]]
-    text = "\n".join([f"OneNAS {__version__}, main folder {info['main']}, checked {info['checked']}", "", "== mounted (from the NAS)", *mounts, "", "== devices (lsblk)", *devs,
+    text = "\n".join([f"OneNAS {__version__}, main folder {info['main']}, checked {info['checked']}, devices from {(_file('lsblk-from') or '?').strip()}", "", "== mounted (from the NAS)", *mounts, "", "== devices (lsblk)", *devs,
                       "", "== RAID (mdstat)", (_file("mdstat") or "").strip(), "", "== what OneNAS lists", *shown])
     return {"text": text[:60000]}
 

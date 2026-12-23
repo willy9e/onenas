@@ -119,3 +119,22 @@ def test_other_systems_volumes(mp, fs, src, label, total, removable, system):
     from onenas import storage
     why = storage.system_volume({"path": mp, "fstype": fs, "device": src, "label": label, "total": int(total * G), "removable": removable})
     assert bool(why) == system, (mp, why)
+
+
+def test_labels_come_from_whichever_list_has_them(tmp_path, monkeypatch):
+    """The NAS's devices seen from outside carry no labels; the health container's own list fills them in."""
+    reset_db()
+    full = json.load(open(os.path.join(HERE, "ugreen-dxp8800.lsblk.json")))
+
+    def bare(n):
+        return {**{k: v for k, v in n.items() if k not in ("label", "fstype", "children")}, "children": [bare(c) for c in n.get("children", [])]}
+
+    def cut(n):
+        n = dict(n)
+        n["children"] = [cut(c) for c in n.get("children", []) if c.get("type") not in ("lvm", "raid1")]
+        return n
+    _nas(tmp_path, monkeypatch, "ugreen-dxp8800", "/home/willy9e", UGREEN, {"blockdevices": [bare(b) for b in full["blockdevices"]]})
+    (tmp_path / "storage" / "lsblk-here.json").write_text(json.dumps({"blockdevices": [cut(b) for b in full["blockdevices"]]}))
+    v = {x["path"]: x for x in client(addons=()).get("/api/storage").json()["volumes"]}
+    assert v["/mnt/@usb/sdd1"]["label"] == "4TB" and v["/mnt/@usb/sdd1"]["name"] == "4TB" and v["/volume1"]["disks"] == ["sdb"] and v["/ugreen"]["system"]
+    assert v["/volume1"]["name"] == "Volume1"                                # a volume by its place, not "Pool1"
