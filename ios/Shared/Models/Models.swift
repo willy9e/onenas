@@ -1,0 +1,344 @@
+import Foundation
+
+// What OneNAS sends back, as the app reads it. The full shapes are in app/onenas/schemas.py.
+// Nearly everything is optional: lists send some of a file's fields, and an older or newer
+// OneNAS may leave one out or add one.
+
+struct Health: Codable, Sendable, Equatable {
+    var ok: Bool
+    var version: String
+}
+
+struct AuthState: Codable, Sendable, Equatable {
+    var needsPassword: Bool
+    var signedIn: Bool?
+    var minLength: Int?
+    var accounts: Bool?
+    var passkeys: Bool?
+}
+
+struct Me: Codable, Sendable, Equatable {
+    var name: String
+    var role: String
+    var owner: Bool
+    var home: String?
+    var folders: [String]?
+}
+
+struct ServerConfig: Codable, Sendable {
+    var version: String
+    var me: Me
+    var immich: Bool
+    var inbox: String
+    var categories: [String]
+    var thumbExts: [String]
+    var docTypes: [String]?
+    var setupDone: Bool?
+}
+
+struct Item: Codable, Sendable, Identifiable, Hashable {
+    var id: Int
+    var path: String
+    var name: String
+    var ext: String?
+    var kind: String?
+    var size: Int64?
+    var mtime: Date?
+    var title: String?
+    var summary: String?
+    var category: String?
+    var tags: [String]?
+    var status: String?
+    var locked: Bool?
+    var docType: String?
+    var correspondent: String?
+    var amount: Double?
+    var docDate: Date?
+    var expires: Date?
+    var sensitive: Bool?
+    var snippet: String?
+    var mime: String?
+    var textPreview: String?
+    var hasThumb: Bool?
+    var liveId: Int?
+    // music and video
+    var artist: String?
+    var album: String?
+    var trackArtist: String?
+    var track: String?
+    var length: String?
+    var year: TextOrNumber?
+    var genre: String?
+    var duration: Double?
+
+    /// The folder the file is in ("" at the top).
+    var folder: String { path.contains("/") ? String(path[..<path.lastIndex(of: "/")!]) : "" }
+    var displayName: String { title?.isEmpty == false ? title! : name }
+}
+
+/// A value OneNAS sends as text from one place and a number from another (a song's year).
+struct TextOrNumber: Codable, Sendable, Hashable, CustomStringConvertible {
+    var description: String
+
+    init(_ text: String) { description = text }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let n = try? c.decode(Int.self) { description = String(n) }
+        else if let d = try? c.decode(Double.self) { description = String(d) }
+        else { description = try c.decode(String.self) }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(description)
+    }
+}
+
+/// A dated thing in Coming up. One from an add-on isn't a file, so it has no id.
+struct Due: Codable, Sendable, Hashable {
+    var id: Int?
+    var name: String
+    var path: String
+    var title: String?
+    var expires: Date
+    var source: String
+    var what: String
+    var label: String
+    var daysLeft: Int
+    var warnDays: Int?
+    var kind: String?
+    var ext: String?
+    var amount: Double?
+    var link: String?
+    var icon: String?
+}
+
+struct SearchResult: Codable, Sendable {
+    var results: [Item]
+    var total: Int
+    var note: String?
+    var corrected: String?
+    var original: String?
+}
+
+struct FacetRow: Codable, Sendable, Hashable {
+    var v: String
+    var n: Int
+}
+
+struct YearRow: Codable, Sendable, Hashable {
+    var v: Int
+    var n: Int
+}
+
+struct Facets: Codable, Sendable {
+    var kind: [FacetRow]
+    var category: [FacetRow]
+    var docType: [FacetRow]
+    var correspondent: [FacetRow]
+    var tag: [FacetRow]
+    var year: [YearRow]
+}
+
+struct SuggestFolder: Codable, Sendable, Hashable {
+    var path: String
+    var n: Int
+}
+
+/// What the search box offers while you type.
+struct Suggestions: Codable, Sendable {
+    var files: [Item]
+    var folders: [SuggestFolder]
+    var categories: [String]
+    var senders: [String]?
+}
+
+struct BrowseFolder: Codable, Sendable, Hashable {
+    var name: String
+    var files: Int
+    var bytes: Int64
+    var mtime: Date?
+    var locked: Bool?
+}
+
+struct BrowseResult: Codable, Sendable {
+    var path: String
+    var folders: [BrowseFolder]
+    var files: [Item]
+}
+
+struct DiskSpace: Codable, Sendable, Equatable {
+    var used: Int64
+    var total: Int64
+}
+
+struct SidebarBackup: Codable, Sendable, Equatable {
+    var state: String
+    var label: String
+    var day: String?
+    var time: String?
+}
+
+struct Sidebar: Codable, Sendable {
+    var aiOk: Bool
+    var version: String
+    var disk: DiskSpace?
+    var backup: SidebarBackup
+}
+
+struct SuggestionGroup: Codable, Sendable, Hashable {
+    var key: String?
+    var n: Int
+    var examples: [String]
+}
+
+struct SuggestionGroups: Codable, Sendable {
+    var total: Int
+    var groups: [SuggestionGroup]
+}
+
+// ---------------------------------------------------------------- photos
+
+/// A photo or video in Immich.
+struct Photo: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var name: String?
+    var type: String?
+    var taken: String?
+    var duration: String?
+    var place: String?
+    var camera: String?
+    var lens: String?
+    var settings: String?
+    var dims: String?
+    var bytes: Int64?
+    var people: [String]?
+    var caption: String?
+
+    var isVideo: Bool { type == "VIDEO" }
+}
+
+struct PhotoPage: Codable, Sendable {
+    var enabled: Bool
+    var items: [Photo]
+    var next: Int?
+    var error: String?
+}
+
+struct PhotoSearch: Codable, Sendable {
+    var enabled: Bool
+    var results: [Photo]
+    var error: String?
+}
+
+/// A photo or video that's a file on the NAS itself.
+struct NasPhoto: Codable, Sendable, Identifiable, Hashable {
+    var id: Int
+    var name: String
+    var kind: String
+    var path: String
+    var size: Int64?
+    var taken: Date?
+}
+
+struct NasPhotos: Codable, Sendable {
+    var items: [NasPhoto]
+    var next: Int?
+}
+
+// ---------------------------------------------------------------- music
+
+struct Album: Codable, Sendable, Hashable {
+    var artist: String
+    var album: String
+    var n: Int
+    var year: String?
+    var cover: Int?
+}
+
+struct Albums: Codable, Sendable {
+    var albums: [Album]
+    var tracks: Int
+    var artists: Int
+}
+
+struct Playlist: Codable, Sendable, Identifiable, Hashable {
+    var id: Int
+    var name: String
+    var n: Int
+    var cover: Int?
+}
+
+// ---------------------------------------------------------------- video
+
+struct PlayVideo: Codable, Sendable, Hashable {
+    var codec: String?
+    var width: Int?
+    var height: Int?
+}
+
+struct PlayAudio: Codable, Sendable, Hashable {
+    var id: Int
+    var codec: String?
+    var channels: Int?
+    var lang: String
+    var label: String
+}
+
+struct PlaySub: Codable, Sendable, Hashable {
+    var id: String
+    var label: String
+    var lang: String
+}
+
+struct PlayInfo: Codable, Sendable {
+    var id: Int
+    var name: String
+    var ext: String?
+    var kind: String
+    var duration: Double?
+    var video: PlayVideo?
+    var audio: [PlayAudio]
+    var subs: [PlaySub]
+    var copyable: Bool
+}
+
+/// A video the NAS is repackaging or converting; `url` is its HLS playlist.
+struct PlaySession: Codable, Sendable {
+    var session: String
+    var url: String
+    var at: Double
+    var how: String
+}
+
+// ---------------------------------------------------------------- changing files and sending
+
+struct PathReply: Codable, Sendable {
+    var path: String
+    var bytes: Int64?
+}
+
+struct MoveReply: Codable, Sendable {
+    var moved: Int
+    var errors: [String]
+}
+
+struct TrashReply: Codable, Sendable {
+    var trashed: Int
+    var errors: [String]
+}
+
+/// A key this device can send files with. `key` is shown once, when it's made.
+struct DeviceKey: Codable, Sendable {
+    var id: Int
+    var key: String
+    var url: String
+    var folder: String
+}
+
+struct SendReply: Codable, Sendable {
+    var ok: Bool
+    var message: String
+    var name: String
+}

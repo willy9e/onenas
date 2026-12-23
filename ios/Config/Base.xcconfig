@@ -1,0 +1,12 @@
+// Who signs the app and what it's called. Change these three to build under another Apple account.
+ONENAS_BUNDLE_ID = app.onenas.ios
+ONENAS_TEAM_ID =
+ONENAS_APP_GROUP = group.$(ONENAS_BUNDLE_ID)
+
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+SWIFT_VERSION = 6.0
+TARGETED_DEVICE_FAMILY = 1
+DEVELOPMENT_TEAM = $(ONENAS_TEAM_ID)
+CODE_SIGN_STYLE = Automatic

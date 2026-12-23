@@ -1,0 +1,212 @@
+import XCTest
+@testable import OneNAS
+
+/// The client against a real OneNAS: ios/dev/test_server.py, which the simulator reaches at
+/// localhost:8484. Each test is skipped when that server isn't running.
+final class ServerTests: XCTestCase {
+    static let base = URL(string: ProcessInfo.processInfo.environment["ONENAS_TEST_URL"] ?? "http://localhost:8484")!
+    static let password = "Correct-Horse-42-Battery"       // the test server's, from test_server.py
+    static let signedIn = Locked<String?>(nil)
+
+    /// A client that's signed in. One sign-in serves every test: wrong passwords and many sign-ins lock an address out.
+    func client() async throws -> OneNASClient {
+        let c = OneNASClient(base: Self.base, token: Self.signedIn.value)
+        do {
+            _ = try await c.health()
+        } catch {
+            throw XCTSkip("The test server isn't running at \(Self.base): python ios/dev/test_server.py")
+        }
+        if c.token == nil {
+            try await c.login(password: Self.password)
+            Self.signedIn.value = c.token
+        }
+        return c
+    }
+
+    func testHealthAndSignInState() async throws {
+        let c = try await client()
+        let h = try await c.health()
+        XCTAssertTrue(h.ok)
+        XCTAssertFalse(h.version.isEmpty)
+        let s = try await OneNASClient(base: Self.base).authState()
+        XCTAssertFalse(s.needsPassword)
+        XCTAssertEqual(s.signedIn, false)
+    }
+
+    func testWithoutASessionItSaysSo() async throws {
+        _ = try await client()
+        do {
+            _ = try await OneNASClient(base: Self.base).config()
+            XCTFail("config came back without signing in")
+        } catch {
+            XCTAssertEqual(error as? APIError, .notSignedIn)
+        }
+    }
+
+    func testNothingThere() async {
+        do {
+            _ = try await OneNASClient(base: URL(string: "http://localhost:9")!).health()
+            XCTFail("something answered on port 9")
+        } catch {
+            guard case .unreachable = error as? APIError else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testConfigAndHome() async throws {
+        let c = try await client()
+        let cfg = try await c.config()
+        XCTAssertTrue(cfg.me.owner)
+        XCTAssertFalse(cfg.categories.isEmpty)
+        XCTAssertTrue(cfg.thumbExts.contains("pdf"))
+        let side = try await c.sidebar()
+        XCTAssertEqual(side.version, cfg.version)
+        XCTAssertEqual(side.disk?.total, 16_000_000_000_000)
+        let due = try await c.deadlines()
+        XCTAssertTrue(due.contains { $0.name.contains("Northwind") || ($0.title ?? "").contains("Northwind") }, "\(due)")
+        XCTAssertEqual(due.map(\.daysLeft), due.map(\.daysLeft).sorted())
+        let groups = try await c.suggestionGroups()
+        XCTAssertEqual(groups.total, 1)
+        let recent = try await c.recent(limit: 5)
+        XCTAssertEqual(recent.count, 5)
+    }
+
+    func testBrowse() async throws {
+        let c = try await client()
+        let top = try await c.browse()
+        XCTAssertTrue(top.folders.map(\.name).contains("Documents"))
+        XCTAssertTrue(top.folders.map(\.name).contains("Empty folder"))
+        let home = try await c.browse("Documents/Home")
+        XCTAssertEqual(Set(home.files.map(\.name)), ["Home insurance policy.pdf", "Paint colors.txt", "Measurements & notes #1.csv"])
+        let it = try await c.item(home.files[0].id)
+        XCTAssertEqual(it.id, home.files[0].id)
+        XCTAssertNotNil(it.mtime)
+    }
+
+    func testSearch() async throws {
+        let c = try await client()
+        let r = try await c.search(SearchQuery(text: "electric"))
+        XCTAssertTrue(r.results.contains { $0.name.contains("Northwind") }, "\(r.results.map(\.name))")
+        let pdfs = try await c.search(SearchQuery(folder: "Bills", sort: .name))
+        XCTAssertEqual(pdfs.total, 2)
+        let f = try await c.facets(SearchQuery())
+        XCTAssertFalse(f.kind.isEmpty)
+        let s = try await c.suggest("sour")
+        XCTAssertTrue(s.files.contains { $0.name == "Sourdough.md" }, "\(s.files.map(\.name))")
+    }
+
+    func testAFilesBytesAndThumbnail() async throws {
+        let c = try await client()
+        let home = try await c.browse("Documents/Home")
+        let txt = try XCTUnwrap(home.files.first { $0.name == "Paint colors.txt" })
+        let text = String(decoding: try await c.data(c.fileURL(txt.id)), as: UTF8.self)
+        let table = String(decoding: try await c.data(c.fileURL(try XCTUnwrap(home.files.first { $0.ext == "csv" }).id)), as: UTF8.self)
+        let photos = try await c.browse("Photos/2026").files
+        XCTAssertTrue(text.contains("Hale Navy"))
+        // a name with & and # in it
+        XCTAssertTrue(table.hasPrefix("room,"))
+        let photo = try XCTUnwrap(photos.first)
+        let thumb = try await c.data(c.thumbURL(photo.id, large: true))
+        XCTAssertNotNil(UIImage(data: thumb), "iOS should read the thumbnail (WebP)")
+        // a piece of a file, as the video player asks
+        var part = c.authorized(c.fileURL(txt.id))
+        part.setValue("bytes=0-6", forHTTPHeaderField: "Range")
+        let (data, reply) = try await URLSession(configuration: OneNASClient.configuration()).data(for: part)
+        XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "Kitchen")
+    }
+
+    func testChangingFiles() async throws {
+        let c = try await client()
+        let name = "Test \(UUID().uuidString.prefix(8))"
+        let made = try await c.newFolder(in: "Empty folder", name: name)
+        XCTAssertEqual(made.path, "Empty folder/\(name)")
+        do {
+            try await c.newFolder(in: "Empty folder", name: name)
+            XCTFail("made the same folder twice")
+        } catch {
+            guard case .server(status: 409, _) = error as? APIError else { return XCTFail("\(error)") }
+        }
+        let first = try await c.upload(Data("one".utf8), name: "note & more #1.txt", to: made.path)
+        XCTAssertEqual(first.path, "\(made.path)/note & more #1.txt")
+        let second = try await c.upload(Data("two".utf8), name: "note & more #1.txt", to: made.path)
+        XCTAssertNotEqual(second.path, first.path, "a taken name gets (2)")
+        XCTAssertTrue(second.path.contains("(2)"))
+
+        // Browse shows them after the next scan
+        var files: [Item] = []
+        for _ in 0..<30 where files.count < 2 {
+            try await Task.sleep(for: .seconds(1))
+            files = try await c.browse(made.path).files
+        }
+        XCTAssertEqual(files.count, 2)
+        let one = try XCTUnwrap(files.first { $0.name == "note & more #1.txt" })
+        let renamed = try await c.rename(item: one.id, to: "renamed.txt")
+        XCTAssertEqual(renamed.path, "\(made.path)/renamed.txt")
+        let moved = try await c.move(items: [one.id], to: "Empty folder")
+        XCTAssertEqual(moved.moved, 1)
+        let gone = try await c.trash(items: [one.id], folders: [made.path])
+        XCTAssertEqual(gone.trashed, 2, "\(gone.errors)")
+    }
+
+    func testSendingWithADeviceKey() async throws {
+        let c = try await client()
+        let key = try await c.makeDeviceKey(name: "Test iPhone", folder: "Inbox")
+        XCTAssertTrue(key.key.hasPrefix("on_"))
+        XCTAssertEqual(key.folder, "Inbox")
+        // with the key alone, no session
+        let sent = try await OneNASClient(base: Self.base).send(Data("from the share sheet".utf8), name: "shared \(UUID().uuidString.prefix(6)).txt", key: key.key)
+        XCTAssertTrue(sent.ok)
+        do {
+            try await OneNASClient(base: Self.base).send(Data("x".utf8), name: "x.txt", key: "on_wrong")
+            XCTFail("a wrong key was taken")
+        } catch {
+            XCTAssertEqual(error as? APIError, .notSignedIn)
+        }
+    }
+
+    func testPhotos() async throws {
+        let c = try await client()
+        let nas = try await c.nasPhotos()
+        XCTAssertEqual(nas.items.count, 24)
+        XCTAssertNotNil(nas.items[0].taken)
+        guard try await c.config().immich else { return }
+        let page = try await c.photoTimeline()
+        XCTAssertTrue(page.enabled)
+        XCTAssertFalse(page.items.isEmpty)
+        XCTAssertNotNil(page.next)
+        let preview = try await c.data(c.immichThumbURL(page.items[0].id, preview: true))
+        XCTAssertNotNil(UIImage(data: preview))
+        let found = try await c.photoSearch("hills")
+        XCTAssertFalse(found.results.isEmpty)
+    }
+
+    func testMusic() async throws {
+        let c = try await client()
+        let all = try await c.albums()
+        XCTAssertEqual(all.albums.count, 2)
+        XCTAssertEqual(all.tracks, 8)
+        let album = all.albums[0]
+        let tracks = try await c.tracks(artist: album.artist, album: album.album)
+        XCTAssertEqual(tracks.count, 4)
+        XCTAssertNotNil(tracks[0].title)
+        let recent = try await c.recentAlbums()
+        XCTAssertFalse(recent.isEmpty)
+        _ = try await c.playlists()
+    }
+
+    func testVideo() async throws {
+        let c = try await client()
+        let movies = try await c.browse("Movies").files
+        let mp4 = try XCTUnwrap(movies.first { $0.ext == "mp4" })
+        let mkv = try XCTUnwrap(movies.first { $0.ext == "mkv" })
+        let plain = try await c.playInfo(mp4.id)
+        XCTAssertEqual(plain.video?.height, 720)
+        let info = try await c.playInfo(mkv.id)
+        XCTAssertEqual(info.kind, "video")
+        let s = try await c.startPlay(mkv.id)
+        let list = String(decoding: try await c.data(c.playlistURL(s)), as: UTF8.self)
+        XCTAssertTrue(list.hasPrefix("#EXTM3U"), list)
+        try await c.keepPlaying(s.session, paused: true)
+        try await c.keepPlaying(s.session, stop: true)
+    }
+}

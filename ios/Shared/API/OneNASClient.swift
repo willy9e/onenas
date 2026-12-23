@@ -1,0 +1,501 @@
+import Foundation
+
+/// Talks to one OneNAS. Safe to use from any task.
+///
+/// The session is a cookie on the web; here its token is kept by the app (in the Keychain) and sent
+/// as a `Cookie` header. No `Origin` header is ever sent: OneNAS refuses changes that carry one from
+/// another site.
+final class OneNASClient: Sendable {
+    static let cookieName = "onenas_session"
+
+    let base: URL
+    private let session: URLSession
+    private let tokenBox: Locked<String?>
+
+    /// The session token, once signed in. Save it in the Keychain to stay signed in.
+    var token: String? {
+        get { tokenBox.value }
+        set { tokenBox.value = newValue }
+    }
+
+    init(base: URL, token: String? = nil, session: URLSession? = nil) {
+        self.base = base
+        self.tokenBox = Locked(token)
+        self.session = session ?? URLSession(configuration: Self.configuration())
+    }
+
+    /// No cookie jar and no cache on disk: the token lives only where the app puts it.
+    static func configuration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        c.timeoutIntervalForRequest = 30
+        c.waitsForConnectivity = false
+        c.httpAdditionalHeaders = ["User-Agent": userAgent]
+        return c
+    }
+
+    static let userAgent: String = {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        return "OneNAS-iOS/\(v)"
+    }()
+
+    /// Turns what a person types ("192.168.1.10:8484", "nas.local", "https://nas.example.com/") into
+    /// an address. With no scheme it's http, the usual at home and over Tailscale.
+    static func address(from text: String) -> URL? {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !t.contains(" ") else { return nil }
+        if !t.lowercased().hasPrefix("http://") && !t.lowercased().hasPrefix("https://") {
+            guard !t.contains("://") else { return nil }
+            t = "http://" + t
+        }
+        guard var parts = URLComponents(string: t), let host = parts.host, !host.isEmpty,
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        parts.scheme = scheme
+        parts.path = ""
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
+    }
+
+    // ---------------------------------------------------------------- signing in
+
+    func health() async throws -> Health {
+        do {
+            return try await get("/api/health")
+        } catch let e as APIError {
+            switch e {
+            case .unreachable: throw e
+            default: throw APIError.notOneNAS
+            }
+        }
+    }
+
+    func authState() async throws -> AuthState { try await get("/api/auth/state") }
+
+    /// Signs in and keeps the session's token. Throws `.needsCode` when the two-step code is wanted:
+    /// ask for it and call again with all three.
+    func login(password: String, name: String? = nil, code: String? = nil) async throws {
+        var body: [String: String] = ["password": password]
+        if let name, !name.isEmpty { body["name"] = name }
+        if let code, !code.isEmpty { body["code"] = code }
+        var req = request("/api/login", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(body)
+        let (data, http) = try await send(req)
+        guard http.statusCode == 200 else {
+            let said = (try? Self.decoder.decode(Refusal.self, from: data)) ?? Refusal()
+            let message = said.detail ?? "Sign-in didn't work."
+            switch http.statusCode {
+            case 401: throw said.needsCode == true ? APIError.needsCode(message) : APIError.wrongPassword(message)
+            case 429: throw APIError.lockedOut(message)
+            default: throw APIError.server(status: http.statusCode, message: message)
+            }
+        }
+        guard let t = Self.sessionToken(in: http) else { throw APIError.notOneNAS }
+        token = t
+    }
+
+    func logout() async {
+        let _: Ok? = try? await call("/api/logout", method: "POST", json: [String: String]())
+        token = nil
+    }
+
+    static func sessionToken(in http: HTTPURLResponse) -> String? {
+        guard let url = http.url, let fields = http.allHeaderFields as? [String: String] else { return nil }
+        return HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).first { $0.name == cookieName }?.value
+    }
+
+    // ---------------------------------------------------------------- reading
+
+    func config() async throws -> ServerConfig { try await get("/api/config") }
+    func sidebar() async throws -> Sidebar { try await get("/api/sidebar") }
+    func suggestionGroups() async throws -> SuggestionGroups { try await get("/api/suggestions/groups") }
+
+    func deadlines(days: Int = 120, past: Int = 0) async throws -> [Due] {
+        try await get("/api/deadlines", ["days": String(days), "past": String(past)])
+    }
+
+    func search(_ q: SearchQuery) async throws -> SearchResult { try await get("/api/search", q.params) }
+    func facets(_ q: SearchQuery) async throws -> Facets { try await get("/api/facets", q.filterParams) }
+
+    func suggest(_ text: String, limit: Int = 5) async throws -> Suggestions {
+        try await get("/api/suggest", ["q": text, "limit": String(limit)])
+    }
+
+    func recent(limit: Int = 12) async throws -> [Item] {
+        try await search(SearchQuery(sort: .newest, limit: limit)).results
+    }
+
+    func browse(_ path: String = "", sort: BrowseSort = .name) async throws -> BrowseResult {
+        try await get("/api/browse", ["path": path, "sort": sort.rawValue])
+    }
+
+    func item(_ id: Int) async throws -> Item { try await get("/api/items/\(id)") }
+
+    // ---------------------------------------------------------------- files' bytes
+
+    func fileURL(_ id: Int) -> URL { url("/api/file/\(id)") }
+
+    func thumbURL(_ id: Int, large: Bool = false) -> URL {
+        url("/api/thumb/\(id)", large ? ["size": "large"] : [:])
+    }
+
+    /// A request for one of this OneNAS's addresses, carrying the session. For images, downloads and
+    /// anything else read as bytes.
+    func authorized(_ url: URL) -> URLRequest {
+        var req = URLRequest(url: url)
+        if let token { req.setValue("\(Self.cookieName)=\(token)", forHTTPHeaderField: "Cookie") }
+        return req
+    }
+
+    /// The session as a cookie, for `AVURLAsset`'s `AVURLAssetHTTPCookiesKey`.
+    var sessionCookie: HTTPCookie? {
+        guard let token, let host = base.host else { return nil }
+        return HTTPCookie(properties: [.name: Self.cookieName, .value: token, .domain: host, .path: "/"])
+    }
+
+    func data(_ url: URL) async throws -> Data {
+        let (data, http) = try await send(authorized(url))
+        try Self.check(http, data)
+        return data
+    }
+
+    // ---------------------------------------------------------------- changing files
+
+    @discardableResult
+    func newFolder(in path: String, name: String) async throws -> PathReply {
+        try await call("/api/fs/folder", method: "POST", json: ["path": path, "name": name])
+    }
+
+    @discardableResult
+    func rename(item id: Int, to name: String) async throws -> PathReply {
+        try await call("/api/fs/rename", method: "POST", json: FileRename(itemId: id, path: nil, name: name))
+    }
+
+    @discardableResult
+    func rename(folder path: String, to name: String) async throws -> PathReply {
+        try await call("/api/fs/rename", method: "POST", json: FileRename(itemId: nil, path: path, name: name))
+    }
+
+    @discardableResult
+    func move(items: [Int] = [], folders: [String] = [], to: String) async throws -> MoveReply {
+        try await call("/api/fs/move", method: "POST", json: FileMove(itemIds: items, folders: folders, to: to))
+    }
+
+    @discardableResult
+    func trash(items: [Int] = [], folders: [String] = []) async throws -> TrashReply {
+        try await call("/api/fs/trash", method: "POST", json: FileMove(itemIds: items, folders: folders, to: nil))
+    }
+
+    /// Never overwrites: a taken name gets (2). The reply says where the file went.
+    @discardableResult
+    func upload(_ data: Data, name: String, to path: String) async throws -> PathReply {
+        var req = request("/api/fs/upload", ["path": path, "name": name], method: "POST")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let (body, http) = try await send(req, upload: .data(data))
+        try Self.check(http, body)
+        return try Self.decode(body)
+    }
+
+    @discardableResult
+    func upload(file: URL, name: String, to path: String) async throws -> PathReply {
+        var req = request("/api/fs/upload", ["path": path, "name": name], method: "POST")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let (body, http) = try await send(req, upload: .file(file))
+        try Self.check(http, body)
+        return try Self.decode(body)
+    }
+
+    // ---------------------------------------------------------------- sending with a device key
+
+    /// Makes a key that can only add files to one folder. It doesn't expire and can be turned off alone.
+    func makeDeviceKey(name: String, folder: String? = nil) async throws -> DeviceKey {
+        var body = ["name": name]
+        if let folder { body["folder"] = folder }
+        return try await call("/api/phone", method: "POST", json: body)
+    }
+
+    /// Sends one file with a device key. Needs no session, so the share extension can use it.
+    @discardableResult
+    func send(_ data: Data, name: String, key: String) async throws -> SendReply {
+        var req = URLRequest(url: url("/api/send", ["name": name]))
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let (body, http) = try await send(req, upload: .data(data))
+        try Self.check(http, body)
+        return try Self.decode(body)
+    }
+
+    // ---------------------------------------------------------------- photos
+
+    func photoTimeline(page: Int = 1) async throws -> PhotoPage { try await get("/api/photos/timeline", ["page": String(page)]) }
+    func photoSearch(_ text: String) async throws -> PhotoSearch { try await get("/api/photos", ["q": text]) }
+    func nasPhotos(page: Int = 1) async throws -> NasPhotos { try await get("/api/photos/nas", ["page": String(page)]) }
+
+    func immichThumbURL(_ id: String, preview: Bool = false) -> URL {
+        url("/api/immich/thumb/\(id)", ["size": preview ? "preview" : "thumbnail"])
+    }
+
+    func immichVideoURL(_ id: String) -> URL { url("/api/immich/video/\(id)") }
+
+    // ---------------------------------------------------------------- music
+
+    func albums(artist: String = "") async throws -> Albums {
+        try await get("/api/music/albums", artist.isEmpty ? [:] : ["artist": artist])
+    }
+
+    func recentAlbums(limit: Int = 24) async throws -> [Album] { try await get("/api/music/recent", ["limit": String(limit)]) }
+    func playlists() async throws -> [Playlist] { try await get("/api/music/playlists") }
+
+    func tracks(artist: String? = nil, album: String? = nil) async throws -> [Item] {
+        var p: [String: String] = [:]
+        if let artist { p["artist"] = artist }
+        if let album { p["album"] = album }
+        return try await get("/api/music/tracks", p)
+    }
+
+    // ---------------------------------------------------------------- video
+
+    func playInfo(_ id: Int) async throws -> PlayInfo { try await get("/api/play/\(id)") }
+
+    /// For what iOS can't play as it is: the NAS repackages or converts it, and `url` is the HLS playlist.
+    func startPlay(_ id: Int, at: Double = 0, height: Int? = nil) async throws -> PlaySession {
+        try await call("/api/play/\(id)/start", method: "POST", json: PlayStart(at: at, height: height))
+    }
+
+    /// Every 30 seconds while a session plays, and with `stop` at the end.
+    func keepPlaying(_ session: String, paused: Bool = false, stop: Bool = false) async throws {
+        let _: Ok = try await call("/api/play/s/\(session)", method: "POST", json: ["paused": paused, "stop": stop])
+    }
+
+    func playlistURL(_ session: PlaySession) -> URL {
+        URL(string: session.url, relativeTo: base)?.absoluteURL ?? base
+    }
+
+    // ---------------------------------------------------------------- the plumbing
+
+    static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        d.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            guard let date = Dates.parse(text) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not a date: \(text)"))
+            }
+            return date
+        }
+        return d
+    }()
+
+    private static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return e
+    }()
+
+    func url(_ path: String, _ params: [String: String] = [:]) -> URL {
+        var parts = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        // Each piece of the path is escaped, so a # or ? in a name stays part of the name
+        parts.percentEncodedPath = path.split(separator: "/", omittingEmptySubsequences: false)
+            .map { $0.addingPercentEncoding(withAllowedCharacters: Self.pathPiece) ?? String($0) }.joined(separator: "/")
+        if !params.isEmpty {
+            parts.percentEncodedQuery = params.sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: Self.queryValue) ?? "")" }.joined(separator: "&")
+        }
+        return parts.url!
+    }
+
+    private static let pathPiece = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/;?#"))
+    /// Letters, digits and -._~ only: a + or & in a file's name must not be read as a space or a new field.
+    private static let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+
+    private func request(_ path: String, _ params: [String: String] = [:], method: String = "GET") -> URLRequest {
+        var req = authorized(url(path, params))
+        req.httpMethod = method
+        return req
+    }
+
+    private func get<T: Decodable>(_ path: String, _ params: [String: String] = [:]) async throws -> T {
+        let (data, http) = try await send(request(path, params))
+        try Self.check(http, data)
+        return try Self.decode(data)
+    }
+
+    private func call<T: Decodable>(_ path: String, method: String, json: some Encodable) async throws -> T {
+        var req = request(path, method: method)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try Self.encoder.encode(json)
+        let (data, http) = try await send(req)
+        try Self.check(http, data)
+        return try Self.decode(data)
+    }
+
+    private enum Upload {
+        case data(Data)
+        case file(URL)
+    }
+
+    private func send(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
+        do {
+            let (data, reply): (Data, URLResponse)
+            switch upload {
+            case .data(let d): (data, reply) = try await session.upload(for: req, from: d)
+            case .file(let f): (data, reply) = try await session.upload(for: req, fromFile: f)
+            case nil: (data, reply) = try await session.data(for: req)
+            }
+            guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
+            return (data, http)
+        } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            throw APIError.unreachable(Self.words(for: e))
+        }
+    }
+
+    private static func words(for e: URLError) -> String {
+        switch e.code {
+        case .notConnectedToInternet, .dataNotAllowed: "This iPhone isn't connected to a network."
+        case .timedOut: "OneNAS took too long to answer."
+        case .cannotFindHost, .dnsLookupFailed: "Nothing was found at that address."
+        case .cannotConnectToHost, .networkConnectionLost: "OneNAS didn't answer at that address."
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot:
+            "A secure connection couldn't be made. If your OneNAS uses http, start the address with http://"
+        default: e.localizedDescription
+        }
+    }
+
+    private struct Refusal: Decodable {
+        var detail: String?
+        var needsCode: Bool?
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            detail = try? c.decode(String.self, forKey: .detail)       // FastAPI's own refusals send a list here
+            needsCode = try? c.decode(Bool.self, forKey: .needsCode)
+        }
+
+        enum CodingKeys: String, CodingKey { case detail, needsCode }
+    }
+
+    private static func check(_ http: HTTPURLResponse, _ data: Data) throws {
+        guard !(200..<300).contains(http.statusCode) else { return }
+        let detail = (try? decoder.decode(Refusal.self, from: data))?.detail
+        switch http.statusCode {
+        case 401: throw APIError.notSignedIn
+        case 403: throw APIError.notAllowed(detail ?? "Your account can't do that.")
+        case 404: throw APIError.notFound(detail ?? "That isn't there any more.")
+        case 429: throw APIError.lockedOut(detail ?? "Too many tries. Wait a little.")
+        default: throw APIError.server(status: http.statusCode, message: detail ?? "OneNAS had a problem (\(http.statusCode)).")
+        }
+    }
+
+    private static func decode<T: Decodable>(_ data: Data) throws -> T {
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            #if DEBUG
+            print("OneNAS reply didn't fit \(T.self): \(error)")
+            #endif
+            throw APIError.notOneNAS
+        }
+    }
+}
+
+struct Ok: Codable, Sendable {
+    var ok: Bool
+}
+
+private struct FileRename: Encodable {
+    var itemId: Int?
+    var path: String?
+    var name: String
+}
+
+private struct FileMove: Encodable {
+    var itemIds: [Int]
+    var folders: [String]
+    var to: String?
+}
+
+private struct PlayStart: Encodable {
+    var at: Double
+    var height: Int?
+}
+
+enum BrowseSort: String, Sendable, CaseIterable {
+    case name, newest, oldest, largest
+}
+
+/// What to search for. Empty fields are left out of the request.
+struct SearchQuery: Sendable, Equatable {
+    enum Sort: String, Sendable {
+        case relevance, newest, oldest, largest, name
+    }
+
+    var text = ""
+    var kind = ""
+    var category = ""
+    var tag = ""
+    var docType = ""
+    var correspondent = ""
+    var folder = ""
+    var sort: Sort = .relevance
+    var limit = 60
+    var offset = 0
+
+    var filterParams: [String: String] {
+        ["q": text, "kind": kind, "category": category, "tag": tag, "doc_type": docType,
+         "correspondent": correspondent, "folder": folder].filter { !$0.value.isEmpty }
+    }
+
+    var params: [String: String] {
+        var p = filterParams
+        p["sort"] = sort.rawValue
+        p["limit"] = String(limit)
+        if offset > 0 { p["offset"] = String(offset) }
+        return p
+    }
+}
+
+/// The ways OneNAS writes a moment or a day.
+enum Dates {
+    static func parse(_ text: String) -> Date? {
+        if text.count == 10 { return day.date(from: text) }
+        if let d = try? Date(text, strategy: withFraction) { return d }
+        if let d = try? Date(text, strategy: plain) { return d }
+        // No zone at all (a photo's own clock): read it as this iPhone's time
+        for f in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
+            let local = DateFormatter()
+            local.locale = Locale(identifier: "en_US_POSIX")
+            local.dateFormat = f
+            if let d = local.date(from: text) { return d }
+        }
+        return nil
+    }
+
+    private static let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plain = Date.ISO8601FormatStyle()
+    private static let day: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+}
+
+/// A value behind a lock, for the little state a Sendable class keeps.
+final class Locked<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) { stored = value }
+
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}

@@ -2,8 +2,18 @@
 
 Where the iPhone app stands and what was decided, so work can continue from here.
 
-**Done so far:** this plan, and `dev/test_server.py` (a real OneNAS with made-up files, checked on Linux
-against 0.23.4). **No Swift code or Xcode project exists yet.**
+**Done so far:** this plan; `dev/test_server.py` (a real OneNAS with made-up files, checked on Linux
+against 0.23.4); and step 1: the Xcode project, the API client and models in `Shared/`, a first screen that finds
+a OneNAS at an address, and tests. `OneNASTests/ModelTests` needs no server and passes. `OneNASTests/ServerTests`
+runs against the test server and skips itself without one: **it has not been run yet**, so the client is not yet
+proven against a real OneNAS.
+
+To build and test from a shell (this Mac's selected tools are the command-line ones, so name Xcode):
+
+    cd ios && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project OneNAS.xcodeproj \
+      -scheme OneNAS -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -derivedDataPath build test
+
+The bundle ID, team ID and app group are in `Config/Base.xcconfig`. The bundle ID there is a stand-in.
 
 ## Decided
 
