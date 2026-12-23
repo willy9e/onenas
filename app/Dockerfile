@@ -32,6 +32,14 @@ RUN (sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.l
 WORKDIR /app
 COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
+# Opt-in (Settings → Smart features → Photo search → graphics chip), and only in the worker: Intel's
+# OpenVINO build of the model runtime in place of the plain one, with Intel's OpenCL driver, so photo
+# search can run on an Intel graphics chip. Left out otherwise: it's some 300 MB, and Intel only.
+ARG PHOTO_CHIP=
+RUN if [ "$PHOTO_CHIP" = openvino ] && [ "$(dpkg --print-architecture)" = amd64 ]; then \
+        pip uninstall -y onnxruntime && pip install --no-cache-dir onnxruntime-openvino -c constraints.txt \
+        && apt-get update && apt-get install -y --no-install-recommends intel-opencl-icd ocl-icd-libopencl1 && rm -rf /var/lib/apt/lists/*; \
+    fi
 # Face models for People (OpenCV Zoo, Apache 2.0): YuNet finds faces, SFace tells them apart.
 # Checked against their known checksums; the build stops if either ever differs.
 COPY get_models.py .

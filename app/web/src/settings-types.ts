@@ -9,6 +9,8 @@ export interface SettingValues {
   ollama_model: string;
   embed_model: string;
   vision_model: string;
+  filing_model: string;
+  ai_parallel: number;
   vision_mode: string;
   photo_folders: string[];
   immich_url: string;

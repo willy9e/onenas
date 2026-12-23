@@ -75,16 +75,24 @@ def running(key: str, detail: str = "") -> Iterator[None]:
     beat()
     before = getattr(_local, "key", None)
     _local.key = key
+    m0 = _mem_bytes()
     with _lock:
         _now[key] = {"since": time.time(), "detail": detail}
     try:
         yield
     finally:
         _local.key = before
+        m1 = _mem_bytes()
         with _lock:
             _now.pop(key, None)
+            if m0 is not None and m1 is not None:
+                # This container's memory when the job ended, and the most it grew during one run. Other
+                # threads' jobs are in it too, so it points at a job more than it measures one.
+                was = _mem_by.get(key) or {"peak": 0, "grew": 0}
+                _mem_by[key] = {"peak": max(was["peak"], m1), "grew": max(was["grew"], m1 - m0)}
 
 
+_mem_by: dict[str, dict[str, int]] = {}
 _beat = 0.0
 
 
@@ -238,6 +246,25 @@ def run_rested(key: str, fn: Callable[..., Any], *args: Any) -> int:
     return n
 
 
+def run_for(key: str, fn: Callable[..., Any], *args: Any, seconds: float = 15.0) -> int:
+    """run_rested(), but batch after batch for up to `seconds`. For quick jobs on this NAS's own processor
+    (photo search, thumbnails, faces) that share a loop with others: one small batch a turn meant a
+    backlog of thousands moved at the pace of the slowest job in the loop."""
+    k = (key, getattr(fn, "__qualname__", str(fn)))
+    if time.time() < _idle.get(k, 0.0):
+        return 0
+    end, total = time.time() + seconds, 0
+    while True:
+        n = run(key, fn, *args)
+        total += n
+        if not n:
+            _idle[k] = time.time() + 60
+            break
+        if time.time() >= end or _paused.is_set():
+            break
+    return total
+
+
 @contextmanager
 def holding() -> Iterator[None]:
     """The heavy jobs are waiting because someone is using OneNAS (background.wait_while_busy)."""
@@ -295,7 +322,8 @@ def snapshot() -> dict[str, Any]:
         have = set(_now)
         jobs += [{"key": k, "since": at, "detail": _last_detail.get(k, ""), "active": False}
                  for k, at in _did.items() if k not in have and t - at < RECENT]
-    return {"at": t, "jobs": jobs, "paused": _paused.is_set()}
+        mem_by = {k: dict(v) for k, v in _mem_by.items()}
+    return {"at": t, "jobs": jobs, "paused": _paused.is_set(), "mem_by": mem_by}
 
 
 def flush(conn) -> None:

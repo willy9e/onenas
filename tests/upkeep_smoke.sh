@@ -110,10 +110,30 @@ for _ in $(seq 1 60); do [ "$(A $U/api/database | jq -r .running)" = false ] && 
 A $U/api/database | jq -ce 'select(.running == false and .last.after > 0) | .last' || no "the database wasn't compacted: $(A $U/api/database)"
 [ "$(sql "SELECT count(*) FROM items")" -ge 1 ] || no "the index is empty after compacting"
 
+echo "== the worker built for an Intel graphics chip, and back (asked for the way Settings does)"
+{ echo openvino > state/chip-request; } 2>/dev/null || echo openvino | sudo tee state/chip-request >/dev/null
+for _ in $(seq 1 120); do [ "$(cat state/chip-status 2>/dev/null)" = openvino ] || [ "$(cat state/chip-status 2>/dev/null)" = failed ] && [ ! -f state/chip-request ] && break; sleep 5; done
+[ "$(cat state/chip-status 2>/dev/null)" = openvino ] || { tail -40 state/update.log; no "the worker wasn't built for the chip: $(cat state/chip-status 2>/dev/null)"; }
+grep -q '^PHOTO_CHIP=openvino$' .env || no "PHOTO_CHIP isn't in .env"
+for _ in $(seq 1 30); do running worker && break; sleep 2; done
+docker compose exec -T worker python -c "
+import onnxruntime as o, os
+print('runtime', o.__version__, o.get_available_providers(), 'OpenCL drivers:', os.listdir('/etc/OpenCL/vendors'))
+assert 'OpenVINOExecutionProvider' in o.get_available_providers()
+from onenas import pictures
+assert pictures.chip_wanted()
+" || no "the worker has no OpenVINO in it"
+{ echo off > state/chip-request; } 2>/dev/null || echo off | sudo tee state/chip-request >/dev/null
+for _ in $(seq 1 120); do [ "$(cat state/chip-status 2>/dev/null)" = off ] && [ ! -f state/chip-request ] && break; sleep 5; done
+[ "$(cat state/chip-status 2>/dev/null)" = off ] || no "the worker wasn't built back: $(cat state/chip-status 2>/dev/null)"
+grep -q '^PHOTO_CHIP=' .env && no "PHOTO_CHIP is still in .env"
+for _ in $(seq 1 30); do running worker && break; sleep 2; done
+docker compose exec -T worker python -c "import onnxruntime as o; assert o.get_available_providers() == ['CPUExecutionProvider'] or 'OpenVINOExecutionProvider' not in o.get_available_providers(), o.get_available_providers(); print('back to', o.__version__)" || no "the plain runtime isn't back"
+
 echo "== Download diagnostics"
 A -D "$T/dh" -o "$T/diag.txt" $U/api/diagnostics
 grep -qi 'content-disposition: attachment; filename="onenas-diagnostics-' "$T/dh" || no "it isn't offered as a file: $(cat "$T/dh")"
-for part in "== this NAS" "== containers" "== last full scans" "== what's indexed" "== database" "== drives and volumes" "== last warnings: worker"; do
+for part in "== background jobs: what's waiting, and the pace" "== memory while each job ran" "== this NAS" "== containers" "== last full scans" "== what's indexed" "== database" "== drives and volumes" "== last warnings: worker"; do
   grep -qF "$part" "$T/diag.txt" || no "diagnostics has no \"$part\""
 done
 grep -n "couldn't be read:" "$T/diag.txt" && no "a part of diagnostics couldn't be read"

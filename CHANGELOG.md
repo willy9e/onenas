@@ -5,6 +5,26 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Faster
+- **Photos become searchable much sooner.** Photo search, faces and thumbnails each did one small batch a
+  turn (8 photos), in the same loop as jobs where one item takes minutes: a recording put into words, or the
+  AI describing a photo. A backlog of thousands moved at the pace of the slowest of them. The quick jobs now
+  get a stretch of time each turn, and the slow ones have a thread of their own.
+- **Reading new files no longer waits for the AI.** The AI's turn (a minute or so for five files with a big
+  model) was a step of the same loop that reads files from disk, so a first index read one batch a minute
+  while the AI had a queue. The AI has its own thread now.
+- **Several files can be given to the AI at once, and a smaller model can do the filing** while Ask keeps the
+  big one (AI → Models). **Measure speed** there reads four of your documents again, changing nothing, and
+  says how many files a minute each choice manages on that computer.
+
+### New
+- **Photo search on an Intel graphics chip**, opt-in (Settings → Smart features, shown when the NAS has one).
+  OneNAS rebuilds its worker with Intel's OpenVINO for it (a few minutes, about 300 MB more), then runs the same
+  photos through the processor and the chip, and uses the chip only if it gives the same answers and is
+  clearly faster on this NAS. It says what it measured, and Turn off puts things back.
+- Download diagnostics lists every background job with what's waiting, how many were done in the last hour and
+  day, and how long that pace would take; and the worker's memory as each job ran.
+
 ## 0.23.6 - 2026-12-23
 
 ### Fixed

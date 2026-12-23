@@ -1,9 +1,10 @@
 // The AI page: run one on this NAS with one click, or use Ollama on another computer (addon_ai/models.py, local.py)
 import type { Actions, ActEl } from "@core/types";
-import { $, $maybe, api, esc, guard, toast } from "@core/dom";
+import { $, $maybe, api, esc, guard, icon, toast } from "@core/dom";
 import { view } from "@core/state";
 
-interface Values { ollama_url: string; ollama_model: string; embed_model: string; vision_model: string; vision_mode: string }
+interface Values { ollama_url: string; ollama_model: string; embed_model: string; vision_model: string; vision_mode: string; filing_model?: string; ai_parallel?: number }
+interface Speed { model: string; parallel: number; files: number; failed: number; seconds: number; per_minute: number }
 interface Local { on: boolean; model: string; memory: number; enough: boolean; step: "" | "fetching" | "starting" | "model" | "search" | "ready" | "error"; pct: number | null; error: string | null }
 interface State { values: Values; local: Local; answering: boolean; meaning: boolean; read: number; waiting: number }
 interface Pull { status: string; pct: number; error: string | null; done: boolean }
@@ -28,7 +29,11 @@ function ownHTML(v: Values): string {
     <details class="small" style="margin-bottom:12px"><summary>Models</summary><div class="grid2" style="margin-top:10px">
       <div class="field"><label for="aiModel">For reading files and Ask</label><input id="aiModel" list="aiList" value="${esc(v.ollama_model)}"></div>
       <div class="field"><label for="aiVision">For scans and photos</label><input id="aiVision" list="aiList" value="${esc(v.vision_model)}" placeholder="the same one"></div>
-      <div class="field"><label for="aiEmbed">For search by meaning (not needed when it's on in Smart features)</label><input id="aiEmbed" list="aiList" value="${esc(v.embed_model)}"></div></div><datalist id="aiList"></datalist></details>
+      <div class="field"><label for="aiEmbed">For search by meaning (not needed when it's on in Smart features)</label><input id="aiEmbed" list="aiList" value="${esc(v.embed_model)}"></div>
+      <div class="field"><label for="aiFiling">For reading and filing only (a smaller one is faster; Ask keeps the one above)</label><input id="aiFiling" list="aiList" value="${esc(v.filing_model ?? "")}" placeholder="the same one"></div>
+      <div class="field"><label for="aiMany">Files given to it at once</label><select id="aiMany">${[1, 2, 3, 4].map(n => `<option value="${n}" ${(v.ai_parallel ?? 1) === n ? "selected" : ""}>${n}${n === 1 ? " (one after another)" : ""}</option>`).join("")}</select></div></div>
+      <div class="row" style="margin-top:8px"><button data-act="aiSpeed">Measure speed</button><span class="muted">Reads 4 of your documents again without changing them, with what's typed above. A big model takes about a minute a line.</span></div>
+      <div id="aiSpeed" style="margin-top:8px"></div><datalist id="aiList"></datalist></details>
     <button class="primary" data-act="aiSave">Save</button>`;
 }
 
@@ -61,6 +66,23 @@ export const actions: Actions = {
     if (el.dataset.on && S0.values.ollama_url && !confirm(`Use the AI on this NAS instead of ${S0.values.ollama_url}? You can switch back by turning it off.`)) return;
     await api("/api/ai/local", { method: "POST", body: { on: !!el.dataset.on } }); await viewAI();
   }),
+  aiSpeed: el => guard(async () => {
+    const main = val("aiModel") || "gemma4:26b", filing = val("aiFiling") || main, many = Math.max(2, Number(val("aiMany")) || 1), box = $("#aiSpeed");
+    const runs: [string, number][] = [[filing, 1], [filing, many], ...(filing !== main ? [[main, 1] as [string, number]] : [])];
+    const got: Speed[] = [];
+    el.disabled = true; box.innerHTML = "";
+    try {
+      for (const [model, parallel] of runs) {
+        box.insertAdjacentHTML("beforeend", `<div class="small" id="aiSpeedNow">${icon("spin")} ${esc(model)}, ${parallel} at a time…</div>`);
+        const r = await api<Speed>("/api/ai/speed", { method: "POST", body: { model, parallel } });
+        got.push(r);
+        $("#aiSpeedNow").outerHTML = `<div class="small"><b>${r.per_minute} files a minute</b>: ${esc(r.model)}, ${r.parallel} at a time (${r.files} files in ${r.seconds} s${r.failed ? `, ${r.failed} failed` : ""})</div>`;
+      }
+      const best = got.reduce((a, b) => b.per_minute > a.per_minute * 1.15 ? b : a, got[0]!);
+      box.insertAdjacentHTML("beforeend", `<div class="small" style="margin-top:6px">${best === got[0] ? "One at a time with this model is as fast as it gets here: giving it more at once doesn't help on that computer." : `Fastest: <b>${esc(best.model)}, ${best.parallel} at a time</b>. Set that above and Save to use it.`}</div>`);
+    } catch (e) { $maybe("#aiSpeedNow")?.remove(); box.insertAdjacentHTML("beforeend", `<div class="small err">${esc(e instanceof Error ? e.message : String(e))}</div>`); }
+    el.disabled = false;
+  }),
   aiCheck: el => guard(async () => {
     el.disabled = true; el.textContent = "Checking…";
     const r = await api<{ ok: boolean; message: string }>("/api/ai/check", { method: "POST" });
@@ -81,7 +103,7 @@ export const actions: Actions = {
   }),
   aiPull: el => guard(async () => { await api("/api/ai/pull", { method: "POST", body: { model: el.dataset.m, url: val("aiUrl") } }); el.disabled = true; el.textContent = "Downloading…"; pulls(); }),
   aiSave: () => guard(async () => {
-    await api("/api/ai", { method: "PUT", body: { ollama_url: val("aiUrl"), ollama_model: val("aiModel") || "gemma4:26b", vision_model: val("aiVision"), embed_model: val("aiEmbed") || "nomic-embed-text" } });
+    await api("/api/ai", { method: "PUT", body: { ollama_url: val("aiUrl"), ollama_model: val("aiModel") || "gemma4:26b", vision_model: val("aiVision"), embed_model: val("aiEmbed") || "nomic-embed-text", filing_model: val("aiFiling"), ai_parallel: Number(val("aiMany")) || 1 } });
     toast("Saved"); await viewAI();
   }),
 };
