@@ -28,26 +28,8 @@ struct HomeView: View {
                     }
                 }
 
-                if home.review > 0 {
-                    Section {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(home.review == 1 ? "1 file is waiting for you in Review" : "\(home.review) files are waiting for you in Review")
-                                Text("Open OneNAS in a browser to file them.").font(.footnote).foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "tray.full")
-                        }
-                    }
-                }
-
-                if !Offline.shared.items.isEmpty {
-                    Section {
-                        NavigationLink(value: Route.offline) {
-                            Label("On this iPhone", systemImage: "arrow.down.circle")
-                                .badge(Offline.shared.items.count)
-                        }
-                    }
+                Section("More") {
+                    PageLinks(review: home.review)
                 }
 
                 Section("New on your NAS") {

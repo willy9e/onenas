@@ -62,6 +62,7 @@ enum Route: Hashable {
     case search(SearchQuery)
     case settings
     case offline
+    case page(Page)
 }
 
 extension View {
@@ -83,6 +84,7 @@ extension View {
             case .search(let q): SearchView(start: q)
             case .settings: SettingsView()
             case .offline: OfflineView()
+            case .page(let page): PageView(page: page)
             }
         }
     }

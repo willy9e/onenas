@@ -11,6 +11,7 @@ struct BrowseView: View {
     @State private var trashing: Trashing?
     @State private var problem: String?
     @State private var adding: Adding?
+    @State private var moving: Naming?
 
     enum Naming: Identifiable {
         case newFolder
@@ -54,6 +55,7 @@ struct BrowseView: View {
                                 NavigationLink(value: Route.folder(join(folder.name))) { FolderRow(folder: folder) }
                                     .contextMenu {
                                         Button("Rename", systemImage: "pencil") { newName = folder.name; naming = .folder(folder.name) }
+                                        if !path.isEmpty { Button("Move", systemImage: "folder") { moving = .folder(folder.name) } }
                                         Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .folder(folder.name) }
                                     }
                             }
@@ -66,6 +68,7 @@ struct BrowseView: View {
                             NavigationLink(value: Route.item(item)) { ItemRow(item: item) }
                                 .contextMenu {
                                     Button("Rename", systemImage: "pencil") { newName = item.name; naming = .file(item) }
+                                    Button("Move", systemImage: "folder") { moving = .file(item) }
                                     Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .file(item) }
                                 }
                                 .swipeActions {
@@ -104,6 +107,20 @@ struct BrowseView: View {
         }
         .modifier(Dialogs(naming: $naming, newName: $newName, trashing: $trashing, problem: $problem, rename: rename, trash: trash))
         .addSheets($adding, folder: path)
+        .sheet(item: $moving) { what in
+            FolderPicker(title: "Move to", action: "Move here", hidden: { if case .folder(let n) = what { [join(n)] } else { [] } }()) { to in
+                Task {
+                    problem = await session.attempt { c in
+                        switch what {
+                        case .file(let item): _ = try await c.move(items: [item.id], to: to)
+                        case .folder(let name): _ = try await c.move(folders: [join(name)], to: to)
+                        case .newFolder: break
+                        }
+                    }
+                    await load()
+                }
+            }
+        }
         .task(id: sort) { await load() }
         .task(id: Uploads.shared.landed[path]) {
             // What was sent shows once the NAS has looked at the folder again: ask a few times

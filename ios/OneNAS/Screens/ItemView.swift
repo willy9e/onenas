@@ -14,6 +14,14 @@ struct ItemView: View {
     @State private var problem: String?
     @State private var playing: Playable?
     @State private var offline = Offline.shared
+    @State private var sharing: Shared?
+    @State private var renaming = false
+    @State private var newName = ""
+    @State private var moving = false
+    @State private var trashing = false
+    @State private var choosingAlbum = false
+
+    struct Shared: Identifiable { var url: URL; var id: URL { url } }
 
     private var it: Item { full ?? item }
 
@@ -125,6 +133,40 @@ struct ItemView: View {
         }
         .navigationTitle(it.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if it.locked != true {
+                Menu("Actions", systemImage: "ellipsis.circle") {
+                    Button("Share or save a copy", systemImage: "square.and.arrow.up") { Task { await share() } }
+                    Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
+                    Button("Move", systemImage: "folder") { moving = true }
+                    Button("Add to album", systemImage: "rectangle.stack.badge.plus") { choosingAlbum = true }
+                    Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true }
+                }
+            }
+        }
+        .sheet(item: $sharing) { ShareSheet(file: $0.url) }
+        .sheet(isPresented: $moving) {
+            FolderPicker(title: "Move to", action: "Move here") { to in
+                change { _ = try await $0.move(items: [it.id], to: to) }
+            }
+        }
+        .sheet(isPresented: $choosingAlbum) { AlbumChooser(item: it.id) }
+        .alert("Rename", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {
+                let name = newName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty, name != it.name { change { _ = try await $0.rename(item: it.id, to: name) } }
+            }
+        }
+        .confirmationDialog("Move \(it.name) to the Trash?", isPresented: $trashing, titleVisibility: .visible) {
+            Button("Move to Trash", role: .destructive) {
+                Task {
+                    problem = await session.attempt { _ = try await $0.trash(items: [it.id]) }
+                    if problem == nil { dismiss() }
+                }
+            }
+        }
         .quickLookPreview($preview)
         .fullScreenCover(item: $playing) { VideoScreen(what: $0) }
         .alert("Couldn't open this", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
@@ -148,6 +190,29 @@ struct ItemView: View {
         guard it.locked != true, let ext = it.ext?.lowercased(), let c = session.client,
               it.hasThumb == true || session.config?.thumbExts.contains(ext) == true else { return nil }
         return c.thumbURL(it.id, large: true)
+    }
+
+    /// Makes a change to this file, then reads it again.
+    private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
+        Task {
+            problem = await session.attempt(work)
+            if let c = session.client, let now = try? await c.item(item.id) { full = now }
+        }
+    }
+
+    private func share() async {
+        if let here = offline.file(for: it) { return sharing = Shared(url: here) }
+        guard let c = session.client else { return }
+        opening = true
+        defer { opening = false }
+        do {
+            sharing = Shared(url: try await Opened.shared.file(for: it, from: c) { progress = $0 })
+        } catch APIError.notSignedIn {
+            session.ended()
+        } catch is CancellationError {
+        } catch {
+            problem = error.localizedDescription
+        }
     }
 
     private func open() async {
@@ -186,5 +251,61 @@ actor Opened {
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
         return dest
+    }
+}
+
+/// The system's share sheet for a file: AirDrop, Save to Files, other apps.
+struct ShareSheet: UIViewControllerRepresentable {
+    var file: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [file], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Pick an album to add a file to, or make a new one.
+struct AlbumChooser: View {
+    @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    var item: Int
+    @State private var albums: Loaded<[FileAlbum]> = .waiting
+    @State private var name = ""
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            LoadedView(state: albums, retry: load) { albums in
+                List {
+                    Section {
+                        ForEach(albums.filter { !$0.smart }) { album in
+                            Button(album.name) { add { try await $0.addToAlbum(album.id, items: [item]) } }
+                        }
+                    }
+                    Section("New album") {
+                        TextField("Name", text: $name)
+                        Button("Create and add") { add { try await $0.newAlbum(name.trimmingCharacters(in: .whitespaces), items: [item]) } }
+                            .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("Add to album")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .problem($problem)
+            .task { await load() }
+        }
+    }
+
+    private func add(_ work: @escaping (OneNASClient) async throws -> Void) {
+        Task {
+            problem = await session.attempt(work)
+            if problem == nil { dismiss() }
+        }
+    }
+
+    private func load() async {
+        await session.load($albums) { try await $0.photoAlbums() }
     }
 }

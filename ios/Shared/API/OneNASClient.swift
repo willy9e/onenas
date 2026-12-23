@@ -375,19 +375,19 @@ final class OneNASClient: Sendable {
     /// Letters, digits and -._~ only: a + or & in a file's name must not be read as a space or a new field.
     private static let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
 
-    private func request(_ path: String, _ params: [String: String] = [:], method: String = "GET") -> URLRequest {
+    func request(_ path: String, _ params: [String: String] = [:], method: String = "GET") -> URLRequest {
         var req = authorized(url(path, params))
         req.httpMethod = method
         return req
     }
 
-    private func get<T: Decodable>(_ path: String, _ params: [String: String] = [:]) async throws -> T {
+    func get<T: Decodable>(_ path: String, _ params: [String: String] = [:]) async throws -> T {
         let (data, http) = try await send(request(path, params))
         try Self.check(http, data)
         return try Self.decode(data)
     }
 
-    private func call<T: Decodable>(_ path: String, method: String, json: some Encodable) async throws -> T {
+    func call<T: Decodable>(_ path: String, method: String, json: some Encodable) async throws -> T {
         var req = request(path, method: method)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try Self.encoder.encode(json)
@@ -396,12 +396,12 @@ final class OneNASClient: Sendable {
         return try Self.decode(data)
     }
 
-    private enum Upload {
+    enum Upload {
         case data(Data)
         case file(URL)
     }
 
-    private func send(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
+    func send(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
         do {
             let (data, reply): (Data, URLResponse)
             switch upload {
@@ -444,7 +444,7 @@ final class OneNASClient: Sendable {
         enum CodingKeys: String, CodingKey { case detail, needsCode }
     }
 
-    private static func check(_ http: HTTPURLResponse, _ data: Data) throws {
+    static func check(_ http: HTTPURLResponse, _ data: Data) throws {
         guard !(200..<300).contains(http.statusCode) else { return }
         let detail = (try? decoder.decode(Refusal.self, from: data))?.detail
         switch http.statusCode {
@@ -456,7 +456,7 @@ final class OneNASClient: Sendable {
         }
     }
 
-    private static func decode<T: Decodable>(_ data: Data) throws -> T {
+    static func decode<T: Decodable>(_ data: Data) throws -> T {
         do {
             return try decoder.decode(T.self, from: data)
         } catch {

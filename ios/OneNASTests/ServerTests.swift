@@ -210,4 +210,56 @@ final class ServerTests: XCTestCase {
         try await c.keepPlaying(s.session, paused: true)
         try await c.keepPlaying(s.session, stop: true)
     }
+
+    /// The pages beyond files: each reply has to decode, and a round trip through albums and the Trash.
+    func testMorePages() async throws {
+        let c = try await client()
+        _ = try await c.suggestions()
+        let tasks = try await c.tasks()
+        XCTAssertFalse(tasks.tasks.isEmpty)
+        let lib = try await c.library()
+        XCTAssertEqual(lib.counts.movies, 2)
+        let movies = try await c.libraryList("movies")
+        XCTAssertEqual(movies.items.count, 2)
+        let one = try await c.libraryOne("movies", id: movies.items[0].id)
+        XCTAssertEqual(one.files.count, 1)
+        let stats = try await c.stats()
+        XCTAssertGreaterThan(stats.totals.n, 0)
+        _ = try await c.backups()
+        _ = try await c.drives()
+        _ = try await c.nasApps()
+        let checks = try await c.selfCheck()
+        XCTAssertFalse(checks.checks.isEmpty)
+        _ = try await c.updates()
+        let activity = try await c.activity(limit: 5)
+        XCTAssertFalse(activity.rows.isEmpty)
+
+        let name = "Test album \(UUID().uuidString.prefix(6))"
+        let pdf = try await c.browse("Bills/Utilities").files[0]
+        try await c.newAlbum(name, items: [pdf.id])
+        let albums = try await c.photoAlbums()
+        let album = try XCTUnwrap(albums.first { $0.name == name })
+        XCTAssertEqual(album.files, 1)
+        let page = try await c.photoAlbum(album.id)
+        XCTAssertEqual(page.items.map(\.id), [pdf.id])
+        try await c.deleteAlbum(album.id)
+
+        let file = "trash-test \(UUID().uuidString.prefix(6)).txt"
+        let up = try await c.upload(Data("x".utf8), name: file, to: "Empty folder")
+        var item: Item?
+        for _ in 0..<10 where item == nil {         // the NAS lists it once it has looked at the folder again
+            item = try await c.browse("Empty folder").files.first { $0.path == up.path }
+            if item == nil { try await Task.sleep(for: .milliseconds(500)) }
+        }
+        _ = try await c.trash(items: [try XCTUnwrap(item).id])
+        let trash = try await c.trashList()
+        let entry = try XCTUnwrap(trash.items.first { $0.from == up.path })
+        try await c.restore([entry.path])
+        var back = false
+        for _ in 0..<10 where !back {
+            back = try await c.browse("Empty folder").files.contains { $0.name == file }
+            if !back { try await Task.sleep(for: .milliseconds(500)) }
+        }
+        XCTAssertTrue(back)
+    }
 }
