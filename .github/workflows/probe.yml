@@ -1,0 +1,18 @@
+name: probe
+on: { push: { branches: [probe-ai] } }
+permissions: { contents: read }
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy: { fail-fast: false, matrix: { model: ["qwen3.5:0.8b", "qwen3.5:2b", "qwen3.5:4b", "gemma4:e2b", "gemma4:12b"] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: docker build -q -t onenas:ci app & docker run -d --name o --network host ollama/ollama && sleep 5 && docker exec o ollama pull ${{ matrix.model }} > /dev/null 2>&1; docker exec o ollama list; docker exec o ollama --version; wait
+      - run: docker run --rm --network host -e MODEL=${{ matrix.model }} -e DATABASE_URL=postgresql://x -v "$PWD/tests/ai:/ai:ro" onenas:ci python /ai/run.py
+  embed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: docker run -d --name o --network host ollama/ollama && sleep 5 && docker exec o ollama pull nomic-embed-text > /dev/null 2>&1; pip install -q numpy onnxruntime requests tokenizers
+      - run: python tests/ai/embed.py
