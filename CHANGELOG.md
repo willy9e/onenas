@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.22.0 - 2026-12-22
+
 ### New
 - **Remote access** add-on: open OneNAS away from home, set up from its own page, with nothing to open on
   your router. Tailscale gives it a private https address only your own devices can open (so passkeys,
