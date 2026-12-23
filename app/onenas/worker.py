@@ -5,27 +5,28 @@ import time
 from datetime import datetime, timezone
 
 from . import (
+    addons,
     analytics,
     background,
     changes,
     config,
     db,
     expiry,
-    library,
-    movein,
-    pictures,
-    addons,
-    faces,
-    integrity,
     extract,
+    faces,
     health,
+    integrity,
+    keeplog,
+    library,
     media_text,
+    movein,
     notify,
     photo_tags,
     photo_text,
+    pictures,
     reading,
-    sensitive,
     scanner,
+    sensitive,
     similar,
     spell,
     tasks,
@@ -133,6 +134,7 @@ def main():
         extract.after_a_stop(conn)
     except Exception as e:
         log.warning("couldn't clear app libraries from the index: %s", e)
+    keeplog.start("worker")
     tasks.start("worker")                 # what's being worked on, for the Tasks page
     threading.Thread(target=analytics_loop, name="analytics", daemon=True).start()
     threading.Thread(target=connections_loop, name="connections", daemon=True).start()
@@ -181,14 +183,25 @@ def main():
 
             worked = tasks.run("read", extract.process_batch, conn)
 
+            if ai_ok == "0" and db.get_state(conn, "ai_check") == "1":       # "Check now" on the AI page
+                db.set_state(conn, "ai_check", "0")
+                ai_retry_at = 0.0
             if time.time() >= ai_retry_at:
                 try:
+                    a = reading.ai()
+                    # While it's away (a computer that's asleep): a look every minute that costs nothing,
+                    # so reading picks up within a minute of it waking instead of at the next slow try.
+                    if ai_ok == "0" and a is not None and hasattr(a, "alive") and not a.alive():
+                        raise reading.AIDown("still not answering")
                     worked += tasks.run("ai", reading.process_batch, conn, folders, 5)
                     now_ok = "1"
+                    if ai_ok == "0":
+                        log.info("the AI is answering again")
                 except reading.AIDown as e:
-                    log.warning("the AI isn't answering (%s); trying again in 5 min", e)
+                    if ai_ok != "0":
+                        log.warning("the AI isn't answering (%s); looking again every minute", e)
                     now_ok = "0"
-                    ai_retry_at = time.time() + 300
+                    ai_retry_at = time.time() + 60
                 if now_ok != ai_ok:
                     ai_ok = now_ok
                     db.set_state(conn, "ai_ok", ai_ok)

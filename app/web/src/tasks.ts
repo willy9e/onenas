@@ -70,7 +70,7 @@ export async function viewTasks() {
   const top = Math.max(1, ...d.containers.map(c => c.mem ?? 0));
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Tasks</h2><span class="muted small">Updates by itself</span></div>
     ${d.worker_ok ? "" : `<div class="note err">The background worker hasn't reported in for a while. It may be restarting; if this stays, check it on <a href="#/apps">Apps</a>.</div>`}
-    ${d.ai_ok ? "" : `<div class="note">The AI isn't answering, so reading new files is waiting. Everything else carries on. See <a href="#/ai">AI</a>.</div>`}
+    ${d.ai_ok ? "" : `<div class="note">The AI isn't answering, so reading new files is waiting. Everything else carries on, and OneNAS looks for it again every minute. See <a href="#/ai">AI</a>.</div>`}
     <div class="stats tasknums"><div class="stat"><div class="small muted">CPU</div><div class="v">${pct(d.cpu) || "–"}</div><div class="small muted">of this NAS's ${d.cores} cores, by OneNAS</div></div>
       <div class="stat"><div class="small muted">Memory</div><div class="v">${d.mem != null ? fmtBytes(d.mem) : "–"}</div><div class="small muted">${d.mem_total ? `of ${fmtBytes(d.mem_total)}, by OneNAS` : "used by OneNAS"}</div></div>
       <div class="stat"><div class="small muted">Running</div><div class="v">${run.length}</div><div class="small muted">${wait.length} waiting</div></div>

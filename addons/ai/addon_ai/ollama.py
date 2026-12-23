@@ -32,6 +32,16 @@ def _post(path, payload, timeout=600):
     return r.json()
 
 
+def alive() -> bool:
+    """Is it there at all? A few seconds at most, and nothing is loaded: asked every minute while it's away."""
+    if not (config.OLLAMA_URL or "").strip():
+        return False
+    try:
+        return requests.get(f"{config.OLLAMA_URL}/api/version", timeout=(3, 5)).ok
+    except requests.RequestException:
+        return False
+
+
 def can_embed():
     """The small model on this NAS doesn't come with one for search: OneNAS's own (meaning.py) does that there."""
     from . import local

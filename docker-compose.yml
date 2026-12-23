@@ -22,6 +22,9 @@ services:
     # with the settings above can need more, and fail without it.
     shm_size: 512mb
     stop_grace_period: 1m       # time to finish writing when it's restarted
+    # A ceiling far above what it uses (about 1 GB on a big library), so only a runaway meets it.
+    # DB_MEMORY_MAX in .env sets your own; scripts/upgrade-env.sh works DB_LIMIT out.
+    mem_limit: ${DB_LIMIT:-4g}
     environment:
       POSTGRES_USER: ${DB_USER:-onenas}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -40,8 +43,9 @@ services:
     restart: unless-stopped
     logging: *logs
     command: ["-c", "/tika-config.json"]
-    # Up to two files at a time, each read by a process of its own that goes away when there's nothing
-    # to read, so one bad file can't take the rest down. TIKA_MEMORY (.env) is the most each may use:
+    # A few files at a time (one to four, by this NAS's processor and memory; READER_CLIENTS in .env sets
+    # your own), each read by a process of its own that goes away when there's nothing to read, so one
+    # bad file can't take the rest down. TIKA_MEMORY (.env) is the most each may use:
     # 1 GB reads nearly any document; raise it if a huge scanned PDF fails. OMP_THREAD_LIMIT: one
     # processor core for each scanned page; without it, pages read side by side fight over the cores.
     # The attachment size is that of a file sent along with settings, which would stop at 50 MB; what
@@ -50,9 +54,12 @@ services:
       JAVA_TOOL_OPTIONS: "-Xmx${TIKA_MEMORY:-1g} -XX:+UseSerialGC -Dorg.apache.cxf.attachment-max-size=-1"
       OMP_THREAD_LIMIT: "1"
       # Goes up when tika-config.json changes: it's mounted, so only a new container reads the new one
-      TIKA_CONFIG: "1"
+      TIKA_CONFIG: "2"
     volumes:
-      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/tika/tika-config.json:/tika-config.json:ro
+      # scripts/upgrade-env.sh picks the file (tika-config-3.json: three at a time) and the ceiling below
+      - ${APPDATA}/${ONENAS_FOLDER:-onenas}/tika/${READER_CONFIG:-tika-config.json}:/tika-config.json:ro
+    # The most all its processes together may take; past it Docker restarts it and the file is tried again.
+    mem_limit: ${READER_LIMIT:-4g}
     # Answers on its port, or the updater restarts it (it also stops it while there's nothing to read, and
     # starts it again when there is: READER_RESTS in .env)
     healthcheck:

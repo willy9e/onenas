@@ -5,6 +5,31 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Faster and lighter
+- **A scan only writes what changed.** It used to rewrite every file's row on every scan to mark it as seen.
+  On a test library of 200,000 files, a scan with nothing changed went from about 2 minutes and 800 MB written
+  to the database's log, to 10 seconds and nothing written; the first scan from 142 seconds to 24.
+- **Files that failed to read get their later tries.** Each scan also reset the clock those tries go by, so with
+  the hourly scan a file that failed twice was never tried a third time.
+- **Removing a lot at once goes in batches** (the NAS's own folders, a volume you remove, folders you leave
+  out), a few thousand rows at a time with the table tidied afterwards, instead of one statement that kept the
+  database busy for minutes.
+- **The document reader is sized to the NAS**: one to four files at a time by its processor and memory
+  (`READER_CLIENTS` in `.env` sets your own). It was always two.
+- **A memory ceiling for the document reader and the database**, like the pages, worker and inbox already had,
+  worked out for your NAS (`READER_MEMORY`, `DB_MEMORY_MAX` to set your own).
+
+### New
+- **Download diagnostics** on System check: one text file with versions, containers, what's indexed and what
+  failed, the last scans, the database, the drives and the last warnings from each part of OneNAS. No file
+  contents, passwords or keys; it does name files that couldn't be read.
+- **Check now** on the AI page when the AI isn't answering.
+
+### Fixed
+- When the AI's computer was asleep, OneNAS looked for it every five minutes, each look waiting ten seconds.
+  It now looks every minute with a check that takes a moment, so reading picks up within a minute of it waking.
+- For an instant during each check of the drives, Drives & folders could come up empty.
+
 ## 0.23.4 - 2026-12-23
 
 ### New

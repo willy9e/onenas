@@ -309,7 +309,8 @@ up totals by themselves don't here. For a PDF without boxes, use Edit pages → 
 - **The programs inside it** (ffmpeg, LibreOffice, Ghostscript…): fetched again about once a month at
   4 in the morning (`TZ`), and tried before OneNAS switches to them. Turn it off, or do it now, in
   Settings → Updates. Its log is `state/system-refresh.log`. The database isn't touched.
-- **Tika** (reads documents): its settings are in `tika/tika-config.json`. Raise `TIKA_CONFIG` in
+- **Tika** (reads documents): its settings are in `tika/tika-config.json` and its copies for one, three and
+  four files at a time (`tika-config-N.json`; keep them the same otherwise). Raise `TIKA_CONFIG` in
   `docker-compose.yml` along with a change there, so every NAS starts Tika again to read them.
 - **What it's built from** (Python packages, Tika, base images): fixed versions, raised through pull
   requests from Dependabot (`.github/dependabot.yml`) that CI tests, and shipped in OneNAS's releases.
@@ -522,7 +523,9 @@ Almost everything is in Settings. The `.env` file (see [.env.example](.env.examp
 paths, port, database password and time zone. Useful extras: `EXCLUDE_PATTERNS` (names to skip
 anywhere), `EXTRACT_WORKERS` (files read at once), and `MAX_EXTRACT_MB` (skip reading files
 larger than this). `WEB_MEMORY`, `WORKER_MEMORY` and `INTAKE_MEMORY` (2g, 3g, 2g) are the most memory each
-part may take, and `READER_RESTS=false` keeps the document reader running all the time.
+part may take, and `READER_RESTS=false` keeps the document reader running all the time. The document reader
+and the database get a ceiling worked out for your NAS (`READER_MEMORY` and `DB_MEMORY_MAX` set your own), and
+the reader reads one to four files at once by its processor and memory (`READER_CLIENTS`).
 
 ## Development
 

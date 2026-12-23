@@ -74,6 +74,23 @@ def test(body: dict = Body(...)):
     return {"ok": True, "models": models, "message": f"Connected: {len(models)} models installed"}
 
 
+@router.post("/api/ai/check")
+def check_now():
+    """Is the AI there right now? If it is, the worker is told to pick reading up at once."""
+    _owner()
+    from onenas import tasks
+
+    from . import ollama
+    ok = ollama.alive()
+    with db.connect() as c:
+        if ok and db.get_state(c, "ai_ok") == "0":
+            db.set_state(c, "ai_check", "1")
+    if ok:
+        tasks.wake()
+    return {"ok": ok, "message": "It's answering. Reading picks up in a moment." if ok else
+            f"Still no answer from {config.OLLAMA_URL or 'the AI'}. Is that computer awake, and is Ollama running?"}
+
+
 # ---------------------------------------------------------------- model downloads (Ollama /api/pull)
 PULLS: dict[str, dict[str, Any]] = {}
 

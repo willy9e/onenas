@@ -1,0 +1,163 @@
+"""Download diagnostics (System check): one text file that says how this OneNAS is doing, to send along
+with a problem instead of running commands on the NAS. Versions, containers, settings that aren't secret,
+how much is indexed and what failed, the last scans, the database's size, the drives as OneNAS sees them,
+and the last warnings from each process. No file contents, no passwords, keys or tokens (and anything that
+looks like one in a warning is blanked). It does name files that couldn't be read: that's usually the clue."""
+import json
+import os
+import platform
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import PlainTextResponse
+
+from . import __version__, accounts, addons, config, db, keeplog, reading, storage
+
+router = APIRouter()
+STATE_DIR = os.environ.get("STATE_DIR", "/state")
+# Settings worth knowing that say nothing private (never the "about you" text, addresses of mail servers, or anything secret)
+SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "embed_model", "vision_mode", "exclude_folders")
+STATES = ("last_scan", "scan_running", "ai_ok", "ai_adopted", "system_dirs", "changes_since", "reader_wanted", "reader_rested")
+
+_SECRET = re.compile(r"(?i)\b(pass(?:word|wd)?|token|secret|api[_-]?key|authorization|bearer|cookie|session)\b(\s*[=:]\s*|\s+)(\S+)")
+_USERINFO = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
+_LONG = re.compile(r"\b[A-Za-z0-9+/_-]{32,}={0,2}\b")
+_MAIL = re.compile(r"\b[\w.+-]+@([\w-]+\.[\w.-]+)\b")
+
+
+def scrub(text: str) -> str:
+    """Blank anything that looks like a password, key or token, and the name part of email addresses."""
+    text = _USERINFO.sub("://***@", text)
+    text = _SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}***", text)
+    text = _MAIL.sub(lambda m: f"***@{m.group(1)}", text)
+    return _LONG.sub("***", text)
+
+
+def _host(url: str) -> str:
+    return scrub(re.sub(r"^(\w+://[^/]+).*$", r"\1", url or "")) or "(none)"
+
+
+def _tail(name: str, n: int) -> list[str]:
+    try:
+        with open(os.path.join(STATE_DIR, name), errors="replace") as f:
+            return [ln.rstrip()[:400] for ln in f.readlines()[-n:]]
+    except OSError:
+        return ["(none)"]
+
+
+def _mem_total() -> str:
+    try:
+        with open("/proc/meminfo") as f:
+            kb = int(next(ln for ln in f if ln.startswith("MemTotal:")).split()[1])
+        return f"{kb / 1048576:.1f} GB"
+    except (OSError, StopIteration, ValueError):
+        return "?"
+
+
+def _error_kind(e: str | None) -> str:
+    """A failure without the file it happened to, so the same trouble counts together."""
+    e = re.sub(r"https?://\S+", "<address>", e or "(no reason kept)")
+    e = re.sub(r"(/[^\s:'\"]+)+", "<path>", e)
+    return re.sub(r"\d+", "N", e)[:110]
+
+
+def build() -> str:
+    out: list[str] = []
+
+    def section(title: str, *lines: Any) -> None:
+        out.extend(["", f"== {title}", *[str(x) for x in lines]])
+
+    def part(title: str, fn) -> None:
+        try:
+            section(title, *fn())
+        except Exception as e:            # one part that can't be read mustn't cost the rest
+            section(title, f"(couldn't be read: {type(e).__name__}: {e})")
+
+    with db.connect() as c:
+        out.append(f"OneNAS {__version__} diagnostics, {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
+        out.append("No file contents, passwords, keys or tokens. It names files that couldn't be read.")
+
+        part("this NAS", lambda: [f"processor: {os.cpu_count()} cores, {platform.machine()}", f"memory: {_mem_total()}", f"kernel: {platform.release()}",
+                                  f"time zone: {os.environ.get('TZ') or time.strftime('%Z')}, {time.strftime('%Y-%m-%d %H:%M')} there", f"main folder as mounted: {config.DATA_ROOT}",
+                                  f"document reader: {os.environ.get('READER_CONFIG', 'tika-config.json')}, ceiling {os.environ.get('READER_LIMIT', '4g (default)')}",
+                                  f"database ceiling: {os.environ.get('DB_LIMIT', '4g (default)')}"])
+
+        def containers() -> list[str]:
+            from . import apps, tasks
+            rows = apps.listing()["apps"]
+            project = next((a["project"] for a in rows if a["service"] == "worker" and "onenas" in a["image"]), "")
+            # OneNAS's own; never the other apps on this NAS
+            mine = [a for a in rows if (a["project"] == project if project else "onenas" in str(a.get("image")))]
+            lines = [f"{a.get('service') or a.get('name')}: {a.get('state')}, cpu {a.get('cpu')}, memory {a.get('mem')}, image {a.get('image')}" for a in mine]
+            procs = tasks._processes(c)
+            lines += [f"{p} reports: {time.time() - float(s.get('at') or 0):.0f} s ago, cpu {s.get('cpu')}%, memory {(s.get('mem') or 0) / 1048576:.0f} MB, doing {', '.join(j['key'] for j in s.get('jobs', []) if j.get('active')) or 'nothing'}"
+                      for p, s in procs.items()]
+            return lines or ["(the updater hasn't listed them)"]
+        part("containers", containers)
+
+        part("settings (not the private ones)", lambda: [f"{k}: {config.current(k)}" for k in SAFE if k in config.SETTINGS])
+        part("add-ons", lambda: [f"{k}: {v.get('version')} (added {v.get('at')})" for k, v in sorted(addons.installed(c, max_age=0).items())] or ["(none)"])
+
+        def ai() -> list[str]:
+            a = reading.ai()
+            alive = a.alive() if a is not None and hasattr(a, "alive") else None
+            return [f"address: {_host(config.OLLAMA_URL)}", f"model: {config.OLLAMA_MODEL}", f"add-on loaded here: {a is not None}",
+                    f"answering right now (from the pages): {alive}", f"worker says: {'not answering' if db.get_state(c, 'ai_ok') == '0' else 'fine, or nothing to ask it'}"]
+        part("AI", ai)
+
+        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold (mass-change alarm): {bool(db.get_state(c, 'safety_hold') not in (None, '', 'null'))}"])
+
+        def scans() -> list[str]:
+            rows = json.loads(db.get_state(c, "scan_stats") or "[]")
+            return [f"{r['at']}: {r['files']:,} files in {r['seconds']} s, {r['removed']:,} gone, {r['to_read']:,} waiting to be read" for r in rows] or ["(none since 0.23.5)"]
+        part("last full scans", scans)
+
+        def index() -> list[str]:
+            lines = ["by status: " + ", ".join(f"{r['status']} {r['n']:,}" for r in c.execute("SELECT status, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC")),
+                     "by kind: " + ", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute("SELECT coalesce(kind, '(not read yet)') AS kind, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 14")),
+                     "read by: " + ", ".join(f"{r['by']} {r['n']:,}" for r in c.execute("SELECT coalesce(read_by, '-') AS by, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC"))]
+            vols = sorted(d["name"] for d in storage.configured(c))
+            for v in vols:
+                n = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s", (v.replace("%", r"\%").replace("_", r"\_") + "/%",)).fetchone()
+                lines.append(f"in {v}: {n['n']:,}")
+            lines.append("biggest folders, two levels down: " + ", ".join(f"{r['top']} {r['n']:,}" for r in c.execute(
+                """SELECT CASE WHEN path LIKE '%%/%%/%%' THEN split_part(path, '/', 1) || '/' || split_part(path, '/', 2) WHEN path LIKE '%%/%%' THEN split_part(path, '/', 1)
+                          ELSE '(not in a folder)' END AS top, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 12""")))
+            return lines
+        part("what's indexed", index)
+
+        def failures() -> list[str]:
+            kinds: dict[str, list[Any]] = {}
+            for r in c.execute("SELECT path, error, tries FROM items WHERE status = 'error' ORDER BY updated_at DESC LIMIT 20000"):
+                k = kinds.setdefault(_error_kind(r["error"]), [0, r["path"]])
+                k[0] += 1
+            return [f"{n:,} x {scrub(k)}   e.g. {eg}" for k, (n, eg) in sorted(kinds.items(), key=lambda kv: -kv[1][0])[:20]] or ["(none)"]
+        part("files that couldn't be read, by reason", failures)
+
+        def database() -> list[str]:
+            size = c.execute("SELECT pg_size_pretty(pg_database_size(current_database())) AS s").fetchone()["s"]
+            lines = [f"size: {size}", f"connections: {c.execute('SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()').fetchone()['n']}"]
+            for r in c.execute("""SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) AS size, n_live_tup, n_dead_tup, last_autovacuum
+                                  FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 8"""):
+                lines.append(f"{r['relname']}: {r['size']}, {r['n_live_tup']:,} rows, {r['n_dead_tup']:,} to tidy, tidied {r['last_autovacuum'].isoformat(timespec='minutes') if r['last_autovacuum'] else 'never'}")
+            return lines
+        part("database", database)
+
+        part("drives and volumes", lambda: storage.details_text(c).splitlines())
+        part("updates (end of the log)", lambda: [scrub(x) for x in _tail("update.log", 40)])
+        part("containers restarted by OneNAS", lambda: _tail("restarts.log", 20))
+        logs = keeplog.recent(c)
+        for p in ("worker", "intake", "web"):
+            section(f"last warnings: {p}", *([scrub(x) for x in logs.get(p, [])] or ["(none)"]))
+    return "\n".join(out)[:900000] + "\n"
+
+
+@router.get("/api/diagnostics")
+def download():
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can do that")
+    name = f"onenas-diagnostics-{datetime.now().strftime('%Y-%m-%d-%H%M')}.txt"
+    return PlainTextResponse(build(), headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
