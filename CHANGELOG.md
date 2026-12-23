@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.21.2 - 2026-12-22
+
 ### New
 - The programs inside OneNAS's containers (ffmpeg, LibreOffice, Ghostscript and others) are fetched
   again about once a month, at 4 in the morning, so they get their security fixes. Until now they
