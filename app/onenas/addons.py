@@ -407,6 +407,33 @@ def remove(conn, xid: str, delete_data: bool = False) -> dict[str, Any]:
     return {"ok": True, "id": xid}
 
 
+_tried = 0.0
+
+
+def behind(conn) -> list[str]:
+    """Installed add-ons whose files aren't here, or are another version's."""
+    out = []
+    for xid in installed(conn, max_age=0):
+        try:
+            if _manifest(addons_dir() / xid).get("version") != __version__:
+                out.append(xid)
+        except (OSError, ValueError):
+            out.append(xid)
+    return out
+
+
+def catch_up() -> None:
+    """Now and then in the web container: an add-on that couldn't be fetched at start (GitHub out of reach,
+    or this version not published yet) is fetched again, every five minutes until it's here."""
+    global _tried
+    if time.time() - _tried < 300:
+        return
+    _tried = time.time()
+    with db.connect() as c:
+        if behind(c):
+            sync(c)
+
+
 def sync(conn) -> None:
     """At start (web container): fetch each installed add-on again if its files are missing or
     for another version (OneNAS was updated), then load them all. Failures are kept for the
@@ -420,6 +447,7 @@ def sync(conn) -> None:
             FAILED[xid] = getattr(e, "detail", None) or str(e)
             log.warning("couldn't fetch add-on %s: %s", xid, FAILED[xid])
             continue
+        FAILED.pop(xid, None)
         load(xid, conn)
 
 

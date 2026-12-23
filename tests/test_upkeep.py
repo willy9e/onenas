@@ -223,3 +223,35 @@ def test_the_map_is_ready_written(cl, monkeypatch):
     g = TestClient(api.app)
     assert g.post("/api/login", json={"name": "Guest", "password": "Another-Strong-Pass-88"}).status_code == 200
     assert g.get("/api/map/points").status_code == 403                    # an account with its own folders has no Map
+
+
+def test_an_update_isnt_offered_before_its_published_and_add_ons_catch_up(cl, monkeypatch):
+    """0.23.1 was offered for the few minutes before its add-ons were published; a NAS updated then lost its AI."""
+    import shutil
+    from conftest import GH_ADDONS
+    from onenas import addons, db
+    try:
+        GH_ADDONS["published"] = False
+        u = cl.post("/api/updates/check").json()
+        assert u["check"]["ok"] and "being published" in u["check"]["message"] and not u["available"]
+        GH_ADDONS["published"] = True
+        u = cl.post("/api/updates/check").json()
+        assert u["available"] and u["latest"] == "v9.9.9"
+    finally:
+        GH_ADDONS.pop("published", None)
+    add_addons(("taxes",))
+    with db.connect() as c:
+        man = addons.addons_dir() / "taxes" / "addon.json"
+        was = man.read_text()
+        man.write_text(was.replace(f'"version": "{addons.__version__}"', '"version": "0.0.1"'))      # an older version's files
+        assert addons.behind(c) == ["taxes"]
+        src = os.environ["ONENAS_ADDONS_SRC"]
+        monkeypatch.setenv("ONENAS_ADDONS_SRC", "/nowhere")                    # can't be fetched yet
+        addons._tried = 0.0
+        addons.catch_up()
+        assert addons.behind(c) == ["taxes"] and "taxes" in addons.FAILED
+        addons.catch_up()                                                      # not again within five minutes
+        monkeypatch.setenv("ONENAS_ADDONS_SRC", src)
+        addons._tried = time.time() - 400
+        addons.catch_up()
+        assert addons.behind(c) == [] and "taxes" not in addons.FAILED

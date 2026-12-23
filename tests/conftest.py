@@ -101,6 +101,8 @@ class Fake(BaseHTTPRequestHandler):
             if GH_ADDONS["tamper"] and rel.endswith(GH_ADDONS["tamper"]):
                 body += b"\n// changed"
             return self._send(body, "application/octet-stream")
+        if self.path.startswith("/repos/willy9e/onenas/git/ref/tags/"):         # is that version published yet?
+            return self._send({"ref": "refs/tags/x"}) if GH_ADDONS.get("published", True) else self._send({"message": "Not Found"}, code=404)
         if self.path.startswith("/repos/willy9e/onenas/commits/main"):
             return self._send({"sha": "a" * 40})
         if self.path.startswith("/repos/willy9e/onenas/contents/app/onenas/__init__.py"):
