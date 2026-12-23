@@ -81,7 +81,7 @@ def build() -> str:
         out.append("No file contents, passwords, keys or tokens. It names files that couldn't be read.")
 
         part("this NAS", lambda: [f"processor: {os.cpu_count()} cores, {platform.machine()}", f"memory: {_mem_total()}", f"kernel: {platform.release()}",
-                                  f"time zone: {os.environ.get('TZ', '?')}", f"main folder as mounted: {config.DATA_ROOT}",
+                                  f"time zone: {os.environ.get('TZ') or time.strftime('%Z')}, {time.strftime('%Y-%m-%d %H:%M')} there", f"main folder as mounted: {config.DATA_ROOT}",
                                   f"document reader: {os.environ.get('READER_CONFIG', 'tika-config.json')}, ceiling {os.environ.get('READER_LIMIT', '4g (default)')}",
                                   f"database ceiling: {os.environ.get('DB_LIMIT', '4g (default)')}"])
 
