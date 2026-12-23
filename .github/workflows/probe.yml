@@ -2,17 +2,9 @@ name: probe
 on: { push: { branches: [probe-ai] } }
 permissions: { contents: read }
 jobs:
-  model:
+  tags:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
-    strategy: { fail-fast: false, matrix: { model: ["qwen3.5:0.8b", "qwen3.5:2b", "qwen3.5:4b", "gemma4:e2b", "gemma4:12b"] } }
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: docker build -q -t onenas:ci app & docker run -d --name olla --network host ollama/ollama && sleep 5 && docker exec olla ollama pull ${{ matrix.model }} > /dev/null 2>&1; docker exec olla ollama list; docker exec olla ollama --version; wait
-      - run: docker run --rm --network host -e MODEL=${{ matrix.model }} -e DATABASE_URL=postgresql://x -v "$PWD/tests/ai:/ai:ro" onenas:ci python /ai/run.py
-  embed:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: docker run -d --name olla --network host ollama/ollama && sleep 5 && docker exec olla ollama pull nomic-embed-text > /dev/null 2>&1; docker build -q -t onenas:ci app
-      - run: docker run --rm --network host -e DATABASE_URL=postgresql://x -e STATE_DIR=/tmp -v "$PWD/tests/ai:/ai:ro" onenas:ci python /ai/embed.py
+      - run: docker build -q -t onenas:ci app && docker run --rm -e CLIP_MODELS=/tmp/clip -e DATABASE_URL=postgresql://x -v "$PWD/tests/ai:/ai:ro" onenas:ci python /ai/tags.py
