@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import __version__, config
 
 
 def _state() -> Path:
@@ -22,29 +22,43 @@ def _state() -> Path:
 
 
 def wanted(conn=None) -> list[str]:
-    """Installed add-ons that run a service, by id."""
-    from . import addons
-    have = addons.installed(conn, max_age=0)
-    return sorted(x for x in have if (addons.LOADED.get(x) is not None and getattr(addons.LOADED[x], "services", False)))
+    """The services installed add-ons want: an add-on's id, or id.name for one with several to choose from."""
+    from . import addons, db
+    out = []
+    for xid in addons.installed(conn, max_age=0):
+        s = getattr(addons.LOADED.get(xid), "services", False)
+        if callable(s):
+            if conn is None:
+                with db.connect() as c:
+                    names = s(c)
+            else:
+                names = s(conn)
+            out += [f"{xid}.{n}" for n in names]
+        elif s:
+            out.append(xid)
+    return sorted(out)
 
 
 def request(conn=None) -> None:
     """Ask the updater to bring the add-ons' services in line with what's installed."""
     ids = wanted(conn)
+    # The version too: a new OneNAS may come with a newer image or other settings for them
+    want = {"ids": ids, "version": __version__}
     st = _state()
     try:
-        old = json.loads((st / "addons-services.json").read_text()).get("ids")
-    except (OSError, ValueError, AttributeError):
+        old = json.loads((st / "addons-services.json").read_text())
+    except (OSError, ValueError):
         old = None
     try:
         applied = json.loads((st / "addons-applied").read_text())
     except (OSError, ValueError):
         applied = None
-    if old == ids and applied == ids:
+    had = old.get("ids") if isinstance(old, dict) else None
+    if (applied or []) == ids and (old == want or not ids and not had):
         return
     st.mkdir(parents=True, exist_ok=True)
     tmp = st / "addons-services.json.tmp"
-    tmp.write_text(json.dumps({"ids": ids}))
+    tmp.write_text(json.dumps(want))
     os.replace(tmp, st / "addons-services.json")
     (st / "addons-request").write_text("1")
 
@@ -64,4 +78,4 @@ def status(xid: str) -> dict[str, Any]:
     except ValueError:
         ids = []
     return {"applied": xid in ids, "waiting": (st / "addons-request").exists(),
-            "error": read("addons-error") or None, "pulling": read("addons-pulling") == xid}
+            "error": read("addons-error") or None, "pulling": xid in read("addons-pulling").split()}

@@ -339,7 +339,9 @@ def _containers(procs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     project = next((a["project"] for a in rows if a["service"] == "worker" and "onenas" in a["image"]), "")
     t = time.time()
     label = {"web": "Pages", "worker": "Background work", "intake": "Inbox, email and scans", "db": "Database", "tika": "Document reader (Tika)",
-             "backup": "Backups", "health": "Drive health", "updater": "Updater", "docedit": "Document editor"}
+             "backup": "Backups", "health": "Drive health", "updater": "Updater", "docedit": "Document editor",
+             "remote-tailscale": "Remote access (Tailscale)", "remote-cloudflare": "Remote access (Cloudflare)",
+             "remote-pangolin": "Remote access (Pangolin)"}
     out: dict[str, dict[str, Any]] = {}
     for a in rows:
         if project and a["project"] == project and a["service"] and a["state"] == "running":

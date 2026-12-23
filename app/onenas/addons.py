@@ -69,12 +69,16 @@ class Addon:
     activity: list[tuple[str, str, str, str]] = field(default_factory=list)   # (method, path regex, kind, text) for History
     routes: dict[tuple[str, str], Any] = field(default_factory=dict)          # reply shapes (schemas.ROUTES)
     hooks: dict[str, Callable[..., Any]] = field(default_factory=dict)
-    services: bool = False          # runs a container of its own (addons/<id>/compose.json; addon_services.py)
+    checks: dict[str, tuple[str, str, Callable[[], Any]]] = field(default_factory=dict)   # rows in System check: (name, icon, check)
+    # Runs a container of its own (addons/<id>/compose.json; addon_services.py). Or a function(conn)
+    # naming the ones wanted now, each in a file of its own (compose.<name>.json)
+    services: bool | Callable[[Any], list[str]] = False
     # Hooks OneNAS calls (each optional):
     #   coming_up(conn, days, past) -> list of Due rows      (Coming up, the calendar feed, alerts)
     #   worker(conn) -> int                                   (background work; how much it did)
     #   tax_rentals(conn, year) -> list of rental totals      (the tax pack's rental section)
     #   settings_file -> {"key", "label", "export"(conn), "import"(conn, rows, replace) -> int, "names"(conn)}
+    #   proxies() -> names of its containers that pass visitors on (clients.py believes who they say it is)
     #   installed(conn) / removed(conn)                       (just added, or just taken off)
 
 

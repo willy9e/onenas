@@ -30,7 +30,7 @@ async function saveList(k: Kept[]) {
 
 /** Keep these files on this device: the file and its thumbnail, fetched now. */
 export async function keep(items: { id: number; name: string; kind?: string | null; size?: number | null }[]) {
-  if (!offlineReady()) { toast("Keeping files offline needs OneNAS opened over HTTPS (Settings → Security → HTTPS through Tailscale)"); return; }
+  if (!offlineReady()) { toast("Keeping files offline needs OneNAS opened over HTTPS (the Remote access add-on sets that up)"); return; }
   const c = await caches.open(FILES), have = await list(), done: Kept[] = [];
   for (const it of items) {
     const r = await fetch(`/api/file/${it.id}`, { credentials: "same-origin" });
@@ -55,7 +55,7 @@ export async function viewOffline() {
   let used = "";
   try { const e = await navigator.storage?.estimate(); if (e?.usage) used = ` · ${fmtBytes(e.usage)} used on this device`; } catch { /* not told */ }
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Offline</h2><span class="muted small">${online ? "Connected" : "No connection right now"}${used}</span></div>
-    ${!offlineReady() ? `<div class="card" style="padding:14px">This browser can only keep files when OneNAS is opened over HTTPS (Settings → Security → HTTPS through Tailscale), or added to the home screen from there.</div>` : ""}
+    ${!offlineReady() ? `<div class="card" style="padding:14px">This browser can only keep files when OneNAS is opened over HTTPS (the Remote access add-on sets that up), or added to the home screen from there.</div>` : ""}
     <p class="muted small">Files kept here open without a connection, on this device only (each phone or computer keeps its own). Choose Keep offline in a file's details, or select several. The emergency binder (if you use it) is kept too, as it was the last time you opened it.</p>
     ${k.length ? `<div class="list">${k.map(x => `<div class="it row"><span class="tn">${icon(x.kind === "image" ? "photo" : "file")}</span>
         <a class="grow" href="/api/file/${x.id}" target="_blank" rel="noopener">${esc(x.name)}</a><span class="muted small">${x.size ? fmtBytes(x.size) + " · " : ""}kept ${fmtDateTime(x.at)}</span>

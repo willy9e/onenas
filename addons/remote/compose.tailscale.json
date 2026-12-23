@@ -1,0 +1,33 @@
+{
+  "services": {
+    "remote-tailscale": {
+      "image": "tailscale/tailscale:v1.106.6",
+      "user": "${PUID:-0}:${PGID:-0}",
+      "environment": {
+        "HOME": "/tmp"
+      },
+      "command": [
+        "tailscaled",
+        "--tun=userspace-networking",
+        "--statedir=/remote/data",
+        "--socket=/remote/run/tailscaled.sock",
+        "--no-logs-no-support"
+      ],
+      "restart": "unless-stopped",
+      "volumes": [
+        "${APPDATA}/${ONENAS_FOLDER:-onenas}/state/remote/tailscale:/remote"
+      ],
+      "read_only": true,
+      "tmpfs": [
+        "/tmp"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "mem_limit": "512m"
+    }
+  }
+}

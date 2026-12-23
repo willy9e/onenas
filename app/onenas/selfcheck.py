@@ -385,6 +385,11 @@ CHECKS: dict[str, tuple[str, str, Callable[[], Result]]] = {
 }
 
 
+def _checks() -> dict[str, tuple[str, str, Callable[[], Result]]]:
+    from . import addons
+    return {**CHECKS, **{k: v for x in addons.active() for k, v in x.checks.items()}}
+
+
 def _last(conn) -> dict[str, Any]:
     try:
         v = json.loads(db.get_state(conn, "selfcheck") or "{}")
@@ -394,7 +399,7 @@ def _last(conn) -> dict[str, Any]:
 
 
 def _row(k: str, last: dict[str, Any]) -> dict[str, Any]:
-    name, icon, _ = CHECKS[k]
+    name, icon, _ = _checks()[k]
     r = last.get(k) or {}
     return {"key": k, "name": name, "icon": icon, "state": r.get("state"), "said": r.get("said") or "", "fix": r.get("fix") or "", "link": r.get("link") or "",
             "at": r.get("at"), "seconds": r.get("seconds")}
@@ -411,17 +416,17 @@ def listing():
     from . import __version__
     with db.connect() as c:
         last = _last(c)
-    return {"version": __version__, "checks": [_row(k, last) for k in CHECKS]}
+    return {"version": __version__, "checks": [_row(k, last) for k in _checks()]}
 
 
 @router.post("/api/selfcheck/{key}")
 def run(key: str, request: Request):
     _owner()
-    if key not in CHECKS:
+    if key not in _checks():
         raise HTTPException(404, "No such check")
     at = time.time()
     try:
-        r = CHECKS[key][2]()
+        r = _checks()[key][2]()
     except Exception as e:
         log.warning("check %s: %s", key, e, exc_info=True)
         r = fail(f"The check itself stopped: {type(e).__name__}.", "See the web container's log on the Apps page.", "#/apps")

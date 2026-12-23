@@ -167,6 +167,14 @@ def test_addon_services_come_from_the_repo_not_the_request(tmp_path):
     log = (st / "docker.log").read_text()
     assert "pull -q docedit" in log and "up -d --no-deps --remove-orphans docedit" in log
     assert not (st / "addons-request").exists()
+    # one with several to choose from: "id.name" runs compose.<name>.json
+    (app / "addons" / "remote").mkdir()
+    (app / "addons" / "remote" / "compose.tailscale.json").write_text(json.dumps({"services": {"remote-tailscale": {"image": "x"}}}))
+    (st / "addons-services.json").write_text(json.dumps({"ids": ["docedit", "remote.tailscale", "remote.nope", "remote./../x", "remote"], "version": "1"}))
+    (st / "addons-request").write_text("1")
+    _run(f"sh {script}", env=env)
+    assert sorted(json.loads((st / "addons.compose.yml").read_text())["services"]) == ["docedit", "remote-tailscale"]
+    assert json.loads((st / "addons-applied").read_text()) == ["docedit", "remote.tailscale"]
     # taken off: nothing left in the file, and the orphan is removed
     (st / "addons-services.json").write_text(json.dumps({"ids": []}))
     (st / "addons-request").write_text("1")

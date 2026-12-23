@@ -5,6 +5,22 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- **Remote access** add-on: open OneNAS away from home, set up from its own page, with nothing to open on
+  your router. Tailscale gives it a private https address only your own devices can open (so passkeys,
+  offline files and the phone app work there); Cloudflare Tunnel and Pangolin give it a public one on your
+  own domain, for share links that work for everyone. The public ones need two-step sign-in on. The page
+  shows what's left to do at each step, your connected devices, and a code to scan with your phone.
+- `ONENAS_TRUSTED_PROXIES` in `.env`, for people with a reverse proxy of their own.
+
+### Fixed
+- Five wrong passwords from one person no longer lock out everyone who comes in through the same proxy, and
+  the activity log shows each visitor's own address (with the add-on, or `ONENAS_TRUSTED_PROXIES` set).
+- Apps: the lines between rows break no more, the columns line up from one app to the next, long image
+  names are shortened (the whole name is in the tooltip), and memory is written like other sizes.
+- When an update of OneNAS came with a newer container for an add-on (the Document editor's), the NAS kept
+  running the old one until the add-on was removed and added again.
+
 ## 0.21.3 - 2026-12-22
 
 ### New
