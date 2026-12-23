@@ -10,9 +10,9 @@ interface Pull { status: string; pct: number; error: string | null; done: boolea
 const BIG = ["gemma4:26b", "nomic-embed-text"];
 let S0: State;
 
-const STEP: Record<string, string> = { fetching: "Downloading the program that runs it (about 3 GB, once)…", starting: "Starting it…", model: "Downloading the model (4.6 GB, once)…", search: "Downloading the part that searches by meaning…" };
+const STEP: Record<string, string> = { fetching: "Downloading the program that runs it (about 3.5 GB, once)…", starting: "Starting it…", model: "Downloading the model (4.6 GB, once)…", search: "Downloading the part that searches by meaning…" };
 function localHTML(l: Local): string {
-  if (!l.on) return `<p class="small">A small model in a container of its own. OneNAS downloads it and sets it up. It reads files in the background, roughly 15 to 30 seconds each, and an answer in Ask can take a minute or more. Checking photos for nudity starts off here, because looking at every photo would keep the NAS busy for days; you can turn it on in Settings.</p>
+  if (!l.on) return `<p class="small">A small model in a container of its own. OneNAS downloads it and sets it up (about 8 GB to download, 13 GB on disk). It uses about 5 GB of memory while it works and gives it back a few minutes later. It reads files in the background, roughly 15 to 30 seconds each, and an answer in Ask can take a minute or more. Checking photos for nudity starts off here, because looking at every photo would keep the NAS busy for days; you can turn it on in Settings.</p>
     ${l.enough ? "" : `<p class="warn-note small">This NAS has ${l.memory} GB of memory. The model needs a NAS with 8 GB or more, so it would be very slow here or not start. Another computer is the better choice.</p>`}
     <button class="primary" data-act="aiLocal" data-on="1">Run it on this NAS</button>`;
   const off = `<button class="sm" data-act="aiLocal">Turn off</button>`;

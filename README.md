@@ -106,8 +106,9 @@ docker compose up -d --build
 files better, and answers questions in Ask. Two ways to run it, from its page:
 
 - **On this NAS**: one click. OneNAS starts Ollama in a container of its own and downloads a small model
-  (`gemma4:e2b`). It needs a NAS with 8 GB of memory or more, and reads a file in roughly 15 to 30
-  seconds, in the background.
+  (`gemma4:e2b`), about 8 GB in all and 13 GB on disk. It uses about 5 GB of memory while it reads, so it
+  needs a NAS with 8 GB or more (16 GB is comfortable), and takes roughly 15 to 30 seconds a file, in the
+  background.
 - **On another computer**, faster and with a bigger model: run [`scripts/setup-ollama.sh`](scripts/setup-ollama.sh)
   there (Mac or Linux). It installs Ollama on Linux, lets the NAS reach it, downloads the models, and
   prints the address to put on the AI page. On Windows, install Ollama, set the environment variable
