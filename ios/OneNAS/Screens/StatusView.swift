@@ -32,7 +32,7 @@ struct StatusView: View {
                     if let stats = s.stats {
                         LabeledContent("Files OneNAS knows", value: "\(stats.totals.n.formatted()) · \(Words.size(stats.totals.bytes) ?? "")")
                         ForEach(stats.kinds, id: \.self) { k in
-                            LabeledContent((k.kind ?? "other").capitalized, value: "\(k.n.formatted()) · \(Words.size(k.bytes) ?? "")")
+                            LabeledContent(k.kind == "pdf" ? "PDF" : (k.kind ?? "other").capitalized, value: "\(k.n.formatted()) · \(Words.size(k.bytes) ?? "")")
                                 .font(.subheadline)
                         }
                         if stats.pending > 0 { NavigationLink(value: Route.page(.review)) { LabeledContent("Waiting in Review", value: "\(stats.pending)") } }

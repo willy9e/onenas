@@ -98,7 +98,10 @@ struct DueRow: View {
                 Text(due.expires.formatted(.dateTime.day())).font(.title3.weight(.semibold))
             }
             .foregroundStyle(soon ? Color.red : Color.accentColor)
-            .frame(width: 44, height: 44)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .frame(minWidth: 44, minHeight: 44)
+            .fixedSize()
             .background((soon ? Color.red : Color.accentColor).opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {

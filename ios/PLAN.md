@@ -2,13 +2,34 @@
 
 Where the iPhone app stands and what was decided, so work can continue from here.
 
-**Done so far:** this plan; `dev/test_server.py` (a real OneNAS with made-up files); and step 1: the Xcode
-project, the API client and models in `Shared/`, and tests. `OneNASTests/ModelTests` needs no server.
-`OneNASTests/ServerTests` runs against the test server (and skips itself without one): all of it passes against
-0.23.4, including sign-in, browse, search, changing files, uploads, the device key, photos, music and video.
-Steps 2 and 3 are in and were looked at in the simulator: sign-in, home, browse, search, a file's page and
-opening it; photos (Immich or the NAS's own) with a viewer; music with a player that keeps going in the
-background; video, straight from the file or as HLS from the NAS. The app needs iOS 18.
+**Done so far** (2026-12-23): steps 1 to 5 of the order of work below, and a first pass at the web app's other
+pages. Everything here was run in the simulator against `dev/test_server.py` unless a line says otherwise.
+
+- Sign-in, home, browse, search, a file's page (open, share, rename, move, trash, add to album, keep on the iPhone).
+- Photos (Immich or the NAS's own), music with background playback, video (direct or HLS).
+- Upload files and photos and scan documents from inside the app; "OneNAS" in other apps' share sheet
+  (`ShareExtension`, with a device key the app makes at sign-in and removes at sign-out).
+- Automatic photo backup (`Parts/PhotoBackup.swift`): background `URLSession`, `<folder>/YYYY/YYYY-MM`, checks
+  name and size on the NAS so a reinstall sends nothing twice. Sends the original of each photo; a Live Photo's
+  video half and edits aren't sent. The nightly `BGProcessingTask` nudge can't be tried in the simulator.
+- Files kept on the iPhone (`Parts/Offline.swift`), and the NAS in the Files app (`FilesExtension`): list, open,
+  add, rename, move, delete to OneNAS's Trash. Listing, opening and renaming were tried in Files; the rest wasn't.
+  Not there: changing a file's contents in place (uploads never overwrite), renaming or moving folders (a folder's
+  identifier is its path). Files learns of changes made elsewhere when the app is opened or a folder is pulled down.
+- Review (move, move elsewhere, leave, move all), Library (movies, shows, audiobooks play; comics read page by
+  page; other books open as files), Albums, Trash, Tasks (pause, night only, scan now), Status, Activity.
+  Review, Status and Library were looked at; the others are covered by `ServerTests.testMorePages` only.
+- Tests: 7 model tests and 13 against the test server pass, and the UI test. An app icon drawn from the mark.
+
+**Still to do for "everything the web app does":** the NAS's own Settings (accounts, security and two-step
+sign-in, passkeys, automations and rules, cloud and off-site backup, updates, add-ons and their pages), People
+and faces, the photo map, duplicates and cleanup, saved searches and search filters beyond kind, share links and
+upload links, PDF tools, locked folders, an EPUB reader, resuming a video where it was left, playlists' editing,
+editing a file's details (tags, category, dates, reminders). Sign-in with a two-step code and with named
+accounts is written but untried (the test server has neither). Not yet checked on a small iPhone or a real one.
+
+The project file is written by `dev/make_project.py`: change targets and build settings there, not in Xcode.
+The app needs iOS 18.
 
 **The goal has grown** (the owner, 2026-12-23): after the first version's steps, keep going until the app does
 everything the web app does: Review, Library, Albums, Tasks, Status, Settings and the add-ons' pages too.
@@ -120,4 +141,6 @@ drawn at once can crash OneNAS, so the app asks for document thumbnails one at a
 4. Send, scan, photo backup
 5. Offline files and the Files app
 6. Every screen checked in the simulator (small and large iPhone, light and dark, large text), then on a real phone
-7. GitHub build and TestFlight upload, privacy details, App Store page
+7. GitHub build and TestFlight upload, privacy details, App Store page. `.github/workflows/ios.yml` builds the
+   app and runs the tests that need no server. Uploading to TestFlight needs the owner's Apple developer team,
+   a real bundle ID in `Config/Base.xcconfig`, and an App Store Connect key as repository secrets.
