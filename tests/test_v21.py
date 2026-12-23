@@ -14,7 +14,7 @@ def test_v21_features():
     Image.new("RGB", (900, 600), (40, 120, 200)).save("/tmp/nas2/Photos/2025/IMG_2.jpg")
 
     reset_db()
-    from onenas import ai, api, config, db, extract, scanner
+    from onenas import api, config, db, extract, reading, scanner
     from fastapi.testclient import TestClient
     db.init()
     config.AUTH["hash"] = None; config.SETUP_DONE = False; config.invalidate()
@@ -32,15 +32,15 @@ def test_v21_features():
     assert config.ABOUT == "I run a small business" and config.EXCLUDE == ["@eaDir", "#recycle"]
     assert cl.put("/api/settings", json={"nope": 1}).status_code == 400
     assert cl.put("/api/settings", json={"suggest_min_confidence": "abc"}).status_code == 400
-    t = cl.post("/api/setup/test", json={"service": "ollama", "url": "http://127.0.0.1:11434"}).json()
+    t = cl.post("/api/ai/test", json={"url": "http://127.0.0.1:11434"}).json()
     assert t["ok"] and "gemma4:26b" in t["models"], t
     assert cl.post("/api/setup/test", json={"service": "immich", "url": "http://127.0.0.1:2283"}).json()["ok"]
-    bad = cl.post("/api/setup/test", json={"service": "ollama", "url": "http://127.0.0.1:1"}).json()
+    bad = cl.post("/api/ai/test", json={"url": "http://127.0.0.1:1"}).json()
     assert not bad["ok"] and "Couldn't reach" in bad["message"]
-    assert cl.post("/api/setup/test-embed", json={}).json()["ok"]
-    cl.post("/api/setup/pull", json={"model": "gemma4:26b"})
+    assert cl.post("/api/ai/test-embed", json={}).json()["ok"]
+    cl.post("/api/ai/pull", json={"model": "gemma4:26b"})
     for _ in range(30):
-        p = cl.get("/api/setup/pull").json()["gemma4:26b"]
+        p = cl.get("/api/ai/pull").json()["gemma4:26b"]
         if p["done"]: break
         time.sleep(0.1)
     assert p["status"] == "ready" and not p["error"], p
@@ -51,7 +51,7 @@ def test_v21_features():
     st_rows = {r["name"]: r for r in c.execute("SELECT name, status, category FROM items").fetchall()}
     assert st_rows["IMG_2.jpg"]["status"] == "done" and st_rows["IMG_2.jpg"]["category"] == "Media"   # photo folder
     assert st_rows["receipt.jpg"]["status"] == "extracted"                                          # document photo
-    ai.process_batch(c, scanner.list_folders(), limit=50)
+    reading.process_batch(c, scanner.list_folders(), limit=50)
     duke = c.execute("SELECT * FROM items WHERE name='duke_bill.txt'").fetchone()
     assert duke["doc_type"] == "bill" and duke["correspondent"] == "Duke Energy" and float(duke["amount"]) == 1234.5
     assert str(duke["doc_date"]) == "2026-03-01" and str(duke["expires"]) == SOON
@@ -64,7 +64,7 @@ def test_v21_features():
     assert cl.post(f"/api/items/{rec['id']}/vision").json()["ok"]
     assert cl.post(f"/api/items/{duke['id']}/vision").status_code == 400      # text file
     assert c.execute("SELECT status, vision_requested FROM items WHERE id=%s", (rec["id"],)).fetchone() == {"status": "extracted", "vision_requested": True}
-    ai.process_batch(c, scanner.list_folders(), limit=50)
+    reading.process_batch(c, scanner.list_folders(), limit=50)
     assert c.execute("SELECT vision_requested, status FROM items WHERE id=%s", (rec["id"],)).fetchone() == {"vision_requested": False, "status": "done"}
 
     # ---- deadlines, facets, search on details
@@ -82,7 +82,7 @@ def test_v21_features():
     assert cl.patch(f"/api/items/{lease['id']}", json={"expires": "13/40/2027"}).status_code == 400
     e = cl.patch(f"/api/items/{lease['id']}", json={"expires": "2027-02-28", "amount": "1,450", "correspondent": "John Doe"}).json()
     assert e["locked"] and str(e["expires"]) == "2027-02-28" and float(e["amount"]) == 1450
-    c.execute("UPDATE items SET status='extracted' WHERE id=%s", (lease["id"],)); ai.process_batch(c, [], limit=50)
+    c.execute("UPDATE items SET status='extracted' WHERE id=%s", (lease["id"],)); reading.process_batch(c, [], limit=50)
     again = c.execute("SELECT expires, correspondent, amount FROM items WHERE id=%s", (lease["id"],)).fetchone()
     assert str(again["expires"]) == "2027-02-28" and again["correspondent"] == "John Doe" and float(again["amount"]) == 1450
 

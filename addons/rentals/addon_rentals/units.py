@@ -11,7 +11,7 @@ from datetime import date
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from onenas import activity, ai, config, db
+from onenas import activity, config, db, reading
 from . import properties
 
 router = APIRouter()
@@ -140,7 +140,7 @@ Lease:
 \"\"\""""
 
 
-def _from_ai(text):
+def _from_ai(ai, text):
     raw = ai._post("/api/chat", {"model": config.OLLAMA_MODEL, "stream": False, "format": "json", **ai._chat_opts(),
                                  "options": {"temperature": 0, "num_ctx": 8192},
                                  "messages": [{"role": "user", "content": LEASE_PROMPT.format(text=text[:12000])}]}, timeout=300)
@@ -149,8 +149,8 @@ def _from_ai(text):
     except (KeyError, ValueError, TypeError):
         return {}
     return {"name": str(d.get("unit") or "")[:80], "tenant": str(d.get("tenant") or "")[:300],
-            "rent": ai._amount(d.get("rent")), "deposit": ai._amount(d.get("deposit")),
-            "lease_start": ai._date(d.get("lease_start")), "lease_end": ai._date(d.get("lease_end"))}
+            "rent": reading.as_amount(d.get("rent")), "deposit": reading.as_amount(d.get("deposit")),
+            "lease_start": reading.as_date(d.get("lease_start")), "lease_end": reading.as_date(d.get("lease_end"))}
 
 
 @router.post("/api/properties/{pid}/units/find")
@@ -166,12 +166,12 @@ def find_leases(pid: int):
     out, used_ai = [], False
     for d in leases:
         s = {"name": "", "tenant": "", "rent": None, "deposit": None, "lease_start": d["doc_date"], "lease_end": d["expires"]}
-        if config.OLLAMA_URL and d["text"]:
+        if (ai := reading.ai()) and d["text"]:
             try:
-                got = _from_ai(d["text"])
+                got = _from_ai(ai, d["text"])
                 s.update({k: v for k, v in got.items() if v})
                 used_ai = True
-            except ai.OllamaDown:
+            except reading.AIDown:
                 pass
         if not s["name"]:
             m = re.search(r"\b(unit|apt\.?|apartment|suite|#)\s*([A-Za-z0-9-]{1,6})\b", f"{d['title'] or ''} {d['name']}", re.I)

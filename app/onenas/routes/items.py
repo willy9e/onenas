@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import accounts, ai, config, db, intake, organize, sensitive, thumbs
+from .. import accounts, config, db, intake, organize, reading, sensitive, thumbs
 from .common import ITEM_COLS, _live_pairs, conn
 
 router = APIRouter()
@@ -60,13 +60,13 @@ def edit_item(item_id: int, body: dict = Body(...)):
             raise HTTPException(400, "unknown document type")
         sets.append("doc_type=%s"); params.append(dt)
     if "amount" in body:
-        a = ai._amount(body["amount"])
+        a = reading.as_amount(body["amount"])
         if body["amount"] not in (None, "") and a is None:
             raise HTTPException(400, "amount must be a number")
         sets.append("amount=%s"); params.append(a)
     for f in ("doc_date", "expires"):
         if f in body:
-            d = ai._date(body[f]) if body[f] else None
+            d = reading.as_date(body[f]) if body[f] else None
             if body[f] and not d:
                 raise HTTPException(400, f"{f} must be a date (YYYY-MM-DD)")
             sets.append(f"{f}=%s"); params.append(d)

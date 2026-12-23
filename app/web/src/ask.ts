@@ -1,4 +1,5 @@
 import type { Actions, AskApplied, AskChunk, AskPlan, AskTotals, ChatMsg, Params } from "./types";
+import { hasAddon } from "./addons";
 import { pickFolder } from "./browse";
 import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, toast } from "./dom";
 import { money } from "./items";
@@ -14,6 +15,11 @@ const keepChat = () => { try { if (pref("ask.keep")) sessionStorage.setItem("one
 export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Move all 2024 Duke bills into Bills/Duke"];
 
 export async function viewAsk(params: Params = {}) {
+  if (!hasAddon("ai")) {
+    const own = meRole() === "owner";
+    view().innerHTML = `<div class="empty"><b>Ask needs the AI add-on</b><p>It answers questions from your own files, with links to them. ${own ? "It runs on this NAS or on another computer on your network." : "The owner of this NAS can add it."}</p>${own ? '<a class="btn primary" href="#/addons">Open Add-ons</a>' : ""}</div>`;
+    return;
+  }
   if (params.folder === undefined && S.askFolder === undefined && pref("ask.scope")) S.askFolder = pref("ask.scope");
   if (!pref("ask.keep") && params.folder === undefined && !S.asking) S.chat = S.chat.length && S.askVisited ? [] : S.chat;
   S.askVisited = true;

@@ -219,6 +219,10 @@ HOMES_FOLDER = (env("HOMES_FOLDER", "Users") or "Users").strip().strip("/")
 MASS_CHANGE = int(env("MASS_CHANGE", "200") or 200)
 # ...and stop the off-site copy and clean-ups until you say the changes were yours (changes.py)
 HOLD_ON_CHANGE = env("HOLD_ON_CHANGE", "true").lower() != "false"
+# Search files by what they mean (meaning.py). Works once its model is downloaded (Settings → Smart features)
+MEANING_SEARCH = env("MEANING_SEARCH", "true").lower() == "true"
+# Tag photos with what's in them (photo_tags.py), once photo search has its model
+PHOTO_TAGS = env("PHOTO_TAGS", "true").lower() == "true"
 # Search photos by what's in them (pictures.py). Turned on from Photos, which downloads its model.
 PICTURE_SEARCH = env("PICTURE_SEARCH", "false").lower() == "true"
 # The Library: movies, TV, books and audiobooks (library.py). Blank folders: found by their names.
@@ -414,6 +418,8 @@ SETTINGS = {
     "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:80] if ".." not in str(v) else _bad(), False),
     "hold_on_change": ("HOLD_ON_CHANGE", _bool, False),
     "picture_search": ("PICTURE_SEARCH", _bool, False),
+    "meaning_search": ("MEANING_SEARCH", _bool, False),
+    "photo_tags": ("PHOTO_TAGS", _bool, False),
     "library_menu": ("LIBRARY_MENU", _bool, False),
     "movie_folders": ("MOVIE_FOLDERS", _folders, False),
     "tv_folders": ("TV_FOLDERS", _folders, False),

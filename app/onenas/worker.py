@@ -5,7 +5,6 @@ import time
 from datetime import datetime, timezone
 
 from . import (
-    ai,
     analytics,
     background,
     changes,
@@ -20,9 +19,12 @@ from . import (
     integrity,
     extract,
     health,
+    meaning,
     media_ai,
     notify,
+    photo_tags,
     photo_text,
+    reading,
     sensitive,
     scanner,
     similar,
@@ -96,6 +98,9 @@ def connections_loop():
             worked += min(1, tasks.run_rested("library", library.next_batch, conn))
             worked += min(1, tasks.run_rested("faces", faces.next_batch, conn))
             worked += min(1, tasks.run_rested("pictures", pictures.next_batch, conn))
+            worked += min(1, tasks.run_rested("small", photo_tags.next_batch, conn))
+            worked += min(1, tasks.run_rested("meaning", reading.embed_older, conn))
+            meaning.rest()
             if db.get_state(conn, "ollama_ok") != "0":
                 worked += tasks.run_rested("captions", media_ai.captions_next, conn)
                 worked += tasks.run_rested("sensitive", sensitive.next_batch, conn)
@@ -169,10 +174,10 @@ def main():
 
             if time.time() >= ollama_retry_at:
                 try:
-                    worked += tasks.run("ai", ai.process_batch, conn, folders, 5)
+                    worked += tasks.run("ai", reading.process_batch, conn, folders, 5)
                     db.set_state(conn, "ollama_ok", "1")
-                except ai.OllamaDown as e:
-                    log.warning("Ollama unreachable (%s); retrying in 5 min", e)
+                except reading.AIDown as e:
+                    log.warning("the AI isn't answering (%s); trying again in 5 min", e)
                     db.set_state(conn, "ollama_ok", "0")
                     ollama_retry_at = time.time() + 300
 

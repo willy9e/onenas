@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db, memo
+from . import accounts, activity, addons, config, db, memo
 
 log = logging.getLogger("onenas.tasks")
 router = APIRouter()
@@ -34,7 +34,7 @@ TASKS: dict[str, tuple[str, str, str, bool]] = {
     "backup": ("Backing up", "cloud", "OneNAS's database and settings, nightly", False),
     "scan": ("Looking for new files", "folder", "Checks every folder for files added, changed or removed", False),
     "read": ("Reading files", "file", "Text, dates and details from new and changed files (with OCR for scans)", False),
-    "ai": ("Tagging and filing", "ask", "The AI writes each file's summary, category and tags, and suggests a folder", True),
+    "ai": ("Tagging and filing", "ask", "Each file's kind, sender, date, amount, tags and a folder for it (by the AI, if you added it)", True),
     "inbox": ("Inbox", "camera", "New scans and files dropped in the inbox", False),
     "mail": ("Email", "bell", "Attachments from the connected mailbox", False),
     "ocr": ("Making PDFs searchable", "search", "PDFs you asked to make searchable", False),
@@ -42,6 +42,7 @@ TASKS: dict[str, tuple[str, str, str, bool]] = {
     "thumbs": ("Making thumbnails", "photo", "Ahead of time, so folders and photos open with their pictures ready", False),
     "photo_text": ("Reading text in photos", "eye", "Signs, receipts and labels, so search finds them", False),
     "similar": ("Comparing photos", "similar", "Fingerprints for Similar photos", False),
+    "meaning": ("Learning what files are about", "search", "So search finds them by meaning, not only by their words", False),
     "pictures": ("Learning what's in photos", "photo", "So you can search photos by what's in them, like “dog on the beach”", False),
     "library": ("Sorting the library", "film", "Movies, TV, books and audiobooks: titles, covers and descriptions", False),
     "automations": ("Automations", "wand", "Your “when this arrives, do that” rules", False),
@@ -101,7 +102,7 @@ def done(key: str, n: int) -> None:
 
 # ---------------------------------------------------------------- pause, only at night, and how much CPU
 # What can be paused. Looking for new files, backups, email and keeping earlier versions carry on.
-PAUSABLE = ("read", "ai", "ocr", "faces", "thumbs", "photo_text", "similar", "pictures", "library", "sensitive", "transcribe",
+PAUSABLE = ("read", "ai", "ocr", "faces", "thumbs", "photo_text", "similar", "pictures", "meaning", "library", "sensitive", "transcribe",
             "captions", "verify", "measure")
 CONTROL: dict[str, Any] = {"paused_until": None, "night_all": False, "night": [23, 7], "jobs": {}, "cpu": 100}
 _control: dict[str, Any] = dict(CONTROL)
@@ -340,7 +341,7 @@ def _containers(procs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     t = time.time()
     label = {"web": "Pages", "worker": "Background work", "intake": "Inbox, email and scans", "db": "Database", "tika": "Document reader (Tika)",
              "backup": "Backups", "health": "Drive health", "updater": "Updater", "docedit": "Document editor",
-             "remote-tailscale": "Remote access (Tailscale)", "remote-cloudflare": "Remote access (Cloudflare)",
+             "ai-ollama": "AI on this NAS", "remote-tailscale": "Remote access (Tailscale)", "remote-cloudflare": "Remote access (Cloudflare)",
              "remote-pangolin": "Remote access (Pangolin)"}
     out: dict[str, dict[str, Any]] = {}
     for a in rows:
@@ -425,7 +426,7 @@ def all_tasks():
         procs = _processes(c)
         jobs = {j["key"]: j for j in _jobs(c, procs)}
         left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=10)
-        ai_down = db.get_state(c, "ollama_ok") == "0"
+        ai_down = db.get_state(c, "ollama_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
         ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
         from . import changes
         on_hold = changes.held(c)

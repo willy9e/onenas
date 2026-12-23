@@ -25,7 +25,7 @@ export function tuck() {
 // ---------------------------------------------------------------- finding
 interface Hit { part: string; label: string; field: string; words: string; rank: number }
 // words people use that aren't on the page
-const ALSO: Record<string, string> = { ai: "ollama llm gpu gemma chatgpt", twofa: "2fa mfa otp authenticator google", reset: "forgot forgotten password recover smtp", phones: "iphone ipad shortcut camera roll upload", offsite: "s3 backblaze b2 dropbox cloud backup rclone",
+const ALSO: Record<string, string> = { ai: "ollama llm gpu gemma chatgpt ai smart faces tags meaning semantic", twofa: "2fa mfa otp authenticator google", reset: "forgot forgotten password recover smtp", phones: "iphone ipad shortcut camera roll upload", offsite: "s3 backblaze b2 dropbox cloud backup rclone",
   offfiles: "s3 backblaze b2 cloud backup rclone", cloud: "google drive dropbox onedrive icloud sync", alerts: "ntfy pushover notifications telegram discord push", appearance: "dark mode light theme color accent", uiopts: "font size currency date clock compact tips",
   immich: "photos api key", inbox: "scanner imap gmail email", sessions: "devices logged in sign out", accounts: "users family members", links: "share public", uploads: "file request drop", move: "migrate restore new hardware", cfgfile: "export import json",
   drives: "raid volumes exclude folders index smart", library: "movies plex tmdb posters transcode graphics gpu 4k books", safety: "checksum corruption versions history", menu: "sidebar navigation tabs badges order hide", passkeys: "face id touch id fingerprint", connect: "calendar ics home assistant whisper" };

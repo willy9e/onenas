@@ -5,6 +5,21 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- **OneNAS recognizes more by itself, without an AI**: rules read the kind of paper, sender, date, amount and
+  due date of common bills, receipts, statements and forms; **search by meaning** runs on the NAS (a
+  130 MB download) and suggests folders from where files like it already are; and photo search also **tags
+  photos** (beach, dog, birthday, food…) when it's sure. Turn them on in Settings → General → Smart features.
+- **The AI is an add-on now**, for the people who want it: written summaries, better details and filing,
+  hard scans and Ask. It can run **on the NAS itself with one click** (a small model; 8 GB of memory or
+  more), or with Ollama on another computer as before.
+
+### Changed
+- If you use Ollama already, the AI add-on is added for you with the same address and models, and nothing is
+  read again. Its settings moved from Settings → AI to its own page, AI, in the menu.
+- Details the AI leaves empty are filled in by the rules when the paper states them.
+- Files read by rules are read again by the AI when you add one.
+
 ## 0.22.0 - 2026-12-22
 
 ### New

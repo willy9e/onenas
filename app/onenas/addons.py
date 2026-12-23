@@ -78,6 +78,7 @@ class Addon:
     #   worker(conn) -> int                                   (background work; how much it did)
     #   tax_rentals(conn, year) -> list of rental totals      (the tax pack's rental section)
     #   settings_file -> {"key", "label", "export"(conn), "import"(conn, rows, replace) -> int, "names"(conn)}
+    #   ai() -> the module that asks the AI (classify, vision_read, embed, caption, sensitive), or None (reading.py)
     #   proxies() -> names of its containers that pass visitors on (clients.py believes who they say it is)
     #   installed(conn) / removed(conn)                       (just added, or just taken off)
 
@@ -463,12 +464,27 @@ def adopt(conn) -> None:
         db.set_state(conn, "addons_adopted", "1")
 
 
+def adopt_ai(conn) -> None:
+    """Once, on a NAS that used Ollama before the AI was an add-on (0.23): add it, set up as it was."""
+    if db.get_state(conn, "ai_adopted"):
+        return
+    if config.OLLAMA_URL and "ai" not in installed(conn, max_age=0):
+        install(conn, "ai")                       # if GitHub can't be reached it raises, and the next start tries again
+    if config.OLLAMA_URL:
+        conn.execute("UPDATE items SET read_by = 'ai' WHERE read_by IS NULL AND status = 'done' AND summary IS NOT NULL")
+    db.set_state(conn, "ai_adopted", "1")
+
+
 def start(conn) -> None:
     """Web container start: the add-ons that should be here, fetched and loaded."""
     try:
         sync(conn)
         if config.env("ONENAS_TESTS") != "1":
             adopt(conn)
+            try:
+                adopt_ai(conn)
+            except Exception as e:
+                log.warning("couldn't add the AI add-on yet: %s", e)
             from . import addon_services          # add-ons' own containers, in line with what's added
             addon_services.request(conn)
     except Exception as e:

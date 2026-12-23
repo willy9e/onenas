@@ -8,7 +8,6 @@ added to the file's searchable text and the file goes back through the AI for a 
 Photo descriptions use the vision model in Ollama on Immich's preview of each photo; they're
 stored in OneNAS (Immich isn't changed) and searched together with Immich's own search.
 """
-import base64
 import logging
 import os
 import subprocess
@@ -16,14 +15,11 @@ import tempfile
 
 import requests
 
-from . import config, db, extract, tasks
+from . import config, db, extract, reading, tasks
 from .connectors import immich
 
 log = logging.getLogger("onenas.media_ai")
 
-CAPTION_PROMPT = ("Describe this photo in one or two plain sentences so it can be found by searching later: "
-                  "the main subject, setting, notable objects, any readable text or signs, and the kind of photo "
-                  "(receipt, screenshot, document, property, landscape…). Don't guess who people are. No preamble.")
 
 
 class TranscribeError(Exception):
@@ -115,17 +111,9 @@ def transcribe_next(conn):
 
 
 # ---------------------------------------------------------------- photo descriptions
-def caption_image(jpeg_bytes):
-    r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=300, json={
-        "model": config.vision_model(), "stream": False, "think": False, "keep_alive": config.OLLAMA_KEEP_ALIVE,
-        "messages": [{"role": "user", "content": CAPTION_PROMPT, "images": [base64.b64encode(jpeg_bytes).decode()]}]})
-    r.raise_for_status()
-    return " ".join(((r.json().get("message") or {}).get("content") or "").split())[:600]
-
-
 def captions_next(conn, batch=4):
     """Describe a few Immich photos that don't have a description yet (newest first)."""
-    if not (config.PHOTO_CAPTIONS and immich.enabled()):
+    if not (config.PHOTO_CAPTIONS and immich.enabled()) or (a_i := reading.ai()) is None:
         return 0
     page = int(db.get_state(conn, "captions_page") or 1)
     done = 0
@@ -141,7 +129,7 @@ def captions_next(conn, batch=4):
         for a in todo[: batch - done]:
             try:
                 data, _ = immich.thumbnail_sized(a["id"], "preview")
-                cap = caption_image(data)
+                cap = a_i.caption(data)
             except requests.RequestException as e:
                 log.info("captions: %s", e)
                 return done

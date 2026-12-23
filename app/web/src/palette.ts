@@ -3,7 +3,7 @@ import type { PaletteEntry, PaletteState, UpdateState } from "./state";
 import { refreshAppearance } from "./appearance";
 import { sendAsk } from "./ask";
 import { $, $$, api, esc, guard, icon, ls, toast } from "./dom";
-import { addonPalette } from "./addons";
+import { addonPalette, hasAddon } from "./addons";
 import { A } from "./events";
 import { openPreview } from "./preview";
 import { openRename } from "./rename";
@@ -41,7 +41,7 @@ export function paletteItems(q: string): PaletteEntry[] {
   addonPalette().forEach(([l, ic, run]) => has(l) && out.push({ label: l, hint: "Action", ic, run }));
   if (t) {
     out.push({ label: `Search files for “${q.trim()}”`, hint: "Search", ic: "search", run: () => go("search", { q: q.trim() }) });
-    out.push({ label: `Ask: ${q.trim()}`, hint: "Ask", ic: "ask", run: () => { go("ask"); setTimeout(() => sendAsk(q.trim()), 50); } });
+    if (hasAddon("ai")) out.push({ label: `Ask: ${q.trim()}`, hint: "Ask", ic: "ask", run: () => { go("ask"); setTimeout(() => sendAsk(q.trim()), 50); } });
   }
   return out.slice(0, 40);
 }

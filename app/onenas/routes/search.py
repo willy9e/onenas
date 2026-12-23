@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from psycopg.types.json import Jsonb
 
-from .. import accounts, ai, config, locked, memo, organize, scanner
+from .. import accounts, config, locked, memo, organize, reading, scanner
 from .common import (
     ITEM_COLS,
     SORTS,
@@ -82,14 +82,15 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
         sem = []
         if mode in ("semantic", "hybrid") and not order:
             try:
-                vec = str(ai.embed(q, kind="query"))
+                vec = str(reading.embed(q, kind="query"))
                 sem = c.execute(
                     f"""SELECT {ITEM_COLS}, NULL AS snippet FROM items
                         WHERE embedding IS NOT NULL {where}
                         ORDER BY embedding <=> %s::vector LIMIT %s""",
                     [*params, vec, n]).fetchall()
-            except ai.OllamaDown:
-                note = "Smart search is offline (Ollama unreachable) - showing keyword results."
+            except reading.AIDown:
+                if reading.can_embed():          # not turned on isn't worth a note on every search
+                    note = "Search by meaning isn't answering right now, so these are matches by words."
     fix = {"corrected": corrected, "original": original} if corrected else {}
     if order or mode == "keyword" or not sem:
         return {"results": kw[offset:offset + limit], "total": total, "note": note, **fix}
