@@ -5,6 +5,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- Removed two leftovers from before 0.21: the clean-up of the old `state/extras` folder and the redirect from
+  `#/settings/extras`. If that folder is still on your NAS (in OneNAS's `state` folder), it's unused and can be deleted.
+
 ## 0.23.1 - 2026-12-23
 
 ### Fixed

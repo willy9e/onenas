@@ -10,7 +10,8 @@ from test_round20 import NAS, _put, cl  # noqa: F401  (cl is a fixture)
 
 
 def test_addons_from_0_21_are_carried_over(tmp_path, monkeypatch):
-    """Up to 0.21.0 the code called them extras: the list was in the state key "extras", the files in state/extras."""
+    """Up to 0.21.0 the code called them extras: the list was in the state key "extras". (Their old files, in
+    state/extras, are no longer cleaned up since 0.23.2: fetched again under state/addons, they're just unused.)"""
     reset_db()
     client(addons=())
     from onenas import addons, config, db
@@ -19,16 +20,11 @@ def test_addons_from_0_21_are_carried_over(tmp_path, monkeypatch):
         c.execute("DELETE FROM state WHERE key LIKE 'addons%' OR key LIKE 'extras%'")
         c.execute("INSERT INTO state (key, value) VALUES ('extras', %s), ('extras_adopted', '1')", (was,))
     db.init()                                            # what an updated OneNAS does when it starts
-    old = tmp_path / "extras"
-    old.mkdir()
     monkeypatch.setenv("STATE_DIR", str(tmp_path))
     with db.connect() as c:
         assert "taxes" in addons.installed(c, max_age=0) and db.get_state(c, "addons_adopted") == "1"
         addons.sync(c)
-        assert os.path.exists(os.path.join(config.env("ADDONS_DIR"), "taxes", "addon.json")) and old.is_dir()       # going back still works
-        os.utime(old, (time.time() - 8 * 86400,) * 2)
-        addons.sync(c)
-        assert not old.exists()
+        assert os.path.exists(os.path.join(config.env("ADDONS_DIR"), "taxes", "addon.json"))
         assert db.get_state(c, "extras") == was
         addons.remove(c, "taxes")
     db.init()

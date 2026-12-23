@@ -421,17 +421,6 @@ def sync(conn) -> None:
             log.warning("couldn't fetch add-on %s: %s", xid, FAILED[xid])
             continue
         load(xid, conn)
-    _tidy_old()
-
-
-def _tidy_old() -> None:
-    """Until 0.21.0 the files were in state/extras. Kept a week in case an update is taken back."""
-    old = Path(config.env("STATE_DIR", "/state")) / "extras"
-    try:
-        if old.is_dir() and addons_dir() != old and time.time() - old.stat().st_mtime > 7 * 86400:
-            shutil.rmtree(old, ignore_errors=True)
-    except OSError:
-        pass
 
 
 # What an existing NAS already uses, so updating to a OneNAS with add-ons keeps it on screen
