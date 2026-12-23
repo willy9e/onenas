@@ -559,6 +559,15 @@ def test_the_graphics_chip_is_used_only_if_it_measures_faster_and_the_same(cl, t
     assert 'PHOTO_CHIP: "${PHOTO_CHIP:-}"' in worker and "- /dev/dri:/dev/dri" in worker and 'device_cgroup_rules: ["c 226:* rw"]' in worker
     assert "PHOTO_CHIP" not in y.split("\n  web:")[1]                                       # only the worker is built with it
     d = open(os.path.join(ROOT, "app", "Dockerfile")).read()
-    assert "ARG PHOTO_CHIP=" in d and "onnxruntime-openvino -c constraints.txt" in d and "intel-opencl-icd" in d
+    assert "ARG PHOTO_CHIP=" in d and "onnxruntime-openvino -c constraints.txt" in d and "get_chip.py /tmp/chip" in d
     u = open(os.path.join(ROOT, "updater", "updater.sh")).read()
     assert '[ -f "$ST/chip-request" ] && chip_apply' in u and 'echo failed > "$ST/chip-status"' in u
+
+
+def test_the_chip_driver_download_is_pinned_and_checked():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("get_chip", os.path.join(ROOT, "app", "get_chip.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert len(m.FILES) == 4 and all(u.startswith("https://github.com/intel/") and u.endswith("_amd64.deb") and len(h) == 64 for u, h in m.FILES)
+    assert [u.rsplit("/", 1)[1].split("_")[0] for u, _ in m.FILES] == ["intel-igc-core-2", "intel-igc-opencl-2", "libigdgmm12", "intel-opencl-icd"]       # each before what needs it

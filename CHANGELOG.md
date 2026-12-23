@@ -19,7 +19,7 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ### New
 - **Photo search on an Intel graphics chip**, opt-in (Settings → Smart features, shown when the NAS has one).
-  OneNAS rebuilds its worker with Intel's OpenVINO for it (a few minutes, about 300 MB more), then runs the same
+  OneNAS rebuilds its worker with Intel's OpenVINO for it (a few minutes, about 400 MB more), then runs the same
   photos through the processor and the chip, and uses the chip only if it gives the same answers and is
   clearly faster on this NAS. It says what it measured, and Turn off puts things back.
 - Download diagnostics lists every background job with what's waiting, how many were done in the last hour and

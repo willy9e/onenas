@@ -320,7 +320,7 @@ async function chipDraw() {
   const t = c.test, times = t?.cpu_ms != null && t.chip_ms != null ? ` (8 photos: ${t.cpu_ms} ms on the processor, ${t.chip_ms} ms on the chip)` : "";
   const said = c.building ? `<span class="spin"></span> Rebuilding the worker for it. This takes a few minutes; photo search carries on afterwards.`
     : c.failed ? `<span class="err">The worker couldn't be built for it, so nothing changed.</span> The end of the update log (Settings → Updates) says why.`
-    : !c.on ? "Makes photos searchable faster on a big library. OneNAS rebuilds its worker for it (a few minutes, about 300 MB more on the drive, more memory while it runs), measures the chip against the processor on this NAS, and only uses it if it's clearly faster."
+    : !c.on ? "Makes photos searchable faster on a big library. OneNAS rebuilds its worker for it (a few minutes, about 400 MB more on the drive, more memory while it runs), measures the chip against the processor on this NAS, and only uses it if it's clearly faster."
     : !t ? `<span class="spin"></span> On. Measuring it against the processor…`
     : t.use ? `In use: about ${(t.cpu_ms! / Math.max(1, t.chip_ms!)).toFixed(1)}× as fast as the processor here${times}.`
     : `Built, but not used. ${esc(t.why)}${times}`;
