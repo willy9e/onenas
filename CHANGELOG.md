@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.4 - 2026-12-23
+
 ### New
 - **Restart OneNAS** from Settings → Updates: its pages, worker and inbox, not the database or other apps.
   The page reloads by itself when it's back.
