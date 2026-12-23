@@ -31,3 +31,4 @@ xcuserdata/
 DerivedData/
 ios/build/
 *.xcresult
+ios/Config/Local.xcconfig

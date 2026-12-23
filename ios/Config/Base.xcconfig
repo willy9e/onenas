@@ -10,3 +10,8 @@ SWIFT_VERSION = 6.0
 TARGETED_DEVICE_FAMILY = 1
 DEVELOPMENT_TEAM = $(ONENAS_TEAM_ID)
 CODE_SIGN_STYLE = Automatic
+
+// Your own team and bundle ID go in Config/Local.xcconfig, which git leaves out:
+//   ONENAS_BUNDLE_ID = com.example.onenas
+//   ONENAS_TEAM_ID = ABCDE12345
+#include? "Local.xcconfig"
