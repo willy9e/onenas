@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.2 - 2026-12-23
+
 ### Fixed
 - **Updating in the first minutes after a release left add-ons behind** (the AI showed as offline): a new
   version was offered a few minutes before its add-ons were published, and their download was tried only
