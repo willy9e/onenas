@@ -103,6 +103,13 @@ echo "database memory after building a search index: $(docker stats --no-stream 
 sql "DROP TABLE bench_v" >/dev/null
 running db || no "the database didn't stay up"
 
+echo "== Compact database, by the worker"
+A $U/api/database | jq -c '{size, free, worth, running}' || no "no database sizes"
+A -X POST $U/api/database/compact >/dev/null
+for _ in $(seq 1 60); do [ "$(A $U/api/database | jq -r .running)" = false ] && break; sleep 2; done
+A $U/api/database | jq -ce 'select(.running == false and .last.after > 0) | .last' || no "the database wasn't compacted: $(A $U/api/database)"
+[ "$(sql "SELECT count(*) FROM items")" -ge 1 ] || no "the index is empty after compacting"
+
 echo "== Download diagnostics"
 A -D "$T/dh" -o "$T/diag.txt" $U/api/diagnostics
 grep -qi 'content-disposition: attachment; filename="onenas-diagnostics-' "$T/dh" || no "it isn't offered as a file: $(cat "$T/dh")"

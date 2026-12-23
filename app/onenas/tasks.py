@@ -33,6 +33,7 @@ TASKS: dict[str, tuple[str, str, str, bool]] = {
     "update": ("Updating OneNAS", "repeat", "Downloading and starting the new version", False),
     "backup": ("Backing up", "cloud", "OneNAS's database and settings, nightly", False),
     "scan": ("Looking for new files", "folder", "Checks every folder for files added, changed or removed", False),
+    "compact": ("Compacting the database", "status", "Gives the room left by removed files back to the drive (System check). Search and the lists pause meanwhile", False),
     "read": ("Reading files", "file", "Text, dates and details from new and changed files (with OCR for scans)", False),
     "ai": ("Tagging and filing", "ask", "Each file's kind, sender, date, amount, tags and a folder for it (by the AI, if you added it)", True),
     "inbox": ("Inbox", "camera", "New scans and files dropped in the inbox", False),

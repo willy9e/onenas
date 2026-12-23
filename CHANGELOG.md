@@ -5,6 +5,27 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **The main folder could be indexed twice.** Where it lives inside a volume you've added (a UGREEN's `/home` is
+  a part of `/volume2`, so the main folder is there again as `Volume2/@home/you`), every file in it was indexed
+  a second time unless a leave-out entry made when the volume was added was still in place. Scans now recognise
+  the main folder wherever they meet it and never walk it twice. What was indexed there is forgotten on the next
+  scan (not recorded as deleted, so the mass-change alarm stays quiet), and Browse shows it once.
+- **Files with nothing in them for the AI no longer wait for it.** Every file that wasn't a photo or video went
+  to the model, ten seconds or more each: a laptop backup's tens of thousands of settings and cache files took
+  days. A file with no text in it, or of no kind OneNAS knows, is now filed by the built-in rules in a moment,
+  also while the AI's computer is asleep. Documents, PDFs, spreadsheets, emails and scans go to the AI as before.
+- The AI page said "Not answering" after a restart until the first files had been read, when the AI had been
+  away before the restart. It now looks right away.
+- Download diagnostics showed the version an add-on was first added at, not the one in use. It also says what
+  is waiting for the AI and for the rules, why OneNAS is on hold, and how much empty room the database has.
+
+### New
+- **Compact database** on System check. Removing a lot from the index leaves empty room inside the database's
+  files that never goes back to the drive by itself. The Database check says when that's more than half of it
+  (and at least 500 MB), and a button rewrites it compactly. Search and the lists pause for a few minutes
+  meanwhile; nothing is lost.
+
 ## 0.23.5 - 2026-12-23
 
 ### Faster and lighter

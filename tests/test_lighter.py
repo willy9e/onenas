@@ -212,3 +212,141 @@ def test_the_drive_list_is_read_while_its_folder_is_being_swapped(tmp_path, monk
     (tmp_path / "storage").mkdir()
     (tmp_path / "storage" / "checked").write_text("now")
     assert storage._file("checked") == "now" and storage._file("nothing") is None
+
+
+# ---------------------------------------------------------------- 0.23.6
+
+def _add(c, path, text, status="extracted", **more):
+    cols = {"path": path, "name": path.rsplit("/", 1)[-1], "ext": "." + path.rsplit(".", 1)[-1], "size": 100, "text_content": text, "status": status, **more}
+    return c.execute(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", list(cols.values())).fetchone()["id"]
+
+
+def test_the_main_folder_inside_a_volume_is_not_indexed_twice(cl, tmp_path, monkeypatch):
+    """A UGREEN's /home is a part of /volume2: add Volume 2 and the main folder is there again, as Volume2/@home/me."""
+    from onenas import config, db, scanner, storage
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    for p in ("Docs/a.txt", "Volume2/@home/me/Docs/a.txt", "Volume2/@home/other/c.txt", "Volume2/Shared/b.txt"):
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_text("x")
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": "Volume2", "path": "/volume2"}])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    real, again = os.stat, str(tmp_path / "Volume2" / "@home" / "me")
+    monkeypatch.setattr(scanner.os, "stat", lambda p, *a, **k: real(str(tmp_path) if str(p) == again else p, *a, **k))     # the same folder by another road
+    with db.connect() as c:
+        _add(c, "Volume2/@home/me/Docs/a.txt", "x", status="done")              # what an older version had indexed there
+        c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', 'Volume2/@home/me/Docs/a.txt', 1)")
+        assert scanner.scan(c) == 3
+        assert {r["path"] for r in c.execute("SELECT path FROM items")} == {"Docs/a.txt", "Volume2/@home/other/c.txt", "Volume2/Shared/b.txt"}
+        assert _events(c).get("deleted") is None and not c.execute("SELECT 1 FROM file_events WHERE path LIKE 'Volume2/@home/me/%%'").fetchone()
+        assert scanner.main_twice(c) == {"Volume2/@home/me"}
+        assert scanner.scan(c, "Volume2") == 2 and scanner.main_twice(c) == {"Volume2/@home/me"}
+    names = [f["name"] for f in cl.get("/api/browse", params={"path": "Volume2/@home"}).json()["folders"]]
+    assert names == ["other"]
+
+
+def test_the_main_folder_named_by_the_mount_list_is_left_out_too(cl, tmp_path, monkeypatch):
+    from onenas import config, db, scanner, storage
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    for p in ("Docs/a.txt", "Volume2/@home/me/Docs/a.txt", "Volume2/Shared/b.txt"):
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_text("x")
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": "Volume2", "path": "/volume2"}])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    monkeypatch.setattr(storage, "overview", lambda conn: {"volumes": [{"name": "Volume2", "main_inside": "@home/me", "indexed": "added"}, {"name": "V3", "main_inside": "", "indexed": "added"}]})
+    with db.connect() as c:
+        assert scanner.scan(c) == 2 and {r["path"] for r in c.execute("SELECT path FROM items")} == {"Docs/a.txt", "Volume2/Shared/b.txt"}
+
+
+def test_files_with_nothing_for_the_ai_get_the_rules(monkeypatch):
+    reset_db()
+    cl = client(addons=("ai",))
+    from addon_ai import ollama
+    from onenas import config, db, meaning, reading
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    monkeypatch.setattr(ollama, "embed", lambda t, kind="document": [0.1] * config.EMBED_DIM)
+    asked = []
+    said = {"summary": "A bill.", "title": "Bill", "doc_type": "bill", "correspondent": "", "amount": None, "doc_date": None, "expires": None, "category": "Home",
+            "tags": [], "suggested_folder": "", "suggested_name": "", "confidence": 0.1, "reason": ""}
+    monkeypatch.setattr(ollama, "classify", lambda item, folders: asked.append(item["path"]) or dict(said))
+    monkeypatch.setattr(ollama, "vision_read", lambda full, ext: asked.append("eyes:" + os.path.basename(full)) or "Seen: a receipt for forty dollars from the hardware store, paid by card.")
+    monkeypatch.setattr(config, "VISION_MODE", "scans")
+    text = "Statement for March 2026 from Piedmont Power and Light. Total amount due $131.60, payment due by April 3."
+    with db.connect() as c:
+        for i in range(30):
+            _add(c, f"Backup/Library/Caches/blob-{i}.plist", text if i % 2 else None)       # of no kind OneNAS knows, text or not
+        _add(c, "Backup/empty.docx", None)
+        _add(c, "Backup/photo.xmp", "<x:xmpmeta>" + "k" * 80)
+        _add(c, "Docs/bill.pdf", text)
+        _add(c, "Docs/scan.pdf", "")                                                          # a scan: nothing read, so the AI looks at it
+        old = _add(c, "Docs/old.docx", text, status="done", read_by="rules")                 # read by rules while the AI was away
+        stale = _add(c, "Docs/blank.docx", "", status="done", read_by="rules")
+        assert cl.get("/api/ai").json()["waiting"] == 3
+        assert reading.process_batch(c, []) == 35
+        assert sorted(asked) == ["Docs/bill.pdf", "Docs/old.docx", "Docs/scan.pdf", "eyes:scan.pdf"]
+        by = {r["path"]: r["read_by"] for r in c.execute("SELECT path, read_by FROM items WHERE status = 'done'")}
+        assert len(by) == 36 and by["Docs/bill.pdf"] == by["Docs/scan.pdf"] == by["Docs/old.docx"] == "ai"
+        assert by["Backup/empty.docx"] == by["Backup/photo.xmp"] == by["Backup/Library/Caches/blob-1.plist"] == "rules"
+        assert reading.process_batch(c, []) == 0 and len(asked) == 4                          # and they aren't asked for again, ever
+        assert c.execute("SELECT read_by FROM items WHERE id = %s", (stale,)).fetchone()["read_by"] == "rules" and old
+        assert cl.get("/api/ai").json()["waiting"] == 0
+
+        # the AI's computer asleep: what needs no AI is still finished
+        def down(item, folders):
+            raise reading.AIDown("asleep")
+        monkeypatch.setattr(ollama, "classify", down)
+        _add(c, "Backup/more.plist", None)
+        _add(c, "Docs/next.pdf", text)
+        with pytest.raises(reading.AIDown):
+            reading.process_batch(c, [])
+        assert {r["path"]: r["status"] for r in c.execute("SELECT path, status FROM items WHERE path IN ('Backup/more.plist', 'Docs/next.pdf')")} == {"Backup/more.plist": "done", "Docs/next.pdf": "extracted"}
+
+
+def test_compact_database(cl, monkeypatch):
+    from onenas import compact, db, selfcheck
+    with db.connect() as c:
+        with c.cursor() as cur:
+            cur.executemany("INSERT INTO items (path, name, size, text_content) VALUES (%s, %s, 1, %s)", [(f"V/x{i}", f"x{i}", ("word%d " % i) * 150) for i in range(6000)])
+        c.execute("ANALYZE items")
+        full = compact.look(c)
+        assert full["free"] == 0 and not full["worth"] and not full["running"]          # a table full of rows has no room to give back
+        db.delete_many(c, "items", "path LIKE 'V/x%%' AND path <> 'V/x1'")
+        c.execute("ANALYZE items")
+        room = compact.look(c)
+        t = {x["name"]: x for x in room["tables"]}
+        assert t["items"]["free"] > 0.7 * (t["items"]["size"] - 2_000_000) and not room["worth"]          # real, but megabytes: not worth a warning
+    assert cl.post("/api/database/compact").json() == {"ok": True}
+    assert cl.get("/api/database").json()["running"] is True
+    r = cl.post("/api/selfcheck/database").json()
+    assert r["state"] == "warn" and "being compacted" in r["said"]
+    with db.connect() as c:
+        before = c.execute("SELECT pg_table_size('items') AS b").fetchone()["b"]
+        compact.run(c)
+        after = c.execute("SELECT pg_table_size('items') AS b").fetchone()["b"]
+        assert after < before / 5 and c.execute("SELECT count(*) AS n FROM items").fetchone()["n"] == 1
+    d = cl.get("/api/database").json()
+    assert d["running"] is False and d["last"]["after"] < d["last"]["before"] and d["free"] == 0
+    monkeypatch.setattr(compact, "look", lambda conn: {"size": 5_300_000_000, "tables": [], "free": 4_100_000_000, "worth": True, "running": False, "last": None})
+    r = cl.post("/api/selfcheck/database").json()
+    assert r["state"] == "warn" and "4.1 GB" in r["said"] and r["link"] == "act:dbCompact"
+    assert selfcheck.database()["link"] == "act:dbCompact"
+    js = open(os.path.join(ROOT, "app", "web", "src", "check.ts")).read()
+    assert 'dbCompact: "Compact"' in js and "/api/database/compact" in js
+    w = open(os.path.join(ROOT, "app", "onenas", "worker.py")).read()
+    assert "compact.run(conn)" in w and 'if ai_ok is None and db.get_state(conn, "ai_ok") == "0":' in w
+
+
+def test_diagnostics_says_what_is_waiting_and_the_add_ons_real_version(monkeypatch):
+    reset_db()
+    cl = client(addons=("ai",))
+    from onenas import __version__, changes, db
+    with db.connect() as c:
+        _add(c, "Docs/bill.pdf", "Statement for March 2026. Total amount due $131.60, payment due by April 3.")
+        _add(c, "Backup/a.plist", None)
+        c.execute("UPDATE addons SET version = '0.1.0' WHERE id = 'ai'") if c.execute("SELECT to_regclass('addons') AS t").fetchone()["t"] else None
+        changes.hold(c, "1,200 files were removed at once")
+        db.set_state(c, "main_twice", '["Volume2/@home/me"]')
+    t = cl.get("/api/diagnostics").text
+    assert "couldn't be read:" not in t, [x for x in t.splitlines() if "couldn't be read:" in x]
+    assert f"ai: {__version__} (first added as" in t
+    assert "waiting for the AI: pdf 1" in t and "waiting for the rules (nothing in them for the AI): other 1" in t
+    assert "1,200 files were removed at once" in t and "['Volume2/@home/me']" in t and "empty room that compacting would give back" in t

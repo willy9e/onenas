@@ -9,6 +9,7 @@ from . import (
     analytics,
     background,
     changes,
+    compact,
     config,
     db,
     expiry,
@@ -151,6 +152,9 @@ def main():
         try:
             config.refresh(conn)  # settings saved in the web UI
             requested = db.get_state(conn, "scan_requested") == "1"
+            if db.get_state(conn, "compact_requested") == "1":
+                with tasks.running("compact"):
+                    compact.run(conn)
             # Just moved to this NAS: no scan until you've said the files are here (it would drop the rest)
             if (requested or time.time() - last_scan > config.SCAN_INTERVAL_MIN * 60) and not movein.waiting(conn):
                 db.set_state(conn, "scan_requested", "0")
@@ -183,6 +187,15 @@ def main():
 
             worked = tasks.run("read", extract.process_batch, conn)
 
+            if ai_ok is None and db.get_state(conn, "ai_ok") == "0":
+                # Just started, and it was away when the last worker stopped: if it answers now, say so at
+                # once, not when the first files have been read (minutes, with a big model)
+                a0 = reading.ai()
+                if a0 is not None and hasattr(a0, "alive") and a0.alive():
+                    db.set_state(conn, "ai_ok", "1")
+                    ai_ok = "1"
+                else:
+                    ai_ok = "0"
             if ai_ok == "0" and db.get_state(conn, "ai_check") == "1":       # "Check now" on the AI page
                 db.set_state(conn, "ai_check", "0")
                 ai_retry_at = 0.0
