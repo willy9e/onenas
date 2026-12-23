@@ -6,7 +6,12 @@ Where the iPhone app stands and what was decided, so work can continue from here
 project, the API client and models in `Shared/`, and tests. `OneNASTests/ModelTests` needs no server.
 `OneNASTests/ServerTests` runs against the test server (and skips itself without one): all of it passes against
 0.23.4, including sign-in, browse, search, changing files, uploads, the device key, photos, music and video.
-Step 2's screens (sign-in, home, browse, search, a file) are under way. The app needs iOS 18.
+Steps 2 and 3 are in and were looked at in the simulator: sign-in, home, browse, search, a file's page and
+opening it; photos (Immich or the NAS's own) with a viewer; music with a player that keeps going in the
+background; video, straight from the file or as HLS from the NAS. The app needs iOS 18.
+
+**The goal has grown** (the owner, 2026-12-23): after the first version's steps, keep going until the app does
+everything the web app does: Review, Library, Albums, Tasks, Status, Settings and the add-ons' pages too.
 
 To build and test from a shell (this Mac's selected tools are the command-line ones, so name Xcode):
 
@@ -101,7 +106,9 @@ was set up; Homebrew's pgvector only fits Postgres 18 and 19, and Python 3.14 ta
     PATH=/opt/homebrew/bin:$PATH ~/.venvs/onenas/bin/python ios/dev/test_server.py
 
 Things the replies do that the shapes don't say: a file's `ext` has its dot (`.pdf`), and so do `thumb_exts`;
-`kind` can be `pdf`; `/api/photos/nas` includes videos.
+`kind` can be `pdf`; `/api/photos/nas` includes videos; `.m4a` files come as `audio/mp4a-latm`, which AVPlayer
+won't open, so the app names the type itself (`AVURLAssetOverrideMIMETypeKey`). Up to 0.23.4 two PDF thumbnails
+drawn at once can crash OneNAS, so the app asks for document thumbnails one at a time.
 
 `NO_IMMICH=1` runs it without the stand-in Immich.
 

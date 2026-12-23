@@ -12,6 +12,7 @@ struct ItemView: View {
     @State private var progress: Double?
     @State private var preview: URL?
     @State private var problem: String?
+    @State private var playing: Playable?
 
     private var it: Item { full ?? item }
 
@@ -40,11 +41,23 @@ struct ItemView: View {
             }
 
             Section {
+                if it.kind == "video", it.locked != true {
+                    Button { playing = .file(it) } label: { Label("Play", systemImage: "play.fill") }
+                        .accessibilityIdentifier("play")
+                }
+                if it.kind == "audio", it.locked != true {
+                    Button {
+                        if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
+                    } label: {
+                        Label("Play", systemImage: "play.fill")
+                    }
+                    .accessibilityIdentifier("play")
+                }
                 Button {
                     Task { await open() }
                 } label: {
                     HStack {
-                        Label("Open", systemImage: "eye")
+                        Label(it.kind == "video" || it.kind == "audio" ? "Download and open" : "Open", systemImage: "eye")
                         Spacer()
                         if opening {
                             if let progress { ProgressView(value: progress).frame(width: 80) } else { ProgressView() }
@@ -94,6 +107,7 @@ struct ItemView: View {
         .navigationTitle(it.name)
         .navigationBarTitleDisplayMode(.inline)
         .quickLookPreview($preview)
+        .fullScreenCover(item: $playing) { VideoScreen(what: $0) }
         .alert("Couldn't open this", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
         } message: {

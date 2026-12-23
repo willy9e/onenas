@@ -30,9 +30,9 @@ final class Session {
     /// At launch: pick up where the app left off.
     func start() async {
         guard phase == .starting else { return }
-        if ProcessInfo.processInfo.arguments.contains("-reset") {      // the UI tests start from nothing
-            defaults.removeObject(forKey: Self.addressKey)
-            keychain.set(nil, for: Self.tokenKey)
+        if ProcessInfo.processInfo.arguments.contains("-reset") {      // the UI tests start at the first screen
+            phase = .connect
+            return
         }
         guard let text = defaults.string(forKey: Self.addressKey), let url = URL(string: text) else {
             phase = .connect
@@ -86,6 +86,8 @@ final class Session {
 
     func signOut() async {
         await client?.logout()
+        MusicPlayer.shared.stop()
+        Pictures.shared.clear()
         keychain.set(nil, for: Self.tokenKey)
         config = nil
         phase = .signIn

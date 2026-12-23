@@ -31,13 +31,19 @@ struct MainView: View {
     var body: some View {
         TabView {
             Tab("Home", systemImage: "house") {
-                NavigationStack { HomeView().withRoutes() }
+                NavigationStack { HomeView().withRoutes() }.withMiniPlayer()
+            }
+            Tab("Photos", systemImage: "photo.on.rectangle") {
+                NavigationStack { PhotosView().withRoutes() }.withMiniPlayer()
+            }
+            Tab("Music", systemImage: "music.note") {
+                NavigationStack { MusicView().withRoutes() }.withMiniPlayer()
             }
             Tab("Browse", systemImage: "folder") {
-                NavigationStack { BrowseView(path: "").withRoutes() }
+                NavigationStack { BrowseView(path: "").withRoutes() }.withMiniPlayer()
             }
             Tab("Search", systemImage: "magnifyingglass", role: .search) {
-                NavigationStack { SearchView().withRoutes() }
+                NavigationStack { SearchView().withRoutes() }.withMiniPlayer()
             }
         }
     }
@@ -51,6 +57,11 @@ enum Route: Hashable {
 }
 
 extension View {
+    /// The playing song's strip, above the tab bar.
+    func withMiniPlayer() -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+    }
+
     func withRoutes() -> some View {
         navigationDestination(for: Route.self) { route in
             switch route {
