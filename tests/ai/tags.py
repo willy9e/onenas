@@ -27,13 +27,13 @@ big = {}
 for a in d["annotations"]:
     objs.setdefault(a["image_id"], set()).add(names[a["category_id"]])
     k = (a["image_id"], names[a["category_id"]]); big[k] = max(big.get(k, 0), a["area"] / area[a["image_id"]])
-ids = sorted(caps); random.seed(5); ids = random.sample(ids, 2500)
+ids = sorted(caps); random.seed(5); seen = set(random.sample(ids, 2500)); ids = [i for i in ids if i not in seen]
 get = lambda i: Image.open(io.BytesIO(requests.get(f"http://images.cocodataset.org/val2017/{i:012d}.jpg", timeout=60).content)).convert("RGB")
 V, t = [], 0.0
 with ThreadPoolExecutor(16) as ex:
     for k in range(0, len(ids), 100):
         ims = list(ex.map(get, ids[k:k+100])); s = time.time()
-        for j in range(0, 100, 8): V += pictures.image_vectors(ims[j:j+8])
+        for j in range(0, len(ims), 8): V += pictures.image_vectors(ims[j:j+8])
         t += time.time() - s
 print(f"{t/len(ids)*1000:.0f} ms a photo")
 V = np.array(V); tag = list(T.THINGS); M = np.array([pictures.text_vector(p) for p in T.THINGS.values()]); S = V @ M.T
@@ -47,14 +47,5 @@ def run(S, lo, close, out, bias=None):
             ok = true(i, tag[j]); good += ok; bad += not ok; x = by.setdefault(tag[j], [0, 0, []]); x[0] += ok; x[1] += not ok
             if not ok and len(x[2]) < 2: x[2].append(caps[i].split(".")[0].strip()[:70])
     return good, bad, none, by
-for nm, SS in (("plain", S), ("less each tag's usual score", S - S.mean(0) + S.mean())):
-    print("==", nm)
-    for lo in (0.22, 0.235, 0.25, 0.26, 0.27, 0.28):
-        for close in (0.01, 0.022):
-            for out in (0.045, 0.06, 0.075):
-                g, b, n, _ = run(SS, lo, close, out); print(f"min {lo} close {close} out {out}: {g/(g+b or 1):.1%} right of {g+b} tags, {n/len(ids):.0%} photos without")
-    g, b, n, by = run(SS, 0.25, 0.015, 0.06)
-    for k, x in sorted(by.items(), key=lambda x: x[1][0] / (x[1][0] + x[1][1])): print(f"  {k:12} {x[0]:4} right {x[1]:4} wrong", x[2])
-    for g_, o in OBJ.items():
-        has = [r for r, i in enumerate(ids) if big.get((i, o), 0) > 0.15]; j = tag.index(g_)
-        hit = sum(SS[r].max() >= 0.25 and j in SS[r].argsort()[::-1][:3] and SS[r][j] >= SS[r].max() - 0.015 for r in has); print(f"  a big {o}: tagged in {hit} of {len(has)}")
+g, b, n, by = run(S, T.MIN, T.CLOSE, T.STANDS_OUT); print(f"FINAL {g/(g+b):.1%} right of {g+b} tags, {n/len(ids):.0%} of {len(ids)} photos without")
+for k, x in sorted(by.items(), key=lambda x: -x[1][1]): print(f"  {k:12} {x[0]:4} right {x[1]:4} wrong", x[2])
