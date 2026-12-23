@@ -591,3 +591,15 @@ def test_the_chip_driver_download_is_pinned_and_checked():
     spec.loader.exec_module(m)
     assert len(m.FILES) == 4 and all(u.startswith("https://github.com/intel/") and u.endswith("_amd64.deb") and len(h) == 64 for u, h in m.FILES)
     assert [u.rsplit("/", 1)[1].split("_")[0] for u, _ in m.FILES] == ["intel-igc-core-2", "intel-igc-opencl-2", "libigdgmm12", "intel-opencl-icd"]       # each before what needs it
+
+
+def test_save_only_sends_what_can_hold_a_value():
+    """Save turned Search by meaning and Photo search off: their Turn off buttons carried data-k."""
+    import re
+    for f in ("settings.ts", "security.ts", "connections.ts"):
+        p = os.path.join(ROOT, "app", "web", "src", f)
+        if os.path.exists(p):
+            src = open(p).read()
+            assert not re.search(r'<(button|a)\b[^>]*data-k=', src), f
+    s = open(os.path.join(ROOT, "app", "web", "src", "settings.ts")).read()
+    assert 'if (!el.matches("input, select, textarea, [data-list]")) return;' in s and 'data-act="smartOff" data-key=' in s

@@ -6,6 +6,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ## Unreleased
 
 ### Fixed
+- **Saving the AI & smart features page turned Search by meaning and Photo search off.** Their Turn off buttons
+  were picked up by Save as if they were settings with nothing in them. If photos stopped becoming searchable
+  after you saved that page, this is why: turn the two back on (nothing is downloaded again, and what was
+  done is kept).
 - **Photo search on the graphics chip could never be tried.** It kept the chip driver's set-up in the models'
   folder, which the worker can only read, so the test stopped with "Read-only file system" and the chip went
   unused. It's kept in the worker's own cache now, and the chip is tried again by itself after the update.
