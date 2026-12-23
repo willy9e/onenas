@@ -22,6 +22,9 @@ struct VideoScreen: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     var what: Playable
+    /// Where to pick up, in seconds. Given by the Library, which also hears how far this got.
+    var startAt: Double = 0
+    var remembers = false
     @State private var player: AVPlayer?
     @State private var playing: PlaySession?
     @State private var problem: String?
@@ -55,8 +58,10 @@ struct VideoScreen: View {
         }
         .task { await start() }
         .task(id: playing?.session) { await keepAlive() }
+        .task { await rememberNowAndThen() }
         .onDisappear {
             player?.pause()
+            Task { await remember() }
             if let s = playing, let c = session.client {
                 Task { try? await c.keepPlaying(s.session, stop: true) }
             }
@@ -79,19 +84,41 @@ struct VideoScreen: View {
                     url = c.fileURL(item.id)
                     type = item.type.isEmpty ? (info.ext ?? "").replacingOccurrences(of: ".", with: "") : item.type
                 } else {
-                    let s = try await c.startPlay(item.id)
+                    let s = try await c.startPlay(item.id, at: startAt)
                     playing = s
                     url = c.playlistURL(s)
                 }
             }
             let p = AVPlayer(playerItem: AVPlayerItem(asset: c.asset(url, type: type)))
             player = p
+            if startAt > 0, playing == nil { await p.seek(to: CMTime(seconds: startAt, preferredTimescale: 600)) }
             p.play()
         } catch APIError.notSignedIn {
             session.ended()
         } catch is CancellationError {
         } catch {
             problem = error.localizedDescription
+        }
+    }
+
+    /// Where the film is, in its own seconds: a converted stream starts counting where it was asked to start.
+    private var position: Double? {
+        guard let t = player?.currentTime().seconds, t.isFinite else { return nil }
+        return (playing?.at ?? 0) + t
+    }
+
+    /// Tells the Library how far this got, so it can be picked up later, here or in a browser.
+    private func remember() async {
+        guard remembers, case .file(let item) = what, let c = session.client, let position, position > 1 else { return }
+        let length = player?.currentItem?.duration.seconds
+        try? await c.progress(item.id, position: position, duration: length.flatMap { $0.isFinite ? (playing?.at ?? 0) + $0 : nil })
+    }
+
+    private func rememberNowAndThen() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(15))
+            if Task.isCancelled { return }
+            await remember()
         }
     }
 

@@ -206,7 +206,7 @@ struct LibraryOneView: View {
         }
         .navigationTitle(ref.title)
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { VideoScreen(what: $0) }
+        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { VideoScreen(what: $0, startAt: resume, remembers: true) }
         .fullScreenCover(item: $reading) { ComicReader(file: $0) }
         .navigationDestination(item: $pushed) { ItemView(item: $0) }
         .problem($problem)
@@ -223,6 +223,7 @@ struct LibraryOneView: View {
         let type = (file.ext ?? "").lowercased()
         switch ref.tab {
         case "movies", "shows":
+            resume = file.done ? 0 : file.position
             playing = .file(file.item)
         case "audiobooks":
             let items = one.files.map { f -> Item in var i = f.item; i.kind = "audio"; i.album = one.title; i.artist = one.author; return i }
@@ -233,6 +234,7 @@ struct LibraryOneView: View {
     }
 
     @State private var pushed: Item?
+    @State private var resume = 0.0
 
     private func mark(_ ids: [Int], done: Bool) {
         Task {
