@@ -70,7 +70,7 @@ def _jpeg(path: str, ext: str) -> bytes | None:
 
 def next_batch(conn, limit: int = 3) -> int:
     """Check a few photos and videos on the NAS, then a few of Immich's. Returns how many were checked."""
-    if not config.SENSITIVE_CHECK or reading.ai() is None or db.get_state(conn, "ollama_ok") == "0":
+    if not config.SENSITIVE_CHECK or reading.ai() is None or db.get_state(conn, "ai_ok") == "0":
         return 0
     done = 0
     rows = conn.execute("""SELECT id, path, ext FROM items WHERE kind IN ('image', 'video') AND sensitive IS NULL AND status IN ('done', 'extracted')

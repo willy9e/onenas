@@ -19,8 +19,7 @@ from . import (
     integrity,
     extract,
     health,
-    meaning,
-    media_ai,
+    media_text,
     notify,
     photo_tags,
     photo_text,
@@ -71,6 +70,7 @@ def connections_loop():
     conn = db.connect()
     next_notify = 0.0
     next_drives = 0.0
+    quiet = 0
     while True:
         worked = 0
         try:
@@ -93,16 +93,15 @@ def connections_loop():
             except Exception as e:
                 log.info("weekly email not sent: %s", e)
             background.wait_while_busy(conn)     # the heavy ones below wait while someone's using the page
-            worked += tasks.run_rested("transcribe", media_ai.transcribe_next, conn)
+            worked += tasks.run_rested("transcribe", media_text.transcribe_next, conn)
             worked += min(1, tasks.run_rested("thumbs", background.thumbs_ahead, conn))
             worked += min(1, tasks.run_rested("library", library.next_batch, conn))
             worked += min(1, tasks.run_rested("faces", faces.next_batch, conn))
             worked += min(1, tasks.run_rested("pictures", pictures.next_batch, conn))
             worked += min(1, tasks.run_rested("small", photo_tags.next_batch, conn))
             worked += min(1, tasks.run_rested("meaning", reading.embed_older, conn))
-            meaning.rest()
-            if db.get_state(conn, "ollama_ok") != "0":
-                worked += tasks.run_rested("captions", media_ai.captions_next, conn)
+            if db.get_state(conn, "ai_ok") != "0":
+                worked += tasks.run_rested("captions", media_text.captions_next, conn)
                 worked += tasks.run_rested("sensitive", sensitive.next_batch, conn)
         except Exception as e:
             log.exception("connections loop: %s", e)
@@ -112,8 +111,9 @@ def connections_loop():
                 pass
             conn = db.connect()
             time.sleep(60)
+        quiet = 0 if worked else quiet + 1
         if not worked:
-            time.sleep(30)
+            tasks.idle_wait(conn, 30, quiet)
 
 
 def main():
@@ -130,6 +130,7 @@ def main():
         scanner.forget_libraries(conn)
         scanner.reread_new_images(conn)
         extract.retry_unread(conn)
+        extract.after_a_stop(conn)
     except Exception as e:
         log.warning("couldn't clear app libraries from the index: %s", e)
     tasks.start("worker")                 # what's being worked on, for the Tasks page
@@ -138,8 +139,11 @@ def main():
     threading.Thread(target=integrity.loop, name="integrity", daemon=True).start()
     last_scan = 0.0
     folders = []
-    ollama_retry_at = 0.0
+    ai_retry_at = 0.0
+    ai_ok = None                          # written down only when it changes: every write wakes the disk
     next_update_check = time.time() + 60
+    next_retry = time.time() + 600
+    quiet = 0
 
     while True:
         try:
@@ -170,19 +174,28 @@ def main():
                 except Exception as e:
                     log.info("update check failed: %s", e)
 
+            if time.time() >= next_retry:                # failed files get another try, spaced out
+                next_retry = time.time() + 3600
+                if n := extract.retry_failed(conn):
+                    log.info("trying %s failed files again", n)
+
             worked = tasks.run("read", extract.process_batch, conn)
 
-            if time.time() >= ollama_retry_at:
+            if time.time() >= ai_retry_at:
                 try:
                     worked += tasks.run("ai", reading.process_batch, conn, folders, 5)
-                    db.set_state(conn, "ollama_ok", "1")
+                    now_ok = "1"
                 except reading.AIDown as e:
                     log.warning("the AI isn't answering (%s); trying again in 5 min", e)
-                    db.set_state(conn, "ollama_ok", "0")
-                    ollama_retry_at = time.time() + 300
+                    now_ok = "0"
+                    ai_retry_at = time.time() + 300
+                if now_ok != ai_ok:
+                    ai_ok = now_ok
+                    db.set_state(conn, "ai_ok", ai_ok)
 
+            quiet = 0 if worked else quiet + 1
             if not worked:
-                time.sleep(20)
+                tasks.idle_wait(conn, 20, quiet)
         except Exception as e:
             log.exception("worker loop error: %s", e)
             time.sleep(30)

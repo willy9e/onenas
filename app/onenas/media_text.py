@@ -1,11 +1,11 @@
-"""Background AI for media: transcripts of voice memos/recordings/videos, and descriptions of photos.
+"""Words for media: transcripts of voice memos/recordings/videos, and descriptions of photos.
 
 Transcripts go to any OpenAI-compatible speech-to-text server (speaches, whisper.cpp's server,
 LocalAI, or OpenAI): POST {TRANSCRIBE_URL}/audio/transcriptions. Only the audio track is sent,
 shrunk to 16 kHz mono first. Music (files with artist/album tags) is skipped. A transcript is
 added to the file's searchable text and the file goes back through the AI for a summary.
 
-Photo descriptions use the vision model in Ollama on Immich's preview of each photo; they're
+Photo descriptions come from the AI add-on, which looks at Immich's preview of each photo; they're
 stored in OneNAS (Immich isn't changed) and searched together with Immich's own search.
 """
 import logging
@@ -18,7 +18,7 @@ import requests
 from . import config, db, extract, reading, tasks
 from .connectors import immich
 
-log = logging.getLogger("onenas.media_ai")
+log = logging.getLogger("onenas.media")
 
 
 

@@ -131,7 +131,7 @@ def test_sensitive_check_and_hiding(cl, monkeypatch):
     monkeypatch.setattr(reading, "ai", lambda: object())
     monkeypatch.setattr(sensitive, "judge", lambda jpeg: seen.append(len(jpeg)) or len(seen) == 1)
     with db.connect() as c:
-        db.set_state(c, "ollama_ok", "1")
+        db.set_state(c, "ai_ok", "1")
         sensitive.next_batch(c, limit=5)
         flags = {r["id"]: r["sensitive"] for r in c.execute("SELECT id, sensitive FROM items WHERE id = ANY(%s)", ([beach, other],))}
     assert sorted(flags.values()) == [False, True]

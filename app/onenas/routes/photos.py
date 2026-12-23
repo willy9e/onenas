@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from .. import accounts, extract, media_ai, thumbs
+from .. import accounts, extract, media_text, thumbs
 from ..connectors import immich
 from .common import conn
 
@@ -101,7 +101,7 @@ def photos(q: str = "", kind: str = ""):
         return {"enabled": False, "results": []}
     try:
         with conn() as c:
-            caps = media_ai.caption_search(c, q) if kind != "videos" else []
+            caps = media_text.caption_search(c, q) if kind != "videos" else []
         smart = immich.smart_search(q, kind=_kind(kind))
         seen = {p["id"] for p in caps}
         from .. import sensitive

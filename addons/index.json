@@ -7,7 +7,7 @@
       "icon": "ask",
       "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",
       "description": "OneNAS already sorts files by rules, finds faces and searches photos and files by meaning without this. The AI reads better: it writes a summary of each file, copes with odd layouts and messy scans, picks a folder and a name, describes Immich photos, checks photos for nudity if you want them blurred, and answers questions in Ask with links to the files. Two ways to run it: on this NAS, with one click (a small model; about 8 GB to download and 13 GB on disk, for a NAS with 8 GB of memory or more; it reads a file in roughly 15 to 30 seconds, in the background), or with Ollama on another computer on your network, like a Mac or a PC with a graphics card, which is faster and can use a bigger model.",
-      "sha256": "01aaf53f345f8a18cb55192c63826f541b3248f5405209fbbd25b856ff9b94c1"
+      "sha256": "06d7b2ad1e91e078b819241881fe5b864da9448adf1c6020007b4c1771007cb7"
     },
     {
       "id": "binder",
@@ -42,12 +42,12 @@
       "sha256": "8394a1ac0ddf9bc1026063f2811bdc42c5f8291953356977c96ce361c2cd9e56"
     },
     {
-      "id": "inventory",
+      "id": "household",
       "name": "Household",
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "ab055dc0c2c5538d92af504e53386c5aee88f653a306f948dc6a2ecafedc0ec2"
+      "sha256": "b08fe34e82a1ac72d23f0f79ebba0535bb620522b374eed90483f6d6fb452d7e"
     },
     {
       "id": "recipes",
@@ -63,7 +63,7 @@
       "icon": "link",
       "summary": "Open OneNAS away from home without opening ports on your router: Tailscale, Cloudflare Tunnel or Pangolin.",
       "description": "Pick how to reach OneNAS from outside, and it sets that up in a small container of its own. Tailscale is private: OneNAS gets an https address that only your own devices can open, so you can also sign in with Face ID or Windows Hello, keep files offline and add it to your phone's home screen. Cloudflare Tunnel and Pangolin are public: an address on a domain of your own that anyone can open, so share links work for everyone; those need two-step sign-in on. You can use more than one at a time. Each needs an account with that service, and nothing is opened on your router.",
-      "sha256": "0af89e247a3b02eeb2e7bdbb0877bb1a2f81e721c8f051f27a523cf629f2ab54"
+      "sha256": "5d9f98b95c230af68386c745e927be5f996c8a5c3251573118c0f4579b623d97"
     },
     {
       "id": "rentals",

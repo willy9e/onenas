@@ -20,7 +20,14 @@
       "security_opt": [
         "no-new-privileges:true"
       ],
-      "cpu_shares": 256
+      "cpu_shares": 256,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
     }
   }
 }

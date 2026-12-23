@@ -2,7 +2,6 @@
 import type { Actions, MoveState } from "./types";
 import { $, $maybe, api, errText, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { render } from "./router";
-import { S } from "./state";
 
 let mv: MoveState | null = null, timer: ReturnType<typeof setTimeout> | undefined;
 export const loadMove = async () => { mv = await api<MoveState>("/api/move").catch(() => null); };
@@ -73,4 +72,3 @@ function send(f: File) {
   x.send(f);
 }
 /** A banner on every page's top while a restore waits for the files (owner only) */
-export const moveWaiting = () => !!S.cfg.move_waiting;

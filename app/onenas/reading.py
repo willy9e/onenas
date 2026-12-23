@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import posixpath
+import time
 from typing import Any
 
 from . import addons, automations, config, db, facts, meaning, organize, rules, tasks, tidy
@@ -139,7 +140,6 @@ _known: tuple[float, list[str]] = (0.0, [])
 def _senders(conn) -> list[str]:
     """Senders this NAS has files from already, the ones with the most first."""
     global _known
-    import time
     if time.time() - _known[0] > 600:
         _known = (time.time(), [r["correspondent"] for r in conn.execute(
             "SELECT correspondent FROM items WHERE correspondent IS NOT NULL GROUP BY 1 HAVING count(*) >= 2 ORDER BY count(*) DESC LIMIT 400")])
@@ -163,14 +163,23 @@ def _filled(result: dict[str, Any], plain: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+_waited = 0.0
+
+
 def process_batch(conn, folders, limit: int = 5) -> int:
     """Read a few files. Returns how many; raises AIDown while an AI that should be here isn't."""
+    global _waited
     a = ai()
     if a is None and _expected(conn):
         addons.load_installed(conn)
         a = ai()
         if a is None:
-            raise AIDown("the AI add-on is still being fetched")
+            _waited = _waited or time.time()
+            if time.time() - _waited < 1800:
+                raise AIDown("the AI add-on is still being fetched")
+            # Half an hour and it still isn't here (GitHub out of reach?): rules meanwhile. The AI reads them again later.
+    if a is not None:
+        _waited = 0.0
     again = "OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s))" if a else ""
     rows = conn.execute(
         "SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by FROM items "

@@ -56,6 +56,32 @@ app_request() {
   esac
 }
 
+# A container of OneNAS's whose health check keeps failing (docker-compose.yml: the pages, the worker, the
+# inbox, the document reader, the database) is restarted, each at most once in half an hour. Docker only
+# restarts what exits by itself; this is for what hangs. Written down in state/restarts.log (System check shows it).
+heal_at=0
+heal() {
+  proj=$(cd "$APP" 2>/dev/null && docker compose config --format json 2>/dev/null | jq -r '.name // empty'); [ -n "$proj" ] || return
+  for c in $(docker ps -q --filter health=unhealthy --filter "label=com.docker.compose.project=$proj" 2>/dev/null); do
+    n=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$c" 2>/dev/null)
+    case "$n" in ''|*[!A-Za-z0-9_.-]*|updater) continue ;; esac
+    [ $((now - $(stamp "healed-$n"))) -lt 1800 ] && continue
+    echo "$now" > "$ST/healed-$n"
+    echo "$(date -u +%FT%TZ) $n" >> "$ST/restarts.log"; tail -n 40 "$ST/restarts.log" > "$ST/restarts.tmp" && mv "$ST/restarts.tmp" "$ST/restarts.log"
+    docker restart "$c" > /dev/null 2>&1
+  done
+}
+
+# The document reader (Tika) rests while there's nothing to read: the web container asks for it to be
+# stopped, and started again the moment a file needs it (app/onenas/reader.py).
+reader_apply() {
+  act=$(cat "$ST/reader-request" 2>/dev/null); rm -f "$ST/reader-request"
+  case "$act" in
+    stop) (cd "$APP" && docker compose stop tika > /dev/null 2>&1) ;;
+    start) (cd "$APP" && docker compose up -d --no-deps tika > /dev/null 2>&1) || log "Couldn't start the document reader again" ;;
+  esac
+}
+
 ONCE=${ONCE:-}
 # Drives (Settings → Drives & folders): the volumes besides the main folder that OneNAS indexes, each
 # mounted at /data/<name> in web, worker (read-only) and intake. The web page leaves the list in
@@ -186,6 +212,8 @@ while true; do
     [ -f "$ST/apps-request.json" ] && app_request
     [ -f "$ST/drives-request" ] && drives_apply
     [ -f "$ST/addons-request" ] && addons_apply
+    [ -f "$ST/reader-request" ] && reader_apply
+    if [ $((now - heal_at)) -ge 60 ]; then heal_at=$now; heal; fi
     if [ $((now - apps_at)) -ge 600 ] || { [ $((now - apps_at)) -ge 60 ] && wanted; } || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
     [ -f "$ST/update-request.json" ] || { refresh_due && system_refresh; }

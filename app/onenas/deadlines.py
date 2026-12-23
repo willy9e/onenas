@@ -1,5 +1,4 @@
-"""Coming up: what's due, ending or worth remembering, from documents, reminders and add-ons.
-(Asking questions of your files is the AI add-on's: addons/ai.)"""
+"""Coming up: what's due, ending or worth remembering, from documents, reminders and add-ons."""
 
 from fastapi import APIRouter, Query
 

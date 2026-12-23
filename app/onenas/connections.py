@@ -16,7 +16,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import Response
 from psycopg.types.json import Jsonb
 
-from . import __version__, cloud, config, db, media_ai, notify, targets, updates
+from . import __version__, cloud, config, db, media_text, notify, targets, updates
 
 router = APIRouter()
 
@@ -97,7 +97,7 @@ def summary(c):
         "disk_used_percent": round(disk["used"] / disk["total"] * 100, 1) if disk.get("total") else None,
         "disk_free_gb": round(disk["free"] / 1e9, 1) if disk.get("free") is not None else None,
         "backups_overdue": len(overdue), "backups_overdue_names": overdue,
-        "ai_online": db.get_state(c, "ollama_ok") != "0",
+        "ai_online": db.get_state(c, "ai_ok") != "0",
         "version": __version__, "update_available": bool(updates.ver(latest) and updates.ver(latest) > updates.ver(__version__)),
     }
 
@@ -186,8 +186,8 @@ def transcribe_test(body: dict = Body(default={})):
         subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-y", clip], timeout=30)
         t0 = time.time()
         try:
-            media_ai.transcribe_file(clip, url=url, model=body.get("model") or None, key=key)
-        except media_ai.TranscribeError as e:
+            media_text.transcribe_file(clip, url=url, model=body.get("model") or None, key=key)
+        except media_text.TranscribeError as e:
             return {"ok": False, "message": str(e)}
     return {"ok": True, "message": f"Connected: the server answered in {time.time() - t0:.1f}s"}
 

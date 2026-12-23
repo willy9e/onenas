@@ -46,8 +46,6 @@ export interface Config {
 
 
 
-/** A setting's value as /api/settings sends it: secrets come as {set: true}, never their text. */
-export type SettingValue = string | number | boolean | null | string[] | { set: boolean };
 /** /api/settings */
 export interface SettingsState {
   values: SettingValues; setup_done: boolean; has_password: boolean; version: string; data_root: string; embed_dim: number;
@@ -80,8 +78,6 @@ export interface LockedList { folders: { name: string; mtime: number }[]; files:
 export interface FsResult { moved?: number; trashed?: number; errors: string[] }
 /** A count or byte total straight from SQL (a big sum can arrive as a string) */
 export type SqlNum = number | string;
-/** Downloading a model onto the Ollama computer */
-export interface ModelPull { status: string; pct: number; error: string | null; done: boolean }
 /** /api/config-backup/preview: what loading a settings file would do */
 export interface CfgCount { in_file: number; add?: number }
 export interface ConfigPlan {

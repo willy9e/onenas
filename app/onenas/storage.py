@@ -135,6 +135,7 @@ def overview(conn=None) -> dict[str, Any]:
     by_k = {str(b.get("kname") or b.get("name")): b for b in blocks}
     by_path = {str(b.get("path")): b for b in blocks if b.get("path")}
     by_mm = {str(b.get("maj:min")): b for b in blocks if b.get("maj:min")}
+    by_name = {str(b.get("name")): b for b in blocks if b.get("name")}         # /dev/mapper/vg-volume1 is "vg-volume1" to lsblk
     md = parse_mdstat(_file("mdstat") or "")
     usage = _usage()
 
@@ -159,42 +160,58 @@ def overview(conn=None) -> dict[str, Any]:
 
     # ---- volumes: what's mounted on the NAS that holds files
     main = host_root()
+    drives = configured(conn) if conn is not None else []
+    added = {d["path"]: d["name"] for d in drives}
     vols: dict[str, dict[str, Any]] = {}
     cands: dict[str, list[tuple[dict[str, str], dict[str, Any] | None]]] = {}
     for m in parse_mountinfo(_file("mountinfo") or ""):
         mp = m["mp"]
         if mp == "/" or SYSTEM.match(mp) or "/@docker" in mp or "/docker/" in mp:
             continue
-        b = by_path.get(m["source"]) or by_mm.get(m["majmin"])
-        if not b and m["fstype"] not in ("zfs", "btrfs"):
+        b = by_path.get(m["source"]) or by_mm.get(m["majmin"]) or by_name.get(os.path.basename(m["source"]))
+        # A device lsblk didn't list still counts when it's plainly a disk's filesystem: in the health
+        # container, volumes on LVM (UGREEN, Synology, QNAP) can be missing from its list
+        if not b and m["fstype"] not in ("zfs", "btrfs") and not (m["source"].startswith("/dev/") and m["fstype"] in DISK_FS):
             continue
         cands.setdefault(m["source"], []).append((m, b))
     for src, lst in cands.items():
-        # one filesystem mounted in several places (bind mounts, a subfolder at /home): keep its top,
-        # or the shallowest part of it that's mounted
-        lst.sort(key=lambda x: (x[0]["root"].count("/") if x[0]["root"] != "/" else 0, len(x[0]["mp"])))
+        # One filesystem mounted in several places (bind mounts, a part of it at /home): keep its top. When
+        # no mount shows the whole of it (a NAS that mounts a subvolume at /volume1 and another at /home),
+        # the one that looks like a volume, then the shallowest part.
+        lst.sort(key=lambda x: (x[0]["root"] != "/", not VOLUME_MP.match(x[0]["mp"]), x[0]["root"].count("/"), len(x[0]["mp"])))
         m, b = lst[0]
         mp = m["mp"]
+        if hit := next((x[0]["mp"] for x in lst if x[0]["mp"] in added), None):
+            mp = hit                                  # the place you added it by stays its name
+            m = next(x[0] for x in lst if x[0]["mp"] == hit)
         k = str(b.get("kname")) if b else ""
         u = usage.get(mp) or {}
         under = disks_under(k) if k else []
         vols[mp] = {"path": mp, "fstype": m["fstype"], "device": src, "label": (b or {}).get("label") or "",
                     "total": u.get("total"), "free": u.get("free"), "disks": under,
-                    "removable": bool((b or {}).get("rm")) or any(by_k.get(d, {}).get("tran") == "usb" for d in under)}
+                    "removable": bool((b or {}).get("rm")) or any(by_k.get(d, {}).get("tran") == "usb" for d in under),
+                    "also": sorted({x[0]["mp"] for x in lst} - {mp}), "main_inside": ""}
+        # The main folder may be in a part of this filesystem that's mounted somewhere else (/home is
+        # /volume2/@home on a UGREEN): the volume can still be added, without that part twice
+        if m["root"] == "/" and not _within(main, mp):
+            for x, _b in lst:
+                if x["root"] != "/" and _within(main, x["mp"]):
+                    vols[mp]["main_inside"] = os.path.normpath(os.path.join(x["root"].lstrip("/"), os.path.relpath(main, x["mp"])))
     # nested mounts (a USB drive mounted inside /volume1) stay separate volumes
-    drives = configured(conn) if conn is not None else []
-    added = {d["path"]: d["name"] for d in drives}
     volumes = []
     for mp, v in sorted(vols.items()):
         if _within(mp, main) and mp != main:
             v["indexed"], v["how"] = "inside", "Inside the main folder"
-        elif _within(main, mp):
+        elif _within(main, mp) or (not v["main_inside"] and any(_within(main, p) for p in v["also"])):
             v["indexed"], v["how"] = "main", "The main folder is on this volume" if mp != main else "The main folder"
         elif mp in added:
             v["indexed"], v["how"] = "added", f"Indexed as the folder “{added[mp]}”"
         else:
             v["indexed"], v["how"] = "no", "Not indexed"
-        v["name"] = added.get(mp) or suggest_name(mp, v["label"])
+        if v["main_inside"] and v["indexed"] in ("no", "added"):
+            v["how"] += f". The main folder is inside it ({v['main_inside']}); that part isn't indexed twice"
+        v["system"] = "" if v["indexed"] != "no" else system_volume(v)
+        v["name"] = added.get(mp) or suggest_name(mp, v["label"] if v["removable"] else "")      # a stick by its label, a volume by its place (pool1 says little)
         v["rel"] = os.path.relpath(mp, main) if v["indexed"] == "inside" else (added.get(mp) or None)
         volumes.append(v)
 
@@ -260,8 +277,10 @@ def overview(conn=None) -> dict[str, Any]:
                       ("eMMC" if k.startswith("mmcblk") else ("SSD" if b.get("rota") in (False, 0, "0") else "Hard drive")),
                       "usb": b.get("tran") == "usb", "pools": in_pools,
                       "volumes": [v["path"] for v in volumes if k in v["disks"]]})
+    # Volumes whose drives couldn't be worked out: listed, but drive health and RAID warnings can't be tied to them
+    unknown = [v["path"] for v in volumes if not v["disks"] and v["fstype"] != "zfs" and not v["system"]]
     return {"checked": checked, "available": checked is not None, "disks": disks, "volumes": volumes, "pools": pools, "lvm": lvm,
-            "main": main}
+            "main": main, "unknown": unknown}
 
 
 def _chain(device: str, by_path: dict[str, dict[str, Any]], blocks: list[dict[str, Any]]) -> list[str]:
@@ -275,6 +294,38 @@ def _chain(device: str, by_path: dict[str, dict[str, Any]], blocks: list[dict[st
         if str(x.get("kname")) == k:
             out += [p for p in x.get("parents") or [] if p not in out]
     return out
+
+
+# ---------------------------------------------------------------- the NAS's own system volumes
+# Where NAS systems keep themselves, not your files. Hidden on the page unless you ask for them: indexing
+# one fills search with thousands of system files, and moving or renaming those can stop the NAS from starting.
+DISK_FS = {"ext4", "ext3", "ext2", "xfs", "btrfs", "zfs", "exfat", "ntfs", "ntfs3", "fuseblk", "f2fs", "jfs", "reiserfs", "hfsplus", "apfs", "bcachefs", "vfat", "udf"}
+SYSTEM_FS = {"squashfs", "overlay", "erofs", "cramfs", "iso9660", "romfs", "tmpfs", "ramfs", "vfat", "msdos", "efivarfs", "jffs2", "ubifs", "swap"}
+SYSTEM_MP = re.compile(
+    r"^/(rootfs|ugreen|overlay|rom|oem|factory|initrd|recovery|config|conf|cfg|ro|rw|firmware|efi|esp|\\.system"          # UGREEN, OpenWrt-like, generic
+    r"|mnt/(factory|HDA_ROOT|ext|boot_config|config|overlay|rootfs|system|update|\.ix-apps|md9|md13)"                    # UGREEN, QNAP, TerraMaster, TrueNAS
+    r"|volume0|share/\.system|var/db/system|var/lib/(ix-applications|kubelet|rancher|snapd|lxc|lxd|incus)"              # Asustor, TrueNAS
+    r"|mnt2/(ROOT|rockstor_rockstor\w*)|usr/local/(etc|AppCentral)|DATA/\.casaos|media/(root|boot)\w*"                # Rockstor, Asustor, CasaOS/ZimaOS
+    r"|run/\w+|sysroot|ostree|nix|gnu)(/|$)", re.I)                                                                   # image-based systems
+SYSTEM_LABEL = re.compile(r"^(efi|esp|boot\w*|root\w*|system\w*|recovery|factory|config|swap|oem|firmware|ugreen-\w+|qts_boot\w*|synoboot\w*|unraid|truenas\w*|boot-pool|casaos\w*|zimaos\w*|hassos\w*|omv\w*)$", re.I)
+SYSTEM_ZFS = re.compile(r"^(boot-pool|freenas-boot|rpool/ROOT|bpool)(/|$)|/(\.system|ix-applications|ix-apps|\.ix-apps)(/|$)", re.I)
+VOLUME_MP = re.compile(r"^/(volume\d+|volumeUSB\d+/\w+|mnt/(user|disk\d+|cache\w*|pool\w*|[^/]+)|share/[^/.][^/]*|srv/[^/]+|media/[^/]+|export/[^/]+|DATA|data\w*|storage\w*|tank\w*)$")
+
+
+def system_volume(v: dict[str, Any]) -> str:
+    """Why this looks like part of the NAS's own system ('' when it doesn't)."""
+    mp, fs = v["path"], v["fstype"]
+    if fs in ("vfat", "msdos"):              # a boot partition, unless it's a stick or card you plugged in
+        return "" if v["removable"] or (v["total"] or 0) >= 4 * 1024 ** 3 else "A boot partition"
+    if fs in SYSTEM_FS:
+        return "A read-only part of the system"
+    if SYSTEM_MP.match(mp) or (fs == "zfs" and SYSTEM_ZFS.search(v["device"])):
+        return "Where the NAS keeps its own system"
+    if v["label"] and SYSTEM_LABEL.match(v["label"]):
+        return "Where the NAS keeps its own system"
+    if not v["removable"] and v["total"] and v["total"] < 12 * 1024 ** 3:
+        return "Too small to be a volume for files: most likely part of the system"
+    return ""
 
 
 def suggest_name(mp: str, label: str = "") -> str:
@@ -351,6 +402,26 @@ def get_storage():
         return info
 
 
+REAL = re.compile(r" - (ext[234]|xfs|btrfs|zfs|exfat|ntfs3?|fuseblk|f2fs|vfat|squashfs|udf|bcachefs) ")
+
+
+@router.get("/api/storage/details")
+def details():
+    """What OneNAS sees of this NAS's volumes and drives, as text to paste into a bug report when a volume
+    is missing or wrongly labelled. Mount points, device names, sizes and labels; no file names, no serial numbers."""
+    _owner()
+    from . import __version__
+    with db.connect() as c:
+        info = overview(c)
+    mounts = [ln for ln in (_file("mountinfo") or "").splitlines() if REAL.search(ln) and "docker" not in ln and "containerd" not in ln]
+    devs = [f"{'  ' * len(b['parents'])}{b.get('name')} {b.get('type')} {b.get('size')} {b.get('fstype') or '-'} {b.get('label') or '-'} {b.get('tran') or ''}".rstrip()
+            for b in _blocks() if not str(b.get("name", "")).startswith(("zram", "ram"))]
+    shown = [f"{v['path']} {v['fstype']} {v['indexed']} disks={','.join(v['disks']) or '?'}{' system' if v['system'] else ''}{' also=' + ','.join(v['also']) if v['also'] else ''}" for v in info["volumes"]]
+    text = "\n".join([f"OneNAS {__version__}, main folder {info['main']}, checked {info['checked']}", "", "== mounted (from the NAS)", *mounts, "", "== devices (lsblk)", *devs,
+                      "", "== RAID (mdstat)", (_file("mdstat") or "").strip(), "", "== what OneNAS lists", *shown])
+    return {"text": text[:60000]}
+
+
 @router.post("/api/storage/refresh")
 def refresh():
     _owner()
@@ -383,6 +454,12 @@ def set_drives(request: Request, body: dict = Body(...)):
             want.append({"path": path, "name": name})
         for d in want:                     # the folder each one is mounted on
             os.makedirs(os.path.join(config.DATA_ROOT, d["name"]), exist_ok=True)
+        # the main folder, where it's inside a volume being added: left out there, so nothing is indexed twice
+        twice = {f"{d['name']}/{can[d['path']]['main_inside']}" for d in want if can[d["path"]].get("main_inside")}
+        if twice - set(config.EXCLUDE_FOLDERS):
+            from . import setup
+            setup._save(c, "exclude_folders", sorted(set(config.EXCLUDE_FOLDERS) | twice))
+            setup._reload(c)
         gone = before - {d["name"] for d in want}
         for name in gone:                  # its files leave the index now, not as deletions on the next scan
             like = name.replace("%", r"\%").replace("_", r"\_") + "/%"

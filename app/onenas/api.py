@@ -14,29 +14,29 @@ from starlette.datastructures import MutableHeaders
 from . import (
     __version__,
     accounts,
-    apps,
     activity,
+    addons,
     albums,
-    ask,
+    apps,
     ask_actions,
-    automations,
-    changes,
-    cleanup,
     auth,
+    automations,
     background,
     backups,
     capture,
+    changes,
+    cleanup,
     clients,
     config,
-    delivery,
     configbackup,
     connections,
     db,
-    addons,
+    deadlines,
+    delivery,
     faces,
     files,
-    importer,
     health,
+    importer,
     integrity,
     library,
     locked,
@@ -52,11 +52,12 @@ from . import (
     pictures,
     player,
     prefs,
-    selfcheck,
+    reader,
     rename,
     reset,
-    sensitive,
     responses,
+    selfcheck,
+    sensitive,
     setup,
     shares,
     similar,
@@ -79,6 +80,7 @@ async def lifespan(app):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
         tasks.start("web")                   # what's being worked on, for the Tasks page
+        tasks.OFTEN.append(_mind_reader)
         files.start()                        # empty the Trash of old things
         accounts.ensure_homes()              # a private folder for each account
         with db.connect() as c:
@@ -96,7 +98,7 @@ STATIC = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(setup.router)
 app.include_router(ask_actions.router)
-app.include_router(ask.router)
+app.include_router(deadlines.router)
 app.include_router(changes.router)
 app.include_router(cleanup.router)
 app.include_router(updates.router)
@@ -204,6 +206,14 @@ FILE_PATH = _re.compile(r"^/api/file/(\d+)$")
 SHARE_FILE = _re.compile(r"^/s/[\w-]+/f/\d+$")
 
 
+def _mind_reader() -> None:
+    """The document reader rests while there's nothing to read (reader.py)."""
+    with db.connect() as c:
+        reader.mind(c, updates.info(c)["updater_online"])
+
+
+# What a page sends by itself while you watch or listen: no reason for the background loops to look again
+NO_WAKE = ("/api/login", "/api/logout", "/api/play/", "/api/library/progress", "/api/library/seen", "/api/music/position", "/api/prefs", "/api/ask", "/api/selfcheck")
 QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status")   # what an open tab asks on its own
 
 
@@ -258,6 +268,8 @@ class Guard:
         # The path routing uses. (request.url is rebuilt from the Host header, which a client can fake.)
         path = scope.get("path") or "/"
         no, user = await self.check(request, path)
+        if no is None and scope["method"] not in SAFE_METHODS and path.startswith("/api/") and not path.startswith(NO_WAKE):
+            await run_in_threadpool(tasks.wake)      # something's being changed: the background loops look again now
 
         async def out(msg):
             if msg["type"] == "http.response.start":

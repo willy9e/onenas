@@ -28,6 +28,7 @@ EXCLUDE = _list(
 TIKA_URL = env("TIKA_URL", "http://tika:9998")
 # Files extracted at the same time (Tika + disk). 4 suits most NAS CPUs.
 EXTRACT_WORKERS = max(1, int(env("EXTRACT_WORKERS", "4")))
+READER_RESTS = env("READER_RESTS", "true").lower() != "false"     # stop the document reader while there's nothing to read (reader.py)
 MAX_EXTRACT_MB = int(env("MAX_EXTRACT_MB", "200"))
 OCR_IMAGES = env("OCR_IMAGES", "false").lower() == "true"
 MAX_TEXT_CHARS = int(env("MAX_TEXT_CHARS", "200000"))
@@ -365,6 +366,7 @@ SETTINGS = {
     "exclude_folders": ("EXCLUDE_FOLDERS", _folders, False),
     "scan_interval_min": ("SCAN_INTERVAL_MIN", lambda v: max(5, int(v)), False),
     "extract_workers": ("EXTRACT_WORKERS", lambda v: max(1, min(16, int(v))), False),
+    "reader_rests": ("READER_RESTS", _bool, False),
     "github_token": ("GITHUB_TOKEN", str, True),
     "update_check": ("UPDATE_CHECK", _update_freq, False),
     "inbox_folder": ("INBOX_FOLDER", lambda v: str(v or "").strip().strip("/"), False),

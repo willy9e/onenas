@@ -105,7 +105,7 @@ def _go() -> None:
             if _state(c).get("on"):
                 for k, v in zip(KEYS, (URL, MODEL, "")):
                     setup._save(c, k, v)
-                db.set_state(c, "ollama_ok", "1")
+                db.set_state(c, "ai_ok", "1")
                 setup._reload(c)
     except Exception as e:
         log.warning("the AI on this NAS: %s", e)

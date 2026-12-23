@@ -661,6 +661,10 @@ class StorageDisk(TypedDict):
     volumes: list[str]
 
 
+class Text(TypedDict):
+    text: str
+
+
 class StorageVolume(TypedDict):
     path: str
     fstype: str
@@ -670,6 +674,9 @@ class StorageVolume(TypedDict):
     free: int | None
     disks: list[str]
     removable: bool
+    also: list[str]                     # other places the same filesystem is mounted (/home on /volume1)
+    main_inside: str                    # where in it the main folder is, when that's mounted elsewhere too ("@home/me")
+    system: str                         # why it looks like the NAS's own system volume ("" when it doesn't): hidden unless asked for
     indexed: Literal["main", "inside", "added", "no"]
     how: str
     name: str
@@ -712,6 +719,7 @@ class Storage(TypedDict):
     pools: list[StoragePool]
     lvm: list[str]
     main: str
+    unknown: list[str]                  # volumes OneNAS can't tell the drives of
     drives: list[DriveChoice]
     pending: bool
     offline: list[str]
@@ -838,7 +846,7 @@ class PersonCard(TypedDict):
 class People(TypedDict):
     people: list[PersonCard]
     available: bool                     # the face models are in this OneNAS
-    on: bool                            # Settings → AI: find faces
+    on: bool                            # Settings → Smart features: find faces
     left: int                           # photos not looked at yet
     faces: int
 
@@ -1709,6 +1717,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/backups"): Backups,
     ("GET", "/api/drives"): DriveHealth,
     ("GET", "/api/storage"): Storage,
+    ("GET", "/api/storage/details"): Text,
     ("GET", "/api/apps"): Apps,
     ("GET", "/api/apps/{name}/logs"): AppLog,
     ("GET", "/api/import"): ImportState,

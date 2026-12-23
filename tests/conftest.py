@@ -209,7 +209,7 @@ def reset_db():
 TEST_PASSWORD = "Correct-Horse-42-Battery"
 
 
-ALL_ADDONS = ("rentals", "taxes", "inventory", "ai")
+ALL_ADDONS = ("rentals", "taxes", "household", "ai")
 
 
 def add_addons(names=ALL_ADDONS):

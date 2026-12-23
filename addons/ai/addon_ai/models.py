@@ -28,7 +28,7 @@ def state():
     with db.connect() as c:
         n = c.execute("""SELECT count(*) FILTER (WHERE read_by = 'ai') AS ai, count(*) FILTER (WHERE status = 'extracted' OR (read_by = 'rules' AND status = 'done'
                          AND kind IN ('pdf', 'document', 'spreadsheet', 'presentation', 'image', 'email'))) AS waiting FROM items""").fetchone()
-        return {"values": {k: config.current(k) for k in FIELDS}, "local": local.look(c), "answering": db.get_state(c, "ollama_ok") != "0", "meaning": meaning.ready() and config.MEANING_SEARCH, "read": n["ai"], "waiting": n["waiting"]}
+        return {"values": {k: config.current(k) for k in FIELDS}, "local": local.look(c), "answering": db.get_state(c, "ai_ok") != "0", "meaning": meaning.ready() and config.MEANING_SEARCH, "read": n["ai"], "waiting": n["waiting"]}
 
 
 @router.put("/api/ai")

@@ -1,0 +1,81 @@
+#!/bin/bash
+# With real Docker (CI): what keeps OneNAS running by itself.
+#  - every container with a health check becomes healthy (the pages, the worker, the inbox, the document reader)
+#  - the document reader stops when there's nothing to read, and starts again when a file needs it
+#  - a container that stops answering is restarted by the updater, and System check says so
+#  - a volume on LVM is listed by the drive health service (they were left out before 0.23.1)
+# Works in a temporary copy. Usage: bash tests/upkeep_smoke.sh   (from the repository; needs sudo for the LVM part)
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+docker info >/dev/null 2>&1 || { echo "Docker isn't running here"; exit 1; }
+T=$(mktemp -d); D="$T/onenasup"; P=onenasup
+cp -r "$ROOT" "$D"; cd "$D"
+rm -rf app/web/node_modules .env state; mkdir -p state cache postgres backups "$T/nas/Docs"
+{
+  echo "DB_PASSWORD=$(openssl rand -hex 16)"; echo "APPDATA=$T"; echo "ONENAS_FOLDER=$P"; echo "COMPOSE_PROJECT_NAME=$P"
+  echo "NAS_ROOT=$T/nas"; echo "VOLUME_ROOT=$T/nas"; echo "ONENAS_PORT=8499"; echo "READER_IDLE=25"; echo "SCAN_INTERVAL_MIN=1"
+} > .env
+sh scripts/upgrade-env.sh .
+LV=""
+finish() {
+  code=$?
+  if [ $code -ne 0 ]; then docker compose ps -a || true; tail -30 state/update.log || true; docker compose logs --tail 40 web worker tika updater health || true; fi
+  docker rm -f "${P}-stuck" >/dev/null 2>&1 || true
+  docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+  if [ -n "$LV" ]; then sudo umount /mnt/onenas-lvtest 2>/dev/null || true; sudo vgchange -an onenastest >/dev/null 2>&1 || true; sudo losetup -d "$LV" 2>/dev/null || true; fi
+  exit $code
+}
+trap finish EXIT
+no() { echo "FAILED: $1"; exit 1; }
+J="$T/jar"; U=http://127.0.0.1:8499
+A() { curl -sS -b "$J" -c "$J" -H "Origin: $U" -H "Content-Type: application/json" "$@"; }
+sql() { docker compose exec -T db psql -U onenas -d onenas -Atc "$1"; }
+running() { [ "$(docker compose ps --status running -q "$1" | wc -l)" = 1 ]; }
+
+echo "== a volume on LVM, the way UGREEN, Synology and QNAP build theirs"
+if sudo -n true 2>/dev/null && command -v lvcreate >/dev/null; then
+  truncate -s 200M "$T/lv.img"; LV=$(sudo losetup --find --show "$T/lv.img")
+  sudo pvcreate -q "$LV" >/dev/null; sudo vgcreate -q onenastest "$LV" >/dev/null; sudo lvcreate -q -n volume1 -l 100%FREE onenastest >/dev/null
+  sudo mkfs.ext4 -q /dev/onenastest/volume1; sudo mkdir -p /mnt/onenas-lvtest; sudo mount /dev/onenastest/volume1 /mnt/onenas-lvtest
+else
+  echo "(no sudo or LVM here: skipping that part)"
+fi
+
+echo "== everything comes up healthy"
+docker compose up -d --build --wait --wait-timeout 600 db tika web worker intake updater health || no "not everything became healthy"
+docker compose ps --format '{{.Service}} {{.Status}}'
+for s in tika web worker intake; do docker compose ps --format '{{.Service}} {{.Status}}' | grep -q "^$s .*(healthy)" || no "$s isn't healthy"; done
+docker inspect "$(docker compose ps -q web)" --format '{{.HostConfig.LogConfig.Config}} {{.HostConfig.Memory}}' | tee /dev/stderr | grep -q "max-size:10m" || no "no log cap on web"
+A $U/api/setup/password -d '{"password": "Correct-Horse-42-Battery"}' | jq -e .ok >/dev/null || no "couldn't set a password"
+
+if [ -n "$LV" ]; then
+  echo "== the drive health service lists the LVM volume"
+  for _ in $(seq 1 30); do [ -f state/storage/lsblk.json ] && break; sleep 2; done
+  grep -q "onenastest-volume1" state/storage/lsblk.json || no "the LVM volume isn't in the device list: $(head -c 600 state/storage/lsblk.json)"
+  A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, disks, system}' | tee "$T/vol"
+  jq -e '.disks | length > 0' "$T/vol" >/dev/null || no "the volume is listed without its drive: $(cat "$T/vol")"
+  A $U/api/storage | jq -e '.unknown | index("/mnt/onenas-lvtest") | not' >/dev/null || no "it's among the volumes OneNAS can't place"
+fi
+
+echo "== the document reader rests, then wakes for a file"
+for _ in $(seq 1 40); do running tika || break; sleep 3; done
+running tika && no "the document reader never stopped: $(sql "SELECT key, value FROM state WHERE key LIKE 'reader%'")"
+echo "stopped; memory in use now: $(free -m | awk '/Mem:/ {print $3}') MB"
+A -X POST $U/api/selfcheck/reading | jq -c '{state, said}' | tee "$T/chk"; jq -e '.state == "ok"' "$T/chk" >/dev/null || no "System check didn't wake it"
+for _ in $(seq 1 40); do running tika || break; sleep 3; done
+running tika && no "it didn't rest again after the check"
+printf '<html><body><h1>Lease</h1><p>Residential lease agreement between Oak LLC and Dana, ending August 31, 2026. Reference 4711.</p></body></html>' > "$T/nas/Docs/lease.html"
+A -X POST $U/api/scan >/dev/null
+s=$(date +%s)
+for _ in $(seq 1 80); do [ "$(sql "SELECT count(*) FROM items WHERE name = 'lease.html' AND status = 'done' AND text_content LIKE '%4711%'")" = 1 ] && break; sleep 3; done
+[ "$(sql "SELECT count(*) FROM items WHERE name = 'lease.html' AND status = 'done' AND text_content LIKE '%4711%'")" = 1 ] || no "the file wasn't read: $(sql "SELECT name, status, error FROM items")"
+echo "read $(( $(date +%s) - s )) s after it appeared (the reader had to start)"; running tika || echo "(and it's resting again already)"
+
+echo "== a container that stops answering is restarted"
+docker run -d --name "${P}-stuck" --label com.docker.compose.project=$P --label com.docker.compose.service=stuck --health-cmd false --health-interval 2s --health-retries 1 alpine:3.24 sleep 900 >/dev/null
+for _ in $(seq 1 50); do grep -q " stuck$" state/restarts.log 2>/dev/null && break; sleep 3; done
+grep -q " stuck$" state/restarts.log || no "the updater didn't restart it: $(docker inspect "${P}-stuck" --format '{{.State.Health.Status}}')"
+[ "$(docker inspect "${P}-stuck" --format '{{.RestartCount}}{{.State.StartedAt}}')" != "" ] && cat state/restarts.log
+sleep 70; [ "$(grep -c " stuck$" state/restarts.log)" = 1 ] || no "restarted more than once in half an hour"
+A -X POST $U/api/selfcheck/restarts | jq -c '{state, said}'
+echo "All good"

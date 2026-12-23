@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import requests
 from fastapi import APIRouter, HTTPException, Request
 
-from . import accounts, backups, config, db, health, mail, mailer, notify, offsite, targets, updates
+from . import accounts, backups, config, db, extract, health, mail, mailer, notify, offsite, targets, updates
 
 log = logging.getLogger("onenas.selfcheck")
 router = APIRouter()
@@ -109,6 +109,21 @@ def workers() -> Result:
     return fail(text, fix, "#/apps") if bad else warn(text, fix, "#/apps")
 
 
+def restarts() -> Result:
+    """Containers the updater had to restart because they stopped answering (state/restarts.log)."""
+    try:
+        with open(os.path.join(config.env("STATE_DIR", "/state"), "restarts.log")) as f:
+            rows = [ln.split() for ln in f.read().splitlines() if ln.strip()]
+    except OSError:
+        rows = []
+    week = [(at, n) for at, n in (r[:2] for r in rows if len(r) >= 2) if (datetime.now(timezone.utc) - datetime.fromisoformat(at.replace("Z", "+00:00"))).days < 7]
+    if not week:
+        return ok("Nothing had to be restarted this week.")
+    names = ", ".join(sorted({n for _, n in week}))
+    text = f"Restarted {len(week)} time{'s' if len(week) != 1 else ''} this week because it stopped answering: {names}."
+    return warn(text, "Once is nothing to worry about. If it keeps happening, the NAS may be short of memory: the Apps page shows what uses it.", "#/apps") if len(week) >= 3 else ok(text)
+
+
 def system() -> Result:
     """ffmpeg, LibreOffice and the rest, refreshed about monthly (updates.system_info)."""
     s = updates.system_info()
@@ -130,6 +145,18 @@ def reading() -> Result:
         good = r.ok and "4711" in r.text
     except requests.RequestException:
         good = False
+    if not good:                         # resting while there's nothing to read? wake it and try once more
+        from . import reader
+        with db.connect() as c:
+            asleep = reader.resting(c)
+        if asleep:
+            reader.want()
+            with db.connect() as c:
+                reader.mind(c, True)
+            for _ in range(24):
+                time.sleep(5)
+                if extract.tika_up():
+                    return ok("Reads documents. The reader was resting (it stops while there's nothing to read) and started again in time.")
     if not good:
         return fail("The document reader (Tika) isn't answering, so new documents can't be searched by their text.", "Restart it on the Apps page. It needs a minute to start.", "#/apps")
     try:
@@ -153,6 +180,14 @@ def drives() -> Result:
         return fail(f"{', '.join(d['name'] for d in bad)}: failing.", "Copy anything that matters off it, and replace it soon.", "#/status")
     if meh:
         return warn(f"{', '.join(d['name'] for d in meh)}: needs attention.", "Open the drive on the Status page to see why.", "#/status")
+    try:
+        from . import storage
+        lost = storage.overview()["unknown"]
+    except Exception:
+        lost = []
+    if lost:
+        return warn(f"{len(h['drives'])} drive{'s' if len(h['drives']) != 1 else ''} healthy, but OneNAS can't tell which drives {', '.join(lost[:4])} {'is' if len(lost) == 1 else 'are'} on, so a failing drive wouldn't be tied to {'it' if len(lost) == 1 else 'them'}.",
+                    "Please report it: Settings → Drives & folders → Copy details gives the text to send.", "#/settings/drives")
     return ok(f"{len(h['drives'])} drive{'s' if len(h['drives']) != 1 else ''}, all healthy.")
 
 
@@ -330,6 +365,7 @@ CHECKS: dict[str, tuple[str, str, Callable[[], Result]]] = {
     "files": ("Your files", "folder", files),
     "database": ("Database", "status", database),
     "workers": ("Background services", "tasks", workers),
+    "restarts": ("Restarts", "history", restarts),
     "system": ("System tools", "box", system),
     "reading": ("Reading documents", "file", reading),
     "drives": ("Drives", "drive", drives),

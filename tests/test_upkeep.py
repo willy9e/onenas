@@ -1,0 +1,204 @@
+"""0.23.1: failed files tried again, a file that stops the worker given up on, the document reader's rest,
+quiet loops, models unloaded, and the Household add-on under its own id."""
+import json
+import os
+import time
+
+import pytest
+
+from conftest import ROOT, add_addons, client, reset_db
+
+
+@pytest.fixture()
+def cl():
+    reset_db()
+    return client(addons=())
+
+
+def _add(c, name, **cols):
+    cols = {"path": f"U/{name}", "name": name, "ext": "." + name.rsplit(".", 1)[1], "size": 10, **cols}
+    return c.execute(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", list(cols.values())).fetchone()["id"]
+
+
+def test_failed_files_get_three_more_tries(cl):
+    from onenas import db, extract
+    with db.connect() as c:
+        a = _add(c, "a.pdf", status="error", error="extract: timed out")
+        b = _add(c, "b.pdf", status="error", error="ai: bad answer")
+        g = _add(c, "g.pdf", status="error", error=extract.GAVE_UP)
+        assert extract.retry_failed(c) == 0                                  # not within the hour
+        c.execute("UPDATE items SET updated_at = now() - interval '2 hours'")
+        assert extract.retry_failed(c) == 2
+        got = {r["id"]: (r["status"], r["tries"], r["error"]) for r in c.execute("SELECT id, status, tries, error FROM items")}
+        assert got[a] == ("new", 1, None) and got[b] == ("extracted", 1, None) and got[g][0] == "error"
+        c.execute("UPDATE items SET status = 'error', error = 'extract: again', updated_at = now() - interval '2 hours' WHERE id = %s", (a,))
+        assert extract.retry_failed(c) == 0                                  # the second wait is six hours
+        c.execute("UPDATE items SET updated_at = now() - interval '7 hours', tries = 3 WHERE id = %s", (a,))
+        assert extract.retry_failed(c) == 0                                  # three were enough
+
+
+def test_a_file_that_stops_the_worker_twice_is_given_up_on(cl, monkeypatch):
+    from onenas import db, extract
+    with db.connect() as c:
+        ids = [_add(c, f"{n}.pdf", status="new") for n in "abc"]
+        db.set_state(c, "reading_now", json.dumps(ids))                      # it stopped while reading these three
+        extract.after_a_stop(c)
+        assert extract._suspects == ids and db.get_state(c, "reading_now") == "[]"
+        seen = []
+        monkeypatch.setattr(extract, "_batch", lambda conn, rows, w: seen.append([r["id"] for r in rows]) or
+                            conn.execute("UPDATE items SET status = 'extracted' WHERE id = ANY(%s)", ([r["id"] for r in rows],)).rowcount)
+        assert extract.process_batch(c) == 1 and seen == [[ids[0]]]          # one at a time now
+        db.set_state(c, "reading_now", json.dumps([ids[1]]))                 # …and it stopped again on the second
+        extract.after_a_stop(c)
+        r = c.execute("SELECT status, error FROM items WHERE id = %s", (ids[1],)).fetchone()
+        assert r["status"] == "error" and r["error"].startswith("gave up:") and extract._suspects == [ids[0], ids[2]]
+        extract.process_batch(c); extract.process_batch(c); extract.process_batch(c)
+        assert extract._suspects == [] and db.get_state(c, "reading_suspects") == "[]"
+        assert c.execute("SELECT status FROM items WHERE id = %s", (ids[2],)).fetchone()["status"] == "extracted"
+        assert extract.retry_failed(c) == 0
+    extract._suspects.clear()
+
+
+def test_the_document_reader_rests_and_wakes(cl, tmp_path, monkeypatch):
+    from onenas import config, db, reader
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "READER_RESTS", True)
+    ask = tmp_path / "reader-request"
+    with db.connect() as c:
+        monkeypatch.setattr(reader, "_began", time.time())
+        assert reader.mind(c, True) is None                                   # just started
+        monkeypatch.setattr(reader, "_began", time.time() - 3600)
+        db.set_state(c, "reader_used", str(int(time.time()) - 60))
+        assert reader.mind(c, True) is None                                   # used a minute ago
+        db.set_state(c, "reader_used", str(int(time.time()) - 1300))
+        assert reader.mind(c, False) is None and not ask.exists()             # no updater: never stopped
+        assert reader.mind(c, True) == "stop" and ask.read_text() == "stop" and reader.resting(c)
+        ask.unlink()
+        assert reader.mind(c, True) is None                                   # resting, nothing wanted
+        reader._said.clear(); reader.want()
+        db.set_state(c, "reader_wanted", str(int(time.time()) + 2))
+        assert reader.mind(c, True) == "start" and ask.read_text() == "start" and not reader.resting(c)
+        assert reader.mind(c, True) is None                                   # and not stopped again straight away
+        db.set_state(c, "reader_resting", "1"); db.set_state(c, "reader_rested", str(int(time.time()) + 50))
+        monkeypatch.setattr(config, "READER_RESTS", False)
+        assert reader.mind(c, True) == "start"                                # turned off while it rested
+    assert "tika" in open(os.path.join(ROOT, "updater", "updater.sh")).read().split("reader_apply() {")[1].split("}")[0]
+
+
+def test_loops_go_quiet_and_wake(cl, monkeypatch):
+    from onenas import db, tasks
+    slept = []
+    monkeypatch.setattr(tasks.time, "sleep", lambda s: slept.append(s))
+    with db.connect() as c:
+        tasks.idle_wait(c, 20, 1)
+        assert slept == [20]
+        slept.clear()
+        tasks.idle_wait(c, 20, 9, most=0.0005) if False else None
+        n = {"i": 0}
+
+        def nap(s):
+            slept.append(s); n["i"] += 1
+            if n["i"] == 3:
+                db.set_state(c, "scan_requested", "1")
+        monkeypatch.setattr(tasks.time, "sleep", nap)
+        tasks.idle_wait(c, 20, 9)
+        assert slept == [10, 10, 10]                                          # a scan was asked for: back to work
+        db.set_state(c, "scan_requested", "0")
+    tasks._woke = 0.0
+    r = cl.put("/api/settings", json={"about": "x"})
+    with db.connect() as c:
+        assert r.status_code == 200 and abs(int(db.get_state(c, "wake")) - time.time()) < 5
+        db.set_state(c, "wake", "1"); tasks._woke = 0.0
+        cl.get("/api/stats"); cl.put("/api/prefs", json={"values": {}})
+        assert db.get_state(c, "wake") == "1"                                 # looking around wakes nothing
+
+
+def test_models_give_memory_back(monkeypatch):
+    from onenas import faces, pictures
+    pictures._sessions["text"] = object(); pictures._used = time.time()
+    faces._models = (1, 2); faces._used = time.time()
+    pictures.rest(); faces.rest()
+    assert pictures._sessions and faces._models
+    pictures._used = faces._used = time.time() - 700
+    pictures.rest(); faces.rest()
+    assert not pictures._sessions and faces._models is None
+
+
+def test_rules_take_over_when_the_ai_add_on_cant_be_fetched(cl, monkeypatch):
+    from onenas import addons, config, db, reading
+    monkeypatch.setattr(addons, "load_installed", lambda conn: None)
+    with db.connect() as c:
+        c.execute("DELETE FROM state WHERE key = 'ai_adopted'")
+        _add(c, "bill.txt", status="extracted", text_content="PIEDMONT POWER & LIGHT\nStatement date March 4, 2026\nTotal amount due $141.60\nPayment due by March 27, 2026")
+        assert config.OLLAMA_URL
+        monkeypatch.setattr(reading, "_waited", 0.0)
+        with pytest.raises(reading.AIDown):
+            reading.process_batch(c, [])
+        monkeypatch.setattr(reading, "_waited", time.time() - 2000)           # half an hour on
+        assert reading.process_batch(c, []) == 1
+        assert c.execute("SELECT read_by FROM items WHERE name = 'bill.txt'").fetchone()["read_by"] == "rules"
+
+
+def test_household_moves_to_its_own_id(cl, tmp_path, monkeypatch):
+    from onenas import addons, db
+    with db.connect() as c:
+        d = addons.addons_dir() / "inventory"
+        d.mkdir(parents=True, exist_ok=True); (d / "old.txt").write_text("x")
+        addons._save_installed(c, {"inventory": {"version": "0.23.0", "at": "2026-12-01"}, "taxes": {"version": "0.23.0", "at": "x"}})
+        assert addons.load("inventory", c) is None
+        addons.rename_old(c)
+        have = addons.installed(c, max_age=0)
+        assert set(have) == {"household", "taxes"} and have["household"]["at"] == "2026-12-01" and not d.exists()
+        addons.rename_old(c)                                                  # nothing more to do
+        addons._save_installed(c, {})
+    add_addons(("household",))
+    assert cl.get("/api/inventory").status_code == 200 and cl.get("/api/upkeep").status_code == 200
+    assert next(a for a in cl.get("/api/addons").json()["addons"] if a["id"] == "household")["name"] == "Household"
+    assert not os.path.exists(os.path.join(ROOT, "addons", "inventory"))
+
+
+def test_restarts_and_pangolin_hint(cl, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from onenas import selfcheck
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    assert selfcheck.restarts()["state"] == "ok"
+    now = datetime.now(timezone.utc)
+    (tmp_path / "restarts.log").write_text("".join(f"{(now - timedelta(days=d)):%Y-%m-%dT%H:%M:%SZ} worker\n" for d in (20, 3, 2, 1)))
+    r = selfcheck.restarts()
+    assert r["state"] == "warn" and "3 times" in r["said"] and "worker" in r["said"]
+    add_addons(("remote",))
+    from addon_remote import remote
+    f = remote.folder("pangolin"); f.mkdir(parents=True, exist_ok=True)
+    (f / "site.json").write_text("{}")
+    assert remote._pangolin({}) == {"step": "starting"}
+    os.utime(f / "site.json", (time.time() - 400, time.time() - 400))
+    r = remote._pangolin({})
+    assert r["step"] == "starting" and "6 minutes" in r["said"] and "secret" in r["said"]
+    (f / "healthy").write_text("")
+    assert remote._pangolin({"url": "https://nas.example.com"})["step"] == "on"
+
+
+def test_compose_has_log_caps_health_checks_and_limits():
+    import yaml
+    d = yaml.safe_load(open(os.path.join(ROOT, "docker-compose.yml")))
+    for name, s in d["services"].items():
+        assert s["logging"]["options"] == {"max-size": "10m", "max-file": "3"}, name
+    for name in ("db", "tika", "web", "worker", "intake"):
+        assert d["services"][name]["healthcheck"]["test"], name
+    assert all("mem_limit" in d["services"][n] for n in ("web", "worker", "intake"))
+    import glob
+    for f in glob.glob(os.path.join(ROOT, "addons", "*", "compose*.json")):
+        for s in json.load(open(f))["services"].values():
+            assert s["logging"]["options"]["max-size"] == "10m", f
+
+
+def test_alive(tmp_path):
+    import subprocess
+    import sys
+    env = {**os.environ, "ALIVE_FILE": str(tmp_path / "a"), "PYTHONPATH": os.path.join(ROOT, "app")}
+    run = lambda: subprocess.run([sys.executable, "-m", "onenas.alive"], env=env, capture_output=True).returncode
+    assert run() == 1
+    (tmp_path / "a").write_text("")
+    assert run() == 0
+    os.utime(tmp_path / "a", (time.time() - 3000, time.time() - 3000))
+    assert run() == 1

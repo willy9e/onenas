@@ -155,6 +155,13 @@ def _cloudflare(_v: dict[str, Any]) -> dict[str, Any]:
 def _pangolin(v: dict[str, Any]) -> dict[str, Any]:
     # Its container writes this while it's connected and removes it when it isn't
     if not (folder("pangolin") / "healthy").exists():
+        try:
+            waited = time.time() - (folder("pangolin") / "site.json").stat().st_mtime
+        except OSError:
+            waited = 0
+        if waited > 120:                 # it connects in seconds when the details are right
+            return {"step": "starting", "said": f"Still not connected after {int(waited // 60)} minutes. Check the address, ID and secret against the "
+                                                "site's page in Pangolin (a secret is shown only once: make a new one if unsure), then turn this off and on again."}
         return {"step": "starting"}
     return {"step": "on" if v.get("url") else "route", "url": v.get("url") or ""}
 

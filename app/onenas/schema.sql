@@ -664,5 +664,6 @@ INSERT INTO state (key, value) SELECT 'addons' || substr(key, 7), value FROM sta
 
 -- 0.23: who read a file ("rules" or "ai"; one read by rules is read again once there's an AI), and photo tags
 ALTER TABLE items ADD COLUMN IF NOT EXISTS read_by TEXT;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS tries SMALLINT NOT NULL DEFAULT 0;      -- times a failed file was tried again by itself (extract.retry_failed)
 ALTER TABLE image_vectors ADD COLUMN IF NOT EXISTS tagged BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS items_read_by_rules ON items (id) WHERE read_by = 'rules';

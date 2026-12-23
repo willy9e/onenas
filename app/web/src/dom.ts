@@ -65,6 +65,23 @@ export function toast(msg: string, ms = UI.toast) {
   setTimeout(() => t.remove(), ms);
 }
 
+/** Put text on the clipboard. Browsers only offer their clipboard on https (or localhost); over plain http, as
+ *  on most home networks, the older way through a hidden text box works, and failing that the text is shown to copy by hand. */
+export async function copyText(text: string, said = "Copied"): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); toast(said); return true; }
+  } catch { /* not allowed just now: the older way */ }
+  const t = document.createElement("textarea");
+  t.value = text; t.setAttribute("readonly", ""); t.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+  (document.querySelector("dialog[open], .modal-bg") ?? document.body).appendChild(t);       // inside an open dialog, or it can't take focus
+  t.select(); t.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  t.remove();
+  if (ok) toast(said); else prompt("Copy this:", text);
+  return ok;
+}
+
 export async function guard<T>(fn: () => T | Promise<T>): Promise<T | undefined> { try { return await fn(); } catch (e) { toast(errText(e) || String(e), 4000); return undefined; } }
 
 export const ICONS: Record<string, string> = {
