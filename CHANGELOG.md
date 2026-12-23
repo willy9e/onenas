@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.6 - 2026-12-23
+
 ### Fixed
 - **The main folder could be indexed twice.** Where it lives inside a volume you've added (a UGREEN's `/home` is
   a part of `/volume2`, so the main folder is there again as `Volume2/@home/you`), every file in it was indexed
