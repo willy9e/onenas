@@ -41,6 +41,7 @@ TYPES: list[tuple[str, re.Pattern[str], int]] = [(t, re.compile(p, re.I | re.M),
     ("bill", r"\bkwh\b|therms|gallons used|service address|meter read|previous balance|billing period|renewal notice|bill date|current charges|service from", 3),
     ("statement", r"closing date|minimum payment|(?:account|billing|earnings|member|credit card|monthly) statement|statement (?:period|date|of account)", 4),
     ("statement", r"gross pay|net pay|pay period", 4),
+    ("statement", r"(?:quarterly|annual|retirement|investment|brokerage)(?: \w+){0,2} statement", 4),
     ("warranty", r"warranty (?:certificate|registration|card)|extended warranty|protection plan", 4),
     ("warranty", r"limited warranty", 2),
     ("manual", r"(?:owner'?s|user'?s?|instruction|installation|service|operating) (?:manual|guide|instructions)|quick start|troubleshooting|error codes?", 5),
@@ -72,6 +73,7 @@ _WHEN = [re.compile(p + _ON + DATE, re.I) for p in (
     r"(?:statement|closing|invoice|bill(?:ing)?|issue|notice|letter|order|pay|receipt|report|document|transaction|purchase) date",
     r"(?:date )?(?:of )?(?:issued?|processed|printed|prepared|billed|ordered|purchased|mailed|placed)", r"(?:is made|made and entered into|dated|entered into)(?: as of| this)?", r"(?:^|\n)\s*(?:date|visit)")]
 _THROUGH = re.compile(r"(?:statement |billing |closing )?period.{0,12}?" + DATE + r"\s*(?:through|thru|to|-|–)\s*" + DATE, re.I)
+_RANGE = re.compile(DATE + r"\s*(?:through|thru|to|-|–)\s*" + DATE, re.I)
 _DUE = [re.compile(p + _ON + DATE, re.I) for p in (
     r"(?:payment )?due(?: date)?", r"(?:please )?pa(?:y|yment|yable|id)(?: \w+)? by", r"registration expires", r"(?:term|lease)[^.\n]{0,60}?\bends?", r"\band ends?", r"(?:date of )?expir(?:es|ation)(?: date)?")]
 _COVERED = re.compile(r"(?:(?:policy|coverage|warranty) period|effective).{0,12}?" + DATE + r"\s*(?:through|thru|to|-|–)\s*" + DATE, re.I)
@@ -137,6 +139,8 @@ def sender(text: str, known: list[str] | None = None) -> str | None:
 
 
 def _tidy(s: str) -> str | None:
+    s = re.sub(r"^\s*(?:administered|prepared|issued|provided|sent|sold) by:?\s+", "", s, flags=re.I)
+    s = re.sub(r"\s+(?:parking )?(?:citation|statement|invoice|receipt|estimate|quote|notice|bill)\s*$", "", s, flags=re.I)
     s = re.sub(r"\s*(?:#\s*\d+|\bstore\s+\d+)\s*$", "", re.sub(r"\s+", " ", s), flags=re.I).strip(" ,.-")
     if s.isupper():
         small, keep = ("AND", "OF", "THE", "FOR"), ("LLC", "USA", "AAA", "CVS", "UPS", "HOA", "INC")
@@ -159,6 +163,8 @@ def doc_date(text: str, typ: str | None) -> date | None:
     soon = date.today() + timedelta(days=366)
     if typ == "bank" and (d := _all(_THROUGH, text, 2)):
         return d[0]
+    if typ in ("bank", "statement") and not re.search(r"(?:statement|closing|pay) date", text, re.I) and (d := _all(_RANGE, text[:700], 2)):
+        return d[0]                               # "July 1 - September 30": the day it goes up to
     for rx in _WHEN:
         if d := [x for x in _all(rx, text) if x <= soon]:
             return d[0]

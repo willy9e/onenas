@@ -255,7 +255,8 @@ def test_locked_share_refused(cl):
 
 # ---------------------------------------------------------------- 8 ask one folder
 def test_ask_one_folder(cl):
-    from onenas import ask, db
+    from addon_ai import ask
+    from onenas import db
     _file("T10a/Gastonia/roof.pdf", b"%PDF r", title="Roof repair invoice", text_content="roof repair invoice", amount=4200, doc_date="2026-05-01")
     _file("T10a/Home/roof.pdf", b"%PDF h", title="Roof repair invoice", text_content="roof repair invoice", amount=9000, doc_date="2026-05-01")
     with db.connect() as c:

@@ -120,7 +120,9 @@ def test_transcripts(nas):
 
 
 def test_photo_descriptions(nas):
+    from conftest import add_addons
     from onenas import config, media_ai
+    add_addons(("ai",))
     config.PHOTO_CAPTIONS = True
     assert media_ai.captions_next(nas) == 1                                    # the photo (videos are skipped)
     caps = {r["asset_id"]: r["caption"] for r in nas.execute("SELECT asset_id, caption FROM photo_captions")}

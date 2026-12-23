@@ -73,6 +73,8 @@ export interface SettingValues {
   homes_folder: string;
   hold_on_change: boolean;
   picture_search: boolean;
+  meaning_search: boolean;
+  photo_tags: boolean;
   library_menu: boolean;
   movie_folders: string[];
   tv_folders: string[];

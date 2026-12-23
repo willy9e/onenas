@@ -239,28 +239,31 @@ def test_every_check_runs_and_is_remembered(cl, monkeypatch):
 
 def test_ai_check_says_whats_wrong(cl, monkeypatch):
     import requests
-    from onenas import config, selfcheck, setup, targets
+    from addon_ai import check
+    from onenas import config, meaning, targets
     monkeypatch.setattr(config, "OLLAMA_URL", "http://user:secret@192.168.1.9:11434")
     monkeypatch.setattr(config, "OLLAMA_MODEL", "gemma4:26b"); monkeypatch.setattr(config, "EMBED_MODEL", "nomic-embed-text"); monkeypatch.setattr(config, "VISION_MODEL", "")
     monkeypatch.setattr(targets, "check", lambda *a, **k: None)
 
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+
     def down(*a, **k):
         raise requests.ConnectionError("http://user:secret@192.168.1.9")
-    monkeypatch.setattr(selfcheck.requests, "get", down)
-    r = selfcheck.ai()
-    assert r["state"] == "fail" and "192.168.1.9:11434" in r["said"] and "secret" not in str(r) and r["link"] == "#/settings/ai"
+    monkeypatch.setattr(check.requests, "get", down)
+    r = check.check()
+    assert r["state"] == "fail" and "192.168.1.9:11434" in r["said"] and "secret" not in str(r) and r["link"] == "#/ai"
 
     class R:
         ok = True
         def __init__(self, d): self.d = d
         def raise_for_status(self): pass
         def json(self): return self.d
-    monkeypatch.setattr(selfcheck.requests, "get", lambda *a, **k: R({"models": [{"name": "gemma4:26b"}]}))
-    assert "nomic-embed-text" in selfcheck.ai()["said"]
-    monkeypatch.setattr(selfcheck.requests, "get", lambda *a, **k: R({"models": [{"name": "gemma4:26b"}, {"name": "nomic-embed-text:latest"}]}))
-    monkeypatch.setattr(selfcheck.requests, "post", lambda *a, **k: R({"response": "ready"}))
-    monkeypatch.setattr(setup, "test_embed", lambda b: {"ok": True})
-    assert selfcheck.ai()["state"] == "ok"
+    monkeypatch.setattr(check.requests, "get", lambda *a, **k: R({"models": [{"name": "gemma4:26b"}]}))
+    assert "nomic-embed-text" in check.check()["said"]
+    monkeypatch.setattr(check.requests, "get", lambda *a, **k: R({"models": [{"name": "gemma4:26b"}, {"name": "nomic-embed-text:latest"}]}))
+    monkeypatch.setattr(check.requests, "post", lambda *a, **k: R({"response": "ready"}))
+    monkeypatch.setattr(check, "test_embed", lambda b: {"ok": True})
+    assert check.check()["state"] == "ok"
 
 
 def test_video_check_explains_a_chip_it_cant_use(monkeypatch):

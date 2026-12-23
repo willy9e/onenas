@@ -61,7 +61,8 @@ def test_properties():
 
 def test_ask_totals():
     reset_db()
-    from onenas import config, db, ask
+    from addon_ai import ask
+    from onenas import config, db
     db.init(); config.invalidate()
     c = db.connect()
     for name, amt, d in [("HVAC repair invoice", 300, "2026-04-01"), ("HVAC filter receipt", 50, "2025-02-01"),

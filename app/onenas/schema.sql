@@ -661,3 +661,8 @@ CREATE TABLE IF NOT EXISTS library_progress (
 -- back to that version still finds it.
 INSERT INTO state (key, value) SELECT 'addons' || substr(key, 7), value FROM state
  WHERE key IN ('extras', 'extras_pending', 'extras_adopted') ON CONFLICT (key) DO NOTHING;
+
+-- 0.23: who read a file ("rules" or "ai"; one read by rules is read again once there's an AI), and photo tags
+ALTER TABLE items ADD COLUMN IF NOT EXISTS read_by TEXT;
+ALTER TABLE image_vectors ADD COLUMN IF NOT EXISTS tagged BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS items_read_by_rules ON items (id) WHERE read_by = 'rules';

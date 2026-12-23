@@ -21,7 +21,7 @@ def test_end_to_end():
 
 
     reset_db()
-    from onenas import db, scanner, extract, ai, api
+    from onenas import db, scanner, extract, reading, api
     from fastapi.testclient import TestClient
 
     db.init(); db.init()
@@ -39,7 +39,7 @@ def test_end_to_end():
                    "set_category": "Work", "add_tags": ["utility"], "target_folder": "Bills/Utilities"}).json()
     bad = cl.post("/api/rules", json={"name": "x", "match_type": "regex", "pattern": "([", "field": "any"})
     assert bad.status_code == 400, bad.text
-    print("tagged", ai.process_batch(c, folders, limit=50))
+    print("tagged", reading.process_batch(c, folders, limit=50))
     duke = c.execute("SELECT * FROM items WHERE name='duke_bill.txt'").fetchone()
     print("duke", duke["category"], duke["tags"]); assert duke["category"] == "Work" and "utility" in duke["tags"]
     sug = cl.get("/api/suggestions").json()
@@ -75,7 +75,7 @@ def test_end_to_end():
     d = cl.get(f"/api/items/{txt}").json(); print("detail copies", d["copies"], "has_thumb", d["has_thumb"])
     e = cl.patch(f"/api/items/{txt}", json={"tags": ["Taxes", "2025"], "category": "Taxes & Finance"}).json()
     assert e["locked"] and e["tags"] == ["2025", "taxes"], e["tags"]
-    c.execute("UPDATE items SET status='extracted' WHERE id=%s", (txt,)); ai.process_batch(c, folders, limit=50)
+    c.execute("UPDATE items SET status='extracted' WHERE id=%s", (txt,)); reading.process_batch(c, folders, limit=50)
     again = c.execute("SELECT category, tags FROM items WHERE id=%s", (txt,)).fetchone(); print("locked after AI", again)
     assert again["category"] == "Taxes & Finance" and again["tags"] == ["2025", "taxes"]
     assert cl.patch(f"/api/items/{txt}", json={"category": "Nope"}).status_code == 400

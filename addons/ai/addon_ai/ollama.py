@@ -1,18 +1,23 @@
-"""Summaries, tags, filing suggestions and embeddings via Ollama (on the NAS or another computer)."""
+"""What OneNAS asks the AI, through Ollama (in the add-on's own container, or on another computer):
+summaries, details and a folder for each file, the text of hard scans, a line about a photo, and
+whether one is sensitive. The core calls these by the "ai" hook and saves the answers (reading.py)."""
 import base64
 import json
 import logging
-import os
 
 import requests
 
-from . import automations, config, organize, rules, tasks, tidy
+from onenas import config, reading
 
 log = logging.getLogger("onenas.ai")
 
+OllamaDown = reading.AIDown
 
-class OllamaDown(Exception):
-    pass
+
+def _keep() -> str:
+    """How long the model stays in memory after the last file: briefly on the NAS itself, which needs it for other things."""
+    from . import local
+    return "3m" if config.OLLAMA_URL == local.URL else config.OLLAMA_KEEP_ALIVE
 
 
 def _post(path, payload, timeout=600):
@@ -27,13 +32,19 @@ def _post(path, payload, timeout=600):
     return r.json()
 
 
+def can_embed():
+    """The small model on this NAS doesn't come with one for search: OneNAS's own (meaning.py) does that there."""
+    from . import local
+    return config.OLLAMA_URL != local.URL
+
+
 def embed(text, kind="document"):
     """kind is 'document' when indexing, 'query' when searching."""
     if config.EMBED_MODEL.startswith("nomic-embed-text"):
         # nomic expects task prefixes for good retrieval quality
         text = ("search_query: " if kind == "query" else "search_document: ") + text
     data = _post("/api/embed", {"model": config.EMBED_MODEL, "input": text[:8000],
-                                "keep_alive": config.OLLAMA_KEEP_ALIVE}, timeout=120)
+                                "keep_alive": _keep()}, timeout=120)
     return data["embeddings"][0]
 
 
@@ -82,7 +93,7 @@ Only use dates and amounts that actually appear in the text. Never guess them.
 
 
 def _chat_opts():
-    return {**({"think": False} if not config.OLLAMA_THINK else {}), "keep_alive": config.OLLAMA_KEEP_ALIVE}
+    return {**({"think": False} if not config.OLLAMA_THINK else {}), "keep_alive": _keep()}
 
 
 def classify(item, folders):
@@ -101,25 +112,6 @@ def classify(item, folders):
         },
     )
     return parse_result(data["message"]["content"])
-
-
-def _date(v):
-    from datetime import date
-    try:
-        d = date.fromisoformat(str(v)[:10])
-        return d.isoformat() if 1990 <= d.year <= 2100 else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _amount(v):
-    if v in (None, ""):
-        return None
-    try:
-        a = float(str(v).replace("$", "").replace(",", "").strip())
-        return round(a, 2) if abs(a) < 1e11 else None
-    except ValueError:
-        return None
 
 
 def parse_result(raw):
@@ -146,9 +138,9 @@ def parse_result(raw):
         "title": (str(out.get("title") or "")).strip()[:160] or None,
         "doc_type": doc_type,
         "correspondent": (str(out.get("correspondent") or "")).strip()[:100] or None,
-        "amount": _amount(out.get("amount")),
-        "doc_date": _date(out.get("doc_date")),
-        "expires": _date(out.get("expires")),
+        "amount": reading.as_amount(out.get("amount")),
+        "doc_date": reading.as_date(out.get("doc_date")),
+        "expires": reading.as_date(out.get("expires")),
         "category": category,
         "tags": [str(t).lower().strip()[:40] for t in tags if str(t).strip()][:8],
         "suggested_folder": (out.get("suggested_folder") or "").strip(),
@@ -164,44 +156,9 @@ Keep numbers, dates, names and amounts exact. Use line breaks like the original.
 Output only the text, nothing else. If there is no readable text, output nothing."""
 
 
-def _page_images(path, ext, pages=3):
-    """JPEG bytes for up to `pages` pages (PDF) or the image itself, max 1600px."""
-    import io
-    import subprocess
-    import tempfile
-
-    from PIL import Image, ImageOps
-    out = []
-    if ext == ".pdf":
-        with tempfile.TemporaryDirectory() as td:
-            subprocess.run(["pdftoppm", "-jpeg", "-r", "150", "-scale-to", "1600", "-f", "1", "-l", str(pages),
-                            path, os.path.join(td, "p")], check=True, timeout=120,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            for f in sorted(os.listdir(td)):
-                out.append(open(os.path.join(td, f), "rb").read())
-        return out
-    try:
-        from pillow_heif import register_heif_opener
-        register_heif_opener()
-        try:
-            import pillow_jxl  # noqa: F401  (JPEG XL)
-        except Exception:
-            pass
-    except Exception:
-        pass
-    with Image.open(path) as opened:
-        im: Image.Image = ImageOps.exif_transpose(opened)
-        im.thumbnail((1600, 1600))
-        if im.mode not in ("RGB", "L"):
-            im = im.convert("RGB")
-        buf = io.BytesIO(); im.save(buf, "JPEG", quality=85)
-        out.append(buf.getvalue())
-    return out
-
-
 def vision_read(path, ext):
     texts = []
-    for img in _page_images(path, ext):
+    for img in reading.page_images(path, ext):
         data = _post("/api/chat", {
             "model": config.vision_model(),
             "messages": [{"role": "user", "content": VISION_PROMPT, "images": [base64.b64encode(img).decode()]}],
@@ -213,70 +170,30 @@ def vision_read(path, ext):
     return "\n\n".join(texts).replace("\x00", "")[: config.MAX_TEXT_CHARS] or None
 
 
-def needs_vision(item):
-    if item.get("ocr_source") == "vision":
-        return False
-    if item.get("vision_requested"):
-        return item.get("kind") in ("pdf", "image")
-    if config.VISION_MODE == "off":
-        return False
-    return item.get("kind") in ("pdf", "image") and len((item.get("text_content") or "").strip()) < 80
+# ---------------------------------------------------------------- photos
+CAPTION_PROMPT = ("Describe this photo in one or two plain sentences so it can be found by searching later: "
+                  "the main subject, setting, notable objects, any readable text or signs, and the kind of photo "
+                  "(receipt, screenshot, document, property, landscape…). Don't guess who people are. No preamble.")
+
+SENSITIVE_PROMPT = """Look at this image and answer with JSON only, no other text:
+{"nudity": true or false, "sexual": true or false}
+"nudity": exposed genitals, exposed buttocks, or exposed female nipples (not swimwear, underwear ads, or a baby in a bath).
+"sexual": sexual activity or a clearly sexual pose.
+Answer false when unsure."""
 
 
-DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
+def _look(prompt, jpeg, **more):
+    r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=300, json={
+        "model": config.vision_model(), "stream": False, "think": False, "keep_alive": _keep(), **more,
+        "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]})
+    r.raise_for_status()
+    return (r.json().get("message") or {}).get("content") or ""
 
 
-def process_batch(conn, folders, limit=5):
-    """Tag a few items. Returns count processed; raises OllamaDown if Ollama is unreachable."""
-    rows = conn.execute(
-        "SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, "
-        "ocr_source, vision_requested FROM items "
-        "WHERE status = 'extracted' ORDER BY vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
-        (limit,),
-    ).fetchall()
-    for item in rows:
-        tasks.note(item["path"])
-        try:
-            if needs_vision(item):
-                text = vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
-                if text and len(text) > len(item.get("text_content") or ""):
-                    item["text_content"] = text
-                conn.execute("UPDATE items SET text_content=%s, ocr_source='vision', vision_requested=false "
-                             "WHERE id=%s", (item["text_content"], item["id"]))
-            result = classify(item, folders)
-            rule = rules.first_match(conn, item)
-            if rule:
-                result = rules.apply_result(rule, result)
-            result = automations.after_ai(conn, item["id"], result)
-            if item["locked"]:  # you edited this file by hand: keep your tags/category
-                result["category"] = item["category"] or result["category"]
-                result["tags"] = list(item["tags"] or [])
-            emb_text = " ".join(
-                filter(None, [result.get("title"), item["name"], result["summary"], result.get("correspondent"),
-                              " ".join(result["tags"]), (item.get("text_content") or "")[:2000]])
-            )
-            vector = embed(emb_text)
-            # Locked files keep any details you entered; the AI only fills blanks.
-            keep = item["locked"]
-            sets = ", ".join(f"{f}=coalesce({f}, %s)" if keep else f"{f}=%s" for f in DETAIL_FIELDS)
-            conn.execute(
-                f"UPDATE items SET summary=%s, category=%s, tags=%s, embedding=%s::vector, {sets}, "
-                "status='done', error=NULL, updated_at=now() WHERE id=%s",
-                (result["summary"], result["category"], result["tags"], str(vector),
-                 *[result.get(f) for f in DETAIL_FIELDS], item["id"]),
-            )
-            seen = {**item, **{f: result.get(f) for f in ("doc_date", "correspondent", "doc_type", "title")}}
-            if tidy.wanted(seen) and tidy.is_junk(result.get("suggested_name") or item["name"]):
-                result["suggested_name"] = tidy.tidy_name(seen) or ""     # a move keeps a tidy name too
-            if not organize.propose(conn, item, result):
-                tidy.propose(conn, seen)
-            conn.execute("UPDATE items SET tidy_checked = true WHERE id = %s", (item["id"],))
-        except OllamaDown:
-            raise
-        except Exception as e:
-            log.warning("ai failed for %s: %s", item["path"], e)
-            conn.execute(
-                "UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
-                (f"ai: {e}"[:1000], item["id"]),
-            )
-    return len(rows)
+def caption(jpeg):
+    return " ".join(_look(CAPTION_PROMPT, jpeg).split())[:600]
+
+
+def sensitive(jpeg):
+    """The model's own words, JSON if it did as asked (sensitive.parse in the core reads them)."""
+    return _look(SENSITIVE_PROMPT, jpeg, format="json", options={"temperature": 0})

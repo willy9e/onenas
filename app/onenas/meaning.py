@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Any
 
 import requests
+from fastapi import APIRouter, HTTPException
 
-from . import config
+from . import accounts, config, db, tidy
 
 log = logging.getLogger("onenas.meaning")
 
@@ -97,7 +98,8 @@ def tokens(text: str) -> list[int]:
     v = _vocab()
     ids = [v["[CLS]"]]
     for w in _split(text):
-        i, parts = 0, []
+        i = 0
+        parts: list[int] = []
         while i < len(w) and len(w) <= 100:
             j = len(w)
             while j > i and (("##" if i else "") + w[i:j]) not in v:
@@ -137,3 +139,45 @@ def rest() -> None:
     with _lock:
         if _session is not None and time.time() - _used > 600:
             _session = None
+
+
+# ---------------------------------------------------------------- turning it on (Settings → Smart features)
+router = APIRouter()
+
+
+def state(conn) -> dict[str, Any]:
+    left = conn.execute("""SELECT count(*) AS n FROM items WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s)
+                           AND length(coalesce(text_content, '')) > 40""", (list(tidy.KINDS),)).fetchone()["n"] if ready() else None
+    return {"on": bool(config.MEANING_SEARCH), "ready": ready(), "downloading": bool(_get["running"]), "percent": round(100 * _get["done"] / SIZE) if _get["running"] else None,
+            "error": _get["error"], "left": left, "bytes": SIZE}
+
+
+@router.get("/api/meaning")
+def status():
+    with db.connect() as c:
+        return state(c)
+
+
+@router.post("/api/meaning/setup")
+def setup():
+    """Turn it on: download the model (once); new files and searches use it from then on, older files follow."""
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can turn this on")
+    if _get["running"]:
+        return {"ok": True}
+    _get.update(running=True, done=0, error=None)
+
+    def go():
+        try:
+            download()
+            with db.connect() as c:
+                from . import setup as st
+                st._save(c, "meaning_search", True)
+                st._reload(c)
+        except Exception as e:
+            log.warning("search by meaning: %s", e)
+            _get["error"] = f"Couldn't download it: {e}"[:300]
+        finally:
+            _get["running"] = False
+    threading.Thread(target=go, name="meaning-download", daemon=True).start()
+    return {"ok": True}

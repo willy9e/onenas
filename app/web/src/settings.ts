@@ -1,12 +1,12 @@
+import { hasAddon } from "./addons";
 import { safetyHTML } from "./safety";
 import type { VersionsSummary } from "./api-types";
 import type { ActivityState, ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
 import type { SecretSetting, SettingKey, SettingValues } from "./settings-types";
-import type { Account, Actions, Backups, DriveHealth, FilesOffsite, ModelPull, Params, Rule, SettingsState, Share, TestResult } from "./types";
+import type { Account, Actions, Backups, DriveHealth, FilesOffsite, Params, Rule, SettingsState, Share, TestResult } from "./types";
 import { appearanceHTML } from "./appearance";
 import { alertsHTML, cloudHTML, connectHTML } from "./connections";
-import { $, $$, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
-import { A } from "./events";
+import { $, $$, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
 import { S, view } from "./state";
@@ -28,7 +28,7 @@ export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should kn
   connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
   appearance: "Make OneNAS yours. Changes apply right away on this browser.", addons: "Pages for particular jobs, like rentals or taxes. Add only what you'll use; you can change this any time in Add-ons, in the menu.", updates: "New versions of OneNAS, and how often to look for them." };
 
-export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["drives", "Drives & folders"], ["ai", "AI"], ["addons", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
+export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["drives", "Drives & folders"], ["ai", "Smart features"], ["addons", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
 export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["drives", "Drives & folders", ["drives"]],
@@ -61,8 +61,6 @@ SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of 
 export const groupOf = (k: string) => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 
 export const wzPart = (k: string) => $maybe(`#ws-${k}`) || $("#wz");
-
-export const RECOMMENDED = ["gemma4:26b", "nomic-embed-text"];
 
 /** A setting's current value, typed by name (see settings-types.ts) */
 export const V = <K extends SettingKey>(k: K): SettingValues[K] => need(S.st, "Settings").values[k];
@@ -101,7 +99,7 @@ export async function viewSettings(params: Params, rest?: string) {
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   tuck();
   if (wizard && S.step === "welcome") loadMove().then(() => $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`));
-  if (S.step === "ai" && V("ollama_url")) A.testOllama();
+  if (S.step === "ai") smartDraw();
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
   if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate();
@@ -151,7 +149,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   tuck(); wireSearch();
   if (jump && params.f) showField(jump, params.f);
   else if (jump) { const sec = $(`#ws-${jump}`); if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30); }
-  if (parts.includes("ai") && V("ollama_url")) A.testOllama();
+  if (parts.includes("ai")) smartDraw();
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
     if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
 }
@@ -172,7 +170,7 @@ export const WZ: Record<string, () => string> = {
   pages: () => pagesWrapHTML(pagesHTML() + lockSensitiveHTML()),
   uiopts: () => sectionHTML("ui") + `<div class="row"><button class="sm" data-act="tipsAgain">Show the first-time tips again</button></div>`,
   welcome: () => `<h3 style="margin-top:0">About your files</h3>
-    <div class="field"><label>Describe yourself and what's on this NAS. The AI uses this to file things the way you think.</label>
+    <div class="field"><label>Describe yourself and what's on this NAS. The AI add-on uses this to file things the way you think.</label>
       <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
     ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
   password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
@@ -180,25 +178,18 @@ export const WZ: Record<string, () => string> = {
       <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
       <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
       <div class="row wrap"><button class="primary sm" data-act="pwChange">Change password</button><button class="sm" data-act="signOut">Sign out</button></div></div>`,
-  ai: () => `<p class="muted small">Optional, but it's what makes filing, summaries, key details and Ask work. OneNAS uses <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>, running on this NAS (if it has enough memory) or on another computer: a Mac with Apple Silicon or a PC with a GPU works best. On that computer, install Ollama and let it listen on your network (<code>scripts/setup-ollama.sh</code> in the OneNAS repo does both). Nothing leaves your network.</p>
-    <div class="field"><label>Ollama address</label><div class="row"><input class="grow" data-k="ollama_url" value="${esc(V("ollama_url"))}" placeholder="http://192.168.1.20:11434"><button data-act="testOllama">Test</button></div></div>
-    <div id="ollamaMsg" class="small" style="margin-bottom:8px"></div><div id="models"></div>
-    <div class="grid2">
-      <div class="field"><label>Model for filing & summaries</label><input data-k="ollama_model" list="modellist" value="${esc(V("ollama_model"))}"></div>
-      <div class="field"><label>Model for smart search</label><input data-k="embed_model" list="modellist" value="${esc(V("embed_model"))}"></div>
-      <div class="field"><label>Model for reading scans</label><input data-k="vision_model" list="modellist" value="${esc(V("vision_model") || "")}" placeholder="same as filing model"></div>
-      <div class="field"><label>Read scans & document photos with AI</label><select data-k="vision_mode"><option value="scans" ${V("vision_mode") === "scans" ? "selected" : ""}>On, when normal OCR finds little text</option><option value="off" ${V("vision_mode") === "off" ? "selected" : ""}>Off</option></select></div>
-    </div>
-    <div class="field"><label>Find faces in photos and group them by person (People, in the menu)</label><select data-k="faces" data-bool="1"><option value="true" ${V("faces") !== false ? "selected" : ""}>On: looked at on the NAS, a few at a time while it's quiet</option><option value="false" ${V("faces") === false ? "selected" : ""}>Off</option></select></div>
-    <div class="field"><label>Check photos and videos for nudity (so accounts can blur or hide them, in Photos' options)</label><select data-k="sensitive_check" data-bool="1"><option value="true" ${V("sensitive_check") !== false ? "selected" : ""}>On: the vision model looks at each one once</option><option value="false" ${V("sensitive_check") === false ? "selected" : ""}>Off</option></select></div>
-    <div class="field"><label>Photo folders (left to Immich, never read by the AI)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
-    <datalist id="modellist"></datalist>`,
+  ai: () => `<p class="muted small">These run on the NAS itself, on any processor, while nobody's using OneNAS. Nothing leaves your network.</p>
+    <div class="list" id="smart"><div class="muted small">Looking…</div></div>
+    <div class="field" style="margin-top:14px"><label>Find faces in photos and group them by person (People, in the menu)</label><select data-k="faces" data-bool="1"><option value="true" ${V("faces") !== false ? "selected" : ""}>On</option><option value="false" ${V("faces") === false ? "selected" : ""}>Off</option></select></div>
+    ${hasAddon("ai") ? `<div class="field"><label>Check photos and videos for nudity (so accounts can blur or hide them, in Photos' options)</label><select data-k="sensitive_check" data-bool="1"><option value="true" ${V("sensitive_check") !== false ? "selected" : ""}>On: the AI looks at each one once</option><option value="false" ${V("sensitive_check") === false ? "selected" : ""}>Off</option></select></div>` : ""}
+    <div class="field"><label>Photo folders (not read as documents)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
+    <div class="note small">${hasAddon("ai") ? `The AI add-on writes summaries, reads hard scans and answers questions in Ask. <a href="#/ai">Its settings</a>` : `OneNAS reads common bills, receipts and statements by rules. For summaries, messy scans, better filing and <b>Ask</b> (questions answered from your files), add the <a href="#/addons">AI add-on</a>: it runs on this NAS or on another computer.`}</div>`,
   immich: () => svcStep("immich", "immich_url", "immich_public_url", "immich_api_key", "API key", "In Immich: profile icon → Account Settings → API Keys → New API Key.", 2283)
     + `<h3>Photos and videos</h3><div class="field"><label>Show them as</label><select data-k="media_tabs">
         <option value="separate" ${V("media_tabs") !== "together" ? "selected" : ""}>Separate Photos and Videos tabs</option>
         <option value="together" ${V("media_tabs") === "together" ? "selected" : ""}>One Photos tab with both (filter with All / Photos / Videos)</option></select></div>`,
-  organize: () => `<div class="field"><label>Categories the AI can use (one per line)</label><textarea data-k="categories" data-list="lines" rows="8">${esc((V("categories") || []).join("\n"))}</textarea></div>
-    <div class="field"><label>Only suggest moves when the AI is at least <b id="confv">${Math.round(V("suggest_min_confidence") * 100)}%</b> sure</label>
+  organize: () => `<div class="field"><label>Categories (one per line)</label><textarea data-k="categories" data-list="lines" rows="8">${esc((V("categories") || []).join("\n"))}</textarea></div>
+    <div class="field"><label>Only suggest moves when it's at least <b id="confv">${Math.round(V("suggest_min_confidence") * 100)}%</b> sure</label>
       <input type="range" min="0.5" max="0.98" step="0.01" data-k="suggest_min_confidence" data-num="1" value="${V("suggest_min_confidence")}" oninput="document.getElementById('confv').textContent=Math.round(this.value*100)+'%'"></div>
     <div class="field"><label>Skip files and folders with these names, wherever they are (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
       <div class="small muted" style="margin-top:4px">To leave out one particular folder, or a whole drive, use <a href="#/settings/drives">Drives & folders</a>.</div></div>
@@ -300,18 +291,23 @@ export function wzCollect() {
 }
 
 export async function doneChecks() {
-  const out: string[] = [];
-  const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: "ollama", url: V("ollama_url") } }).catch((e): TestResult => ({ ok: false, message: errText(e) }));
-  out.push(`AI (Ollama): ${t.ok ? "✓ " + esc(t.message) : `<span class="err">${esc(t.message)}</span>`}`);
-  out.push(`Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`);
+  const m = await api<Smart>("/api/meaning").catch(() => null);
+  const out = [`Search by meaning: ${m?.ready ? "on" : m?.downloading ? "downloading" : '<span class="muted">off</span>'}`, `AI: ${hasAddon("ai") ? "added" : '<span class="muted">not added (you can later, in Add-ons)</span>'}`,
+    `Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`];
   const el = $("#doneChecks"); if (el) el.innerHTML = out.map(x => `<div class="small" style="margin:4px 0">${x}</div>`).join("");
 }
 
-export async function pollPulls() {
-  const st = await api<Record<string, ModelPull>>("/api/setup/pull").catch((): Record<string, ModelPull> => ({}));
-  const el = $("#pulls");
-  if (el) el.innerHTML = Object.entries(st).map(([m, p]) => `<div class="small">${esc(m)}: ${p.error ? `<span class="err">${esc(p.error)}</span>` : p.done ? "✓ downloaded" : `${esc(p.status)} ${p.pct}%`}</div>`).join("");
-  if (Object.values(st).some(p => !p.done)) setTimeout(pollPulls, 2000); else if (Object.keys(st).length && parseHash().rest === "ai") A.testOllama();
+/** The parts of OneNAS that recognize things by themselves, each turned on by a one-time download (meaning.py, pictures.py) */
+interface Smart { on: boolean; ready: boolean; downloading: boolean; percent: number | null; error: string | null; left: number | null; bytes: number }
+async function smartDraw() {
+  const [m, p] = await Promise.all([api<Smart>("/api/meaning").catch(() => null), api<Smart>("/api/pictures").catch(() => null)]), box = $maybe("#smart");
+  if (!box) return;
+  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="path">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
+    ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-k="${key}">Turn off</button>`
+      : `<button class="sm primary" data-act="smartOn" data-w="${act}">Turn on${d.ready ? "" : ` (${fmtBytes(d.bytes)})`}</button>`}</div>`;
+  box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")
+    + row(p, "Photo search and tags", "Search photos by what's in them, like “dog on the beach”, and tag them: beach, dog, birthday, receipt.", "pictures", "picture_search");
+  if (m?.downloading || p?.downloading) setTimeout(smartDraw, 1500);
 }
 
 export const yesNo = (k: SettingKey, yes: string, no: string) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${yes}</option><option value="false" ${V(k) ? "" : "selected"}>${no}</option></select>`;
@@ -321,8 +317,8 @@ export function inboxHTML() {
   return `<p class="muted small">Drop anything into the inbox folder: scans from your scanner, phone photos of receipts, downloads. OneNAS reads it, suggests where it belongs in Review, and turns scans into searchable PDFs.</p>
     <div class="grid2"><div class="field"><label>Inbox folder (inside your NAS folder)</label><input data-k="inbox_folder" value="${esc(V("inbox_folder") || "")}" placeholder="Inbox"><div class="small muted" style="margin-top:4px">Leave blank to turn the inbox off. Created if it doesn't exist.</div></div>
       <div class="field"><label>Turn scans into searchable PDFs</label>${yesNo("ocr_inbox", "Yes (original kept in _originals)", "No")}</div></div>
-    <div class="grid2"><div class="field"><label>File inbox items without asking</label>${yesNo("auto_file", "Yes, when the AI is sure enough", "No, wait for me in Review")}</div>
-      <div class="field"><label>…when the AI is at least <b id="afv">${Math.round((V("auto_file_min") || 0.9) * 100)}%</b> sure</label>
+    <div class="grid2"><div class="field"><label>File inbox items without asking</label>${yesNo("auto_file", "Yes, when OneNAS is sure enough", "No, wait for me in Review")}</div>
+      <div class="field"><label>…when it's at least <b id="afv">${Math.round((V("auto_file_min") || 0.9) * 100)}%</b> sure</label>
         <input type="range" min="0.75" max="0.99" step="0.01" data-k="auto_file_min" data-num="1" value="${V("auto_file_min") || 0.9}" oninput="document.getElementById('afv').textContent=Math.round(this.value*100)+'%'"></div></div>
     <h3>Email import</h3>
     <p class="muted small">Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: <code>imap.gmail.com</code> with an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. iCloud: <code>imap.mail.me.com</code> with an app-specific password. Email is never deleted.</p>
@@ -343,23 +339,8 @@ export function inboxHTML() {
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
-  testOllama: () => guard(async () => {
-    const url = $maybe<HTMLInputElement>('[data-k="ollama_url"]')?.value.trim(); if (!url) return;
-    const msg = $("#ollamaMsg"); if (msg) msg.innerHTML = '<span class="muted">Testing…</span>';
-    const t = await api<TestResult & { models?: string[] }>("/api/setup/test", { method: "POST", body: { service: "ollama", url } });
-    if (!msg) return;
-    msg.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span> Is that computer awake, and is Ollama set to listen on the network?`;
-    if (!t.ok) return;
-    const models = t.models ?? [];
-    $("#modellist").innerHTML = models.map(m => `<option value="${esc(m)}">`).join("");
-    const has = (m: string) => models.some(x => x === m || x === m + ":latest");
-    const want = [...new Set([...RECOMMENDED, $<HTMLInputElement>('[data-k="ollama_model"]').value, $<HTMLInputElement>('[data-k="embed_model"]').value].filter(Boolean))];
-    const missing = want.filter(m => !has(m));
-    $("#models").innerHTML = (missing.length ? `<div class="note small">Not downloaded on the Ollama computer yet: ${missing.map(m => `<b>${esc(m)}</b> <button class="sm" data-act="pull" data-m="${esc(m)}">Download</button>`).join(" ")}</div>` : `<div class="small">✓ Recommended models are installed.</div>`) + '<div id="pulls"></div>';
-    const e = await api<TestResult>("/api/setup/test-embed", { method: "POST", body: { url, model: $<HTMLInputElement>('[data-k="embed_model"]').value } }).catch(() => null);
-    if (e && !e.ok && has($<HTMLInputElement>('[data-k="embed_model"]').value)) $("#models").insertAdjacentHTML("beforeend", `<div class="err small">${esc(e.message)}</div>`);
-  }),
-  pull: el => guard(async () => { await api("/api/setup/pull", { method: "POST", body: { model: el.dataset.m, url: $<HTMLInputElement>('[data-k="ollama_url"]').value.trim() } }); el.disabled = true; el.textContent = "Downloading…"; pollPulls(); }),
+  smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
+  smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.k ?? ""]: false } }); await smartDraw(); }),
   rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),
   cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim();
     $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';

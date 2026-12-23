@@ -195,44 +195,6 @@ def off_site() -> Result:
 
 
 # ---------------------------------------------------------------- the AI, photos and video
-def _has(models: list[str], m: str) -> bool:
-    return any(x in (m, m + ":latest") for x in models)
-
-
-def ai() -> Result:
-    url = config.OLLAMA_URL
-    if not url:
-        return off("Not set up. Filing, summaries and Ask need it; everything else works without.", "Give OneNAS the address of a computer running Ollama.", "#/settings/ai")
-    where = _host(url)
-    try:
-        targets.check(url)
-        r = requests.get(f"{url}/api/tags", timeout=8, allow_redirects=False)
-        r.raise_for_status()
-        models = [str(m.get("name")) for m in r.json().get("models", [])]
-    except targets.BadTarget as e:
-        return fail(str(e), "", "#/settings/ai")
-    except (requests.RequestException, ValueError):
-        return fail(f"No answer from Ollama at {where}.", "Check that computer is on and awake, that Ollama is running, and that it listens on the network (OLLAMA_HOST=0.0.0.0, "
-                    "or run scripts/setup-ollama.sh on it). If its address changed, update it here.", "#/settings/ai")
-    missing = [m for m in dict.fromkeys(filter(None, (config.OLLAMA_MODEL, config.EMBED_MODEL, config.VISION_MODEL))) if not _has(models, m)]
-    if missing:
-        return fail(f"Ollama answers at {where}, but these models aren't on it: {', '.join(missing)}.", "Download them on the AI page.", "#/settings/ai")
-    from . import setup
-    at = time.time()
-    try:
-        r = requests.post(f"{url}/api/generate", json={"model": config.OLLAMA_MODEL, "prompt": "Reply with the word ready.", "stream": False, "options": {"num_predict": 8}}, timeout=240)
-        r.raise_for_status()
-    except requests.Timeout:
-        return warn(f"{config.OLLAMA_MODEL} took more than 4 minutes to answer.", "The model may be too big for that computer. Try a smaller one.", "#/settings/ai")
-    except requests.RequestException as e:
-        code = getattr(e.response, "status_code", None)
-        return fail(f"{config.OLLAMA_MODEL} couldn't answer{f' (error {code})' if code else ''}.", "Usually not enough free memory on that computer. Close other programs or pick a smaller model.", "#/settings/ai")
-    emb = setup.test_embed({"url": url, "model": config.EMBED_MODEL})
-    if not emb.get("ok"):
-        return fail(f"Smart search: {emb.get('message')}", "", "#/settings/ai")
-    return ok(f"{config.OLLAMA_MODEL} answered in {time.time() - at:.0f} s, from {where}. Smart search works too.")
-
-
 def immich() -> Result:
     if not config.IMMICH_URL:
         return off("Not connected. Photos shows the ones in your folders.", "", "#/settings/immich")
@@ -373,7 +335,6 @@ CHECKS: dict[str, tuple[str, str, Callable[[], Result]]] = {
     "drives": ("Drives", "drive", drives),
     "backup": ("Backups", "shield", backup),
     "offsite": ("Off-site copy", "cloud", off_site),
-    "ai": ("AI (Ollama)", "ask", ai),
     "pictures": ("Faces and photo search", "photo", pictures),
     "immich": ("Immich", "photo", immich),
     "video": ("Playing videos", "film", video),

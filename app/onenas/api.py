@@ -40,6 +40,7 @@ from . import (
     integrity,
     library,
     locked,
+    meaning,
     movein,
     music,
     offsite,
@@ -134,7 +135,7 @@ app.include_router(filing_rules.router)
 app.include_router(faces.router)
 app.include_router(albums.router)
 app.include_router(tasks.router)
-for _m in (selfcheck, pictures, uploads, phone, automations, movein, pdf_tools, pdf_forms, library, player):      # 0.20
+for _m in (selfcheck, pictures, meaning, uploads, phone, automations, movein, pdf_tools, pdf_forms, library, player):      # 0.20
     app.include_router(_m.router)
 addons.attach(app)          # add-ons' routes join as they're loaded
 

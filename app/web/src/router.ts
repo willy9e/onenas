@@ -4,7 +4,7 @@ import { viewAsk } from "./ask";
 import { viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
 import { $, $maybe, api, esc, fmtBytes, guard, icon } from "./dom";
-import { addonNav, addonPages, addonRoles } from "./addons";
+import { addonNav, addonPages, addonRoles, hasAddon } from "./addons";
 import { viewAddons } from "./addons-page";
 import { viewChanges } from "./changes";
 import { viewCleanup } from "./cleanup";
@@ -106,6 +106,7 @@ export function navItems() {
 export function navAll() {
   const out = [];
   for (const n of NAV) {
+    if (n[0] === "ask" && !hasAddon("ai")) continue;          // Ask needs the AI add-on
     out.push(n);
     if (n[0] === "deadlines") out.push(...addonNav());
     if (n[0] === "photos") {

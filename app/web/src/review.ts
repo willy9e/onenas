@@ -1,3 +1,4 @@
+import { hasAddon } from "./addons";
 import type { Actions, BulkResult, DupeGroup, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
 import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast } from "./dom";
 import { thumbHTML } from "./items";
@@ -81,9 +82,9 @@ export const rvFiltered = () => S.rv.min > 0 || S.rv.max < 1 || S.rv.kind || S.r
 export const rvViewMatch = (v: ReviewView) => (v.by || "to") === S.rv.by && (v.min || 0) === S.rv.min && (v.max ?? 1) === S.rv.max && (v.kind || "") === S.rv.kind && (v.src || "") === S.rv.src && (v.q || "") === S.rv.q;
 
 export function rvWhy(s: QueueRow) {
-  const rule = /^Rule: /.test(s.reason || "");
+  const rule = /^Rule: /.test(s.reason || ""), like = /files like this one are in/.test(s.reason || "");
   const facts = [s.correspondent, s.doc_type].filter(Boolean).map(esc).join(" · ");
-  return `<div class="rvwhy"><span class="rvsrc ${rule ? "rule" : ""}">${rule ? "Rule" : "AI"}</span>
+  return `<div class="rvwhy"><span class="rvsrc ${rule ? "rule" : ""}">${rule ? "Rule" : like ? "Match" : hasAddon("ai") ? "AI" : "Read"}</span>
     ${pref("review.reasons") ? `<span>${rule ? `Matched rule <a href="#/rules">${esc((s.reason ?? "").slice(6))}</a>` : esc(s.reason || "No reason given")}${!rule && facts ? ` <span class="muted">(${facts})</span>` : ""}</span>` : `<span class="grow"></span>`}
     <span class="rvconf ${s.confidence < 0.7 ? "low" : ""}">${(s.confidence * 100).toFixed(0)}% sure</span></div>`;
 }

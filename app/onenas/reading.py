@@ -1,0 +1,240 @@
+"""Reading each file: what it is, who it's from, its date, amount and due date, tags, where it belongs,
+and the numbers that let search find it by meaning.
+
+Rules do that for every NAS (facts.py), and files are filed the way the ones most like them already are
+(near). With the AI add-on, its answer comes first and the rules fill what it left blank; a file read by
+rules alone is read again once there's an AI. Everything a reader found is saved here, in one place.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import posixpath
+from typing import Any
+
+from . import addons, automations, config, db, facts, meaning, organize, rules, tasks, tidy
+
+log = logging.getLogger("onenas.reading")
+DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
+
+
+class AIDown(Exception):
+    """The AI is set up but isn't answering, or nothing here can do what was asked."""
+
+
+def ai() -> Any:
+    """The AI add-on's reader (addon_ai/ollama.py), or None when it isn't added or has no address."""
+    return next((x for x in addons.call_all("ai") if x is not None), None)
+
+
+def _expected(conn) -> bool:
+    """An AI should be here but its add-on hasn't loaded yet (just after a start or an update)."""
+    return bool(config.OLLAMA_URL) and ("ai" in addons.installed(conn) or not db.get_state(conn, "ai_adopted"))
+
+
+def embed(text: str, kind: str = "document") -> list[float]:
+    """Numbers for a text's meaning: made here if the model was downloaded, else by the AI add-on."""
+    if meaning.ready() and config.MEANING_SEARCH:
+        return meaning.vector(text, kind)
+    a = ai()
+    if a is None or not a.can_embed():
+        raise AIDown("search by meaning isn't turned on")
+    return a.embed(text, kind)
+
+
+def can_embed() -> bool:
+    return (meaning.ready() and config.MEANING_SEARCH) or ((a := ai()) is not None and a.can_embed())
+
+
+# ---------------------------------------------------------------- values as they're stored (used by the add-on too)
+def as_date(v):
+    from datetime import date
+    try:
+        d = date.fromisoformat(str(v)[:10])
+        return d.isoformat() if 1990 <= d.year <= 2100 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def as_amount(v):
+    if v in (None, ""):
+        return None
+    try:
+        a = float(str(v).replace("$", "").replace(",", "").strip())
+        return round(a, 2) if abs(a) < 1e11 else None
+    except ValueError:
+        return None
+
+
+def page_images(path, ext, pages=3):
+    """JPEG bytes for up to `pages` pages (PDF) or the image itself, max 1600px."""
+    import io
+    import subprocess
+    import tempfile
+
+    from PIL import Image, ImageOps
+    out = []
+    if ext == ".pdf":
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run(["pdftoppm", "-jpeg", "-r", "150", "-scale-to", "1600", "-f", "1", "-l", str(pages),
+                            path, os.path.join(td, "p")], check=True, timeout=120,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for f in sorted(os.listdir(td)):
+                out.append(open(os.path.join(td, f), "rb").read())
+        return out
+    try:
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+        try:
+            import pillow_jxl  # noqa: F401  (JPEG XL)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    with Image.open(path) as opened:
+        im: Image.Image = ImageOps.exif_transpose(opened)
+        im.thumbnail((1600, 1600))
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        out.append(buf.getvalue())
+    return out
+
+
+# ---------------------------------------------------------------- where files like it already are
+def _unfiled(path: str) -> bool:
+    top, inbox = path.split("/")[0].lower(), config.INBOX_FOLDER.strip("/")
+    return "/" not in path or bool(inbox and path.startswith(inbox + "/")) or top in ("inbox", "downloads", "scans", "unsorted", "to file")
+
+
+def near(conn, item: dict[str, Any], vec: list[float], who: str | None, typ: str | None) -> tuple[str, float, str] | None:
+    """(folder, how sure, why) from the files most like this one, when most of them are in one place."""
+    if not typ or not _unfiled(item["path"]):
+        return None
+    rows = conn.execute("""SELECT path, doc_type, correspondent, 1 - (embedding <=> %s::vector) AS s FROM items
+                           WHERE embedding IS NOT NULL AND id <> %s AND status = 'done' AND kind = ANY(%s) AND doc_type IS NOT NULL
+                           ORDER BY embedding <=> %s::vector LIMIT 12""", (str(vec), item["id"], list(tidy.KINDS), str(vec))).fetchall()
+    votes: dict[str, float] = {}
+    n: dict[str, int] = {}
+    total = 0.0
+    for r in rows:
+        if _unfiled(r["path"]) or r["s"] < 0.72:
+            continue
+        w = (r["s"] - 0.6) * (2.0 if who and r["correspondent"] and r["correspondent"].lower() == who.lower() else 1.0) * (1.5 if r["doc_type"] == typ else 0.7)
+        d = posixpath.dirname(r["path"])
+        votes[d], n[d], total = votes.get(d, 0.0) + w, n.get(d, 0) + 1, total + w
+    if not votes:
+        return None
+    best = max(votes, key=lambda d: votes[d])
+    share = votes[best] / total
+    if n[best] < 3 or share < 0.6:
+        return None
+    return best, round(min(0.95, 0.62 + share * 0.3), 2), f"{n[best]} files like this one are in {best}"
+
+
+_known: tuple[float, list[str]] = (0.0, [])
+
+
+def _senders(conn) -> list[str]:
+    """Senders this NAS has files from already, the ones with the most first."""
+    global _known
+    import time
+    if time.time() - _known[0] > 600:
+        _known = (time.time(), [r["correspondent"] for r in conn.execute(
+            "SELECT correspondent FROM items WHERE correspondent IS NOT NULL GROUP BY 1 HAVING count(*) >= 2 ORDER BY count(*) DESC LIMIT 400")])
+    return _known[1]
+
+
+# ---------------------------------------------------------------- reading and saving
+def _needs_vision(item: dict[str, Any]) -> bool:
+    if item.get("ocr_source") == "vision":
+        return False
+    if item.get("vision_requested"):
+        return item.get("kind") in ("pdf", "image")
+    return config.VISION_MODE != "off" and item.get("kind") in ("pdf", "image") and len((item.get("text_content") or "").strip()) < 80
+
+
+def _filled(result: dict[str, Any], plain: dict[str, Any]) -> dict[str, Any]:
+    """The AI's answer, with what it left blank filled from the rules (they only state what the paper says outright)."""
+    for f in ("title", "correspondent", "amount", "doc_date", "expires"):
+        if result.get(f) in (None, "") and plain.get(f) not in (None, ""):
+            result[f] = plain[f]
+    return result
+
+
+def process_batch(conn, folders, limit: int = 5) -> int:
+    """Read a few files. Returns how many; raises AIDown while an AI that should be here isn't."""
+    a = ai()
+    if a is None and _expected(conn):
+        addons.load_installed(conn)
+        a = ai()
+        if a is None:
+            raise AIDown("the AI add-on is still being fetched")
+    again = "OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s))" if a else ""
+    rows = conn.execute(
+        "SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by FROM items "
+        f"WHERE status = 'extracted' {again} ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
+        ([list(tidy.KINDS)] if a else []) + [limit if a else limit * 10]).fetchall()
+    for item in rows:
+        tasks.note(item["path"])
+        try:
+            _read(conn, item, folders, a)
+        except AIDown:
+            raise
+        except Exception as e:
+            log.warning("couldn't read %s: %s", item["path"], e)
+            conn.execute("UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
+                         (f"ai: {e}"[:1000], item["id"]))
+    return len(rows)
+
+
+def _read(conn, item: dict[str, Any], folders, a) -> None:
+    if a and _needs_vision(item):
+        text = a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
+        if text and len(text) > len(item.get("text_content") or ""):
+            item["text_content"] = text
+        conn.execute("UPDATE items SET text_content=%s, ocr_source='vision', vision_requested=false WHERE id=%s", (item["text_content"], item["id"]))
+    plain = facts.read(item, _senders(conn))
+    result = _filled(a.classify(item, folders), plain) if a else plain
+    if not a and not result["category"]:
+        result["category"] = item["category"]           # what its reader said (a RAW photo is Media)
+    if not a:
+        result["tags"] = list(dict.fromkeys([*(item["tags"] or []), *result["tags"]]))[:12]
+    rule = rules.first_match(conn, item)
+    if rule:
+        result = rules.apply_result(rule, result)
+    vec = None
+    if can_embed():
+        vec = embed(" ".join(filter(None, [result.get("title"), item["name"], result["summary"], result.get("correspondent"),
+                                           " ".join(result["tags"]), (item.get("text_content") or "")[:2000]])))
+        if not a and not rule and (at := near(conn, item, vec, result.get("correspondent"), result.get("doc_type"))):
+            result.update(suggested_folder=at[0], confidence=at[1], reason=at[2])
+    result = automations.after_ai(conn, item["id"], result)
+    if item["locked"]:  # you edited this file by hand: keep your tags/category
+        result["category"] = item["category"] or result["category"]
+        result["tags"] = list(item["tags"] or [])
+    # Locked files keep any details you entered; only blanks are filled.
+    sets = ", ".join(f"{f}=coalesce({f}, %s)" if item["locked"] else f"{f}=%s" for f in DETAIL_FIELDS)
+    conn.execute(f"UPDATE items SET summary=%s, category=%s, tags=%s, embedding=%s::vector, {sets}, read_by=%s, status='done', error=NULL, updated_at=now() WHERE id=%s",
+                 (result["summary"], result["category"], result["tags"], str(vec) if vec else None,
+                  *[result.get(f) for f in DETAIL_FIELDS], "ai" if a else "rules", item["id"]))
+    seen = {**item, **{f: result.get(f) for f in ("doc_date", "correspondent", "doc_type", "title")}}
+    if tidy.wanted(seen) and tidy.is_junk(result.get("suggested_name") or item["name"]):
+        result["suggested_name"] = tidy.tidy_name(seen) or ""     # a move keeps a tidy name too
+    if not organize.propose(conn, item, result):
+        tidy.propose(conn, seen)
+    conn.execute("UPDATE items SET tidy_checked = true WHERE id = %s", (item["id"],))
+
+
+def embed_older(conn, n: int = 20) -> int:
+    """Files read before search by meaning was turned on."""
+    if not (meaning.ready() and config.MEANING_SEARCH):
+        return 0
+    rows = conn.execute("""SELECT id, name, title, summary, correspondent, tags, left(text_content, 2000) AS t FROM items
+                           WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s) AND length(coalesce(text_content, '')) > 40
+                           ORDER BY mtime DESC NULLS LAST LIMIT %s""", (list(tidy.KINDS), n)).fetchall()
+    for r in rows:
+        v = meaning.vector(" ".join(filter(None, [r["title"], r["name"], r["summary"], r["correspondent"], " ".join(r["tags"] or []), r["t"]])))
+        conn.execute("UPDATE items SET embedding = %s::vector WHERE id = %s", (str(v), r["id"]))
+    return len(rows)

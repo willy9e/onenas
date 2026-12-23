@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from conftest import client, reset_db
+from conftest import add_addons, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -66,6 +66,8 @@ def test_waiting_says_why_and_how_long(cl, monkeypatch):
     assert ai["left"] == 40 and ai["why"] == "Next in line" and ai["eta"] == 7200 and d["errors"] == 1      # 20 an hour
     with db.connect() as c:
         db.set_state(c, "ollama_ok", "0")
+    assert cl.get("/api/tasks").json()["ai_ok"]                 # no AI add-on: nothing waits for one
+    add_addons(("ai",))
     d = cl.get("/api/tasks").json(); ai = next(x for x in d["tasks"] if x["key"] == "ai")
     assert not d["ai_ok"] and "isn't answering" in ai["why"] and ai["eta"] is None
 

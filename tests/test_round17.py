@@ -127,6 +127,8 @@ def test_sensitive_check_and_hiding(cl, monkeypatch):
     other = _file("R17/cat.jpg", b.getvalue() + b"1", title="cat")
     monkeypatch.setattr(config, "SENSITIVE_CHECK", True)
     seen = []
+    from onenas import reading
+    monkeypatch.setattr(reading, "ai", lambda: object())
     monkeypatch.setattr(sensitive, "judge", lambda jpeg: seen.append(len(jpeg)) or len(seen) == 1)
     with db.connect() as c:
         db.set_state(c, "ollama_ok", "1")

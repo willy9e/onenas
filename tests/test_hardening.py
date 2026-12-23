@@ -60,11 +60,11 @@ def test_saved_keys_only_go_to_their_saved_servers(monkeypatch):
     assert t(service="immich", url="http://localhost:2283", token="typed-key")["ok"]       # typed key is fine
     for bad in ("http://169.254.169.254", "http://metadata.google.internal", "file:///etc/passwd",
                 "http://user:pw@127.0.0.1:2283"):
-        assert not t(service="ollama", url=bad)["ok"], bad
+        assert not t(service="immich", url=bad, token="k")["ok"], bad
     m = t(service="mail", host="imap.attacker.example", port=993, user="me")
     assert not m["ok"] and "password" in m["message"]
-    assert cl.post("/api/setup/test-embed", json={"url": "http://169.254.169.254"}).json()["ok"] is False
-    assert cl.post("/api/setup/pull", json={"model": "x", "url": "http://169.254.169.254"}).status_code == 400
+    assert cl.post("/api/ai/test-embed", json={"url": "http://169.254.169.254"}).json()["ok"] is False
+    assert cl.post("/api/ai/pull", json={"model": "x", "url": "http://169.254.169.254"}).status_code == 400
 
 
 def test_example_database_password_is_refused(monkeypatch):

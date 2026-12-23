@@ -7,9 +7,8 @@ blurred until tapped, or hidden from Photos, Map, Similar photos, Search and Bro
 lock "hidden" on another account; then this enforces it in the API too, thumbnails and files
 included. Until a photo has been checked it counts as not sensitive.
 
-SENSITIVE_CHECK (Settings → General → AI) turns the checking off. It needs Ollama to be reachable.
+SENSITIVE_CHECK (Settings → General → AI) turns the checking off. It needs the AI add-on.
 """
-import base64
 import json
 import logging
 import os
@@ -20,28 +19,21 @@ from typing import Any
 import requests
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, ai, config, db, tasks
+from . import accounts, activity, config, db, reading, tasks
 
 log = logging.getLogger("onenas.sensitive")
 router = APIRouter()
 IMAGE_EXTS = tuple(sorted(config.PIL_IMAGE_EXT))
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".3gp", ".mts")
 MAX_BYTES = 60 * 1024 * 1024
-PROMPT = """Look at this image and answer with JSON only, no other text:
-{"nudity": true or false, "sexual": true or false}
-"nudity": exposed genitals, exposed buttocks, or exposed female nipples (not swimwear, underwear ads, or a baby in a bath).
-"sexual": sexual activity or a clearly sexual pose.
-Answer false when unsure."""
 
 
 def judge(jpeg: bytes) -> bool:
-    """Whether the vision model sees nudity or sexual content. Raises when Ollama can't be reached."""
-    r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=300, json={
-        "model": config.vision_model(), "stream": False, "think": False, "keep_alive": config.OLLAMA_KEEP_ALIVE, "format": "json",
-        "options": {"temperature": 0},
-        "messages": [{"role": "user", "content": PROMPT, "images": [base64.b64encode(jpeg).decode()]}]})
-    r.raise_for_status()
-    return parse((r.json().get("message") or {}).get("content") or "")
+    """Whether the AI add-on's vision model sees nudity or sexual content. Raises when it can't be reached."""
+    a = reading.ai()
+    if a is None:
+        raise requests.ConnectionError("there's no AI")
+    return parse(a.sensitive(jpeg))
 
 
 def parse(text: str) -> bool:
@@ -70,7 +62,7 @@ def _jpeg(path: str, ext: str) -> bytes | None:
     try:
         if ext in VIDEO_EXTS:
             return _frame(path)
-        imgs = ai._page_images(path, ext)
+        imgs = reading.page_images(path, ext)
         return imgs[0] if imgs else None
     except Exception:
         return None
@@ -78,7 +70,7 @@ def _jpeg(path: str, ext: str) -> bytes | None:
 
 def next_batch(conn, limit: int = 3) -> int:
     """Check a few photos and videos on the NAS, then a few of Immich's. Returns how many were checked."""
-    if not config.SENSITIVE_CHECK or db.get_state(conn, "ollama_ok") == "0":
+    if not config.SENSITIVE_CHECK or reading.ai() is None or db.get_state(conn, "ollama_ok") == "0":
         return 0
     done = 0
     rows = conn.execute("""SELECT id, path, ext FROM items WHERE kind IN ('image', 'video') AND sensitive IS NULL AND status IN ('done', 'extracted')
