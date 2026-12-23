@@ -19,10 +19,18 @@ pages. Everything here was run in the simulator against `dev/test_server.py` unl
 - Review (move, move elsewhere, leave, move all), Library (movies, shows, audiobooks play; comics read page by
   page; other books open as files), Albums, Trash, Tasks (pause, night only, scan now), Status, Activity.
   Review, Status and Library were looked at; the others are covered by `ServerTests.testMorePages` only.
-- Tests: 7 model tests and 13 against the test server pass, and the UI test. An app icon drawn from the mark.
+- Tests: 7 model tests and 14 against the test server pass, and the UI test. An app icon drawn from the mark.
 
-**Still to do for "everything the web app does":** the NAS's own Settings (accounts, security and two-step
-sign-in, passkeys, automations and rules, cloud and off-site backup, updates, add-ons and their pages), People
+- NAS settings (the app's Settings, then NAS settings): your password; for the owner, two-step sign-in and
+  signed-in devices, accounts, share links and upload links, add-ons (add and remove), and ten pages of the
+  NAS's settings written from one table in `Screens/NASSettingsView.swift` (`SettingGroup.all`), saved with
+  `PUT /api/settings`, only what changed. A file's Actions menu makes a week-long share link.
+  `ServerTests.testNASSettings` covers the calls; the settings form and the Security page were looked at.
+  Turning two-step on, changing a password and the account editor weren't tried by hand.
+
+**Still to do for "everything the web app does":** in Settings: passkeys, the menu and per-account options,
+search by meaning and photo search (they download models), "send a test" and "check now" buttons, rules and
+automations, cloud accounts; the add-ons' own pages; People
 and faces, the photo map, duplicates and cleanup, saved searches and search filters beyond kind, share links and
 upload links, PDF tools, locked folders, an EPUB reader, resuming a video where it was left, playlists' editing,
 editing a file's details (tags, category, dates, reminders). Sign-in with a two-step code and with named

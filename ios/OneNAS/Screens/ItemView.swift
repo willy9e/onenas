@@ -137,6 +137,13 @@ struct ItemView: View {
             if it.locked != true {
                 Menu("Actions", systemImage: "ellipsis.circle") {
                     Button("Share or save a copy", systemImage: "square.and.arrow.up") { Task { await share() } }
+                    Button("Share a link (a week)", systemImage: "link") {
+                        Task {
+                            problem = await session.attempt { c in
+                                if let made = try await c.share(item: it.id, days: 7).url, let url = URL(string: made) { sharing = Shared(url: url) }
+                            }
+                        }
+                    }
                     Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
                     Button("Move", systemImage: "folder") { moving = true }
                     Button("Add to album", systemImage: "rectangle.stack.badge.plus") { choosingAlbum = true }

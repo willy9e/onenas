@@ -211,6 +211,45 @@ final class ServerTests: XCTestCase {
         try await c.keepPlaying(s.session, stop: true)
     }
 
+    /// The NAS's settings pages: read, change one and put it back, an account, a link, the sessions.
+    func testNASSettings() async throws {
+        let c = try await client()
+        let before = try await c.nasSettings()
+        XCTAssertGreaterThan(before.values.count, 50)
+        let days = Int(before.values["trash_days"]?.number ?? 30)
+        let after = try await c.save(settings: ["trash_days": .i(days + 1), "categories": .strings((before.values["categories"]?.list ?? []) + ["iOS test"])])
+        XCTAssertEqual(after.values["trash_days"], .i(days + 1))
+        XCTAssertTrue(after.values["categories"]?.list.contains("iOS test") == true)
+        XCTAssertEqual(after.values["immich_api_key"]?.isSet, before.values["immich_api_key"]?.isSet)
+        _ = try await c.save(settings: ["trash_days": .i(days), "categories": .strings(before.values["categories"]?.list ?? [])])
+
+        let s = try await c.security()
+        XCTAssertFalse(s.twofa)
+        XCTAssertTrue(s.sessions.contains { $0.current })
+
+        let name = "ios-\(Int.random(in: 1000...9999))"
+        try await c.addAccount(name: name, password: "Violet-Kettle-91-Lantern", role: "viewer", folders: ["Documents"])
+        let made = try await c.accounts().first { $0.name == name }
+        let account = try XCTUnwrap(made)
+        try await c.editAccount(account.id, ["role": "editor", "disabled": true])
+        let edited = try await c.accounts().first { $0.id == account.id }
+        XCTAssertEqual(edited?.role, "editor")
+        XCTAssertEqual(edited?.disabled, true)
+        try await c.deleteAccount(account.id)
+
+        let addons = try await c.addons()
+        XCTAssertFalse(addons.addons.isEmpty)
+
+        let link = try await c.share(path: "Documents", days: 1)
+        XCTAssertNotNil(link.url)
+        let shares = try await c.shares()
+        let mine = try XCTUnwrap(shares.first { $0.path == "Documents" && $0.live })
+        try await c.endShare(mine.id)
+        let up = try await c.makeUploadLink(folder: "Inbox", title: "Send files", days: 1)
+        XCTAssertNotNil(up.url)
+        for l in try await c.uploadLinks() where l.live { try await c.endUploadLink(l.id) }
+    }
+
     /// The pages beyond files: each reply has to decode, and a round trip through albums and the Trash.
     func testMorePages() async throws {
         let c = try await client()

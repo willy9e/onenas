@@ -92,6 +92,13 @@ final class Session {
     }
 
     /// Leaves the sign-in where the Files app's extension can read it, and puts the NAS in Files.
+    /// The NAS gave this iPhone a new session (the owner's password changed): keep it, for the Files app too.
+    func sessionRenewed() async {
+        guard let client else { return }
+        keychain.set(client.token, for: Self.tokenKey)
+        shareSignIn()
+    }
+
     private func shareSignIn() {
         guard let client, let token = client.token else { return }
         Offline.shared.use(host: host)

@@ -1,9 +1,9 @@
 import Foundation
 
 /// A small JSON value, for request bodies whose shape varies.
-enum J: Encodable, Sendable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByBooleanLiteral,
+enum J: Encodable, Equatable, Sendable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByBooleanLiteral,
          ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral {
-    case s(String), i(Int), d(Double), b(Bool), a([J]), o([String: J])
+    case s(String), i(Int), d(Double), b(Bool), a([J]), o([String: J]), null
 
     init(stringLiteral v: String) { self = .s(v) }
     init(integerLiteral v: Int) { self = .i(v) }
@@ -23,6 +23,7 @@ enum J: Encodable, Sendable, ExpressibleByStringLiteral, ExpressibleByIntegerLit
         case .b(let v): try c.encode(v)
         case .a(let v): try c.encode(v)
         case .o(let v): try c.encode(v)
+        case .null: try c.encodeNil()
         }
     }
 }

@@ -63,6 +63,12 @@ struct SettingsView: View {
                 Text("In any app, tap Share and choose OneNAS to send a file, photo, link or text to your NAS.")
             }
 
+            Section {
+                NavigationLink { NASSettingsView() } label: { Label("NAS settings", systemImage: "server.rack") }
+            } footer: {
+                Text("Your password, and for the owner: security, accounts, add-ons and how OneNAS works.")
+            }
+
             Section("About") {
                 LabeledContent("App", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                 LabeledContent("OneNAS on the NAS", value: session.config?.version ?? "")
