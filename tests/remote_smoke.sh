@@ -16,6 +16,7 @@ rm -rf app/web/node_modules .env state; mkdir -p state cache postgres backups "$
 } > .env
 cp -r addons state/src
 sh scripts/upgrade-env.sh .
+touch state/system-refresh-off        # not the monthly refresh in the middle of this (it runs at 4 in the morning, UTC here)
 finish() {
   code=$?
   if [ $code -ne 0 ]; then

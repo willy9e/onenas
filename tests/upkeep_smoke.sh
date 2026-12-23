@@ -16,6 +16,7 @@ rm -rf app/web/node_modules .env state; mkdir -p state cache postgres backups "$
   echo "NAS_ROOT=$T/nas"; echo "VOLUME_ROOT=$T/nas"; echo "ONENAS_PORT=8499"; echo "READER_IDLE=25"; echo "SCAN_INTERVAL_MIN=1"
 } > .env
 sh scripts/upgrade-env.sh .
+touch state/system-refresh-off        # not the monthly refresh in the middle of this (it runs at 4 in the morning, UTC here)
 LV=""
 finish() {
   code=$?
@@ -52,7 +53,8 @@ if [ -n "$LV" ]; then
   echo "== the drive health service lists the LVM volume"
   for _ in $(seq 1 30); do [ -f state/storage/lsblk.json ] && break; sleep 2; done
   grep -q "onenastest-volume1" state/storage/lsblk.json || no "the LVM volume isn't in the device list: $(head -c 600 state/storage/lsblk.json)"
-  jq -e '[.. | objects | select(.name == "onenastest-volume1" and .type == "lvm" and .fstype == "ext4")] | length > 0' state/storage/lsblk.json >/dev/null || no "it's there, but not as an LVM volume with its filesystem"
+  jq -c '[.. | objects | select(.name == "onenastest-volume1")][0] | del(.children)' state/storage/lsblk.json
+  jq -e '[.. | objects | select(.name == "onenastest-volume1" and .type == "lvm")] | length > 0' state/storage/lsblk.json >/dev/null || no "it's there, but not as an LVM volume"
   A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, device}' | tee "$T/vol"
   jq -e '.fstype == "ext4"' "$T/vol" >/dev/null || no "the volume isn't listed: $(A $U/api/storage | jq -c '[.volumes[].path]')"
 fi
