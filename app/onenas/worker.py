@@ -95,16 +95,14 @@ def connections_loop():
             except Exception as e:
                 log.info("weekly email not sent: %s", e)
             background.wait_while_busy(conn)     # the heavy ones below wait while someone's using the page
-            worked += tasks.run_rested("transcribe", media_text.transcribe_next, conn)
-            worked += min(1, tasks.run_rested("thumbs", background.thumbs_ahead, conn))
+            # Each gets a stretch of time, not one small batch: with one batch a turn, 8 photos were made
+            # searchable per turn, and a turn lasted as long as the slowest job in it.
+            worked += min(1, tasks.run_for("thumbs", background.thumbs_ahead, conn))
             worked += min(1, tasks.run_rested("library", library.next_batch, conn))
-            worked += min(1, tasks.run_rested("faces", faces.next_batch, conn))
-            worked += min(1, tasks.run_rested("pictures", pictures.next_batch, conn))
-            worked += min(1, tasks.run_rested("small", photo_tags.next_batch, conn))
-            worked += min(1, tasks.run_rested("meaning", reading.embed_older, conn))
-            if db.get_state(conn, "ai_ok") != "0":
-                worked += tasks.run_rested("captions", media_text.captions_next, conn)
-                worked += tasks.run_rested("sensitive", sensitive.next_batch, conn)
+            worked += min(1, tasks.run_for("faces", faces.next_batch, conn))
+            worked += min(1, tasks.run_for("pictures", pictures.next_batch, conn))
+            worked += min(1, tasks.run_for("small", photo_tags.next_batch, conn, seconds=5))
+            worked += min(1, tasks.run_for("meaning", reading.embed_older, conn, seconds=5))
         except Exception as e:
             log.exception("connections loop: %s", e)
             try:
@@ -116,6 +114,102 @@ def connections_loop():
         quiet = 0 if worked else quiet + 1
         if not worked:
             tasks.idle_wait(conn, 30, quiet)
+
+
+def long_loop():
+    """Jobs where one item takes minutes or waits for another computer: a recording put into words, and
+    the AI describing or checking a photo. In a thread of their own, so the quick jobs don't queue behind them."""
+    time.sleep(90)
+    conn = db.connect()
+    quiet = 0
+    while True:
+        worked = 0
+        try:
+            background.wait_while_busy(conn)
+            worked += tasks.run_rested("transcribe", media_text.transcribe_next, conn)
+            if db.get_state(conn, "ai_ok") != "0":
+                worked += tasks.run_rested("captions", media_text.captions_next, conn)
+                worked += tasks.run_rested("sensitive", sensitive.next_batch, conn)
+        except Exception as e:
+            log.exception("long jobs loop: %s", e)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = db.connect()
+            time.sleep(60)
+        quiet = 0 if worked else quiet + 1
+        if not worked:
+            tasks.idle_wait(conn, 30, quiet)
+
+
+_folders: list = []                      # where files can be filed, from the last scan (the AI's thread reads it)
+_ai_more = threading.Event()             # files were just read: there may be some for the AI
+_scanned = threading.Event()             # the first scan is done, so the folders to file into are known
+
+
+def ai_loop():
+    """Reading with the AI, in a thread of its own. A file takes a model ten seconds or more, on another
+    computer; while that was a step of the main loop, new files were only read from disk one batch per
+    AI batch, about a minute apart."""
+    _scanned.wait(1800)
+    conn = db.connect()
+    ai_retry_at = 0.0
+    ai_ok = None                          # written down only when it changes: every write wakes the disk
+    quiet = 0
+    while True:
+        worked = 0
+        try:
+            config.refresh(conn)
+            if ai_ok is None and db.get_state(conn, "ai_ok") == "0":
+                # Just started, and it was away when the last worker stopped: if it answers now, say so at
+                # once, not when the first files have been read (minutes, with a big model)
+                a0 = reading.ai()
+                if a0 is not None and hasattr(a0, "alive") and a0.alive():
+                    db.set_state(conn, "ai_ok", "1")
+                    ai_ok = "1"
+                else:
+                    ai_ok = "0"
+            if ai_ok == "0" and db.get_state(conn, "ai_check") == "1":       # "Check now" on the AI page
+                db.set_state(conn, "ai_check", "0")
+                ai_retry_at = 0.0
+            if time.time() >= ai_retry_at:
+                now_ok = ai_ok
+                try:
+                    a = reading.ai()
+                    # While it's away (a computer that's asleep): a look every minute that costs nothing,
+                    # so reading picks up within a minute of it waking instead of at the next slow try.
+                    if ai_ok == "0" and a is not None and hasattr(a, "alive") and not a.alive():
+                        raise reading.AIDown("still not answering")
+                    worked += tasks.run("ai", reading.process_batch, conn, _folders, 5)
+                    now_ok = "1"
+                    if ai_ok == "0":
+                        log.info("the AI is answering again")
+                except reading.AIDown as e:
+                    if ai_ok != "0":
+                        log.warning("the AI isn't answering (%s); looking again every minute", e)
+                    now_ok = "0"
+                    ai_retry_at = time.time() + 60
+                if now_ok != ai_ok:
+                    ai_ok = now_ok
+                    db.set_state(conn, "ai_ok", ai_ok)
+        except Exception as e:
+            log.exception("AI loop: %s", e)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = db.connect()
+            time.sleep(30)
+        quiet = 0 if worked else quiet + 1
+        if not worked:
+            tasks.beat()
+            end = time.time() + (20 if quiet < 5 else 120)
+            was = db.get_state(conn, "wake") if quiet >= 5 else None
+            while time.time() < end and not _ai_more.wait(min(10.0, max(0.1, end - time.time()))):
+                if (quiet >= 5 and db.get_state(conn, "wake") != was) or time.time() >= ai_retry_at > 0 and ai_ok == "0":
+                    break
+            _ai_more.clear()
 
 
 def main():
@@ -139,11 +233,10 @@ def main():
     tasks.start("worker")                 # what's being worked on, for the Tasks page
     threading.Thread(target=analytics_loop, name="analytics", daemon=True).start()
     threading.Thread(target=connections_loop, name="connections", daemon=True).start()
+    threading.Thread(target=long_loop, name="long", daemon=True).start()
+    threading.Thread(target=ai_loop, name="ai", daemon=True).start()
     threading.Thread(target=integrity.loop, name="integrity", daemon=True).start()
     last_scan = 0.0
-    folders = []
-    ai_retry_at = 0.0
-    ai_ok = None                          # written down only when it changes: every write wakes the disk
     next_update_check = time.time() + 60
     next_retry = time.time() + 600
     quiet = 0
@@ -166,7 +259,8 @@ def main():
                     changes.watch(conn)              # lots changed at once: ransomware, a bad sync
                 except Exception as e:
                     log.warning("change watch: %s", e)
-                folders = scanner.list_folders()
+                _folders[:] = scanner.list_folders()
+                _scanned.set()
                 last_scan = time.time()
                 db.set_state(conn, "scan_running", "0")
                 db.set_state(conn, "last_scan", datetime.now(timezone.utc).isoformat())
@@ -186,38 +280,8 @@ def main():
                     log.info("trying %s failed files again", n)
 
             worked = tasks.run("read", extract.process_batch, conn)
-
-            if ai_ok is None and db.get_state(conn, "ai_ok") == "0":
-                # Just started, and it was away when the last worker stopped: if it answers now, say so at
-                # once, not when the first files have been read (minutes, with a big model)
-                a0 = reading.ai()
-                if a0 is not None and hasattr(a0, "alive") and a0.alive():
-                    db.set_state(conn, "ai_ok", "1")
-                    ai_ok = "1"
-                else:
-                    ai_ok = "0"
-            if ai_ok == "0" and db.get_state(conn, "ai_check") == "1":       # "Check now" on the AI page
-                db.set_state(conn, "ai_check", "0")
-                ai_retry_at = 0.0
-            if time.time() >= ai_retry_at:
-                try:
-                    a = reading.ai()
-                    # While it's away (a computer that's asleep): a look every minute that costs nothing,
-                    # so reading picks up within a minute of it waking instead of at the next slow try.
-                    if ai_ok == "0" and a is not None and hasattr(a, "alive") and not a.alive():
-                        raise reading.AIDown("still not answering")
-                    worked += tasks.run("ai", reading.process_batch, conn, folders, 5)
-                    now_ok = "1"
-                    if ai_ok == "0":
-                        log.info("the AI is answering again")
-                except reading.AIDown as e:
-                    if ai_ok != "0":
-                        log.warning("the AI isn't answering (%s); looking again every minute", e)
-                    now_ok = "0"
-                    ai_retry_at = time.time() + 60
-                if now_ok != ai_ok:
-                    ai_ok = now_ok
-                    db.set_state(conn, "ai_ok", ai_ok)
+            if worked:
+                _ai_more.set()
 
             quiet = 0 if worked else quiet + 1
             if not worked:

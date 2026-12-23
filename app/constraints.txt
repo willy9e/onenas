@@ -29,6 +29,7 @@ mutagen==1.48.1
 numpy==2.5.5
 ocrmypdf==17.15.1
 onnxruntime==1.32.0
+onnxruntime-openvino==1.24.1      # only with PHOTO_CHIP=openvino (Dockerfile)
 opencv-python-headless==5.1.0.95
 opentelemetry-api==1.46.2
 packaging==26.4

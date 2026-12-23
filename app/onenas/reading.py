@@ -214,7 +214,42 @@ def waiting_sql() -> tuple[str, list[Any]]:
     return f"((status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}))", [*args, list(tidy.KINDS), *args]
 
 
+def _failed(conn, item, e) -> None:
+    log.warning("couldn't read %s: %s", item["path"], e)
+    conn.execute("UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
+                 (f"ai: {e}"[:1000], item["id"]))
+
+
+def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
+    """What the AI says of one file: only the asking, nothing written, so several can be asked at once."""
+    out: dict[str, Any] = {}
+    if _needs_vision(item):
+        out["vision"] = a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
+        if out["vision"] and len(out["vision"]) > len(item.get("text_content") or ""):
+            item = {**item, "text_content": out["vision"]}
+    out["result"] = a.classify(item, folders)
+    return out
+
+
 def _batch(conn, rows, folders, a) -> int:
+    many = min(config.AI_PARALLEL, len(rows)) if a else 1
+    if many > 1:
+        # Asked together (AI_PARALLEL at a time), written one by one: the database connection is this thread's
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(many, thread_name_prefix="ask") as pool:
+            answers = [pool.submit(_ask, dict(item), folders, a) for item in rows]
+        down = None
+        for item, ans in zip(rows, answers):
+            tasks.note(item["path"])
+            try:
+                _read(conn, item, folders, a, ans.result())
+            except AIDown as e:
+                down = e
+            except Exception as e:
+                _failed(conn, item, e)
+        if down:
+            raise down
+        return len(rows)
     for item in rows:
         tasks.note(item["path"])
         try:
@@ -222,20 +257,19 @@ def _batch(conn, rows, folders, a) -> int:
         except AIDown:
             raise
         except Exception as e:
-            log.warning("couldn't read %s: %s", item["path"], e)
-            conn.execute("UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
-                         (f"ai: {e}"[:1000], item["id"]))
+            _failed(conn, item, e)
     return len(rows)
 
 
-def _read(conn, item: dict[str, Any], folders, a) -> None:
+def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None = None) -> None:
+    """asked: what the AI already said of it (_ask), when several were asked at once."""
     if a and _needs_vision(item):
-        text = a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
+        text = asked["vision"] if asked is not None else a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
         if text and len(text) > len(item.get("text_content") or ""):
             item["text_content"] = text
         conn.execute("UPDATE items SET text_content=%s, ocr_source='vision', vision_requested=false WHERE id=%s", (item["text_content"], item["id"]))
     plain = facts.read(item, _senders(conn))
-    result = _filled(a.classify(item, folders), plain) if a else plain
+    result = _filled(asked["result"] if asked is not None else a.classify(item, folders), plain) if a else plain
     if not a and not result["category"]:
         result["category"] = item["category"]           # what its reader said (a RAW photo is Media)
     if not a:

@@ -309,6 +309,25 @@ async function smartDraw() {
   box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")
     + row(p, "Photo search and tags", "Search photos by what's in them, like “dog on the beach”, and tag the clear ones: beach, dog, birthday, food.", "pictures", "picture_search");
   if (m?.downloading || p?.downloading) setTimeout(smartDraw, 1500);
+  if (p?.ready && p.on) void chipDraw();
+}
+
+/** Photo search on an Intel graphics chip (pictures.py): opt-in, and only kept if it measures faster on this NAS */
+interface Chip { there: boolean; on: boolean; building: boolean; failed: boolean; test: { use: boolean; cpu_ms: number | null; chip_ms: number | null; why: string } | null }
+async function chipDraw() {
+  const c = await api<Chip>("/api/pictures/chip").catch(() => null), box = $maybe("#smart");
+  if (!box || !c || !(c.there || c.on || c.building)) return;
+  const t = c.test, times = t?.cpu_ms != null && t.chip_ms != null ? ` (8 photos: ${t.cpu_ms} ms on the processor, ${t.chip_ms} ms on the chip)` : "";
+  const said = c.building ? `<span class="spin"></span> Rebuilding the worker for it. This takes a few minutes; photo search carries on afterwards.`
+    : c.failed ? `<span class="err">The worker couldn't be built for it, so nothing changed.</span> The end of the update log (Settings → Updates) says why.`
+    : !c.on ? "Makes photos searchable faster on a big library. OneNAS rebuilds its worker for it (a few minutes, about 400 MB more on the drive, more memory while it runs), measures the chip against the processor on this NAS, and only uses it if it's clearly faster."
+    : !t ? `<span class="spin"></span> On. Measuring it against the processor…`
+    : t.use ? `In use: about ${(t.cpu_ms! / Math.max(1, t.chip_ms!)).toFixed(1)}× as fast as the processor here${times}.`
+    : `Built, but not used. ${esc(t.why)}${times}`;
+  $maybe("#chiprow")?.remove();
+  box.insertAdjacentHTML("beforeend", `<div class="it" id="chiprow"><div class="grow"><div class="name">Photo search on the graphics chip <span class="small muted">Intel, optional</span></div><div class="small muted">${said}</div></div>
+    ${c.building ? "" : `<button class="sm ${c.on ? "" : "primary"}" data-act="chipSet" data-on="${c.on ? "" : "1"}">${c.on ? "Turn off" : "Try it"}</button>`}</div>`);
+  if (c.building || (c.on && !t)) setTimeout(() => { if ($maybe("#chiprow")) void chipDraw(); }, 5000);
 }
 
 export const yesNo = (k: SettingKey, yes: string, no: string) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${yes}</option><option value="false" ${V(k) ? "" : "selected"}>${no}</option></select>`;
@@ -340,6 +359,12 @@ export function inboxHTML() {
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  chipSet: el => guard(async () => {
+    const on = !!el.dataset.on;
+    if (on && !confirm("Try photo search on the graphics chip?\n\nOneNAS rebuilds its worker (a few minutes; background work pauses meanwhile), then measures the chip against the processor and only uses it if it's faster. You can turn it off again here.")) return;
+    await api("/api/pictures/chip", { method: "POST", body: { on } });
+    await chipDraw();
+  }),
   smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
   smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.k ?? ""]: false } }); await smartDraw(); }),
   rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),

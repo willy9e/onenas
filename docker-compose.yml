@@ -70,7 +70,8 @@ services:
       start_period: 2m
 
   worker:
-    build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
+    # PHOTO_CHIP: set from Settings → Smart features (the updater writes it to .env and rebuilds this one)
+    build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}", PHOTO_CHIP: "${PHOTO_CHIP:-}" } }
     command: ["python", "-m", "onenas.worker"]
     restart: unless-stopped
     logging: *logs
@@ -94,6 +95,10 @@ services:
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/state:/state:ro
       # Thumbnails, made ahead of time while it's quiet (shared with the web container)
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/cache:/cache
+      # The graphics chip, for photo search when that's turned on (as for the pages: a folder, so it starts without one)
+      - /dev/dri:/dev/dri
+    device_cgroup_rules: ["c 226:* rw"]
+    group_add: ["${RENDER_GID:-65534}"]
     depends_on:
       db: { condition: service_healthy }
       tika: { condition: service_started }

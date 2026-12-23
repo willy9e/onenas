@@ -350,3 +350,224 @@ def test_diagnostics_says_what_is_waiting_and_the_add_ons_real_version(monkeypat
     assert f"ai: {__version__} (first added as" in t
     assert "waiting for the AI: pdf 1" in t and "waiting for the rules (nothing in them for the AI): other 1" in t
     assert "1,200 files were removed at once" in t and "['Volume2/@home/me']" in t and "empty room that compacting would give back" in t
+
+
+# ---------------------------------------------------------------- 0.23.7
+
+def test_quick_jobs_get_a_stretch_of_time_not_one_batch(monkeypatch):
+    from onenas import tasks
+    left = [30]
+
+    def batch():
+        time.sleep(0.02)
+        n = min(8, left[0])
+        left[0] -= n
+        return n
+    monkeypatch.setattr(tasks, "_idle", {})
+    assert tasks.run_for("pictures", batch, seconds=0.05) in (16, 24) and left[0] > 0          # as many batches as fit, then the next job's turn
+    rest = left[0]
+    assert tasks.run_for("pictures", batch, seconds=5) == rest and left[0] == 0                 # the rest, and it stops when there's no more
+    assert tasks.run_for("pictures", batch, seconds=5) == 0                                     # not asked again for a minute
+    assert tasks._idle[("pictures", batch.__qualname__)] > time.time() + 50
+    w = open(os.path.join(ROOT, "app", "onenas", "worker.py")).read()
+    main_loop = w.split("def main():")[1]
+    assert 'tasks.run_for("pictures", pictures.next_batch, conn)' in w and "target=long_loop" in w and "target=ai_loop" in w
+    assert "reading.process_batch" not in main_loop and "_ai_more.set()" in main_loop          # the AI no longer holds up reading files from disk
+    long = w.split("def long_loop():")[1].split("\ndef ")[0]
+    assert "transcribe_next" in long and "captions_next" in long and "sensitive.next_batch" in long and "transcribe_next" not in w.split("def connections_loop():")[1].split("\ndef ")[0]
+
+
+def test_several_files_are_given_to_the_ai_at_once_and_a_model_just_for_filing(monkeypatch):
+    import threading
+    reset_db()
+    cl = client(addons=("ai",))
+    from addon_ai import ollama
+    from onenas import config, db, meaning, reading
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    monkeypatch.setattr(ollama, "embed", lambda t, kind="document": [0.1] * config.EMBED_DIM)
+    said = {"summary": "A bill.", "title": "Bill", "doc_type": "bill", "correspondent": "", "amount": None, "doc_date": None, "expires": None, "category": "Home",
+            "tags": [], "suggested_folder": "", "suggested_name": "", "confidence": 0.1, "reason": ""}
+    now, most, lock = [0], [0], threading.Lock()
+
+    def classify(item, folders, model=None):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.15)
+        with lock:
+            now[0] -= 1
+        if item["name"] == "down.pdf":
+            raise reading.AIDown("asleep")
+        if item["name"] == "bad.pdf":
+            raise ValueError("no JSON in the answer")
+        return dict(said)
+    monkeypatch.setattr(ollama, "classify", classify)
+    text = "Statement for March 2026 from Piedmont Power and Light. Total amount due $131.60, payment due by April 3."
+    with db.connect() as c:
+        for i in range(4):
+            _add(c, f"Docs/b{i}.pdf", text)
+        monkeypatch.setattr(config, "AI_PARALLEL", 1)
+        assert reading.process_batch(c, [], 2) == 2 and most[0] == 1
+        monkeypatch.setattr(config, "AI_PARALLEL", 3)
+        _add(c, "Docs/bad.pdf", text)
+        assert reading.process_batch(c, [], 5) == 3 and most[0] == 3                          # three asked together
+        st = {r["path"]: (r["status"], r["read_by"]) for r in c.execute("SELECT path, status, read_by FROM items")}
+        assert st["Docs/bad.pdf"][0] == "error" and sum(1 for v in st.values() if v == ("done", "ai")) == 4
+        _add(c, "Docs/down.pdf", text)
+        _add(c, "Docs/c1.pdf", text)
+        with pytest.raises(reading.AIDown):
+            reading.process_batch(c, [], 5)
+        st = {r["path"]: r["status"] for r in c.execute("SELECT path, status FROM items")}
+        assert st["Docs/c1.pdf"] == "done" and st["Docs/down.pdf"] == "extracted"             # what was answered is kept; the rest waits
+
+    # a model only for filing, and the speed test
+    sent = []
+    monkeypatch.undo()
+    monkeypatch.setattr(ollama, "_post", lambda path, payload, timeout=600: sent.append(payload["model"]) or {"message": {"content": "{}"}})
+    monkeypatch.setattr(config, "OLLAMA_MODEL", "big:26b")
+    monkeypatch.setattr(config, "FILING_MODEL", "")
+    ollama.classify({"name": "a.pdf", "path": "a.pdf", "text_content": "x", "kind": "pdf", "ext": ".pdf", "size": 1, "meta": {}}, [])
+    r = cl.put("/api/ai", json={"filing_model": "small:4b", "ai_parallel": 9}).json()
+    assert r["values"]["filing_model"] == "small:4b" and r["values"]["ai_parallel"] == 4
+    ollama.classify({"name": "a.pdf", "path": "a.pdf", "text_content": "x", "kind": "pdf", "ext": ".pdf", "size": 1, "meta": {}}, [])
+    assert sent == ["big:26b", "small:4b"]
+    assert cl.post("/api/ai/speed", json={"parallel": 2}).status_code == 400                   # nothing long enough to measure with
+    with db.connect() as c:
+        for i in range(4):
+            _add(c, f"Docs/long{i}.pdf", text * 6, status="done", read_by="ai")
+        before = c.execute("SELECT md5(string_agg(id || coalesce(summary, '') || status, ',' ORDER BY id)) AS h FROM items").fetchone()["h"]
+    sent.clear()
+    r = cl.post("/api/ai/speed", json={"model": "other:1b", "parallel": 2}).json()
+    assert r["model"] == "other:1b" and r["parallel"] == 2 and r["files"] == 4 and r["failed"] == 0 and r["per_minute"] > 0 and sent == ["other:1b"] * 5
+    assert cl.post("/api/ai/speed", json={}).json()["model"] == "small:4b"
+    with db.connect() as c:
+        assert c.execute("SELECT md5(string_agg(id || coalesce(summary, '') || status, ',' ORDER BY id)) AS h FROM items").fetchone()["h"] == before
+    cl.put("/api/ai", json={"filing_model": "", "ai_parallel": 1})
+
+
+def test_diagnostics_shows_each_jobs_backlog_pace_and_memory(cl, monkeypatch):
+    from onenas import db, tasks
+    monkeypatch.setattr(tasks, "_mem_by", {})
+    monkeypatch.setattr(tasks, "_mem_bytes", iter([100 * 1048576, 420 * 1048576, 420 * 1048576, 430 * 1048576]).__next__)
+    with tasks.running("pictures"):
+        pass
+    with tasks.running("pictures"):
+        pass
+    snap = tasks.snapshot()
+    assert snap["mem_by"]["pictures"] == {"peak": 430 * 1048576, "grew": 320 * 1048576}
+    monkeypatch.setattr(tasks, "_waiting", lambda conn: {"pictures": 12000, "faces": 0, "thumbs": 300})
+    with db.connect() as c:
+        c.execute("INSERT INTO task_counts (key, slot, n) VALUES ('pictures', now() - interval '20 minutes', 4000), ('pictures', now() - interval '5 hours', 9000), ('thumbs', now() - interval '3 days', 50)")
+        db.set_state(c, "tasks:worker", json.dumps({**snap, "at": time.time()}))
+    t = cl.get("/api/diagnostics").text
+    assert "couldn't be read:" not in t, [x for x in t.splitlines() if "couldn't be read:" in x]
+    assert "pictures: 12,000 waiting, 4,000 done in the last hour, 13,000 in the last day, about 3.0 h to go at that pace" in t
+    assert "thumbs: 300 waiting, 0 done in the last hour, 0 in the last day, and none done in the last day" in t
+    assert "worker / pictures: 430 MB in use when it last finished, grew by up to 320 MB during one run" in t
+
+
+class _FakeRuntime:
+    """onnxruntime, as far as the chip test uses it: a chip that's there or not, faster or not, right or not."""
+    __version__ = "9.9"
+
+    def __init__(self, there=True, chip_seconds=0.001, wrong=False, built=True):
+        self.there, self.chip_seconds, self.wrong, self.built = there, chip_seconds, wrong, built
+
+    def get_available_providers(self):
+        return ["OpenVINOExecutionProvider", "CPUExecutionProvider"] if self.built else ["CPUExecutionProvider"]
+
+    def SessionOptions(self):
+        return type("O", (), {})()
+
+    def InferenceSession(self, path, options, providers):
+        rt, chip = self, providers[0] != "CPUExecutionProvider" and self.there
+        io = type("IO", (), {"name": "pixel_values", "shape": ["batch", 3, 224, 224]})
+
+        class S:
+            def get_providers(self):
+                return ["OpenVINOExecutionProvider", "CPUExecutionProvider"] if chip else ["CPUExecutionProvider"]
+
+            def get_inputs(self):
+                return [io]
+
+            def get_outputs(self):
+                return [type("IO", (), {"name": "image_embeds"})]
+
+            def run(self, names, feed):
+                import numpy as np
+                time.sleep(rt.chip_seconds if chip else 0.02)
+                x = feed["pixel_values"].reshape(8, -1)[:, :64]
+                return [(-x if chip and rt.wrong else x) + (0.001 if chip else 0)]
+        return S()
+
+
+def test_the_graphics_chip_is_used_only_if_it_measures_faster_and_the_same(cl, tmp_path, monkeypatch):
+    import sys
+    from onenas import db, pictures, updates
+    monkeypatch.setattr(pictures, "folder", lambda: tmp_path)
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime())
+    r = pictures.chip_test()
+    assert r["use"] is True and r["chip_ms"] < 0.8 * r["cpu_ms"] and r["same"] >= 0.98 and (tmp_path / "chip").is_dir()
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime(chip_seconds=0.03))
+    assert pictures.chip_test()["use"] is False and "about as fast" in pictures.chip_test()["why"]
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime(wrong=True))
+    assert pictures.chip_test()["use"] is False and "differ" in pictures.chip_test()["why"]
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime(there=False))
+    assert pictures.chip_test() | {"at": 0} == {"at": 0, "use": False, "cpu_ms": None, "chip_ms": None, "same": None, "why": "No Intel graphics chip that OneNAS can use was found."}
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime(built=False))
+    assert "wasn't built" in pictures.chip_test()["why"]
+
+    # the worker: tested once per build, remembered, and never when it wasn't asked for
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime())
+    monkeypatch.setattr(pictures, "_chip", {"use": False, "checked": ""})
+    monkeypatch.delenv("PHOTO_CHIP", raising=False)
+    with db.connect() as c:
+        pictures.chip_setup(c)
+        assert pictures._chip["use"] is False and db.get_state(c, "chip_test") is None
+        monkeypatch.setenv("PHOTO_CHIP", "openvino")
+        pictures.chip_setup(c)
+        first = json.loads(db.get_state(c, "chip_test"))
+        assert pictures._chip["use"] is True and first["use"] and first["sig"].startswith("9.9:")
+        monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime(there=False))
+        pictures._chip["checked"] = ""
+        pictures.chip_setup(c)                                  # the same build: what was measured stands
+        assert json.loads(db.get_state(c, "chip_test"))["at"] == first["at"] and pictures._chip["use"] is True
+
+    # asking for it from Settings
+    monkeypatch.setattr(pictures, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(pictures, "_chip_there", lambda: True)
+    assert cl.get("/api/pictures/chip").json() == {"there": True, "on": True, "building": False, "failed": False, "test": first}
+    live = {"updater_online": False, "status": {"state": "done"}, "system": {"state": "idle"}}
+    monkeypatch.setattr(updates, "info", lambda conn: live)
+    assert cl.post("/api/pictures/chip", json={"on": True}).status_code == 409             # no updater to do it
+    live = {"updater_online": True, "status": {"state": "done"}, "system": {"state": "idle"}}
+    monkeypatch.setattr(updates, "info", lambda conn: live)
+    assert cl.post("/api/pictures/chip", json={"on": True}).json() == {"ok": True} and (tmp_path / "chip-request").read_text() == "openvino"
+    assert cl.get("/api/pictures/chip").json()["building"] is True
+    (tmp_path / "chip-request").unlink()
+    (tmp_path / "chip-status").write_text("failed")
+    assert cl.get("/api/pictures/chip").json() | {"test": 0} == {"there": True, "on": True, "building": False, "failed": True, "test": 0}
+    assert cl.post("/api/pictures/chip", json={"on": False}).json() == {"ok": True} and (tmp_path / "chip-request").read_text() == "off"
+    (tmp_path / "chip-request").unlink()
+    (tmp_path / "chip-status").write_text("off")
+    assert cl.get("/api/pictures/chip").json() == {"there": True, "on": False, "building": False, "failed": False, "test": None}
+    monkeypatch.setattr(pictures, "_chip_there", lambda: False)
+    assert cl.post("/api/pictures/chip", json={"on": True}).status_code == 400
+
+    y = open(os.path.join(ROOT, "docker-compose.yml")).read()
+    worker = y.split("\n  worker:")[1].split("\n  web:")[0]
+    assert 'PHOTO_CHIP: "${PHOTO_CHIP:-}"' in worker and "- /dev/dri:/dev/dri" in worker and 'device_cgroup_rules: ["c 226:* rw"]' in worker
+    assert "PHOTO_CHIP" not in y.split("\n  web:")[1]                                       # only the worker is built with it
+    d = open(os.path.join(ROOT, "app", "Dockerfile")).read()
+    assert "ARG PHOTO_CHIP=" in d and "onnxruntime-openvino -c constraints.txt" in d and "get_chip.py /tmp/chip" in d
+    u = open(os.path.join(ROOT, "updater", "updater.sh")).read()
+    assert '[ -f "$ST/chip-request" ] && chip_apply' in u and 'echo failed > "$ST/chip-status"' in u
+
+
+def test_the_chip_driver_download_is_pinned_and_checked():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("get_chip", os.path.join(ROOT, "app", "get_chip.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert len(m.FILES) == 4 and all(u.startswith("https://github.com/intel/") and u.endswith("_amd64.deb") and len(h) == 64 for u, h in m.FILES)
+    assert [u.rsplit("/", 1)[1].split("_")[0] for u, _ in m.FILES] == ["intel-igc-core-2", "intel-igc-opencl-2", "libigdgmm12", "intel-opencl-icd"]       # each before what needs it

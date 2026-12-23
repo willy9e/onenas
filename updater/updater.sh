@@ -90,6 +90,26 @@ restart_apply() {
   (cd "$APP" && docker compose restart web worker intake >> "$ST/update.log" 2>&1) || log "the restart didn't go through"
 }
 
+# Settings → Smart features → photo search on the graphics chip: the worker is built again with or
+# without Intel's OpenVINO (PHOTO_CHIP in .env; the Dockerfile reads it). If that build fails, back to
+# the plain one, so photo search is never left without a worker.
+chipenv() { { grep -v '^PHOTO_CHIP=' "$APP/.env"; [ -z "$1" ] || echo "PHOTO_CHIP=$1"; } > /tmp/env.chip && cat /tmp/env.chip > "$APP/.env"; rm -f /tmp/env.chip; }
+chip_apply() {
+  want=$(cat "$ST/chip-request" 2>/dev/null); rm -f "$ST/chip-request"
+  case "$want" in openvino) set=openvino ;; off) set= ;; *) return ;; esac
+  log "photo search on the graphics chip: $want"
+  echo building > "$ST/chip-status"
+  chipenv "$set"
+  if (cd "$APP" && docker compose up -d --build --no-deps worker >> "$ST/update.log" 2>&1); then
+    echo "${set:-off}" > "$ST/chip-status"
+  else
+    log "the worker couldn't be built for the graphics chip; building it as it was"
+    chipenv ""
+    (cd "$APP" && docker compose up -d --build --no-deps worker >> "$ST/update.log" 2>&1) || log "the worker couldn't be built"
+    echo failed > "$ST/chip-status"
+  fi
+}
+
 ONCE=${ONCE:-}
 # Drives (Settings → Drives & folders): the volumes besides the main folder that OneNAS indexes, each
 # mounted at /data/<name> in web, worker (read-only) and intake. The web page leaves the list in
@@ -222,6 +242,7 @@ while true; do
     [ -f "$ST/addons-request" ] && addons_apply
     [ -f "$ST/reader-request" ] && reader_apply
     [ -f "$ST/restart-request" ] && restart_apply
+    [ -f "$ST/chip-request" ] && chip_apply
     if [ $((now - heal_at)) -ge 60 ]; then heal_at=$now; heal; fi
     if [ $((now - apps_at)) -ge 600 ] || { [ $((now - apps_at)) -ge 60 ] && wanted; } || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi

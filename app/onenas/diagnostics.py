@@ -19,7 +19,7 @@ from . import __version__, accounts, addons, changes, compact, config, db, keepl
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 # Settings worth knowing that say nothing private (never the "about you" text, addresses of mail servers, or anything secret)
-SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "embed_model", "vision_mode", "exclude_folders")
+SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "filing_model", "ai_parallel", "embed_model", "vision_mode", "exclude_folders")
 STATES = ("last_scan", "scan_running", "ai_ok", "ai_adopted", "system_dirs", "changes_since", "reader_wanted", "reader_rested")
 
 _SECRET = re.compile(r"(?i)\b(pass(?:word|wd)?|token|secret|api[_-]?key|authorization|bearer|cookie|session)\b(\s*[=:]\s*|\s+)(\S+)")
@@ -97,6 +97,33 @@ def build() -> str:
                       for p, s in procs.items()]
             return lines or ["(the updater hasn't listed them)"]
         part("containers", containers)
+
+        def jobs() -> list[str]:
+            from . import tasks
+            left = tasks._waiting(c)
+            did = {r["key"]: r for r in c.execute("""SELECT key, coalesce(sum(n) FILTER (WHERE slot >= now() - interval '1 hour'), 0) AS hour,
+                                                            coalesce(sum(n) FILTER (WHERE slot >= now() - interval '24 hours'), 0) AS day, max(slot) AS last
+                                                     FROM task_counts GROUP BY key""")}
+            lines = []
+            for key in sorted(set(left) | set(did), key=lambda k: -int(left.get(k) or 0)):
+                n, d = int(left.get(key) or 0), did.get(key)
+                hour, day = (int(d["hour"]), int(d["day"])) if d else (0, 0)
+                pace = hour or day / 24
+                eta = f", about {n / pace:,.1f} h to go at that pace" if n and pace else (", and none done in the last day" if n else "")
+                why = tasks.why_not(key)
+                lines.append(f"{key}: {n:,} waiting, {hour:,} done in the last hour, {day:,} in the last day{eta}{f' ({why})' if why else ''}")
+            return lines or ["(nothing counted yet)"]
+        part("background jobs: what's waiting, and the pace", jobs)
+
+        def memory() -> list[str]:
+            from . import tasks
+            lines = []
+            for p, s0 in tasks._processes(c).items():
+                by = s0.get("mem_by") or {}
+                lines += [f"{p} / {k}: {v['peak'] / 1048576:,.0f} MB in use when it last finished, grew by up to {max(0, v['grew']) / 1048576:,.0f} MB during one run"
+                          for k, v in sorted(by.items(), key=lambda kv: -kv[1]["grew"])]
+            return lines or ["(nothing yet: it's noted as jobs run)"]
+        part("memory while each job ran (the whole container's, so other jobs are in it)", memory)
 
         part("settings (not the private ones)", lambda: [f"{k}: {config.current(k)}" for k in SAFE if k in config.SETTINGS])
         def addon_list() -> list[str]:
