@@ -228,6 +228,7 @@ OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add
 | --- | --- |
 | Rentals | A page for each property (documents by year, units and leases, rent received by month, income and expenses by Schedule E line), and **Bank**: your bank's exports (OFX, QFX, QBO or CSV) read, each transaction tagged to a property and line and paired with its receipt. Leases ending show in Coming up. |
 | Taxes | Each year's tax documents in one list and one zip for your accountant, with what came last year but not yet this year (and each rental's year, with Rentals). |
+| Remote access | OneNAS away from home without opening ports: Tailscale, Cloudflare Tunnel or Pangolin, set up from its page. See [Away from home](#away-from-home). |
 | Household | **Inventory**: what you own, with receipts, photos and serial numbers, and a claim pack to download. **Upkeep**: the jobs that come round again (furnace filter, gutters, smoke alarms…), how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up. (Its id is still `inventory`.) |
 | Vehicles | Each car's registration, insurance and inspection dates, a service log (fill it from receipts that mention the car), mileage, spending by year, and reminders by miles or months. |
 | Subscriptions | Recurring charges found in receipts and bills (and bank exports, with Rentals): cost per month and year, next charge, price rises, what you mean to cancel, and free trials ending. |
@@ -410,8 +411,8 @@ and restore as above.
 
 - OneNAS can open any file in the folder you give it, so it always needs a password (at least 12
   characters, not a common one). The first person to open a new install creates it, so open it
-  yourself right after installing. Keep the port on your home network or a VPN (Tailscale,
-  WireGuard). Don't forward it to the internet.
+  yourself right after installing. Keep the port on your home network; to open OneNAS from
+  elsewhere, use [Remote access](#away-from-home). Don't forward it to the internet.
 - Forgot the password? Set up Settings → Security → Password reset by email beforehand, then use
   "Forgot password?" on the sign-in page. Or, in the OneNAS folder on the NAS, run
   `docker compose exec web python -m onenas.reset_password`.
@@ -419,8 +420,8 @@ and restore as above.
   ends them on the server. After 5 wrong passwords, that address waits 15 minutes.
 - Two-step sign-in (Settings → Security) adds a code from an authenticator app, with recovery
   codes for a lost phone. The same page lists the signed-in browsers and an activity log of
-  sign-ins, opened files, moves and setting changes. Passkeys need an https address (for example
-  Tailscale's HTTPS names), so they aren't offered while OneNAS is reached over plain http.
+  sign-ins, opened files, moves and setting changes. Passkeys need an https address (Remote
+  access gives OneNAS one), so they aren't offered while OneNAS is reached over plain http.
 - Changes can only come from OneNAS's own page: requests from other websites are refused.
 - The calendar feed and Home Assistant links contain a private token, because those apps can't sign
   in. Anyone with the link can read what they show. Make a new link in Settings → Connections if
@@ -428,30 +429,32 @@ and restore as above.
 - Passwords, API keys and tokens are stored in OneNAS's database and never shown again in the
   page. Bank exports keep only the last 4 digits of account numbers.
 
-## HTTPS with Tailscale
+## Away from home
 
-OneNAS works fine over plain http on your network. On an https address it also gets passkeys
-(sign in with Face ID, Touch ID or Windows Hello) and installs cleanly as an app on your phone's
-home screen. If the NAS is on Tailscale, `tailscale serve` gives OneNAS an https address with a
-real certificate, reachable only from your own devices:
+Add **Remote access** on the Add-ons page and pick a way in. Each runs in a small container of its own,
+there only while it's turned on, and nothing is opened on your router.
 
-1. In the Tailscale admin console, under DNS, turn on MagicDNS and HTTPS certificates.
-2. On the NAS, run (if Tailscale runs in Docker, put `docker exec <tailscale container>` in front):
+| | Who can open OneNAS | Good for | Keep in mind |
+|---|---|---|---|
+| **Tailscale** (recommended) | Only your own devices, with the Tailscale app | You and your family | Its free plan is for personal use |
+| **Cloudflare Tunnel** | Anyone can reach the sign-in page | Share links for everyone, on a domain you have at Cloudflare | No uploads over 100 MB on its Free and Pro plans, limits on streaming video, and Cloudflare can see what passes through |
+| **Pangolin** | Anyone can reach the sign-in page (or Pangolin's own first) | The same, through a server you rent or their cloud | |
 
-   ```sh
-   tailscale serve --bg http://127.0.0.1:8484
-   ```
+- **Tailscale**: press Connect, sign in to Tailscale once, and OneNAS gets an address like
+  `https://onenas.tail1234.ts.net`. That's a real https address, so passkeys (Face ID, Touch ID, Windows
+  Hello), offline files and adding OneNAS to a phone's home screen work there. If your network doesn't have
+  HTTPS certificates on yet, the page gives you the link to turn them on. Tailscale signs machines out
+  every few months unless you choose "Disable key expiry" for OneNAS there; Coming up reminds you.
+  A Headscale server of your own works too (without https).
+- The **public** ones need two-step sign-in on first. OneNAS can open every file in the folder you gave it,
+  so also let Cloudflare Access or Pangolin ask who's there before anyone reaches OneNAS.
+- "Use it in alerts and links" makes share links and alerts use that address.
 
-   If Tailscale's container isn't on the host network, use the NAS's LAN address instead of
-   127.0.0.1. `tailscale serve status` shows the address, like `https://nas.tail1234.ts.net`.
-3. Open that address, sign in, and set it as OneNAS's address in Settings → Connections, so
-   alerts and share links use it.
-4. Settings → Security → Passkeys → Add a passkey. On your phone, use the browser's Share menu →
-   Add to Home Screen.
-
-Share links on a `.ts.net` address only open on devices in your tailnet. `tailscale funnel` would
-make them (and OneNAS's sign-in page) public on the internet; only do that with a strong password
-and two-step sign-in on.
+**Doing it yourself.** With Tailscale already on the NAS, `tailscale serve --bg http://127.0.0.1:8484` gives
+OneNAS an https address too. Behind that or any reverse proxy of your own, set `ONENAS_TRUSTED_PROXIES` in
+`.env` to the address the proxy has for OneNAS (for example `172.18.0.1`, or a network like
+`172.18.0.0/16`). OneNAS then tells visitors apart by what the proxy says in `X-Forwarded-For`; without it,
+five wrong passwords from anyone lock out everyone who comes in that way.
 
 ## More people and sharing
 

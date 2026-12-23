@@ -1,0 +1,35 @@
+{
+  "services": {
+    "remote-pangolin": {
+      "image": "fosrl/pangolin-cli:0.24.1",
+      "user": "${PUID:-0}:${PGID:-0}",
+      "entrypoint": [
+        "pangolin-cli",
+        "up",
+        "site"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "CONFIG_FILE": "/remote/site.json",
+        "HEALTH_FILE": "/remote/healthy",
+        "DISABLE_SSH": "true",
+        "DISABLE_CLIENTS": "true"
+      },
+      "restart": "unless-stopped",
+      "volumes": [
+        "${APPDATA}/${ONENAS_FOLDER:-onenas}/state/remote/pangolin:/remote"
+      ],
+      "read_only": true,
+      "tmpfs": [
+        "/tmp"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "mem_limit": "512m"
+    }
+  }
+}

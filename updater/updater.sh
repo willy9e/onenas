@@ -87,16 +87,17 @@ drives_apply() {
 
 # Add-ons' own containers (the Document editor's ONLYOFFICE server). The web container only names
 # the add-ons (state/addons-services.json); each one's service comes from addons/<id>/compose.json
+# (or, for "id.name", an add-on with several to choose from, addons/<id>/compose.<name>.json)
 # in this folder's own copy of the repository, never from anything the web container wrote.
 # addons.compose.yml is in COMPOSE_FILE (scripts/upgrade-env.sh); --remove-orphans stops the
 # services of add-ons taken off.
 addons_apply() {
   rm -f "$ST/addons-request" "$ST/addons-error"
   [ -f "$ST/addons-services.json" ] || return 0
-  ids=$(jq -r '.ids[]? | select(type == "string" and test("^[a-z][a-z0-9_-]{0,31}$"))' "$ST/addons-services.json" 2>/dev/null)
+  ids=$(jq -r '.ids[]? | select(type == "string" and test("^[a-z][a-z0-9_-]{0,31}([.][a-z][a-z0-9]{0,31})?$"))' "$ST/addons-services.json" 2>/dev/null)
   files=""; names=""; ok=""
   for id in $ids; do
-    f="$APP/addons/$id/compose.json"
+    case "$id" in *.*) f="$APP/addons/${id%%.*}/compose.${id#*.}.json" ;; *) f="$APP/addons/$id/compose.json" ;; esac
     if [ -f "$f" ] && jq -e '.services | type == "object"' "$f" >/dev/null 2>&1; then
       files="$files $f"; names="$names $(jq -r '.services | keys[]' "$f" | tr '\n' ' ')"; ok="$ok $id"
     fi
@@ -110,7 +111,7 @@ addons_apply() {
     printf '{"services": {}}\n' > "$ST/addons.compose.yml.tmp"
   fi
   mv "$ST/addons.compose.yml.tmp" "$ST/addons.compose.yml"
-  echo "$ids" | head -1 > "$ST/addons-pulling"
+  echo "$ids" > "$ST/addons-pulling"
   # shellcheck disable=SC2086
   if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } \
         && { [ -z "$names" ] || docker compose pull -q $names >> "$ST/update.log" 2>&1; } \

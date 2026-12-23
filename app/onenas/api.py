@@ -26,6 +26,7 @@ from . import (
     background,
     backups,
     capture,
+    clients,
     config,
     delivery,
     configbackup,
@@ -248,6 +249,10 @@ class Guard:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        if via := clients.forwarded(scope):           # came through a proxy: whose request is it?
+            if clients.stale():
+                await run_in_threadpool(clients.refresh)
+            scope = clients.real(scope, via)
         request = Request(scope, receive)
         # The path routing uses. (request.url is rebuilt from the Host header, which a client can fake.)
         path = scope.get("path") or "/"

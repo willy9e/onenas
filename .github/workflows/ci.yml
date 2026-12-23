@@ -121,9 +121,11 @@ jobs:
         run: timeout 900 bash tests/updater_dockers.sh onenas-updater:ci 20.10 24 27 29
       - name: Updates and the monthly refresh, for real (Docker)
         run: timeout 2400 bash tests/update_smoke.sh
-      - name: Images in docker-compose.yml exist
+      - name: Remote access, for real (Docker)
+        run: timeout 1200 bash tests/remote_smoke.sh
+      - name: Images in docker-compose.yml and the add-ons exist
         run: |
-          for img in $(sed -n 's/^ *image: *//p' docker-compose.yml); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done
+          for img in $(sed -n 's/^ *image: *//p' docker-compose.yml; sed -n 's/^ *"image": "\(.*\)",*$/\1/p' addons/*/compose*.json); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done
 
   tag:
     # Each version gets its tag on main, so a NAS downloads add-ons from exactly its own version

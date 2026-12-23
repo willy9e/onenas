@@ -38,7 +38,7 @@ function stepsHTML(url: string, key: string) {
       <li>Tap the arrow to show more. Set <b>Method</b> to <b>POST</b>.</li>
       <li>Under <b>Headers</b>, add one named ${copy("Authorization")} with the value ${copy("Bearer " + key)}</li>
       <li>Set <b>Request Body</b> to <b>Form</b>. Tap <b>Add new field</b>, choose <b>File</b>, type <code>file</code> as its key, and pick <b>Repeat Item</b> as its value.</li></ol>
-    <p class="small">Then in Photos or Files: <b>Share → Send to OneNAS</b>. iPhone asks once whether it may connect. Away from home, the phone needs Tailscale on.</p>
+    <p class="small">Then in Photos or Files: <b>Share → Send to OneNAS</b>. iPhone asks once whether it may connect. Away from home, the phone needs a way in, like Tailscale (the Remote access add-on).</p>
     <div class="row" style="justify-content:flex-end"><button class="primary" data-act="closeModal">Done</button></div>`;
 }
 

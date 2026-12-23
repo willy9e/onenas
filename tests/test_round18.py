@@ -323,7 +323,7 @@ def test_docedit_signs_and_saves(de, tmp_path, monkeypatch):
     from onenas import db
     assert (tmp_path / "docedit.env").read_text().startswith("JWT_SECRET=")       # made when added
     req = json.loads((tmp_path / "addons-services.json").read_text())
-    assert req == {"ids": ["docedit"]} and (tmp_path / "addons-request").exists()  # the updater is asked to start it
+    assert req["ids"] == ["docedit"] and (tmp_path / "addons-request").exists()  # the updater is asked to start it
     doc = _file("R18/Docs/plan.docx", b"PK old version", hash="old")
     cfg = de.get(f"/api/docedit/config/{doc}").json()
     c = cfg["config"]
