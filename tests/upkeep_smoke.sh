@@ -56,7 +56,12 @@ if [ -n "$LV" ]; then
   echo "device list from: $(cat state/storage/lsblk-from)"; [ "$(cat state/storage/lsblk-from)" != here ] || no "only this container's own list was possible"
   jq -c '[.. | objects | select(.name == "onenastest-volume1")][0] | del(.children)' state/storage/lsblk.json
   jq -e '[.. | objects | select(.name == "onenastest-volume1" and .type == "lvm")] | length > 0' state/storage/lsblk.json >/dev/null || no "it's there, but not as an LVM volume"
-  A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, device, label}' | tee "$T/vol"
+  # The label comes from a second list the health service writes just after the first one
+  for _ in $(seq 1 30); do
+    A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, device, label}' > "$T/vol"
+    jq -e '.label == "LVTEST"' "$T/vol" >/dev/null 2>&1 && break; sleep 2
+  done
+  cat "$T/vol"
   jq -e '.fstype == "ext4" and .label == "LVTEST"' "$T/vol" >/dev/null || no "the volume isn't listed: $(A $U/api/storage | jq -c '[.volumes[].path]')"
 fi
 
