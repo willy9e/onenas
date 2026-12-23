@@ -53,13 +53,14 @@ final class ModelTests: XCTestCase {
     func testItem() throws {
         let it: Item = try decode("""
         {"id": 4, "path": "Bills/Utilities/Northwind Electric March 2026.pdf", "name": "Northwind Electric March 2026.pdf",
-         "ext": "pdf", "kind": "document", "size": 1893, "mtime": "2026-12-23T10:11:12.345678+00:00", "title": "Northwind Electric bill",
+         "ext": ".pdf", "kind": "pdf", "size": 1893, "mtime": "2026-12-23T10:11:12.345678+00:00", "title": "Northwind Electric bill",
          "tags": ["bill", "electric"], "amount": 128.4, "expires": "2026-12-27", "doc_type": "bill", "has_thumb": true,
          "year": 2024, "something_new": {"a": 1}}
         """)
         XCTAssertEqual(it.folder, "Bills/Utilities")
         XCTAssertEqual(it.displayName, "Northwind Electric bill")
         XCTAssertEqual(it.docType, "bill")
+        XCTAssertEqual(it.type, "pdf")
         XCTAssertEqual(it.hasThumb, true)
         XCTAssertEqual(it.year?.description, "2024")
         XCTAssertNotNil(it.mtime)

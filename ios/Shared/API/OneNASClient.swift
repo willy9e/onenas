@@ -162,6 +162,45 @@ final class OneNASClient: Sendable {
         return data
     }
 
+    /// Fetches to a temporary file, which the caller moves to where it should live.
+    func download(_ url: URL, expecting size: Int64? = nil, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
+        do {
+            let (bytes, reply) = try await session.bytes(for: authorized(url))
+            guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
+            try Self.check(http, Data())
+            let total = size ?? (http.expectedContentLength > 0 ? http.expectedContentLength : nil)
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            FileManager.default.createFile(atPath: tmp.path, contents: nil)
+            let out = try FileHandle(forWritingTo: tmp)
+            defer { try? out.close() }
+            do {
+                var buffer = Data(capacity: 1 << 16)
+                var done: Int64 = 0
+                var told = 0.0
+                for try await byte in bytes {
+                    buffer.append(byte)
+                    if buffer.count >= 1 << 16 {
+                        try out.write(contentsOf: buffer)
+                        done += Int64(buffer.count)
+                        buffer.removeAll(keepingCapacity: true)
+                        if let total, total > 0, let progress, Double(done) / Double(total) - told >= 0.02 {
+                            told = Double(done) / Double(total)
+                            await progress(min(told, 1))
+                        }
+                    }
+                }
+                try out.write(contentsOf: buffer)
+            } catch {
+                try? FileManager.default.removeItem(at: tmp)
+                throw error
+            }
+            return tmp
+        } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            throw APIError.unreachable(Self.words(for: e))
+        }
+    }
+
     // ---------------------------------------------------------------- changing files
 
     @discardableResult
@@ -431,8 +470,8 @@ enum BrowseSort: String, Sendable, CaseIterable {
 }
 
 /// What to search for. Empty fields are left out of the request.
-struct SearchQuery: Sendable, Equatable {
-    enum Sort: String, Sendable {
+struct SearchQuery: Sendable, Hashable {
+    enum Sort: String, Sendable, Hashable {
         case relevance, newest, oldest, largest, name
     }
 

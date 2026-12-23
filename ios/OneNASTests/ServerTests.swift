@@ -57,7 +57,7 @@ final class ServerTests: XCTestCase {
         let cfg = try await c.config()
         XCTAssertTrue(cfg.me.owner)
         XCTAssertFalse(cfg.categories.isEmpty)
-        XCTAssertTrue(cfg.thumbExts.contains("pdf"))
+        XCTAssertTrue(cfg.thumbExts.contains(".pdf"))
         let side = try await c.sidebar()
         XCTAssertEqual(side.version, cfg.version)
         XCTAssertEqual(side.disk?.total, 16_000_000_000_000)
@@ -99,7 +99,7 @@ final class ServerTests: XCTestCase {
         let home = try await c.browse("Documents/Home")
         let txt = try XCTUnwrap(home.files.first { $0.name == "Paint colors.txt" })
         let text = String(decoding: try await c.data(c.fileURL(txt.id)), as: UTF8.self)
-        let table = String(decoding: try await c.data(c.fileURL(try XCTUnwrap(home.files.first { $0.ext == "csv" }).id)), as: UTF8.self)
+        let table = String(decoding: try await c.data(c.fileURL(try XCTUnwrap(home.files.first { $0.type == "csv" }).id)), as: UTF8.self)
         let photos = try await c.browse("Photos/2026").files
         XCTAssertTrue(text.contains("Hale Navy"))
         // a name with & and # in it
@@ -167,7 +167,8 @@ final class ServerTests: XCTestCase {
     func testPhotos() async throws {
         let c = try await client()
         let nas = try await c.nasPhotos()
-        XCTAssertEqual(nas.items.count, 24)
+        XCTAssertEqual(nas.items.filter { $0.kind == "image" }.count, 24)
+        XCTAssertEqual(nas.items.filter { $0.kind == "video" }.count, 2)
         XCTAssertNotNil(nas.items[0].taken)
         guard try await c.config().immich else { return }
         let page = try await c.photoTimeline()
@@ -197,8 +198,8 @@ final class ServerTests: XCTestCase {
     func testVideo() async throws {
         let c = try await client()
         let movies = try await c.browse("Movies").files
-        let mp4 = try XCTUnwrap(movies.first { $0.ext == "mp4" })
-        let mkv = try XCTUnwrap(movies.first { $0.ext == "mkv" })
+        let mp4 = try XCTUnwrap(movies.first { $0.type == "mp4" })
+        let mkv = try XCTUnwrap(movies.first { $0.type == "mkv" })
         let plain = try await c.playInfo(mp4.id)
         XCTAssertEqual(plain.video?.height, 720)
         let info = try await c.playInfo(mkv.id)

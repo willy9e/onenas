@@ -1,20 +1,12 @@
 import SwiftUI
 
-/// The first screen: where is your OneNAS? Sign-in follows once one answers.
+/// The first screen: where is your OneNAS?
 struct ConnectView: View {
-    @AppStorage("server") private var saved = ""
+    @Environment(Session.self) private var session
     @State private var address = ""
     @State private var checking = false
-    @State private var found: Found?
     @State private var problem: String?
     @FocusState private var typing: Bool
-
-    struct Found: Equatable {
-        var url: URL
-        var version: String
-        var needsPassword: Bool
-        var accounts: Bool
-    }
 
     var body: some View {
         NavigationStack {
@@ -49,24 +41,6 @@ struct ConnectView: View {
                     .accessibilityIdentifier("connect")
                 }
 
-                if let found {
-                    Section {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Found OneNAS \(found.version)")
-                                Text(found.url.absoluteString).font(.footnote).foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        }
-                        .accessibilityIdentifier("found")
-                        if found.needsPassword {
-                            Text("This OneNAS is new. Open it in a browser to create its password first.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
                 if let problem {
                     Section {
                         Label(problem, systemImage: "exclamationmark.triangle.fill")
@@ -77,31 +51,18 @@ struct ConnectView: View {
             }
             .navigationTitle("OneNAS")
         }
-        .onAppear { if address.isEmpty { address = saved } }
+        .onAppear { if address.isEmpty { address = session.address } }
     }
 
     private func check() async {
         typing = false
-        found = nil
         problem = nil
-        guard let url = OneNASClient.address(from: address) else {
-            problem = "That doesn't look like an address. Try something like 192.168.1.10:8484"
-            return
-        }
         checking = true
         defer { checking = false }
-        let client = OneNASClient(base: url)
         do {
-            let health = try await client.health()
-            let state = try await client.authState()
-            found = Found(url: url, version: health.version, needsPassword: state.needsPassword, accounts: state.accounts ?? false)
-            saved = url.absoluteString
+            try await session.connect(to: address)
         } catch {
             problem = error.localizedDescription
         }
     }
-}
-
-#Preview {
-    ConnectView()
 }

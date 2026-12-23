@@ -40,6 +40,7 @@ struct Item: Codable, Sendable, Identifiable, Hashable {
     var id: Int
     var path: String
     var name: String
+    /// With its dot, as OneNAS sends it: ".pdf"
     var ext: String?
     var kind: String?
     var size: Int64?
@@ -74,6 +75,8 @@ struct Item: Codable, Sendable, Identifiable, Hashable {
     /// The folder the file is in ("" at the top).
     var folder: String { path.contains("/") ? String(path[..<path.lastIndex(of: "/")!]) : "" }
     var displayName: String { title?.isEmpty == false ? title! : name }
+    /// The ending without its dot, in small letters: "pdf"
+    var type: String { (ext ?? "").lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
 }
 
 /// A value OneNAS sends as text from one place and a number from another (a song's year).

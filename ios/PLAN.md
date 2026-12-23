@@ -2,11 +2,11 @@
 
 Where the iPhone app stands and what was decided, so work can continue from here.
 
-**Done so far:** this plan; `dev/test_server.py` (a real OneNAS with made-up files, checked on Linux
-against 0.23.4); and step 1: the Xcode project, the API client and models in `Shared/`, a first screen that finds
-a OneNAS at an address, and tests. `OneNASTests/ModelTests` needs no server and passes. `OneNASTests/ServerTests`
-runs against the test server and skips itself without one: **it has not been run yet**, so the client is not yet
-proven against a real OneNAS.
+**Done so far:** this plan; `dev/test_server.py` (a real OneNAS with made-up files); and step 1: the Xcode
+project, the API client and models in `Shared/`, and tests. `OneNASTests/ModelTests` needs no server.
+`OneNASTests/ServerTests` runs against the test server (and skips itself without one): all of it passes against
+0.23.4, including sign-in, browse, search, changing files, uploads, the device key, photos, music and video.
+Step 2's screens (sign-in, home, browse, search, a file) are under way. The app needs iOS 18.
 
 To build and test from a shell (this Mac's selected tools are the command-line ones, so name Xcode):
 
@@ -92,11 +92,16 @@ Shapes: `app/onenas/schemas.py` (also as TypeScript in `app/web/src/api-types.ts
     python ios/dev/test_server.py        # http://localhost:8484, password Correct-Horse-42-Battery
 
 It wipes the database it's pointed at (the name must have "test" in it) and `/tmp/onenas-ios`. It needs Postgres
-with pgvector, ffmpeg, poppler, and `app/requirements.txt` plus `reportlab`. On a Mac (not tried yet):
+with pgvector, ffmpeg, poppler, and `app/requirements.txt` plus `reportlab`. On a Mac (this is how this one
+was set up; Homebrew's pgvector only fits Postgres 18 and 19, and Python 3.14 takes the requirements as they are):
 
-    brew install postgresql@17 pgvector ffmpeg poppler && brew services start postgresql@17
-    $(brew --prefix postgresql@17)/bin/psql postgres -c "CREATE ROLE onenas SUPERUSER LOGIN PASSWORD 'onenas'" -c "CREATE DATABASE onenas_test OWNER onenas"
+    brew install postgresql@18 pgvector ffmpeg poppler && brew services start postgresql@18
+    $(brew --prefix postgresql@18)/bin/psql postgres -c "CREATE ROLE onenas SUPERUSER LOGIN PASSWORD 'onenas'" -c "CREATE DATABASE onenas_test OWNER onenas"
     python3 -m venv ~/.venvs/onenas && ~/.venvs/onenas/bin/pip install -r app/requirements.txt -c app/constraints.txt reportlab
+    PATH=/opt/homebrew/bin:$PATH ~/.venvs/onenas/bin/python ios/dev/test_server.py
+
+Things the replies do that the shapes don't say: a file's `ext` has its dot (`.pdf`), and so do `thumb_exts`;
+`kind` can be `pdf`; `/api/photos/nas` includes videos.
 
 `NO_IMMICH=1` runs it without the stand-in Immich.
 
