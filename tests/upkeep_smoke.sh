@@ -113,7 +113,7 @@ A $U/api/database | jq -ce 'select(.running == false and .last.after > 0) | .las
 echo "== the worker built for an Intel graphics chip, and back (asked for the way Settings does)"
 { echo openvino > state/chip-request; } 2>/dev/null || echo openvino | sudo tee state/chip-request >/dev/null
 for _ in $(seq 1 120); do [ "$(cat state/chip-status 2>/dev/null)" = openvino ] || [ "$(cat state/chip-status 2>/dev/null)" = failed ] && [ ! -f state/chip-request ] && break; sleep 5; done
-[ "$(cat state/chip-status 2>/dev/null)" = openvino ] || { tail -40 state/update.log; no "the worker wasn't built for the chip: $(cat state/chip-status 2>/dev/null)"; }
+[ "$(cat state/chip-status 2>/dev/null)" = openvino ] || { grep -n -i -B3 -A6 "error\|^E: \|unable to\|no matching\|could not\|exit code" state/update.log | cut -c1-260 | tail -70; no "the worker wasn't built for the chip: $(cat state/chip-status 2>/dev/null)"; }
 grep -q '^PHOTO_CHIP=openvino$' .env || no "PHOTO_CHIP isn't in .env"
 for _ in $(seq 1 30); do running worker && break; sleep 2; done
 docker compose exec -T worker python -c "
