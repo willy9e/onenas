@@ -126,7 +126,7 @@ def system() -> Result:
 def reading() -> Result:
     """Tika reads documents; LibreOffice draws thumbnails of Office files."""
     try:
-        r = requests.put(f"{config.TIKA_URL}/tika", data=b"OneNAS check 4711", headers={"Accept": "text/plain", "Content-Type": "text/plain"}, timeout=30)
+        r = requests.put(f"{config.TIKA_URL}/tika/text", data=b"OneNAS check 4711", headers={"Accept": "text/plain", "Content-Type": "text/plain"}, timeout=30)
         good = r.ok and "4711" in r.text
     except requests.RequestException:
         good = False

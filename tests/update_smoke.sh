@@ -77,6 +77,25 @@ refresh() {  # asks for one and waits for how it ended
 }
 echo "== the system tools are refreshed"
 docker compose up -d --build web worker intake health
+echo "== from 0.21.2, which had Tika 3"
+git -C "$ROOT" fetch -q --depth 1 origin tag v0.21.2
+cp docker-compose.yml "$T/new.yml"; git -C "$ROOT" show v0.21.2:docker-compose.yml > docker-compose.yml
+docker compose up -d --no-deps tika
+tikas() { docker inspect -f '{{.Config.Image}}' "$(cid tika)"; }
+is "$(tikas)" apache/tika:3.4.0.0-full "Tika before the update"
+cp "$T/new.yml" docker-compose.yml; upgrade
+is "$(tikas)" "$(sed -n 's/^ *image: *\(apache\/tika.*\)/\1/p' docker-compose.yml)" "Tika after it"
+docker compose exec -T worker python - <<'PY'
+import requests
+from onenas import extract
+open("/tmp/a.txt", "w").write("Gutter cleaning 4711")
+for ocr in (True, False):                # this version's way (it waits while Tika starts)
+    assert "4711" in extract.tika("/tmp/a.txt", ocr=ocr)[0]
+# the way of 0.21.2's worker, which is still running while an update goes on
+r = requests.put("http://tika:9998/rmeta/text", data=open("/tmp/a.txt", "rb"), headers={"Accept": "application/json"}, timeout=60)
+assert "4711" in r.json()[0]["X-TIKA:content"], r.text[:300]
+print("read both ways")
+PY
 img() { docker inspect -f '{{.Image}}' "$(cid web)"; }
 name() { docker image inspect -f '{{.Id}}' onenassmoke-web; }
 i1=$(img); n1=$(name); inode=$(stat -c %i .env)

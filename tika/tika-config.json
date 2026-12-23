@@ -1,0 +1,9 @@
+{
+  "server": { "allowPerRequestConfig": true, "maxRequestSizeBytes": 5368709120 },
+  "pipes": { "numClients": 2, "maxWaitForClientMillis": 600000 },
+  "parse-context": {
+    "timeout-limits": { "totalTaskTimeoutMillis": 840000, "progressTimeoutMillis": 300000 },
+    "output-limits": { "writeLimit": 2000000, "throwOnWriteLimit": true },
+    "legacy-key-migration-filter": {}
+  }
+}

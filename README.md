@@ -286,6 +286,8 @@ up totals by themselves don't here. For a PDF without boxes, use Edit pages → 
 - **The programs inside it** (ffmpeg, LibreOffice, Ghostscript…): fetched again about once a month at
   4 in the morning (`TZ`), and tried before OneNAS switches to them. Turn it off, or do it now, in
   Settings → Updates. Its log is `state/system-refresh.log`. The database isn't touched.
+- **Tika** (reads documents): its settings are in `tika/tika-config.json`. Raise `TIKA_CONFIG` in
+  `docker-compose.yml` along with a change there, so every NAS starts Tika again to read them.
 - **What it's built from** (Python packages, Tika, base images): fixed versions, raised through pull
   requests from Dependabot (`.github/dependabot.yml`) that CI tests, and shipped in OneNAS's releases.
 

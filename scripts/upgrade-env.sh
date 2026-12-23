@@ -60,6 +60,8 @@ fi
 # in this folder read it (and docker-compose.override.yml, if you have one). A COMPOSE_FILE you
 # set yourself, not starting with docker-compose.yml, is left alone.
 mkdir -p "$DIR/state"
+# Tika runs as a user of its own, which has to be able to read its settings
+[ ! -f "$DIR/tika/tika-config.json" ] || chmod 755 "$DIR/tika" && chmod 644 "$DIR/tika/tika-config.json" 2>/dev/null || true
 [ -f "$DIR/state/drives.compose.yml" ] || printf '{"services": {}}\n' > "$DIR/state/drives.compose.yml"
 # Add-ons' own containers (the updater writes it: addons_apply in updater/updater.sh)
 [ -f "$DIR/state/addons.compose.yml" ] || printf '{"services": {}}\n' > "$DIR/state/addons.compose.yml"

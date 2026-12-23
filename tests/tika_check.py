@@ -22,3 +22,14 @@ for f in ("note.docx", "note.pdf", "scan.pdf"):
     text, meta, mime = extract.tika(f"{d}/{f}")
     print(f, mime, repr(text.strip()[:70]))
     assert "4711 Maple" in " ".join(text.split()), f
+# Without OCR (mail archives, zips, pictures when OCR is off) the settings travel with the file
+assert "4711 Maple" in " ".join(extract.tika(f"{d}/note.pdf", ocr=False)[0].split())
+assert "4711" not in (extract.tika(f"{d}/scan.pdf", ocr=False)[0] or "")
+# A mail archive far over the 50 MB such a file could be by default, and with more text than it takes
+with open(f"{d}/big.mbox", "w") as f:
+    for i in range(3000):
+        f.write(f"From x@y Mon Mar  2 10:00:00 2026\nFrom: p{i}@example.com\nSubject: Note {i}\nDate: Mon, 02 Mar 2026 10:00:00 -0500\n\nMessage number {i}\n" + "about the lease and the roof\n" * 1000 + "\n")
+row = {"path": f"{d}/big.mbox", "ext": ".mbox", "size": extract.os.path.getsize(f"{d}/big.mbox")}
+out = extract._work(row)
+print("big.mbox", row["size"] // 1_000_000, "MB", out["meta"], len(out["text"]))
+assert row["size"] > 80_000_000 and out["meta"]["Messages"] == 3000 and "Message number 1" in out["text"]

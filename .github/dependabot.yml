@@ -3,7 +3,7 @@
 # New versions wait a week first (security fixes don't), so others find the bad ones.
 #
 # Not left to Dependabot: Postgres (its data files belong to a major version, and pgvector's pg16
-# image follows the minor ones), Python and Node majors, TypeScript 6+ and Tika 4 (each needs
+# image follows the minor ones), Python and Node majors, TypeScript 6+ and Tika majors (each needs
 # changes in OneNAS). A pull request for "npm" may also need `node build.mjs` and
 # `scripts/build_addons.py` run and committed, because the add-ons' built files are in the repository.
 version: 2

@@ -60,20 +60,28 @@ class Fake(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
-    def do_PUT(self):
-        raw = self.rfile.read(int(self.headers["Content-Length"]))
+    def do_POST_tika(self):       # Tika 4 with settings for one file: a form with "config" and "file"
+        from email.parser import BytesParser
+        form = BytesParser().parsebytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + self.rfile.read(int(self.headers["Content-Length"])))
+        parts = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True) for p in form.get_payload()}
+        assert json.loads(parts["config"])["tesseract-ocr-parser"]["skipOcr"] is True
+        self.do_PUT(parts["file"])
+
+    def do_PUT(self, raw=None):
+        if raw is None:
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
         if raw[:2] == b"PK":   # like real Tika: the container, then one entry per file inside
             import io, zipfile
             try:
                 with zipfile.ZipFile(io.BytesIO(raw)) as z:
-                    docs = [{"Content-Type": "application/zip", "X-TIKA:content": ""}] + [
-                        {"Content-Type": "text/plain", "X-TIKA:content": z.read(i).decode(errors="ignore")[:2000]}
+                    docs = [{"Content-Type": "application/zip", "tk:content": ""}] + [
+                        {"Content-Type": "text/plain", "tk:content": z.read(i).decode(errors="ignore")[:2000]}
                         for i in z.infolist() if not i.is_dir()]
                 return self._send(docs)
             except zipfile.BadZipFile:
                 pass
         body = "" if raw[:2] == b"\xff\xd8" else raw.decode(errors="ignore")   # JPEGs have no text
-        self._send([{"Content-Type": "text/plain", "X-TIKA:content": body[:2000]}])
+        self._send([{"Content-Type": "text/plain", "tk:content": body[:2000]}])
 
     def do_GET(self):
         if self.path.startswith("/repos/willy9e/onenas/contents/addons/"):     # add-ons, as GitHub serves them
@@ -126,6 +134,8 @@ class Fake(BaseHTTPRequestHandler):
         self._send({})
 
     def do_POST(self):
+        if self.path.startswith("/rmeta/"):
+            return self.do_POST_tika()
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         try:
             body = json.loads(raw or b"{}")

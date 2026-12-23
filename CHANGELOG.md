@@ -5,6 +5,18 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- Documents are read by Tika 4, the current version (support for the one before ends in March 2027).
+  Scans are read much faster when several come in together. It can use a bit more memory while it
+  reads (TIKA_MEMORY in .env is the limit for each of its two readers), and less when it's idle.
+- Mail archives of several gigabytes are read, without running out of memory. Those over 1.5 GB
+  used to fail; press "Retry errors" on the Status page to have them read now.
+
+### Fixed
+- When Tika restarted, during an update for example, files being read at that moment were marked as
+  errors. They now wait and are read when it's back, and the ones already marked are tried again.
+- Several long scans at once could make Tika drop them all.
+
 ## 0.21.2 - 2026-12-22
 
 ### New
