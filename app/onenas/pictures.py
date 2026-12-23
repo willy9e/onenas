@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import threading
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -74,8 +75,20 @@ def download() -> None:
         _get["done"] = before
 
 
-def _session(which: str):
+_used = 0.0
+
+
+def rest() -> None:
+    """Give the models' memory back (a few hundred MB) when no photo was learned or searched for ten minutes."""
     with _lock:
+        if _sessions and time.time() - _used > 600:
+            _sessions.clear()
+
+
+def _session(which: str):
+    global _used
+    with _lock:
+        _used = time.time()
         if which not in _sessions:
             import onnxruntime as ort
             o = ort.SessionOptions()

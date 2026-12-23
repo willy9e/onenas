@@ -174,6 +174,8 @@ def _manifest(d: Path) -> dict[str, Any]:
 
 def load(xid: str, conn=None) -> Addon | None:
     """Load an installed add-on's code into this process (once), make its tables, add its routes."""
+    if xid in RENAMED:                    # an old id, until the web container has moved it over (rename_old)
+        return None
     with _lock:
         if xid in LOADED:
             return LOADED[xid]
@@ -433,7 +435,7 @@ def _tidy_old() -> None:
 
 
 # What an existing NAS already uses, so updating to a OneNAS with add-ons keeps it on screen
-USED = {"rentals": "SELECT 1 FROM properties LIMIT 1", "inventory": "SELECT 1 FROM inventory LIMIT 1"}
+USED = {"rentals": "SELECT 1 FROM properties LIMIT 1", "household": "SELECT 1 FROM inventory LIMIT 1"}
 WITH = {"rentals": ["taxes"]}
 
 
@@ -451,7 +453,7 @@ def adopt(conn) -> None:
             except Exception:
                 pass
     left = []
-    for xid in dict.fromkeys(want):
+    for xid in dict.fromkeys(RENAMED.get(x, x) for x in want):
         try:
             install(conn, xid)
         except Exception as e:
@@ -462,6 +464,23 @@ def adopt(conn) -> None:
     else:
         db.set_state(conn, "addons_pending", None)
         db.set_state(conn, "addons_adopted", "1")
+
+
+# Add-ons that changed their id. A NAS that has one under its old name keeps it, and everything in it, under the new one.
+RENAMED = {"inventory": "household"}          # 0.23.1: it had long been called Household
+
+
+def rename_old(conn) -> None:
+    """At start, before anything is fetched: move add-ons installed under an old id to the new one."""
+    have = dict(installed(conn, max_age=0))
+    old = [x for x in RENAMED if x in have]
+    if not old:
+        return
+    for x in old:
+        was = have.pop(x)
+        have.setdefault(RENAMED[x], {**was, "version": ""})      # no version: its files are fetched under the new name
+        shutil.rmtree(addons_dir() / x, ignore_errors=True)
+    _save_installed(conn, have)
 
 
 def adopt_ai(conn) -> None:
@@ -478,6 +497,7 @@ def adopt_ai(conn) -> None:
 def start(conn) -> None:
     """Web container start: the add-ons that should be here, fetched and loaded."""
     try:
+        rename_old(conn)
         sync(conn)
         if config.env("ONENAS_TESTS") != "1":
             adopt(conn)

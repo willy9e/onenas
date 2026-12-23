@@ -83,7 +83,7 @@ def test_sidebar_summary(tmp_path, monkeypatch):
     assert s["disk"] is None and s["backup"]["state"] == "off" and s["ai_ok"] is True and s["version"]
     with db.connect() as c:
         db.set_state(c, "analytics_volume", json.dumps({"disk": {"total": 10_000, "used": 2_800, "free": 7_200}}))
-        db.set_state(c, "ollama_ok", "0")
+        db.set_state(c, "ai_ok", "0")
     (tmp_path / "out").mkdir(); (tmp_path / "out" / "onenas-2026-12-20_0300.dump").write_text("x")
     s = cl.get("/api/sidebar").json()
     assert s["disk"] == {"used": 2800, "total": 10000} and s["ai_ok"] is False

@@ -45,7 +45,7 @@ import { actions as formActions } from "./form";
 import { actions as checkActions } from "./check";
 import { actions as tipActions } from "./tips";
 import { HEX, applyTheme, refreshAppearance } from "./appearance";
-import { $, $$, $maybe, api, esc, guard, icon, ls, tgt, tgtEl, toast } from "./dom";
+import { $, $$, $maybe, api, copyText, esc, guard, icon, ls, tgt, tgtEl, toast } from "./dom";
 import { itemsHTML, layoutButtons } from "./items";
 import { closePalette, openPalette, paletteKey } from "./palette";
 import { applyTileSize } from "./photos";
@@ -143,10 +143,9 @@ const build = () => ({
   closePv: () => closePreview(),
   // data-v carries the text itself; data-t names the element that holds it (a box or a <pre>)
   copyText: el => {
-    if (el.dataset.v !== undefined) { const v = el.dataset.v; navigator.clipboard.writeText(v).then(() => toast("Copied"), () => prompt("Copy this:", v)); return; }
+    if (el.dataset.v !== undefined) { void copyText(el.dataset.v); return; }
     const t = $maybe("#" + (el.dataset.t ?? "")); if (!t) return;
-    const v = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement ? t.value : t.textContent ?? "";
-    navigator.clipboard?.writeText(v).then(() => toast("Copied"), () => { if (t instanceof HTMLInputElement) t.select(); toast("Press Cmd/Ctrl+C to copy"); });
+    void copyText(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement ? t.value : t.textContent ?? "");
   },
   closeModal: el => el.closest(".modal-bg")?.remove(),
   goto: el => { location.hash = el.dataset.to ?? ""; },

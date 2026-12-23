@@ -5,7 +5,7 @@ import os
 import stat
 from datetime import datetime, timezone
 
-from . import config
+from . import config, tasks
 
 log = logging.getLogger("onenas.scanner")
 
@@ -22,6 +22,7 @@ def walk(root, skip_paths=()):
     locked folders."""
     base = config.DATA_ROOT
     for dirpath, dirnames, filenames in os.walk(root):
+        tasks.beat()                        # a long first scan is still work getting done
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
         if skip_paths:
             rel = os.path.relpath(dirpath, base)

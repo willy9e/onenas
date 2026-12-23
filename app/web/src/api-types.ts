@@ -683,6 +683,10 @@ export interface StorageDisk {
   volumes: string[];
 }
 
+export interface Text {
+  text: string;
+}
+
 export interface StorageVolume {
   path: string;
   fstype: string;
@@ -692,6 +696,9 @@ export interface StorageVolume {
   free: number | null;
   disks: string[];
   removable: boolean;
+  also: string[];
+  main_inside: string;
+  system: string;
   indexed: "main" | "inside" | "added" | "no";
   how: string;
   name: string;
@@ -734,6 +741,7 @@ export interface Storage {
   pools: StoragePool[];
   lvm: string[];
   main: string;
+  unknown: string[];
   drives: DriveChoice[];
   pending: boolean;
   offline: string[];

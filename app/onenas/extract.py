@@ -12,7 +12,7 @@ from typing import Any
 
 import requests
 
-from . import config, formats, raw, tasks
+from . import config, formats, raw, reader, tasks
 
 log = logging.getLogger("onenas.extract")
 
@@ -48,7 +48,7 @@ class TikaDown(RuntimeError):
 
 
 NO_OCR = {"pdf-parser": {"ocr": {"strategy": "NO_OCR"}}, "tesseract-ocr-parser": {"skipOcr": True}}
-WAIT = 90                       # seconds to give a Tika that's restarting
+WAIT = 150                      # seconds to give a Tika that's restarting, or being woken from its rest
 NOISE = {"File Name", "File Modified Date", "File Size", "resourceName"}      # Tika's own temporary copy
 
 
@@ -88,12 +88,15 @@ def tika(path, ocr=True):
     end = time.time() + WAIT
     while True:
         try:
+            reader.used()
             r = _ask_tika(path, ocr)
+            reader.used()
             if r.status_code != 429:            # 429: all its readers are busy
                 break
         except requests.exceptions.Timeout:
             raise RuntimeError("took more than 15 minutes to read")
         except requests.exceptions.ConnectionError as e:
+            reader.want()                       # resting? it's started again, and this file waits for it
             if time.time() > end:
                 raise TikaDown(f"the document reader isn't answering ({type(e).__name__})")
         if time.time() > end + 900:
@@ -247,7 +250,17 @@ def tika_up() -> bool:
     try:
         return requests.get(f"{config.TIKA_URL}/tika", timeout=5).ok
     except requests.RequestException:
+        reader.want()
         return False
+
+
+def retry_failed(conn) -> int:
+    """Files that couldn't be read or filed get three more tries by themselves, after an hour, six hours
+    and a day and a half: most failures pass (a busy disk, a reader out of memory, an AI that timed out).
+    Ones that stopped OneNAS itself ("gave up") wait for you."""
+    return conn.execute("""UPDATE items SET status = CASE WHEN error LIKE 'ai:%%' THEN 'extracted' ELSE 'new' END, error = NULL, tries = tries + 1
+                           WHERE status = 'error' AND tries < 3 AND coalesce(error, '') NOT LIKE 'gave up:%%'
+                             AND updated_at < now() - interval '1 hour' * power(6, tries)""").rowcount
 
 
 def retry_unread(conn) -> int:
@@ -256,18 +269,67 @@ def retry_unread(conn) -> int:
                            (error LIKE 'extract: HTTPConnectionPool(%%' OR error LIKE 'extract: (''Connection aborted%%')""").rowcount
 
 
+# A file that takes the worker down with it (more memory than OneNAS may use, a crash in a reader) would
+# do so again after every restart. So the files being read are written down first. Found there at the next
+# start, they're suspects, read again one at a time; the one that stops OneNAS a second time is given up on.
+_suspects: list[int] = []
+GAVE_UP = "gave up: OneNAS stopped twice while reading this file. It may need more memory than OneNAS may use (WORKER_MEMORY in .env)."
+
+
+def _ids(raw) -> list[int]:
+    try:
+        return [int(x) for x in json.loads(raw or "[]")]
+    except (ValueError, TypeError):
+        return []
+
+
+def after_a_stop(conn) -> None:
+    """At the worker's start: what was it reading when it stopped?"""
+    from . import db
+    now, sus = _ids(db.get_state(conn, "reading_now")), _ids(db.get_state(conn, "reading_suspects"))
+    if len(now) == 1 and now[0] in sus:
+        conn.execute("UPDATE items SET status = 'error', error = %s, updated_at = now() WHERE id = %s AND status = 'new'", (GAVE_UP, now[0]))
+        log.warning("gave up on file %s: OneNAS stopped twice while reading it", now[0])
+        sus.remove(now[0])
+    elif now:
+        sus = sorted(set(sus) | set(now))
+    _suspects[:] = sus
+    if now or sus:
+        db.set_state(conn, "reading_suspects", json.dumps(sus))
+        db.set_state(conn, "reading_now", "[]")
+
+
 def process_batch(conn, limit=None):
     """Extract a batch of files, EXTRACT_WORKERS at a time. Database writes stay on this thread."""
+    from . import db
     workers = config.EXTRACT_WORKERS
     if _waiting and tika_up():
         _waiting.clear()
-    rows = conn.execute(
-        "SELECT id, path, size, ext FROM items WHERE status = 'new' AND NOT id = ANY(%s) "
-        "ORDER BY mtime DESC NULLS LAST LIMIT %s",
-        (list(_waiting), limit or workers * 5),
-    ).fetchall()
+    rows = []
+    if _suspects:
+        rows = conn.execute("SELECT id, path, size, ext FROM items WHERE status = 'new' AND id = ANY(%s) AND NOT id = ANY(%s) LIMIT 1", (_suspects, list(_waiting))).fetchall()
+        if not rows and not (set(_suspects) & _waiting):
+            _suspects.clear()
+            db.set_state(conn, "reading_suspects", "[]")
+    if not rows:
+        rows = conn.execute(
+            "SELECT id, path, size, ext FROM items WHERE status = 'new' AND NOT id = ANY(%s) AND NOT id = ANY(%s) "
+            "ORDER BY mtime DESC NULLS LAST LIMIT %s",
+            (list(_waiting), _suspects, limit or workers * 5),
+        ).fetchall()
     if not rows:
         return 0
+    db.set_state(conn, "reading_now", json.dumps([r["id"] for r in rows]))
+    try:
+        return _batch(conn, rows, workers)
+    finally:
+        try:
+            db.set_state(conn, "reading_now", "[]")
+        except Exception:
+            pass
+
+
+def _batch(conn, rows, workers) -> int:
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(_work, row): row for row in rows}
         for fut in as_completed(futures):

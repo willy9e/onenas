@@ -5,6 +5,40 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **Drives & folders left out volumes on LVM**, which is how UGREEN, Synology and QNAP build theirs: on a
+  UGREEN with four pools only one showed, and it was called "not indexed" though the main folder was in it.
+  The drive health service now reads the NAS's own device list, and a mounted volume is listed even when
+  its drives can't be worked out (System check then says so).
+- **Copy link and the other copy buttons did nothing over plain http**, which is how most people open
+  OneNAS at home: browsers only offer their clipboard on https. They work everywhere now.
+- **The Map opens quickly again with many photos**: the files with a place are found through an index and
+  kept ready between visits (with 50,000 pins, 0.9 s became 0.1 s on the server), and pins are put on the map
+  in one go instead of one by one, which froze the page.
+- A file whose AI add-on couldn't be downloaded waited forever; after half an hour the rules read it.
+
+### New
+- **System volumes are set apart** in Drives & folders (boot and firmware partitions, read-only images,
+  the NAS's system pool, on UGREEN, Synology, QNAP, Asustor, TerraMaster, TrueNAS, Unraid, OpenMediaVault
+  and others): they show only under Advanced, with a warning. **Copy details** gives the text for a bug
+  report when a volume is missing or looks wrong.
+- **OneNAS looks after itself more**: container logs are capped at 30 MB each; the pages, worker, inbox
+  and document reader have health checks, and the updater restarts one that hangs (System check → Restarts);
+  failed files are tried again after an hour, six hours and a day and a half; a file that stops the worker
+  twice is given up on instead of doing so after every restart; and each part has a memory ceiling
+  (`WEB_MEMORY`, `WORKER_MEMORY`, `INTAKE_MEMORY`).
+- **Less memory and less idle work**: the document reader stops while there's nothing to read and starts
+  when a file needs it (`READER_RESTS=false` to keep it running); the photo-search, face and
+  search-by-meaning models leave memory after ten idle minutes; background loops slow to every two
+  minutes when there's nothing to do and wake when you change something; the worker no longer writes to
+  the database on every idle pass.
+- Pangolin says to check the ID and secret when it hasn't connected after two minutes.
+
+### Changed
+- The Household add-on's id is `household` (it was `inventory`). A NAS that has it is moved over at its
+  next start; its data, pages and links stay as they are.
+- When a volume is added, its folder name is suggested from its place (`Volume1`) instead of a generic label.
+
 ## 0.23.0 - 2026-12-22
 
 ### New

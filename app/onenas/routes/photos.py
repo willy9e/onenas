@@ -1,4 +1,5 @@
 """Photos and videos from Immich, and the map."""
+import json
 import logging
 import os
 from typing import Any
@@ -6,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from .. import accounts, extract, media_ai, thumbs
+from .. import accounts, extract, media_text, thumbs
 from ..connectors import immich
 from .common import conn
 
@@ -57,37 +58,56 @@ def _coord(v, lim):
     return round(f, 6) if -lim <= f <= lim else None
 
 
+_immich_json: tuple[int, str] = (0, "[]")
+
+
 @router.get("/api/map/points")
 def map_points():
     """Geotagged things: Immich photos/videos, plus NAS files whose metadata has GPS
     (files in your photo folders are left to Immich so they don't show twice)."""
-    out: dict[str, Any] = {"immich": [], "files": [], "immich_error": None}
+    global _immich_json
+    from .. import memo, sensitive
+    hide = bool(sensitive.hiding())
+    marks, error = "[]", None
     if immich.enabled():
         try:
-            out["immich"] = immich.map_markers()
-            from .. import sensitive
-            if sensitive.hiding():
+            got = immich.map_markers()
+            if hide:
                 with conn() as c:
                     bad = {r["asset_id"] for r in c.execute("SELECT asset_id FROM immich_sensitive WHERE sensitive")}
-                out["immich"] = [m for m in out["immich"] if m["id"] not in bad]
+                marks = json.dumps([m for m in got if m["id"] not in bad], separators=(",", ":"))
+            else:                                   # the same list for ten minutes: written out once
+                if _immich_json[0] != id(got):
+                    _immich_json = (id(got), json.dumps(got, separators=(",", ":")))
+                marks = _immich_json[1]
         except Exception as e:
-            out["immich_error"] = f"Couldn't get map data from Immich ({type(e).__name__})"
+            error = f"Couldn't get map data from Immich ({type(e).__name__})"
     with conn() as c:
-        from .. import sensitive
-        rows = c.execute("SELECT id, name, kind, path, meta->>'geo:lat' AS lat, meta->>'geo:long' AS lon, meta->'track' AS track "
-                         "FROM items WHERE meta ? 'geo:lat' AND meta ? 'geo:long'" + sensitive.sql() + " LIMIT 50000").fetchall()
+        # Worked out once and kept until files change (or five minutes after), already written out: with
+        # tens of thousands of photos, finding them and writing them out is the slow part of opening the Map
+        files, text = memo.get(c, ("map", hide, immich.enabled(), sensitive.sql()), lambda: _map_files(c), stale=300)
+    if not accounts.is_owner():                     # an account with its own folders sees only what's in them
+        text = json.dumps([{k: v for k, v in f.items() if k != "path"} for f in accounts.visible(files)], separators=(",", ":"))
+    return Response(f'{{"immich": {marks}, "files": {text}, "immich_error": {json.dumps(error)}}}', media_type="application/json")
+
+
+def _map_files(c) -> tuple[list[dict[str, Any]], str]:
+    from .. import sensitive
+    rows = c.execute("SELECT id, name, kind, path, meta->>'geo:lat' AS lat, meta->>'geo:long' AS lon, CASE WHEN kind = 'track' THEN meta->'track' END AS track "
+                     "FROM items WHERE meta ? 'geo:lat' AND meta ? 'geo:long'" + sensitive.sql() + " LIMIT 50000").fetchall()
     skip_photos = immich.enabled()
+    files = []
     for r in rows:
         lat, lon = _coord(r["lat"], 90), _coord(r["lon"], 180)
         if lat is None or lon is None or (lat == 0 and lon == 0):
             continue
         if skip_photos and r["kind"] in ("image", "video") and extract.in_photo_folder(r["path"]):
             continue
-        f = {"id": r["id"], "lat": lat, "lon": lon, "name": r["name"], "kind": r["kind"], "folder": os.path.dirname(r["path"])}
+        f = {"id": r["id"], "lat": lat, "lon": lon, "name": r["name"], "kind": r["kind"], "folder": os.path.dirname(r["path"]), "path": r["path"]}
         if isinstance(r.get("track"), list) and len(r["track"]) > 1:
             f["track"] = r["track"]
-        out["files"].append(f)
-    return out
+        files.append(f)
+    return files, json.dumps([{k: v for k, v in f.items() if k != "path"} for f in files], separators=(",", ":"))
 
 
 # ---------------------------------------------------------------- photos (Immich)
@@ -101,7 +121,7 @@ def photos(q: str = "", kind: str = ""):
         return {"enabled": False, "results": []}
     try:
         with conn() as c:
-            caps = media_ai.caption_search(c, q) if kind != "videos" else []
+            caps = media_text.caption_search(c, q) if kind != "videos" else []
         smart = immich.smart_search(q, kind=_kind(kind))
         seen = {p["id"] for p in caps}
         from .. import sensitive

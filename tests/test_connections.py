@@ -96,7 +96,7 @@ def test_calendar_feed_and_home_assistant(nas):
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="needs ffmpeg")
 def test_transcripts(nas):
-    from onenas import config, extract, media_ai, scanner
+    from onenas import config, extract, media_text, scanner
     d = "/tmp/nas2/Conn"
     subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=300:duration=3", "-y", f"{d}/voice memo.m4a"], check=True)
     subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=500:duration=3", "-metadata", "artist=Band",
@@ -109,25 +109,25 @@ def test_transcripts(nas):
     assert t["ok"] is True and HOOKS[-1][0] == "/v1/audio/transcriptions" and HOOKS[-1][1]["Authorization"] == "Bearer sk-1"
     assert cl.post("/api/transcribe/test", json={"url": "http://127.0.0.1:9/v1"}).json()["ok"] is False
     config.TRANSCRIBE_URL, config.TRANSCRIBE_SCOPE, config.TRANSCRIBE_KEY = "http://127.0.0.1:8777/v1", "audio", ""
-    while media_ai.transcribe_next(nas):
+    while media_text.transcribe_next(nas):
         pass
     rows = {r["name"]: r for r in nas.execute("SELECT name, transcript_state, status, text_content FROM items WHERE path LIKE 'Conn/%'")}
     memo = rows["voice memo.m4a"]
     assert memo["transcript_state"] == "done" and memo["status"] == "extracted" and "tenant called about a leak" in memo["text_content"]
     assert rows["song.mp3"]["transcript_state"] == "skipped"                     # music isn't transcribed
-    assert media_ai._endpoint("http://x:8000") == "http://x:8000/v1/audio/transcriptions"
-    assert media_ai._endpoint("http://x/v1/") == "http://x/v1/audio/transcriptions"
+    assert media_text._endpoint("http://x:8000") == "http://x:8000/v1/audio/transcriptions"
+    assert media_text._endpoint("http://x/v1/") == "http://x/v1/audio/transcriptions"
 
 
 def test_photo_descriptions(nas):
     from conftest import add_addons
-    from onenas import config, media_ai
+    from onenas import config, media_text
     add_addons(("ai",))
     config.PHOTO_CAPTIONS = True
-    assert media_ai.captions_next(nas) == 1                                    # the photo (videos are skipped)
+    assert media_text.captions_next(nas) == 1                                    # the photo (videos are skipped)
     caps = {r["asset_id"]: r["caption"] for r in nas.execute("SELECT asset_id, caption FROM photo_captions")}
     assert caps[PIC].startswith("Home Depot receipt")
-    assert media_ai.captions_next(nas) == 0                                    # nothing left
+    assert media_text.captions_next(nas) == 0                                    # nothing left
     cl = _client()
     r = cl.get("/api/photos", params={"q": "receipt plumbing"}).json()["results"]
     assert r[0]["id"] == PIC and "Home Depot" in r[0]["caption"]

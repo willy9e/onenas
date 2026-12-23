@@ -71,6 +71,7 @@ _started = False
 # ---------------------------------------------------------------- what a job calls
 @contextmanager
 def running(key: str, detail: str = "") -> Iterator[None]:
+    beat()
     before = getattr(_local, "key", None)
     _local.key = key
     with _lock:
@@ -83,8 +84,65 @@ def running(key: str, detail: str = "") -> Iterator[None]:
             _now.pop(key, None)
 
 
+_beat = 0.0
+
+
+def beat() -> None:
+    """Still getting through the work: what the container's health check looks at (alive.py)."""
+    global _beat
+    if time.time() - _beat < 15:
+        return
+    _beat = time.time()
+    try:
+        from . import alive
+        with open(alive.FILE, "w"):
+            pass
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- quiet when there's nothing to do
+_woke = 0.0
+
+
+def wake() -> None:
+    """Something was changed in the page: the background loops look again now instead of at their next
+    slow turn. At most one note every ten seconds."""
+    global _woke
+    if time.time() - _woke < 10:
+        return
+    _woke = time.time()
+    try:
+        with db.connect() as c:
+            db.set_state(c, "wake", str(int(_woke)))
+    except Exception:
+        pass
+
+
+def idle_wait(conn, short: float, quiet_passes: int, most: float = 120.0) -> None:
+    """Sleep between passes that found nothing: `short` at first, and after a few quiet passes up to
+    `most`, looking every ten seconds only at whether anything was asked for or changed."""
+    beat()
+    if quiet_passes < 5:
+        time.sleep(short)
+        return
+    was = db.get_state(conn, "wake")
+    end = time.time() + most
+    while time.time() < end:
+        time.sleep(10)
+        beat()
+        r = {x["key"]: x["value"] for x in conn.execute("SELECT key, value FROM state WHERE key IN ('wake', 'scan_requested', 'analytics_requested', 'mail_requested')")}
+        if r.get("wake") != was or "1" in (r.get("scan_requested"), r.get("analytics_requested"), r.get("mail_requested")):
+            return
+
+
+RESTS: list[Callable[[], Any]] = []       # called every minute in each process: give back memory nobody's using
+OFTEN: list[Callable[[], Any]] = []       # called every 15 seconds
+
+
 def note(detail: str) -> None:
     """The file the job on this thread is at."""
+    beat()
     key = getattr(_local, "key", None)
     if key:
         with _lock:
@@ -261,10 +319,24 @@ def start(process: str) -> None:
         pass
 
     def loop() -> None:
-        cpu, at, wrote, had, pruned, checked = _cpu_seconds(), time.time(), 0.0, True, 0.0, 0.0
+        cpu, at, wrote, had, pruned, checked, rested = _cpu_seconds(), time.time(), 0.0, True, 0.0, 0.0, time.time()
         while True:
             time.sleep(5)
             try:
+                if OFTEN and int(time.time() / 5) % 3 == 0:
+                    for often in OFTEN:
+                        try:
+                            often()
+                        except Exception as e:
+                            log.info("%s: %s", getattr(often, "__name__", "often"), e)
+                if time.time() - rested >= 60:
+                    rested = time.time()
+                    from . import faces, meaning, pictures
+                    for rest in (meaning.rest, pictures.rest, faces.rest, *RESTS):
+                        try:
+                            rest()
+                        except Exception as e:
+                            log.info("rest: %s", e)
                 if time.time() - checked >= 10:
                     checked = time.time()
                     with db.connect() as c:
@@ -370,9 +442,9 @@ def _usage(boxes: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _waiting(conn) -> dict[str, int]:
     """How many files each job still has ahead of it: the same conditions the jobs pick their work by."""
-    from . import faces, media_ai, photo_text, sensitive, similar, thumbs
+    from . import faces, media_text, photo_text, sensitive, similar, thumbs
     on = {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": config.SENSITIVE_CHECK,
-          "transcribe": media_ai.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0}
+          "transcribe": media_text.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0}
     from . import library, pictures
     more = {"library": library.left(conn) if config.LIBRARY_MENU else 0}
     if config.PICTURE_SEARCH and pictures.ready():
@@ -394,7 +466,7 @@ def _waiting(conn) -> dict[str, int]:
                                 AND coalesce(verified_at, added_at, '2000-01-01') < now() - make_interval(days => %s)) AS verify,
                count(*) FILTER (WHERE status = 'error') AS errors
         FROM items""", (list(similar.EXTS), list(photo_text.EXTS), photo_text.MAX_BYTES, list(sensitive.IMAGE_EXTS + sensitive.VIDEO_EXTS),
-                        sensitive.MAX_BYTES, media_ai.kinds(), thumbs.thumb_exts(), lo if top is not None else 2**62, int(top or 0),
+                        sensitive.MAX_BYTES, media_text.kinds(), thumbs.thumb_exts(), lo if top is not None else 2**62, int(top or 0),
                         max(1, config.INTEGRITY_DAYS))).fetchone()
     return {**{k: int(v) for k, v in r.items() if on.get(k, True)}, **more}
 
@@ -426,7 +498,7 @@ def all_tasks():
         procs = _processes(c)
         jobs = {j["key"]: j for j in _jobs(c, procs)}
         left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=10)
-        ai_down = db.get_state(c, "ollama_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
+        ai_down = db.get_state(c, "ai_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
         ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
         from . import changes
         on_hold = changes.held(c)
@@ -548,8 +620,8 @@ def _faces_on() -> bool:
 
 
 def _transcribe_on() -> bool:
-    from . import media_ai
-    return media_ai.transcribe_enabled()
+    from . import media_text
+    return media_text.transcribe_enabled()
 
 
 def _captions_on() -> bool:

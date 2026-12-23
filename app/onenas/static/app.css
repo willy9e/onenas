@@ -659,7 +659,7 @@ pre.yaml{font:11.5px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);borde
 /* Printing (Family records' summary, and any page) */
 .onlyprint { display: none; }
 @media print {
-  .side, .top, .topbar, .pv, .noprint, .toast, #toast { display: none !important; }
+  .side, .top, .pv, .noprint, .toast, #toast { display: none !important; }
   .onlyprint { display: block !important; }
   body, .main, .content { background: #fff !important; color: #000 !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; border: 0 !important; }
   .card { border: 1px solid #ccc !important; box-shadow: none !important; break-inside: avoid; }

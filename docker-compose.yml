@@ -3,10 +3,16 @@ name: ${COMPOSE_PROJECT_NAME:-onenas}
 
 # SYSTEM_DATE (.env, set by the updater): changes when the system tools inside the images (ffmpeg,
 # LibreOffice, Ghostscript…) should be fetched again, about once a month. See updater/updater.sh.
+# Each container keeps at most 30 MB of its own log (three files of 10), so logs can't fill the disk.
+x-logs: &logs
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
 services:
   db:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
+    logging: *logs
     # Tuned for a home NAS: more memory for the busiest tables, no JIT (it slows OneNAS's short
     # queries down), and costs that suit SSDs and NAS drives with a cache.
     command: ["postgres", "-c", "shared_buffers=${DB_MEMORY:-256MB}", "-c", "effective_cache_size=1GB",
@@ -32,6 +38,7 @@ services:
     # runs the same, tested Tika; raise it on purpose (CI checks the tag exists).
     image: apache/tika:4.3.0-1-full
     restart: unless-stopped
+    logging: *logs
     command: ["-c", "/tika-config.json"]
     # Up to two files at a time, each read by a process of its own that goes away when there's nothing
     # to read, so one bad file can't take the rest down. TIKA_MEMORY (.env) is the most each may use:
@@ -46,11 +53,20 @@ services:
       TIKA_CONFIG: "1"
     volumes:
       - ${APPDATA}/${ONENAS_FOLDER:-onenas}/tika/tika-config.json:/tika-config.json:ro
+    # Answers on its port, or the updater restarts it (it also stops it while there's nothing to read, and
+    # starts it again when there is: READER_RESTS in .env)
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9998/tika || curl -sf -o /dev/null http://127.0.0.1:9998/tika || bash -c 'exec 3<>/dev/tcp/127.0.0.1/9998'"]
+      interval: 1m
+      timeout: 20s
+      retries: 5
+      start_period: 2m
 
   worker:
     build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     command: ["python", "-m", "onenas.worker"]
     restart: unless-stopped
+    logging: *logs
     # Root by default so every file can be read. Set PUID/PGID in .env to run as the share's owner.
     user: "${PUID:-0}:${PGID:-0}"
     env_file: .env
@@ -74,10 +90,20 @@ services:
     depends_on:
       db: { condition: service_healthy }
       tika: { condition: service_started }
+    # The most memory it may take (a file that needs more fails by itself instead of taking the NAS down),
+    # and a check that it's still getting through its work: one that stops is restarted by the updater.
+    mem_limit: ${WORKER_MEMORY:-3g}
+    healthcheck:
+      test: ["CMD", "python", "-m", "onenas.alive"]
+      interval: 2m
+      timeout: 20s
+      retries: 3
+      start_period: 5m
 
   web:
     build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     restart: unless-stopped
+    logging: *logs
     user: "${PUID:-0}:${PGID:-0}"
     env_file: .env
     environment:
@@ -106,6 +132,13 @@ services:
       - "${ONENAS_BIND:-0.0.0.0}:${ONENAS_PORT:-8484}:8080"
     depends_on:
       db: { condition: service_healthy }
+    mem_limit: ${WEB_MEMORY:-2g}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/api/health', timeout=8)"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 2m
 
   intake:
     # Inbox folder, email import and searchable PDFs. The only background process that writes
@@ -114,6 +147,7 @@ services:
     build: { context: ./app, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     command: ["python", "-m", "onenas.intake"]
     restart: unless-stopped
+    logging: *logs
     user: "${PUID:-0}:${PGID:-0}"
     env_file: .env
     environment:
@@ -123,12 +157,20 @@ services:
       - ${NAS_ROOT}:/data
     depends_on:
       db: { condition: service_healthy }
+    mem_limit: ${INTAKE_MEMORY:-2g}
+    healthcheck:
+      test: ["CMD", "python", "-m", "onenas.alive"]
+      interval: 2m
+      timeout: 20s
+      retries: 3
+      start_period: 5m
 
   updater:
     # Installs updates you approve in Settings > Updates. It has the Docker socket so it can
     # rebuild the web and worker containers; it only acts on requests from the web UI.
     build: { context: ./updater, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     restart: unless-stopped
+    logging: *logs
     environment:
       # Where updates may come from (the web page can't change this)
       UPDATE_REPO: ${UPDATE_REPO:-willy9e/onenas}
@@ -146,6 +188,7 @@ services:
     # DRIVE_HEALTH=off in .env turns it off.
     build: { context: ./health, args: { SYSTEM: "${SYSTEM_DATE:-0}" } }
     restart: unless-stopped
+    logging: *logs
     privileged: true
     # Sees the NAS's own process list only to read what's mounted where (/proc/1/mountinfo), for
     # Settings → Drives & folders and the pools on Status.
@@ -163,6 +206,7 @@ services:
     image: pgvector/pgvector:pg16
     entrypoint: ["sh", "/backup.sh"]
     restart: unless-stopped
+    logging: *logs
     environment:
       PGHOST: db
       PGUSER: ${DB_USER:-onenas}

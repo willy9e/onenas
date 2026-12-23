@@ -149,7 +149,7 @@ read-only access to your files), `intake` (inbox, email, searchable PDFs, cloud 
   auto-filing (off unless you turn it on), duplicates you choose to set aside (they go to
   `_to_delete`), and searchable-PDF conversion (the original goes to `_originals`). All moves can
   be undone from History.
-- **Photos** in your photo folders (Settings → AI) are left to Immich and never sent to the AI.
+- **Photos** in your photo folders (Settings → General) are left to Immich and never sent to the AI.
 
 ## Updates
 
@@ -251,7 +251,7 @@ OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add
 | Taxes | Each year's tax documents in one list and one zip for your accountant, with what came last year but not yet this year (and each rental's year, with Rentals). |
 | AI | A written summary of each file, better details and filing, hard scans read, Immich photos described, and **Ask**. Runs on this NAS with one click, or with Ollama on another computer. See [Recognizing and reading](#recognizing-and-reading-with-and-without-ai). |
 | Remote access | OneNAS away from home without opening ports: Tailscale, Cloudflare Tunnel or Pangolin, set up from its page. See [Away from home](#away-from-home). |
-| Household | **Inventory**: what you own, with receipts, photos and serial numbers, and a claim pack to download. **Upkeep**: the jobs that come round again (furnace filter, gutters, smoke alarms…), how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up. (Its id is still `inventory`.) |
+| Household | **Inventory**: what you own, with receipts, photos and serial numbers, and a claim pack to download. **Upkeep**: the jobs that come round again (furnace filter, gutters, smoke alarms…), how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up. |
 | Vehicles | Each car's registration, insurance and inspection dates, a service log (fill it from receipts that mention the car), mileage, spending by year, and reminders by miles or months. |
 | Subscriptions | Recurring charges found in receipts and bills (and bank exports, with Rentals): cost per month and year, next charge, price rises, what you mean to cancel, and free trials ending. |
 | Small business | Clients and the invoices you send (paid, unpaid, overdue), business mileage, expenses from the folders or tag you choose sorted by Schedule C line, and a spreadsheet for the year. |
@@ -314,6 +314,20 @@ up totals by themselves don't here. For a PDF without boxes, use Edit pages → 
 - **What it's built from** (Python packages, Tika, base images): fixed versions, raised through pull
   requests from Dependabot (`.github/dependabot.yml`) that CI tests, and shipped in OneNAS's releases.
 
+## Looking after itself
+
+- **Logs can't fill the disk**: each container keeps at most 30 MB of its own log.
+- **What hangs is restarted**: the pages, the worker, the inbox and the document reader each have a health
+  check; the updater restarts one that stops answering (at most once in half an hour), and System check
+  shows what was restarted this week.
+- **Failed files are tried again** by themselves after an hour, six hours and a day and a half. A file
+  that stops the worker twice is given up on, with the reason, so it can't do so after every restart.
+- **Each part has a memory ceiling**, so one huge file fails by itself instead of taking the NAS down.
+- **The document reader rests** when there's nothing to read, and starts again when a file needs it; the
+  models for photo search, faces and search by meaning leave memory after ten idle minutes.
+- **Quiet when idle**: after a few passes with nothing to do, the background loops look for work every
+  two minutes instead of every twenty seconds, and at once when you change something.
+
 ## If something doesn't work
 
 Status → **Check everything** tries each part of OneNAS and says what to do about what fails.
@@ -371,6 +385,13 @@ then appears in Browse as a folder of its own at the top, and moves between it a
 like any other. Applying that restarts OneNAS's containers once: the updater writes
 `state/drives.compose.yml`, which `COMPOSE_FILE` in `.env` adds to every `docker compose` in
 OneNAS's folder. A drive that's unplugged keeps its files in the index until it's back.
+
+The NAS's own system volumes (its boot and firmware partitions, read-only images, the system pool) are
+kept out of the list, under **Advanced**: indexing one fills search with system files, and changing them
+can stop the NAS from starting. When the main folder is inside a volume you add (on a UGREEN, `/home` is
+part of a volume), that part is left out so nothing is indexed twice. If a volume is missing or looks
+wrong on your NAS, **Copy details** gives the text to put in an issue (mount points, device names and
+sizes; no file names): each such report becomes a test in `tests/nas`.
 
 The same page takes **folders to leave out**, from the top of the main folder or a drive
 (`Downloads`, `Backups/Old laptop`). Their files drop out of search and Browse at the next scan;
@@ -497,7 +518,8 @@ five wrong passwords from anyone lock out everyone who comes in that way.
 Almost everything is in Settings. The `.env` file (see [.env.example](.env.example)) holds the
 paths, port, database password and time zone. Useful extras: `EXCLUDE_PATTERNS` (names to skip
 anywhere), `EXTRACT_WORKERS` (files read at once), and `MAX_EXTRACT_MB` (skip reading files
-larger than this).
+larger than this). `WEB_MEMORY`, `WORKER_MEMORY` and `INTAKE_MEMORY` (2g, 3g, 2g) are the most memory each
+part may take, and `READER_RESTS=false` keeps the document reader running all the time.
 
 ## Development
 

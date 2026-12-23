@@ -1,0 +1,470 @@
+{
+ "blockdevices": [
+  {
+   "name": "loop0",
+   "kname": "loop0",
+   "path": "/dev/loop0",
+   "type": "loop",
+   "size": 791000000,
+   "fstype": "squashfs",
+   "maj:min": "7:0"
+  },
+  {
+   "name": "loop1",
+   "kname": "loop1",
+   "path": "/dev/loop1",
+   "type": "loop",
+   "size": 89000000,
+   "fstype": "squashfs",
+   "maj:min": "7:1"
+  },
+  {
+   "name": "loop2",
+   "kname": "loop2",
+   "path": "/dev/loop2",
+   "type": "loop",
+   "size": 168000000,
+   "fstype": "squashfs",
+   "maj:min": "7:2"
+  },
+  {
+   "name": "loop3",
+   "kname": "loop3",
+   "path": "/dev/loop3",
+   "type": "loop",
+   "size": 384000000,
+   "fstype": "squashfs",
+   "maj:min": "7:3"
+  },
+  {
+   "name": "loop4",
+   "kname": "loop4",
+   "path": "/dev/loop4",
+   "type": "loop",
+   "size": 4096,
+   "fstype": "squashfs",
+   "maj:min": "7:4"
+  },
+  {
+   "name": "sda",
+   "kname": "sda",
+   "path": "/dev/sda",
+   "type": "disk",
+   "size": 1000190509056,
+   "model": "",
+   "serial": "SSDA",
+   "rota": false,
+   "tran": "sata",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "sda1",
+     "kname": "sda1",
+     "path": "/dev/sda1",
+     "type": "part",
+     "size": 16428249907,
+     "maj:min": "8:1",
+     "rm": false
+    },
+    {
+     "name": "sda2",
+     "kname": "sda2",
+     "path": "/dev/sda2",
+     "type": "part",
+     "size": 983869633331,
+     "maj:min": "8:1",
+     "rm": false,
+     "fstype": "linux_raid_member",
+     "label": "UGREEN-DATA-x86_64-10885D",
+     "children": [
+      {
+       "name": "md3",
+       "kname": "md3",
+       "path": "/dev/md3",
+       "type": "raid1",
+       "size": 983654884966,
+       "maj:min": "9:3",
+       "rm": false,
+       "children": [
+        {
+         "name": "ug_ADD62F_1795653059_pool3-volume1",
+         "kname": "dm-2",
+         "path": "/dev/mapper/ug_ADD62F_1795653059_pool3-volume1",
+         "type": "lvm",
+         "size": 983654884966,
+         "fstype": "ext4",
+         "label": "pool3",
+         "maj:min": "253:2",
+         "rm": false
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sdb",
+   "kname": "sdb",
+   "path": "/dev/sdb",
+   "type": "disk",
+   "size": 1024242325913,
+   "model": "",
+   "serial": "SSDB",
+   "rota": false,
+   "tran": "sata",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "sdb1",
+     "kname": "sdb1",
+     "path": "/dev/sdb1",
+     "type": "part",
+     "size": 16428249907,
+     "maj:min": "8:1",
+     "rm": false
+    },
+    {
+     "name": "sdb2",
+     "kname": "sdb2",
+     "path": "/dev/sdb2",
+     "type": "part",
+     "size": 1007814076006,
+     "maj:min": "8:1",
+     "rm": false,
+     "fstype": "linux_raid_member",
+     "label": "UGREEN-DATA-x86_64-10885D",
+     "children": [
+      {
+       "name": "md2",
+       "kname": "md2",
+       "path": "/dev/md2",
+       "type": "raid1",
+       "size": 1007706701824,
+       "maj:min": "9:2",
+       "rm": false,
+       "children": [
+        {
+         "name": "ug_ADD62F_1794616577_pool1-volume1",
+         "kname": "dm-1",
+         "path": "/dev/mapper/ug_ADD62F_1794616577_pool1-volume1",
+         "type": "lvm",
+         "size": 1007706701824,
+         "fstype": "ext4",
+         "label": "pool1",
+         "maj:min": "253:1",
+         "rm": false
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sdc",
+   "kname": "sdc",
+   "path": "/dev/sdc",
+   "type": "disk",
+   "size": 9999757606912,
+   "model": "",
+   "serial": "SSDC",
+   "rota": true,
+   "tran": "sata",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "sdc1",
+     "kname": "sdc1",
+     "path": "/dev/sdc1",
+     "type": "part",
+     "size": 16428249907,
+     "maj:min": "8:1",
+     "rm": false
+    },
+    {
+     "name": "sdc2",
+     "kname": "sdc2",
+     "path": "/dev/sdc2",
+     "type": "part",
+     "size": 9982577737728,
+     "maj:min": "8:1",
+     "rm": false,
+     "fstype": "linux_raid_member",
+     "label": "UGREEN-DATA-x86_64-10885D",
+     "children": [
+      {
+       "name": "md1",
+       "kname": "md1",
+       "path": "/dev/md1",
+       "type": "raid1",
+       "size": 9982577737728,
+       "maj:min": "9:1",
+       "rm": false,
+       "children": [
+        {
+         "name": "ug_ADD62F_1793681206_pool2-volume1",
+         "kname": "dm-0",
+         "path": "/dev/mapper/ug_ADD62F_1793681206_pool2-volume1",
+         "type": "lvm",
+         "size": 9982577737728,
+         "fstype": "btrfs",
+         "label": "pool2",
+         "maj:min": "253:0",
+         "rm": false
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sdd",
+   "kname": "sdd",
+   "path": "/dev/sdd",
+   "type": "disk",
+   "size": 4000762036224,
+   "model": "",
+   "serial": "SSDD",
+   "rota": true,
+   "tran": "usb",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "sdd1",
+     "kname": "sdd1",
+     "path": "/dev/sdd1",
+     "type": "part",
+     "size": 4000762036224,
+     "maj:min": "8:49",
+     "rm": false,
+     "fstype": "exfat",
+     "label": "4TB"
+    }
+   ]
+  },
+  {
+   "name": "sde",
+   "kname": "sde",
+   "path": "/dev/sde",
+   "type": "disk",
+   "size": 1000190509056,
+   "model": "",
+   "serial": "SSDE",
+   "rota": true,
+   "tran": "usb",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "sde1",
+     "kname": "sde1",
+     "path": "/dev/sde1",
+     "type": "part",
+     "size": 1000190509056,
+     "maj:min": "8:65",
+     "rm": false,
+     "fstype": "exfat",
+     "label": "EX"
+    }
+   ]
+  },
+  {
+   "name": "sdf",
+   "kname": "sdf",
+   "path": "/dev/sdf",
+   "type": "disk",
+   "size": 4000762036224,
+   "model": "",
+   "serial": "SSDF",
+   "rota": true,
+   "tran": "usb",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "sdf1",
+     "kname": "sdf1",
+     "path": "/dev/sdf1",
+     "type": "part",
+     "size": 17179869,
+     "maj:min": "8:1",
+     "rm": false
+    },
+    {
+     "name": "sdf2",
+     "kname": "sdf2",
+     "path": "/dev/sdf2",
+     "type": "part",
+     "size": 4000762036224,
+     "maj:min": "8:82",
+     "rm": false,
+     "fstype": "exfat",
+     "label": "T9"
+    }
+   ]
+  },
+  {
+   "name": "zram0",
+   "kname": "zram0",
+   "path": "/dev/zram0",
+   "type": "disk",
+   "size": 8375186227,
+   "maj:min": "252:0"
+  },
+  {
+   "name": "nvme1n1",
+   "kname": "nvme1n1",
+   "path": "/dev/nvme1n1",
+   "type": "disk",
+   "size": 512067475865,
+   "model": "",
+   "serial": "SNVME1N1",
+   "rota": false,
+   "tran": "nvme",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "nvme1n1p1",
+     "kname": "nvme1n1p1",
+     "path": "/dev/nvme1n1p1",
+     "type": "part",
+     "size": 16428249907,
+     "maj:min": "8:1",
+     "rm": false
+    },
+    {
+     "name": "nvme1n1p2",
+     "kname": "nvme1n1p2",
+     "path": "/dev/nvme1n1p2",
+     "type": "part",
+     "size": 495746600140,
+     "maj:min": "8:1",
+     "rm": false,
+     "fstype": "linux_raid_member",
+     "label": "UGREEN-DATA-x86_64-10885D",
+     "children": [
+      {
+       "name": "md4",
+       "kname": "md4",
+       "path": "/dev/md4",
+       "type": "raid1",
+       "size": 495639225958,
+       "maj:min": "9:4",
+       "rm": false,
+       "children": [
+        {
+         "name": "ug_ADD62F_1796691355_pool4-volume1",
+         "kname": "dm-3",
+         "path": "/dev/mapper/ug_ADD62F_1796691355_pool4-volume1",
+         "type": "lvm",
+         "size": 495639225958,
+         "fstype": "ext4",
+         "label": "pool4",
+         "maj:min": "253:3",
+         "rm": false
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "nvme0n1",
+   "kname": "nvme0n1",
+   "path": "/dev/nvme0n1",
+   "type": "disk",
+   "size": 127990025420,
+   "model": "",
+   "serial": "SNVME0N1",
+   "rota": false,
+   "tran": "nvme",
+   "maj:min": "8:0",
+   "rm": false,
+   "children": [
+    {
+     "name": "nvme0n1p1",
+     "kname": "nvme0n1p1",
+     "path": "/dev/nvme0n1p1",
+     "type": "part",
+     "size": 268435456,
+     "maj:min": "259:4",
+     "rm": false,
+     "fstype": "vfat",
+     "label": "kernel"
+    },
+    {
+     "name": "nvme0n1p2",
+     "kname": "nvme0n1p2",
+     "path": "/dev/nvme0n1p2",
+     "type": "part",
+     "size": 2147483648,
+     "maj:min": "259:5",
+     "rm": false,
+     "fstype": "ext4"
+    },
+    {
+     "name": "nvme0n1p3",
+     "kname": "nvme0n1p3",
+     "path": "/dev/nvme0n1p3",
+     "type": "part",
+     "size": 10737418,
+     "maj:min": "259:6",
+     "rm": false,
+     "fstype": "ext4",
+     "label": "factory"
+    },
+    {
+     "name": "nvme0n1p4",
+     "kname": "nvme0n1p4",
+     "path": "/dev/nvme0n1p4",
+     "type": "part",
+     "size": 2147483648,
+     "maj:min": "8:1",
+     "rm": false,
+     "fstype": "ext4"
+    },
+    {
+     "name": "nvme0n1p5",
+     "kname": "nvme0n1p5",
+     "path": "/dev/nvme0n1p5",
+     "type": "part",
+     "size": 2147483648,
+     "maj:min": "8:1",
+     "rm": false,
+     "fstype": "swap",
+     "label": "ugswap"
+    },
+    {
+     "name": "nvme0n1p6",
+     "kname": "nvme0n1p6",
+     "path": "/dev/nvme0n1p6",
+     "type": "part",
+     "size": 4294967296,
+     "maj:min": "259:9",
+     "rm": false,
+     "fstype": "ext4",
+     "label": "UGREEN-SERVICE"
+    },
+    {
+     "name": "nvme0n1p7",
+     "kname": "nvme0n1p7",
+     "path": "/dev/nvme0n1p7",
+     "type": "part",
+     "size": 117037858816,
+     "maj:min": "259:10",
+     "rm": false,
+     "fstype": "ext4",
+     "label": "USER-DATA"
+    }
+   ]
+  }
+ ]
+}

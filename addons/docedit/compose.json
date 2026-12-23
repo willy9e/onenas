@@ -14,7 +14,14 @@
         "WOPI_ENABLED": "false",
         "GENERATE_FONTS": "false"
       },
-      "mem_limit": "${DOCEDIT_MEMORY:-2g}"
+      "mem_limit": "${DOCEDIT_MEMORY:-2g}",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
     }
   }
 }

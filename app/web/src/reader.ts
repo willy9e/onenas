@@ -1,7 +1,7 @@
 // Reading books here: EPUB (one chapter at a time, in a frame that can't run anything), comics and PDFs
 // (a page at a time). Where you are is saved to your account (library.py).
 import type { ComicBook, EpubBook, PdfInfo } from "./types";
-import { $, api, esc, guard, icon, ls } from "./dom";
+import { $, api, esc, icon, ls } from "./dom";
 
 export const readable = (ext: string | null | undefined) => [".epub", ".cbz", ".pdf"].includes(ext ?? "");
 
@@ -83,4 +83,3 @@ async function pages(id: number, ext: string, title: string, place: string, done
   show(i);
 }
 addEventListener("hashchange", () => { if (R) closeReader(); });
-export const readFile = (id: number, ext: string, title: string) => guard(() => openReader(id, ext, title, "", () => {}));

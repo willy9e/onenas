@@ -1,6 +1,7 @@
 """Household: what you own (with receipts, photos, serial numbers and warranties, for an insurance claim)
 and upkeep (the jobs that come round again). Warranties ending and upkeep due show in Coming up.
-Its id stays "inventory", the name it had before upkeep joined it, so existing NASes keep their data."""
+Until 0.23.1 its id was "inventory", the name it had before upkeep joined it; a NAS that has it under that
+name is moved over at its next start (addons.RENAMED). Its tables and pages keep their names."""
 from pathlib import Path
 
 from onenas.addons import Addon
@@ -8,7 +9,7 @@ from onenas.addons import Addon
 from . import inventory, upkeep
 
 ADDON = Addon(
-    id="inventory",
+    id="household",
     routers=[inventory.router, upkeep.router],
     schema=Path(__file__).with_name("schema.sql"),
     tables=["home_task_log", "home_tasks", "inventory"],

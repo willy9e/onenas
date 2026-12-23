@@ -28,7 +28,7 @@ def test_core_without_addons(bare):
     assert cl.get("/addons/rentals/web.js").status_code == 404
     assert cl.get("/api/deadlines").status_code == 200           # Coming up is the core's
     x = cl.get("/api/addons").json()
-    assert {"rentals", "taxes", "inventory", "vehicles", "recipes"} <= {e["id"] for e in x["addons"]} and not any(e["installed"] for e in x["addons"])
+    assert {"rentals", "taxes", "household", "vehicles", "recipes"} <= {e["id"] for e in x["addons"]} and not any(e["installed"] for e in x["addons"])
     assert x["error"] == "" and x["pending"] == []
     # the settings file still works with no properties table
     from onenas import configbackup, db
@@ -42,11 +42,11 @@ def test_add_use_remove(bare, monkeypatch):
     GH_ADDONS.update(tag=True, tamper="")
     from onenas import config, addons
     addons._catalog = (0.0, [], "")
-    x = cl.post("/api/addons/inventory").json()
-    inv = next(e for e in x["addons"] if e["id"] == "inventory")
+    x = cl.post("/api/addons/household").json()
+    inv = next(e for e in x["addons"] if e["id"] == "household")
     assert inv["installed"] and inv["running"] and inv["problem"] == ""
-    assert [e["id"] for e in cl.get("/api/config").json()["addons"]] == ["inventory"]
-    js = cl.get("/addons/inventory/web.js")
+    assert [e["id"] for e in cl.get("/api/config").json()["addons"]] == ["household"]
+    js = cl.get("/addons/household/web.js")
     assert js.status_code == 200 and "javascript" in js.headers["content-type"] and "OneNAS" in js.text
     # its pages and its dates in Coming up
     soon = (date.today() + timedelta(days=20)).isoformat()
@@ -54,13 +54,13 @@ def test_add_use_remove(bare, monkeypatch):
     due = [d for d in cl.get("/api/deadlines").json() if d.get("inventory_id") == it["id"]]
     assert due and due[0]["link"] == "#/inventory" and due[0]["icon"] == "box" and due[0]["source"] == "inventory"
     # removed: pages off, data kept; added back: there again
-    cl.request("DELETE", "/api/addons/inventory", json={})
-    assert cl.get("/api/inventory").status_code == 404 and not os.path.exists(os.path.join(config.env("ADDONS_DIR"), "inventory"))
+    cl.request("DELETE", "/api/addons/household", json={})
+    assert cl.get("/api/inventory").status_code == 404 and not os.path.exists(os.path.join(config.env("ADDONS_DIR"), "household"))
     assert not [d for d in cl.get("/api/deadlines").json() if d.get("inventory_id")]
-    cl.post("/api/addons/inventory")
+    cl.post("/api/addons/household")
     assert [i["name"] for i in cl.get("/api/inventory").json()["items"]] == ["Dishwasher"]
     # removed with its data: the table goes
-    cl.request("DELETE", "/api/addons/inventory", json={"delete_data": True})
+    cl.request("DELETE", "/api/addons/household", json={"delete_data": True})
     from onenas import db
     with db.connect() as c:
         assert c.execute("SELECT to_regclass('inventory') AS t").fetchone()["t"] is None

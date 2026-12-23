@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
@@ -43,9 +44,21 @@ def available() -> bool:
     return os.path.isfile(os.path.join(MODELS, DETECT)) and os.path.isfile(os.path.join(MODELS, RECOGNIZE))
 
 
-def _load():
+_used = 0.0
+
+
+def rest() -> None:
+    """Give the models' memory back when no face was looked for in ten minutes."""
     global _models
     with _lock:
+        if _models is not None and time.time() - _used > 600:
+            _models = None
+
+
+def _load():
+    global _models, _used
+    with _lock:
+        _used = time.time()
         if _models is None:
             import cv2
             det = cv2.FaceDetectorYN.create(os.path.join(MODELS, DETECT), "", (320, 320), MIN_SCORE, 0.3, 50)

@@ -2,7 +2,7 @@
 // indexes it, folders to leave out, the drives and the RAID arrays and pools they're in. The pools
 // also have a card on Status.
 import type { Actions, DriveChoice, Storage, StoragePool } from "./types";
-import { $, $$, $maybe, api, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
+import { $, $$, $maybe, api, copyText, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { S } from "./state";
 
 const POOL_STATE: Record<string, [string, string]> = { healthy: ["Healthy", ""], checking: ["Checking", "due soon"], rebuilding: ["Rebuilding", "due soon"],
@@ -49,7 +49,8 @@ export function drivesHTML() {
     <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Settings → Rules → Organizing.</p>`;
   if (!st || !st.available) return `<p class="small muted">${st && !st.available ? "The list of drives comes from OneNAS's drive health service, which hasn't reported yet (or is turned off with DRIVE_HEALTH=off). If you just installed or updated, give it a minute. If it's still empty, run install.sh on the NAS once to add the service." : "Couldn't load the drives."} ${st ? '<button class="sm" data-act="drvRefresh">Check again</button>' : ""}</p>
     <p class="small">The main folder is <code>${esc(st?.main ?? "")}</code>.</p>${exclField}`;
-  const vols = st.volumes;
+  const sys = st.volumes.filter(v => v.system), showSys = !!S._drvSys;
+  const vols = st.volumes.filter(v => showSys || !v.system);
   const rows = vols.map(v => {
     const used = v.total && v.free != null ? v.total - v.free : null;
     const pct = v.total && used != null ? used / v.total * 100 : 0;
@@ -58,7 +59,7 @@ export function drivesHTML() {
     const off = st.offline.includes(v.name) && v.indexed === "added";
     return `<tr><td>${can ? `<input type="checkbox" data-drv="${esc(v.path)}" aria-label="Index ${esc(v.path)}" ${v.indexed === "added" ? "checked" : ""}>` : `<span title="${esc(v.how)}">${on ? "✓" : ""}</span>`}</td>
       <td><b>${esc(v.path)}</b>${v.label ? ` <span class="muted small">${esc(v.label)}</span>` : ""}${v.removable ? ' <span class="chip">USB</span>' : ""}${off ? ' <span class="chip due over">not connected</span>' : ""}
-        <div class="small muted">${esc(v.how)}${v.disks.length ? ` · on ${v.disks.map(esc).join(", ")}` : ""} · ${esc(v.fstype)}</div></td>
+        <div class="small muted">${v.system ? `<span class="err">System volume.</span> ${esc(v.system)} · ` : ""}${esc(v.how)}${v.also.length ? ` · also at ${v.also.slice(0, 3).map(esc).join(", ")}` : ""}${v.disks.length ? ` · on ${v.disks.map(esc).join(", ")}` : ""} · ${esc(v.fstype)}</div></td>
       <td class="small">${v.total ? `${fmtBytes(used)} of ${fmtBytes(v.total)}<div class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></div>` : ""}</td>
       <td>${can ? `<input data-drvname="${esc(v.path)}" value="${esc(v.name)}" maxlength="48" aria-label="Folder name for ${esc(v.path)}" style="max-width:170px" ${v.indexed === "added" ? "" : "disabled"}>`
         : v.indexed === "inside" && v.rel ? ((st.exclude_folders.includes(v.rel)) ? '<span class="small muted">Left out</span>' : `<button class="sm" data-act="drvExclude" data-v="${esc(v.rel)}">Leave it out</button>`) : ""}</td></tr>`;
@@ -69,8 +70,11 @@ export function drivesHTML() {
   return `<p class="small muted">The main folder is <code>${esc(st.main)}</code> (NAS_ROOT in .env). Tick another volume to index it too: it appears in Browse as a folder of that name at the top, and moving files between it and the rest works like any other move. Changing which volumes are indexed restarts OneNAS for a moment.</p>
     ${st.pending ? `<p class="small warn-note">Applying your choice of drives: OneNAS restarts once to mount them. ${st.updater ? "This page reloads by itself." : "This needs OneNAS's updater service, which isn't running: run install.sh on the NAS once."}</p>` : ""}
     <table id="drvtable" class="drvtable"><thead><tr><th>Index</th><th>Volume</th><th>Space</th><th>Folder name</th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="muted small">No volumes found.</td></tr>`}</tbody></table>
-    <div class="row wrap" style="margin:8px 0 14px"><button class="sm primary" data-act="drvApply">Index the ticked volumes</button><button class="sm" data-act="drvRefresh">Look again</button>
+    <div class="row wrap" style="margin:8px 0 14px"><button class="sm primary" data-act="drvApply">Index the ticked volumes</button><button class="sm" data-act="drvRefresh">Look again</button><button class="sm" data-act="drvDetails" title="For a bug report when a volume is missing or looks wrong: mount points, device names and sizes. No file names.">Copy details</button>
       <span class="small muted">${st.checked ? `Checked ${fmtDateTime(st.checked)}` : ""}</span></div>
+    ${sys.length ? `<details class="small" style="margin:-6px 0 14px" ${showSys ? "open" : ""}><summary>Advanced: ${sys.length} system volume${sys.length === 1 ? "" : "s"} not shown</summary>
+      <p class="warn-note" style="margin:8px 0">These hold the NAS's own system, not your files: ${sys.slice(0, 6).map(v => `<code>${esc(v.path)}</code>`).join(", ")}${sys.length > 6 ? "…" : ""}. Indexing one fills search with thousands of system files, and moving, renaming or deleting them from OneNAS can stop the NAS from starting. Leave them alone unless you know you need one.</p>
+      <button class="sm" data-act="drvSys">${showSys ? "Hide them again" : "Show them in the list anyway"}</button></details>` : ""}
     ${exclField}
     <h3>Drives</h3><div class="list">${disks || '<div class="muted small">None found.</div>'}</div>
     ${st.pools.length ? `<h3>RAID and pools</h3><div class="list">${st.pools.map(poolRow).join("")}</div>` : ""}
@@ -86,6 +90,8 @@ export async function saveDrivesIfChanged() {
 
 async function applyDrives(want: DriveChoice[]) {
   for (const d of want) if (!d.name) throw new Error(`Give ${d.path} a folder name`);
+  const risky = want.filter(d => S.stor?.volumes.some(v => v.path === d.path && v.system));
+  if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and changing them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
   await api("/api/storage/drives", { method: "POST", body: { drives: want } });
   toast("Restarting OneNAS to mount the drives…", 5000);
   await loadStorage();
@@ -105,6 +111,8 @@ function waitForRestart() {
 
 export const actions: Actions = {
   drvApply: () => guard(() => applyDrives(chosen())),
+  drvDetails: () => guard(async () => { const d = await api<{ text: string }>("/api/storage/details"); await copyText(d.text, "Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong."); }),
+  drvSys: () => { S._drvSys = !S._drvSys; const w = $maybe("#ws-drives") ?? $maybe("#wz"); if (w) w.innerHTML = drivesHTML(); },
   drvRefresh: () => guard(async () => { await api("/api/storage/refresh", { method: "POST" }); toast("Looking at the drives…"); setTimeout(() => guard(async () => { await loadStorage(); const w = $maybe("#ws-drives") ?? $maybe("#wz"); if (w) w.innerHTML = drivesHTML(); }), 6000); }),
   drvExclude: el => { const t = $<HTMLTextAreaElement>("#exclf"), v = el.dataset.v ?? ""; const cur = t.value.split("\n").map(x => x.trim()).filter(Boolean); if (!cur.includes(v)) cur.push(v); t.value = cur.join("\n"); el.remove(); toast("Added. Save to apply."); },
 };

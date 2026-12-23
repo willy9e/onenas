@@ -78,7 +78,7 @@ def sidebar():
     """The sidebar's bottom card: space on the NAS volume, OneNAS's own backups, and status."""
     with conn() as c:
         raw = db.get_state(c, "analytics_volume")
-        ollama_ok = db.get_state(c, "ollama_ok")
+        ai_ok = db.get_state(c, "ai_ok")
     disk = None
     try:
         d = (json.loads(raw) if raw else {}).get("disk") or {}
@@ -101,7 +101,7 @@ def sidebar():
         backup = {"state": "off", "label": "Not backed up yet"}
     if b.get("verify"):
         backup["verified"] = {"ok": bool(b["verify"].get("ok")), "at": b["verify"].get("at")}
-    return {"disk": disk, "backup": backup, "ai_ok": ollama_ok != "0", "version": __version__}
+    return {"disk": disk, "backup": backup, "ai_ok": ai_ok != "0", "version": __version__}
 
 
 # ---------------------------------------------------------------- status
@@ -174,7 +174,7 @@ def stats():
         pending = c.execute("SELECT count(*) AS n FROM suggestions WHERE status='pending'").fetchone()["n"]
         errors = c.execute("SELECT path, error FROM items WHERE status='error' "
                            "ORDER BY updated_at DESC LIMIT 20").fetchall()
-        st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ollama_ok")}
+        st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
         dues = c.execute("""SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,
                                    count(*) FILTER (WHERE expires BETWEEN current_date - 60 AND current_date - 1) AS overdue

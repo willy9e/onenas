@@ -20,6 +20,7 @@ export interface SettingValues {
   exclude_folders: string[];
   scan_interval_min: number;
   extract_workers: number;
+  reader_rests: boolean;
   github_token: SecretSetting;
   update_check: string;
   inbox_folder: string;
