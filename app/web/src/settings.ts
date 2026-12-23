@@ -22,7 +22,7 @@ import { pagesHTML, sectionHTML } from "./prefs";
 import { searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
 
 // One line under each page's title in Settings
-export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "The local AI that reads, tags and files your documents.",
+export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.",
   immich: "Show your Immich library in Photos, Videos and Map.", organize: "Where things go, and which folders to leave alone.",
   inbox: "A drop folder, scans to searchable PDFs, and attachments from email.", alerts: "Notifications on your phone or anywhere else.",
   connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
@@ -38,7 +38,7 @@ export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["
   ["people", "People & sharing", ["accounts", "homes", "links", "uploads", "phones"]],
   ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "move", "cfgfile"]]];
 
-export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and the AI that reads them.", appearance: SET_SUB.appearance,
+export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and what OneNAS recognizes by itself.", appearance: SET_SUB.appearance,
   connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
   rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
   backups: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
@@ -302,11 +302,11 @@ interface Smart { on: boolean; ready: boolean; downloading: boolean; percent: nu
 async function smartDraw() {
   const [m, p] = await Promise.all([api<Smart>("/api/meaning").catch(() => null), api<Smart>("/api/pictures").catch(() => null)]), box = $maybe("#smart");
   if (!box) return;
-  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="path">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
+  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
     ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-k="${key}">Turn off</button>`
       : `<button class="sm primary" data-act="smartOn" data-w="${act}">Turn on${d.ready ? "" : ` (${fmtBytes(d.bytes)})`}</button>`}</div>`;
   box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")
-    + row(p, "Photo search and tags", "Search photos by what's in them, like “dog on the beach”, and tag them: beach, dog, birthday, receipt.", "pictures", "picture_search");
+    + row(p, "Photo search and tags", "Search photos by what's in them, like “dog on the beach”, and tag the clear ones: beach, dog, birthday, food.", "pictures", "picture_search");
   if (m?.downloading || p?.downloading) setTimeout(smartDraw, 1500);
 }
 

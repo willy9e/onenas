@@ -3,8 +3,9 @@ model, for people without another computer to run it on. Turning it on starts th
 the model, and only then points OneNAS at it; turning it off puts the address you had before back.
 
 Gemma 4 E2B was picked by trying five models on OneNAS's own questions about household papers, on four
-processor cores without a graphics card (tests/ai): it got 50 of 54 details right, at 13 seconds a file.
-Smaller and similar ones got 37 to 39 and made up amounts."""
+processor cores without a graphics card (tests/ai): it got 50 of 54 details right and left the
+rest blank, at 13 seconds a file. Smaller ones got 37 to 39 and made up amounts; the bigger one that got all
+54 took nearly two minutes a file."""
 import json
 import logging
 import threading
@@ -48,6 +49,9 @@ def turn_on(conn) -> None:
         return
     before = {k: config.current(k) for k in KEYS}
     db.set_state(conn, "ai_local", json.dumps({"on": True, "before": before}))
+    if not before["ollama_url"]:                   # looking at every photo would keep this NAS busy for days: only if you ask for it
+        setup._save(conn, "sensitive_check", False)
+        setup._reload(conn)
     addon_services.request(conn)
     bring_up()
 

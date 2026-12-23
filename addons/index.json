@@ -7,7 +7,7 @@
       "icon": "ask",
       "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",
       "description": "OneNAS already sorts files by rules, finds faces and searches photos and files by meaning without this. The AI reads better: it writes a summary of each file, copes with odd layouts and messy scans, picks a folder and a name, describes Immich photos, checks photos for nudity if you want them blurred, and answers questions in Ask with links to the files. Two ways to run it: on this NAS, with one click (a small model, 4.6 GB to download; the NAS needs 8 GB of memory or more, and reads a file in roughly 15 to 30 seconds, in the background), or with Ollama on another computer on your network, like a Mac or a PC with a graphics card, which is faster and can use a bigger model.",
-      "sha256": "679fd86b5e208918e1466d09aca774bbf99684687847426571e8821d3ecece6f"
+      "sha256": "52aba234e8d28a5eaa16160c4a9ed32f56652e25c09ab74c5cd82a0e0d85b108"
     },
     {
       "id": "binder",

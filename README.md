@@ -5,8 +5,8 @@
 <p align="center"><i>Everything on your NAS, in one place.</i></p>
 
 **A private, self-hosted "home base" for everything on your NAS.** It indexes every file, reads
-your documents, and files them with AI that runs on your own hardware. It finds things by meaning,
-answers questions about your paperwork, and tells you what's due, what's using your space and
+your documents and files them. It finds things by meaning, recognizes who and what is in your photos,
+answers questions about your paperwork (with AI that runs on your own hardware), and tells you what's due, what's using your space and
 whether your backups are running. It works on any NAS or Linux box that runs Docker.
 
 Nothing leaves your network unless you connect something that does, like a cloud drive or a
@@ -16,9 +16,10 @@ notification service.
   forgiving of typos, and including what's inside zip files.
   Filter by type, date, size, folder, category and tag, and save searches.
 - **Ask**: plain-English questions like "when does my car insurance renew?", answered from your
-  documents with links to the sources.
-- **AI filing that waits for you**: summaries, tags, categories, key details (title, sender, amount,
-  dates) and suggested folders. Files only move when you approve, and every move can be undone.
+  documents with links to the sources (with the AI add-on).
+- **Filing that waits for you**: summaries, tags, categories, key details (title, sender, amount,
+  dates) and suggested folders, by rules on any NAS, and better with the AI add-on. Files only move
+  when you approve, and every move can be undone.
 - **Coming up**: renewals, due dates and warranties found in your documents, as a page,
   as a calendar feed for your phone, and in a daily summary.
 - **Inbox, email and searchable PDFs**: drop scans in `Inbox` or pull attachments from email; scans
@@ -38,14 +39,14 @@ notification service.
 
 **Add-ons** add pages for particular jobs, only if you want them (**Add-ons** in the menu, or
 during setup): Rentals, Taxes, Household, Vehicles, Subscriptions, Small business, Family & pets,
-Recipes, Emergency binder, Travel and Resumes. See [Add-ons](#add-ons).
+Recipes, Emergency binder, Travel, Resumes, Remote access and AI. See [Add-ons](#add-ons).
 
 ## What you need
 
 | | |
 |---|---|
 | **Required** | A NAS or Linux machine with Docker and Docker Compose. Synology (DSM 7.2+), UGREEN, QNAP, Asustor, TerraMaster, Unraid, TrueNAS SCALE, OpenMediaVault and plain Linux all work, on Intel/AMD or ARM. 4 GB of RAM or more. |
-| **Recommended** | [Ollama](https://ollama.com) for the AI, on the NAS if it has 16 GB+ of RAM, or on another computer on your network (a Mac with Apple Silicon or a PC with a GPU is ideal). Without it you still get search, browse, inbox, analytics and everything else that doesn't need AI. |
+| **Better with** | The [AI add-on](#recognizing-and-reading-with-and-without-ai): on the NAS itself with 8 GB of RAM or more, or with [Ollama](https://ollama.com) on another computer on your network (a Mac with Apple Silicon or a PC with a GPU is ideal). Everything but Ask, written summaries and reading hard scans works without it. |
 | **Optional** | [Immich](https://immich.app) for photos and videos. A speech-to-text server ([speaches](https://github.com/speaches-ai/speaches), whisper.cpp's server or LocalAI) for transcripts. |
 
 ## Install
@@ -63,7 +64,7 @@ It finds the right folders for your NAS, asks which folder to organize and which
 creates a random database password, and starts everything. The first build takes 5 to 15 minutes.
 Then open `http://your-nas:8484` (use the NAS's IP address or LAN name) and create your
 password: OneNAS always needs one, and nothing else opens until it's set. Then a short setup wizard
-connects the AI, Immich and anything else you want.
+turns on what you want and connects Immich, email and the rest.
 
 Run the same command again any time to repair or reinstall. Your settings, database and index are
 kept.
@@ -89,29 +90,48 @@ mkdir -p postgres cache state
 docker compose up -d --build
 ```
 
-## Setting up the AI (optional)
+## Recognizing and reading, with and without AI
 
-OneNAS talks to [Ollama](https://ollama.com). It needs two models: a vision-capable model for
-filing and reading scans, and an embedding model for smart search. The setup wizard can download
-them for you.
+**Built in, on any NAS** (Settings → General → Smart features; each is a one-time download):
 
-- **On another computer** (Mac or Linux): run [`scripts/setup-ollama.sh`](scripts/setup-ollama.sh)
-  there. It installs Ollama on Linux, lets the NAS reach it, downloads the models, and prints the
-  address to put in the wizard. On Windows, install Ollama, set the environment variable
-  `OLLAMA_HOST=0.0.0.0`, and restart it.
-- **On the NAS itself** (16 GB+ RAM): run Ollama's official Docker image
-  (`docker run -d -p 11434:11434 -v ollama:/root/.ollama --name ollama ollama/ollama`) and use
-  `http://host.docker.internal:11434` in the wizard.
+- **Details by rules**: the kind of paper, who it's from, its date, amount and due date, for common
+  bills, receipts, statements, policies and forms. Rules leave a detail empty when they aren't sure.
+- **Search by meaning** (about 130 MB): finds "what I paid the roofer" when the file says "roofing", and
+  suggests a folder for a new file from where files like it already are.
+- **Photo search and tags** (about 150 MB): "dog on the beach", and tags like beach, dog, food or snow on
+  the clear ones. Tags are for photos in your folders; about one photo in five gets any.
+- **Faces**: photos grouped by person.
 
-Bigger models file more accurately but need more memory. The default (`gemma4:26b`, about an
-18 GB download) works best with 32 GB of memory; pick a smaller vision model from the Ollama
-library for less. Ollama has no password, so
-keep it on your home network or a VPN like Tailscale.
+**The AI add-on** (Add-ons → AI) writes a summary of each file, copes with odd layouts and messy scans,
+files better, and answers questions in Ask. Two ways to run it, from its page:
+
+- **On this NAS**: one click. OneNAS starts Ollama in a container of its own and downloads a small model
+  (`gemma4:e2b`). It needs a NAS with 8 GB of memory or more, and reads a file in roughly 15 to 30
+  seconds, in the background.
+- **On another computer**, faster and with a bigger model: run [`scripts/setup-ollama.sh`](scripts/setup-ollama.sh)
+  there (Mac or Linux). It installs Ollama on Linux, lets the NAS reach it, downloads the models, and
+  prints the address to put on the AI page. On Windows, install Ollama, set the environment variable
+  `OLLAMA_HOST=0.0.0.0`, and restart it. The default (`gemma4:26b`, about an 18 GB download) works best
+  with 32 GB of memory. Ollama has no password, so keep it on your home network or a VPN like Tailscale.
+
+How well each reads, on 14 made-up household papers with 54 details to find (sender, date, amount, due
+date, kind and folder), on four processor cores without a graphics card:
+
+| Model | Download | Details right | Time per file |
+| --- | --- | --- | --- |
+| gemma4:12b | 8.0 GB | 54 of 54 | 110 s |
+| **gemma4:e2b** (the add-on's) | 4.6 GB | 50 of 54, the rest left blank | 13 s |
+| qwen3.5:4b | 3.3 GB | 50 of 54; it got 2 wrong, on a pay stub | 41 s |
+| qwen3.5:2b | 2.7 GB | 39 of 54 | 33 s |
+| qwen3.5:0.8b | 1.2 GB | 37 of 54, with wrong amounts | 13 s |
+
+It's a small test of clean, made-up papers (`tests/ai/run.py`): expect less on real ones. If your NAS has less memory or you
+have a favorite, any vision-capable Ollama model can be typed in under Models.
 
 ## How it works
 
 ```
-your folder ──scan──▶ worker (read-only) ──▶ Tika (text + OCR) ──▶ Ollama (summaries, details, filing, embeddings)
+your folder ──scan──▶ worker (read-only) ──▶ Tika (text + OCR) ──▶ rules, or the AI (details, filing)
 Inbox / email / cloud drives ──▶ intake (searchable PDFs, imports)            │
                                      ▼                                         ▼
                           Postgres + pgvector ◀────────── web (search, Ask, Review, Photos, Map, Analytics, Settings)
@@ -123,7 +143,7 @@ read-only access to your files), `intake` (inbox, email, searchable PDFs, cloud 
 (the web page), and `updater` (installs updates from Settings → Updates).
 
 - **The first run is slow** on a big NAS: every file is read once, newest first. Progress is on
-  the Status page. If the AI computer is asleep, reading continues and AI work waits for it.
+  the Status page. If the AI's computer is asleep, text is still read and the AI's part waits for it.
 - **Nothing is ever deleted.** The only things that move files are suggestions you approve, inbox
   auto-filing (off unless you turn it on), duplicates you choose to set aside (they go to
   `_to_delete`), and searchable-PDF conversion (the original goes to `_originals`). All moves can
@@ -228,6 +248,7 @@ OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add
 | --- | --- |
 | Rentals | A page for each property (documents by year, units and leases, rent received by month, income and expenses by Schedule E line), and **Bank**: your bank's exports (OFX, QFX, QBO or CSV) read, each transaction tagged to a property and line and paired with its receipt. Leases ending show in Coming up. |
 | Taxes | Each year's tax documents in one list and one zip for your accountant, with what came last year but not yet this year (and each rental's year, with Rentals). |
+| AI | A written summary of each file, better details and filing, hard scans read, Immich photos described, and **Ask**. Runs on this NAS with one click, or with Ollama on another computer. See [Recognizing and reading](#recognizing-and-reading-with-and-without-ai). |
 | Remote access | OneNAS away from home without opening ports: Tailscale, Cloudflare Tunnel or Pangolin, set up from its page. See [Away from home](#away-from-home). |
 | Household | **Inventory**: what you own, with receipts, photos and serial numbers, and a claim pack to download. **Upkeep**: the jobs that come round again (furnace filter, gutters, smoke alarms…), how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up. (Its id is still `inventory`.) |
 | Vehicles | Each car's registration, insurance and inspection dates, a service log (fill it from receipts that mention the car), mileage, spending by year, and reminders by miles or months. |
@@ -244,7 +265,7 @@ An add-on is downloaded from the same GitHub repository and version as OneNAS it
 list before it's used. It updates when OneNAS does. Removing one hides its pages and keeps what you
 entered, unless you choose to delete that too; your files are never touched. A NAS that was set up
 before add-ons existed gets the ones it already has data for (Rentals and Taxes if you have
-properties, Household if you have items in its inventory) the first time it starts after updating.
+properties, Household if you have items in its inventory, AI if you used Ollama) the first time it starts after updating.
 
 Each lives in `addons/<id>`: its Python package (`addon_<id>`, with its routes, tables and the
 hooks it uses, such as dates for Coming up), its browser code (`web/`, built to `web.js`, which
@@ -333,7 +354,7 @@ few match well), with matching folders, categories and senders; Enter searches e
 Immich's previews) for nudity or sexual content. Each account shows them, blurs them until tapped,
 or hides them everywhere; hidden ones are also refused by the API (thumbnails and files), so a lock
 on a child's account holds. Mark any photo yourself from its details; that always wins. It's a
-filter, not a guarantee. `SENSITIVE_CHECK=false` (Settings → General → AI) turns it off.
+filter, not a guarantee. `SENSITIVE_CHECK=false` (Settings → General → Smart features) turns it off. It needs the AI add-on.
 
 **Pictures and thumbnails**: AVIF, JPEG XL, JFIF, JPEG 2000, APNG, QOI, TGA and ICO are pictures
 like any other. Word, Excel, PowerPoint and OpenDocument files show their first page (their own
@@ -518,7 +539,7 @@ settings table: after adding a setting in `app/onenas/config.py`, run
 
 The map uses [Leaflet](https://leafletjs.com) (BSD-2) and Leaflet.markercluster (MIT), and the video
 player [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0), bundled in `app/onenas/static/vendor`.
-Photo search uses OpenAI's CLIP (MIT), downloaded when you turn it on; its word list is bundled. Map tiles © OpenStreetMap contributors. The
+Photo search uses OpenAI's CLIP (MIT), downloaded when you turn it on; its word list is bundled. Search by meaning uses nomic-embed-text v1.5 (Apache-2.0), also downloaded when you turn it on. Map tiles © OpenStreetMap contributors. The
 [Inter](https://rsms.me/inter/) typeface (SIL Open Font License 1.1) is bundled in `app/onenas/static/fonts`.
 
 ## License

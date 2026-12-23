@@ -8,7 +8,7 @@ import requests
 from PIL import Image
 
 sys.path.insert(0, "/app")
-from onenas import pictures  # noqa: E402
+from onenas import photo_tags, pictures  # noqa: E402
 
 SRC = "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/"
 WANT = {"chelsea.png": ["cat", "a sleepy orange cat"], "coffee.png": ["cup of coffee", "espresso on a table"],
@@ -31,4 +31,9 @@ for q in NOTHING:
     s = score(q)
     print("   ", f"{q:28}", dict(zip(names, s)), "(would show something)" if max(s) >= pictures.BEST_MIN else "")
     bad += max(s) >= pictures.BEST_MIN
+TAG = {"chelsea.png": "cat", "coffee.png": "coffee"}                      # tags are sparse on purpose: a photo may get none
+for n, v in zip(names, vecs):
+    t = photo_tags.tags(v)
+    print("tags", n, t)
+    bad += TAG.get(n, "") not in [*t, ""] or n not in TAG and any(x not in ("portrait", "people", "airplane", "fireworks", "night sky") for x in t)
 sys.exit(f"{bad} descriptions went wrong" if bad else 0)

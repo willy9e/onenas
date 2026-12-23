@@ -97,6 +97,8 @@ jobs:
         run: docker build -t onenas:ci app
       - name: Photo search finds photos by what's in them (its real model)
         run: docker run --rm -e CLIP_MODELS=/tmp/clip -v "$PWD/tests/clip_check.py:/clip_check.py:ro" onenas:ci python /clip_check.py
+      - name: Search by meaning finds papers by what they're about (its real model)
+        run: docker run --rm -e MEANING_MODEL=/tmp/meaning -e DATABASE_URL=postgresql://x -v "$PWD/tests/meaning_check.py:/meaning_check.py:ro" -v "$PWD/tests/ai:/ai:ro" onenas:ci python /meaning_check.py
       - name: The image can convert video on a graphics chip, and starts on a NAS without one
         run: |
           docker run --rm onenas:ci sh -c 'ls -l /usr/lib/*/dri/ && test -e /usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so && test -e /usr/lib/x86_64-linux-gnu/dri/radeonsi_drv_video.so'
@@ -131,6 +133,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - run: timeout 1500 bash tests/remote_smoke.sh
+
+  ai:
+    # The AI add-on run on the NAS itself: real Ollama, real model (about 8 GB of downloads, so only when it could have changed)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with: { fetch-depth: 2 }
+      - run: |
+          if git diff --name-only HEAD^1 | grep -E '^(addons/ai/|updater/|tests/ai|app/onenas/(reading|facts|meaning|addon_services|addons)\.py)'; then timeout 2700 bash tests/ai_smoke.sh; else echo "nothing about the AI changed"; fi
 
   tag:
     # Each version gets its tag on main, so a NAS downloads add-ons from exactly its own version

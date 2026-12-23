@@ -5,14 +5,14 @@ import { view } from "@core/state";
 
 interface Values { ollama_url: string; ollama_model: string; embed_model: string; vision_model: string; vision_mode: string }
 interface Local { on: boolean; model: string; memory: number; enough: boolean; step: "" | "fetching" | "starting" | "model" | "search" | "ready" | "error"; pct: number | null; error: string | null }
-interface State { values: Values; local: Local; answering: boolean; read: number; waiting: number }
+interface State { values: Values; local: Local; answering: boolean; meaning: boolean; read: number; waiting: number }
 interface Pull { status: string; pct: number; error: string | null; done: boolean }
 const BIG = ["gemma4:26b", "nomic-embed-text"];
 let S0: State;
 
 const STEP: Record<string, string> = { fetching: "Downloading the program that runs it (about 3 GB, once)…", starting: "Starting it…", model: "Downloading the model (4.6 GB, once)…", search: "Downloading the part that searches by meaning…" };
 function localHTML(l: Local): string {
-  if (!l.on) return `<p class="small">A small model in a container of its own. OneNAS downloads it and sets it up. It reads files in the background, roughly 15 to 30 seconds each, and an answer in Ask can take a minute or more.</p>
+  if (!l.on) return `<p class="small">A small model in a container of its own. OneNAS downloads it and sets it up. It reads files in the background, roughly 15 to 30 seconds each, and an answer in Ask can take a minute or more. Checking photos for nudity starts off here, because looking at every photo would keep the NAS busy for days; you can turn it on in Settings.</p>
     ${l.enough ? "" : `<p class="warn-note small">This NAS has ${l.memory} GB of memory. The model needs a NAS with 8 GB or more, so it would be very slow here or not start. Another computer is the better choice.</p>`}
     <button class="primary" data-act="aiLocal" data-on="1">Run it on this NAS</button>`;
   const off = `<button class="sm" data-act="aiLocal">Turn off</button>`;
@@ -38,7 +38,7 @@ export async function viewAI() {
   const s = S0 = await api<State>("/api/ai");
   if (!location.hash.startsWith("#/ai")) return;
   const l = s.local, own = !!s.values.ollama_url && !(l.on && l.step === "ready"), v = own || !l.on ? s.values : { ...s.values, ollama_url: "" };
-  view().innerHTML = `<div id="aipage" style="max-width:820px"><div class="toolbar"><h2 style="margin:0">AI</h2><span class="muted small">${!s.values.ollama_url ? "Not set up yet" : !s.answering ? '<span class="err">Not answering</span>' : `${s.read.toLocaleString()} files read${s.waiting ? `, ${s.waiting.toLocaleString()} to go` : ""}`}</span></div>
+  view().innerHTML = `<div id="aipage" style="max-width:820px"><div class="toolbar"><h2 style="margin:0">AI</h2><span class="muted small">${!s.values.ollama_url ? "Not set up yet" : !s.answering ? '<span class="err">Not answering</span>' : `${s.read ? `${s.read.toLocaleString()} files read` : "Nothing read yet"}${s.waiting ? `, ${s.waiting.toLocaleString()} to go` : ""}`}</span></div>
     <p class="muted">Summaries, better details and filing, hard scans, and <a href="#/ask">Ask</a>. Nothing leaves your network.</p>
     <div class="card" style="padding:16px 18px;margin-bottom:12px"><b>On this NAS</b><div style="margin-top:8px">${localHTML(l)}</div></div>
     <div class="card" style="padding:16px 18px;margin-bottom:12px"><div class="row"><b class="grow">On another computer (Ollama)</b>${own ? `<span class="chip">${s.answering ? "On" : "Not answering"}</span>` : ""}</div><div style="margin-top:8px">${ownHTML(v)}</div></div>
@@ -70,7 +70,7 @@ export const actions: Actions = {
     if (!t.ok) return;
     const models = t.models ?? [], has = (m: string) => models.some(x => x === m || x === `${m}:latest`);
     $("#aiList").innerHTML = models.map(m => `<option value="${esc(m)}">`).join("");
-    const missing = [...new Set([...BIG, val("aiModel"), val("aiEmbed")].filter(Boolean))].filter(m => !has(m));
+    const missing = [...new Set([...BIG, val("aiModel"), val("aiEmbed")].filter(Boolean))].filter(m => !has(m) && !(S0.meaning && m === val("aiEmbed")));
     $("#aiModels").innerHTML = (missing.length ? `<div class="note small">Not downloaded on that computer yet: ${missing.map(m => `<b>${esc(m)}</b> <button class="sm" data-act="aiPull" data-m="${esc(m)}">Download</button>`).join(" ")}</div>` : `<div class="small">✓ The recommended models are there.</div>`) + '<div id="aiPulls"></div>';
   }),
   aiPull: el => guard(async () => { await api("/api/ai/pull", { method: "POST", body: { model: el.dataset.m, url: val("aiUrl") } }); el.disabled = true; el.textContent = "Downloading…"; pulls(); }),

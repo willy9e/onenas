@@ -6,7 +6,7 @@
 #   MODEL=<model> bash setup-ollama.sh   # pick a smaller vision-capable model from ollama.com/library
 #                                          if this computer has less than ~32 GB of memory
 #
-# Ollama can also run on the NAS itself if it has enough memory: use Ollama's own Docker image.
+# A NAS with 8 GB of memory or more can run a small model itself instead: Add-ons > AI > Run it on this NAS.
 set -euo pipefail
 
 MODEL="${MODEL:-gemma4:26b}"           # filing + reading scans (needs a vision-capable model)
@@ -52,5 +52,5 @@ if [ -z "$IP" ]; then
 fi
 
 say "Done"
-echo "In OneNAS (Settings > AI), use this address:  http://${IP:-this-computer-ip}:11434"
+echo "In OneNAS (Add-ons > AI), use this address:  http://${IP:-this-computer-ip}:11434"
 echo "Keep this computer awake during the first big indexing run (it can take hours on a large NAS)."

@@ -151,6 +151,8 @@ def test_running_the_ai_on_the_nas(monkeypatch, tmp_path):
     reset_db()
     import onenas.api  # noqa: F401
     monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    for k in ("OLLAMA_URL", "OLLAMA_MODEL", "VISION_MODEL", "SENSITIVE_CHECK"):
+        monkeypatch.setattr(config, k, getattr(config, k))        # put back afterwards
     c = client()
     from addon_ai import local
     before = config.OLLAMA_URL
@@ -173,8 +175,13 @@ def test_running_the_ai_on_the_nas(monkeypatch, tmp_path):
     monkeypatch.setattr(local.requests, "post", lambda u, **k: asked.append(k["json"]["model"]) or R(lines=[{"status": "pulling", "total": 10, "completed": 5}, {"status": "success"}]))
     local._go()
     assert asked == [local.MODEL] and config.OLLAMA_URL == local.URL and config.OLLAMA_MODEL == local.MODEL and c.get("/api/ai").json()["local"]["step"] == "ready"
+    assert config.SENSITIVE_CHECK                                 # it was on with the AI before, so it stays on
     c.post("/api/ai/local", json={"on": False})
     assert config.OLLAMA_URL == before and json.loads((tmp_path / "addons-services.json").read_text())["ids"] == []
+    c.put("/api/ai", json={"ollama_url": ""})
+    c.post("/api/ai/local", json={"on": True})
+    assert not config.SENSITIVE_CHECK                             # the first AI here: not every photo, unless asked
+    c.post("/api/ai/local", json={"on": False})
     s = json.load(open(os.path.join(ROOT, "addons", "ai", "compose.local.json")))["services"]["ai-ollama"]
     assert "ports" not in s and s["cap_drop"] == ["ALL"] and not s["image"].endswith("latest")
 
@@ -191,7 +198,7 @@ def test_photo_tags(nas0, monkeypatch):
     with db.connect() as c:
         ids = [_add(c, f"P/{n}.jpg", "", status="done", tags=t, locked=k) for n, t, k in (("a", ["mine"], False), ("b", [], False), ("c", [], True))]
         dog, beach = keys.index("dog"), keys.index("beach")
-        for i, v in zip(ids, ([0.29 * a + 0.28 * b for a, b in zip(one(dog), one(beach))], one(dog, 0.2), one(dog, 0.4))):
+        for i, v in zip(ids, ([0.29 * a + 0.285 * b for a, b in zip(one(dog), one(beach))], one(dog, 0.2), one(dog, 0.4))):
             c.execute("INSERT INTO image_vectors (item_id, embedding) VALUES (%s, %s::vector)", (i, str(v)))
         assert photo_tags.next_batch(c) == 3 and photo_tags.next_batch(c) == 0
         got = [c.execute("SELECT tags FROM items WHERE id = %s", (i,)).fetchone()["tags"] for i in ids]
