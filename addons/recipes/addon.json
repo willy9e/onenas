@@ -1,6 +1,6 @@
 {
   "id": "recipes",
-  "version": "0.23.6",
+  "version": "0.23.7",
   "name": "Recipes",
   "icon": "chef",
   "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
