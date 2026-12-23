@@ -1,6 +1,6 @@
 {
   "id": "vehicles",
-  "version": "0.21.3",
+  "version": "0.22.0",
   "name": "Vehicles",
   "icon": "car",
   "summary": "Each car's registration, insurance, service log, mileage and reminders.",

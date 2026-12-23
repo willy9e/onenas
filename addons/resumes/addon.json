@@ -1,6 +1,6 @@
 {
   "id": "resumes",
-  "version": "0.21.3",
+  "version": "0.22.0",
   "name": "Resumes",
   "icon": "briefcase",
   "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
