@@ -47,6 +47,13 @@ docker compose up -d --build --wait --wait-timeout 600 db tika web worker intake
 docker compose ps --format '{{.Service}} {{.Status}}'
 for s in tika web worker intake; do docker compose ps --format '{{.Service}} {{.Status}}' | grep -q "^$s .*(healthy)" || no "$s isn't healthy"; done
 docker inspect "$(docker compose ps -q web)" --format '{{.HostConfig.LogConfig.Config}} {{.HostConfig.Memory}}' | tee /dev/stderr | grep -q "max-size:10m" || no "no log cap on web"
+# The database and the document reader have ceilings too, worked out by upgrade-env.sh for this machine
+grep -E "^(READER_CONFIG|READER_LIMIT|DB_LIMIT)=" .env
+for svc in db tika; do
+  m=$(docker inspect "$(docker compose ps -q $svc)" --format '{{.HostConfig.Memory}}'); echo "$svc ceiling: $m"
+  [ "$m" -ge 2000000000 ] || no "no memory ceiling on $svc"
+done
+docker compose exec -T tika sh -c 'grep -o "\"numClients\": [0-9]*" /tika-config.json' || no "the document reader has no settings file"
 A $U/api/setup/password -d '{"password": "Correct-Horse-42-Battery"}' | jq -e .ok >/dev/null || no "couldn't set a password"
 
 if [ -n "$LV" ]; then
@@ -62,6 +69,7 @@ if [ -n "$LV" ]; then
     jq -e '.label == "LVTEST"' "$T/vol" >/dev/null 2>&1 && break; sleep 2
   done
   cat "$T/vol"
+  jq -e '.fstype == "ext4" and .label == "LVTEST"' "$T/vol" >/dev/null || echo "label as the health container saw it: $(jq -c '[.. | objects | select(.name == "onenastest-volume1")][0] | {label, fstype}' state/storage/lsblk-here.json 2>&1)"
   jq -e '.fstype == "ext4" and .label == "LVTEST"' "$T/vol" >/dev/null || no "the volume isn't listed: $(A $U/api/storage | jq -c '[.volumes[].path]')"
 fi
 
@@ -78,6 +86,32 @@ s=$(date +%s)
 for _ in $(seq 1 80); do [ "$(sql "SELECT count(*) FROM items WHERE name = 'lease.html' AND status = 'done' AND text_content LIKE '%4711%'")" = 1 ] && break; sleep 3; done
 [ "$(sql "SELECT count(*) FROM items WHERE name = 'lease.html' AND status = 'done' AND text_content LIKE '%4711%'")" = 1 ] || no "the file wasn't read: $(sql "SELECT name, status, error FROM items")"
 echo "read $(( $(date +%s) - s )) s after it appeared (the reader had to start)"; running tika || echo "(and it's resting again already)"
+
+echo "== a second scan rewrites nothing, and the search index is rebuilt under the ceiling"
+for _ in $(seq 1 40); do [ "$(sql "SELECT value FROM state WHERE key = 'scan_running'")" != 1 ] && break; sleep 2; done
+t0=$(sql "SELECT now()")
+A -X POST $U/api/scan >/dev/null; sleep 3
+for _ in $(seq 1 40); do [ "$(sql "SELECT value FROM state WHERE key = 'scan_running'")" != 1 ] && [ "$(sql "SELECT value FROM state WHERE key = 'scan_requested'")" != 1 ] && break; sleep 2; done
+sleep 3
+[ "$(sql "SELECT count(*) FROM items")" -ge 1 ] || no "nothing is indexed"
+# seen_at is only written for a file that's new or changed: none was
+[ "$(sql "SELECT count(*) FROM items WHERE seen_at >= '$t0'")" = 0 ] || no "a scan with nothing changed rewrote files' rows: $(sql "SELECT path FROM items WHERE seen_at >= '$t0'")"
+sql "SELECT value FROM state WHERE key = 'scan_stats'" | jq -c '.[-1]' || no "no scan times kept"
+sql "CREATE TABLE bench_v AS SELECT g AS id, (SELECT array_agg(random())::vector(768) FROM generate_series(1, 768) x WHERE g IS NOT NULL) AS embedding FROM generate_series(1, 4000) g" >/dev/null
+sql "CREATE INDEX bench_v_idx ON bench_v USING hnsw (embedding vector_cosine_ops)" || no "a search index couldn't be built under the ceiling"
+echo "database memory after building a search index: $(docker stats --no-stream --format '{{.MemUsage}}' "$(docker compose ps -q db)")"
+sql "DROP TABLE bench_v" >/dev/null
+running db || no "the database didn't stay up"
+
+echo "== Download diagnostics"
+A -D "$T/dh" -o "$T/diag.txt" $U/api/diagnostics
+grep -qi 'content-disposition: attachment; filename="onenas-diagnostics-' "$T/dh" || no "it isn't offered as a file: $(cat "$T/dh")"
+for part in "== this NAS" "== containers" "== last full scans" "== what's indexed" "== database" "== drives and volumes" "== last warnings: worker"; do
+  grep -qF "$part" "$T/diag.txt" || no "diagnostics has no \"$part\""
+done
+grep -n "couldn't be read:" "$T/diag.txt" && no "a part of diagnostics couldn't be read"
+grep -q "$(grep '^DB_PASSWORD=' .env | cut -d= -f2)" "$T/diag.txt" && no "the database password is in diagnostics"
+sed -n '1,40p' "$T/diag.txt" | cut -c1-200
 
 echo "== Restart OneNAS, from Settings"
 was=$(docker inspect "$(docker compose ps -q web)" --format '{{.State.StartedAt}}'); dbwas=$(docker inspect "$(docker compose ps -q db)" --format '{{.State.StartedAt}}')

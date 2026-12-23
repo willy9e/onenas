@@ -18,7 +18,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import automations, cloud, config, db, mail, organize, scanner, tasks
+from . import automations, cloud, config, db, keeplog, mail, organize, scanner, tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.intake")
@@ -323,6 +323,7 @@ def main():
             time.sleep(2)
     conn = db.connect()
     tasks.start("intake")
+    keeplog.start("intake")
     threading.Thread(target=cloud_loop, name="cloud", daemon=True).start()
     next_mail = time.time() + 30
     alive = 0.0

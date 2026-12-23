@@ -10,8 +10,8 @@
     "addon_ai/ask.py": "671698053e9fe0790561c774316150e4951f910495d6a77aa5c2a7ecb7af3ea0",
     "addon_ai/check.py": "8171afaac6686ef0dd431a9f348ff58c3a664d15f1e3151f502094dab423f34c",
     "addon_ai/local.py": "328aabd38d22603bbf03338f81c5d1ae4ff310d68129173b5828bd18f1861fe6",
-    "addon_ai/models.py": "f187111c70db397d43dd475d4f43a697e194af4768da235e9d8e45c7d70f693b",
-    "addon_ai/ollama.py": "7821c8913f3695c3c70c3139993e7f6da46ebd52db8515d437d3eca7c2263c6f",
-    "web.js": "417876f0526acf9be908cf081801229e08fa8f1fe59533f9df750c899809cdf9"
+    "addon_ai/models.py": "27aaaf354df74f0daab92a1eb2565c89603dca74f63ab3cf531017bf14e64a7e",
+    "addon_ai/ollama.py": "ab1a5015c26caba62b1eb1c20f8d400918cc0682941b9b3a983d895d91d1c22b",
+    "web.js": "cf6fd0a195be3a0363bfcf06d9549906f0b6cca27de8e6e3560b1bebeb6036d7"
   }
 }

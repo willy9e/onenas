@@ -38,7 +38,7 @@ export async function viewAI() {
   const s = S0 = await api<State>("/api/ai");
   if (!location.hash.startsWith("#/ai")) return;
   const l = s.local, own = !!s.values.ollama_url && !(l.on && l.step === "ready"), v = own || !l.on ? s.values : { ...s.values, ollama_url: "" };
-  view().innerHTML = `<div id="aipage" style="max-width:820px"><div class="toolbar"><h2 style="margin:0">AI</h2><span class="muted small">${!s.values.ollama_url ? "Not set up yet" : !s.answering ? '<span class="err">Not answering</span>' : `${s.read ? `${s.read.toLocaleString()} files read` : "Nothing read yet"}${s.waiting ? `, ${s.waiting.toLocaleString()} to go` : ""}`}</span></div>
+  view().innerHTML = `<div id="aipage" style="max-width:820px"><div class="toolbar"><h2 style="margin:0">AI</h2><span class="muted small">${!s.values.ollama_url ? "Not set up yet" : !s.answering ? '<span class="err">Not answering</span> <button class="sm" data-act="aiCheck">Check now</button>' : `${s.read ? `${s.read.toLocaleString()} files read` : "Nothing read yet"}${s.waiting ? `, ${s.waiting.toLocaleString()} to go` : ""}`}</span></div>
     <p class="muted">Summaries, better details and filing, hard scans, and <a href="#/ask">Ask</a>. Nothing leaves your network.</p>
     <div class="card" style="padding:16px 18px;margin-bottom:12px"><b>On this NAS</b><div style="margin-top:8px">${localHTML(l)}</div></div>
     <div class="card" style="padding:16px 18px;margin-bottom:12px"><div class="row"><b class="grow">On another computer (Ollama)</b>${own ? `<span class="chip">${s.answering ? "On" : "Not answering"}</span>` : ""}</div><div style="margin-top:8px">${ownHTML(v)}</div></div>
@@ -60,6 +60,12 @@ export const actions: Actions = {
     if (!el.dataset.on && !confirm("Turn off the AI on this NAS? What it already read stays. Its model stays downloaded, in case you turn it on again.")) return;
     if (el.dataset.on && S0.values.ollama_url && !confirm(`Use the AI on this NAS instead of ${S0.values.ollama_url}? You can switch back by turning it off.`)) return;
     await api("/api/ai/local", { method: "POST", body: { on: !!el.dataset.on } }); await viewAI();
+  }),
+  aiCheck: el => guard(async () => {
+    el.disabled = true; el.textContent = "Checking…";
+    const r = await api<{ ok: boolean; message: string }>("/api/ai/check", { method: "POST" });
+    toast(r.message, 5000);
+    if (r.ok) { await new Promise(done => setTimeout(done, 12000)); if ($maybe("#aipage")) await viewAI(); } else { el.disabled = false; el.textContent = "Check now"; }
   }),
   aiRetry: () => guard(async () => { await api("/api/ai/local", { method: "POST", body: { on: false } }); await api("/api/ai/local", { method: "POST", body: { on: true } }); await viewAI(); }),
   aiTest: () => guard(async () => {

@@ -669,3 +669,14 @@ CREATE INDEX IF NOT EXISTS items_geo_idx ON items (id) WHERE meta ? 'geo:lat' AN
 ALTER TABLE items ADD COLUMN IF NOT EXISTS tries SMALLINT NOT NULL DEFAULT 0;      -- times a failed file was tried again by itself (extract.retry_failed)
 ALTER TABLE image_vectors ADD COLUMN IF NOT EXISTS tagged BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS items_read_by_rules ON items (id) WHERE read_by = 'rules';
+
+-- ---- the last warnings from each process, for Download diagnostics (keeplog.py; a few hundred lines) ----
+CREATE TABLE IF NOT EXISTS log_lines (
+    id    BIGSERIAL PRIMARY KEY,
+    at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    proc  TEXT NOT NULL,
+    level TEXT NOT NULL,
+    name  TEXT NOT NULL,
+    text  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS log_lines_proc_idx ON log_lines (proc, id DESC);

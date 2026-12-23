@@ -33,11 +33,13 @@ from . import (
     db,
     deadlines,
     delivery,
+    diagnostics,
     faces,
     files,
     health,
     importer,
     integrity,
+    keeplog,
     library,
     locked,
     meaning,
@@ -79,6 +81,7 @@ async def lifespan(app):
     if not os.environ.get("ONENAS_TESTS"):
         configbackup.start_snapshots()       # a settings file for each database backup
         offsite.start()                      # copy each new backup off-site, if set up
+        keeplog.start("web")
         tasks.start("web")                   # what's being worked on, for the Tasks page
         tasks.OFTEN.append(_mind_reader)
         tasks.RESTS.append(addons.catch_up)      # an add-on that couldn't be fetched at start: again, until it's here
@@ -138,7 +141,7 @@ app.include_router(filing_rules.router)
 app.include_router(faces.router)
 app.include_router(albums.router)
 app.include_router(tasks.router)
-for _m in (selfcheck, pictures, meaning, uploads, phone, automations, movein, pdf_tools, pdf_forms, library, player):      # 0.20
+for _m in (selfcheck, diagnostics, pictures, meaning, uploads, phone, automations, movein, pdf_tools, pdf_forms, library, player):      # 0.20
     app.include_router(_m.router)
 addons.attach(app)          # add-ons' routes join as they're loaded
 

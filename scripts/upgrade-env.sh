@@ -61,7 +61,33 @@ fi
 # set yourself, not starting with docker-compose.yml, is left alone.
 mkdir -p "$DIR/state"
 # Tika runs as a user of its own, which has to be able to read its settings
-[ ! -f "$DIR/tika/tika-config.json" ] || chmod 755 "$DIR/tika" && chmod 644 "$DIR/tika/tika-config.json" 2>/dev/null || true
+[ ! -d "$DIR/tika" ] || { chmod 755 "$DIR/tika" && chmod 644 "$DIR"/tika/*.json; } 2>/dev/null || true
+
+# The document reader, sized to this NAS: how many files it reads at once (READER_CLIENTS, 1 to 4, to
+# set your own) and the most memory it and the database may take (READER_MEMORY, DB_MEMORY_MAX). The
+# three below are worked out again on every run, so they follow a new processor or more memory.
+mb() {   # 1g, 1536m, 256MB, 2GB -> megabytes; anything else -> the second argument
+  v=$(printf %s "$1" | tr 'A-Z' 'a-z' | sed 's/b$//'); n=${v%[mg]}
+  case "$n" in ''|*[!0-9]*) echo "$2"; return;; esac
+  case "$v" in *g) echo $((n * 1024));; *m) echo "$n";; *) echo "$2";; esac
+}
+CORES=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 4)
+MEM=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || true); MEM=${MEM:-8192}
+N=$(get READER_CLIENTS)
+case "$N" in 1|2|3|4) ;; *)
+  if [ "$CORES" -ge 12 ]; then N=4; elif [ "$CORES" -ge 8 ]; then N=3; elif [ "$CORES" -ge 3 ]; then N=2; else N=1; fi
+  FIT=$(( MEM / 4096 )); [ "$FIT" -ge 1 ] || FIT=1          # about 4 GB of this NAS's memory for each
+  [ "$N" -le "$FIT" ] || N=$FIT;;
+esac
+RC=tika-config.json; [ "$N" = 2 ] || RC="tika-config-$N.json"
+[ -f "$DIR/tika/$RC" ] || RC=tika-config.json
+HEAP=$(mb "$(get TIKA_MEMORY)" 1024)
+RL=$(get READER_MEMORY); [ -n "$RL" ] || RL="$(( N * (HEAP + 700) + 1000 ))m"       # each reader's own memory, what it needs around it, and the scanned pages' OCR
+DL=$(get DB_MEMORY_MAX); if [ -z "$DL" ]; then D=$(( $(mb "$(get DB_MEMORY)" 256) * 2 + 2048 )); [ "$D" -ge 4096 ] || D=4096; DL="${D}m"; fi
+for kv in "READER_CONFIG=$RC" "READER_LIMIT=$RL" "DB_LIMIT=$DL"; do
+  k=${kv%%=*}
+  if ! has "$k"; then add "$k" "${kv#*=}"; elif [ "$(get "$k")" != "${kv#*=}" ]; then edit "s|^$k=.*|$kv|"; fi
+done
 [ -f "$DIR/state/drives.compose.yml" ] || printf '{"services": {}}\n' > "$DIR/state/drives.compose.yml"
 # Add-ons' own containers (the updater writes it: addons_apply in updater/updater.sh)
 [ -f "$DIR/state/addons.compose.yml" ] || printf '{"services": {}}\n' > "$DIR/state/addons.compose.yml"

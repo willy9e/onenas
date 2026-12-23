@@ -1,5 +1,7 @@
+import logging
 import secrets
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,8 @@ from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 
 from . import config
+
+log = logging.getLogger("onenas.db")
 
 PLACEHOLDER_PASSWORDS = {"change-me", "changeme", "password"}
 
@@ -51,6 +55,24 @@ def init():
             conn.execute("INSERT INTO settings (key, value, updated_at) SELECT %s, value, updated_at FROM settings "
                          "WHERE key = %s ON CONFLICT (key) DO NOTHING", (new, old))
             conn.execute("DELETE FROM settings WHERE key = %s", (old,))
+
+
+def delete_many(conn, table: str, where: str, params: tuple | list = (), size: int = 5000) -> int:
+    """Delete what matches, a few thousand rows at a time: one statement for a million rows keeps the
+    database busy for minutes, holds its log open and makes everything else wait. The rows are found
+    once, then removed by id. After a big one the table is tidied, so the space is used again."""
+    assert table in ("items", "file_events")
+    ids = [r["id"] if isinstance(r, dict) else r[0] for r in conn.execute(f"SELECT id FROM {table} WHERE {where}", params).fetchall()]
+    for i in range(0, len(ids), size):
+        conn.execute(f"DELETE FROM {table} WHERE id = ANY(%s)", (ids[i:i + size],))
+        if i and i % (size * 20) == 0:
+            time.sleep(0.2)             # room for the page someone has open
+    if len(ids) >= 50000 and conn.autocommit:
+        try:
+            conn.execute(f"VACUUM (ANALYZE) {table}")
+        except psycopg.Error as e:
+            log.info("couldn't tidy %s after removing %d rows: %s", table, len(ids), e)
+    return len(ids)
 
 
 def _open() -> psycopg.Connection[DictRow]:

@@ -31,11 +31,15 @@ LEVELS = {"raid0": "RAID 0 (striped, no redundancy)", "raid1": "RAID 1 (mirror)"
 
 
 def _file(name: str) -> str | None:
-    try:
-        with open(os.path.join(STATE_DIR, "storage", name), errors="replace") as f:
-            return f.read()
-    except OSError:
-        return None
+    # storage.old: the health service swaps the whole folder for a new one, and for an instant only the
+    # previous one is there
+    for d in ("storage", "storage.old"):
+        try:
+            with open(os.path.join(STATE_DIR, d, name), errors="replace") as f:
+                return f.read()
+        except OSError:
+            continue
+    return None
 
 
 def _unescape(s: str) -> str:
@@ -417,21 +421,25 @@ def get_storage():
 REAL = re.compile(r" - (ext[234]|xfs|btrfs|zfs|exfat|ntfs3?|fuseblk|f2fs|vfat|squashfs|udf|bcachefs) ")
 
 
-@router.get("/api/storage/details")
-def details():
-    """What OneNAS sees of this NAS's volumes and drives, as text to paste into a bug report when a volume
-    is missing or wrongly labelled. Mount points, device names, sizes and labels; no file names, no serial numbers."""
-    _owner()
+def details_text(c) -> str:
     from . import __version__
-    with db.connect() as c:
-        info = overview(c)
+    info = overview(c)
     mounts = [ln for ln in (_file("mountinfo") or "").splitlines() if REAL.search(ln) and "docker" not in ln and "containerd" not in ln]
     devs = [f"{'  ' * len(b['parents'])}{b.get('name')} {b.get('type')} {b.get('size')} {b.get('fstype') or '-'} {b.get('label') or '-'} {b.get('tran') or ''}".rstrip()
             for b in _blocks() if not str(b.get("name", "")).startswith(("zram", "ram"))]
     shown = [f"{v['path']} {v['fstype']} {v['indexed']} disks={','.join(v['disks']) or '?'}{' system' if v['system'] else ''}{' also=' + ','.join(v['also']) if v['also'] else ''}" for v in info["volumes"]]
     text = "\n".join([f"OneNAS {__version__}, main folder {info['main']}, checked {info['checked']}, devices from {(_file('lsblk-from') or '?').strip()}", "", "== mounted (from the NAS)", *mounts, "", "== devices (lsblk)", *devs,
                       "", "== RAID (mdstat)", (_file("mdstat") or "").strip(), "", "== what OneNAS lists", *shown])
-    return {"text": text[:60000]}
+    return text[:60000]
+
+
+@router.get("/api/storage/details")
+def details():
+    """What OneNAS sees of this NAS's volumes and drives, as text to paste into a bug report when a volume
+    is missing or wrongly labelled. Mount points, device names, sizes and labels; no file names, no serial numbers."""
+    _owner()
+    with db.connect() as c:
+        return {"text": details_text(c)}
 
 
 @router.post("/api/storage/refresh")
@@ -475,7 +483,7 @@ def set_drives(request: Request, body: dict = Body(...)):
         gone = before - {d["name"] for d in want}
         for name in gone:                  # its files leave the index now, not as deletions on the next scan
             like = name.replace("%", r"\%").replace("_", r"\_") + "/%"
-            c.execute("DELETE FROM items WHERE path = %s OR path LIKE %s", (name, like))
+            db.delete_many(c, "items", "path = %s OR path LIKE %s", (name, like))
         db.set_state(c, "drives", json.dumps(want))
         db.set_state(c, "drives_removed", json.dumps(sorted(gone | set(json.loads(db.get_state(c, "drives_removed") or "[]")) - {d["name"] for d in want})))
     request_apply(want)

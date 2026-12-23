@@ -90,6 +90,7 @@ def walk(root, skip_paths=(), volumes=()):
                 yield full, st
 
 
+# One file, added or looked at again outside a scan
 UPSERT = """
 INSERT INTO items (path, name, ext, size, mtime, seen_at)
 VALUES (%s, %s, %s, %s, %s, %s)
@@ -108,6 +109,32 @@ ON CONFLICT (path) DO UPDATE SET
     mtime = EXCLUDED.mtime,
     updated_at = now()
 """
+
+# A scan only writes what's new or changed. It used to touch every row on every pass (to mark it seen),
+# which on a library of 200,000 files meant rewriting all of them, and about 800 MB of the database's log,
+# each time, to say nothing had happened. What it saw is kept in a scratch table for the length of the
+# scan instead, and what's missing from that is what's gone.
+CHANGED = """
+UPDATE items i SET seen_at = %s, status = 'new', hash = NULL, changed_at = now(), size = s.size, mtime = s.mtime, updated_at = now()
+FROM unnest(%s::text[], %s::bigint[], %s::timestamptz[]) AS s(path, size, mtime)
+WHERE i.path = s.path AND (i.size IS DISTINCT FROM s.size OR i.mtime IS DISTINCT FROM s.mtime)
+"""
+ADDED = """
+INSERT INTO items (path, name, ext, size, mtime, seen_at)
+SELECT s.path, s.name, s.ext, s.size, s.mtime, %s
+FROM unnest(%s::text[], %s::text[], %s::text[], %s::bigint[], %s::timestamptz[]) AS s(path, name, ext, size, mtime)
+WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.path = s.path)
+ON CONFLICT (path) DO NOTHING
+"""
+
+
+def _write(cur, start, batch) -> None:
+    paths = [b[0] for b in batch]
+    sizes, mtimes = [b[3] for b in batch], [b[4] for b in batch]
+    cur.execute(CHANGED, (start, paths, sizes, mtimes))
+    cur.execute(ADDED, (start, paths, [b[1] for b in batch], [b[2] for b in batch], sizes, mtimes))
+    cur.execute("INSERT INTO scan_seen SELECT unnest(%s::text[])", (paths,))
+
 
 
 NEW_IMAGES_017 = (".avif", ".avifs", ".jxl", ".jfif", ".jpe", ".apng", ".hif", ".heics", ".dib", ".ico", ".tga", ".qoi", ".jp2", ".j2k")
@@ -130,10 +157,10 @@ def reread_new_images(conn):
 def forget_excluded(conn):
     """Drop what's indexed inside folders now left out (Settings → Drives & folders). Not counted as
     deletions in What changed: the files are still there."""
+    from . import db
     n = 0
     for p in config.EXCLUDE_FOLDERS:
-        n += conn.execute("DELETE FROM items WHERE path = %s OR path LIKE %s",
-                          (p, p.replace("%", r"\%").replace("_", r"\_") + "/%")).rowcount
+        n += db.delete_many(conn, "items", "path = %s OR path LIKE %s", (p, p.replace("%", r"\%").replace("_", r"\_") + "/%"))
     if n:
         log.info("left out %d files in excluded folders", n)
     return n
@@ -153,8 +180,8 @@ def forget_system(conn) -> int:
     tops = "^(" + "|".join(["@[^/]*"] + [esc(v) + "/@[^/]*" for v in vols]) + ")(/|$)"
     kept = "^(" + "|".join(["@homes?"] + [esc(v) + "/@homes?" for v in vols]) + ")(/|$)"
     where = "(path ~ %s OR (path ~ %s AND path !~ %s))"
-    n = conn.execute(f"DELETE FROM items WHERE {where}", (named, tops, kept)).rowcount
-    conn.execute(f"DELETE FROM file_events WHERE {where}", (named, tops, kept))
+    n = db.delete_many(conn, "items", where, (named, tops, kept))
+    db.delete_many(conn, "file_events", where, (named, tops, kept))
     db.set_state(conn, "system_dirs", sig)
     if n:
         log.info("forgot %d files inside the NAS's own system folders (Docker's storage, app data, snapshots)", n)
@@ -164,7 +191,8 @@ def forget_system(conn) -> int:
 def forget_libraries(conn):
     """Drop what an older version indexed inside app libraries, with the filing suggestions for those
     files (pending and rejected; approved ones were moved out, so they stay). Runs at every start."""
-    n = conn.execute("DELETE FROM items WHERE path ~* %s", (config.library_sql_regex(),)).rowcount
+    from . import db
+    n = db.delete_many(conn, "items", "path ~* %s", (config.library_sql_regex(),))
     if n:
         log.info("forgot %d files inside app libraries (Lightroom catalogs, Photos libraries, ...)", n)
     return n
@@ -200,32 +228,53 @@ def scan(conn, sub=None):
     if sub and (locked.is_locked(conn, sub, skip) or any(sub == p or sub.startswith(p + "/") for p in left_out | set(away))):
         return 0
     with conn.cursor() as cur:
+        cur.execute("CREATE TEMP TABLE IF NOT EXISTS scan_seen (path text)")
+        cur.execute("TRUNCATE scan_seen")
         for full, st in walk(top, skip, {d["name"] for d in storage.configured(conn)}):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
             mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc)
-            batch.append((rel, name, ext, st.st_size, mtime, start))
+            batch.append((rel, name, ext, st.st_size, mtime))
             count += 1
-            if len(batch) >= 500:
-                cur.executemany(UPSERT, batch)
+            if len(batch) >= 2000:
+                _write(cur, start, batch)
                 batch.clear()
         if batch:
-            cur.executemany(UPSERT, batch)
+            _write(cur, start, batch)
+        cur.execute("ANALYZE scan_seen")
         # Anything not seen this pass is gone from disk
+        unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path)"
         if sub:
-            cur.execute("DELETE FROM items WHERE seen_at < %s AND (path = %s OR path LIKE %s) RETURNING path, size",
-                        (start, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
+            cur.execute(f"DELETE FROM items i WHERE {unseen} AND (i.path = %s OR i.path LIKE %s) RETURNING i.path, i.size",
+                        (sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
         else:
             # a volume that isn't there right now keeps its files in the index until it's back
-            keep = " ".join("AND path NOT LIKE %s" for _ in away)
+            keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
             likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
-            cur.execute(f"DELETE FROM items WHERE seen_at < %s {keep} RETURNING path, size", (start, *likes))
+            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING i.path, i.size", likes)
         gone = cur.fetchall()
         removed = len(gone)
+        cur.execute("TRUNCATE scan_seen")
         changes.record_scan(conn, start, gone)
-    log.info("scan done: %d files, %d removed", count, removed)
+    took = time.time() - start.timestamp()
+    log.info("scan done: %d files, %d removed, %.0f s", count, removed, took)
+    if not sub:
+        note_scan(conn, count, removed, took)
     return count
+
+
+def note_scan(conn, files: int, removed: int, seconds: float) -> None:
+    """The last few full scans, for Download diagnostics: how many files and how long each took."""
+    from . import db
+    try:
+        last = json.loads(db.get_state(conn, "scan_stats") or "[]")
+    except ValueError:
+        last = []
+    new = conn.execute("SELECT count(*) AS n FROM items WHERE status = 'new'").fetchone()
+    last.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "files": files, "removed": removed,
+                 "seconds": round(seconds, 1), "to_read": new["n"] if isinstance(new, dict) else new[0]})
+    db.set_state(conn, "scan_stats", json.dumps(last[-8:]))
 
 
 def list_folders(root=None, depth=2, limit=300, volumes=()):
