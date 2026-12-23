@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import requests
 from fastapi import APIRouter, HTTPException, Request
 
-from . import accounts, backups, config, db, extract, health, mail, mailer, notify, offsite, targets, updates
+from . import accounts, backups, compact, config, db, extract, health, mail, mailer, notify, offsite, targets, updates
 
 log = logging.getLogger("onenas.selfcheck")
 router = APIRouter()
@@ -87,6 +87,13 @@ def database() -> Result:
         r = c.execute("SELECT pg_database_size(current_database()) AS b, (SELECT count(*) FROM items) AS n").fetchone()
     ms = (time.time() - at) * 1000
     text = f"{r['n']:,} files in the index, {r['b'] / 1e6:,.0f} MB. Answered in {ms:,.0f} ms."
+    with db.connect() as c:
+        room = compact.look(c)
+    if room["running"]:
+        return warn(text + " It's being compacted now.", "Search and the lists may pause for a few minutes until it's done.", "#/tasks")
+    if room["worth"]:
+        return warn(f"{text} About {room['free'] / 1e9:.1f} GB of that is empty room left by files that were removed from the index.",
+                    "Compact it to give that space back to the drive. Search and the lists pause for a few minutes while it runs; nothing is lost.", "act:dbCompact")
     return ok(text) if ms < 1500 else warn(text, "That's slow. If the NAS is busy with something else, try again later.", "#/tasks")
 
 

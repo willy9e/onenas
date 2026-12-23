@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 
-from . import __version__, accounts, addons, config, db, keeplog, reading, storage
+from . import __version__, accounts, addons, changes, compact, config, db, keeplog, reading, scanner, storage
 
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
@@ -99,7 +99,16 @@ def build() -> str:
         part("containers", containers)
 
         part("settings (not the private ones)", lambda: [f"{k}: {config.current(k)}" for k in SAFE if k in config.SETTINGS])
-        part("add-ons", lambda: [f"{k}: {v.get('version')} (added {v.get('at')})" for k, v in sorted(addons.installed(c, max_age=0).items())] or ["(none)"])
+        def addon_list() -> list[str]:
+            lines = []
+            for k, v in sorted(addons.installed(c, max_age=0).items()):
+                try:
+                    here = addons._manifest(addons.addons_dir() / k).get("version")
+                except (OSError, ValueError):
+                    here = "its files aren't here"
+                lines.append(f"{k}: {here} (first added as {v.get('version')}, {v.get('at')})")
+            return lines or ["(none)"]
+        part("add-ons", addon_list)
 
         def ai() -> list[str]:
             a = reading.ai()
@@ -108,7 +117,7 @@ def build() -> str:
                     f"answering right now (from the pages): {alive}", f"worker says: {'not answering' if db.get_state(c, 'ai_ok') == '0' else 'fine, or nothing to ask it'}"]
         part("AI", ai)
 
-        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold (mass-change alarm): {bool(db.get_state(c, 'safety_hold') not in (None, '', 'null'))}"])
+        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps(changes.held(c))) if changes.held(c) else 'no'}", f"main folder met again inside a volume (left out there): {sorted(scanner.main_twice(c)) or 'no'}"])
 
         def scans() -> list[str]:
             rows = json.loads(db.get_state(c, "scan_stats") or "[]")
@@ -119,6 +128,10 @@ def build() -> str:
             lines = ["by status: " + ", ".join(f"{r['status']} {r['n']:,}" for r in c.execute("SELECT status, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC")),
                      "by kind: " + ", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute("SELECT coalesce(kind, '(not read yet)') AS kind, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 14")),
                      "read by: " + ", ".join(f"{r['by']} {r['n']:,}" for r in c.execute("SELECT coalesce(read_by, '-') AS by, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC"))]
+            w, args = reading.waiting_sql()
+            lines.append("waiting for the AI: " + (", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute(f"SELECT coalesce(kind, '?') AS kind, count(*) AS n FROM items WHERE {w} GROUP BY 1 ORDER BY 2 DESC", args)) or "nothing"))
+            lines.append("waiting for the rules (nothing in them for the AI): " + (", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute(
+                "SELECT coalesce(kind, '?') AS kind, count(*) AS n FROM items WHERE status = 'extracted' AND NOT " + reading._worth()[0] + " GROUP BY 1 ORDER BY 2 DESC", reading._worth()[1])) or "nothing"))
             vols = sorted(d["name"] for d in storage.configured(c))
             for v in vols:
                 n = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s", (v.replace("%", r"\%").replace("_", r"\_") + "/%",)).fetchone()
@@ -139,7 +152,8 @@ def build() -> str:
 
         def database() -> list[str]:
             size = c.execute("SELECT pg_size_pretty(pg_database_size(current_database())) AS s").fetchone()["s"]
-            lines = [f"size: {size}", f"connections: {c.execute('SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()').fetchone()['n']}"]
+            room = compact.look(c)
+            lines = [f"size: {size}", f"empty room that compacting would give back: about {room['free'] / 1e6:,.0f} MB ({', '.join(str(x['name']) + ' ' + format(x['free'] / 1e6, ',.0f') for x in room['tables'])}); last compacted: {room['last'] or 'never'}", f"connections: {c.execute('SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()').fetchone()['n']}"]
             for r in c.execute("""SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) AS size, n_live_tup, n_dead_tup, last_autovacuum
                                   FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 8"""):
                 lines.append(f"{r['relname']}: {r['size']}, {r['n_live_tup']:,} rows, {r['n_dead_tup']:,} to tidy, tidied {r['last_autovacuum'].isoformat(timespec='minutes') if r['last_autovacuum'] else 'never'}")

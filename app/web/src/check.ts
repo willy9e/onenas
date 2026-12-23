@@ -6,6 +6,7 @@ import { parseHash } from "./router";
 import { view } from "./state";
 
 const SAY: Record<string, [label: string, mark: string]> = { ok: ["Works", "✓"], warn: ["Look at this", "!"], fail: ["Doesn't work", "×"], off: ["Not set up", "–"] };
+const DO: Record<string, string> = { dbCompact: "Compact" };           // a check whose fix is a button here, not a page to open
 let d: SelfCheck | null = null, running = "", stop = false;
 
 export async function viewCheck() {
@@ -19,7 +20,8 @@ function rowHTML(c: CheckRow) {
     <div class="grow"><div class="name">${esc(c.name)} <span class="small muted">${busy ? "Checking…" : st?.[0] ?? "Not checked yet"}</span></div>
       ${!busy && c.said ? `<div class="small">${esc(c.said)}</div>` : ""}
       ${!busy && c.fix ? `<div class="small ckfix"><b>${c.state === "off" ? "To use it:" : "What to do:"}</b> ${esc(c.fix)}</div>` : ""}</div>
-    <div class="row">${!busy && c.link && c.state !== "ok" ? `<a class="btn sm" href="${esc(c.link)}">${c.state === "off" ? "Set it up" : "Open"}</a>` : ""}<button class="sm ghost" data-act="ckOne" data-key="${c.key}" ${running ? "disabled" : ""}>${c.state ? "Again" : "Check"}</button></div></div>`;
+    <div class="row">${!busy && c.link && c.state !== "ok" ? (c.link.startsWith("act:") ? `<button class="sm" data-act="${esc(c.link.slice(4))}">${esc(DO[c.link.slice(4)] ?? "Do it")}</button>`
+      : `<a class="btn sm" href="${esc(c.link)}">${c.state === "off" ? "Set it up" : "Open"}</a>`) : ""}<button class="sm ghost" data-act="ckOne" data-key="${c.key}" ${running ? "disabled" : ""}>${c.state ? "Again" : "Check"}</button></div></div>`;
 }
 
 function headHTML() {
@@ -62,6 +64,18 @@ export const actions = {
     paint();
   }),
   ckOne: el => guard(async () => { if (!running) { await one(el.dataset.key ?? ""); paint(); } }),
+  dbCompact: el => guard(async () => {
+    if (!confirm("Compact the database?\n\nIt gives the empty room in it back to the drive. Search and the lists pause for a few minutes while it runs. Nothing is lost.")) return;
+    el.disabled = true; el.textContent = "Compacting…";
+    await api("/api/database/compact", { method: "POST" });
+    toast("Compacting. This page says when it's done.", 6000);
+    for (let i = 0; i < 240 && parseHash().route === "check"; i++) {
+      await new Promise(done => setTimeout(done, 5000));
+      const r = await api<{ running: boolean; last: { before: number; after: number } | null }>("/api/database").catch(() => null);      // no answer: it's busy with it
+      if (r && !r.running) { if (r.last) toast(`Done: ${(r.last.before / 1e9).toFixed(1)} GB is now ${(r.last.after / 1e9).toFixed(1)} GB`, 8000); break; }
+    }
+    if (parseHash().route === "check" && !running) { await one("database"); paint(); }
+  }),
   ckCopy: () => {
     if (!d) return;
     const text = [`OneNAS ${d.version} system check`, navigator.userAgent, ...d.checks.map(c => `${(SAY[c.state ?? ""]?.[0] ?? "Not checked").padEnd(13)} ${c.name}: ${c.said}${c.seconds != null ? ` (${c.seconds}s)` : ""}`)].join("\n");

@@ -180,11 +180,41 @@ def process_batch(conn, folders, limit: int = 5) -> int:
             # Half an hour and it still isn't here (GitHub out of reach?): rules meanwhile. The AI reads them again later.
     if a is not None:
         _waited = 0.0
-    again = "OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s))" if a else ""
+    cols = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by"
+    if a is None:
+        rows = conn.execute(f"SELECT {cols} FROM items WHERE status = 'extracted' ORDER BY vision_requested DESC, mtime DESC NULLS LAST LIMIT %s", (limit * 10,)).fetchall()
+        return _batch(conn, rows, folders, None)
+    # With an AI: only what it can make something of. A file with nothing to read in it, or of no kind
+    # OneNAS knows (a backup's settings and caches), gets the rules, which take a moment, instead of a
+    # model's ten seconds each. A backup of a laptop is tens of thousands of those.
+    worth, args = _worth()
+    plain = conn.execute(f"SELECT {cols} FROM items WHERE status = 'extracted' AND NOT {worth} LIMIT 200", args).fetchall()
+    n = _batch(conn, plain, folders, None)
     rows = conn.execute(
-        "SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by FROM items "
-        f"WHERE status = 'extracted' {again} ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
-        ([list(tidy.KINDS)] if a else []) + [limit if a else limit * 10]).fetchall()
+        f"SELECT {cols} FROM items WHERE (status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}) "
+        "ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
+        [*args, list(tidy.KINDS), *args, limit]).fetchall()
+    return n + _batch(conn, rows, folders, a)
+
+
+NO_AI_KINDS = ("other", "sidecar")
+
+
+def _worth() -> tuple[str, list[Any]]:
+    """SQL for "the AI has something to go on": text to read and a kind it knows, or a scan or picture of
+    a document for its eyes (as _needs_vision). octet_length reads a stored text's size without unpacking it."""
+    size = "octet_length(coalesce(text_content, ''))"
+    return (f"((kind <> ALL(%s) AND {size} >= 40) OR (ocr_source IS DISTINCT FROM 'vision' AND kind IN ('pdf', 'image') "
+            f"AND (vision_requested OR (%s AND {size} < 80))))", [list(NO_AI_KINDS), config.VISION_MODE != "off"])
+
+
+def waiting_sql() -> tuple[str, list[Any]]:
+    """What's waiting for the AI (the AI page's count)."""
+    worth, args = _worth()
+    return f"((status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}))", [*args, list(tidy.KINDS), *args]
+
+
+def _batch(conn, rows, folders, a) -> int:
     for item in rows:
         tasks.note(item["path"])
         try:
