@@ -166,19 +166,22 @@ export async function viewMap(params: Params) {
     } });
   const bounds: [number, number][] = [];
   const media = (show !== "files" ? pts.immich : []), files = (show !== "media" ? pts.files : []);
+  // Pins go on the map in one go (addLayers), in slices that leave the page responsive: one at a time, tens of
+  // thousands of them freeze it for seconds
   if (media.length) {
-    const g = cluster("media");
+    const g = cluster("media"), ms: ReturnType<typeof L.marker>[] = [];
     for (const p of media) {
       const thumb = `/api/immich/thumb/${encodeURIComponent(p.id)}`;
       const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "media"), thumb } as ThumbMarkerOptions);
       m.bindPopup(() => `<div class="mpop"><img src="/api/immich/thumb/${esc(p.id)}" alt="" onerror="this.remove()"><div class="small">${esc(p.place || "")}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="mapPhoto" data-id="${esc(p.id)}">View</button>${S.cfg.immich_url ? `<a href="${esc(S.cfg.immich_url)}/photos/${esc(p.id)}" target="_blank" rel="noopener"><button class="sm">Open in Immich</button></a>` : ""}</div></div>`, { minWidth: 180 });
-      g.addLayer(m); bounds.push([p.lat, p.lon]);
+      ms.push(m); bounds.push([p.lat, p.lon]);
     }
+    g.addLayers(ms);
     map.addLayer(g);
   }
   if (files.length) {
-    const g = cluster("files");
+    const g = cluster("files"), ms: ReturnType<typeof L.marker>[] = [];
     for (const p of files) {
       if (p.track) {
         const line = L.polyline(p.track, { color: "#e0892b", weight: 3, opacity: .9 }).addTo(map);
@@ -187,15 +190,16 @@ export async function viewMap(params: Params) {
         p.track.forEach(pt => bounds.push(pt));
         const m = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: "mtrack", iconSize: [14, 14] }) });
         m.on("click", () => line.openPopup());
-        g.addLayer(m); bounds.push([p.lat, p.lon]);
+        ms.push(m); bounds.push([p.lat, p.lon]);
         continue;
       }
       const thumb = `/api/thumb/${p.id}`;
       const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "files"), thumb } as ThumbMarkerOptions);
       m.bindPopup(() => `<div class="mpop"><img src="/api/thumb/${p.id}" alt="" onerror="this.remove()"><b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`, { minWidth: 180 });
-      g.addLayer(m); bounds.push([p.lat, p.lon]);
+      ms.push(m); bounds.push([p.lat, p.lon]);
     }
+    g.addLayers(ms);
     map.addLayer(g);
   }
   if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 }); else map.setView([30, -40], 2);

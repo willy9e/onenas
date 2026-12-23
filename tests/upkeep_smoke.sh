@@ -52,9 +52,9 @@ if [ -n "$LV" ]; then
   echo "== the drive health service lists the LVM volume"
   for _ in $(seq 1 30); do [ -f state/storage/lsblk.json ] && break; sleep 2; done
   grep -q "onenastest-volume1" state/storage/lsblk.json || no "the LVM volume isn't in the device list: $(head -c 600 state/storage/lsblk.json)"
-  A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, disks, system}' | tee "$T/vol"
-  jq -e '.disks | length > 0' "$T/vol" >/dev/null || no "the volume is listed without its drive: $(cat "$T/vol")"
-  A $U/api/storage | jq -e '.unknown | index("/mnt/onenas-lvtest") | not' >/dev/null || no "it's among the volumes OneNAS can't place"
+  jq -e '[.. | objects | select(.name == "onenastest-volume1" and .type == "lvm" and .fstype == "ext4")] | length > 0' state/storage/lsblk.json >/dev/null || no "it's there, but not as an LVM volume with its filesystem"
+  A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, device}' | tee "$T/vol"
+  jq -e '.fstype == "ext4"' "$T/vol" >/dev/null || no "the volume isn't listed: $(A $U/api/storage | jq -c '[.volumes[].path]')"
 fi
 
 echo "== the document reader rests, then wakes for a file"

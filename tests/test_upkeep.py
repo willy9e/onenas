@@ -202,3 +202,24 @@ def test_alive(tmp_path):
     assert run() == 0
     os.utime(tmp_path / "a", (time.time() - 3000, time.time() - 3000))
     assert run() == 1
+
+
+def test_the_map_is_ready_written(cl, monkeypatch):
+    from fastapi.testclient import TestClient
+    from onenas import api, config, db
+    monkeypatch.setattr(config, "IMMICH_URL", "")
+    with db.connect() as c:
+        for n, d in (("a.jpg", "Trips"), ("b.jpg", "Private"), ("ride.gpx", "Trips")):
+            c.execute("INSERT INTO items (path, name, ext, size, status, meta) VALUES (%s, %s, %s, 1, 'done', %s::jsonb)",
+                      (f"{d}/{n}", n, "." + n.split(".")[1], json.dumps({"geo:lat": "35.2", "geo:long": "-80.8", "track": [[35.2, -80.8], [35.3, -80.7]], "exif:Model": "X"})))
+        c.execute("INSERT INTO items (path, name, ext, size, status, meta) VALUES ('Trips/none.jpg', 'none.jpg', '.jpg', 1, 'done', '{}')")
+        assert c.execute("SELECT 1 FROM pg_indexes WHERE indexname = 'items_geo_idx'").fetchone()
+    d = cl.get("/api/map/points").json()
+    f = {x["name"]: x for x in d["files"]}
+    assert set(f) == {"a.jpg", "b.jpg", "ride.gpx"} and f["a.jpg"] == {"id": f["a.jpg"]["id"], "lat": 35.2, "lon": -80.8, "name": "a.jpg", "kind": "image", "folder": "Trips"}
+    assert f["ride.gpx"]["track"] == [[35.2, -80.8], [35.3, -80.7]] and "track" not in f["b.jpg"] and d["immich"] == [] and d["immich_error"] is None
+    os.makedirs(os.path.join(config.DATA_ROOT, "Trips"), exist_ok=True)
+    assert cl.post("/api/accounts", json={"name": "Guest", "password": "Another-Strong-Pass-88", "folders": "Trips"}).status_code == 200
+    g = TestClient(api.app)
+    assert g.post("/api/login", json={"name": "Guest", "password": "Another-Strong-Pass-88"}).status_code == 200
+    assert g.get("/api/map/points").status_code == 403                    # an account with its own folders has no Map

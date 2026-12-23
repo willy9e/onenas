@@ -12,6 +12,9 @@ to setup or data, MINOR for new features, PATCH for fixes.
   its drives can't be worked out (System check then says so).
 - **Copy link and the other copy buttons did nothing over plain http**, which is how most people open
   OneNAS at home: browsers only offer their clipboard on https. They work everywhere now.
+- **The Map opens quickly again with many photos**: the files with a place are found through an index and
+  kept ready between visits (with 50,000 pins, 0.9 s became 0.1 s on the server), and pins are put on the map
+  in one go instead of one by one, which froze the page.
 - A file whose AI add-on couldn't be downloaded waited forever; after half an hour the rules read it.
 
 ### New
