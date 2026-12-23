@@ -115,7 +115,9 @@ def tika(path, ocr=True):
         v = v if isinstance(v, str) else json.dumps(v, default=str)
         meta[k] = v.replace("\x00", "")[:500]
     if len(docs) > 1:
-        meta["_parts"] = len(docs)
+        # Tika stops when it has plenty of text (output-limits), and what it saw by then isn't all there is
+        cut = any(k.lower().replace("_", "-").endswith("write-limit-reached") for d in docs for k in d)
+        meta["_parts"] = 1 if cut else len(docs)
     return clean_text(text), meta, main.get("Content-Type")
 
 
@@ -168,7 +170,7 @@ def _work(row):
                 t, m, mime = None, {"Contents": "couldn't read the files inside"}, None
             parts = m.pop("_parts", 1)
             if ext in formats.MAIL_ARCHIVE_EXT and parts > 1:
-                meta["Messages"] = parts - 1
+                meta.setdefault("Messages", parts - 1)
             if ext == ".zip" and parts > 1:
                 meta["Documents read"] = parts - 1
             if ext == ".zip":

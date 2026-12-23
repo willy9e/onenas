@@ -15,7 +15,7 @@ Each reader returns a Result: searchable text, metadata, and optionally key-deta
   E-books       .epub                                       cover, title, author (text via Tika)
   GPS tracks    .gpx .kml .kmz                              route on the map, distance, times
   Bank exports  .ofx .qfx .qbo                              bank, period, balance, transactions
-  Mail archives .mbox .pst                                  (text via Tika; counted here)
+  Mail archives .mbox .pst                                  (text via Tika; .mbox counted here)
 """
 import io
 import json
@@ -981,6 +981,20 @@ def read_zip(full):
 
 
 # ================================================================ dispatch
+def count_messages(full):
+    """How many messages an .mbox holds: each starts with a "From " line after an empty one. Counted in
+    pieces, since these can be gigabytes."""
+    n, marks = 0, {b"\n\nFrom ": b"", b"\n\r\nFrom ": b""}
+    with open(full, "rb") as f:
+        n += f.read(5) == b"From "
+        f.seek(0)
+        while chunk := f.read(8 * 1024 * 1024):
+            for mark, tail in marks.items():
+                n += (tail + chunk).count(mark)
+                marks[mark] = (tail + chunk)[-(len(mark) - 1):]      # one that starts here and ends in the next piece
+    return n
+
+
 def read(full, ext):
     """A Result for formats handled here, or None to fall through to the normal text reader."""
     ext = (ext or "").lower()
@@ -1013,7 +1027,8 @@ def read(full, ext):
         if ext == ".zip":
             return read_zip(full)
         if ext in MAIL_ARCHIVE_EXT:
-            return Result(None, {"Format": "Mail archive"}, tika=True, ai=True, tags=["email archive"])
+            n = count_messages(full) if ext == ".mbox" else 0
+            return Result(None, {"Format": "Mail archive"} | ({"Messages": n} if n else {}), tika=True, ai=True, tags=["email archive"])
         if ext in (".psd", ".psb", ".afdesign", ".afphoto", ".afpub", ".sketch"):
             return Result(None, {"Format": {".psd": "Photoshop", ".psb": "Photoshop (large)", ".sketch": "Sketch"}.get(ext, "Affinity")},
                           category=_cat("Media"))

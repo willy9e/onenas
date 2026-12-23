@@ -37,8 +37,10 @@ services:
     # to read, so one bad file can't take the rest down. TIKA_MEMORY (.env) is the most each may use:
     # 1 GB reads nearly any document; raise it if a huge scanned PDF fails. OMP_THREAD_LIMIT: one
     # processor core for each scanned page; without it, pages read side by side fight over the cores.
+    # The attachment size is that of a file sent along with settings, which would stop at 50 MB; what
+    # may be sent at all, and how much text is enough, are in tika-config.json.
     environment:
-      JAVA_TOOL_OPTIONS: "-Xmx${TIKA_MEMORY:-1g} -XX:+UseSerialGC"
+      JAVA_TOOL_OPTIONS: "-Xmx${TIKA_MEMORY:-1g} -XX:+UseSerialGC -Dorg.apache.cxf.attachment-max-size=-1"
       OMP_THREAD_LIMIT: "1"
       # Goes up when tika-config.json changes: it's mounted, so only a new container reads the new one
       TIKA_CONFIG: "1"

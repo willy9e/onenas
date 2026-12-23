@@ -104,7 +104,8 @@ jobs:
           docker run --rm -v /dev/dri-not-here:/dev/dri --device-cgroup-rule 'c 226:* rw' --group-add 65534 -e DATABASE_URL=postgresql://x onenas:ci python -c "from onenas import player; h = player.hw(); print(h); assert h['state'] == 'none'; print(player.speed_test())"
       - name: The document reader (the Tika version in docker-compose.yml) reads documents and scans
         run: |
-          docker run -d --name tika -p 9998:9998 "$(sed -n 's/^ *image: *\(apache\/tika.*\)/\1/p' docker-compose.yml)"
+          opts=$(sed -n 's/^ *JAVA_TOOL_OPTIONS: "\(.*\)"/\1/p' docker-compose.yml | sed 's/\${TIKA_MEMORY:-1g}/1g/')
+          docker run -d --name tika -p 9998:9998 -e JAVA_TOOL_OPTIONS="$opts" -e OMP_THREAD_LIMIT=1 -v "$PWD/tika/tika-config.json:/tika-config.json:ro" "$(sed -n 's/^ *image: *\(apache\/tika.*\)/\1/p' docker-compose.yml)" -c /tika-config.json
           for i in $(seq 1 60); do curl -sf localhost:9998/tika >/dev/null && break; sleep 2; done
           docker run --rm --network host -e TIKA_URL=http://localhost:9998 -e DATABASE_URL=postgresql://x -v "$PWD/tests/tika_check.py:/tika_check.py:ro" onenas:ci python /tika_check.py
           docker rm -f tika

@@ -46,6 +46,22 @@ def test_old_and_new_names_give_the_same_details(asked):
     assert extract.tika("x") == new == ("hello", {"Content-Type": "image/jpeg", "Exif IFD0:Model": "iPhone 15", "geo:lat": "35.1"}, "image/jpeg")
 
 
+def test_what_a_cut_short_archive_says(asked, tmp_path):
+    from onenas import formats
+    extract, answers, _ = asked
+    answers.append(R(docs=[{"tk:content": "", "tk:exception:write-limit-reached": "true"}, {"tk:content": "one"}, {"tk:content": "two"}]))
+    for ext, messages in ((".mbox", 5), (".pst", None)):
+        p = tmp_path / f"mail{ext}"
+        p.write_bytes(b"\n".join(b"From a@b Mon\nSubject: %d\n\n>From here on, fine.\n" % i for i in range(5)))
+        out = extract._work({"path": str(p), "ext": ext, "size": p.stat().st_size})
+        assert out["meta"].get("Messages") == messages and "two" in out["text"] and "_parts" not in out["meta"]
+    answers[0] = R(docs=[{"X-TIKA:content": ""}, {"X-TIKA:content": "one"}, {"X-TIKA:content": "two"}])
+    assert extract._work({"path": str(p), "ext": ".pst", "size": 9})["meta"]["Messages"] == 2
+    # counted in pieces: marks that sit across two of them
+    p.write_bytes(b"From a\r\n\r\n" + b"x" * (8 * 1024 * 1024 - 14) + b"\r\n\r\nFrom b\r\n\r\nFrom c")
+    assert formats.count_messages(p) == 3
+
+
 def test_waits_for_a_tika_thats_restarting_or_busy(asked):
     extract, answers, n = asked
     answers += [requests.ConnectionError("refused"), R(429), R(429), R(docs=[{"tk:content": "here"}])]
@@ -96,9 +112,11 @@ def test_a_big_file_is_sent_without_reading_it_into_memory(tmp_path):
 
 
 def test_tikas_settings_file():
+    from onenas import config
     d = json.load(open(os.path.join(ROOT, "tika", "tika-config.json")))
     assert d["server"]["allowPerRequestConfig"] is True and "legacy-key-migration-filter" in d["parse-context"]
+    assert d["parse-context"]["output-limits"]["writeLimit"] > config.MAX_TEXT_CHARS
     compose = open(os.path.join(ROOT, "docker-compose.yml")).read()
     tika = compose[compose.index("  tika:"):compose.index("  worker:")]
-    assert "ports:" not in tika and "tika-config.json:ro" in tika          # settings per request: only OneNAS's containers can reach it
+    assert "ports:" not in tika and "attachment-max-size=-1" in tika and "tika-config.json:ro" in tika          # settings per request: only OneNAS's containers can reach it
     assert time.time() > 0 and os.path.isdir(NAS)
