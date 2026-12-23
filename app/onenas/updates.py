@@ -187,6 +187,24 @@ def system(body: dict = Body(default={})):
     return system_info()
 
 
+@router.post("/api/updates/restart")
+def restart():
+    """Restart OneNAS itself (its pages, worker and inbox; not the database, and not other apps on the NAS).
+    The updater does it, since a container can't restart its own group."""
+    from . import activity
+    with db.connect() as c:
+        st = info(c)
+        if not st["updater_online"]:
+            raise HTTPException(409, "The updater isn't running, so OneNAS can't restart itself from here. On the NAS, in OneNAS's folder: docker compose restart web worker intake")
+        if (st["status"] or {}).get("state") in ("queued", "running") or st["system"]["state"] in ("queued", "running"):
+            raise HTTPException(409, "An update or a refresh is running: it restarts OneNAS itself when it's done.")
+        activity.log("system", "Restarted OneNAS from Settings", conn=c)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, "restart-request"), "w") as f:
+        f.write(str(int(time.time())))
+    return {"ok": True}
+
+
 @router.get("/api/updates")
 def get_updates():
     with db.connect() as c:

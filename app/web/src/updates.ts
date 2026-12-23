@@ -30,6 +30,9 @@ export function updatesHTML() {
         ${u.updater_online ? "" : '<div class="small err" style="margin-top:6px">The updater isn\'t running on the NAS yet. Run <code>install.sh</code> on the NAS once (see the README); after that, updates install from here.</div>'}
         ${u.notes ? `<div class="notes">${mdLite(u.notes)}</div>` : ""}</div>` : !busy && u.latest ? `<div class="small">✓ You're on the latest version.</div>` : ""}
     <h3>System tools</h3><div id="sysbox">${systemHTML()}</div>
+    <h3>Restart</h3>
+    <p class="small">Restarts OneNAS itself: its pages, the background worker and the inbox. Your files, the database and other apps on the NAS aren't touched. It takes about half a minute, and whatever was being read carries on afterwards.</p>
+    <div class="row wrap"><button data-act="updRestart" ${u.updater_online ? "" : "disabled"}>Restart OneNAS</button>${u.updater_online ? "" : '<span class="small muted">Needs the updater, which isn\'t running on the NAS.</span>'}</div>
     <h3>Update source</h3>
     <p class="small">Updates come from <code>${esc(u.repo || "")}</code>, branch <code>${esc(u.branch || "main")}</code>. For safety this can only be changed in <code>.env</code> on the NAS (<code>UPDATE_REPO</code>, <code>UPDATE_BRANCH</code>), not here.</p>
     <div class="field"><label>GitHub token (needed for a private repo)</label><input type="password" data-k="github_token" autocomplete="off" placeholder="${saved ? "Saved. Leave blank to keep it" : "Paste a read-only token"}">
@@ -131,6 +134,23 @@ export async function pollUpdate() {
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   updCheck: () => guard(async () => { const upd = S.upd = await api<UpdateState>("/api/updates/check", { method: "POST" }); if (upd.check && !upd.check.ok) toast(upd.check.message ?? "Couldn't check for updates", 4000); $("#wz").innerHTML = updatesHTML(); S.cfg = await api("/api/config"); refreshUpdatePill(); }),
+  updRestart: btn => guard(async () => {
+    if (!confirm("Restart OneNAS now? It's back in about half a minute.")) return;
+    await api("/api/updates/restart", { method: "POST" });
+    if (btn instanceof HTMLButtonElement) { btn.disabled = true; btn.textContent = "Restarting…"; }
+    toast("Restarting. This page reloads when OneNAS is back.", 8000);
+    const up = async () => { try { return (await fetch("/api/health", { cache: "no-store" })).ok; } catch { return false; } };
+    const end = Date.now() + 180000;
+    let went = false;                                     // first it has to go away, then come back
+    const look = async () => {
+      const ok = await up();
+      if (!ok) went = true;
+      if ((went && ok) || Date.now() > end) { location.reload(); return; }
+      if (!went && Date.now() > end - 150000) went = true;   // never saw it go (a quick restart): half a minute is enough
+      setTimeout(() => void look(), 2000);
+    };
+    setTimeout(() => void look(), 3000);
+  }),
   sysNow: () => guard(async () => { const y = await api<UpdateState["system"]>("/api/updates/system", { method: "POST", body: { now: true } }); if (S.upd) S.upd.system = y; $("#sysbox").innerHTML = systemHTML(); watchSystem(); }),
   updApply: () => guard(async () => {
     if (!confirm(`Install ${S.upd?.latest ?? "the update"}? OneNAS will be unavailable for a few minutes while it rebuilds. Your settings and index are kept.`)) return;

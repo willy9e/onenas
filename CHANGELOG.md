@@ -5,6 +5,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- **Restart OneNAS** from Settings → Updates: its pages, worker and inbox, not the database or other apps.
+  The page reloads by itself when it's back.
+
 ### Fixed
 - **Adding a volume indexed the NAS's own folders inside it.** On a UGREEN, `/volume1/@docker` (Docker's
   storage: over a million files of containers' systems) was indexed and read file by file, which kept the

@@ -267,10 +267,14 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
     # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
     have = {f["name"] for f in folders}
     full = os.path.join(config.DATA_ROOT, folder) if folder else config.DATA_ROOT
+    from .. import storage
+    with conn() as c:
+        vols = {d["name"] for d in storage.configured(c)}
+    folders = [f for f in folders if not scanner.system_here(folder or "", f["name"], vols)]      # the NAS's own (@docker, @kvm…): never shown
     try:
         with os.scandir(full) as it:
             for e in it:
-                if e.name not in have and e.is_dir(follow_symlinks=False) and not scanner.excluded(e.name) \
+                if e.name not in have and e.is_dir(follow_symlinks=False) and not scanner.excluded(e.name) and not scanner.system_here(folder or "", e.name, vols) \
                         and not config.library_dir(e.name) and (hidden or not e.name.startswith(".")):
                     rel = f"{prefix}{e.name}"
                     if locked.is_locked(None, rel, lockd) and not accounts.is_owner():

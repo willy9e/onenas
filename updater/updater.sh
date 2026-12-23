@@ -82,6 +82,14 @@ reader_apply() {
   esac
 }
 
+# Settings → Updates → Restart OneNAS: its pages, worker and inbox (not the database, whose restart would
+# cut off whatever is being written, and not this updater).
+restart_apply() {
+  rm -f "$ST/restart-request"
+  log "restarting OneNAS (asked for in Settings)"
+  (cd "$APP" && docker compose restart web worker intake >> "$ST/update.log" 2>&1) || log "the restart didn't go through"
+}
+
 ONCE=${ONCE:-}
 # Drives (Settings → Drives & folders): the volumes besides the main folder that OneNAS indexes, each
 # mounted at /data/<name> in web, worker (read-only) and intake. The web page leaves the list in
@@ -213,6 +221,7 @@ while true; do
     [ -f "$ST/drives-request" ] && drives_apply
     [ -f "$ST/addons-request" ] && addons_apply
     [ -f "$ST/reader-request" ] && reader_apply
+    [ -f "$ST/restart-request" ] && restart_apply
     if [ $((now - heal_at)) -ge 60 ]; then heal_at=$now; heal; fi
     if [ $((now - apps_at)) -ge 600 ] || { [ $((now - apps_at)) -ge 60 ] && wanted; } || [ -f "$ST/apps-refresh" ]; then rm -f "$ST/apps-refresh"; apps; apps_at=$now; fi
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
