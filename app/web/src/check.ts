@@ -33,7 +33,7 @@ function headHTML() {
 
 function draw() {
   if (!d) return;
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">System check</h2><span class="right row"><a class="btn" href="/api/diagnostics" download title="One text file to send along with a problem: versions, containers, what's indexed and what failed, the last scans, the drives, and the last warnings. No file contents, passwords or keys; it does name files that couldn't be read.">${icon("download")} Download diagnostics</a><button data-act="ckCopy">${icon("copy")} Copy report</button><button class="primary" data-act="ckAll" id="ckall">Check everything</button></span></div>
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">System check</h2><span class="right row" style="flex-wrap:wrap;justify-content:flex-end"><a class="btn" href="/api/diagnostics" download title="One text file to send along with a problem: versions, containers, what's indexed and what failed, the last scans, the drives, and the last warnings. No file contents, passwords or keys; it does name files that couldn't be read.">${icon("download")} Download diagnostics</a><button data-act="ckCopy">${icon("copy")} Copy report</button><button class="primary" data-act="ckAll" id="ckall">Check everything</button></span></div>
     <div class="card" id="ckhead" role="status">${headHTML()}</div><div class="list" id="cklist">${d.checks.map(rowHTML).join("")}</div>`;
 }
 function paint(key?: string) {

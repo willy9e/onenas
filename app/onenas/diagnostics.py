@@ -89,7 +89,8 @@ def build() -> str:
             from . import apps, tasks
             rows = apps.listing()["apps"]
             project = next((a["project"] for a in rows if a["service"] == "worker" and "onenas" in a["image"]), "")
-            mine = [a for a in rows if not project or a["project"] == project]
+            # OneNAS's own; never the other apps on this NAS
+            mine = [a for a in rows if (a["project"] == project if project else "onenas" in str(a.get("image")))]
             lines = [f"{a.get('service') or a.get('name')}: {a.get('state')}, cpu {a.get('cpu')}, memory {a.get('mem')}, image {a.get('image')}" for a in mine]
             procs = tasks._processes(c)
             lines += [f"{p} reports: {time.time() - float(s.get('at') or 0):.0f} s ago, cpu {s.get('cpu')}%, memory {(s.get('mem') or 0) / 1048576:.0f} MB, doing {', '.join(j['key'] for j in s.get('jobs', []) if j.get('active')) or 'nothing'}"
@@ -123,7 +124,8 @@ def build() -> str:
                 n = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s", (v.replace("%", r"\%").replace("_", r"\_") + "/%",)).fetchone()
                 lines.append(f"in {v}: {n['n']:,}")
             lines.append("biggest folders, two levels down: " + ", ".join(f"{r['top']} {r['n']:,}" for r in c.execute(
-                "SELECT split_part(path, '/', 1) || '/' || split_part(path, '/', 2) AS top, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 12")))
+                """SELECT CASE WHEN path LIKE '%%/%%/%%' THEN split_part(path, '/', 1) || '/' || split_part(path, '/', 2) WHEN path LIKE '%%/%%' THEN split_part(path, '/', 1)
+                          ELSE '(not in a folder)' END AS top, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 12""")))
             return lines
         part("what's indexed", index)
 
