@@ -24,7 +24,7 @@ def _post(path, payload, timeout=600):
     if not (config.OLLAMA_URL or "").strip():
         raise OllamaDown("no AI address set")      # AI not set up: search falls back to keywords
     try:
-        r = requests.post(f"{config.OLLAMA_URL}{path}", json=payload, timeout=timeout)
+        r = requests.post(f"{config.OLLAMA_URL}{path}", json=payload, timeout=(10, timeout))      # ten seconds to connect: a sleeping computer is found out at once
     except (requests.ConnectionError, requests.Timeout, requests.exceptions.InvalidURL,
             requests.exceptions.MissingSchema, requests.exceptions.InvalidSchema) as e:
         raise OllamaDown(str(e)) from e
@@ -183,7 +183,7 @@ Answer false when unsure."""
 
 
 def _look(prompt, jpeg, **more):
-    r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=300, json={
+    r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(10, 300), json={
         "model": config.vision_model(), "stream": False, "think": False, "keep_alive": _keep(), **more,
         "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]})
     r.raise_for_status()
