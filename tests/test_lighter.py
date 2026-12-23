@@ -504,10 +504,22 @@ class _FakeRuntime:
 def test_the_graphics_chip_is_used_only_if_it_measures_faster_and_the_same(cl, tmp_path, monkeypatch):
     import sys
     from onenas import db, pictures, updates
-    monkeypatch.setattr(pictures, "folder", lambda: tmp_path)
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setattr(pictures, "folder", lambda: models)
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime())
-    r = pictures.chip_test()
-    assert r["use"] is True and r["chip_ms"] < 0.8 * r["cpu_ms"] and r["same"] >= 0.98 and (tmp_path / "chip").is_dir()
+    models.chmod(0o555)                         # as in the worker: the models' folder can only be read (0.23.7 wrote there, and failed)
+    try:
+        r = pictures.chip_test()
+        assert r["use"] is True and r["chip_ms"] < 0.8 * r["cpu_ms"] and r["same"] >= 0.98 and "error" not in r
+        assert (tmp_path / "cache" / "chip").is_dir() and not (models / "chip").exists()
+        assert pictures._chip_providers()[0][1] == {"device_type": "GPU", "cache_dir": str(tmp_path / "cache" / "chip")}
+        monkeypatch.setenv("CHIP_CACHE", "/proc/nowhere/chip")           # nowhere to keep it: it still runs, without
+        assert pictures._chip_providers()[0][1] == {"device_type": "GPU"} and pictures.chip_test()["use"] is True
+        monkeypatch.delenv("CHIP_CACHE")
+    finally:
+        models.chmod(0o755)
     monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime(chip_seconds=0.03))
     assert pictures.chip_test()["use"] is False and "about as fast" in pictures.chip_test()["why"]
     monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime(wrong=True))
@@ -532,6 +544,14 @@ def test_the_graphics_chip_is_used_only_if_it_measures_faster_and_the_same(cl, t
         pictures._chip["checked"] = ""
         pictures.chip_setup(c)                                  # the same build: what was measured stands
         assert json.loads(db.get_state(c, "chip_test"))["at"] == first["at"] and pictures._chip["use"] is True
+        # a try that went wrong isn't a measurement: it's made again at the next start (and 0.23.7's is, whatever it says)
+        monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime())
+        for stale in ({**first, "use": False, "error": True, "why": "The chip couldn't be tried: x"}, {**first, "use": False, "sig": first["sig"][:-2]}):
+            db.set_state(c, "chip_test", json.dumps(stale))
+            pictures._chip.update(use=False, checked="")
+            pictures.chip_setup(c)
+            assert pictures._chip["use"] is True and json.loads(db.get_state(c, "chip_test"))["sig"].endswith(":2")
+        first = json.loads(db.get_state(c, "chip_test"))
 
     # asking for it from Settings
     monkeypatch.setattr(pictures, "STATE_DIR", str(tmp_path))
@@ -571,3 +591,34 @@ def test_the_chip_driver_download_is_pinned_and_checked():
     spec.loader.exec_module(m)
     assert len(m.FILES) == 4 and all(u.startswith("https://github.com/intel/") and u.endswith("_amd64.deb") and len(h) == 64 for u, h in m.FILES)
     assert [u.rsplit("/", 1)[1].split("_")[0] for u, _ in m.FILES] == ["intel-igc-core-2", "intel-igc-opencl-2", "libigdgmm12", "intel-opencl-icd"]       # each before what needs it
+
+
+def test_save_only_sends_what_can_hold_a_value():
+    """Save turned Search by meaning and Photo search off: their Turn off buttons carried data-k."""
+    import re
+    for f in ("settings.ts", "security.ts", "connections.ts"):
+        p = os.path.join(ROOT, "app", "web", "src", f)
+        if os.path.exists(p):
+            src = open(p).read()
+            assert not re.search(r'<(button|a)\b[^>]*data-k=', src), f
+    s = open(os.path.join(ROOT, "app", "web", "src", "settings.ts")).read()
+    assert 'if (!el.matches("input, select, textarea, [data-list]")) return;' in s and 'data-act="smartOff" data-key=' in s
+
+
+def test_a_refresh_stops_going_back_to_set_up_once_onenas_is_in_use(cl):
+    from onenas import config, db, setup
+    with db.connect() as c:
+        c.execute("DELETE FROM settings WHERE key = 'setup_done'")
+        setup._reload(c)
+        config.SETUP_DONE = False
+    assert cl.get("/api/config").json()["setup_done"] is False            # a new install: the steps are offered
+    with db.connect() as c:
+        _add(c, "Docs/a.pdf", "x", status="done")
+    assert cl.get("/api/config").json()["setup_done"] is False            # files, but set up today: still offered
+    with db.connect() as c:
+        c.execute("UPDATE settings SET updated_at = now() - interval '3 days'")
+    assert cl.get("/api/config").json()["setup_done"] is True             # in use for days: never again
+    with db.connect() as c:
+        assert c.execute("SELECT value FROM settings WHERE key = 'setup_done'").fetchone()["value"] is True
+    s = open(os.path.join(ROOT, "app", "web", "src", "settings.ts")).read()
+    assert 'data-act="wzLater"' in s

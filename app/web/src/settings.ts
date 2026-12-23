@@ -85,7 +85,7 @@ export async function viewSettings(params: Params, rest?: string) {
         ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
         ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>`
           : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
-      </span></div>`;
+      </span></div>${wizard && S.step !== "done" ? `<p class="small muted" style="text-align:right;margin-top:10px"><a href="javascript:void 0" data-act="wzLater">Not now: take me to OneNAS</a>. Everything here is in Settings too.</p>` : ""}`;
   view().innerHTML = wizard ? `<div class="wizard">
     <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
     <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
@@ -280,6 +280,9 @@ export const WZ: Record<string, () => string> = {
 export function wzCollect() {
   const o: Partial<Record<SettingKey, string | number | boolean | string[]>> = {};
   $$<HTMLInputElement>("#wz [data-k]").forEach(el => {
+    // Only what can hold a value. The Turn off buttons of Search by meaning and Photo search carried
+    // data-k too, so every Save of that page sent both as "" and turned them off.
+    if (!el.matches("input, select, textarea, [data-list]")) return;
     const raw = el.value;
     let v: string | number | boolean | string[] = raw;
     if (el.dataset.list === "lines") v = raw.split("\n").map(x => x.trim()).filter(Boolean);
@@ -304,7 +307,7 @@ async function smartDraw() {
   const [m, p] = await Promise.all([api<Smart>("/api/meaning").catch(() => null), api<Smart>("/api/pictures").catch(() => null)]), box = $maybe("#smart");
   if (!box) return;
   const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
-    ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-k="${key}">Turn off</button>`
+    ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-key="${key}">Turn off</button>`
       : `<button class="sm primary" data-act="smartOn" data-w="${act}">Turn on${d.ready ? "" : ` (${fmtBytes(d.bytes)})`}</button>`}</div>`;
   box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")
     + row(p, "Photo search and tags", "Search photos by what's in them, like “dog on the beach”, and tag the clear ones: beach, dog, birthday, food.", "pictures", "picture_search");
@@ -366,7 +369,7 @@ export const actions = {
     await chipDraw();
   }),
   smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
-  smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.k ?? ""]: false } }); await smartDraw(); }),
+  smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.key ?? ""]: false } }); await smartDraw(); }),
   rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),
   cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim();
     $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
