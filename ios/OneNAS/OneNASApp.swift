@@ -59,7 +59,12 @@ enum Route: Hashable {
 extension View {
     /// The playing song's strip, above the tab bar.
     func withMiniPlayer() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                UploadBar()
+                MiniPlayer()
+            }
+        }
     }
 
     func withRoutes() -> some View {

@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(Session.self) private var session
     @State private var home: Loaded<Home> = .waiting
+    @State private var adding: Adding?
 
     struct Home {
         var due: [Due]
@@ -71,8 +72,16 @@ struct HomeView: View {
         }
         .navigationTitle("Home")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Section("Add to \(session.config?.inbox ?? "your NAS")") { AddMenu(adding: $adding) }
+                } label: {
+                    Label("Add", systemImage: "plus")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
         }
+        .addSheets($adding, folder: nil)
         .task { await load() }
     }
 

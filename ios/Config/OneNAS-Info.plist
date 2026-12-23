@@ -13,6 +13,8 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>OneNAS uses the camera to scan documents to your NAS.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>OneNAS connects to your NAS on your home network.</string>
 </dict>

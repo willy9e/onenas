@@ -10,6 +10,7 @@ struct BrowseView: View {
     @State private var newName = ""
     @State private var trashing: Trashing?
     @State private var problem: String?
+    @State private var adding: Adding?
 
     enum Naming: Identifiable {
         case newFolder
@@ -85,7 +86,11 @@ struct BrowseView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("New folder", systemImage: "folder.badge.plus") { newName = ""; naming = .newFolder }
+                    if !path.isEmpty {       // OneNAS's top folders are its own: things are added inside them
+                        AddMenu(adding: $adding)
+                        Divider()
+                        Button("New folder", systemImage: "folder.badge.plus") { newName = ""; naming = .newFolder }
+                    }
                     Picker("Sort by", selection: $sort) {
                         Text("Name").tag(BrowseSort.name)
                         Text("Newest first").tag(BrowseSort.newest)
@@ -98,7 +103,17 @@ struct BrowseView: View {
             }
         }
         .modifier(Dialogs(naming: $naming, newName: $newName, trashing: $trashing, problem: $problem, rename: rename, trash: trash))
+        .addSheets($adding, folder: path)
         .task(id: sort) { await load() }
+        .task(id: Uploads.shared.landed[path]) {
+            // What was sent shows once the NAS has looked at the folder again: ask a few times
+            guard Uploads.shared.landed[path] != nil else { return }
+            for _ in 0..<5 {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+                await load()
+            }
+        }
     }
 
     private func join(_ name: String) -> String { path.isEmpty ? name : "\(path)/\(name)" }
