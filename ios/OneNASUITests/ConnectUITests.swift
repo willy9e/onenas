@@ -4,6 +4,7 @@ final class ConnectUITests: XCTestCase {
     @MainActor
     func testAnAddressThatIsNotOne() {
         let app = XCUIApplication()
+        app.launchArguments = ["-reset"]
         app.launch()
         let field = app.textFields["address"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))

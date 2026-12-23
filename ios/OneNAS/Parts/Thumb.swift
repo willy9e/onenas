@@ -10,7 +10,23 @@ final class Pictures {
 
     func cached(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
 
-    func image(_ url: URL, from client: OneNASClient) async -> UIImage? {
+    /// `oneAtATime` is for thumbnails OneNAS draws from a document. Up to 0.23.4 it draws PDFs with
+    /// a library that can't do two at once: asking for two together can stop the whole NAS's web page.
+    func image(_ url: URL, from client: OneNASClient, oneAtATime: Bool = false) async -> UIImage? {
+        if let hit = cached(url) { return hit }
+        guard oneAtATime else { return await fetch(url, from: client) }
+        let before = line
+        let mine = Task { () -> UIImage? in
+            await before?.value
+            return await self.fetch(url, from: client)
+        }
+        line = Task { _ = await mine.value }
+        return await mine.value
+    }
+
+    private var line: Task<Void, Never>?
+
+    private func fetch(_ url: URL, from client: OneNASClient) async -> UIImage? {
         if let hit = cached(url) { return hit }
         guard let data = try? await client.data(url), let raw = UIImage(data: data) else { return nil }
         let ready = await raw.byPreparingForDisplay() ?? raw
@@ -26,6 +42,7 @@ struct RemoteImage<Placeholder: View>: View {
     @Environment(Session.self) private var session
     var url: URL?
     var fill = true
+    var oneAtATime = false
     @ViewBuilder var placeholder: () -> Placeholder
     @State private var image: UIImage?
 
@@ -40,7 +57,7 @@ struct RemoteImage<Placeholder: View>: View {
         .task(id: url) {
             guard let url, let client = session.client else { return image = nil }
             image = Pictures.shared.cached(url)
-            if image == nil { image = await Pictures.shared.image(url, from: client) }
+            if image == nil { image = await Pictures.shared.image(url, from: client, oneAtATime: oneAtATime) }
         }
     }
 }
@@ -52,7 +69,7 @@ struct ItemThumb: View {
     var size: CGFloat = 44
 
     var body: some View {
-        RemoteImage(url: url) {
+        RemoteImage(url: url, oneAtATime: Kind.isDrawn(item.kind)) {
             Image(systemName: Kind.icon(item.kind, type: item.type))
                 .font(.system(size: size * 0.45))
                 .foregroundStyle(Kind.color(item.kind))
@@ -61,6 +78,7 @@ struct ItemThumb: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous).strokeBorder(.quaternary))
         .accessibilityHidden(true)
     }
 
@@ -93,6 +111,11 @@ enum Kind {
             default: "doc.text"
             }
         }
+    }
+
+    /// True when the thumbnail is a drawing of a document's first page, not a smaller picture.
+    static func isDrawn(_ kind: String?) -> Bool {
+        !["image", "video", "audio"].contains(kind ?? "")
     }
 
     static func color(_ kind: String?) -> Color {

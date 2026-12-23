@@ -19,7 +19,7 @@ struct ItemView: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    RemoteImage(url: bigThumb, fill: false) {
+                    RemoteImage(url: bigThumb, fill: false, oneAtATime: Kind.isDrawn(it.kind)) {
                         Image(systemName: Kind.icon(it.kind, type: it.type))
                             .font(.system(size: 56))
                             .foregroundStyle(Kind.color(it.kind))
