@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.5 - 2026-12-23
+
 ### Faster and lighter
 - **A scan only writes what changed.** It used to rewrite every file's row on every scan to mark it as seen.
   On a test library of 200,000 files, a scan with nothing changed went from about 2 minutes and 800 MB written
