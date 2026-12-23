@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.21.3 - 2026-12-22
+
 ### New
 - Documents are read by Tika 4, the current version (support for the one before ends in March 2027).
   Scans are read much faster when several come in together. It can use a bit more memory while it
