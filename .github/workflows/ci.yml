@@ -52,10 +52,12 @@ jobs:
           python-version: "3.12"
       - name: System packages
         # a slow mirror once held this for 18 minutes: give each try 4, and try up to 3 times
-        # (timeout runs as root, or it can't stop apt-get, which then keeps the lock)
+        # (timeout runs as root, or it can't stop apt-get, which then keeps the lock). The mirror also
+        # stalls in the middle of a file, which failed two releases' checks in a day: a download with
+        # nothing arriving for 20 seconds is dropped and asked for again, instead of waiting out the try.
         run: |
           for i in 1 2 3; do
-            sudo timeout -k 15 240 sh -c 'apt-get -o Acquire::Retries=3 update && apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng ghostscript pngquant ffmpeg librsvg2-bin rclone' && exit 0
+            sudo timeout -k 15 240 sh -c 'apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=6 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y poppler-utils tesseract-ocr tesseract-ocr-eng ghostscript pngquant ffmpeg librsvg2-bin rclone' && exit 0
             echo "try $i didn't finish"; sleep 5; sudo dpkg --configure -a || true
           done
           exit 1
