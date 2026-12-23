@@ -14,7 +14,15 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>processing</string>
 	</array>
+	<!-- Photo backup looks for new photos now and then -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).backup</string>
+	</array>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>OneNAS copies your photos and videos to your NAS when you turn on photo backup.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>OneNAS uses the camera to scan documents to your NAS.</string>
 	<key>NSLocalNetworkUsageDescription</key>

@@ -247,6 +247,13 @@ final class OneNASClient: Sendable {
         return try Self.decode(body)
     }
 
+    /// The request for an upload, for a background session to carry.
+    func uploadRequest(name: String, to path: String) -> URLRequest {
+        var req = request("/api/fs/upload", ["path": path, "name": name], method: "POST")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        return req
+    }
+
     // ---------------------------------------------------------------- sending with a device key
 
     /// Makes a key that can only add files to one folder. It doesn't expire and can be turned off alone.

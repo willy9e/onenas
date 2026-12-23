@@ -136,6 +136,7 @@ struct AccountMenu: View {
     var body: some View {
         Menu {
             Section("\(session.config?.me.name ?? "Signed in") on \(session.host)") {
+                NavigationLink(value: Route.settings) { Label("Settings", systemImage: "gearshape") }
                 Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { asking = true }
             }
         } label: {

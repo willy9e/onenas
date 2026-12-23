@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct OneNASApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @Environment(\.scenePhase) private var scenePhase
     @State private var session = Session()
 
     var body: some Scene {
@@ -9,6 +11,10 @@ struct OneNASApp: App {
             RootView()
                 .environment(session)
                 .task { await session.start() }
+                .onChange(of: scenePhase) { _, now in
+                    if now == .active { PhotoBackup.shared.run() }
+                    if now == .background { PhotoBackup.scheduleNudge() }
+                }
         }
     }
 }
@@ -54,6 +60,7 @@ enum Route: Hashable {
     case folder(String)
     case item(Item)
     case search(SearchQuery)
+    case settings
 }
 
 extension View {
@@ -73,6 +80,7 @@ extension View {
             case .folder(let path): BrowseView(path: path)
             case .item(let item): ItemView(item: item)
             case .search(let q): SearchView(start: q)
+            case .settings: SettingsView()
             }
         }
     }

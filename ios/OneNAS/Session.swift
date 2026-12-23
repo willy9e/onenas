@@ -21,8 +21,8 @@ final class Session {
 
     private let keychain = Keychain()
     private let defaults = UserDefaults.standard
-    private static let addressKey = "server"
-    private static let tokenKey = "session"
+    static let addressKey = "server"
+    static let tokenKey = "session"
 
     var address: String { client?.base.absoluteString ?? defaults.string(forKey: Self.addressKey) ?? "" }
     var host: String { client?.base.host ?? "" }
@@ -83,6 +83,7 @@ final class Session {
         config = try? await client.config()
         notice = nil
         phase = .signedIn
+        PhotoBackup.shared.run()
         await setUpSending()
     }
 
