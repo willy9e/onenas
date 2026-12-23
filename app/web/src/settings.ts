@@ -108,7 +108,7 @@ export async function viewSettings(params: Params, rest?: string) {
 
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string, params: Params = {}) {
-  if (rest === "addons" || rest === "extras") { location.hash = "#/addons"; return; }      // moved to its own page
+  if (rest === "addons") { location.hash = "#/addons"; return; }      // moved to its own page
   const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
   S.step = gk; S.wizard = false;
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];

@@ -5,6 +5,16 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **Updating in the first minutes after a release left add-ons behind** (the AI showed as offline): a new
+  version was offered a few minutes before its add-ons were published, and their download was tried only
+  once. An update is now offered only once it's published, and an add-on that couldn't be fetched is tried
+  again every five minutes until it's there.
+
+### Changed
+- Removed two leftovers from before 0.21: the clean-up of the old `state/extras` folder and the redirect from
+  `#/settings/extras`. If that folder is still on your NAS (in OneNAS's `state` folder), it's unused and can be deleted.
+
 ## 0.23.1 - 2026-12-23
 
 ### Fixed

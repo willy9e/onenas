@@ -81,6 +81,7 @@ async def lifespan(app):
         offsite.start()                      # copy each new backup off-site, if set up
         tasks.start("web")                   # what's being worked on, for the Tasks page
         tasks.OFTEN.append(_mind_reader)
+        tasks.RESTS.append(addons.catch_up)      # an add-on that couldn't be fetched at start: again, until it's here
         files.start()                        # empty the Trash of old things
         accounts.ensure_homes()              # a private folder for each account
         with db.connect() as c:

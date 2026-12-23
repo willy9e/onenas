@@ -89,6 +89,17 @@ def check(conn):
         return {"ok": False, "message": "Couldn't reach GitHub."}
     m = re.search(r'__version__\s*=\s*"([^"]+)"', v.text)
     latest = "v" + m.group(1) if m and ver(m.group(1)) else ""
+    if latest and ver(latest) > ver(__version__):
+        # A version is merged a few minutes before it's published (its tag, which add-ons are downloaded
+        # from). Offered in between, an update would come without its add-ons. So: not until the tag is there.
+        try:
+            t = requests.get(f"{config.GITHUB_API}/repos/{repo}/git/ref/tags/{latest}", headers=_headers(), timeout=15)
+        except requests.RequestException:
+            t = None
+        if t is None or t.status_code == 404:
+            db.set_state(conn, "update_checked", now)
+            db.set_state(conn, "update_error", "")
+            return {"ok": True, "latest": db.get_state(conn, "update_latest") or "", "message": f"{latest} is being published. Check again in a few minutes."}
     notes = changelog_since(repo, sha, __version__) if latest and ver(latest) > ver(__version__) else ""
     for k, val in (("update_latest", latest), ("update_sha", sha), ("update_notes", notes),
                    ("update_checked", now), ("update_error", "")):
