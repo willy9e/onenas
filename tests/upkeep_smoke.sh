@@ -122,6 +122,9 @@ print('runtime', o.__version__, o.get_available_providers(), 'OpenCL drivers:', 
 assert 'OpenVINOExecutionProvider' in o.get_available_providers()
 from onenas import pictures
 assert pictures.chip_wanted()
+kept = pictures._chip_kept()          # 0.23.7 kept it where this container can only read
+assert kept and os.access(kept, os.W_OK), kept
+print('the chip set-up is kept in', kept, pictures._chip_providers()[0])
 " || no "the worker has no OpenVINO in it"
 { echo off > state/chip-request; } 2>/dev/null || echo off | sudo tee state/chip-request >/dev/null
 for _ in $(seq 1 120); do [ "$(cat state/chip-status 2>/dev/null)" = off ] && [ ! -f state/chip-request ] && break; sleep 5; done

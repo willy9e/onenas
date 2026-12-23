@@ -113,10 +113,24 @@ def _session(which: str):
 # (PHOTO_CHIP=openvino; Settings → Smart features asks the updater for that). OneNAS doesn't take the
 # chip's word for it: once per build it runs the same photos through the processor and the chip, and
 # uses the chip only if it gives the same answers and is clearly faster on this NAS.
+def _chip_kept() -> str | None:
+    """A folder for what the chip's driver works out for the model the first time, so the next start is
+    quick. In the worker's own cache: the models' folder is read-only there (0.23.7 put it in that one,
+    and the chip could never be tried). Without a folder it still works, only slower to start."""
+    kept = Path(os.environ.get("CHIP_CACHE") or os.path.join(config.env("CACHE_DIR", "/cache"), "chip"))
+    try:
+        kept.mkdir(parents=True, exist_ok=True)
+        with open(kept / ".here", "w"):
+            pass
+        return str(kept)
+    except OSError as e:
+        log.info("no folder to keep the graphics chip's set-up in (%s); it's worked out at each start", e)
+        return None
+
+
 def _chip_providers() -> list[Any]:
-    kept = folder() / "chip"              # what the chip's driver works out for the model the first time, kept for the next start
-    kept.mkdir(parents=True, exist_ok=True)
-    return [("OpenVINOExecutionProvider", {"device_type": "GPU", "cache_dir": str(kept)}), "CPUExecutionProvider"]
+    kept = _chip_kept()
+    return [("OpenVINOExecutionProvider", {"device_type": "GPU", **({"cache_dir": kept} if kept else {})}), "CPUExecutionProvider"]
 
 
 _chip: dict[str, Any] = {"use": False, "checked": ""}
@@ -166,6 +180,7 @@ def chip_test() -> dict[str, Any]:
             out["use"] = True
     except Exception as e:
         out["why"] = f"The chip couldn't be tried: {e}"[:300]
+        out["error"] = True                   # something went wrong, which isn't a measurement: tried again at the next start
     return out
 
 
@@ -175,14 +190,14 @@ def chip_setup(conn) -> None:
         _chip.update(use=False)
         return
     import onnxruntime as ort
-    sig = f"{ort.__version__}:{MODELS['vision'][2][:12]}"
+    sig = f"{ort.__version__}:{MODELS['vision'][2][:12]}:2"        # :2 from 0.23.8, so 0.23.7's failed try isn't taken as the answer
     if _chip["checked"] == sig:
         return
     try:
         last = json.loads(db.get_state(conn, "chip_test") or "null") or {}
     except ValueError:
         last = {}
-    if last.get("sig") != sig:
+    if last.get("sig") != sig or last.get("error"):
         last = {**chip_test(), "sig": sig}
         db.set_state(conn, "chip_test", json.dumps(last))
         log.info("graphics chip for photo search: %s (processor %s ms, chip %s ms for 8 photos, sameness %s) %s",

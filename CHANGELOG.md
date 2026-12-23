@@ -5,6 +5,12 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **Photo search on the graphics chip could never be tried.** It kept the chip driver's set-up in the models'
+  folder, which the worker can only read, so the test stopped with "Read-only file system" and the chip went
+  unused. It's kept in the worker's own cache now, and the chip is tried again by itself after the update.
+  A try that goes wrong is no longer remembered as the answer: it's made again at the next start.
+
 ## 0.23.7 - 2026-12-23
 
 ### Faster
