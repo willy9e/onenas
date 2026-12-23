@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.7 - 2026-12-23
+
 ### Faster
 - **Photos become searchable much sooner.** Photo search, faces and thumbnails each did one small batch a
   turn (8 photos), in the same loop as jobs where one item takes minutes: a recording put into words, or the

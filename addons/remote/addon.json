@@ -1,6 +1,6 @@
 {
   "id": "remote",
-  "version": "0.23.6",
+  "version": "0.23.7",
   "name": "Remote access",
   "icon": "link",
   "summary": "Open OneNAS away from home without opening ports on your router: Tailscale, Cloudflare Tunnel or Pangolin.",
