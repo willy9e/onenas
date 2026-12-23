@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.1 - 2026-12-23
+
 ### Fixed
 - **Drives & folders left out volumes on LVM**, which is how UGREEN, Synology and QNAP build theirs: on a
   UGREEN with four pools only one showed, and it was called "not indexed" though the main folder was in it.
