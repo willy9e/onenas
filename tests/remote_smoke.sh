@@ -98,10 +98,16 @@ until_step tailscale on 20
 echo "== Cloudflare's and Pangolin's connectors start"
 [ "$(A -o /dev/null -w '%{http_code}' $U/api/remote/cloudflare/on -d '{}')" = 409 ] || no "a public way in was allowed without two-step sign-in"
 # (two-step sign-in is needed first, so their containers are asked for directly here)
-mkdir -p state/remote/cloudflare state/remote/pangolin
-printf '{"a":"0123456789abcdef0123456789abcdef","t":"6ff42ae2-765d-4adf-8112-31c55c1551ef","s":"c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0"}' | base64 -w0 > state/remote/cloudflare/token
-echo '{"endpoint": "http://hs:8080", "id": "abcdefgh12345", "secret": "abcdefghijklmnopqrstuvwxyz0123456789"}' > state/remote/pangolin/site.json
-echo '{"ids": ["remote.cloudflare", "remote.pangolin", "remote.tailscale"], "version": "x"}' > state/addons-services.json; echo 1 > state/addons-request
+docker compose exec -T web python - <<'PY'
+import base64, json, os
+for d in ("cloudflare", "pangolin"):
+    os.makedirs(f"/state/remote/{d}", exist_ok=True)
+token = {"a": "0123456789abcdef0123456789abcdef", "t": "6ff42ae2-765d-4adf-8112-31c55c1551ef", "s": "c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0"}
+open("/state/remote/cloudflare/token", "w").write(base64.b64encode(json.dumps(token).encode()).decode())
+json.dump({"endpoint": "http://hs:8080", "id": "abcdefgh12345", "secret": "abcdefghijklmnopqrstuvwxyz0123456789"}, open("/state/remote/pangolin/site.json", "w"))
+json.dump({"ids": ["remote.cloudflare", "remote.pangolin", "remote.tailscale"], "version": "x"}, open("/state/addons-services.json", "w"))
+open("/state/addons-request", "w").write("1")
+PY
 for _ in $(seq 1 60); do [ "$(jq -c . state/addons-applied 2>/dev/null)" = '["remote.cloudflare","remote.pangolin","remote.tailscale"]' ] && break; sleep 3; done
 sleep 20
 docker compose exec -T web python - <<'PY'
