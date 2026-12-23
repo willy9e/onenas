@@ -603,3 +603,22 @@ def test_save_only_sends_what_can_hold_a_value():
             assert not re.search(r'<(button|a)\b[^>]*data-k=', src), f
     s = open(os.path.join(ROOT, "app", "web", "src", "settings.ts")).read()
     assert 'if (!el.matches("input, select, textarea, [data-list]")) return;' in s and 'data-act="smartOff" data-key=' in s
+
+
+def test_a_refresh_stops_going_back_to_set_up_once_onenas_is_in_use(cl):
+    from onenas import config, db, setup
+    with db.connect() as c:
+        c.execute("DELETE FROM settings WHERE key = 'setup_done'")
+        setup._reload(c)
+        config.SETUP_DONE = False
+    assert cl.get("/api/config").json()["setup_done"] is False            # a new install: the steps are offered
+    with db.connect() as c:
+        _add(c, "Docs/a.pdf", "x", status="done")
+    assert cl.get("/api/config").json()["setup_done"] is False            # files, but set up today: still offered
+    with db.connect() as c:
+        c.execute("UPDATE settings SET updated_at = now() - interval '3 days'")
+    assert cl.get("/api/config").json()["setup_done"] is True             # in use for days: never again
+    with db.connect() as c:
+        assert c.execute("SELECT value FROM settings WHERE key = 'setup_done'").fetchone()["value"] is True
+    s = open(os.path.join(ROOT, "app", "web", "src", "settings.ts")).read()
+    assert 'data-act="wzLater"' in s

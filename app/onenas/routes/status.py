@@ -111,6 +111,8 @@ def get_config():
         with conn() as c:
             latest = db.get_state(c, "update_latest") or ""
             waiting, held = (movein.waiting(c), changes.held(c)) if accounts.is_owner() else (False, None)
+            from .. import setup
+            setup.settled(c)
     except Exception:
         latest, waiting, held = "", False, None
     return {"update_available": bool(updates.ver(latest) and updates.ver(latest) > updates.ver(__version__)),

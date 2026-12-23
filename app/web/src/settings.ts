@@ -85,7 +85,7 @@ export async function viewSettings(params: Params, rest?: string) {
         ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
         ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>`
           : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
-      </span></div>`;
+      </span></div>${wizard && S.step !== "done" ? `<p class="small muted" style="text-align:right;margin-top:10px"><a href="javascript:void 0" data-act="wzLater">Not now: take me to OneNAS</a>. Everything here is in Settings too.</p>` : ""}`;
   view().innerHTML = wizard ? `<div class="wizard">
     <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
     <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
