@@ -48,6 +48,7 @@ final class Session {
         do {
             config = try await c.config()
             phase = .signedIn
+            await setUpSending()
         } catch APIError.notSignedIn {
             ended("You were signed out. Sign in again.")
         } catch {
@@ -82,9 +83,29 @@ final class Session {
         config = try? await client.config()
         notice = nil
         phase = .signedIn
+        await setUpSending()
+    }
+
+    /// The share sheet's "OneNAS" sends with a key of its own, which can only add files to one folder.
+    /// Made once per sign-in and removed at sign-out; on the NAS it's listed under Send from your phone.
+    func setUpSending() async {
+        guard let client, client.token != nil else { return }
+        let store = SharedStore()
+        if let have = store.sending, have.address == client.base { return }
+        guard let made = try? await client.makeDeviceKey(name: UIDevice.current.name) else { return }
+        store.sending = .init(address: client.base, key: made.key, keyID: made.id, folder: made.folder)
+    }
+
+    private func forgetSending(tellNAS: Bool) async {
+        let store = SharedStore()
+        if tellNAS, let have = store.sending, let client, have.address == client.base {
+            try? await client.removeDeviceKey(have.keyID)
+        }
+        store.sending = nil
     }
 
     func signOut() async {
+        await forgetSending(tellNAS: true)
         await client?.logout()
         MusicPlayer.shared.stop()
         Pictures.shared.clear()
@@ -95,6 +116,7 @@ final class Session {
 
     /// Back to the address screen.
     func changeServer() {
+        SharedStore().sending = nil
         keychain.set(nil, for: Self.tokenKey)
         client?.token = nil
         config = nil

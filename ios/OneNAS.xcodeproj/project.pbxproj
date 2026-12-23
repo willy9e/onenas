@@ -6,21 +6,42 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		0A00000000000000000000B2 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000033; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		0A0000000000000000000081 = {isa = PBXContainerItemProxy; containerPortal = 0A0000000000000000000001; proxyType = 1; remoteGlobalIDString = 0A0000000000000000000020; remoteInfo = OneNAS; };
 		0A0000000000000000000083 = {isa = PBXContainerItemProxy; containerPortal = 0A0000000000000000000001; proxyType = 1; remoteGlobalIDString = 0A0000000000000000000020; remoteInfo = OneNAS; };
+		0A00000000000000000000B1 = {isa = PBXContainerItemProxy; containerPortal = 0A0000000000000000000001; proxyType = 1; remoteGlobalIDString = 0A0000000000000000000023; remoteInfo = ShareExtension; };
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		0A0000000000000000000090 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				0A00000000000000000000B2,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		0A0000000000000000000030 /* OneNAS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OneNAS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000031 /* OneNASTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OneNASTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000032 /* OneNASUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OneNASUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A0000000000000000000033 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000015 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Base.xcconfig; path = Config/Base.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		0A0000000000000000000010 /* OneNAS */ = {isa = PBXFileSystemSynchronizedRootGroup; path = OneNAS; sourceTree = "<group>"; };
 		0A0000000000000000000011 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
+		0A0000000000000000000016 /* ShareExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ShareExtension; sourceTree = "<group>"; };
 		0A0000000000000000000012 /* OneNASTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = OneNASTests; sourceTree = "<group>"; };
 		0A0000000000000000000013 /* OneNASUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = OneNASUITests; sourceTree = "<group>"; };
 		0A0000000000000000000014 /* Config */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Config; sourceTree = "<group>"; };
@@ -30,6 +51,7 @@
 		0A0000000000000000000041 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		0A0000000000000000000051 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		0A0000000000000000000061 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		0A00000000000000000000A1 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -38,6 +60,7 @@
 			children = (
 				0A0000000000000000000010,
 				0A0000000000000000000011,
+				0A0000000000000000000016,
 				0A0000000000000000000012,
 				0A0000000000000000000013,
 				0A0000000000000000000014,
@@ -51,6 +74,7 @@
 				0A0000000000000000000030,
 				0A0000000000000000000031,
 				0A0000000000000000000032,
+				0A0000000000000000000033,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -65,10 +89,12 @@
 				0A0000000000000000000040,
 				0A0000000000000000000041,
 				0A0000000000000000000042,
+				0A0000000000000000000090,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				0A00000000000000000000B0,
 			);
 			fileSystemSynchronizedGroups = (
 				0A0000000000000000000010,
@@ -121,6 +147,27 @@
 			productReference = 0A0000000000000000000032;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		0A0000000000000000000023 /* ShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0A00000000000000000000A8;
+			buildPhases = (
+				0A00000000000000000000A0,
+				0A00000000000000000000A1,
+				0A00000000000000000000A2,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				0A0000000000000000000016,
+				0A0000000000000000000011,
+			);
+			name = ShareExtension;
+			productName = ShareExtension;
+			productReference = 0A0000000000000000000033;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -134,6 +181,7 @@
 					0A0000000000000000000020 = {CreatedOnToolsVersion = 16.0; };
 					0A0000000000000000000021 = {CreatedOnToolsVersion = 16.0; TestTargetID = 0A0000000000000000000020; };
 					0A0000000000000000000022 = {CreatedOnToolsVersion = 16.0; TestTargetID = 0A0000000000000000000020; };
+					0A0000000000000000000023 = {CreatedOnToolsVersion = 16.0; };
 				};
 			};
 			buildConfigurationList = 0A0000000000000000000070;
@@ -153,6 +201,7 @@
 				0A0000000000000000000020,
 				0A0000000000000000000021,
 				0A0000000000000000000022,
+				0A0000000000000000000023,
 			);
 		};
 /* End PBXProject section */
@@ -161,17 +210,20 @@
 		0A0000000000000000000042 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		0A0000000000000000000052 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		0A0000000000000000000062 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		0A00000000000000000000A2 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		0A0000000000000000000040 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		0A0000000000000000000050 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		0A0000000000000000000060 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		0A00000000000000000000A0 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
 		0A0000000000000000000080 = {isa = PBXTargetDependency; target = 0A0000000000000000000020; targetProxy = 0A0000000000000000000081; };
 		0A0000000000000000000082 = {isa = PBXTargetDependency; target = 0A0000000000000000000020; targetProxy = 0A0000000000000000000083; };
+		0A00000000000000000000B0 = {isa = PBXTargetDependency; target = 0A0000000000000000000023; targetProxy = 0A00000000000000000000B1; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -225,6 +277,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/OneNAS-Info.plist";
+				CODE_SIGN_ENTITLEMENTS = "Config/OneNAS.entitlements";
 				INFOPLIST_KEY_CFBundleDisplayName = OneNAS;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -244,6 +297,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/OneNAS-Info.plist";
+				CODE_SIGN_ENTITLEMENTS = "Config/OneNAS.entitlements";
 				INFOPLIST_KEY_CFBundleDisplayName = OneNAS;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -298,6 +352,38 @@
 			};
 			name = Release;
 		};
+		0A00000000000000000000A9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/ShareExtension-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = OneNAS;
+				CODE_SIGN_ENTITLEMENTS = "Config/ShareExtension.entitlements";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ONENAS_BUNDLE_ID).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		0A00000000000000000000AA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/ShareExtension-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = OneNAS;
+				CODE_SIGN_ENTITLEMENTS = "Config/ShareExtension.entitlements";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ONENAS_BUNDLE_ID).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -333,6 +419,15 @@
 			buildConfigurations = (
 				0A000000000000000000007A,
 				0A000000000000000000007B,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0A00000000000000000000A8 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0A00000000000000000000A9,
+				0A00000000000000000000AA,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -14,7 +14,10 @@ struct Keychain: Sendable {
         q[kSecValueData as String] = Data(value.utf8)
         // Readable after the first unlock, so a background upload can still sign its requests
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(q as CFDictionary, nil)
+        let status = SecItemAdd(q as CFDictionary, nil)
+        #if DEBUG
+        if status != errSecSuccess { print("Keychain: couldn't save \(key) (\(status))") }
+        #endif
     }
 
     func get(_ key: String) -> String? {

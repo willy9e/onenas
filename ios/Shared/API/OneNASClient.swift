@@ -268,6 +268,23 @@ final class OneNASClient: Sendable {
         return try Self.decode(body)
     }
 
+    /// The same from a file, so something big isn't held in memory (an extension has little).
+    @discardableResult
+    func send(file: URL, name: String, key: String) async throws -> SendReply {
+        var req = URLRequest(url: url("/api/send", ["name": name]))
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let (body, http) = try await send(req, upload: .file(file))
+        try Self.check(http, body)
+        return try Self.decode(body)
+    }
+
+    func removeDeviceKey(_ id: Int) async throws {
+        let (body, http) = try await send(request("/api/phone/\(id)", method: "DELETE"))
+        try Self.check(http, body)
+    }
+
     // ---------------------------------------------------------------- photos
 
     func photoTimeline(page: Int = 1) async throws -> PhotoPage { try await get("/api/photos/timeline", ["page": String(page)]) }
