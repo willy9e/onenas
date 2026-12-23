@@ -71,11 +71,11 @@ way tailscale | jq -c '{step, url, https, network, said}'
 
 echo "== another machine on that network opens OneNAS"
 key=$(hs preauthkeys create --user 1 --expiration 1h | tail -1)
-docker run -d --name phone --network "$NET" tailscale/tailscale:v1.106.6 tailscaled --tun=userspace-networking --state=mem: --outbound-http-proxy-listen=localhost:1055 >/dev/null
+docker run -d --name phone --network "$NET" tailscale/tailscale:v1.106.6 tailscaled --tun=userspace-networking --state=mem: --outbound-http-proxy-listen=127.0.0.1:1055 >/dev/null
 sleep 3
 docker exec phone tailscale up --login-server http://hs:8080 --auth-key "$key" --hostname phone --accept-dns=false
 ip=$(docker exec phone tailscale ip -4)
-phone() { docker exec -e http_proxy=http://localhost:1055 phone wget -T 20 -O - "$@" 2>&1; }
+phone() { docker exec -e http_proxy=http://127.0.0.1:1055 phone wget -T 20 -O - "$@" 2>&1; }
 for _ in $(seq 1 20); do phone http://onenas.tail.test/api/health | grep -q '"ok"' && ok=1 && break; sleep 3; done
 [ "${ok:-}" = 1 ] || no "the other machine couldn't open it: $(phone http://onenas.tail.test/api/health)"
 # a wrong password from there counts against that machine, not against everyone who comes in this way
