@@ -10,6 +10,13 @@ to setup or data, MINOR for new features, PATCH for fixes.
   The page reloads by itself when it's back.
 
 ### Fixed
+- Browse still showed the NAS's own folders (`@docker`, `@kvm`, `@thumbnail`, `.fscrypt`, `lost+found`…) as
+  empty folders, since it lists folders from the disk. It hides what scans leave out, and they're no longer
+  offered as places to file into.
+
+## 0.23.3 - 2026-12-23
+
+### Fixed
 - **Adding a volume indexed the NAS's own folders inside it.** On a UGREEN, `/volume1/@docker` (Docker's
   storage: over a million files of containers' systems) was indexed and read file by file, which kept the
   worker from your real files for hours. Docker's storage, app data, snapshots, recycle bins and thumbnail
