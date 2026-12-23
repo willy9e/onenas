@@ -24,7 +24,9 @@ struct RootView: View {
 
     var body: some View {
         switch session.phase {
-        case .starting: ProgressView()
+        case .starting:
+            if session.client == nil { ProgressView() } else { ReachView(trying: true) }
+        case .unreachable: ReachView(trying: false)
         case .connect: ConnectView()
         case .signIn: SignInView()
         case .signedIn: MainView()

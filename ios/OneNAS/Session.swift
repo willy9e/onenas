@@ -9,6 +9,8 @@ final class Session {
         case connect
         /// A OneNAS answered at the address; waiting for the password.
         case signIn
+        /// Signed in before, but the NAS isn't answering: offer what can be done about it.
+        case unreachable
         case signedIn
     }
 
@@ -26,6 +28,11 @@ final class Session {
 
     var address: String { client?.base.absoluteString ?? defaults.string(forKey: Self.addressKey) ?? "" }
     var host: String { client?.base.host ?? "" }
+    /// The address as a person types it: no "http://" in front.
+    var shortAddress: String {
+        let a = address
+        return a.hasPrefix("http://") ? String(a.dropFirst(7)) : a
+    }
 
     /// At launch: pick up where the app left off.
     func start() async {
@@ -45,18 +52,73 @@ final class Session {
             auth = try? await c.authState()
             return
         }
-        do {
-            config = try await c.config()
+        await check()
+    }
+
+    /// Asks the NAS whether the saved sign-in still stands. Gives up after a few seconds, so the
+    /// app never sits waiting on a NAS that isn't there.
+    func check() async {
+        guard let c = client, c.token != nil else { return }
+        phase = .starting
+        let answer: Result<ServerConfig, Error>
+        do { answer = .success(try await Self.within(8) { try await c.config() }) } catch { answer = .failure(error) }
+        // Meanwhile the person may have signed out or changed the address.
+        guard phase == .starting, client === c else { return }
+        switch answer {
+        case .success(let got):
+            config = got
             phase = .signedIn
             shareSignIn()
             await setUpSending()
-        } catch APIError.notSignedIn {
+        case .failure(APIError.notSignedIn):
             ended("You were signed out. Sign in again.")
-        } catch {
-            // The NAS can't be reached just now. Stay signed in: screens say so and can try again.
-            phase = .signedIn
-            shareSignIn()
+        case .failure:
+            phase = .unreachable
         }
+    }
+
+    /// Into the app without the NAS: files kept on this iPhone still open, and screens can try again.
+    func carryOn() {
+        guard client?.token != nil else { return }
+        phase = .signedIn
+        shareSignIn()
+    }
+
+    /// Runs `work`, but no longer than `seconds`.
+    static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw APIError.unreachable("Your OneNAS didn't answer.")
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    /// Moves to another address. The same NAS somewhere else (home Wi-Fi, then Tailscale) keeps the
+    /// sign-in; anything else asks for the password. Throws what to show when nothing answers there.
+    func changeAddress(to text: String) async throws {
+        guard let url = OneNASClient.address(from: text) else {
+            throw APIError.unreachable("That doesn't look like an address. Try something like 192.168.1.10:8484")
+        }
+        if let token = client?.token {
+            let c = OneNASClient(base: url, token: token)
+            _ = try await Self.within(10) { try await c.health() }
+            if let got = try? await c.config() {
+                defaults.set(url.absoluteString, forKey: Self.addressKey)
+                let store = SharedStore()
+                if var sending = store.sending { sending.address = url; store.sending = sending }
+                client = c
+                config = got
+                phase = .signedIn
+                shareSignIn()
+                await setUpSending()
+                return
+            }
+        }
+        try await connect(to: text)
     }
 
     /// Looks for a OneNAS at what was typed. Throws what to show when there isn't one.
@@ -65,7 +127,7 @@ final class Session {
             throw APIError.unreachable("That doesn't look like an address. Try something like 192.168.1.10:8484")
         }
         let c = OneNASClient(base: url)
-        _ = try await c.health()
+        _ = try await Self.within(10) { try await c.health() }
         let state = try await c.authState()
         if state.needsPassword {
             throw APIError.unreachable("This OneNAS is new. Open it in a browser to create its password, then come back.")
@@ -121,23 +183,24 @@ final class Session {
         store.sending = .init(address: client.base, key: made.key, keyID: made.id, folder: made.folder)
     }
 
-    private func forgetSending(tellNAS: Bool) async {
-        let store = SharedStore()
-        if tellNAS, let have = store.sending, let client, have.address == client.base {
-            try? await client.removeDeviceKey(have.keyID)
-        }
-        store.sending = nil
-    }
-
+    /// Signs out here at once, whether or not the NAS can be reached; the NAS is told in the
+    /// background, so an unreachable one can't hold the app up.
     func signOut() async {
-        await forgetSending(tellNAS: true)
-        await client?.logout()
+        let old = client
+        let sending = SharedStore().sending
+        SharedStore().sending = nil
         MusicPlayer.shared.stop()
         Pictures.shared.clear()
         keychain.set(nil, for: Self.tokenKey)
         unshareSignIn()
         config = nil
+        if let old { client = OneNASClient(base: old.base) }
         phase = .signIn
+        guard let old, old.token != nil else { return }
+        Task.detached {
+            if let sending, sending.address == old.base { try? await old.removeDeviceKey(sending.keyID) }
+            await old.logout()
+        }
     }
 
     /// Back to the address screen.

@@ -6,13 +6,18 @@ struct SettingsView: View {
     @State private var backup = PhotoBackup.shared
     @State private var choosing = false
     @State private var asking = false
+    @State private var readdressing = false
 
     var body: some View {
         @Bindable var backup = backup
         Form {
             Section("Account") {
                 LabeledContent("Signed in as", value: session.config?.me.name ?? "You")
-                LabeledContent("NAS", value: session.host)
+                Button { readdressing = true } label: {
+                    LabeledContent("NAS address", value: session.shortAddress)
+                }
+                .tint(.primary)
+                .accessibilityIdentifier("nasAddress")
                 if session.warnsAboutHTTP {
                     Label("This address isn't encrypted and isn't on your home network. Use Tailscale or https away from home.", systemImage: "exclamationmark.triangle")
                         .font(.footnote)
@@ -76,6 +81,7 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $readdressing) { AddressEditor() }
         .sheet(isPresented: $choosing) {
             FolderPicker(title: "Where photos go") { backup.folder = $0 }
         }

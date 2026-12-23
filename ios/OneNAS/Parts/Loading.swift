@@ -48,6 +48,8 @@ extension Session {
 struct LoadedView<Value, Content: View>: View {
     var state: Loaded<Value>
     var retry: () async -> Void
+    /// Off on screens that are themselves under Settings.
+    var showsWayOut = true
     @ViewBuilder var content: (Value) -> Content
 
     var body: some View {
@@ -65,6 +67,9 @@ struct LoadedView<Value, Content: View>: View {
                 Button("Try again") { Task { await retry() } }
                 if !Offline.shared.items.isEmpty {
                     NavigationLink("Files on this iPhone", value: Route.offline)
+                }
+                if showsWayOut {
+                    NavigationLink("Change the address or sign out", value: Route.settings)
                 }
             }
         }
