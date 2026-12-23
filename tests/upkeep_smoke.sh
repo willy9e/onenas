@@ -74,6 +74,16 @@ for _ in $(seq 1 80); do [ "$(sql "SELECT count(*) FROM items WHERE name = 'leas
 [ "$(sql "SELECT count(*) FROM items WHERE name = 'lease.html' AND status = 'done' AND text_content LIKE '%4711%'")" = 1 ] || no "the file wasn't read: $(sql "SELECT name, status, error FROM items")"
 echo "read $(( $(date +%s) - s )) s after it appeared (the reader had to start)"; running tika || echo "(and it's resting again already)"
 
+echo "== Restart OneNAS, from Settings"
+was=$(docker inspect "$(docker compose ps -q web)" --format '{{.State.StartedAt}}'); dbwas=$(docker inspect "$(docker compose ps -q db)" --format '{{.State.StartedAt}}')
+A -X POST $U/api/updates/restart | jq -e .ok >/dev/null || no "the restart wasn't accepted"
+for _ in $(seq 1 40); do [ "$(docker inspect "$(docker compose ps -q web)" --format '{{.State.StartedAt}}')" != "$was" ] && break; sleep 2; done
+[ "$(docker inspect "$(docker compose ps -q web)" --format '{{.State.StartedAt}}')" != "$was" ] || no "the pages weren't restarted"
+[ "$(docker inspect "$(docker compose ps -q db)" --format '{{.State.StartedAt}}')" = "$dbwas" ] || no "the database was restarted too"
+for _ in $(seq 1 60); do curl -sf $U/api/health >/dev/null && break; sleep 2; done
+A $U/api/config | jq -e .version >/dev/null || no "not back, or signed out, after the restart"
+echo "back, still signed in"
+
 echo "== a container that stops answering is restarted"
 docker run -d --name "${P}-stuck" --label com.docker.compose.project=$P --label com.docker.compose.service=stuck --health-cmd false --health-interval 2s --health-retries 1 alpine:3.24 sleep 900 >/dev/null
 for _ in $(seq 1 50); do grep -q " stuck$" state/restarts.log 2>/dev/null && break; sleep 3; done

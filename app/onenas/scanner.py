@@ -21,7 +21,7 @@ ALWAYS_SKIP = {"_to_delete", "_originals"}
 # Left out wherever they are, whatever the "leave out" settings say.
 SYSTEM_DIRS = {"@docker", "@appstore", "@appdata", "@apphome", "@appconf", "@apptemp", "@appshare", "@database", "@tmp", "@eaDir", "@sharesnap", "@S2S",
                "@synologydrive", "@SynoDrive", "@img_bkp_cache", "@Recycle", "#recycle", "#snapshot", ".snapshots", ".@__thumb", ".qpkg", ".@qsys",
-               "lost+found", "$RECYCLE.BIN", "System Volume Information", ".zfs", "overlay2"}
+               "lost+found", "$RECYCLE.BIN", "System Volume Information", ".zfs", "overlay2", ".fscrypt"}
 AT_KEPT = {"@home", "@homes"}             # at the top of a volume every other "@…" folder is the system's too
 # Not files at all: the kernel's and containers' own views, which can show up inside a volume through Docker's storage
 PSEUDO_FS = {"proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "ramfs", "cgroup", "cgroup2", "overlay", "squashfs", "mqueue", "debugfs", "tracefs", "securityfs",
@@ -36,6 +36,12 @@ def excluded(name):
 def system_top(name: str) -> bool:
     """A folder at the top of a volume that's the NAS's own."""
     return name.startswith("@") and name not in AT_KEPT
+
+
+def system_here(parent: str, name: str, volumes) -> bool:
+    """Is the folder `name` inside `parent` (relative to the files; "" is the top) the NAS's own? For the
+    places that list folders from disk (Browse, the folders offered for filing), so they agree with scans."""
+    return name in SYSTEM_DIRS or (system_top(name) and (parent in ("", ".") or parent in volumes))
 
 
 def pseudo_mounts() -> frozenset[str]:
@@ -222,13 +228,13 @@ def scan(conn, sub=None):
     return count
 
 
-def list_folders(root=None, depth=2, limit=300):
+def list_folders(root=None, depth=2, limit=300, volumes=()):
     """Existing folders (relative paths) up to `depth` levels, for the LLM to choose from."""
     root = root or config.DATA_ROOT
     out = []
     for dirpath, dirnames, _ in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not excluded(d) and not d.startswith(".") and not config.library_dir(d))
         rel = os.path.relpath(dirpath, root)
+        dirnames[:] = sorted(d for d in dirnames if not excluded(d) and not d.startswith(".") and not config.library_dir(d) and not system_here(rel, d, volumes))
         level = 0 if rel == "." else rel.count(os.sep) + 1
         if level >= depth:
             dirnames[:] = []

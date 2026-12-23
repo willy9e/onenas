@@ -287,7 +287,24 @@ def test_the_nas_own_folders_inside_a_volume_are_left_out(cl, tmp_path, monkeypa
             assert ("deleted", "Volume1/@home/me/old.txt") in ev                                  # a real file that went is still news
             assert changes.held(c) is None
             assert scanner.forget_system(c) == 0                                                  # once
+        os.makedirs(os.path.join(root, "Volume1/@kvm/vm1"), exist_ok=True); os.makedirs(os.path.join(root, "Volume1/.fscrypt"), exist_ok=True)
+        names = {f["name"] for f in cl.get("/api/browse?path=Volume1&hidden=1").json()["folders"]}
+        assert names == {"Shared", "@home"}, names                       # Browse shows what scans read: not @kvm, @docker, @appstore, lost+found
+        assert "@mine" in {f["name"] for f in cl.get("/api/browse?path=Volume1/Shared").json()["folders"]}
+        assert not any("@" in p.split("/")[-1] and "home" not in p for p in scanner.list_folders(volumes={"Volume1"}))
     finally:
         import shutil
         for d in ("Volume1", "@tmp", "Docs"):
             shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+
+
+def test_restart_from_settings(cl, tmp_path, monkeypatch):
+    from onenas import updates
+    monkeypatch.setattr(updates, "STATE_DIR", str(tmp_path))
+    assert cl.post("/api/updates/restart").status_code == 409 and not (tmp_path / "restart-request").exists()      # no updater: says how to by hand
+    (tmp_path / "updater-alive").write_text(str(int(time.time())))
+    r = cl.post("/api/updates/restart")
+    assert r.status_code == 200 and (tmp_path / "restart-request").read_text().isdigit()
+    assert "Restarted OneNAS" in str(cl.get("/api/activity").json())
+    sh = open(os.path.join(ROOT, "updater", "updater.sh")).read()
+    assert "restart web worker intake" in sh.split("restart_apply() {")[1].split("}")[0] and '[ -f "$ST/restart-request" ] && restart_apply' in sh

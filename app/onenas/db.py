@@ -31,6 +31,10 @@ def init():
     sql = (Path(__file__).parent / "schema.sql").read_text()
     sql = sql.replace("{EMBED_DIM}", str(config.EMBED_DIM))
     with psycopg.connect(config.DATABASE_URL, autocommit=True) as conn:
+        # One container at a time: the pages, the worker and the inbox all do this when they start, and on a
+        # new database two of them making the same thing at once fails ("already exists") and the loser
+        # starts over. The lock goes when this connection closes.
+        conn.execute("SELECT pg_advisory_lock(770231)")
         conn.execute(sql)
         # Signing key for login sessions (created once)
         conn.execute("INSERT INTO settings (key, value) VALUES ('secret_key', %s) ON CONFLICT DO NOTHING",

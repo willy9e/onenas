@@ -5,6 +5,15 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### New
+- **Restart OneNAS** from Settings → Updates: its pages, worker and inbox, not the database or other apps.
+  The page reloads by itself when it's back.
+
+### Fixed
+- Browse still showed the NAS's own folders (`@docker`, `@kvm`, `@thumbnail`, `.fscrypt`, `lost+found`…) as
+  empty folders, since it lists folders from the disk. It hides what scans leave out, and they're no longer
+  offered as places to file into.
+
 ## 0.23.3 - 2026-12-23
 
 ### Fixed
