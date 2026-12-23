@@ -113,8 +113,8 @@ def _blocks() -> list[dict[str, Any]]:
     except ValueError:
         here = {}
     for b in out:
-        h = here.get(str(b.get("kname") or b.get("name")))
-        for f in ("fstype", "label", "uuid", "model", "serial", "tran") if h else ():
+        h = here.get(str(b.get("kname") or b.get("name"))) or {}
+        for f in ("fstype", "label", "uuid", "model", "serial", "tran"):
             if b.get(f) in (None, "") and h.get(f) not in (None, ""):
                 b[f] = h[f]
     return out
