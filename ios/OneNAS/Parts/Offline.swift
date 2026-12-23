@@ -7,19 +7,25 @@ final class Offline {
 
     private(set) var items: [Item] = []
     private(set) var fetching: Set<Int> = []
-    @ObservationIgnored private var host = ""
+    @ObservationIgnored private var shelf = ""
 
-    private var root: URL {
-        let base = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
+    private static var base: URL {
+        let support = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
             ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("Offline", isDirectory: true).appendingPathComponent(host.isEmpty ? "nas" : host, isDirectory: true)
+        return support.appendingPathComponent("Offline", isDirectory: true)
     }
+    private var root: URL { Self.base.appendingPathComponent(shelf.isEmpty ? "nas" : shelf, isDirectory: true) }
     private var index: URL { root.appendingPathComponent("index.json") }
 
-    /// Each NAS has its own shelf.
-    func use(host: String) {
-        guard host != self.host else { return }
-        self.host = host
+    /// Each NAS has its own shelf, named by the app's own ID for that NAS, so the files stay put
+    /// whichever address the NAS is reached at. `oldName` is where earlier versions kept them (by host).
+    func use(shelf: String, oldName: String) {
+        guard shelf != self.shelf else { return }
+        self.shelf = shelf
+        let old = Self.base.appendingPathComponent(oldName, isDirectory: true)
+        if !oldName.isEmpty, !FileManager.default.fileExists(atPath: root.path), FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.moveItem(at: old, to: root)
+        }
         items = (try? JSONDecoder().decode([Item].self, from: Data(contentsOf: index))) ?? []
     }
 

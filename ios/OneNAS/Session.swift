@@ -25,6 +25,7 @@ final class Session {
     private let defaults = UserDefaults.standard
     static let addressKey = "server"
     static let tokenKey = "session"
+    static let idsKey = "nasIDs"
 
     var address: String { client?.base.absoluteString ?? defaults.string(forKey: Self.addressKey) ?? "" }
     var host: String { client?.base.host ?? "" }
@@ -107,6 +108,8 @@ final class Session {
             let c = OneNASClient(base: url, token: token)
             _ = try await Self.within(10) { try await c.health() }
             if let got = try? await c.config() {
+                // The NAS took this iPhone's sign-in, so it's the same NAS: same ID, same saved files.
+                if let was = client?.base { remember(nasID(for: was), for: url) }
                 defaults.set(url.absoluteString, forKey: Self.addressKey)
                 let store = SharedStore()
                 if var sending = store.sending { sending.address = url; store.sending = sending }
@@ -163,9 +166,25 @@ final class Session {
 
     private func shareSignIn() {
         guard let client, let token = client.token else { return }
-        Offline.shared.use(host: host)
+        Offline.shared.use(shelf: nasID(for: client.base), oldName: host)
         SharedStore().account = .init(address: client.base, token: token)
         FilesApp.show(name: host)
+    }
+
+    /// The app's own ID for the NAS at an address. A NAS has no serial number it tells the app, so
+    /// the app gives it one the first time, and carries it to each new address that NAS is found at.
+    func nasID(for address: URL) -> String {
+        let known = defaults.dictionary(forKey: Self.idsKey) as? [String: String] ?? [:]
+        if let id = known[address.absoluteString] { return id }
+        let id = UUID().uuidString
+        remember(id, for: address)
+        return id
+    }
+
+    private func remember(_ id: String, for address: URL) {
+        var known = defaults.dictionary(forKey: Self.idsKey) as? [String: String] ?? [:]
+        known[address.absoluteString] = id
+        defaults.set(known, forKey: Self.idsKey)
     }
 
     private func unshareSignIn() {

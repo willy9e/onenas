@@ -70,7 +70,7 @@ struct AddressEditor: View {
                 } header: {
                     Text("Your OneNAS's address")
                 } footer: {
-                    Text("If it's the same OneNAS at a new address you stay signed in. A different OneNAS asks for its password. Files kept on this iPhone are listed per address.")
+                    Text("If it's the same OneNAS at a new address you stay signed in. A different OneNAS asks for its password. Files kept on this iPhone come along.")
                 }
                 if let problem {
                     Section {
