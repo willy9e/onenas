@@ -39,6 +39,7 @@ until_step() {   # until_step <way> <step> <tries>
 
 docker compose up -d --build --wait --wait-timeout 300 db web updater
 NET="${P}_default"
+for _ in $(seq 1 60); do curl -sf $U/api/health >/dev/null && break; sleep 2; done
 A $U/api/setup/password -d '{"password": "Correct-Horse-42-Battery"}' | jq -e .ok >/dev/null || no "couldn't set a password"
 A -X POST $U/api/addons/remote | jq -e '.addons[] | select(.id == "remote") | .running' >/dev/null || no "the add-on didn't start"
 
@@ -65,7 +66,7 @@ until_step tailscale signin 60
 link=$(way tailscale | jq -r .link); echo "sign-in link: $link"
 hs auth register --auth-id "${link##*/}" --user me >/dev/null
 until_step tailscale on 20
-way tailscale | jq -c '{step, url, name, https, network, said}'
+way tailscale | jq -c '{step, url, https, network, said}'
 [ "$(way tailscale | jq -r .url)" = http://onenas.tail.test ] || no "not the address expected"
 
 echo "== another machine on that network opens OneNAS"

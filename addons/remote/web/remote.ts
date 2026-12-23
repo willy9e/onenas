@@ -42,7 +42,7 @@ function progress(w: Way): string {
     case "starting": return wait("Starting…") + said;
     case "error": return `<p class="err"><b>It isn't working.</b></p>${said}`;
     case "signin": return w.link
-      ? `<p>${w.again ? "Tailscale signed OneNAS out, as it does every few months. Sign in again:" : "Sign in to Tailscale to add OneNAS to your network:"}</p><p>${ext(w.link, "Sign in to Tailscale")}, or scan this with your phone.</p><div class="qr">${w.qr ?? ""}</div>`
+      ? `<p>${w.again ? "Tailscale signed OneNAS out, as it does every few months. Sign in again:" : "Sign in to Tailscale to add OneNAS to your network:"}</p><p>${ext(w.link, "Sign in to Tailscale")}, or scan this with your phone.</p><div class="raqr">${w.qr ?? ""}</div>`
       : (said || wait("Asking Tailscale for a sign-in link…"));
     case "approve": return `<p>One step left: ${ext(w.link ?? "", "approve OneNAS in Tailscale")}. Your network asks for that with each new machine.</p>`;
     case "route": return w.kind === "cloudflare"
@@ -66,11 +66,12 @@ function working(w: Way): string {
   return `<div class="row wrap" style="align-items:flex-start;gap:18px"><div class="grow" style="min-width:240px">
       <p style="font-size:1.05em;overflow-wrap:anywhere">${w.url ? ext(w.url, w.url) : "Connected"}</p>
       ${w.url ? `<div class="row wrap"><button class="sm" data-act="copyText" data-v="${esc(w.url)}">Copy</button>${LINKS === w.url ? `<span class="chip">Used in alerts and links</span>` : `<button class="sm" data-act="raLinks" data-k="${w.kind}">Use it in alerts and links</button>`}${here ? `<span class="chip">You're here now</span>` : ""}</div>` : ""}
-      ${notes}</div>${w.qr ? `<div class="qr" title="Scan with your phone">${w.qr}</div>` : ""}</div>
-    ${devs ? `<details style="margin-top:8px"><summary class="small">Devices on your network (${w.devices!.length})</summary><div class="list">${devs}</div><p class="small muted">"Relayed" means a device couldn't connect straight to the NAS, so it goes through a slower stop on the way.</p></details>` : ""}`;
+      ${notes}</div>${w.qr ? `<div class="raqr" title="Scan with your phone">${w.qr}</div>` : ""}</div>
+    ${devs ? `<details data-devs style="margin-top:8px"${devsOpen() ? " open" : ""}><summary class="small">Devices on your network (${w.devices!.length})</summary><div class="list">${devs}</div><p class="small muted">"Relayed" means a device couldn't connect straight to the NAS, so it goes through a slower stop on the way.</p></details>` : ""}`;
 }
 
 let LINKS = "";
+const devsOpen = () => !!$maybe("#remote details[data-devs][open]");     // stays open when the page is drawn again
 function card(w: Way, s: State): string {
   const [what, note] = ABOUT[w.kind];
   if (w.on) return `<div class="card" style="padding:16px 18px;margin-bottom:12px"><div class="row"><b class="grow">${esc(w.name)}</b>
@@ -80,7 +81,7 @@ function card(w: Way, s: State): string {
   return `<details class="card" style="padding:14px 18px;margin-bottom:12px" data-way="${w.kind}"><summary><b>${esc(w.name)}</b>${w.kind === "tailscale" ? ` <span class="chip">Recommended</span>` : ""}<div class="small muted" style="margin-top:3px">${what}</div></summary>
     <p class="small muted">${note}</p>${locked
       ? `<p class="warn-note small">Anyone on the internet could try your password there, so two-step sign-in has to be on first. <a href="#/settings/twofa">Turn it on</a></p>`
-      : `${FORM[w.kind]()}<button class="primary" data-act="raOn" data-k="${w.kind}">${w.kind === "tailscale" ? "Connect with Tailscale" : "Connect"}</button>`}</details>`;
+      : `${FORM[w.kind]()}<button class="primary" style="margin-top:12px" data-act="raOn" data-k="${w.kind}">${w.kind === "tailscale" ? "Connect with Tailscale" : "Connect"}</button>`}</details>`;
 }
 
 let timer = 0;

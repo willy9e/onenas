@@ -7,6 +7,16 @@ import { pref } from "./prefs";
 
 const ago = (s: number | null) => s == null ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`;
 
+/** Docker's "3.953MiB" as "4 MB", the way sizes are written everywhere else */
+function memory(m: string | null) {
+  const x = m?.match(/^([\d.]+)\s*([KMGT]?)i?B$/i);
+  if (!x) return m ?? "";
+  const n = Number(x[1]), u = (x[2] ?? "").toUpperCase();
+  return u === "K" || !u ? "under 1 MB" : `${u === "M" ? Math.round(n) : n.toFixed(1)} ${u}B`;
+}
+/** The image's name without the 64-character fingerprint some carry (it's in the tooltip) */
+const image = (s: string) => s.replace(/@sha256:[0-9a-f]+$/, "");
+
 function stateChip(a: App) {
   if (a.state === "running" && a.health === "unhealthy") return '<span class="chip due over">Unhealthy</span>';
   if (a.state === "running" && a.health === "starting") return '<span class="chip due soon">Starting</span>';
@@ -17,13 +27,13 @@ function stateChip(a: App) {
 }
 
 function row(a: App) {
-  return `<tr><td><b>${esc(a.service || a.name)}</b><div class="small muted">${esc(a.image)}</div></td>
+  return `<tr><td><b>${esc(a.service || a.name)}</b><div class="small muted ellip" title="${esc(a.image)}">${esc(image(a.image))}</div></td>
     <td>${stateChip(a)}${a.update ? ' <span class="chip due soon" title="A newer image is published for this tag">Update</span>' : ""}</td>
     <td class="small">${a.up_seconds != null ? ago(a.up_seconds) : ""}${a.restarts ? `<div class="${a.restarts > 5 ? "err" : "muted"}">${a.restarts} restart${a.restarts === 1 ? "" : "s"}</div>` : ""}</td>
     <td class="small">${a.cpu != null ? `${a.cpu.toFixed(1)}%` : ""}</td>
-    <td class="small">${esc(a.mem ?? "")}</td>
+    <td class="small">${esc(memory(a.mem))}</td>
     <td class="small">${a.ports.map(p => { const port = p.split("→")[0]; return `<a href="${esc(`${location.protocol}//${location.hostname}:${port}`)}" target="_blank" rel="noopener">${esc(port)}</a>`; }).join(" ")}</td>
-    <td class="row" style="justify-content:flex-end"><button class="sm" data-act="appLogs" data-name="${esc(a.name)}">Log</button>${a.can_restart ? `<button class="sm" data-act="appRestart" data-name="${esc(a.name)}">Restart</button>` : ""}</td></tr>`;
+    <td><div class="row" style="justify-content:flex-end"><button class="sm" data-act="appLogs" data-name="${esc(a.name)}">Log</button>${a.can_restart ? `<button class="sm" data-act="appRestart" data-name="${esc(a.name)}">Restart</button>` : ""}</div></td></tr>`;
 }
 
 export async function viewApps() {
@@ -34,7 +44,8 @@ export async function viewApps() {
   const groups = new Map<string, App[]>();
   if (list.some(pinned)) groups.set("Pinned", list.filter(pinned));
   for (const a of list.filter(a => !pinned(a))) { const g = pref("apps.group") ? a.project || "Other" : "All apps"; groups.set(g, [...(groups.get(g) ?? []), a]); }
-  const head = '<thead><tr><th>App</th><th>State</th><th>Up for</th><th>CPU</th><th>Memory</th><th>Ports</th><th></th></tr></thead>';
+  // The same column widths in every table, so they line up from one app to the next
+  const head = '<colgroup><col><col style="width:150px"><col style="width:100px"><col style="width:70px"><col style="width:100px"><col style="width:120px"><col style="width:170px"></colgroup><thead><tr><th>App</th><th>State</th><th>Up for</th><th>CPU</th><th>Memory</th><th>Ports</th><th></th></tr></thead>';
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Apps</h2><span class="muted small">${d.apps.length} containers on this NAS</span>
       <button class="sm right" data-act="appsRefresh">${icon("history")}Refresh</button></div>
     ${!d.online ? `<div class="card warn-note small">OneNAS's updater service isn't running, and it's what reads Docker. Run install.sh on the NAS once (or update OneNAS) to add it.</div>` : ""}

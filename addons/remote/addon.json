@@ -8,7 +8,7 @@
   "files": {
     "addon_remote/__init__.py": "6381a800beaccbd2958e61bd27ae71139003ecce3c9993e56add3eca0cdf8259",
     "addon_remote/remote.py": "d6ab1b7ab5bd284e7c53bcd4948877c0fa65052b716988db2d74622bc2a49e2d",
-    "addon_remote/tailscale.py": "6dc3bf3f96623dcdcb485850a9900c24fe74912649de9b888da27b8731c47f68",
-    "web.js": "8f76a51382bb64afcc4c681a260e880d7f7fd6e4c5ddd216c53433f50dfe2c8d"
+    "addon_remote/tailscale.py": "4785b0cce1491a0811b541f82f009604182e174425472880d8450404422b5746",
+    "web.js": "3b150389cc793942f24a8b3b005eb840e5d9f087c8f37bfc607fe9288a3799fb"
   }
 }

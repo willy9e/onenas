@@ -121,16 +121,21 @@ jobs:
         run: timeout 900 bash tests/updater_dockers.sh onenas-updater:ci 20.10 24 27 29
       - name: Updates and the monthly refresh, for real (Docker)
         run: timeout 2400 bash tests/update_smoke.sh
-      - name: Remote access, for real (Docker)
-        run: timeout 1200 bash tests/remote_smoke.sh
       - name: Images in docker-compose.yml and the add-ons exist
         run: |
           for img in $(sed -n 's/^ *image: *//p' docker-compose.yml; sed -n 's/^ *"image": "\(.*\)",*$/\1/p' addons/*/compose*.json); do docker manifest inspect "$img" > /dev/null || { echo "missing image: $img"; exit 1; }; echo "ok $img"; done
 
+  remote:
+    # The Remote access add-on against the real Tailscale, Cloudflare and Pangolin programs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: timeout 1500 bash tests/remote_smoke.sh
+
   tag:
     # Each version gets its tag on main, so a NAS downloads add-ons from exactly its own version
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [web, test, docker]
+    needs: [web, test, docker, remote]
     runs-on: ubuntu-latest
     permissions:
       contents: write

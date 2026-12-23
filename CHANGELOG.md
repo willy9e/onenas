@@ -16,6 +16,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Fixed
 - Five wrong passwords from one person no longer lock out everyone who comes in through the same proxy, and
   the activity log shows each visitor's own address (with the add-on, or `ONENAS_TRUSTED_PROXIES` set).
+- Apps: the lines between rows break no more, the columns line up from one app to the next, long image
+  names are shortened (the whole name is in the tooltip), and memory is written like other sizes.
 - When an update of OneNAS came with a newer container for an add-on (the Document editor's), the NAS kept
   running the old one until the add-on was removed and added again.
 

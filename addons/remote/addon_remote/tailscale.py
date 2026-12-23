@@ -158,7 +158,7 @@ def look(sock: str, name: str, server: str) -> dict[str, Any]:
         return {"step": "starting", "said": ""}
     host = (me.get("DNSName") or "").rstrip(".")
     https = host in (st.get("CertDomains") or [])
-    out: dict[str, Any] = {"step": "on", "said": "", "name": host.split(".")[0], "https": https, "expires": me.get("KeyExpiry"),
+    out: dict[str, Any] = {"step": "on", "said": "", "https": https, "expires": me.get("KeyExpiry"),
                            "network": (st.get("CurrentTailnet") or {}).get("Name") or "", "devices": _devices(st)}
     if not host:
         return {**out, "said": "Turn on MagicDNS in Tailscale's settings (the DNS page), so OneNAS gets a name.", "link": "https://login.tailscale.com/admin/dns"}

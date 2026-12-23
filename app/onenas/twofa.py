@@ -53,7 +53,7 @@ def qr_svg(text):
 
         import segno
         out = io.BytesIO()
-        segno.make(text, error="m").save(out, kind="svg", scale=5, border=2, dark="#18181b", light="#ffffff", xmldecl=False, svgns=True)
+        segno.make(text, error="m").save(out, kind="svg", scale=5, border=2, dark="#18181b", light="#ffffff", xmldecl=False, svgns=True, omitsize=True)
         return out.getvalue().decode()
     except Exception:
         return None

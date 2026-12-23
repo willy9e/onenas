@@ -121,7 +121,7 @@ def test_tailscale_from_nothing_to_working(ra):
     # signed in, https not on in that network yet: works, and says how to turn it on
     ts.state = "Running"
     w = ra.way("tailscale")
-    assert w["step"] == "on" and w["url"] == f"http://{HOST}" and w["https_link"].endswith("node=n1")
+    assert w["name"] == "Tailscale" and w["step"] == "on" and w["url"] == f"http://{HOST}" and w["https_link"].endswith("node=n1")
     assert ts.serve["Web"] == {f"{HOST}:80": {"Handlers": {"/": {"Proxy": "http://web:8080"}}}}
     ts.https = True
     w = ra.way("tailscale")
