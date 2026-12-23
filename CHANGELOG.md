@@ -5,6 +5,12 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **Two PDF thumbnails asked for at the same moment could take the whole server down** (a crash inside
+  PDFium, the PDF engine, which can't be used by two requests at once). A folder of PDFs opened for the
+  first time was enough. Thumbnails and the PDF editor's pages now take turns drawing; the page editor
+  already did among its own pages, but not with thumbnails.
+
 ## 0.23.8 - 2026-12-23
 
 ### Fixed

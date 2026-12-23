@@ -15,14 +15,13 @@ import logging
 import os
 import re
 import tempfile
-import threading
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from . import accounts, activity, config, db, files, organize, scanner
+from . import accounts, activity, config, db, files, organize, scanner, thumbs
 
 log = logging.getLogger("onenas.pdf")
 router = APIRouter()
@@ -30,7 +29,6 @@ MAX_PAGES = 3000
 MAX_MARKS = 500
 IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".gif", ".avif"}
 REDACT_DPI = 200
-_render = threading.Lock()            # PDFium isn't thread-safe
 
 
 class Locked(HTTPException):
@@ -58,7 +56,6 @@ def _picture_pdf(full: str) -> bytes:
     """A picture as a one-page PDF, 200 dots an inch, never bigger than a Letter page."""
     from PIL import Image, ImageOps
 
-    from . import thumbs  # noqa: F401  (registers HEIC and the rest with Pillow)
     with Image.open(full) as raw:
         im: Image.Image = ImageOps.exif_transpose(raw)
         if im.mode not in ("RGB", "L"):
@@ -118,7 +115,7 @@ def _inherited(p) -> int:
 
 def _page_image(data, n: int, width: int | None = None, dpi: int = 0):
     import pypdfium2 as pdfium
-    with _render:
+    with thumbs.pdfium_lock:               # PDFium isn't thread-safe: one lock for every use of it
         doc = pdfium.PdfDocument(data)
         try:
             if doc.get_formtype():
@@ -127,7 +124,11 @@ def _page_image(data, n: int, width: int | None = None, dpi: int = 0):
             scale = dpi / 72 if dpi else (width or 800) / max(1.0, page.get_width())
             scale = min(scale, 9000 / max(page.get_width(), page.get_height()))
             # with what's been filled in and commented drawn too, as it looks on screen
-            return page.render(scale=scale, may_draw_forms=True, draw_annots=True).to_pil().convert("RGB")
+            bitmap = page.render(scale=scale, may_draw_forms=True, draw_annots=True)
+            try:
+                return bitmap.to_pil().convert("RGB")     # a copy: its own pixels, made before the lock is let go
+            finally:
+                bitmap.close()
         finally:
             doc.close()
 
