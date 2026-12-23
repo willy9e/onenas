@@ -19,6 +19,7 @@ sh scripts/upgrade-env.sh .
 finish() {
   code=$?
   if [ $code -ne 0 ]; then
+    docker compose exec -T db psql -U onenas -d onenas -c "SELECT kind, detail, ip FROM activity ORDER BY id DESC LIMIT 8" || true
     docker compose ps -a || true; tail -40 state/update.log || true
     docker compose logs --tail 60 web || true
     for c in $(docker ps -aq --filter name=remote-) ; do docker logs --tail 40 "$c" || true; done
@@ -79,7 +80,10 @@ phone() { docker exec -e http_proxy=http://127.0.0.1:1055 phone wget -T 20 -O - 
 for _ in $(seq 1 20); do phone http://onenas.tail.test/api/health | grep -q '"ok"' && ok=1 && break; sleep 3; done
 [ "${ok:-}" = 1 ] || no "the other machine couldn't open it: $(phone http://onenas.tail.test/api/health)"
 # a wrong password from there counts against that machine, not against everyone who comes in this way
-phone --header 'Content-Type: application/json' --post-data '{"password": "wrong wrong wrong"}' http://onenas.tail.test/api/login >/dev/null || true
+docker run --rm --network container:phone "${P}-web" python -c "
+import requests
+r = requests.post('http://onenas.tail.test/api/login', json={'password': 'wrong wrong wrong'}, proxies={'http': 'http://127.0.0.1:1055'}, timeout=30)
+print('a wrong password from there:', r.status_code, r.text[:100])"
 from=$(docker compose exec -T db psql -U onenas -d onenas -Atc "SELECT ip FROM activity WHERE kind = 'signin_failed' ORDER BY id DESC LIMIT 1")
 [ "$from" = "$ip" ] || no "the wrong password was put down to '$from', not to $ip"
 way tailscale | jq -e '.devices[] | select(.name == "phone" and .online)' >/dev/null || no "the phone isn't in the list: $(way tailscale)"
