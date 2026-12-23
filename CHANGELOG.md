@@ -5,6 +5,16 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **Adding a volume indexed the NAS's own folders inside it.** On a UGREEN, `/volume1/@docker` (Docker's
+  storage: over a million files of containers' systems) was indexed and read file by file, which kept the
+  worker from your real files for hours. Docker's storage, app data, snapshots, recycle bins and thumbnail
+  caches are now always left out (UGREEN, Synology, QNAP names), as is every other `@…` folder at the top of
+  a volume except `@home`, and so are places that aren't files at all (`/proc`, `/sys` seen through a
+  container). What was indexed there is forgotten at the next scan, without counting as deleted files.
+- **A sleeping AI computer stalled everything for ten minutes at a time.** OneNAS now gives Ollama ten
+  seconds to pick up; a long answer still gets its ten minutes.
+
 ## 0.23.2 - 2026-12-23
 
 ### Fixed

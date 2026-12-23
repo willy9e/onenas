@@ -255,3 +255,39 @@ def test_an_update_isnt_offered_before_its_published_and_add_ons_catch_up(cl, mo
         addons._tried = time.time() - 400
         addons.catch_up()
         assert addons.behind(c) == [] and "taxes" not in addons.FAILED
+
+
+def test_the_nas_own_folders_inside_a_volume_are_left_out(cl, tmp_path, monkeypatch):
+    """A UGREEN's /volume1 holds @docker: a million files of containers' systems, which were indexed and read."""
+    from onenas import changes, config, db, scanner, storage
+    root = config.DATA_ROOT
+    made = []
+
+    def put(rel):
+        full = os.path.join(root, rel); os.makedirs(os.path.dirname(full), exist_ok=True); open(full, "w").write("x"); made.append(full)
+    for rel in ("Volume1/Shared/a.txt", "Volume1/@docker/overlay2/9f/merged/sys/module/x/uevent", "Volume1/@appstore/app/readme.txt", "Volume1/@home/me/note.txt",
+                "Volume1/Shared/@eaDir/thumb.jpg", "Volume1/Shared/@mine/keep.txt", "Volume1/Shared/#recycle/old.txt", "Volume1/lost+found/f", "@tmp/t.txt", "Docs/b.txt",
+                "Volume1/Shared/pseudo/kmsg"):
+        put(rel)
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"path": "/volume1", "name": "Volume1"}])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    monkeypatch.setattr(scanner, "pseudo_mounts", lambda: frozenset({os.path.join(root, "Volume1/Shared/pseudo")}))
+    try:
+        with db.connect() as c:
+            # what 0.23.1 had indexed there, with the events it recorded for them
+            for p in ("Volume1/@docker/overlay2/9f/merged/sys/module/x/uevent", "Volume1/@appstore/app/readme.txt", "Volume1/Shared/@eaDir/thumb.jpg", "@tmp/t.txt", "Volume1/@home/me/old.txt"):
+                c.execute("INSERT INTO items (path, name, size, status) VALUES (%s, %s, 1, 'new')", (p, p.rsplit("/", 1)[1]))
+                c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', %s, 1)", (p,))
+            db.set_state(c, "changes_since", "2026-01-01T00:00:00+00:00")
+            scanner.scan(c)
+            got = sorted(r["path"] for r in c.execute("SELECT path FROM items WHERE path LIKE 'Volume1/%%' OR path LIKE 'Docs/%%' OR path LIKE '@%%'"))
+            assert got == ["Docs/b.txt", "Volume1/@home/me/note.txt", "Volume1/Shared/@mine/keep.txt", "Volume1/Shared/a.txt"], got
+            ev = {(r["kind"], r["path"]) for r in c.execute("SELECT kind, path FROM file_events")}
+            assert not any("@docker" in p or "@appstore" in p or "@tmp" in p for _, p in ev)        # neither added nor deleted: no alarm
+            assert ("deleted", "Volume1/@home/me/old.txt") in ev                                  # a real file that went is still news
+            assert changes.held(c) is None
+            assert scanner.forget_system(c) == 0                                                  # once
+    finally:
+        import shutil
+        for d in ("Volume1", "@tmp", "Docs"):
+            shutil.rmtree(os.path.join(root, d), ignore_errors=True)

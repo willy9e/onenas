@@ -386,6 +386,9 @@ like any other. Applying that restarts OneNAS's containers once: the updater wri
 `state/drives.compose.yml`, which `COMPOSE_FILE` in `.env` adds to every `docker compose` in
 OneNAS's folder. A drive that's unplugged keeps its files in the index until it's back.
 
+Inside a volume, the folders a NAS keeps for itself (`@docker`, `@appstore`, `#recycle`, `@eaDir`, snapshots…)
+are never indexed.
+
 The NAS's own system volumes (its boot and firmware partitions, read-only images, the system pool) are
 kept out of the list, under **Advanced**: indexing one fills search with system files, and changing them
 can stop the NAS from starting. When the main folder is inside a volume you add (on a UGREEN, `/home` is

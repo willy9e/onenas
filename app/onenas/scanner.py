@@ -1,8 +1,12 @@
 """Walks the NAS and keeps the items table in step with what's on disk."""
 import fnmatch
+import hashlib
+import json
 import logging
 import os
+import re
 import stat
+import time
 from datetime import datetime, timezone
 
 from . import config, tasks
@@ -12,18 +16,59 @@ log = logging.getLogger("onenas.scanner")
 
 ALWAYS_SKIP = {"_to_delete", "_originals"}
 
+# Where a NAS keeps its own things inside a volume (Docker's storage, installed apps, snapshots, recycle
+# bins, thumbnail caches): never your files, and Docker's holds whole system images, a million files of them.
+# Left out wherever they are, whatever the "leave out" settings say.
+SYSTEM_DIRS = {"@docker", "@appstore", "@appdata", "@apphome", "@appconf", "@apptemp", "@appshare", "@database", "@tmp", "@eaDir", "@sharesnap", "@S2S",
+               "@synologydrive", "@SynoDrive", "@img_bkp_cache", "@Recycle", "#recycle", "#snapshot", ".snapshots", ".@__thumb", ".qpkg", ".@qsys",
+               "lost+found", "$RECYCLE.BIN", "System Volume Information", ".zfs", "overlay2"}
+AT_KEPT = {"@home", "@homes"}             # at the top of a volume every other "@…" folder is the system's too
+# Not files at all: the kernel's and containers' own views, which can show up inside a volume through Docker's storage
+PSEUDO_FS = {"proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "ramfs", "cgroup", "cgroup2", "overlay", "squashfs", "mqueue", "debugfs", "tracefs", "securityfs",
+             "pstore", "bpf", "fusectl", "configfs", "hugetlbfs", "autofs", "binfmt_misc", "nsfs", "efivarfs", "rpc_pipefs", "selinuxfs"}
+_pseudo: tuple[float, frozenset[str]] = (0.0, frozenset())
+
 
 def excluded(name):
-    return name in ALWAYS_SKIP or name.startswith(".onenas-") or any(fnmatch.fnmatch(name, p) for p in config.EXCLUDE)
+    return name in ALWAYS_SKIP or name in SYSTEM_DIRS or name.startswith(".onenas-") or any(fnmatch.fnmatch(name, p) for p in config.EXCLUDE)
 
 
-def walk(root, skip_paths=()):
+def system_top(name: str) -> bool:
+    """A folder at the top of a volume that's the NAS's own."""
+    return name.startswith("@") and name not in AT_KEPT
+
+
+def pseudo_mounts() -> frozenset[str]:
+    """Places under the files that aren't a disk's files (this container's /proc/self/mountinfo)."""
+    global _pseudo
+    if time.time() - _pseudo[0] < 60:
+        return _pseudo[1]
+    out, base = set(), config.DATA_ROOT.rstrip("/") + "/"
+    try:
+        with open("/proc/self/mountinfo") as f:
+            for ln in f:
+                left, _, right = ln.partition(" - ")
+                mp = left.split(" ")[4].replace("\\040", " ") if len(left.split(" ")) > 4 else ""
+                if mp.startswith(base) and right.split(" ")[0] in PSEUDO_FS:
+                    out.add(mp)
+    except OSError:
+        pass
+    _pseudo = (time.time(), frozenset(out))
+    return _pseudo[1]
+
+
+def walk(root, skip_paths=(), volumes=()):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
-    locked folders."""
+    locked folders. volumes: the names of the volumes added beside the main folder."""
     base = config.DATA_ROOT
+    pseudo = pseudo_mounts()
     for dirpath, dirnames, filenames in os.walk(root):
         tasks.beat()                        # a long first scan is still work getting done
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
+        if dirpath == base or (os.path.dirname(dirpath) == base and os.path.basename(dirpath) in volumes):
+            dirnames[:] = [d for d in dirnames if not system_top(d)]
+        if pseudo:
+            dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) not in pseudo]
         if skip_paths:
             rel = os.path.relpath(dirpath, base)
             dirnames[:] = [d for d in dirnames if os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") not in skip_paths]
@@ -88,6 +133,28 @@ def forget_excluded(conn):
     return n
 
 
+def forget_system(conn) -> int:
+    """Once per list of system folders: drop what was indexed inside them before they were left out (a volume
+    added in 0.23.1 brought Docker's storage with it). Not deletions: nothing is recorded in What changed,
+    and what was recorded for them is taken back, so they don't count toward the mass-change alarm."""
+    from . import db, storage
+    vols = sorted(d["name"] for d in storage.configured(conn))
+    sig = hashlib.sha256(json.dumps([sorted(SYSTEM_DIRS), sorted(AT_KEPT), vols]).encode()).hexdigest()[:16]
+    if db.get_state(conn, "system_dirs") == sig:
+        return 0
+    esc = re.escape
+    named = "(^|/)(" + "|".join(esc(x) for x in sorted(SYSTEM_DIRS)) + ")(/|$)"
+    tops = "^(" + "|".join(["@[^/]*"] + [esc(v) + "/@[^/]*" for v in vols]) + ")(/|$)"
+    kept = "^(" + "|".join(["@homes?"] + [esc(v) + "/@homes?" for v in vols]) + ")(/|$)"
+    where = "(path ~ %s OR (path ~ %s AND path !~ %s))"
+    n = conn.execute(f"DELETE FROM items WHERE {where}", (named, tops, kept)).rowcount
+    conn.execute(f"DELETE FROM file_events WHERE {where}", (named, tops, kept))
+    db.set_state(conn, "system_dirs", sig)
+    if n:
+        log.info("forgot %d files inside the NAS's own system folders (Docker's storage, app data, snapshots)", n)
+    return n
+
+
 def forget_libraries(conn):
     """Drop what an older version indexed inside app libraries, with the filing suggestions for those
     files (pending and rejected; approved ones were moved out, so they stay). Runs at every start."""
@@ -122,11 +189,12 @@ def scan(conn, sub=None):
     away = storage.offline(conn)
     left_out = set(config.EXCLUDE_FOLDERS)
     forget_excluded(conn)
+    forget_system(conn)
     skip = set(locked.folders(conn)) | left_out | set(away)
     if sub and (locked.is_locked(conn, sub, skip) or any(sub == p or sub.startswith(p + "/") for p in left_out | set(away))):
         return 0
     with conn.cursor() as cur:
-        for full, st in walk(top, skip):
+        for full, st in walk(top, skip, {d["name"] for d in storage.configured(conn)}):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
