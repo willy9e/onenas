@@ -1,0 +1,106 @@
+import SwiftUI
+
+/// Files kept on this iPhone, to open with no connection. They stay until removed here.
+@MainActor @Observable
+final class Offline {
+    static let shared = Offline()
+
+    private(set) var items: [Item] = []
+    private(set) var fetching: Set<Int> = []
+    @ObservationIgnored private var host = ""
+
+    private var root: URL {
+        let base = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("Offline", isDirectory: true).appendingPathComponent(host.isEmpty ? "nas" : host, isDirectory: true)
+    }
+    private var index: URL { root.appendingPathComponent("index.json") }
+
+    /// Each NAS has its own shelf.
+    func use(host: String) {
+        guard host != self.host else { return }
+        self.host = host
+        items = (try? JSONDecoder().decode([Item].self, from: Data(contentsOf: index))) ?? []
+    }
+
+    private func save() {
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(items).write(to: index, options: .atomic)
+    }
+
+    private func place(_ item: Item) -> URL {
+        root.appendingPathComponent(String(item.id), isDirectory: true).appendingPathComponent(item.name.replacingOccurrences(of: "/", with: "_"))
+    }
+
+    func has(_ id: Int) -> Bool { items.contains { $0.id == id } }
+
+    /// The copy on this iPhone, when there is one.
+    func file(for item: Item) -> URL? {
+        guard let kept = items.first(where: { $0.id == item.id }) else { return nil }
+        let url = place(kept)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func keep(_ item: Item, from client: OneNASClient) async throws {
+        fetching.insert(item.id)
+        defer { fetching.remove(item.id) }
+        let tmp = try await client.download(client.fileURL(item.id), expecting: item.size)
+        let dest = place(item)
+        try? FileManager.default.removeItem(at: dest.deletingLastPathComponent())
+        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        items.removeAll { $0.id == item.id }
+        items.insert(item, at: 0)
+        save()
+    }
+
+    func remove(_ item: Item) {
+        try? FileManager.default.removeItem(at: place(item).deletingLastPathComponent())
+        items.removeAll { $0.id == item.id }
+        save()
+    }
+
+    /// Fetches again what changed on the NAS, and forgets what was deleted there.
+    func refresh(from client: OneNASClient) async {
+        for kept in items {
+            do {
+                let now = try await client.item(kept.id)
+                if now.size != kept.size || now.mtime != kept.mtime || now.name != kept.name {
+                    try await keep(now, from: client)
+                }
+            } catch APIError.notFound {
+                remove(kept)
+            } catch {
+                return      // no connection: leave everything as it is
+            }
+        }
+    }
+
+    var bytes: Int64 { items.reduce(0) { $0 + ($1.size ?? 0) } }
+}
+
+/// The list of what's kept here.
+struct OfflineView: View {
+    @Environment(Session.self) private var session
+    @State private var offline = Offline.shared
+
+    var body: some View {
+        List {
+            if offline.items.isEmpty {
+                ContentUnavailableView("Nothing kept on this iPhone", systemImage: "arrow.down.circle",
+                                       description: Text("Open a file and turn on Keep on this iPhone to have it with no connection."))
+            } else {
+                Section {
+                    ForEach(offline.items) { item in
+                        NavigationLink(value: Route.item(item)) { ItemRow(item: item, showsFolder: true) }
+                    }
+                    .onDelete { rows in rows.map { offline.items[$0] }.forEach(offline.remove) }
+                } footer: {
+                    Text("\(Words.size(offline.bytes) ?? "") on this iPhone. Swipe a file to remove its copy here; it stays on the NAS.")
+                }
+            }
+        }
+        .navigationTitle("On this iPhone")
+        .refreshable { if let c = session.client { await offline.refresh(from: c) } }
+    }
+}

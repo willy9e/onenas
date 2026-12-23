@@ -11,6 +11,30 @@ struct SharedStore: Sendable {
     private var defaults: UserDefaults { Self.group.flatMap(UserDefaults.init(suiteName:)) ?? .standard }
     private var keychain: Keychain { Keychain(group: Self.group) }
 
+    /// The app's sign-in, for the Files extension: it does everything the app can.
+    struct Account: Sendable, Equatable {
+        var address: URL
+        var token: String
+    }
+
+    var account: Account? {
+        get {
+            guard let text = defaults.string(forKey: "account.address"), let url = URL(string: text),
+                  let token = keychain.get("account.token") else { return nil }
+            return Account(address: url, token: token)
+        }
+        nonmutating set {
+            keychain.set(newValue?.token, for: "account.token")
+            defaults.set(newValue?.address.absoluteString, forKey: "account.address")
+        }
+    }
+
+    /// A folder both the app and its extensions can write in.
+    static var container: URL {
+        group.flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
+
     /// The key this device sends with, and where its files land.
     struct Sending: Sendable, Equatable {
         var address: URL

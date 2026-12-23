@@ -63,6 +63,9 @@ struct LoadedView<Value, Content: View>: View {
                 Text(words)
             } actions: {
                 Button("Try again") { Task { await retry() } }
+                if !Offline.shared.items.isEmpty {
+                    NavigationLink("Files on this iPhone", value: Route.offline)
+                }
             }
         }
     }

@@ -12,7 +12,7 @@ struct OneNASApp: App {
                 .environment(session)
                 .task { await session.start() }
                 .onChange(of: scenePhase) { _, now in
-                    if now == .active { PhotoBackup.shared.run() }
+                    if now == .active { PhotoBackup.shared.run(); FilesApp.refresh() }
                     if now == .background { PhotoBackup.scheduleNudge() }
                 }
         }
@@ -61,6 +61,7 @@ enum Route: Hashable {
     case item(Item)
     case search(SearchQuery)
     case settings
+    case offline
 }
 
 extension View {
@@ -81,6 +82,7 @@ extension View {
             case .item(let item): ItemView(item: item)
             case .search(let q): SearchView(start: q)
             case .settings: SettingsView()
+            case .offline: OfflineView()
             }
         }
     }

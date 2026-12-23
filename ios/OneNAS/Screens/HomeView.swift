@@ -41,6 +41,15 @@ struct HomeView: View {
                     }
                 }
 
+                if !Offline.shared.items.isEmpty {
+                    Section {
+                        NavigationLink(value: Route.offline) {
+                            Label("On this iPhone", systemImage: "arrow.down.circle")
+                                .badge(Offline.shared.items.count)
+                        }
+                    }
+                }
+
                 Section("New on your NAS") {
                     if home.recent.isEmpty {
                         Text("Nothing yet.").foregroundStyle(.secondary)
@@ -93,6 +102,7 @@ struct HomeView: View {
             async let groups = try? c.suggestionGroups()
             return try await Home(due: due, recent: recent, sidebar: side, review: groups?.total ?? 0)
         }
+        if let c = session.client { await Offline.shared.refresh(from: c) }
     }
 }
 

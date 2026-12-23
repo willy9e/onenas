@@ -48,12 +48,14 @@ final class Session {
         do {
             config = try await c.config()
             phase = .signedIn
+            shareSignIn()
             await setUpSending()
         } catch APIError.notSignedIn {
             ended("You were signed out. Sign in again.")
         } catch {
             // The NAS can't be reached just now. Stay signed in: screens say so and can try again.
             phase = .signedIn
+            shareSignIn()
         }
     }
 
@@ -70,6 +72,7 @@ final class Session {
         }
         defaults.set(url.absoluteString, forKey: Self.addressKey)
         keychain.set(nil, for: Self.tokenKey)
+        unshareSignIn()
         client = c
         auth = state
         notice = nil
@@ -80,11 +83,25 @@ final class Session {
         guard let client else { return }
         try await client.login(password: password, name: name, code: code)
         keychain.set(client.token, for: Self.tokenKey)
+        shareSignIn()
         config = try? await client.config()
         notice = nil
         phase = .signedIn
         PhotoBackup.shared.run()
         await setUpSending()
+    }
+
+    /// Leaves the sign-in where the Files app's extension can read it, and puts the NAS in Files.
+    private func shareSignIn() {
+        guard let client, let token = client.token else { return }
+        Offline.shared.use(host: host)
+        SharedStore().account = .init(address: client.base, token: token)
+        FilesApp.show(name: host)
+    }
+
+    private func unshareSignIn() {
+        SharedStore().account = nil
+        FilesApp.hide()
     }
 
     /// The share sheet's "OneNAS" sends with a key of its own, which can only add files to one folder.
@@ -111,6 +128,7 @@ final class Session {
         MusicPlayer.shared.stop()
         Pictures.shared.clear()
         keychain.set(nil, for: Self.tokenKey)
+        unshareSignIn()
         config = nil
         phase = .signIn
     }
@@ -119,6 +137,7 @@ final class Session {
     func changeServer() {
         SharedStore().sending = nil
         keychain.set(nil, for: Self.tokenKey)
+        unshareSignIn()
         client?.token = nil
         config = nil
         phase = .connect
@@ -128,6 +147,7 @@ final class Session {
     func ended(_ why: String = "Your session ended. Sign in again.") {
         guard phase != .signIn else { return }
         keychain.set(nil, for: Self.tokenKey)
+        unshareSignIn()
         client?.token = nil
         config = nil
         notice = why

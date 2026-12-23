@@ -13,6 +13,7 @@ struct ItemView: View {
     @State private var preview: URL?
     @State private var problem: String?
     @State private var playing: Playable?
+    @State private var offline = Offline.shared
 
     private var it: Item { full ?? item }
 
@@ -66,6 +67,24 @@ struct ItemView: View {
                 }
                 .disabled(opening || it.locked == true)
                 .accessibilityIdentifier("open")
+                if it.locked != true {
+                    Toggle(isOn: Binding(get: { offline.has(it.id) }, set: { on in
+                        if on {
+                            Task {
+                                guard let c = session.client else { return }
+                                do { try await offline.keep(it, from: c) } catch { problem = error.localizedDescription }
+                            }
+                        } else {
+                            offline.remove(it)
+                        }
+                    })) {
+                        HStack {
+                            Label("Keep on this iPhone", systemImage: "arrow.down.circle")
+                            if offline.fetching.contains(it.id) { ProgressView() }
+                        }
+                    }
+                    .disabled(offline.fetching.contains(it.id))
+                }
                 if it.locked == true {
                     Text("This file is in a locked folder. Unlock it in OneNAS in a browser.").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -132,6 +151,7 @@ struct ItemView: View {
     }
 
     private func open() async {
+        if let here = offline.file(for: it) { return preview = here }
         guard let c = session.client else { return }
         opening = true
         progress = nil
