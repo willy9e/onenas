@@ -1,0 +1,101 @@
+# OneNAS for iPhone: plan and notes
+
+Where the iPhone app stands and what was decided, so work can continue from here.
+
+**Done so far:** this plan, and `dev/test_server.py` (a real OneNAS with made-up files, checked on Linux
+against 0.23.4). **No Swift code or Xcode project exists yet.**
+
+## Decided
+
+- **Fully native** SwiftUI. No web pages inside the app.
+- **Release:** TestFlight first, then the App Store. GitHub's Macs build and upload it (free for a public
+  repo); the project must also open and run in Xcode as it is.
+- **First version:** sign-in, home, search, browse, opening files, plus all of:
+  1. Send to OneNAS: from any app's share menu, and scanning documents with the camera
+  2. Automatic photo backup
+  3. Photos, music and video
+  4. Offline files, and the NAS inside Apple's Files app
+- Later versions: Review, Library, Albums, Tasks, Status, Settings and the add-ons' pages, also native.
+- It must work with the OneNAS people already run (0.23.4). Server changes are extras that the app does without
+  when they're missing.
+
+## Suggested layout
+
+    ios/OneNAS.xcodeproj   folder-synchronized groups (Xcode 16+), so new files join their target by themselves
+    ios/OneNAS/            the app
+    ios/Shared/            API client, models, Keychain: compiled into the app and both extensions
+    ios/ShareExtension/    "Send to OneNAS"
+    ios/FilesExtension/    File Provider (NSFileProviderReplicatedExtension)
+    ios/OneNASTests/  ios/OneNASUITests/
+    ios/Config/            Info.plists, entitlements, .xcconfig (bundle ID, team ID, app group)
+
+The app and extensions share an app group and a Keychain group. Accent `#4f5ca7`; the mark is
+`app/onenas/static/brand/mark.svg`.
+
+## The API, as the app needs it
+
+Shapes: `app/onenas/schemas.py` (also as TypeScript in `app/web/src/api-types.ts`).
+
+| What | Call |
+|---|---|
+| Is it OneNAS? | `GET /api/health` → `{ok, version}` (no sign-in) |
+| Sign-in page's state | `GET /api/auth/state` → `needs_password`, `accounts`, `passkeys` |
+| Sign in | `POST /api/login` `{password, name?, code?}`. 401 with `needs_code: true` asks for the two-step code; 429 is locked out |
+| Who and what | `GET /api/config` → `me`, `immich`, `inbox`, `categories`, `thumb_exts` |
+| Home | `/api/sidebar`, `/api/deadlines?days=&past=0`, `/api/suggestions/groups`, `/api/search?sort=newest&limit=` |
+| Browse | `GET /api/browse?path=&sort=` → `folders` (some `locked`), `files` (3,000 at most) |
+| Search | `/api/search`, `/api/facets`, `/api/suggest` (as you type) |
+| A file | `/api/items/{id}`, `/api/file/{id}` (Range works), `/api/thumb/{id}?size=large` (WebP) |
+| Change files | `POST /api/fs/folder`, `rename`, `move`, `trash` |
+| Upload | `POST /api/fs/upload?path=&name=`, the file as the body. Never overwrites: a taken name gets (2) |
+| Send with a device key | `POST /api/phone` makes a key; `POST /api/send` with `Authorization: Bearer on_…` |
+| Photos | with Immich: `/api/photos/timeline?page=`, `/api/photos?q=`, `/api/immich/thumb/{id}?size=preview`, `/api/immich/video/{id}`; without: `/api/photos/nas?page=` |
+| Music | `/api/music/albums`, `tracks`, `recent`, `playlists`; play from `/api/file/{id}` |
+| Video | `GET /api/play/{id}` says what's in it. What iOS can't play as it is: `POST /api/play/{id}/start` → HLS; every 30 s `POST /api/play/s/{sid}` `{paused}`, and `{stop: true}` at the end |
+
+## Things to know
+
+- **Sessions are a cookie** (`onenas_session`, 30 days, renewed by use). Keep the token in the Keychain and send
+  it as a `Cookie` header. For video, pass it to `AVURLAsset` with `AVURLAssetHTTPCookiesKey`. Send no `Origin`
+  header, or changes are refused as cross-site.
+- **The share extension suits a device key:** it can only add files, to one folder, doesn't expire, can be
+  turned off alone, and its files are indexed at once. `/api/fs/upload` files show in Browse only after the
+  worker's next scan.
+- **Passkeys can't work in the app** at an address each person picks (Apple ties them to domains the app lists).
+  Password and two-step code instead, with an optional Face ID lock on the app itself.
+- **Plain http** is normal at home and over Tailscale, so the app needs `NSAllowsArbitraryLoads` with a reason
+  for App Review, `NSLocalNetworkUsageDescription`, and a warning for http on a public address.
+- **Photo backup:** upload into `<chosen folder>/2026/2026-12`, making folders first (409 means it's there). Compare
+  name and size with `/api/browse` first, or reinstalling the app sends everything again as (2) copies. Use a
+  background `URLSession` from files, plus `BGProcessingTask`. Say plainly that people who use Immich's own app
+  don't need both.
+- **App Review** needs a server to sign in to: plan a demo server or a built-in demo mode.
+
+## Server changes worth making
+
+- `/api/fs/upload` and `/api/send`: take the file's own date. Today an uploaded video is dated when it was sent.
+- The original of an Immich photo through OneNAS. Today the app can only get the preview size.
+- "OneNAS app on iPhone" in the activity log and the list of sign-ins (`activity.agent`).
+
+## The test server
+
+    python ios/dev/test_server.py        # http://localhost:8484, password Correct-Horse-42-Battery
+
+It wipes the database it's pointed at (the name must have "test" in it) and `/tmp/onenas-ios`. It needs Postgres
+with pgvector, ffmpeg, poppler, and `app/requirements.txt` plus `reportlab`. On a Mac (not tried yet):
+
+    brew install postgresql@17 pgvector ffmpeg poppler && brew services start postgresql@17
+    $(brew --prefix postgresql@17)/bin/psql postgres -c "CREATE ROLE onenas SUPERUSER LOGIN PASSWORD 'onenas'" -c "CREATE DATABASE onenas_test OWNER onenas"
+    python3 -m venv ~/.venvs/onenas && ~/.venvs/onenas/bin/pip install -r app/requirements.txt -c app/constraints.txt reportlab
+
+`NO_IMMICH=1` runs it without the stand-in Immich.
+
+## Order of work
+
+1. Xcode project, API client and models, with tests against the test server
+2. Sign-in, home, search, browse, file viewing
+3. Photos, music, video
+4. Send, scan, photo backup
+5. Offline files and the Files app
+6. Every screen checked in the simulator (small and large iPhone, light and dark, large text), then on a real phone
+7. GitHub build and TestFlight upload, privacy details, App Store page
