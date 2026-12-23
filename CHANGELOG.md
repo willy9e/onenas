@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.0 - 2026-12-22
+
 ### New
 - **OneNAS recognizes more by itself, without an AI**: rules read the kind of paper, sender, date, amount and
   due date of common bills, receipts, statements and forms; **search by meaning** runs on the NAS (a
