@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.3 - 2026-12-23
+
 ### Fixed
 - **Adding a volume indexed the NAS's own folders inside it.** On a UGREEN, `/volume1/@docker` (Docker's
   storage: over a million files of containers' systems) was indexed and read file by file, which kept the
