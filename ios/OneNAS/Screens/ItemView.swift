@@ -20,6 +20,7 @@ struct ItemView: View {
     @State private var moving = false
     @State private var trashing = false
     @State private var choosingAlbum = false
+    @State private var editing = false
 
     struct Shared: Identifiable { var url: URL; var id: URL { url } }
 
@@ -50,11 +51,11 @@ struct ItemView: View {
             }
 
             Section {
-                if it.kind == "video", it.locked != true {
+                if it.kind == "video" {
                     Button { playing = .file(it) } label: { Label("Play", systemImage: "play.fill") }
                         .accessibilityIdentifier("play")
                 }
-                if it.kind == "audio", it.locked != true {
+                if it.kind == "audio" {
                     Button {
                         if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
                     } label: {
@@ -73,29 +74,24 @@ struct ItemView: View {
                         }
                     }
                 }
-                .disabled(opening || it.locked == true)
+                .disabled(opening)
                 .accessibilityIdentifier("open")
-                if it.locked != true {
-                    Toggle(isOn: Binding(get: { offline.has(it.id) }, set: { on in
-                        if on {
-                            Task {
-                                guard let c = session.client else { return }
-                                do { try await offline.keep(it, from: c) } catch { problem = error.localizedDescription }
-                            }
-                        } else {
-                            offline.remove(it)
+                Toggle(isOn: Binding(get: { offline.has(it.id) }, set: { on in
+                    if on {
+                        Task {
+                            guard let c = session.client else { return }
+                            do { try await offline.keep(it, from: c) } catch { problem = error.localizedDescription }
                         }
-                    })) {
-                        HStack {
-                            Label("Keep on this iPhone", systemImage: "arrow.down.circle")
-                            if offline.fetching.contains(it.id) { ProgressView() }
-                        }
+                    } else {
+                        offline.remove(it)
                     }
-                    .disabled(offline.fetching.contains(it.id))
+                })) {
+                    HStack {
+                        Label("Keep on this iPhone", systemImage: "arrow.down.circle")
+                        if offline.fetching.contains(it.id) { ProgressView() }
+                    }
                 }
-                if it.locked == true {
-                    Text("This file is in a locked folder. Unlock it in OneNAS in a browser.").font(.footnote).foregroundStyle(.secondary)
-                }
+                .disabled(offline.fetching.contains(it.id))
             }
 
             Section("About") {
@@ -111,6 +107,7 @@ struct ItemView: View {
                 if let d = it.docDate { LabeledContent("Dated", value: d.formatted(date: .abbreviated, time: .omitted)) }
                 if let d = it.expires { LabeledContent("Due or ends", value: d.formatted(date: .abbreviated, time: .omitted)) }
                 if let v = it.category, !v.isEmpty { LabeledContent("Category", value: v) }
+                if it.locked == true { Label("Details edited by you; OneNAS won't change them", systemImage: "pencil.line").font(.footnote).foregroundStyle(.secondary) }
                 if let v = it.artist, !v.isEmpty { LabeledContent("Artist", value: v) }
                 if let v = it.album, !v.isEmpty { LabeledContent("Album", value: v) }
             }
@@ -134,7 +131,7 @@ struct ItemView: View {
         .navigationTitle(it.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if it.locked != true {
+            do {
                 Menu("Actions", systemImage: "ellipsis.circle") {
                     Button("Share or save a copy", systemImage: "square.and.arrow.up") { Task { await share() } }
                     Button("Share a link (a week)", systemImage: "link") {
@@ -144,6 +141,7 @@ struct ItemView: View {
                             }
                         }
                     }
+                    Button("Edit details", systemImage: "square.and.pencil") { editing = true }
                     Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
                     Button("Move", systemImage: "folder") { moving = true }
                     Button("Add to album", systemImage: "rectangle.stack.badge.plus") { choosingAlbum = true }
@@ -158,6 +156,7 @@ struct ItemView: View {
             }
         }
         .sheet(isPresented: $choosingAlbum) { AlbumChooser(item: it.id) }
+        .sheet(isPresented: $editing) { DetailsEditor(item: it) { full = $0 } }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}

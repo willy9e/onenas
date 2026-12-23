@@ -223,6 +223,21 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(after.values["immich_api_key"]?.isSet, before.values["immich_api_key"]?.isSet)
         _ = try await c.save(settings: ["trash_days": .i(days), "categories": .strings(before.values["categories"]?.list ?? [])])
 
+        let docs = try await c.browse("Bills/Utilities")
+        let file = try XCTUnwrap(docs.files.first)
+        let was = try await c.item(file.id)
+        let edited1 = try await c.edit(item: file.id, ["title": "An iOS title", "tags": ["ios", "Test"], "expires": "2027-03-04", "amount": "12.50"])
+        XCTAssertEqual(edited1.title, "An iOS title")
+        XCTAssertEqual(edited1.tags, ["ios", "test"])
+        XCTAssertEqual(edited1.amount, 12.5)
+        XCTAssertNotNil(edited1.expires)
+        XCTAssertEqual(edited1.locked, true)
+        _ = try await c.edit(item: file.id, ["title": .s(was.title ?? ""), "tags": .strings(was.tags ?? []), "expires": was.expires.map { .s(ISO8601DateFormatter.string(from: $0, timeZone: .current, formatOptions: [.withFullDate])) } ?? .null,
+                                          "amount": was.amount.map(J.d) ?? .null])
+        let back = try await c.item(file.id)
+        XCTAssertEqual(back.amount, was.amount)
+        XCTAssertEqual(back.expires, was.expires)
+
         let s = try await c.security()
         XCTAssertFalse(s.twofa)
         XCTAssertTrue(s.sessions.contains { $0.current })

@@ -54,6 +54,12 @@ extension OneNASClient {
         try await act("/api/me/password", ["current_password": .s(current), "password": .s(new)])
     }
 
+    /// A file's details: title, summary, category, tags, doc_type, correspondent, amount, doc_date, expires.
+    /// Dates go as YYYY-MM-DD; null or "" empties a detail. The NAS then leaves the file's details alone.
+    func edit(item id: Int, _ changes: [String: J]) async throws -> Item {
+        try await ask("/api/items/\(id)", method: "PATCH", .o(changes))
+    }
+
     // Security
     func security() async throws -> Security { try await get("/api/security") }
     func endSession(_ id: String) async throws { try await act("/api/security/sessions/\(id)/end") }

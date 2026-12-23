@@ -28,12 +28,15 @@ pages. Everything here was run in the simulator against `dev/test_server.py` unl
   `ServerTests.testNASSettings` covers the calls; the settings form and the Security page were looked at.
   Turning two-step on, changing a password and the account editor weren't tried by hand.
 
+- Edit a file's details (Actions, then Edit details): title, summary, category, type, from, amount, dates, tags.
+  On a file, the NAS's `locked` means "details edited by hand", not "in a locked folder".
+
 **Still to do for "everything the web app does":** in Settings: passkeys, the menu and per-account options,
 search by meaning and photo search (they download models), "send a test" and "check now" buttons, rules and
 automations, cloud accounts; the add-ons' own pages; People
 and faces, the photo map, duplicates and cleanup, saved searches and search filters beyond kind, share links and
-upload links, PDF tools, locked folders, an EPUB reader, resuming a video where it was left, playlists' editing,
-editing a file's details (tags, category, dates, reminders). Sign-in with a two-step code and with named
+upload links, PDF tools, locked folders, an EPUB reader, resuming a video where it was left, playlists' editing.
+Sign-in with a two-step code and with named
 accounts is written but untried (the test server has neither). Not yet checked on a small iPhone or a real one.
 
 The project file is written by `dev/make_project.py`: change targets and build settings there, not in Xcode.
