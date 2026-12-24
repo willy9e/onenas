@@ -706,8 +706,9 @@ struct AlbumChooser: View {
     var body: some View {
         NavigationStack {
             LoadedView(state: albums, retry: load) { albums in
-                // A smart album fills itself from a search: nothing is added to it by hand
-                let byHand = albums.filter { !$0.smart }
+                // A smart album fills itself from a search: nothing is added to it by hand. Nor to an
+                // album someone else shared, unless they let the people it's shared with add
+                let byHand = albums.filter(\.takesFiles)
                 CardList {
                     Section {
                         if byHand.isEmpty {

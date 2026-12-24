@@ -6,30 +6,7 @@ import SwiftUI
 /// reads the same on the iPhone as in a browser.
 enum SearchWords {
     /// "PDFs", "Images": a kind of file as the web's File type list names it.
-    static func kind(_ kind: String) -> String {
-        switch kind {
-        case "image": "Images"
-        case "video": "Videos"
-        case "audio": "Audio"
-        case "pdf": "PDFs"
-        case "document": "Documents"
-        case "spreadsheet": "Spreadsheets"
-        case "presentation": "Presentations"
-        case "archive": "Archives"
-        case "code": "Code & config"
-        case "email": "Email"
-        case "model3d": "3D & CAD"
-        case "design": "Design files"
-        case "ebook": "E-books"
-        case "calendar": "Calendars"
-        case "contact": "Contacts"
-        case "track": "GPS tracks"
-        case "finance": "Bank exports"
-        case "sidecar": "Photo sidecars"
-        case "other": "Other"
-        default: kind.prefix(1).uppercased() + kind.dropFirst()
-        }
-    }
+    static func kind(_ kind: String) -> String { Kind.name(kind) }
 
     static func sort(_ sort: SearchQuery.Sort) -> String {
         switch sort {

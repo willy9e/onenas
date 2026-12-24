@@ -121,29 +121,8 @@ enum Upkeep {
 
     /// The web app's name for a kind of file, where it counts them: "PDFs", "Code & config".
     static func kind(_ kind: String?) -> String {
-        switch kind ?? "" {
-        case "": "(none)"
-        case "image": "Images"
-        case "video": "Videos"
-        case "audio": "Audio"
-        case "pdf": "PDFs"
-        case "document": "Documents"
-        case "spreadsheet": "Spreadsheets"
-        case "presentation": "Presentations"
-        case "archive": "Archives"
-        case "code": "Code & config"
-        case "email": "Email"
-        case "model3d": "3D & CAD"
-        case "design": "Design files"
-        case "ebook": "E-books"
-        case "calendar": "Calendars"
-        case "contact": "Contacts"
-        case "track": "GPS tracks"
-        case "finance": "Bank exports"
-        case "sidecar": "Photo sidecars"
-        case "other": "Other"
-        default: kind ?? ""
-        }
+        guard let kind, !kind.isEmpty else { return "(none)" }
+        return Kind.name(kind)
     }
 
     // ---------------------------------------------------------------- how something is doing

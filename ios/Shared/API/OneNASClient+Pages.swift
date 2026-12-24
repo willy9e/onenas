@@ -371,13 +371,32 @@ struct FileAlbum: Codable, Sendable, Identifiable, Hashable {
     var mine: Bool
     var sharedBy: String?
     var sharedWith: [String]?
+    /// The people it's shared with may put files in and take them out, not only look.
+    var othersAdd: Bool?
+
+    /// Whether this account may add to it by hand: never a smart album, which fills itself.
+    var takesFiles: Bool { !smart && (mine || othersAdd == true) }
 }
 
 struct AlbumPage: Codable, Sendable {
-    struct Info: Codable, Sendable { var id: Int; var name: String; var mine: Bool; var smart: [String: String]? }
+    struct Info: Codable, Sendable {
+        var id: Int
+        var name: String
+        var mine: Bool
+        var smart: [String: String]?
+        var othersAdd: Bool?
+        var sharedBy: String?
+        var cover: Int?
+
+        /// Whether this account may take files out and put them in: its own album, or one shared
+        /// with it that lets others add. Never a smart album.
+        var takesFiles: Bool { smart == nil && (mine || othersAdd == true) }
+    }
+    struct Person: Codable, Sendable, Hashable { var id: Int; var name: String }
     var album: Info
     var items: [Item]
     var total: Int
+    var sharedWith: [Person]?
 }
 
 struct Stats: Codable, Sendable {

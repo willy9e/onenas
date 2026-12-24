@@ -16,7 +16,9 @@ final class Session {
 
     private(set) var phase: Phase = .starting
     private(set) var client: OneNASClient?
-    private(set) var config: ServerConfig?
+    private(set) var config: ServerConfig? {
+        didSet { Formats.shared.follow(config) }
+    }
     private(set) var auth: AuthState?
     /// Shown on the sign-in screen after the session ends on its own.
     var notice: String?
@@ -291,8 +293,11 @@ final class Session {
         phase = .signIn
     }
 
+    /// Asks again for what the NAS knows about this account: its options, its role, what's turned on.
     func refreshConfig() async {
-        guard let client, let c = try? await client.config() else { return }
+        guard phase == .signedIn, let client, let c = try? await client.config() else { return }
+        // Meanwhile the person may have signed out, or gone to another NAS: that answer is nobody's now
+        guard phase == .signedIn, self.client === client else { return }
         config = c
     }
 

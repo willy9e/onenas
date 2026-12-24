@@ -106,8 +106,10 @@ struct ItemThumb: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.shared.chip)
                 }
-                // Nudity the NAS found is blurred in lists, as the web app blurs it until it's opened.
-                .blur(radius: hides ? 14 : 0)
+                // Nudity the NAS found is blurred in lists, as the web app blurs it until it's opened:
+                // its blur and its washed-out colors, opaque so the edges don't fade into the tile.
+                .blur(radius: hides ? min(22, max(10, (size ?? 100) * 0.22)) : 0, opaque: hides)
+                .saturation(hides ? 0.6 : 1)
             }
             .overlay {
                 if hides { Image(systemName: "eye.slash.fill").font(.system(size: (size ?? 78) * 0.3)).foregroundStyle(.white.opacity(0.9)) }
@@ -124,7 +126,11 @@ struct ItemThumb: View {
             .accessibilityHidden(true)
     }
 
-    private var hides: Bool { item.sensitive == true && url != nil }
+    /// Blurred only for an account that asked for the blur (Photos' options, the same on the web):
+    /// one that shows them gets the picture, and one that hides them is never sent it.
+    private var hides: Bool {
+        item.sensitive == true && url != nil && (session.config?.sensitiveMode ?? .blur) == .blur
+    }
 
     /// "PDF", "DOCX": a file's ending without its dot, else its kind, in at most five capitals.
     nonisolated static func badge(for item: Item) -> String {
@@ -173,20 +179,31 @@ enum Kind {
     /// One accent on quiet surfaces, as on the web: a kind is told by its icon, not a color of its own.
     @MainActor static func color(_ kind: String?) -> Color { Theme.shared.accent }
 
+    /// The web app's own name for a kind of file (KIND_LABEL in app/web/src/dom.ts), so a filter
+    /// or a count reads the same on the iPhone as in a browser: "PDFs", "Code & config". A kind
+    /// the web has no name for is written as the NAS sends it, there and here.
     static func name(_ kind: String) -> String {
         switch kind {
-        case "image": "Pictures"
+        case "image": "Images"
         case "video": "Videos"
-        case "audio": "Music"
-        case "document": "Documents"
+        case "audio": "Audio"
         case "pdf": "PDFs"
-        case "text": "Text"
-        case "archive": "Archives"
-        case "ebook": "Books"
+        case "document": "Documents"
         case "spreadsheet": "Spreadsheets"
-        case "presentation": "Slides"
-        case "code": "Code"
-        default: kind.prefix(1).uppercased() + kind.dropFirst()
+        case "presentation": "Presentations"
+        case "archive": "Archives"
+        case "code": "Code & config"
+        case "email": "Email"
+        case "model3d": "3D & CAD"
+        case "design": "Design files"
+        case "ebook": "E-books"
+        case "calendar": "Calendars"
+        case "contact": "Contacts"
+        case "track": "GPS tracks"
+        case "finance": "Bank exports"
+        case "sidecar": "Photo sidecars"
+        case "other": "Other"
+        default: kind
         }
     }
 }
@@ -230,8 +247,36 @@ enum Words {
         return hours > 0 ? "\(hours) h \(minutes) min" : "\(max(1, minutes)) min"
     }
 
-    static func money(_ amount: Double?) -> String? {
-        amount.map { $0.formatted(.number.precision(.fractionLength(2))) }
+    /// An amount as money: in the currency this account chose on the NAS (the web's Options,
+    /// "Currency"), written the way this iPhone writes money, as the web writes it the browser's
+    /// way. "$1,234.50", "1.234,50 €".
+    @MainActor static func money(_ amount: Double?) -> String? {
+        money(amount, in: Formats.shared.currency)
+    }
+
+    static func money(_ amount: Double?, in currency: String) -> String? {
+        amount.map { $0.formatted(.currency(code: currency)) }
+    }
+}
+
+/// How this account wants things written, as it chose in the web app's Options and as the NAS
+/// sends it with everything else it knows about the account (the web keeps the same in dom.ts).
+@MainActor @Observable
+final class Formats {
+    static let shared = Formats()
+
+    /// Three letters, as the NAS keeps them: "USD", "EUR". US dollars until the NAS says, as on the web.
+    private(set) var currency = "USD"
+
+    func follow(_ config: ServerConfig?) {
+        let next = Self.currency(from: config?.option("ui.currency")?.text)
+        if next != currency { currency = next }
+    }
+
+    /// The NAS only keeps three letters, but an older one, or none, says nothing.
+    nonisolated static func currency(from code: String?) -> String {
+        let code = (code ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+        return code.count == 3 && code.allSatisfy(\.isLetter) ? code : "USD"
     }
 }
 

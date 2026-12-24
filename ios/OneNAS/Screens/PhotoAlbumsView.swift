@@ -291,7 +291,7 @@ struct PhotoAlbumView: View {
     /// smart album goes by, and who it's shared with.
     private func head(_ page: AlbumPage) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(PhotoAlbumsView.count(page.total) + (album.sharedBy.map { " · shared by \($0)" } ?? ""))
+            Text(PhotoAlbumsView.count(page.total) + ((page.album.sharedBy ?? album.sharedBy).map { " · shared by \($0)" } ?? ""))
                 .font(.footnote)
                 .foregroundStyle(Theme.muted)
             if let smart = page.album.smart {
@@ -310,7 +310,7 @@ struct PhotoAlbumView: View {
                     }
                 }
             }
-            if page.album.mine, let with = album.sharedWith, !with.isEmpty {
+            if page.album.mine, let with = page.sharedWith?.map(\.name) ?? album.sharedWith, !with.isEmpty {
                 Text("Shared with \(with.joined(separator: ", ")).").font(.footnote).foregroundStyle(Theme.muted)
             }
         }
@@ -369,7 +369,8 @@ struct PhotoAlbumView: View {
             if picture, opensFiles(page) {
                 Button("Go to the file", systemImage: "doc") { pushed = item }
             }
-            if page.album.mine, page.album.smart == nil {
+            // Its owner's to do, and anyone's it's shared with once the owner lets them add
+            if page.album.takesFiles {
                 Button("Take out of the album", systemImage: "minus.circle", role: .destructive) {
                     Task { await takeOut(item) }
                 }

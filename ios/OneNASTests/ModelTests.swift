@@ -292,6 +292,87 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(columns(928), 3)
     }
 
+    /// app/web/src/items.ts, money: the account's own currency (Options, "Currency"), written this
+    /// iPhone's way as the web writes it the browser's way. US dollars until the NAS says.
+    @MainActor
+    func testMoneyIsInTheAccountsCurrency() throws {
+        XCTAssertEqual(Formats.currency(from: nil), "USD")
+        XCTAssertEqual(Formats.currency(from: ""), "USD")
+        XCTAssertEqual(Formats.currency(from: "eur"), "EUR")
+        XCTAssertEqual(Formats.currency(from: " GBP "), "GBP")
+        XCTAssertEqual(Formats.currency(from: "US$"), "USD")        // never something a code isn't
+        XCTAssertEqual(Formats.currency(from: "EURO"), "USD")
+        XCTAssertNil(Words.money(nil, in: "USD"))
+        XCTAssertEqual(Words.money(1234.5, in: "USD"), 1234.5.formatted(.currency(code: "USD")))
+        XCTAssertNotEqual(Words.money(84.12, in: "EUR"), Words.money(84.12, in: "USD"))
+        XCTAssertTrue(try XCTUnwrap(Words.money(84.12, in: "USD")).contains("84"))
+        XCTAssertFalse(try XCTUnwrap(Words.money(84.12, in: "JPY")).contains("84.12"))      // yen have no cents
+
+        // What the NAS sends about an account is what money is written in from then on
+        func config(_ ui: String) throws -> ServerConfig {
+            try decode(#"{"version": "1", "me": {"name": "Sam", "role": "owner", "owner": true}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": []\#(ui)}"#)
+        }
+        let formats = Formats()
+        XCTAssertEqual(formats.currency, "USD")
+        formats.follow(try config(#", "ui": {"ui.currency": "EUR", "photos.sensitive": "show", "ui.toast": 2600, "nav.hide": ["scan"], "something.new": {"a": [1, null]}}"#))
+        XCTAssertEqual(formats.currency, "EUR")
+        formats.follow(try config(""))                               // an older NAS, which sends no options
+        XCTAssertEqual(formats.currency, "USD")
+        formats.follow(nil)
+        XCTAssertEqual(formats.currency, "USD")
+    }
+
+    /// prefs.py, photos.sensitive: blurred unless the account says otherwise, as the web has it.
+    func testSensitivePicturesGoByTheAccountsChoice() throws {
+        func config(_ ui: String) throws -> ServerConfig {
+            try decode(#"{"version": "1", "me": {"name": "Sam", "role": "owner", "owner": true}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": []\#(ui)}"#)
+        }
+        XCTAssertEqual(try config("").sensitiveMode, .blur)
+        XCTAssertEqual(try config(#", "ui": {"photos.sensitive": "show"}"#).sensitiveMode, .show)
+        XCTAssertEqual(try config(#", "ui": {"photos.sensitive": "hide"}"#).sensitiveMode, .hide)
+        XCTAssertEqual(try config(#", "ui": {"photos.sensitive": "something new"}"#).sensitiveMode, .blur)
+        XCTAssertEqual(try config(#", "ui": {"photos.sensitive": 3}"#).sensitiveMode, .blur)
+        XCTAssertFalse(try config(#", "ui": {"photos.sensitive": "hide"}"#).sensitiveIsLocked)
+        XCTAssertTrue(try config(#", "ui": {"photos.sensitive": "hide"}, "ui_locked": {"photos.sensitive": "hide"}"#).sensitiveIsLocked)
+    }
+
+    /// app/web/src/dom.ts, KIND_LABEL: one list of names for kinds of file, wherever they're counted or picked.
+    func testKindsOfFileAreNamedAsTheWebAppNamesThem() {
+        XCTAssertEqual(Kind.name("image"), "Images")
+        XCTAssertEqual(Kind.name("code"), "Code & config")
+        XCTAssertEqual(Kind.name("ebook"), "E-books")
+        XCTAssertEqual(Kind.name("model3d"), "3D & CAD")
+        XCTAssertEqual(Kind.name("font"), "font")                   // a kind the web has no name for, as it came
+        XCTAssertEqual(SearchWords.kind("pdf"), "PDFs")
+        XCTAssertEqual(Upkeep.kind("presentation"), "Presentations")
+        XCTAssertEqual(Upkeep.kind(nil), "(none)")
+        XCTAssertEqual(Upkeep.kind(""), "(none)")
+    }
+
+    /// albums.py: an album takes files from its owner, and from the people it's shared with once the
+    /// owner lets them add. A smart album fills itself.
+    func testWhoMayAddToAnAlbum() throws {
+        let albums: [FileAlbum] = try decode("""
+        [{"id": 1, "name": "Mine", "smart": false, "cover": 4, "files": 3, "mine": true, "shared_by": null, "shared_with": ["Ana"], "others_add": false},
+         {"id": 2, "name": "Smart", "smart": true, "cover": null, "files": 0, "mine": true, "shared_with": []},
+         {"id": 3, "name": "Theirs", "smart": false, "files": 1, "mine": false, "shared_by": "the owner", "shared_with": [], "others_add": false},
+         {"id": 4, "name": "Ours", "smart": false, "files": 1, "mine": false, "shared_by": "Ana", "shared_with": [], "others_add": true}]
+        """)
+        XCTAssertEqual(albums.filter(\.takesFiles).map(\.id), [1, 4])
+        let page: AlbumPage = try decode("""
+        {"album": {"id": 4, "name": "Ours", "smart": null, "mine": false, "others_add": true, "shared_by": "Ana", "cover": 9},
+         "items": [], "total": 0, "shared_with": [{"id": 2, "name": "Kit"}]}
+        """)
+        XCTAssertTrue(page.album.takesFiles)
+        XCTAssertEqual(page.album.sharedBy, "Ana")
+        XCTAssertEqual(page.sharedWith?.map(\.name), ["Kit"])
+        let smart: AlbumPage = try decode(#"{"album": {"id": 2, "name": "Smart", "smart": {"q": "beach"}, "mine": true}, "items": [], "total": 0}"#)
+        XCTAssertFalse(smart.album.takesFiles)
+        let old: AlbumPage = try decode(#"{"album": {"id": 3, "name": "Theirs", "mine": false}, "items": [], "total": 0}"#)
+        XCTAssertFalse(old.album.takesFiles)
+        XCTAssertNil(old.sharedWith)
+    }
+
     func testAFileWithNoPictureWearsItsEnding() {
         func item(_ ext: String?, _ kind: String?) -> Item { Item(id: 1, path: "a", name: "a", ext: ext, kind: kind) }
         XCTAssertEqual(ItemThumb.badge(for: item(".pdf", "pdf")), "PDF")

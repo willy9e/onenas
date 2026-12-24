@@ -28,6 +28,8 @@ struct HomeView: View {
     struct Snap: Identifiable, Hashable, Sendable {
         var id: String
         var url: URL
+        /// The NAS found nudity in it, or someone said so.
+        var sensitive = false
     }
 
     /// How far ahead "Coming up" looks: the same choice as its own page's, as on the web.
@@ -61,7 +63,11 @@ struct HomeView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable { await load() }
+            .refreshable {
+                // Who this is and what they chose first: which cards there are goes by it
+                await session.refreshConfig()
+                await load()
+            }
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Home")
@@ -224,14 +230,14 @@ struct HomeView: View {
     }
 
     private func photosCard(_ photos: [Snap]) -> some View {
-        TitledCard(title: "Recent photos", to: Page.photos.route) {
+        let blurs = (session.config?.sensitiveMode ?? .blur) == .blur
+        return TitledCard(title: "Recent photos", to: Page.photos.route) {
             Strip(bleed: 16) {
                 ForEach(photos) { snap in
                     NavigationLink(value: Page.photos.route) {
-                        RemoteImage(url: snap.url) { Theme.field }
+                        // Blurred for an account that blurs them, as in Photos; one that hides them isn't sent any
+                        PhotoTile(url: snap.url, veiled: snap.sensitive && blurs, tapShows: false, corner: 10)
                             .frame(width: 96, height: 96)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -329,10 +335,10 @@ struct HomeView: View {
     private nonisolated static func photos(from c: OneNASClient, immich: Bool) async -> [Snap] {
         // The NAS answers at once, with an error, when Immich refuses it: that falls back as a slow one does
         if immich, let page = try? await Session.within(4, { try await c.photoTimeline() }), page.enabled, page.error == nil {
-            return page.items.prefix(12).map { Snap(id: $0.id, url: c.immichThumbURL($0.id)) }
+            return page.items.prefix(12).map { Snap(id: $0.id, url: c.immichThumbURL($0.id), sensitive: $0.sensitive == true) }
         }
         guard let page = try? await c.nasPhotos() else { return [] }
-        return page.items.prefix(12).map { Snap(id: String($0.id), url: c.thumbURL($0.id)) }
+        return page.items.prefix(12).map { Snap(id: String($0.id), url: c.thumbURL($0.id), sensitive: $0.sensitive == true) }
     }
 }
 
