@@ -165,8 +165,24 @@ final class DoorTests: XCTestCase {
         let setup = OneNASClient.configuration()
         setup.protocolClasses = [Working.self]
         setup.timeoutIntervalForRequest = limit
-        let client = OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
+        let client = OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup), patience: 0.2)
         return (client, URLRequest(url: URL(string: "http://nas:8484/api/fs/move")!))
+    }
+
+    func testAPageIsWaitedForWhileTheNASIsThere() async throws {
+        let (client, page) = working(gone: false, limit: 30)
+        let (_, reply) = try await client.read(page)
+        XCTAssertEqual(reply.statusCode, 200)
+        XCTAssertEqual(Working.knocks.value, 1)
+    }
+
+    func testAPageIsNotWaitedForWhenTheNASSaysNothing() async throws {
+        let (client, page) = working(gone: true, limit: 30)
+        let from = Date()
+        let refused = await problem { _ = try await client.read(page) }
+        XCTAssertEqual(refused, .unreachable("Your OneNAS isn't answering."))
+        XCTAssertEqual(Working.knocks.value, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(from), 5)
     }
 
     func testLongWorkIsWaitedForWhileTheNASIsThere() async throws {

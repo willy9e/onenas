@@ -22,7 +22,7 @@ extension OneNASClient {
     /// What's in a file, for the player. One request, read twice: as `PlayInfo`, and for how
     /// tall a picture the NAS will convert to. A NAS too old to say is taken to stop at 1080.
     func videoInfo(_ id: Int) async throws -> Watching.Film {
-        let (data, http) = try await send(request("/api/play/\(id)"))
+        let (data, http) = try await read(request("/api/play/\(id)"))
         try Self.check(http, data)
         let info: PlayInfo = try Self.decode(data)
         let ceiling = try? Self.decoder.decode(Watching.Ceiling.self, from: data)

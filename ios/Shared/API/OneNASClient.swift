@@ -10,6 +10,11 @@ final class OneNASClient: Sendable {
 
     let base: URL
     private let session: URLSession
+    /// `session` was given, by a test that answers what's sent over it.
+    private let isGiven: Bool
+    /// How long a page's request goes unanswered before the NAS is asked whether it's there, and how
+    /// long it's given to say so, in seconds.
+    private let patience: TimeInterval
     private let tokenBox: Locked<String?>
 
     /// The session token, once signed in. Save it in the Keychain to stay signed in.
@@ -18,10 +23,12 @@ final class OneNASClient: Sendable {
         set { tokenBox.value = newValue }
     }
 
-    init(base: URL, token: String? = nil, session: URLSession? = nil) {
+    init(base: URL, token: String? = nil, session: URLSession? = nil, patience: TimeInterval = 4) {
         self.base = base
         self.tokenBox = Locked(token)
         self.session = session ?? URLSession(configuration: Self.configuration())
+        self.isGiven = session != nil
+        self.patience = patience
     }
 
     /// No cookie jar and no cache on disk: the token lives only where the app puts it. None in memory
@@ -69,7 +76,7 @@ final class OneNASClient: Sendable {
     /// Whether there's a OneNAS at this address. Asked without the session: the address may be
     /// mistyped, or on another network somebody else's, and neither gets to see it.
     func health() async throws -> Health {
-        let (data, http) = try await send(URLRequest(url: url("/api/health")))
+        let (data, http) = try await Self.inWords { try await self.askHealth(URLRequest(url: self.url("/api/health"))) }
         guard http.statusCode == 200 else { throw APIError.notOneNAS }
         return try Self.decode(data)
     }
@@ -421,7 +428,7 @@ final class OneNASClient: Sendable {
     }
 
     func get<T: Decodable>(_ path: String, _ params: [String: String] = [:]) async throws -> T {
-        let (data, http) = try await send(request(path, params))
+        let (data, http) = try await read(request(path, params))
         try Self.check(http, data)
         return try Self.decode(data)
     }
@@ -442,23 +449,47 @@ final class OneNASClient: Sendable {
     }
 
     func send(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
+        try await Self.inWords { try await self.exchange(req, upload: upload, over: self.session) }
+    }
+
+    private static func inWords<T: Sendable>(_ work: () async throws -> T) async throws -> T {
         do {
-            return try await exchange(req, upload: upload)
+            return try await work()
         } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }
-            throw APIError.unreachable(Self.words(for: e))
+            throw APIError.unreachable(words(for: e))
         }
     }
 
-    private func exchange(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
+    private func exchange(_ req: URLRequest, upload: Upload? = nil, over line: URLSession) async throws -> (Data, HTTPURLResponse) {
         let (data, reply): (Data, URLResponse)
         switch upload {
-        case .data(let d): (data, reply) = try await session.upload(for: req, from: d)
-        case .file(let f): (data, reply) = try await session.upload(for: req, fromFile: f)
-        case nil: (data, reply) = try await session.data(for: req)
+        case .data(let d): (data, reply) = try await line.upload(for: req, from: d)
+        case .file(let f): (data, reply) = try await line.upload(for: req, fromFile: f)
+        case nil: (data, reply) = try await line.data(for: req)
         }
         guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
         return (data, http)
+    }
+
+    /// `send`, for what somebody is waiting to see. A NAS that was switched off, or left behind with
+    /// the Wi-Fi at home, says nothing at all, and the half minute a request is given is a long time
+    /// to watch a wheel turn. So when there's no answer after a few seconds the NAS is asked whether
+    /// it's there, which it says at once whatever else it's at: only then is it waited for.
+    func read(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await withThrowingTaskGroup(of: (Data, HTTPURLResponse)?.self) { group in
+            defer { group.cancelAll() }
+            group.addTask { try await self.send(req) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(self.patience))
+                guard await self.isThere(within: self.patience) else { throw APIError.unreachable("Your OneNAS isn't answering.") }
+                return nil
+            }
+            while let first = try await group.next() {
+                if let first { return first }
+            }
+            throw CancellationError()
+        }
     }
 
     /// `send`, for what the NAS only answers for once all of it is done: a thousand files moved one by
@@ -474,7 +505,7 @@ final class OneNASClient: Sendable {
             defer { group.cancelAll() }
             group.addTask {
                 do {
-                    return try await self.exchange(work)
+                    return try await self.exchange(work, over: self.session)
                 } catch let e as URLError {
                     switch e.code {
                     case .cancelled: throw CancellationError()
@@ -487,7 +518,7 @@ final class OneNASClient: Sendable {
                 var silent = 0
                 while silent < 2 {
                     try await Task.sleep(for: every)
-                    silent = await self.isThere() ? 0 : silent + 1
+                    silent = await self.isThere(within: 10) ? 0 : silent + 1
                 }
                 throw Self.leftAtIt
             }
@@ -496,10 +527,18 @@ final class OneNASClient: Sendable {
         }
     }
 
-    private func isThere() async -> Bool {
+    private func isThere(within seconds: TimeInterval) async -> Bool {
         var req = URLRequest(url: url("/api/health"))
-        req.timeoutInterval = 10
-        return (try? await exchange(req))?.1.statusCode == 200
+        req.timeoutInterval = seconds
+        return (try? await askHealth(req))?.1.statusCode == 200
+    }
+
+    /// Over a connection made for it. On one of the others the question would wait for what's being
+    /// fetched there, or go nowhere: one can be dead since the iPhone changed from one network to another.
+    private func askHealth(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let line = isGiven ? session : URLSession(configuration: Self.configuration())
+        defer { if !isGiven { line.finishTasksAndInvalidate() } }
+        return try await exchange(req, over: line)
     }
 
     /// The NAS had been asked and wasn't heard again: it may do it all the same.
