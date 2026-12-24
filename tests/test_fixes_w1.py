@@ -285,6 +285,72 @@ def test_ask_counts_every_file_it_could_not_change(cl):
     assert "m.applied.failed ?? m.applied.errors.length" in _web("ask.ts")
 
 
+def test_undoing_an_ask_change_keeps_what_was_done_by_hand_since(cl):
+    """Undo wrote each file's whole tag list (or category) back as it was before, and its mark with it:
+    tags added or taken off by hand since were lost, and the AI was free to overwrite a hand-edited file."""
+    from onenas import db
+
+    def now(*ids):
+        with db.connect() as c:
+            rows = {r["id"]: r for r in c.execute("SELECT id, tags, category, locked FROM items WHERE id = ANY(%s)", (list(ids),))}
+        return [(rows[i]["tags"], rows[i]["category"], rows[i]["locked"]) for i in ids]
+
+    def ask(text):
+        p = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+        r = cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json()
+        return sorted(p["ids"]), r
+
+    def edit(i, **what):
+        assert cl.patch(f"/api/items/{i}", json=what).status_code == 200
+
+    def undo(r):
+        return cl.post(f"/api/ask/actions/{r['action_id']}/undo")
+
+    cols = dict(correspondent="State Farm", text_content="State Farm policy", tags=["old"], category="Home")
+    more, less, same, mine, also = (_file(f"W1/In/{n}.pdf", **cols) for n in ("more", "less", "same", "mine", "also"))
+    with db.connect() as c:
+        c.execute("UPDATE items SET locked = true WHERE id = %s", (mine,))          # edited by hand before any of this
+    # a tag
+    ids, r = ask("tag everything from State Farm as insurance")
+    assert ids == sorted([more, less, same, mine, also]) and r["done"] == 5
+    assert now(same) == [(["old", "insurance"], "Home", True)]
+    edit(more, tags=["old", "insurance", "2026"])                                 # one more by hand
+    edit(less, tags=["kept"])                                                      # Ask's taken off by hand, and another's
+    edit(also, category="Legal & Contracts")                                       # something else about it
+    back = undo(r).json()
+    assert now(more, less, same, mine, also) == [
+        (["2026", "old"], "Home", True),                                           # only Ask's tag went, and the file stays its person's
+        (["kept"], "Home", True),
+        (["old"], "Home", False),                                                  # nobody touched these two since: as they were, mark and all
+        (["old"], "Home", True),
+        (["old"], "Legal & Contracts", True)]
+    assert back == {"undone": 4, "skipped": []}                                    # `less` no longer has it: nothing to take back
+    assert undo(r).status_code == 404
+    # a category
+    ids, r = ask("set the category of everything from State Farm to Insurance")
+    assert ids == sorted([more, less, same, mine, also]) and r["done"] == 5 and now(same) == [(["old"], "Insurance", True)]
+    edit(more, category="Legal & Contracts")                                       # filed somewhere else by hand
+    edit(less, tags=["kept", "2026"])                                              # still where Ask put it, but edited
+    back = undo(r).json()
+    assert now(more, less, same, mine, also) == [
+        (["2026", "old"], "Legal & Contracts", True),                              # left where its person filed it
+        (["2026", "kept"], "Home", True),                                          # back, and still its person's
+        (["old"], "Home", False),
+        (["old"], "Home", True),
+        (["old"], "Legal & Contracts", True)]
+    assert back == {"undone": 4, "skipped": []}
+    assert undo(r).status_code == 404
+    # nothing of it left to take back: it says none, and it's over
+    ids, r = ask("tag everything from State Farm as paid")
+    for i in ids:
+        edit(i, tags=["mine"])
+    assert undo(r).json() == {"undone": 0, "skipped": []} and undo(r).status_code == 404
+    assert [t for t, _, _ in now(*ids)] == [["mine"]] * len(ids)
+    # the page says why fewer went back than were changed
+    web = _web("ask.ts")
+    assert "m.applied.done - r.undone" in web and "changed since and stay" in web
+
+
 # ---------------------------------------------------------------- Ask, when the AI gives no answer
 def _ask(c, q="When is the Duke Energy bill due?"):
     r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}]})

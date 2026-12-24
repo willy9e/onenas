@@ -227,7 +227,9 @@ def apply(request: Request, body: dict = Body(...)):
 def undo(aid: int, request: Request):
     """Take a change made by asking back. {"undone": how many files went back, "skipped": [{"id",
     "reason"}]}: a moved file whose old place has been taken since (or that is gone) stays where it
-    is, by its move's number in History. While any did, the change can be undone again for those."""
+    is, by its move's number in History. While any did, the change can be undone again for those.
+    A tag or a category is only taken back where it's still what the change set: a file that was
+    given another by hand since is left as it is, and isn't counted."""
     with db.connect() as c:
         a = c.execute("SELECT * FROM ask_actions WHERE id = %s AND undone_at IS NULL", (aid,)).fetchone()
         if not a:
@@ -239,13 +241,20 @@ def undo(aid: int, request: Request):
             back = rename.undo_batch(a["batch"])       # only the moves not yet undone, so a second try does just the rest
             n, skipped = back["done"], back["skipped"]
         else:
+            # Only what the change did goes back: the one tag it added (the rest of the list may have been
+            # changed by hand since), the category it replaced. The mark that keeps the AI from overwriting
+            # a hand-edited file goes back to what it was only on a file nothing has touched since: the
+            # change stamped each file, and was written down itself just after.
+            mark = "locked = CASE WHEN updated_at <= %s THEN %s ELSE locked END"
             items = a["items"] if isinstance(a["items"], list) else json.loads(a["items"])
             for x in items:
                 if a["kind"] == "tag":
-                    c.execute("UPDATE items SET tags = %s, locked = %s WHERE id = %s", (x.get("tags") or [], x.get("locked", False), x["id"]))
+                    cur = c.execute(f"UPDATE items SET tags = array_remove(tags, %s), {mark} WHERE id = %s AND tags @> ARRAY[%s]::text[]",
+                                    (a["target"], a["created_at"], bool(x.get("locked")), x["id"], a["target"]))
                 else:
-                    c.execute("UPDATE items SET category = %s, locked = %s WHERE id = %s", (x.get("category"), x.get("locked", False), x["id"]))
-                n += 1
+                    cur = c.execute(f"UPDATE items SET category = %s, {mark} WHERE id = %s AND category IS NOT DISTINCT FROM %s",
+                                    (x.get("category"), a["created_at"], bool(x.get("locked")), x["id"], a["target"]))
+                n += cur.rowcount
         if not skipped:
             c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
     activity.log("move" if a["kind"] == "move" else "settings",

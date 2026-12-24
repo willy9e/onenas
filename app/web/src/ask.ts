@@ -153,7 +153,10 @@ export const actions = {
       const r = await api<{ undone: number; skipped: { id: number; reason: string }[] }>(`/api/ask/actions/${m.applied.action_id}/undo`, { method: "POST" });
       const stuck = r.skipped;                  // moved files that couldn't go back: Undo stays for them
       m.back = (m.back ?? 0) + r.undone; m.stuck = stuck.length; m.stuckWhy = stuck[0]?.reason;
-      m.undone = !stuck.length; toast(`Put back ${r.undone} file${r.undone === 1 ? "" : "s"}`);
+      m.undone = !stuck.length;
+      // a tag or category somebody changed by hand since isn't taken back, and isn't counted
+      const kept = m.action?.kind === "move" ? 0 : m.applied.done - r.undone;
+      toast(`Put back ${r.undone} file${r.undone === 1 ? "" : "s"}` + (kept > 0 ? `. ${kept === 1 ? "One was" : `${kept.toLocaleString()} were`} changed since and stay${kept === 1 ? "s" : ""} as ${kept === 1 ? "it is" : "they are"}.` : ""), kept > 0 ? 6000 : undefined);
     } finally { renderChat(); }
   }),
   askClear: () => { S.chat = []; keepChat(); renderChat(); },
