@@ -330,7 +330,7 @@ def shared():
 @router.post("/api/shared/folders")
 def share_folder(body: dict = Body(...)):
     """Share a folder with accounts: {"path", "users": [ids]}. Any folder you can see."""
-    path = organize.safe_rel(body.get("path") or "")
+    path = organize.safe_rel(body.get("path") or "", exact=True)
     if not path:
         raise HTTPException(400, "Pick a folder")
     if not accounts.in_scope(path):

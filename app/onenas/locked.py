@@ -90,7 +90,7 @@ def list_locked(request: Request):
 @router.post("/api/locked")
 def lock(request: Request, body: dict = Body(...)):
     _owner()
-    rel = organize.safe_rel(str(body.get("path") or "").strip("/"))
+    rel = organize.safe_rel(str(body.get("path") or "").strip("/"), exact=True)
     if not rel or not os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
         raise HTTPException(400, "Pick a folder inside OneNAS")
     with db.connect() as c:
@@ -138,7 +138,7 @@ def close_locked(request: Request):
 
 def _inside(conn, request, rel):
     _owner()
-    rel = organize.safe_rel((rel or "").strip("/"))
+    rel = organize.safe_rel((rel or "").strip("/"), exact=True)
     if not rel or not is_locked(conn, rel):
         raise HTTPException(404, "not found")
     if not is_open(conn, request):

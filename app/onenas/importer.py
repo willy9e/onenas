@@ -524,7 +524,7 @@ def start(request: Request, body: dict = Body(...)):
     # Only the first 50 were taken, nothing said so, and the rest looked imported like the others.
     srcs: list[str] = []
     for p in paths:
-        rel = organize.safe_rel(str(p))
+        rel = organize.picked(str(p))
         full = os.path.join(config.DATA_ROOT, rel or "")
         if not rel or not (os.path.isdir(full) or (os.path.isfile(full) and ARCHIVE.search(rel))):
             raise HTTPException(400, f"Not an export OneNAS can read: {p}")

@@ -219,15 +219,15 @@ def _owner_only():
         raise HTTPException(403, "Only the owner can do that")
 
 
-def _on_line(line: str) -> list[str]:
+def _on_line(line: str, kept) -> list[str]:
     """The folders on one line of the web's form: one, or several with commas between them. A comma can be
     in a folder's own name, too: "Smith, John" taken for two would let the account into John's."""
     from . import organize
-    rel = organize.safe_rel(line.strip().strip("/")) if "," in line else None
-    return [line] if rel and os.path.isdir(os.path.join(config.DATA_ROOT, rel)) else line.split(",")
+    rel = organize.picked(line, kept) if "," in line else None
+    return [line] if rel and (rel in kept or os.path.isdir(os.path.join(config.DATA_ROOT, rel))) else line.split(",")
 
 
-def _clean(body, new):
+def _clean(body, new, kept=()):        # kept: the folders the account has already
     out: dict[str, Any] = {}
     if new or "name" in body:
         name = str(body.get("name") or "").strip()
@@ -244,12 +244,12 @@ def _clean(body, new):
         from . import organize
         raw = body.get("folders") or []
         if isinstance(raw, str):
-            raw = [x for line in raw.split("\n") for x in _on_line(line) if x.strip()]
+            raw = [x for line in raw.split("\n") for x in _on_line(line, kept) if x.strip()]
         if not isinstance(raw, list) or len(raw) > 50:
             raise HTTPException(400, "up to 50 folders")
         folders = []
         for x in raw:
-            rel = organize.safe_rel(str(x).strip().strip("/"))
+            rel = organize.picked(str(x), kept)
             if not rel:
                 raise HTTPException(400, f"not a folder in OneNAS: {x}")
             folders.append(rel)
@@ -304,7 +304,9 @@ def add_account(request: Request, body: dict = Body(...)):
 @router.put("/api/accounts/{uid}")
 def edit_account(uid: int, request: Request, body: dict = Body(...)):
     _owner_only()
-    v = _clean(body, False)
+    with db.connect() as c:
+        had = c.execute("SELECT folders FROM users WHERE id = %s", (uid,)).fetchone()
+    v = _clean(body, False, had["folders"] if had else ())
     if not v:
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:

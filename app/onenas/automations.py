@@ -27,10 +27,10 @@ EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------- what one looks like
-def _clean(body: dict[str, Any]) -> tuple[str, bool, dict[str, Any], dict[str, Any]]:
+def _clean(body: dict[str, Any], kept: str = "") -> tuple[str, bool, dict[str, Any], dict[str, Any]]:      # kept: the folder it has already
     m, a = body.get("match") or {}, body.get("actions") or {}
     match = {"field": m.get("field") or "any", "match_type": m.get("match_type") or "contains", "pattern": str(m.get("pattern") or "").strip(),
-             "folder": organize.safe_rel(str(m.get("folder") or "").strip("/")) or "", "category": m.get("category") or ""}
+             "folder": organize.picked(str(m.get("folder") or ""), (kept,)) or "", "category": m.get("category") or ""}
     if match["pattern"]:
         try:
             rules.validate(match)
@@ -274,7 +274,9 @@ def make(request: Request, body: dict = Body(...)):
 @router.put("/api/automations/{aid}")
 def change(aid: int, request: Request, body: dict = Body(...)):
     _owner()
-    name, on, match, act = _clean(body)
+    with db.connect() as c:
+        had = c.execute("SELECT match->>'folder' AS folder FROM automations WHERE id = %s", (aid,)).fetchone()
+    name, on, match, act = _clean(body, (had["folder"] if had else "") or "")
     with db.connect() as c:
         # "Run on files already here" put `since` back to the year 2000 (run_existing). It stops counting
         # with the next change: otherwise the changed automation would go over every file on the NAS,

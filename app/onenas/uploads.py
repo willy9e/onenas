@@ -39,7 +39,7 @@ def _live(conn, token: str) -> dict[str, Any] | None:
 
 @router.post("/api/upload-links")
 def make(request: Request, body: dict = Body(...)):
-    folder = organize.safe_rel(str(body.get("folder") or "").strip("/"))
+    folder = organize.safe_rel(str(body.get("folder") or "").strip("/"), exact=True)
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder)):
         raise HTTPException(400, "Pick a folder inside OneNAS")
     accounts.check_path(folder)

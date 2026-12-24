@@ -47,7 +47,7 @@ def make(request: Request, body: dict = Body(...)):
                 raise HTTPException(404, "no such file")
             path, is_dir = row["path"], False
         else:
-            path = organize.safe_rel(str(body.get("path") or "").strip("/"))
+            path = organize.safe_rel(str(body.get("path") or "").strip("/"), exact=True)
             if not path or not os.path.isdir(os.path.join(config.DATA_ROOT, path)):
                 raise HTTPException(400, "Pick a folder inside OneNAS")
             is_dir = True
@@ -135,7 +135,7 @@ def _sub(share, p):
     """The folder (inside a shared folder) asked for, or the shared folder itself."""
     if not p:
         return share["path"]
-    rel = organize.safe_rel(posixpath.join(share["path"], p.strip("/")))
+    rel = organize.safe_rel(posixpath.join(share["path"], p.strip("/")), exact=True)
     if not rel or not (rel == share["path"] or rel.startswith(share["path"] + "/")):
         raise HTTPException(404)
     return rel

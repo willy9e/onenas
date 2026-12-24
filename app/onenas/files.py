@@ -52,7 +52,7 @@ def _abs(rel):
     An empty path (or just "/") is the top of the NAS; a request that names no place at all is refused."""
     if not isinstance(rel, str):
         raise HTTPException(400, "That isn't a place inside OneNAS")
-    rel = organize.safe_rel(rel) if rel.replace("\\", "/").strip().strip("/") else ""
+    rel = organize.safe_rel(rel, exact=True) if rel.strip("/") else ""
     if rel is None:
         raise HTTPException(400, "That isn't a place inside OneNAS")
     if rel == TRASH or rel.startswith(TRASH + "/"):
@@ -488,7 +488,7 @@ def trash_size() -> tuple[int, int]:
 
 
 def _in_trash(rel):
-    rel = organize.safe_rel(rel or "")
+    rel = organize.safe_rel(rel or "", exact=True)
     if not rel or not rel.startswith(TRASH + "/"):
         raise HTTPException(400, "That isn't in the Trash")
     full = os.path.realpath(os.path.join(_root(), rel))
@@ -528,7 +528,7 @@ def restore(request: Request, body: dict = Body(...)):
             try:
                 rel, full = _in_trash(p)
                 m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
-                orig = (organize.safe_rel(m["from_path"]) if m else None) or rel[len(TRASH) + 1:]
+                orig = (organize.safe_rel(m["from_path"], exact=True) if m else None) or rel[len(TRASH) + 1:]
                 dst = organize._unique(os.path.join(_root(), orig), folder=os.path.isdir(full))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _mv(full, dst)

@@ -251,7 +251,7 @@ BROWSE_MAX = 3000           # the most files of one folder Browse lists. The iPh
 
 @router.get("/api/browse")
 def browse(path: str = "", sort: str = "name", hidden: int = 0):
-    folder = organize.safe_rel(path) if path else ""
+    folder = organize.safe_rel(path, exact=True) if path else ""
     if path and not folder:
         raise HTTPException(400, "bad path")
     prefix = f"{folder}/" if folder else ""

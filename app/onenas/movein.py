@@ -256,7 +256,7 @@ def _renamed(body: dict) -> list[tuple[str, str]]:
         raise HTTPException(400, "That's more folders than can be told at once (200)")
     pairs: list[tuple[str, str]] = []
     for p in raw:
-        old, new = (organize.safe_rel(str(p.get(k) or "").strip("/")) if isinstance(p, dict) else None for k in ("from", "to"))
+        old, new = (organize.safe_rel(str(p.get(k) or "").strip("/"), exact=True) if isinstance(p, dict) else None for k in ("from", "to"))
         if not old or not new or old == new:
             raise HTTPException(400, "Say which folder it was, and where it is now")
         if not os.path.isdir(os.path.join(config.DATA_ROOT, new)):

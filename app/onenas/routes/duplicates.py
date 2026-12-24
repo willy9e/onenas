@@ -123,7 +123,7 @@ def resolve_folder(body: dict = Body(...)):
     Files only `remove` has stay where they are."""
     from .search import PARENT
     def folder(v):        # "" is the top of the NAS folder
-        return "" if not (v or "").strip("/") else organize.safe_rel(v)
+        return "" if not (v or "").strip("/") else organize.safe_rel(v, exact=True)
     keep, rem = folder(body.get("keep")), folder(body.get("remove"))
     if keep is None or rem is None or keep == rem:
         raise HTTPException(400, "Pick two different folders")

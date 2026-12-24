@@ -78,7 +78,7 @@ export async function pickFolder(title: string, start = ""): Promise<string | nu
     document.body.appendChild(bg);
     const draw = () => { const q = $<HTMLInputElement>("#pfq").value.trim().toLowerCase();
       const hits = ["", ...names].filter(n => !q || n.toLowerCase().includes(q)).slice(0, 60);
-      const typed = $<HTMLInputElement>("#pfq").value.trim().replace(/^\/+|\/+$/g, "");
+      const typed = $<HTMLInputElement>("#pfq").value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
       const own = cut && typed && !names.some(n => n.toLowerCase() === typed.toLowerCase())
         ? `<a class="it" href="javascript:void 0" data-p="${esc(typed)}">${icon("folder")}<span class="grow">${esc(typed)}</span><span class="small muted">as you typed it</span></a>` : "";
       $("#pfl").innerHTML = hits.map(n => `<a class="it" href="javascript:void 0" data-p="${esc(n)}">${icon("folder")}<span class="grow">${esc(n || "Top of the NAS")}</span></a>`).join("") + own; };

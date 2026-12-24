@@ -59,11 +59,9 @@ def parse(text: str) -> dict[str, str] | None:
 
 def _folder(body: dict) -> str | None:
     """The folder a change is kept to ("Only in ..." on the Ask page), or None for the whole NAS."""
-    said = str(body.get("folder") or "").strip().strip("/")
-    if not said:
-        return None
-    folder = organize.safe_rel(said)
-    if not folder:                  # a question falls back to everything; a change mustn't reach further than was said
+    said = str(body.get("folder") or "")
+    folder = organize.picked(said)
+    if not folder and said.strip().strip("/"):      # a question falls back to everything; a change mustn't reach further than was said
         raise HTTPException(400, f"“{said}” isn't a folder OneNAS can use")
     return folder
 

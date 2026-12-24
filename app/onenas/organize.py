@@ -28,14 +28,28 @@ def _rename(src, dst):
         raise
 
 
-def safe_rel(path):
-    """Normalize a relative path and refuse anything that escapes DATA_ROOT."""
+def safe_rel(path, exact=False):
+    """Normalize a relative path and refuse anything that escapes DATA_ROOT. What somebody typed is tidied: no
+    white space at its ends, and slashes for Windows's backslashes. `exact` is for a path that names something
+    already there: a name can end with a space or hold a backslash, and tidied it would be its neighbour's."""
     if not path:
         return None
-    p = posixpath.normpath(path.replace("\\", "/").strip().lstrip("/"))
-    if p in (".", "") or p.startswith("..") or "/../" in f"/{p}/":
+    if not exact:
+        path = path.replace("\\", "/").strip()
+    p = posixpath.normpath(path.lstrip("/"))
+    if p in (".", "") or (p.startswith("..") and not exact) or "/../" in f"/{p}/":
         return None
     return p
+
+
+def picked(path, kept=()):
+    """safe_rel for a path that says where to look, and may have been picked from a list or typed: to the letter
+    when something of that very name is there, else tidied. So is one of `kept`, those saved before: a form sends
+    them again with every Save, and by then the folder may be away (its drive unplugged)."""
+    exact, typed = safe_rel(path, exact=True), safe_rel(path)
+    if exact and exact != typed and (exact in kept or os.path.lexists(os.path.join(config.DATA_ROOT, exact))):
+        return exact
+    return typed
 
 
 NAME_BYTES = 240          # a disk takes 255 bytes for one name; " (2)" and the endings of files being written need room

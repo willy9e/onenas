@@ -92,7 +92,7 @@ def build_where(f, skip=()):
     if f.get("correspondent") and "correspondent" not in skip:
         sql.append("correspondent = ANY(%s)"); params.append(_csv(f["correspondent"], names=True))
     if f.get("folder"):
-        folder = organize.safe_rel(f["folder"])
+        folder = organize.picked(f["folder"])
         if not folder and posixpath.normpath(f["folder"].replace("\\", "/").strip().lstrip("/")) != ".":
             sql.append("false")          # "..", "../x": not a place on the NAS, so nothing is in it ("/" and "." are all of it)
         if folder:
