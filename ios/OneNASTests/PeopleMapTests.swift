@@ -181,4 +181,68 @@ final class PeopleMapTests: XCTestCase {
         XCTAssertNil(query.params["personName"])
         XCTAssertNil(SearchQuery(text: "beach").params["person"])
     }
+
+    /// Words typed among one person's photos look among those, and so does every other filter that's on.
+    func testOtherWordsKeepWhatASearchIsNarrowedTo() {
+        let hers = SearchQuery(tag: "beach", person: 3, personName: "Mira", sort: .oldest, offset: 60)
+        let found = hers.looking(for: "sunset")
+        XCTAssertEqual(found, SearchQuery(text: "sunset", tag: "beach", person: 3, personName: "Mira", sort: .relevance))
+        XCTAssertEqual(found.params["person"], "3")
+        // The field was emptied: everything there is of hers again, the newest first
+        XCTAssertEqual(found.looking(for: ""), SearchQuery(tag: "beach", person: 3, personName: "Mira", sort: .newest))
+    }
+
+    func testAPersonIsAFilterThatCanBeTakenOff() {
+        var query = SearchQuery(kind: "image", person: 3, personName: "Mira")
+        XCTAssertEqual(SearchFilter.person.values(in: query), ["3"])
+        XCTAssertEqual(SearchFilter.person.chip("3", in: query), "Mira's photos")
+        SearchFilter.person.remove("3", from: &query)
+        XCTAssertEqual(query, SearchQuery(kind: "image"))
+        XCTAssertEqual(SearchFilter.person.values(in: query), [])
+        XCTAssertEqual(SearchFilter.person.chip("8", in: SearchQuery(person: 8)), "Photos of one person")
+    }
+
+    func testSuggestsPeopleWhereTheNASKnowsThem() throws {
+        let now: Suggestions = try OneNASClient.decode(Data(#"{"files": [], "folders": [], "categories": [], "senders": [], "people": [{"id": 3, "name": "Mira"}]}"#.utf8))
+        XCTAssertEqual(now.people, [SuggestPerson(id: 3, name: "Mira")])
+        let older: Suggestions = try OneNASClient.decode(Data(#"{"files": [], "folders": [], "categories": [], "senders": []}"#.utf8))
+        XCTAssertNil(older.people)
+    }
+
+    /// A file says where it was made by the rule the NAS's own map goes by.
+    func testAFilesPlace() {
+        func place(_ meta: [String: String]) -> String? {
+            var extras = ItemExtras()
+            extras.meta = meta
+            return extras.place.map { "\($0.lat) \($0.lon)" }
+        }
+        XCTAssertEqual(place(["geo:lat": "35.5951", "geo:long": "-82.5515"]), "35.5951 -82.5515")
+        XCTAssertNil(place([:]))
+        XCTAssertNil(place(["geo:lat": "35.5951"]))
+        XCTAssertNil(place(["geo:lat": "0", "geo:long": "0.0"]))
+        XCTAssertNil(place(["geo:lat": "91", "geo:long": "10"]))
+        XCTAssertNil(place(["geo:lat": "north", "geo:long": "10"]))
+        XCTAssertNotNil(place(["geo:lat": "0", "geo:long": "10"]))
+    }
+
+    func testTheMapFindsTheFileItWasOpenedFor() {
+        let photo = MapPin(home: .file(7), lat: 35.59512, lon: -82.55149, name: "IMG_7.jpg", folder: "Photos/2026", kind: "image")
+        let other = MapPin(home: .file(8), lat: 35.59512, lon: -82.55149, name: "IMG_8.jpg", folder: "Trips", kind: "image")
+        XCTAssertEqual(PlaceWords.same(as: photo, in: [other, photo]), [photo])
+        // Left to Immich, which has the same picture at the same spot
+        let twin = MapPin(home: .immich("a"), lat: 35.5951, lon: -82.5515), far = MapPin(home: .immich("b"), lat: 35.6, lon: -82.5515)
+        XCTAssertEqual(PlaceWords.same(as: photo, in: [other, far, twin]), [twin])
+        // Neither has it: the map takes the file's own word for where it is
+        XCTAssertEqual(PlaceWords.same(as: photo, in: [other, far]), [])
+        let track = MapPin(home: .file(9), lat: 35.5951, lon: -82.5515, name: "Walk.gpx", kind: "track")
+        XCTAssertEqual(PlaceWords.same(as: track, in: [twin]), [])
+    }
+
+    func testOnlyThePlaceLeadsToTheMap() {
+        let pin = MapPin(home: .file(7), lat: 35.5951, lon: -82.5515)
+        let facts = FormatFacts.camera(["Make": "Canon", "Model": "EOS R5", "geo:lat": "35.5951", "geo:long": "-82.5515"], to: .place(pin))
+        XCTAssertEqual(facts.map(\.label), ["Camera", "GPS"])
+        XCTAssertEqual(facts.map(\.to), [nil, .place(pin)])
+        XCTAssertNil(FormatFacts.camera(["geo:lat": "35.5951", "geo:long": "-82.5515"]).first?.to)
+    }
 }

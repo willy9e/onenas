@@ -33,6 +33,14 @@ struct ItemExtras: Decodable, Sendable {
     /// What the file's own format says: a photo's camera, a song's album, a film's length.
     var meta: [String: String] = [:]
 
+    /// Where the file was made, by the rule the NAS's map goes by: a place at zero and zero is a
+    /// camera that didn't know it.
+    var place: (lat: Double, lon: Double)? {
+        guard let lat = meta["geo:lat"].flatMap(Double.init), let lon = meta["geo:long"].flatMap(Double.init),
+              abs(lat) <= 90, abs(lon) <= 180, lat != 0 || lon != 0 else { return nil }
+        return (lat, lon)
+    }
+
     init() {}
 
     init(from decoder: Decoder) throws {

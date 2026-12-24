@@ -20,6 +20,8 @@ struct ItemView: View {
     @State private var reminders: [Filing.Reminder] = []
     /// It's a PDF with boxes to fill in.
     @State private var hasForm = false
+    /// The people the NAS found in the photo.
+    @State private var faces: [FoundFace] = []
     /// The NAS has been asked about the file, and has answered.
     @State private var asked = false
     /// The NAS couldn't be asked about the file: the page says so, and can ask again.
@@ -79,6 +81,7 @@ struct ItemView: View {
             // that folds, moves them and nothing on the page starts over.
             CardColumns(spacing: gap) {
                 lead
+                if !faces.isEmpty { FacesCard(item: item.id, faces: $faces) }
                 details
                 about
                 if let text = it.textPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
@@ -205,9 +208,10 @@ struct ItemView: View {
         offline.heard(now)
     }
 
-    /// What the web asks for after the rest, for an account that may change files: whether a PDF has
-    /// boxes to fill in, and the file's reminders. The page is whole without them.
+    /// What the web asks for after the rest: who is in a photo and, for an account that may change files,
+    /// whether a PDF has boxes to fill in, and the file's reminders. The page is whole without them.
     private func readRest(_ c: OneNASClient) async {
+        if it.kind == "image", let now = try? await c.faces(in: item.id) { faces = now }
         guard session.canEdit else { return }
         await readReminders()
         if it.kind == "pdf", let form = try? await c.pdfForm(item.id) { hasForm = form.fields.contains { !$0.readonly } }
@@ -539,18 +543,7 @@ struct ItemView: View {
 
     /// A value that leads to the other files with the same one.
     private func others(_ words: String, _ query: SearchQuery) -> some View {
-        NavigationLink(value: Route.search(query)) {
-            Text(words)
-                .foregroundStyle(Theme.shared.accent)
-                .multilineTextAlignment(.leading)
-                // The whole line takes the tap, up to the lines above and below
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 9)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.vertical, -9)
-        .accessibilityHint("Shows the other files like it")
+        FactLink(words: words, to: .search(query)).accessibilityHint("Shows the other files like it")
     }
 
     /// Tags as the web's chips. Each leads to the files that carry it.
@@ -638,6 +631,13 @@ struct ItemView: View {
         }
     }
 
+    /// Where on the map the file was made, for an account that has the Map.
+    private var spot: MapPin? {
+        guard Page.map.isOpen(to: me), let place = extras.place else { return nil }
+        return MapPin(home: .file(it.id), lat: place.lat, lon: place.lon, name: it.name, folder: it.folder, kind: it.kind ?? "",
+                      sensitive: it.sensitive == true)
+    }
+
     /// The web's facts, in its order: where the file is, what it is, then what its own format
     /// says (a photo's camera, a song's album), and how reading it went.
     private var facts: [FileFact] {
@@ -646,7 +646,7 @@ struct ItemView: View {
         if !type.isEmpty { all.append(FileFact("Type", type)) }
         if let size = Words.size(it.size) { all.append(FileFact("Size", size)) }
         if let changed = it.mtime { all.append(FileFact("Modified", changed.formatted(date: .abbreviated, time: .shortened))) }
-        all += FormatFacts.camera(extras.meta) + FormatFacts.details(extras.meta)
+        all += FormatFacts.camera(extras.meta, to: spot.map { .place($0) }) + FormatFacts.details(extras.meta)
         // A list of songs knows these before the file's own page has answered, and after it
         for (label, value) in [("Artist", it.artist ?? item.artist), ("Album", it.album ?? item.album)] {
             if let value, !value.isEmpty, !all.contains(where: { $0.label == label }) { all.append(FileFact(label, value)) }

@@ -294,7 +294,7 @@ struct PersonView: View {
                 if session.canEdit, !page.person.isNamed {
                     Button("Name them") { ask() }.buttonStyle(.primary)
                 }
-                NavigationLink(value: Route.search(SearchQuery(person: who, personName: page.person.name ?? "Someone", sort: .newest))) {
+                NavigationLink(value: Route.search(SearchQuery(person: who, personName: page.person.name ?? "", sort: .newest))) {
                     Label("Search within", systemImage: "magnifyingglass")
                 }
                 .buttonStyle(.quiet)
@@ -564,7 +564,7 @@ struct FacesCard: View {
     private func menu(_ face: FoundFace) -> some View {
         Menu {
             if let person = face.personId {
-                Button(face.isNamed ? "\(face.name ?? "")'s photos" : "Their other photos", systemImage: "photo.on.rectangle") {
+                Button(face.isNamed ? SearchWords.photos(of: face.name ?? "") : "Their other photos", systemImage: "photo.on.rectangle") {
                     router?.push(.person(person, name: face.name))
                 }
             }
@@ -585,10 +585,10 @@ struct FacesCard: View {
     }
 
     @ViewBuilder private func plain(_ face: FoundFace) -> some View {
-        if face.isNamed, let person = face.personId {
+        if face.isNamed, let person = face.personId, Page.people.isOpen(to: session.config?.me) {
             NavigationLink(value: Route.person(person, name: face.name)) { chip(face, words: face.name ?? "") }.buttonStyle(.plain)
         } else {
-            chip(face, words: "Someone")
+            chip(face, words: face.isNamed ? face.name ?? "" : "Someone")
         }
     }
 

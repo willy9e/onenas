@@ -7,6 +7,8 @@ struct SearchView: View {
     var start: SearchQuery?
     @State private var text = ""
     @State private var query: SearchQuery?
+    /// The search that was showing when its words began to change: the next one keeps its filters.
+    @State private var last: SearchQuery?
     @State private var results: Loaded<SearchResult> = .waiting
     /// The search whose files are on screen.
     @State private var shown: SearchQuery?
@@ -56,17 +58,16 @@ struct SearchView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(start == nil ? .large : .inline)
         // The Search tab keeps its field showing: iOS would tuck it under the title until the page
-        // is pulled down, and a search page with nowhere to type reads as broken. A list opened by
-        // name has its files to show first, so its field stays a pull away.
-        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: start == nil ? .always : .automatic),
-                    prompt: "Files, words, senders")
+        // is pulled down, and a search page with nowhere to type reads as broken. So does the list of
+        // one person's photos, which is opened to search among them. Any other list opened by name has
+        // its files to show first, so its field stays a pull away.
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: start == nil || start?.person != nil ? .always : .automatic),
+                    prompt: (query ?? start)?.person == nil ? "Files, words, senders" : "Search among these")
         .searchFocused($typing)
         .autocorrectionDisabled()
-        .onSubmit(of: .search) { search(for: text) }
-        .onChange(of: text) { _, now in
-            if now.isEmpty, start == nil { query = nil }
-            if let q = query, q.text != now.trimmingCharacters(in: .whitespaces), start == nil { query = nil }
-        }
+        // Other words on this page look among what it's narrowed to, as on the web's search page
+        .onSubmit(of: .search) { search(for: text, among: query ?? last) }
+        .onChange(of: text) { _, now in retyped(now) }
         .task(id: text) {
             // As you type: wait for a pause, then ask
             let t = text.trimmingCharacters(in: .whitespaces)
@@ -91,6 +92,7 @@ struct SearchView: View {
     private var title: String {
         guard let start else { return "Search" }
         let q = query ?? start
+        if q.person != nil { return SearchWords.photos(of: q.personName) }
         if let named = [SearchFilter.category.name(q.category), q.tags.joined(separator: ", "), q.correspondent, q.text]
             .first(where: { !$0.isEmpty }) { return named }
         if !q.docType.isEmpty { return q.docType.capitalized }
@@ -196,15 +198,29 @@ struct SearchView: View {
         }
     }
 
-    /// Starts a search for these words, as typing them and pressing Search does.
-    private func search(for words: String) {
+    /// Starts a search for these words: everywhere, or with the filters of another one.
+    private func search(for words: String, among filters: SearchQuery? = nil) {
         let t = words.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return }
         if text.trimmingCharacters(in: .whitespaces) != t { text = t }
-        query = SearchQuery(text: t)
+        query = (filters ?? SearchQuery()).looking(for: t)
         // A search started with a tap puts the keyboard away, as one started from the keyboard does
         typing = false
         recent = RecentSearches.keep(t)
+    }
+
+    /// The words in the field changed. On the Search tab what they could lead to takes the place of the
+    /// files found before. A list opened by name stays, and is whole again once the field is emptied.
+    private func retyped(_ now: String) {
+        if start == nil {
+            if now.isEmpty {
+                (query, last) = (nil, nil)
+            } else if let q = query, q.text != now.trimmingCharacters(in: .whitespaces) {
+                (query, last) = (nil, q)
+            }
+        } else if now.isEmpty, let q = query, !q.text.isEmpty {
+            query = q.looking(for: "")
+        }
     }
 
     private func forget() {
@@ -269,7 +285,7 @@ struct SearchView: View {
     }
 
     /// The web's "Folders and more", in its order: folders with how many files matched in each,
-    /// then categories, then who files are from.
+    /// then categories, then who files are from, then who is in the photos.
     private func leads(in offered: Suggestions) -> [Lead] {
         offered.folders.map { Lead(id: "folder \($0.path)", icon: "folder", words: $0.path, note: $0.n.formatted(), route: .folder($0.path)) }
             + offered.categories.map {
@@ -277,6 +293,9 @@ struct SearchView: View {
             }
             + (offered.senders ?? []).map {
                 Lead(id: "from \($0)", icon: "person.2", words: "From \($0)", route: .search(SearchQuery(correspondent: $0, sort: .newest)))
+            }
+            + (Page.people.isOpen(to: session.config?.me) ? offered.people ?? [] : []).map {
+                Lead(id: "person \($0.id)", icon: Page.people.icon, words: SearchWords.photos(of: $0.name), route: .person($0.id, name: $0.name))
             }
     }
 
@@ -374,7 +393,7 @@ struct SearchView: View {
     /// The kinds to offer, most files first. The one in force is always among them, so it can be
     /// taken off again even when it left nothing.
     private func kinds(for query: SearchQuery) -> [FacetRow] {
-        let rows = (facets?.kind ?? []).filter { $0.n > 0 }
+        let rows = isCounted(query) ? (facets?.kind ?? []).filter { $0.n > 0 } : []
         guard !query.kind.isEmpty, !rows.contains(where: { $0.v == query.kind }) else { return rows }
         return [FacetRow(v: query.kind, n: 0)] + rows
     }
@@ -391,7 +410,7 @@ struct SearchView: View {
 
     /// The NAS counted something to narrow by besides the kind of file.
     private var offersFilters: Bool {
-        guard let facets else { return false }
+        guard let facets, query.map(isCounted) != false else { return false }
         return SearchFilter.allCases.contains { !$0.rows(in: facets).isEmpty }
     }
 
@@ -405,7 +424,7 @@ struct SearchView: View {
         Strip(bleed: edge, reach: 5) {
             if let facets, offersFilters { filtersMenu(facets, query) }
             ForEach(filters(on: query), id: \.self) { one in
-                let words = one.filter.chip(one.value)
+                let words = one.filter.chip(one.value, in: query)
                 Button { change { one.filter.remove(one.value, from: &$0) } } label: { SearchChip(text: words, on: true, removes: true) }
                     .buttonStyle(.plain)
                     .accessibilityLabel(words)
@@ -541,7 +560,7 @@ struct SearchView: View {
         guard let c = session.client else { return }
         stalled = false
         // Narrowing or re-sorting keeps the page up, dimmed, until its files arrive. Other words
-        // start from a clean page, without the last search's filters on it.
+        // start from a clean page, without the last search's counts on it.
         if results.value != nil, shown?.text == q.text {
             fetching = q
         } else {
@@ -552,10 +571,9 @@ struct SearchView: View {
         defer { if fetching == q { fetching = nil } }
         guard await isThere(for: q, asking: c) else { return }
         // The counts are asked for alongside the files. Each filter's counts leave that filter out,
-        // so one request serves the kinds and the rest. An account kept to some folders isn't given
-        // them: it searches without the filters.
-        let limited = session.config?.me.isLimited == true
-        async let counted: Facets? = limited ? nil : (try? await c.facets(q))
+        // so one request serves the kinds and the rest.
+        let counts = isCounted(q)
+        async let counted: Facets? = counts ? (try? await c.facets(q)) : nil
         do {
             let found = try await c.search(q)
             // A search that was overtaken while it was out (pulled down, then narrowed) isn't shown
@@ -577,6 +595,11 @@ struct SearchView: View {
             countedFor = q
         }
     }
+
+    /// Whether the NAS counts what each filter would leave of a search. An account kept to some folders
+    /// isn't given the counts. Among one person's photos they'd be those of all the files: the NAS
+    /// doesn't count by who is in a photo.
+    private func isCounted(_ q: SearchQuery) -> Bool { q.person == nil && session.config?.me.isLimited != true }
 
     /// After the NAS went quiet a search doesn't sit out a whole request to learn that it still is:
     /// it asks first, for a few seconds, as every other screen does.
@@ -621,7 +644,7 @@ struct SearchView: View {
         }
         // Counts that never came (the page was left while they were out) are asked for again, or
         // the filters would stay missing, or keep the numbers of the search before
-        guard countedFor != q, q == query, !Task.isCancelled, session.config?.me.isLimited != true else { return }
+        guard countedFor != q, q == query, !Task.isCancelled, isCounted(q) else { return }
         if let now = try? await c.facets(q), q == query {
             facets = now
             countedFor = q

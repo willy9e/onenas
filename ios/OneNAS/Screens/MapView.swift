@@ -7,7 +7,7 @@ struct MapView: View {
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.colorScheme) private var scheme
     /// A file to begin at: the way here from its own page.
-    var file: Int?
+    var from: MapPin?
     @State private var places: Loaded<Places> = .waiting
     @State private var round = Round()
     @State private var picked: [MapPin] = []
@@ -211,22 +211,24 @@ struct MapView: View {
         await session.load($places, round: $round) { client in
             async let points = client.mapPoints()
             async let marked = blurs ? client.sensitiveItems() : []
-            let now = try await Self.places(points, marked: marked)
+            let now = try await Self.places(points, marked: marked, with: from)
             // As it was: the map needn't be made again under somebody's finger
             return now == before ? before ?? now : now
         }
         guard before == nil, let now = places.value else { return }
-        if let file, let pin = now.all.first(where: { $0.home == .file(file) }) {
-            if !now.pins(show).contains(pin) { showChoice = Show.all.rawValue }
-            aim(at: [pin])
-            picked = [pin]
+        if let from {
+            let there = PlaceWords.same(as: from, in: now.all)
+            if !Set(now.pins(show)).isSuperset(of: there) { showChoice = Show.all.rawValue }
+            aim(at: there)
+            picked = there
         } else {
             aim(at: now.pins(show))
         }
     }
 
-    /// Off the main thread: there may be fifty thousand.
-    nonisolated private static func places(_ points: MapPoints, marked: Set<Int>) async -> Places {
+    /// Off the main thread: there may be fifty thousand. A file that was asked for by itself is among them,
+    /// also where the NAS leaves it out.
+    nonisolated private static func places(_ points: MapPoints, marked: Set<Int>, with from: MapPin?) async -> Places {
         let media = points.immich.map {
             MapPin(home: .immich($0.id), lat: $0.lat, lon: $0.lon, place: $0.place ?? "", sensitive: $0.sensitive ?? false)
         }
@@ -237,7 +239,9 @@ struct MapView: View {
                    sensitive: file.sensitive ?? marked.contains(file.id),
                    track: (file.track ?? []).compactMap { $0.count == 2 ? MapPin.Step(lat: $0[0], lon: $0[1]) : nil })
         }
-        return Places(media + files, trouble: points.immichError)
+        let all = media + files
+        let missing = from.map { PlaceWords.same(as: $0, in: all).isEmpty ? [$0] : [] } ?? []
+        return Places(all + missing, trouble: points.immichError)
     }
 
     /// Somebody marked a picture as sensitive, or as not: the map shows it that way at once.
@@ -281,6 +285,19 @@ enum PlaceWords {
         }
         let folders = Set(pins.map(\.folder))
         return folders.count == 1 ? folders.first ?? "" : ""
+    }
+
+    /// What on the map is this very file. While Immich is on, the NAS leaves the pictures in the photo
+    /// folders to it: then it's the picture Immich has from the same spot.
+    static func same(as pin: MapPin, in pins: [MapPin]) -> [MapPin] {
+        if let itself = pins.first(where: { $0.home == pin.home }) { return [itself] }
+        guard pin.isPicture else { return [] }
+        // To about ten meters: the two may have rounded it differently
+        let near = pins.filter {
+            if case .file = $0.home { return false }
+            return abs($0.lat - pin.lat) < 0.0001 && abs($0.lon - pin.lon) < 0.0001
+        }
+        return near
     }
 
     /// A page's name for it: the town, or the last of the folder's names.

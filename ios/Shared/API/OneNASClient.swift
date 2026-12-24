@@ -671,7 +671,7 @@ struct SearchQuery: Sendable, Hashable {
     var docType = ""
     var correspondent = ""
     var folder = ""
-    /// Only photos with this person in them, whose name goes on the page.
+    /// Only photos with this person in them, whose name, when they have one, goes on the page.
     var person: Int?
     var personName = ""
     var sort: Sort = .relevance
@@ -683,6 +683,14 @@ struct SearchQuery: Sendable, Hashable {
     var tags: [String] {
         get { tag.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
         set { tag = newValue.joined(separator: ",") }
+    }
+
+    /// This search for other words, still narrowed to what it was. The best matches come first where
+    /// there are words to match, the newest files where there are none.
+    func looking(for words: String) -> SearchQuery {
+        var q = self
+        (q.text, q.sort, q.offset) = (words, words.isEmpty ? .newest : .relevance, 0)
+        return q
     }
 
     var filterParams: [String: String] {

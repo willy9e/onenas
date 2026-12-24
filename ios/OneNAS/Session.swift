@@ -21,11 +21,12 @@ final class Session {
             Formats.shared.follow(config)
             Offline.shared.belong(to: config?.me, by: client?.token)
             MusicPlayer.shared.picksUp = config?.option("music.resume")?.flag ?? true
-            // The searches kept on this iPhone are one account's: another that signs in here
-            // (the session ran out, or was ended from the web) doesn't find them. Nor do its photos
-            // go where the other's backup went.
+            // The searches kept on this iPhone are one account's, and so is what Coming up shows:
+            // another that signs in here (the session ran out, or was ended from the web) doesn't
+            // find them. Nor do its photos go where the other's backup went.
             if let account {
                 RecentSearches.belong(to: account)
+                DuePieces.belong(to: account)
                 PhotoBackup.shared.belong(to: account, by: client?.token)
             }
         }

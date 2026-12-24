@@ -601,7 +601,7 @@ struct TextButton: View {
         Button(action: action) { TextLabel(title: title, small: small) }
             .buttonStyle(.borderless)
             .tint(Theme.shared.accent)
-            .padding(.vertical, -12)
+            .padding(.vertical, -TextLabel.reach(small))
     }
 }
 
@@ -616,7 +616,7 @@ struct TextLink: View {
     var body: some View {
         NavigationLink(value: to) { TextLabel(title: title, small: small).foregroundStyle(Theme.shared.accent) }
             .buttonStyle(.borderless)
-            .padding(.vertical, -12)
+            .padding(.vertical, -TextLabel.reach(small))
     }
 }
 
@@ -628,9 +628,12 @@ private struct TextLabel: View {
         Text(title)
             .font((small ? Font.footnote : .subheadline).weight(.medium))
             .multilineTextAlignment(.leading)
-            .padding(.vertical, 12)
+            .padding(.vertical, Self.reach(small))
             .contentShape(Rectangle())
     }
+
+    /// How far above and below the words a tap counts: together 44 points, for a finger.
+    static func reach(_ small: Bool) -> CGFloat { small ? 13 : 12 }
 }
 
 /// A chip with a dashed edge: something said beside the chips that count or can be tapped.

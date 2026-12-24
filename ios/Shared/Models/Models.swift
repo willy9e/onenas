@@ -187,6 +187,13 @@ struct Suggestions: Codable, Sendable {
     var folders: [SuggestFolder]
     var categories: [String]
     var senders: [String]?
+    var people: [SuggestPerson]?
+}
+
+/// Somebody in the photos whose name matches the words typed so far.
+struct SuggestPerson: Codable, Sendable, Hashable, Identifiable {
+    var id: Int
+    var name: String
 }
 
 struct BrowseFolder: Codable, Sendable, Hashable {

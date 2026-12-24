@@ -8,6 +8,9 @@ enum SearchWords {
     /// "PDFs", "Images": a kind of file as the web's File type list names it.
     static func kind(_ kind: String) -> String { Kind.name(kind) }
 
+    /// "Mira's photos": one person's, who may not have been given a name yet.
+    static func photos(of name: String) -> String { name.isEmpty ? "Photos of one person" : "\(name)'s photos" }
+
     static func sort(_ sort: SearchQuery.Sort) -> String {
         switch sort {
         case .relevance: "Best match"
@@ -38,11 +41,13 @@ enum SearchWords {
 /// The filters the web's search page has beside File type. The NAS counts the files each value
 /// would leave, in the same reply as the kinds.
 enum SearchFilter: CaseIterable, Hashable, Sendable {
-    case docType, correspondent, category, tag, folder
+    /// Who is in the photo comes from their own page, with no list of them to pick from here.
+    case person, docType, correspondent, category, tag, folder
 
     /// The web's heading for it.
     var title: String {
         switch self {
+        case .person: "Person"
         case .docType: "Document type"
         case .correspondent: "From"
         case .category: "Category"
@@ -53,6 +58,7 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
 
     func value(in query: SearchQuery) -> String {
         switch self {
+        case .person: query.person.map(String.init) ?? ""
         case .docType: query.docType
         case .correspondent: query.correspondent
         case .category: query.category
@@ -73,6 +79,9 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
 
     func set(_ value: String, in query: inout SearchQuery) {
         switch self {
+        case .person:
+            query.person = Int(value)
+            if query.person == nil { query.personName = "" }
         case .docType: query.docType = value
         case .correspondent: query.correspondent = value
         case .category: query.category = value
@@ -81,14 +90,14 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// The values there are to pick from, most files first. Folders aren't counted.
+    /// The values there are to pick from, most files first. Folders and people aren't counted.
     func rows(in facets: Facets) -> [FacetRow] {
         switch self {
         case .docType: facets.docType
         case .correspondent: facets.correspondent
         case .category: facets.category
         case .tag: facets.tag
-        case .folder: []
+        case .folder, .person: []
         }
     }
 
@@ -98,8 +107,9 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
     }
 
     /// A value on the chip that shows it's in force, in the web's words: "From Acme", "#bills".
-    func chip(_ value: String) -> String {
+    func chip(_ value: String, in query: SearchQuery) -> String {
         switch self {
+        case .person: SearchWords.photos(of: query.personName)
         case .correspondent: "From \(value)"
         case .tag: "#\(value)"
         case .folder: "In \(value)"
@@ -339,11 +349,11 @@ struct FileFact: Hashable, Sendable {
     var value: String
     /// Words after the value that say something went wrong, in the warning color.
     var trouble: String?
+    /// The page a tap on the value opens.
+    var to: Route?
 
-    init(_ label: String, _ value: String, trouble: String? = nil) {
-        self.label = label
-        self.value = value
-        self.trouble = trouble
+    init(_ label: String, _ value: String, trouble: String? = nil, to: Route? = nil) {
+        (self.label, self.value, self.trouble, self.to) = (label, value, trouble, to)
     }
 }
 
@@ -369,6 +379,26 @@ struct FileFactRow<Value: View>: View {
     }
 }
 
+/// A fact that leads somewhere.
+struct FactLink: View {
+    var words: String
+    var to: Route
+
+    var body: some View {
+        NavigationLink(value: to) {
+            Text(words)
+                .foregroundStyle(Theme.shared.accent)
+                .multilineTextAlignment(.leading)
+                // The whole line takes the tap, up to the lines above and below
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -9)
+    }
+}
+
 /// A file's facts, one under the other.
 struct FileFactList: View {
     var facts: [FileFact]
@@ -379,6 +409,8 @@ struct FileFactList: View {
                 FileFactRow(label: fact.label) {
                     if let trouble = fact.trouble {
                         Text("\(fact.value)\(fact.value.isEmpty ? "" : " · ")\(Text(trouble).foregroundStyle(Theme.warn))")
+                    } else if let to = fact.to {
+                        FactLink(words: fact.value, to: to)
                     } else {
                         Text(fact.value)
                     }
@@ -429,8 +461,9 @@ enum FormatFacts {
         }
     }
 
-    /// The camera, lens and settings of a photo that carries them.
-    static func camera(_ meta: [String: String]) -> [FileFact] {
+    /// The camera, lens and settings of a photo that carries them, and where it was taken, which can
+    /// lead to the map.
+    static func camera(_ meta: [String: String], to map: Route? = nil) -> [FileFact] {
         func first(_ keys: String...) -> String { keys.compactMap { meta[$0] }.first { !$0.isEmpty } ?? "" }
         let make = first("Make", "tiff:Make", "exif:Make"), model = first("Model", "tiff:Model", "exif:Model")
         // "Canon" and "Canon EOS R5" is one name, not two
@@ -459,6 +492,6 @@ enum FormatFacts {
         }
         return [("Format", first("RAW format")), ("Camera", camera), ("Lens", first("Lens")), ("Settings", settings),
                 ("Taken", taken), ("GPS", place)]
-            .filter { !$0.1.isEmpty }.map { FileFact($0.0, $0.1) }
+            .filter { !$0.1.isEmpty }.map { FileFact($0.0, $0.1, to: $0.0 == "GPS" ? map : nil) }
     }
 }
