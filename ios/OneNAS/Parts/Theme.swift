@@ -338,12 +338,8 @@ struct Chip: View {
     var body: some View {
         let theme = Theme.shared
         Text(text)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
             .foregroundStyle(filled ? theme.accentInk : theme.accent)
-            .background(filled ? theme.accent : theme.soft, in: Capsule())
+            .modifier(ChipGround(back: filled ? theme.accent : theme.soft))
     }
 }
 

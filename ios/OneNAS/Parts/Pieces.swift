@@ -159,19 +159,34 @@ enum Tone: Sendable, Equatable {
     }
 }
 
+/// A small label's words on their ground, round at the ends. They're on one line, but with the largest
+/// type a row has room for a word or two: there they may take a second line, and the ends are no rounder.
+struct ChipGround: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var round: CGFloat = 11
+    var back: Color = .clear
+    /// A line around it instead: whole, or in dashes.
+    var edge: StrokeStyle?
+    var padding = EdgeInsets(top: 3, leading: 9, bottom: 3, trailing: 9)
+
+    func body(content: Content) -> some View {
+        let large = typeSize.isAccessibilitySize
+        let words = content.font(.caption.weight(.medium)).lineLimit(large ? 2 : 1).multilineTextAlignment(.leading).padding(padding)
+        if large { drawn(words, in: RoundedRectangle(cornerRadius: round, style: .continuous)) } else { drawn(words, in: Capsule()) }
+    }
+
+    private func drawn(_ words: some View, in shape: some InsettableShape) -> some View {
+        words.background(back, in: shape).overlay { if let edge { shape.strokeBorder(Theme.line, style: edge) } }
+    }
+}
+
 /// A small label colored by how pressing it is.
 struct ToneChip: View {
     var text: String
     var tone: Tone = .quiet
 
     var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .foregroundStyle(tone.ink)
-            .background(tone.back, in: Capsule())
+        Text(text).foregroundStyle(tone.ink).modifier(ChipGround(back: tone.back))
     }
 }
 
@@ -221,13 +236,8 @@ struct OutlineChip: View {
     var text: String
 
     var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .foregroundStyle(Theme.ink)
-            .overlay(Capsule().strokeBorder(Theme.line))
+        Text(text).foregroundStyle(Theme.ink)
+            .modifier(ChipGround(edge: StrokeStyle(lineWidth: 1), padding: EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8)))
     }
 }
 
@@ -648,12 +658,8 @@ struct DashedChip: View {
             if let icon { Image(systemName: icon).imageScale(.small) }
             Text(text)
         }
-        .font(.caption.weight(.medium))
-        .lineLimit(1)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
         .foregroundStyle(Theme.muted)
-        .overlay(Capsule().strokeBorder(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+        .modifier(ChipGround(edge: StrokeStyle(lineWidth: 1, dash: [3, 2]), padding: EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8)))
     }
 }
 

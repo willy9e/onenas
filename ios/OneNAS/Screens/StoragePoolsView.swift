@@ -233,7 +233,7 @@ struct StoragePoolsView: View {
     nonisolated static func line(_ disk: Insight.Storage.Disk) -> String {
         let pools = disk.pools ?? [], volumes = disk.volumes ?? []
         let serial = disk.serial ?? ""
-        return [disk.name, (disk.size?.whole).flatMap { $0 > 0 ? Words.size($0) : nil }, serial.isEmpty ? nil : "serial …\(serial.suffix(4))",
+        return [disk.name, (disk.size?.whole).flatMap { $0 > 0 ? Words.size($0) : nil }, serial.isEmpty ? nil : "serial …\u{2060}\(serial.suffix(4))",
                 pools.isEmpty ? nil : "in \(pools.joined(separator: ", "))", volumes.isEmpty ? nil : "holds \(volumes.joined(separator: ", "))"]
             .compactMap { $0 }.joined(separator: " · ")
     }

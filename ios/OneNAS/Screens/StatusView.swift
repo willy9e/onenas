@@ -301,7 +301,7 @@ struct StatusView: View {
     nonisolated static func facts(_ drive: Drive) -> String {
         [drive.device?.isEmpty == false ? drive.device : nil,
          Words.size(drive.size),
-         drive.serial?.isEmpty == false ? drive.serial.map { "serial …\($0)" } : nil,
+         drive.serial?.isEmpty == false ? drive.serial.map { "serial …\u{2060}\($0)" } : nil,
          drive.temp.map { "\($0)°C" },
          drive.hours.map { "\(Int((Double($0) / 24).rounded()).formatted()) days powered on" },
          drive.wear.map { "\($0)% worn" }]
