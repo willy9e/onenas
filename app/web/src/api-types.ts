@@ -257,6 +257,7 @@ export interface MapPhoto {
   lat: number;
   lon: number;
   place: string;
+  sensitive?: boolean;
 }
 
 export interface MapFile {
@@ -267,6 +268,7 @@ export interface MapFile {
   kind: string | null;
   folder: string;
   track?: ([number, number])[];
+  sensitive?: boolean;
 }
 
 /** Geotagged Immich photos and NAS files. */
@@ -909,6 +911,7 @@ export interface PersonPhoto {
   path: string;
   mtime: string | null;
   kind: string | null;
+  sensitive: boolean | null;
   face: number;
 }
 
@@ -937,6 +940,7 @@ export interface AlbumCard {
   smart: boolean;
   owner: string;
   cover: number | null;
+  cover_sensitive: boolean;
   created_at: string;
   others_add: boolean;
   files: number;
@@ -1344,6 +1348,7 @@ export interface AskAction {
   kind: "move" | "tag" | "category";
   what: string;
   target: string;
+  folder: string | null;
   count: number;
   too_many: boolean;
   ids: number[];
@@ -1361,6 +1366,17 @@ export interface AskApplied {
   action_id: number | null;
   batch: string | null;
   message: string;
+}
+
+export interface AskSkipped {
+  id: number;
+  reason: string;
+}
+
+/** What came of taking a change made by asking back. */
+export interface AskUndone {
+  undone: number;
+  skipped: AskSkipped[];
 }
 
 /** An add-on you can add from Add-ons, and whether it's here. */
@@ -1493,8 +1509,10 @@ export interface PdfInfo {
   path: string;
   pdf: boolean;
   pages: number[][];
+  total: number;
   signed: boolean;
   form: number;
+  state: string;
 }
 
 export interface FormBox {
@@ -1523,6 +1541,7 @@ export interface PdfForm {
   name: string;
   path: string;
   sums: boolean;
+  state: string;
   pages: number[][];
   fields: FormField[];
 }
