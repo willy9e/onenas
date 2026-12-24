@@ -519,3 +519,22 @@ def test_a_cloud_drive_that_cant_be_tested_says_why(nas, tmp_path, monkeypatch):
     r = nas.post("/api/cloud/Photos/test")
     assert r.status_code == 200 and r.json()["ok"] is False and r.json()["message"].startswith("No answer within a minute.")
     assert waited == [60] and _tokens() == {"Photos": "p refreshed"}
+
+
+def test_a_copy_cut_off_by_a_restart_isnt_shown_as_running(nas, monkeypatch):
+    """The container that copies is replaced for an update or another choice of volumes, in the middle of a copy too."""
+    from types import SimpleNamespace
+    from onenas import db, intake
+
+    class Waiting(Exception):
+        pass
+
+    def sleep(seconds):
+        raise Waiting
+    with db.connect() as c:
+        db.set_state(c, "cloud_running", "1")
+    assert nas.get("/api/connections").json()["cloud_running"] is True              # "Copying…", with Copy now dimmed
+    monkeypatch.setattr(intake, "time", SimpleNamespace(sleep=sleep, time=time.time))
+    with pytest.raises(Waiting):
+        intake.cloud_loop()                                                         # up to its first wait
+    assert nas.get("/api/connections").json()["cloud_running"] is False

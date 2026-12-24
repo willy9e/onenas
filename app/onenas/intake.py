@@ -298,8 +298,9 @@ def process_queue(conn, limit=2):
 # ---------------------------------------------------------------- loop
 def cloud_loop():
     """Copies connected cloud drives onto the NAS every few hours (and when asked)."""
-    time.sleep(45)
     conn = db.connect()
+    db.set_state(conn, "cloud_running", "0")      # one that was under way when OneNAS was restarted isn't any more
+    time.sleep(45)
     while True:
         try:
             config.refresh(conn)
