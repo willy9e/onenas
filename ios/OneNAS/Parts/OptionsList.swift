@@ -9,7 +9,7 @@ extension Options {
             Field(key: "home.greeting", label: "Greeting", help: "“Good morning” and the date at the top.", kind: .flag),
             Field(key: "home.recent", label: "Recently added: how many", help: "0 hides them.", kind: .number("files")),
             Field(key: "addons.home_hidden", label: "Add-ons' cards", kind: .some(.addonCards, hides: true)),
-            Field(key: "home.hidden", label: "The web app's cards", help: "This iPhone has its own: Settings, Home.",
+            Field(key: "home.hidden", label: "The web app's cards", help: "The iPhone app has its own: Settings, Home.",
                   kind: .some(.homeCards, hides: true), onlyWeb: true),
             Field(key: "home.tip", label: "The keyboard tip at the bottom", kind: .flag, onlyWeb: true),
         ]),
@@ -138,6 +138,24 @@ extension Options {
             Field(key: "apps.pins", label: "Pinned to the top", kind: .names),
             Field(key: "apps.alerts", label: "Send an alert when a newer image is published", kind: .flag, isOwners: true),
         ]),
+        // Its pages, their order and the web app's tab bar are arranged on a page of its own (MenuOptionsView)
+        Section(id: "menu", title: "Menu", icon: "line.3.horizontal", fields: [
+            Field(key: "menu.groups", label: "Headings", help: "Main, Library, Organize, System and Add-ons. In the Menu, a tap on one folds it.", kind: .flag),
+            Field(key: "addons.group", label: "Add-ons' pages together at the end", help: "Off mixes them in with the rest.", kind: .flag),
+            Field(key: "menu.badge_review", label: "Review's count", kind: .flag),
+            Field(key: "menu.badge_review_min", label: "Only show Review's count from", help: "0 shows it always.", kind: .number("waiting")),
+            Field(key: "menu.badge_due", label: "Coming up's count", kind: .pick([
+                Choice("month", "Due in the next 30 days"), Choice("week", "Due in the next 7 days"), Choice("overdue", "Overdue only"), Choice("off", "No count")])),
+            Field(key: "menu.saved", label: "Saved searches", kind: .pick([
+                Choice("show", "Under the pages"), Choice("top", "Above the pages"), Choice("hide", "Hidden")])),
+            Field(key: "menu.start", label: "Open OneNAS on", help: "The iPhone app has its own: Settings, Tabs.", kind: .pick([
+                Choice("home", "Home"), Choice("search", "Search"), Choice("browse", "Browse"), Choice("photos", "Photos"), Choice("deadlines", "Coming up"),
+                Choice("review", "Review"), Choice("status", "Status")]), onlyWeb: true),
+            Field(key: "menu.foot", label: "Storage and backup card at the bottom", help: "Off leaves just what's running and the status line.", kind: .flag, onlyWeb: true),
+            Field(key: "menu.compact", label: "Icons only in the sidebar", help: "The names show when you point at one.", kind: .flag, onlyWeb: true),
+        ] + WebMenu.merges.map { merge in
+            Field(key: merge.key, label: merge.title, help: merge.names.map(WebMenu.title(named:)).joined(separator: " + "), kind: .flag, onlyWeb: true)
+        }),
         Section(id: "ui", title: "Spacing, dates and money", icon: "textformat", fields: [
             Field(key: "ui.density", label: "Spacing", kind: .pick([Choice("comfortable", "Comfortable"), Choice("compact", "Compact")])),
             Field(key: "ui.date", label: "Dates", kind: .pick([
@@ -161,8 +179,11 @@ extension Options {
         "home.cards": "the order of the web app's cards, on its Home",
         "due.leads": "Coming up, Reminder times",
         "tips.seen": "kept by the web app for itself",
-        "addons.group": "Menu",
-        // and everything that starts with "menu.": Menu
+        "menu.order": "Menu, the list of its pages",
+        "menu.hidden": "Menu, the list of its pages",
+        "menu.group_of": "Menu, the list of its pages",
+        "menu.collapsed": "the Menu itself, a tap on a heading",
+        "menu.tabs": "Menu, the web app's tab bar",
     ]
 
     /// What there is to tick for an option that is some of a list.
@@ -189,5 +210,14 @@ extension Options {
     }
 
     /// An option's name as the pages show it, for a refusal that only knows its key.
-    static func label(_ key: String) -> String { sections.lazy.flatMap(\.fields).first { $0.key == key }?.label ?? key }
+    static func label(_ key: String) -> String {
+        switch key {
+        case "menu.order": "The order of the menu"
+        case "menu.hidden": "Hidden pages"
+        case "menu.group_of": "The pages under each heading"
+        case "menu.collapsed": "Folded headings"
+        case "menu.tabs": "The web app's tab bar"
+        default: sections.lazy.flatMap(\.fields).first { $0.key == key }?.label ?? key
+        }
+    }
 }

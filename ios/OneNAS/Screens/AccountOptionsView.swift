@@ -1,0 +1,223 @@
+import SwiftUI
+
+/// Another account's options, for the owner, who can change them, and can fix two of them: which pages
+/// are out of its menu for good, and what's done with sensitive photos. A change holds at once and goes
+/// to the NAS behind it, like this account's own. But it doesn't wait on this iPhone for a NAS that
+/// isn't there: what couldn't be sent is put back, and that's said.
+@MainActor @Observable
+final class AccountOptions: OptionsKeeper {
+    let account: Account
+    /// Who asked for them, and with which sign-in: a change goes with no other.
+    @ObservationIgnored private let session: Session
+    @ObservationIgnored private let client: OneNASClient
+    /// How the NAS has them: what the account chose, without what's fixed.
+    private var said: [String: PrefValue]
+    private var fixed: [String: PrefValue]
+    @ObservationIgnored private let usual: [String: PrefValue]
+    /// Changed here, and not on the NAS yet.
+    private var unsent: [String: PrefValue] = [:]
+    /// The same for what's fixed: all of it, since the NAS lets go of what it isn't sent.
+    private var unsentFixed: [String: PrefValue]?
+    @ObservationIgnored private var sending: Task<Void, Never>?
+
+    init(_ reply: OptionsReply, of account: Account, session: Session, client: OneNASClient) {
+        (self.account, self.session, self.client) = (account, session, client)
+        (said, fixed, usual) = (reply.prefs, reply.locked ?? [:], reply.defaults ?? Options.usual)
+    }
+
+    /// The account as the NAS knows it once it has signed in.
+    var me: Me { Me(name: account.name, role: account.role, owner: false, home: nil, folders: account.folders) }
+
+    /// What the NAS would tell that account about itself: which pages it gets and how it has them.
+    var config: ServerConfig? {
+        guard var config = session.config else { return nil }
+        config.me = me
+        config.ui = said.merging(unsent) { $1 }
+        config.uiLocked = allFixed
+        return config
+    }
+
+    // ---------------------------------------------------------------- what the account chose
+
+    func kept(_ key: String) -> PrefValue {
+        if isFixed(key), let value = allFixed[key] { return value }
+        return unsent[key] ?? said[key] ?? Options.usual[key] ?? .nothing
+    }
+
+    /// Only sensitive photos: what's fixed there holds, whatever the account chose. Its own list of
+    /// hidden pages stays its own beside those that are locked off.
+    func isFixed(_ key: String) -> Bool { key == "photos.sensitive" && !sensitive.isEmpty }
+
+    func choose(_ changes: [String: PrefValue]) {
+        let news = changes.filter { kept($0.key) != $0.value }
+        guard !news.isEmpty else { return }
+        unsent.merge(news) { $1 }
+        send()
+    }
+
+    /// The NAS has a way to do this only for one's own: here the usual ones are sent, as on the web.
+    func reset(section: String) async -> String? {
+        // What's on its way would be set again after the section was put back
+        await sending?.value
+        let wanted = usual.filter { $0.key.hasPrefix(section + ".") }
+        return await ask { self.take(try await $0.change(options: wanted, of: self.account.id)) }
+    }
+
+    // ---------------------------------------------------------------- what's fixed
+
+    private var allFixed: [String: PrefValue] { unsentFixed ?? fixed }
+
+    /// The pages that are out of the account's menu for good.
+    var lockedOff: [String] { allFixed["menu.hidden"]?.words ?? [] }
+
+    /// Takes a page out of the menu for good, or lets go of it: then it's as the account had it.
+    func lock(_ name: String, _ on: Bool) {
+        guard lockedOff.contains(name) != on else { return }
+        fix("menu.hidden", (on ? lockedOff + [name] : lockedOff.filter { $0 != name }).asOption)
+    }
+
+    /// What's always done with sensitive photos: "blur", "hide", or nothing.
+    var sensitive: String {
+        get { allFixed["photos.sensitive"]?.text ?? "" }
+        set { if newValue != sensitive { fix("photos.sensitive", newValue.isEmpty ? .nothing : .text(newValue)) } }
+    }
+
+    private func fix(_ key: String, _ value: PrefValue) {
+        var all = allFixed
+        all[key] = value
+        unsentFixed = all
+        send()
+    }
+
+    // ---------------------------------------------------------------- on their way to the NAS
+
+    private func send() {
+        guard sending == nil else { return }
+        sending = Task {
+            // A moment, as on the web: a few taps in a row go together
+            try? await Task.sleep(for: .milliseconds(200))
+            await deliver()
+            sending = nil
+        }
+    }
+
+    private func deliver() async {
+        while !unsent.isEmpty || unsentFixed != nil {
+            let going = unsent, fixing = unsentFixed
+            var isThere = false
+            let wrong = await ask { client in
+                if !going.isEmpty {
+                    let reply = try await client.change(options: going, of: self.account.id)
+                    // One that was changed again meanwhile is still to go
+                    self.unsent = self.unsent.filter { going[$0.key] != $0.value }
+                    self.take(reply)
+                }
+                if let fixing {
+                    let reply = try await client.fix(options: fixing, for: self.account.id)
+                    if self.unsentFixed == fixing { self.unsentFixed = nil }
+                    self.take(reply)
+                }
+                isThere = true
+            }
+            if isThere { continue }
+            (unsent, unsentFixed) = ([:], nil)
+            // No words: the sign-in they were changed with is over
+            guard let wrong else { return }
+            session.optionTrouble = "\(account.name)'s options weren't changed. \(Self.named(wrong, among: going.keys))"
+            // It may have been taken all the same, if it was the answer that got lost: the NAS knows
+            _ = await ask { self.take(try await $0.options(of: self.account.id)) }
+        }
+    }
+
+    /// "menu.start: a few words" with the option by the name it has on its page.
+    nonisolated static func named(_ words: String, among keys: some Sequence<String>) -> String {
+        guard let key = keys.first(where: { words.hasPrefix($0 + ": ") }) else { return words }
+        return "“\(Options.label(key))” has to be " + words.dropFirst(key.count + 2)
+    }
+
+    private func take(_ reply: OptionsReply) { (said, fixed) = (reply.prefs, reply.locked ?? [:]) }
+
+    /// Asks the NAS, with the sign-in these came with and with no other. It can have moved to another
+    /// address since: then it's the same sign-in still.
+    private func ask(_ work: (OneNASClient) async throws -> Void) async -> String? {
+        await session.attempt { client in
+            guard client === self.client || client.token == self.client.token else { throw CancellationError() }
+            try await work(client)
+        }
+    }
+}
+
+/// Another account's menu and options, for the owner: on the web "Options for Ann".
+struct AccountOptionsView: View {
+    var account: Account
+    @Environment(Session.self) private var session
+    @State private var options: Loaded<AccountOptions> = .waiting
+
+    var body: some View {
+        LoadedView(state: options, retry: load, showsWayOut: false, catchesUp: false) { theirs in
+            CardForm {
+                SettingsIntro(text: "You're changing \(account.name)'s menu and options. They can change them too, except what you lock.")
+                Section {
+                    PageLink { MenuOptionsView(others: theirs) } label: {
+                        let off = theirs.lockedOff.count
+                        SettingsLabel(title: "Menu", icon: Page.menu.icon,
+                                      detail: off == 0 ? nil : "\(Upkeep.count(off, "page", "pages")) locked off")
+                    }
+                    .accessibilityIdentifier("accountMenu")
+                }
+                Section {
+                    Sensitive(options: theirs)
+                } header: {
+                    Text("Sensitive photos, locked for \(account.name)")
+                } footer: {
+                    Text("Photos and videos with nudity or sexual content, as the AI found them or you marked them.")
+                }
+                Section("Page options") {
+                    // A page that's locked off still has its options, for when it's back
+                    ForEach(Options.sections.filter { $0.isForAPage && $0.isOffered(by: theirs.config?.unlocked) }) { section in
+                        PageLink { OptionsPage(section: section, others: theirs) } label: { SettingsLabel(title: section.title, icon: section.icon) }
+                            .accessibilityIdentifier("accountOptions-\(section.id)")
+                    }
+                }
+            }
+        }
+        .navigationTitle("Menu & options")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    /// What the owner fixed about sensitive photos.
+    private struct Sensitive: View {
+        @Bindable var options: AccountOptions
+
+        /// The web's words.
+        private static let choices = [Options.Choice("", "Not locked: they choose"), Options.Choice("blur", "Always blurred"),
+                                      Options.Choice("hide", "Always hidden (enforced by OneNAS)")]
+
+        var body: some View {
+            ChoiceMenu(name: "Sensitive photos", now: Self.choices.first { $0.value == options.sensitive }?.words ?? options.sensitive) {
+                Picker("Sensitive photos", selection: $options.sensitive) {
+                    ForEach(Self.choices) { Text($0.words).tag($0.value) }
+                }
+            }
+            .accessibilityIdentifier("accountSensitive")
+        }
+    }
+
+    /// Once: on the way back from one of its pages what's chosen may still be on its way.
+    private func load() async {
+        guard options.value == nil else { return }
+        await session.load($options) { client in
+            AccountOptions(try await client.options(of: account.id), of: account, session: session, client: client)
+        }
+    }
+}
+
+extension ServerConfig {
+    /// The same without what the owner fixed.
+    var unlocked: ServerConfig {
+        var config = self
+        config.uiLocked = nil
+        return config
+    }
+}

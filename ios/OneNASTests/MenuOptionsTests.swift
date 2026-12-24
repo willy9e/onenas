@@ -1,0 +1,371 @@
+import XCTest
+@testable import OneNAS
+
+/// How an account has its menu, by the web app's own rule for it, and another account's options in the
+/// owner's hands.
+@MainActor
+final class MenuOptionsTests: XCTestCase {
+    private static let owner = #""role": "owner", "owner": true"#
+    private static let withAddons = #", "addons": [{"id": "ai", "name": "AI"}, {"id": "rentals", "name": "Rentals"}]"#
+
+    private func config(_ me: String, _ more: String = "") throws -> ServerConfig {
+        try OneNASClient.decode(Data(#"{"version": "1", "me": {"name": "Sam", \#(me)}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": []\#(more)}"#.utf8))
+    }
+
+    private func items(_ config: ServerConfig) -> [MenuItem] { MenuItem.all(for: config, added: WebPages.entries(on: config)) }
+    private func names(_ parts: [MenuPlan.Part]) -> [[String]] { parts.map { $0.items.map(\.name) } }
+
+    /// A menu of a few pages, for moving them about: Browse; Photos, Map; Coming up, Review; Analytics, Status.
+    private let few = [Page.files, .photos, .map, .due, .review, .analytics, .status].map(MenuItem.page)
+
+    // ---------------------------------------------------------------- the order and the headings
+
+    func testTheMenuAsItComes() throws {
+        let parts = MenuPlan().parts(items(try config(Self.owner, Self.withAddons)))
+        XCTAssertEqual(parts.map(\.group), [.main, .library, .organize, .system])
+        XCTAssertEqual(names(parts), [
+            ["ask", "browse"],
+            ["photos", "map", "people", "albums", "shared", "offline", "music", "library"],
+            ["deadlines", "ai", "properties", "bank", "review", "dupes", "similar", "cleanup", "rules", "automations", "history", "trash"],
+            ["analytics", "status", "pools", "tasks", "apps", "changes", "import", "addons"],
+        ])
+    }
+
+    /// Those that were placed first, then the rest as they usually come. A page that only this app has
+    /// stays behind its neighbor, wherever that went.
+    func testTheOrderIsTheAccounts() throws {
+        let all = items(try config(Self.owner, Self.withAddons))
+        var plan = MenuPlan(order: ["trash", "gone", "status", "bank", "photos", "trash"], headings: false)
+        XCTAssertEqual(names(plan.parts(all)), [["trash", "status", "pools", "bank", "photos", "ask", "browse", "map", "people", "albums", "shared", "offline",
+                                                 "music", "library", "deadlines", "ai", "properties", "review", "dupes", "similar", "cleanup", "rules",
+                                                 "automations", "history", "analytics", "tasks", "apps", "changes", "import", "addons"]])
+        // Under headings it's the order under each
+        plan.headings = true
+        XCTAssertEqual(names(plan.parts(all)).last, ["status", "pools", "analytics", "tasks", "apps", "changes", "import", "addons"])
+        // And one that was placed itself isn't behind its neighbor any more
+        plan.order = ["pools", "status"]
+        XCTAssertEqual(names(plan.parts(all)).last?.prefix(3), ["pools", "status", "analytics"])
+    }
+
+    func testAPageIsUnderTheHeadingItWasPutUnder() throws {
+        let all = items(try config(Self.owner, Self.withAddons))
+        // A heading nobody knows is as if it hadn't been moved
+        var plan = MenuPlan(groupOf: ["map": "Main", "photos": "Attic", "bank": "System"])
+        XCTAssertEqual(names(plan.parts(all))[0], ["ask", "browse", "map"])
+        XCTAssertEqual(names(plan.parts(all))[1].first, "photos")
+        XCTAssertEqual(names(plan.parts(all))[3].first, "bank")
+        // The add-ons' pages together: those that weren't put anywhere
+        plan.addonsApart = true
+        XCTAssertEqual(plan.parts(all).last?.group, .addons)
+        XCTAssertEqual(names(plan.parts(all)).last, ["ai", "properties"])
+        // Without the others' headings they still have their own, all of them, at the end
+        plan.headings = false
+        XCTAssertEqual(plan.parts(all).map(\.group), [nil, .addons])
+        XCTAssertEqual(names(plan.parts(all)).last, ["ai", "properties", "bank"])
+        XCTAssertEqual(plan.parts(few).map(\.group), [nil], "No add-ons, no heading")
+    }
+
+    // ---------------------------------------------------------------- moving a page
+
+    /// The rows of `few`: 0 Main, 1 Browse, 2 Library, 3 Photos, 4 Map, 5 Organize, 6 Coming up, 7 Review,
+    /// 8 System, 9 Analytics, 10 Status, 11 Add-ons, 12 nothing there.
+    func testMovingAPageUnderItsHeading() {
+        let plan = MenuPlan(), rows = plan.rows(few)
+        XCTAssertEqual(rows.count, 13)
+        XCTAssertEqual(rows.last, .nothing(.addons))
+        let moved = plan.moving(4, to: 3, in: rows)
+        XCTAssertEqual(names(moved.parts(few))[1], ["map", "photos"])
+        XCTAssertEqual(moved.groupOf, [:])
+        XCTAssertEqual(Array(moved.changes(from: plan).keys), ["menu.order"])
+        // Back where it was, the order is the usual one again
+        XCTAssertEqual(moved.moving(3, to: 5, in: moved.rows(few)), plan)
+    }
+
+    func testMovingAPageUnderAnotherHeading() {
+        let plan = MenuPlan(), rows = plan.rows(few)
+        // Review, between Photos and Map
+        let moved = plan.moving(7, to: 4, in: rows)
+        XCTAssertEqual(names(moved.parts(few))[1], ["photos", "review", "map"])
+        XCTAssertEqual(moved.groupOf, ["review": "Library"])
+        XCTAssertEqual(Set(moved.changes(from: plan).keys), ["menu.order", "menu.group_of"])
+        XCTAssertEqual(moved.changes(from: plan)["menu.group_of"], .named(["review": .text("Library")]))
+        XCTAssertEqual(moved.place(of: .page(.review), among: few), "under Library, 2 of 3")
+        // Under one that has nothing yet
+        let apart = plan.moving(10, to: 13, in: rows)
+        XCTAssertEqual(apart.groupOf, ["status": "Add-ons"])
+        XCTAssertEqual(apart.order, [])
+        XCTAssertEqual(apart.parts(few).last, MenuPlan.Part(group: .addons, items: [.page(.status)]))
+        // And home again
+        XCTAssertEqual(apart.moving(apart.rows(few).count - 1, to: 10, in: apart.rows(few)), plan)
+    }
+
+    func testAPageLetGoWhereItWasIsNoChange() {
+        let plan = MenuPlan(order: ["status"], groupOf: ["map": "Library"]), rows = plan.rows(few)
+        // Above the first heading is under it all the same; a heading itself doesn't move
+        for (from, to) in [(1, 0), (1, 1), (1, 2), (4, 4), (4, 5), (0, 5), (12, 1), (99, 0)] {
+            XCTAssertEqual(plan.moving(from, to: to, in: rows), plan, "\(from) to \(to)")
+        }
+        XCTAssertEqual(plan.changes(from: plan), [:])
+    }
+
+    /// The pages an account hasn't got, or that are off for now, keep the places they were given.
+    func testMovingLeavesWhatIsntListedWhereItIs() {
+        let plan = MenuPlan(order: ["map", "trips", "photos", "trash"], headings: false)
+        let moved = plan.moving(1, to: 0, in: plan.rows(few))
+        XCTAssertEqual(Array(moved.order.prefix(4)), ["photos", "map", "trips", "trash"])
+    }
+
+    func testTheAddonsPagesStayTogetherInAPlainList() throws {
+        let all = few + WebPages.entries(on: try config(Self.owner, Self.withAddons)).map(MenuItem.addon)
+        let plan = MenuPlan(headings: false, addonsApart: true), rows = plan.rows(all)
+        XCTAssertEqual(rows.firstIndex(of: .heading(.addons)), few.count)
+        // Dragged past the heading, a page stops before it, and an add-on's page behind it
+        XCTAssertEqual(names(plan.moving(0, to: rows.count, in: rows).parts(all)), [["photos", "map", "deadlines", "review", "analytics", "status", "browse"], ["ai", "properties", "bank"]])
+        XCTAssertEqual(names(plan.moving(rows.count - 1, to: 0, in: rows).parts(all)).last, ["bank", "ai", "properties"])
+    }
+
+    func testBackToTheUsualMenu() {
+        // The web app's own list: what's hidden, moved and merged, and neither the counts nor the tabs
+        XCTAssertEqual(MenuPlan.usualMenu, [
+            "menu.order": .list([]), "menu.hidden": .list([]), "menu.group_of": .named([:]), "menu.groups": .flag(true), "menu.collapsed": .list([]),
+            "menu.merge_files": .flag(true), "menu.merge_photos": .flag(true), "menu.merge_cleanup": .flag(true), "menu.merge_history": .flag(true),
+            "menu.merge_system": .flag(true), "menu.merge_review": .flag(true), "addons.group": .flag(false),
+        ])
+        XCTAssertEqual(MenuPlan().showing("map", false), ["map"])
+        XCTAssertEqual(MenuPlan(hidden: ["map", "photos"]).showing("map", true), ["photos"])
+    }
+
+    // ---------------------------------------------------------------- the web app's own menu
+
+    func testWhatTheWebAppsMenuHasForEachKindOfAccount() throws {
+        func there(_ me: String, _ more: String = Self.withAddons) throws -> [String] {
+            let config = try config(me, more)
+            return WebMenu.items(for: config, added: WebPages.entries(on: config)).map(\.value)
+        }
+        XCTAssertEqual(try there(Self.owner), ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library",
+                                               "deadlines", "ai", "properties", "bank", "review", "dupes", "similar", "rules", "automations", "history", "trash",
+                                               "analytics", "status", "tasks", "apps", "addons"])
+        let viewer = ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines"]
+        XCTAssertEqual(try there(#""role": "viewer", "owner": false"#), viewer)
+        XCTAssertEqual(Set(try there(#""role": "editor", "owner": false"#)), Set(viewer + ["scan", "review", "dupes", "similar", "history", "trash"]))
+        XCTAssertEqual(try there(#""role": "editor", "owner": false, "folders": ["Kids"]"#), ["search", "browse", "albums", "shared", "offline", "library"])
+        // Videos are in with the photos, Ask needs its add-on, and Music can be taken out
+        let less = try there(Self.owner, #", "addons": [], "media_tabs": "together", "music_menu": false"#)
+        for gone in ["videos", "ask", "music"] { XCTAssertFalse(less.contains(gone), gone) }
+        for merge in WebMenu.merges { XCTAssertNotNil(Options.usual[merge.key], merge.key) }
+    }
+
+    /// The NAS wants four different ones.
+    func testATabOfTheWebAppsThatsThereAlreadyChangesPlaces() {
+        let now = ["search", "ask", "browse", "review"]
+        XCTAssertEqual(WebMenu.tabs(now, with: "photos", at: 1), ["search", "photos", "browse", "review"])
+        XCTAssertEqual(WebMenu.tabs(now, with: "review", at: 0), ["review", "ask", "browse", "search"])
+        XCTAssertEqual(WebMenu.tabs(now, with: "ask", at: 1), now)
+        XCTAssertEqual(WebMenu.tabs(now, with: "ask", at: 9), now)
+        XCTAssertEqual(WebMenu.title(named: "browse"), "Browse")
+        XCTAssertEqual(WebMenu.title(named: "deadlines"), "Coming up")
+        XCTAssertEqual(WebMenu.title(named: "home"), "Home")
+    }
+
+    // ---------------------------------------------------------------- what the owner locked off
+
+    func testAPageTheOwnerLockedOffIsNowhere() throws {
+        let mine = try config(#""role": "editor", "owner": false"#, #", "ui": {"menu.hidden": ["map", "trash"]}, "ui_locked": {"menu.hidden": ["trash"]}"#)
+        XCTAssertTrue(mine.isLockedOff("trash"))
+        XCTAssertFalse(mine.isLockedOff("map"), "That one the account hid itself")
+        XCTAssertFalse(Page.trash.isOffered(by: mine))
+        XCTAssertTrue(Page.map.isOffered(by: mine))
+        XCTAssertEqual(ShortcutsView.missing(.trash, mine), "Off, set by the owner")
+        XCTAssertNil(ShortcutsView.missing(.map, mine))
+        XCTAssertTrue(items(mine).contains(.page(.trash)), "The menu's options still say so")
+        XCTAssertTrue(Page.trash.isOffered(by: mine.unlocked))
+        guard case .options("menu") = Route.link("#/settings/menu", title: "") else { return XCTFail("The menu's options are a page of this app") }
+    }
+
+    // ---------------------------------------------------------------- the counts and the saved searches
+
+    func testTheCountsAreAsTheAccountWantsThem() throws {
+        let stats: Stats = try OneNASClient.decode(Data(#"{"totals": {"n": 1, "bytes": 1}, "kinds": [], "pending": 4, "due_counts": {"week": 1, "month": 3, "overdue": 0}, "errors": []}"#.utf8))
+        XCTAssertEqual(MenuView.count(.review, stats, nil), 4)
+        XCTAssertEqual(MenuView.count(.review, stats, ["menu.badge_review": .flag(false)]), 0)
+        XCTAssertEqual(MenuView.count(.review, stats, ["menu.badge_review_min": .number(5)]), 0)
+        XCTAssertEqual(MenuView.count(.review, stats, ["menu.badge_review_min": .number(4)]), 4)
+        XCTAssertEqual(MenuView.count(.due, stats, nil), 3)
+        XCTAssertEqual(MenuView.count(.due, stats, ["menu.badge_due": .text("week")]), 1)
+        XCTAssertEqual(MenuView.count(.due, stats, ["menu.badge_due": .text("off")]), 0)
+        XCTAssertEqual(MenuView.count(.trash, stats, nil), 0)
+        XCTAssertEqual(MenuView.count(.review, nil, nil), 0)
+    }
+
+    func testASavedSearchOpensAsItWasSaved() throws {
+        let saved: [MenuSearch] = try OneNASClient.decode(Data("""
+            [{"id": 1, "name": "Bills", "params": {"q": "water bill", "doc_type": "bill", "tag": "home,2024", "sort": "oldest"}, "watch": true, "watch_last_id": 9},
+             {"id": 2, "name": "Photos", "params": {"kind": "image", "folder": "Trips/Rome", "person": "7"}},
+             {"id": 3, "name": "Old", "params": {"q": "R&D 50%", "date_from": "2020-01-01"}},
+             {"id": 4, "name": "Two kinds", "params": {"kind": "pdf,image", "q": "tax"}}]
+            """.utf8))
+        let bills = try XCTUnwrap(saved[0].query())
+        XCTAssertEqual(bills.text, "water bill")
+        XCTAssertEqual(bills.docType, "bill")
+        XCTAssertEqual(bills.tags, ["home", "2024"])
+        XCTAssertEqual(bills.sort, .oldest)
+        XCTAssertEqual(saved[0].watch, true)
+        // With no words there's nothing to match best
+        let photos = try XCTUnwrap(saved[1].query())
+        XCTAssertEqual([photos.kind, photos.folder], ["image", "Trips/Rome"])
+        XCTAssertEqual(photos.person, 7)
+        XCTAssertEqual(photos.sort, .newest)
+        XCTAssertEqual(saved[1].query(sort: .name)?.sort, .name, "The account's own choice")
+        // What the Search page here can't be narrowed by opens as the web app has it
+        XCTAssertNil(saved[2].query())
+        XCTAssertEqual(saved[2].webRoute, "search?date_from=2020-01-01&q=R%26D 50%25")
+        XCTAssertNil(saved[3].query())
+        XCTAssertEqual(saved[3].webRoute, "search?kind=pdf,image&q=tax")
+    }
+
+    func testTheBellSaysWhatComesOfIt() {
+        XCTAssertEqual(MenuView.words(for: "Bills", on: false, sends: true, owner: true), "Alerts off for this search")
+        XCTAssertEqual(MenuView.words(for: "Bills", on: true, sends: true, owner: false), "You'll get an alert when something new matches “Bills”")
+        XCTAssertTrue(MenuView.words(for: "Bills", on: true, sends: false, owner: true).hasSuffix("Turn on Alerts to get it"))
+        XCTAssertTrue(MenuView.words(for: "Bills", on: true, sends: false, owner: false).contains("this NAS's owner"))
+    }
+
+    // ---------------------------------------------------------------- another account's options
+
+    /// A NAS that keeps Ann's options for the owner, can be told to refuse one, and can go quiet.
+    private struct Desk: Sendable {
+        var prefs: [String: PrefValue] = ["photos.group": .text("month"), "menu.hidden": .list([.text("map")]), "photos.sensitive": .text("show")]
+        var locked: [String: PrefValue] = [:]
+        var refuses: Set<String> = []
+        var isThere = true
+        /// What each change held, in the order they came.
+        var changes: [[String: [String: PrefValue]]] = []
+    }
+
+    private final class Told: URLProtocol {
+        static let desk = Locked(Desk())
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            guard let url = request.url, Self.desk.value.isThere else {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+                return
+            }
+            let (status, body) = answer(url)
+            let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        private func answer(_ url: URL) -> (Int, String) {
+            func text(_ v: some Encodable) -> String { String(decoding: (try? JSONEncoder().encode(v)) ?? Data(), as: UTF8.self) }
+            switch (request.httpMethod ?? "GET", url.path) {
+            case (_, "/api/health"): return (200, #"{"ok": true, "version": "0.23.4"}"#)
+            case ("GET", "/api/config"):
+                return (200, #"{"version": "0.23.4", "me": {"name": "Sam", "role": "owner", "owner": true}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": [], "ui": {"photos.group": "day"}}"#)
+            case ("PUT", "/api/accounts/7/prefs"):
+                let sent = (try? JSONDecoder().decode([String: [String: PrefValue]].self, from: sentData())) ?? [:]
+                Self.desk.value.changes.append(sent)
+                if let bad = (sent["prefs"] ?? [:]).keys.sorted().first(where: Self.desk.value.refuses.contains) { return (400, #"{"detail": "\#(bad): something else"}"#) }
+                Self.desk.value.prefs.merge(sent["prefs"] ?? [:]) { $1 }
+                // As the NAS does it: all that's fixed is what came, less what's empty
+                if let locked = sent["locked"] { Self.desk.value.locked = locked.filter { $0.value != .nothing && $0.value != .list([]) } }
+            default: break
+            }
+            return (200, #"{"prefs": \#(text(Self.desk.value.prefs)), "defaults": \#(text(Options.usual)), "locked": \#(text(Self.desk.value.locked)), "name": "Ann"}"#)
+        }
+
+        private func sentData() -> Data {
+            if let body = request.httpBody { return body }
+            guard let stream = request.httpBodyStream else { return Data() }
+            stream.open()
+            var data = Data(), room = [UInt8](repeating: 0, count: 4096)
+            while case let n = stream.read(&room, maxLength: room.count), n > 0 { data.append(room, count: n) }
+            return data
+        }
+    }
+
+    /// The owner, with Ann's options before them.
+    private func ann() async throws -> (AccountOptions, Session) {
+        Told.desk.value = Desk()
+        let store = try XCTUnwrap(UserDefaults(suiteName: "menu-options-tests"))
+        store.removePersistentDomain(forName: "menu-options-tests")
+        let setup = OneNASClient.configuration()
+        setup.protocolClasses = [Told.self]
+        let client = OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
+        let session = Session(signedInTo: client, defaults: store)
+        await session.refreshConfig()
+        let account = Account(id: 7, name: "Ann", role: "viewer")
+        return (AccountOptions(try await client.options(of: 7), of: account, session: session, client: client), session)
+    }
+
+    private func until(_ what: String, _ isSo: () -> Bool) async {
+        for _ in 0..<100 where !isSo() { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(isSo(), what)
+    }
+
+    func testTheOwnerChangesAnothersOptions() async throws {
+        let (ann, session) = try await ann()
+        XCTAssertEqual(ann.option("photos.group"), "month")
+        ann.choose("photos.group", "year")
+        ann.choose("search.limit", 100)
+        XCTAssertEqual(ann.option("photos.group"), "year", "At once")
+        XCTAssertEqual(ann.config?.option("photos.group")?.text, "year")
+        await until("it's on the NAS") { !Told.desk.value.changes.isEmpty }
+        XCTAssertEqual(Told.desk.value.changes, [["prefs": ["photos.group": .text("year"), "search.limit": .number(100)]]], "Two taps in a row go together")
+        XCTAssertEqual(session.option("photos.group"), "day", "The owner's own are the owner's own")
+        // The pages are those Ann gets
+        let theirs = try XCTUnwrap(ann.config)
+        XCTAssertFalse(Page.review.isOffered(by: theirs))
+        XCTAssertTrue(Page.photos.isOffered(by: theirs))
+        let failed = await ann.reset(section: "photos")
+        XCTAssertNil(failed)
+        XCTAssertEqual(ann.option("photos.group"), Options.usual["photos.group"]?.text)
+        XCTAssertEqual(ann.option("search.limit"), 100, "Another section's")
+    }
+
+    /// The NAS lets go of what it isn't sent, so all that's fixed goes each time.
+    func testWhatsLockedIsSentWhole() async throws {
+        let (ann, session) = try await ann()
+        ann.lock("music", true)
+        XCTAssertEqual(ann.lockedOff, ["music"])
+        XCTAssertFalse(Page.music.isOffered(by: ann.config))
+        XCTAssertEqual(ann.option("menu.hidden"), ["map"], "Ann's own choice is as it was")
+        await until("it's on the NAS") { Told.desk.value.locked["menu.hidden"]?.words == ["music"] }
+        ann.sensitive = "hide"
+        XCTAssertTrue(ann.isFixed("photos.sensitive"))
+        XCTAssertEqual(ann.option("photos.sensitive"), "hide")
+        await until("both are fixed") { Told.desk.value.locked == ["menu.hidden": .list([.text("music")]), "photos.sensitive": .text("hide")] }
+        ann.lock("music", false)
+        await until("one is") { Told.desk.value.locked == ["photos.sensitive": .text("hide")] }
+        ann.sensitive = ""
+        await until("none is") { Told.desk.value.locked.isEmpty }
+        XCTAssertEqual(ann.option("photos.sensitive"), "show", "What Ann chose")
+        XCTAssertNil(session.optionTrouble)
+    }
+
+    func testWhatTheNASWontHaveIsPutBackAndSaid() async throws {
+        let (ann, session) = try await ann()
+        Told.desk.value.refuses = ["menu.start"]
+        ann.choose("menu.start", "attic")
+        await until("it's said") { session.optionTrouble != nil }
+        XCTAssertEqual(session.optionTrouble, "Ann's options weren't changed. “Open OneNAS on” has to be something else")
+        XCTAssertEqual(ann.option("menu.start"), "home")
+        // Nor does a change wait here for a NAS that isn't there
+        session.optionTrouble = nil
+        Told.desk.value.isThere = false
+        ann.lock("music", true)
+        await until("it's said") { session.optionTrouble != nil }
+        XCTAssertEqual(ann.lockedOff, [])
+        XCTAssertFalse(session.hasUnsentOptions)
+    }
+
+    func testARefusalIsSaidByTheOptionsName() {
+        XCTAssertEqual(AccountOptions.named("menu.start: one of home, search", among: ["home.recent", "menu.start"]), "“Open OneNAS on” has to be one of home, search")
+        XCTAssertEqual(AccountOptions.named("Choose 4 tabs for the phone's tab bar", among: ["menu.tabs"]), "Choose 4 tabs for the phone's tab bar")
+    }
+}

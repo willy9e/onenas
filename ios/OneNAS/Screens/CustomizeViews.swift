@@ -146,6 +146,7 @@ struct ShortcutsView: View {
     /// Why this NAS or this account doesn't have a page that was chosen. Nil when it does.
     nonisolated static func missing(_ page: Page, _ config: ServerConfig?) -> String? {
         if !page.isOpen(to: config?.me) { return "Not for this account" }
+        if page.isLockedOff(by: config) { return "Off, set by the owner" }
         return page.isThere(on: config) ? nil : page == .ask ? "Needs the AI add-on" : "Not in this NAS's menu"
     }
 }

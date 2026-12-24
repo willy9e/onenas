@@ -8,8 +8,7 @@ struct OptionsView: View {
         CardForm {
             SettingsIntro(text: "How you like each page. These are your account's: the web app and your other devices go by them too.")
             Section {
-                // What holds everywhere has a row of its own in Settings
-                ForEach(Options.sections.filter { $0.id != "ui" && $0.isOffered(by: session.config) }) { section in
+                ForEach(Options.sections.filter { $0.isForAPage && $0.isOffered(by: session.config) }) { section in
                     NavigationLink(value: Route.options(section.id)) { SettingsLabel(title: section.title, icon: section.icon) }
                         .accessibilityIdentifier("options-\(section.id)")
                 }
@@ -23,27 +22,29 @@ struct OptionsView: View {
 struct OptionsPage: View {
     var section: Options.Section
     /// Whose they are, when they're somebody else's and the owner is changing them.
-    var others: (any OptionsKeeper)?
+    var others: AccountOptions?
     @Environment(Session.self) private var session
     @FocusState private var typing: String?
     @State private var problem: String?
     @State private var said: Said?
 
-    private var keeper: any OptionsKeeper { others ?? session }
+    private var keeper: any OptionsKeeper { if let others { others } else { session } }
     private var fields: [Options.Field] {
-        // Another account's are the owner's to change, whatever that account may do itself
-        section.fields.filter { !$0.isOwners || (session.config?.me.owner != false && others == nil) }
-            .filter { !$0.isEditors || session.canEdit }
+        let me = others?.me ?? session.config?.me
+        return section.fields.filter { !$0.isOwners || me?.owner != false }.filter { !$0.isEditors || me?.canEdit != false }
     }
 
     var body: some View {
+        // The menu is arranged in a list of its pages: that has a page of its own
+        if section.id == "menu" { MenuOptionsView(others: others) } else { form }
+    }
+
+    private var form: some View {
         let here = fields.filter { !$0.onlyWeb }, apart = fields.filter(\.onlyWeb)
         // The rows first: a list has its own name over it, where these have what they are
         let web = apart.filter { !$0.isList } + apart.filter(\.isList)
-        CardForm {
-            if others == nil, session.hasUnsentOptions, session.away {
-                Section { SoftNote(icon: "clock") { Text("Your OneNAS isn't answering. What you change holds here, and is sent when it's back.") } }
-            }
+        return CardForm {
+            OptionsNote(others: others)
             OptionRows(fields: here, keeper: keeper, typing: $typing)
             if !web.isEmpty { OptionRows(fields: web, title: "Only in the web app", keeper: keeper, typing: $typing) }
             Section {
@@ -57,17 +58,38 @@ struct OptionsPage: View {
                 .accessibilityIdentifier("optionsReset")
             }
         }
-        .scrollDismissesKeyboard(.interactively)
-        .toolbar {
-            // The number pad has no key that says it's done
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") { typing = nil }
-            }
-        }
+        .optionsTyping($typing)
         .navigationTitle(section.heading)
         .problem($problem)
         .said($said)
+    }
+}
+
+/// On top of a page of options: whose they are, when they're another account's, and that the NAS isn't
+/// there to be told of a change.
+struct OptionsNote: View {
+    var others: AccountOptions?
+    @Environment(Session.self) private var session
+
+    var body: some View {
+        if let others {
+            SettingsIntro(text: "You're changing \(others.account.name)'s options, not your own.")
+        } else if session.hasUnsentOptions, session.away {
+            Section { SoftNote(icon: "clock") { Text("Your OneNAS isn't answering. What you change holds here, and is sent when it's back.") } }
+        }
+    }
+}
+
+extension View {
+    /// For a page with options that are typed: the number pad has no key that says it's done.
+    func optionsTyping(_ typing: FocusState<String?>.Binding) -> some View {
+        scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { typing.wrappedValue = nil }
+                }
+            }
     }
 }
 
@@ -107,7 +129,9 @@ private struct OptionRow: View {
     @State private var choosing = false
 
     private var fixed: Bool { keeper.isFixed(field.key) }
-    private var small: String { [fixed ? "Set by the owner." : "", field.help].filter { !$0.isEmpty }.joined(separator: " ") }
+    private var small: String {
+        [fixed ? (keeper is AccountOptions ? "You locked this." : "Set by the owner.") : "", field.help].filter { !$0.isEmpty }.joined(separator: " ")
+    }
 
     var body: some View {
         Group {
@@ -149,18 +173,29 @@ private struct OptionRow: View {
         .accessibilityIdentifier("option-\(field.key)")
     }
 
-    /// The option's name over it and its small print under it, as the NAS's own settings have theirs.
-    private func named(@ViewBuilder _ control: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(field.label).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
-            control()
-            if !small.isEmpty { Text(small).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
-        }
-        .padding(.vertical, 2)
-    }
+    private func named(@ViewBuilder _ control: () -> some View) -> some View { NamedOption(name: field.label, small: small, control: control) }
 
     private func menu(_ now: String, @ViewBuilder _ choices: () -> some View) -> some View {
         ChoiceMenu(name: field.label, now: now, fixed: fixed, choices: choices)
+    }
+}
+
+/// An option's name over it and its small print under it, as the NAS's own settings have theirs. What's
+/// chosen says the name to VoiceOver itself.
+struct NamedOption<Control: View>: View {
+    var name: String
+    var small = ""
+    @ViewBuilder var control: Control
+
+    init(name: String, small: String = "", @ViewBuilder control: () -> Control) { (self.name, self.small, self.control) = (name, small, control()) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(name).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+            control
+            if !small.isEmpty { Text(small).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -303,6 +338,10 @@ extension Options.Field {
 }
 
 extension Options.Section {
+    /// One page's options, for the list of those. What holds everywhere and the Menu have a row of
+    /// their own in Settings.
+    var isForAPage: Bool { id != "ui" && id != "menu" }
+
     /// Whether this account has the page these are for. An account that isn't the owner's isn't
     /// offered the options of the owner's pages.
     @MainActor func isOffered(by config: ServerConfig?) -> Bool {

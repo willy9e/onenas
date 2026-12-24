@@ -674,6 +674,12 @@ struct AccountEditor: View {
             }
             if let account {
                 Section {
+                    PageLink { AccountOptionsView(account: account) } label: { SettingsLabel(title: "Menu & options", icon: "slider.horizontal.3") }
+                        .accessibilityIdentifier("accountOptions")
+                } footer: {
+                    Text("How \(account.name) has the menu and each page, and what you lock for them.")
+                }
+                Section {
                     Toggle(isOn: $off) { Text("Turned off (can't sign in)").foregroundStyle(Theme.ink) }
                 }
                 Section {

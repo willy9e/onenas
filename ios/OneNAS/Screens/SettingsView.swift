@@ -50,6 +50,8 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink(value: Route.options("menu")) { SettingsLabel(title: "Menu", icon: Page.menu.icon) }
+                    .accessibilityIdentifier("menuOptions")
                 PageLink { OptionsView() } label: { SettingsLabel(title: "Page options", icon: "slider.horizontal.3") }
                     .accessibilityIdentifier("pageOptions")
                 NavigationLink(value: Route.options("ui")) { SettingsLabel(title: "Spacing, dates and money", icon: "textformat") }
@@ -57,7 +59,7 @@ struct SettingsView: View {
             } header: {
                 Text("Your options")
             } footer: {
-                Text("How you like each page, kept with your account: the web app goes by them too.")
+                Text("How you like the menu and each page, kept with your account: the web app goes by them too.")
             }
 
             // Backing up adds files, which a look-only account can't. One that had it on before it was

@@ -9,18 +9,21 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    /// The web app's groups (Settings, Menu, "Group the menu"), and what's in each in its order.
+    /// The web app's groups (Settings, Menu, "Group the menu"), and what's in each in its order. An
+    /// account can move a page to another (`MenuPlan`).
     enum Group: String, CaseIterable, Identifiable, Sendable {
-        case main, library, organize, system
+        case main, library, organize, system, addons
 
         var id: String { rawValue }
 
+        /// Its name, on the page and in the account's options.
         var title: String {
             switch self {
             case .main: "Main"
             case .library: "Library"
             case .organize: "Organize"
             case .system: "System"
+            case .addons: "Add-ons"
             }
         }
 
@@ -30,6 +33,8 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
             case .library: [.photos, .map, .people, .albums, .shared, .offline, .music, .library]
             case .organize: [.due, .review, .dupes, .similar, .cleanup, .rules, .automations, .moves, .trash]
             case .system: [.analytics, .status, .pools, .tasks, .apps, .activity, .importing, .addons]
+            // For the pages the add-ons bring, which aren't pages of this app's
+            case .addons: []
             }
         }
     }
@@ -62,8 +67,11 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Whether the owner locked it off for this account.
+    func isLockedOff(by config: ServerConfig?) -> Bool { config?.isLockedOff(menuName) ?? false }
+
     /// Whether to offer it: the NAS has it, and this account gets it.
-    func isOffered(by config: ServerConfig?) -> Bool { isThere(on: config) && isOpen(to: config?.me) }
+    func isOffered(by config: ServerConfig?) -> Bool { isThere(on: config) && isOpen(to: config?.me) && !isLockedOff(by: config) }
 
     var title: String {
         switch self {

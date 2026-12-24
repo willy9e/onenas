@@ -4,8 +4,7 @@ import Foundation
 // addresses do: "#/settings/backups", "#/cleanup", "#/browse/Documents/Bills".
 
 extension Page {
-    /// The page's name in the web app's addresses, and in this account's options for its menu.
-    /// Nil for what is a page of its own only here.
+    /// The page's name in the web app's addresses. Nil for what is a page of its own only here.
     var webName: String? {
         switch self {
         case .files: "browse"
@@ -18,11 +17,9 @@ extension Page {
         }
     }
 
-    /// This account took the page out of its menu, in the web app's options.
-    func isHidden(by config: ServerConfig?) -> Bool {
-        guard let webName else { return false }
-        return config?.option("menu.hidden")?.words.contains(webName) ?? false
-    }
+    /// The page's name in the account's options for its menu: the web app's. One that's only here goes
+    /// by its own, which the web app passes over.
+    var menuName: String { webName ?? rawValue }
 }
 
 extension Route {
@@ -36,6 +33,8 @@ extension Route {
         // With more in it than the page's name ("search?q=…"), only the web app knows what it means
         if !address.contains("?") {
             if first == "settings", parts.count == 2, SettingPageView.has(parts[1]) { return .setting(parts[1]) }
+            // Not one of the NAS's settings: how the account has its own menu
+            if first == "settings", parts.count == 2, parts[1] == "menu" { return .options("menu") }
             if first == "browse", parts.count > 1 { return .folder(parts.dropFirst().joined(separator: "/")) }
             if first == "people", parts.count == 2, let person = Int(parts[1]) { return .person(person) }
             if parts.count == 1, let page = Page.allCases.first(where: { $0.webName == first }) { return page.route }
