@@ -5,6 +5,16 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Faster
+- A picture the AI finds no words in is finished there. It was asked a second question, what the file is,
+  with only the name to go on.
+
+### Fixed
+- PDFs that need a password were listed as files that couldn't be read. OneNAS now says so on Home and on the
+  file's page, and asks for the password: type it, and the file is read and filed like any other. The password
+  is used once and never saved. Or skip it: it stays filed by its name, and OneNAS doesn't ask again.
+  The ones already listed are sorted out by themselves.
+
 ## 0.23.13 - 2026-12-24
 
 ### Fixed

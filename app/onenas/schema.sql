@@ -681,3 +681,9 @@ CREATE TABLE IF NOT EXISTS log_lines (
     text  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS log_lines_proc_idx ON log_lines (proc, id DESC);
+
+-- 0.23.14: PDFs that need a password (pdf_password.py): 'ask', 'skip' or 'open'. NULL: it doesn't need one.
+ALTER TABLE items ADD COLUMN IF NOT EXISTS pdf_lock TEXT;
+CREATE INDEX IF NOT EXISTS items_pdf_lock_idx ON items (id) WHERE pdf_lock = 'ask';
+-- They were errors before ("Command '['pdftoppm', ..."): done once more
+UPDATE items SET status = 'extracted', error = NULL, tries = 0 WHERE status = 'error' AND error LIKE 'ai: Command%pdftoppm%';

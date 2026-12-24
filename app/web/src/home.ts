@@ -4,7 +4,8 @@ import type { Due, Integrity } from "./api-types";
 import type { Actions, Changes, DriveHealth, SearchResult, SuggestionGroups } from "./types";
 import { addonHome } from "./addons";
 import { holdHTML } from "./changes";
-import { api, esc, fmtBytes, icon } from "./dom";
+import { canManage } from "./browse";
+import { api, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
 import { renderNav, sidebarData } from "./router";
@@ -14,12 +15,20 @@ import { optsButton, pref } from "./prefs";
 /** A card on Home (add-ons use it for theirs) */
 export const homeCard = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
 
+/** PDFs that need a password: opening one asks for it */
+function lockedHTML(files: { id: number; name: string; path: string }[]) {
+  const n = files.length;
+  return n ? `<div class="card note"><div class="row"><span class="grow">${icon("lock")} <b>${n === 200 ? "200 or more" : n} PDF${n === 1 ? " needs" : "s need"} a password</b> <span class="muted small">Open one to type it, or skip ${n === 1 ? "it" : "them"} to leave ${n === 1 ? "it" : "them"} filed by name.</span></span><button class="sm" data-act="homeSkipLocked">Skip ${n === 1 ? "it" : "all"}</button></div>
+    <div class="hlist">${files.slice(0, 5).map(f => `<a href="javascript:void 0" data-act="open" data-id="${f.id}" title="${esc(f.path)}"><span class="grow">${esc(f.name)}</span></a>`).join("")}</div>${n > 5 ? `<div class="muted small">and ${n - 5} more</div>` : ""}</div>` : "";
+}
+
 export async function viewHome() {
   const hide = new Set(pref("home.hidden")), nRecent = pref("home.recent"), dueDays = pref("due.days");
   const [side, g, due, recent, addonCards, health] = await Promise.all([sidebarData(), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): Pick<SuggestionGroups, "total" | "groups"> => ({ total: 0, groups: [] })),
     api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []), nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
     hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden")), api<DriveHealth>("/api/drives").catch(() => null)]);
-  const ig = await api<Integrity>("/api/integrity").catch(() => null);
+  const [ig, lockedPdfs] = await Promise.all([api<Integrity>("/api/integrity").catch(() => null),
+    canManage() ? api<{ files: { id: number; name: string; path: string }[] }>("/api/locked-pdfs").then(r => r.files).catch(() => []) : Promise.resolve([])]);
   S.pending = g.total; renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
@@ -48,6 +57,7 @@ export async function viewHome() {
   const grid = order.filter(c => c !== "recent").map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
   view().innerHTML = `<div class="home">${pref("home.greeting") ? `<div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span><span class="right">${optsButton("home")}</span></div>` : `<div class="toolbar"><span class="right">${optsButton("home")}</span></div>`}
     ${S.cfg.move_waiting || S.cfg.hold ? holdHTML((await api<Changes>("/api/changes?days=1&limit=1").catch(() => null))?.hold ?? null) : ""}
+    ${lockedHTML(lockedPdfs)}
     <div class="hgrid">${grid}</div>${wide}
     ${pref("home.tip") && pref("ui.shortcuts") ? `<p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p>` : ""}</div>`;
   (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
@@ -55,5 +65,6 @@ export async function viewHome() {
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  homeSkipLocked: () => guard(async () => { const r = await api<{ skipped: number }>("/api/locked-pdfs/skip", { method: "POST" }); toast(`Skipped ${r.skipped}: they stay filed by name`); await viewHome(); }),
   homeGroup: el => { S.rv = { ...S.rv, by: "to", key: el.dataset.k ?? null, tab: "queue" }; },
 } satisfies Actions;

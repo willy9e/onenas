@@ -131,14 +131,14 @@ def test_only_one_thread_is_inside_pdfium(tmp_path):
 
 
 def test_nothing_else_uses_pdfium():
-    """The lock covers the two places that call pypdfium2. A third has to take thumbs.pdfium_lock too,
+    """The lock covers the three places that call pypdfium2. A fourth has to take thumbs.pdfium_lock too,
     and then be added here."""
     users = []
     for folder, _, files in os.walk(ROOT):
         if os.path.relpath(folder, ROOT).split(os.sep)[0] not in ("app", "addons"):
             continue
         users += [f for f in files if f.endswith(".py") and "pypdfium2" in open(os.path.join(folder, f), encoding="utf-8").read()]
-    assert sorted(users) == ["pdf_tools.py", "thumbs.py"], users
+    assert sorted(users) == ["pdf_password.py", "pdf_tools.py", "thumbs.py"], users
 
 
 if __name__ == "__main__":

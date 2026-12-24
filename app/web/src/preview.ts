@@ -38,10 +38,11 @@ export async function openPreview(id: number) {
         <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</button>` : ""}<button data-act="albumAddOne" data-id="${it.id}">${icon("album")} Add to album</button><button data-act="keepOffline" data-id="${it.id}" data-name="${esc(it.name)}">${icon("offline")} Keep offline</button>${addonDrawer(it)}
         ${it.kind === "video" && ![".mp4", ".mov", ".m4v", ".webm"].includes(ext) ? `<button data-act="pvPlay" data-id="${it.id}" data-n="${esc(it.title || it.name)}">${icon("play")} Play</button>` : ""}
         ${it.kind === "pdf" && canManage() ? `<button data-act="pdOpen" data-id="${it.id}" title="Reorder, remove or turn pages, sign, type, black out">${icon("pen")} Edit pages</button><span id="pvform" hidden></span>` : ""}
-        ${(it.kind === "pdf" || it.kind === "image") ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
+        ${(it.kind === "pdf" || it.kind === "image") && !it.pdf_lock ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
         ${(it.ext || "").toLowerCase() === ".pdf" && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">Make searchable</button>` : ""}
       </div>
       ${it.kind === "image" ? `<div id="pvfaces" data-item="${it.id}"></div>` : ""}
+      ${pdfLockHTML(it)}
       ${it.ocr_state === "queued" ? `<div class="note small">Making this a searchable PDF… (a minute or two)</div>` : ""}
       ${it.ocr_state === "failed" ? `<div class="note small err">Couldn't make it searchable: ${esc(it.ocr_error || "")}</div>` : ""}
       ${it.conversion ? `<div class="note small">Searchable PDF made by OneNAS. The original is kept in <code>${esc(it.conversion.original)}</code>. <button class="sm" data-act="restoreOrig" data-id="${it.conversion.id}">Restore original</button></div>` : ""}
@@ -79,10 +80,33 @@ export async function openPreview(id: number) {
   if (fw) facesInPhoto(it.id).then(h => { if (h && fw.isConnected) fw.innerHTML = h; });
   $("#pvcat").onchange = e => saveItem({ category: tgt(e).value });
   $$<HTMLInputElement>("[data-d]", pv).forEach(el => el.onchange = () => saveItem({ [el.dataset.d ?? ""]: el.value.trim() }));
+  const lk = $maybe<HTMLFormElement>("#pvlock"); if (lk) lk.onsubmit = e => { e.preventDefault(); void openLocked(it.id); };
   const sum = $("#pvsum"); if (sum) sum.onchange = e => saveItem({ summary: tgt(e).value });
   $("#pvtag").onkeydown = e => {
     const v = tgt(e).value.trim(); if (e.key === "Enter" && v) { e.preventDefault(); saveItem({ tags: [...(S.current?.tags || []), v] }, true); }
   };
+}
+
+/** A PDF that needs a password: ask for it, or say what was decided */
+function pdfLockHTML(it: Item) {
+  if (it.pdf_lock === "open") return `<div class="note small">${icon("lock")} This PDF has a password. OneNAS read it with the one you typed, which wasn't saved.</div>`;
+  if (!it.pdf_lock) return "";
+  if (!canManage()) return `<div class="note small">${icon("lock")} This PDF needs a password, so it's filed by its name.</div>`;
+  return `<form class="note small" id="pvlock"><div>${icon("lock")} <b>This PDF needs a password.</b> ${it.pdf_lock === "skip" ? "You skipped it, so it's filed by its name. You can still type the password." : "Type it to have the file read and filed, or skip it to leave it filed by its name."}</div>
+    <div class="row" style="margin-top:8px"><input id="pvlockpw" type="password" autocomplete="off" maxlength="1024" placeholder="The PDF's password" aria-label="The PDF's password" style="flex:1;min-width:140px"><button class="primary sm" type="submit">Read it</button>${it.pdf_lock === "ask" ? `<button class="sm" type="button" data-act="pdfSkip" data-id="${it.id}">Skip</button>` : ""}</div>
+    <div class="muted" style="margin-top:6px">The password is used once and not saved. The file stays locked; its words are kept in OneNAS so Search finds them.</div></form>`;
+}
+
+async function openLocked(id: number) {
+  const box = $<HTMLInputElement>("#pvlockpw"), password = box.value;
+  if (!password) { box.focus(); return; }
+  const go = $$<HTMLButtonElement>("#pvlock button"); go.forEach(b => { b.disabled = true; });
+  await guard(async () => {
+    const r = await api<{ words: number; copies: number }>(`/api/items/${id}/pdf-password`, { method: "POST", body: { password } });
+    toast((r.words ? "Read. It's filed again in a moment." : "It opened, but there are no words in it to read.") + (r.copies ? ` Its ${r.copies === 1 ? "identical copy was" : `${r.copies} identical copies were`} read too.` : ""), 4500);
+    await openPreview(id);
+  });
+  go.forEach(b => { b.disabled = false; });
 }
 
 /** Saves edits to the open file; reopen redraws the drawer with what came back */
@@ -101,6 +125,7 @@ export function closePreview() { const pv = $("#pv"); pv.classList.remove("open"
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   pvPlay: el => guard(() => openPlayer({ id: Number(el.dataset.id), title: el.dataset.n ?? "", at: 0, queue: [] })),
+  pdfSkip: el => guard(async () => { await api(`/api/items/${el.dataset.id}/pdf-password`, { method: "POST", body: { skip: true } }); toast("Skipped: it stays filed by its name"); await openPreview(Number(el.dataset.id)); }),
   searchable: () => guard(async () => { await api(`/api/items/${need(S.current).id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); openPreview(need(S.current).id); }),
   restoreOrig: el => guard(async () => {
     if (!confirm("Put the original file back? The searchable copy moves to _to_delete.")) return;

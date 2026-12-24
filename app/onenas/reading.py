@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import posixpath
+import re
 import threading
 import time
 from typing import Any
@@ -68,6 +69,10 @@ def as_amount(v):
         return None
 
 
+class Locked(Exception):
+    """A PDF that only opens with a password: nothing in it can be read, by anyone here."""
+
+
 def page_images(path, ext, pages=3):
     """JPEG bytes for up to `pages` pages (PDF) or the image itself, max 1600px."""
     import io
@@ -78,9 +83,13 @@ def page_images(path, ext, pages=3):
     out = []
     if ext == ".pdf":
         with tempfile.TemporaryDirectory() as td:
-            subprocess.run(["pdftoppm", "-jpeg", "-r", "150", "-scale-to", "1600", "-f", "1", "-l", str(pages),
-                            path, os.path.join(td, "p")], check=True, timeout=120,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r = subprocess.run(["pdftoppm", "-jpeg", "-r", "150", "-scale-to", "1600", "-f", "1", "-l", str(pages),
+                                path, os.path.join(td, "p")], timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if r.returncode:
+                said = r.stderr.decode(errors="replace").strip()
+                if "password" in said.lower():
+                    raise Locked("it needs a password to open")
+                raise ValueError(f"its pages can't be shown: {said.splitlines()[-1][:200] if said else 'the PDF may be damaged'}")
             for f in sorted(os.listdir(td)):
                 out.append(open(os.path.join(td, f), "rb").read())
         return out
@@ -154,7 +163,7 @@ NOT_SCANS = (".svg", ".ico", ".gif")
 
 
 def _needs_vision(item: dict[str, Any]) -> bool:
-    if item.get("ocr_source") == "vision" or (item.get("ext") or "").lower() in NOT_SCANS:
+    if item.get("ocr_source") == "vision" or item.get("pdf_lock") or (item.get("ext") or "").lower() in NOT_SCANS:
         return False
     if item.get("vision_requested"):
         return item.get("kind") in ("pdf", "image")
@@ -207,7 +216,7 @@ def process_batch(conn, folders, limit: int = 5) -> int:
     return n + _batch(conn, rows, folders, a)
 
 
-COLS = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by, (SELECT v.paper FROM image_vectors v WHERE v.item_id = items.id) AS paper"
+COLS = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by, pdf_lock, (SELECT v.paper FROM image_vectors v WHERE v.item_id = items.id) AS paper"
 _plain = threading.Lock()
 
 
@@ -233,7 +242,7 @@ def _worth() -> tuple[str, list[Any]]:
     """SQL for "the AI has something to go on": text to read and a kind it knows, or a scan or picture of
     a document for its eyes (as _needs_vision): not one that photo search knows is a snapshot (photo_tags.papers). octet_length reads a stored text's size without unpacking it."""
     size = "octet_length(coalesce(text_content, ''))"
-    return (f"((kind <> ALL(%s) AND {size} >= 40) OR (ocr_source IS DISTINCT FROM 'vision' AND kind IN ('pdf', 'image') "
+    return (f"((kind <> ALL(%s) AND {size} >= 40) OR (ocr_source IS DISTINCT FROM 'vision' AND pdf_lock IS NULL AND kind IN ('pdf', 'image') "
             f"AND lower(coalesce(ext, '')) <> ALL(%s) AND (vision_requested OR (%s AND {size} < 80 "
             "AND NOT EXISTS (SELECT 1 FROM image_vectors v WHERE v.item_id = items.id AND NOT v.paper)))))",
             [list(NO_AI_KINDS), list(NOT_SCANS), config.VISION_MODE != "off"])
@@ -251,13 +260,31 @@ def _failed(conn, item, e) -> None:
                  (f"ai: {e}"[:1000], item["id"]))
 
 
+def _look(item: dict[str, Any], a) -> dict[str, Any]:
+    """What the AI's eyes read in it: {"vision": text or None, "locked": it needs a password (pdf_password.py)}."""
+    try:
+        return {"vision": a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or ""), "locked": False}
+    except Locked:
+        return {"vision": None, "locked": True}
+
+
+def _nothing(item: dict[str, Any], locked: bool) -> bool:
+    """It was looked at and there's only its name to go on (a photo without words, a PDF with a password):
+    asking the AI what it is would be a second question for nothing. The rules read names too."""
+    if item.get("vision_requested") and not locked:
+        return False                                    # you asked for this one: the AI has its say
+    return (locked or item.get("kind") == "image") and len(re.findall(r"\w{2,}", item.get("text_content") or "")) < 3
+
+
 def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
     """What the AI says of one file: only the asking, nothing written, so several can be asked at once."""
     out: dict[str, Any] = {}
     if _needs_vision(item):
-        out["vision"] = a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
+        out = _look(item, a)
         if out["vision"] and len(out["vision"]) > len(item.get("text_content") or ""):
             item = {**item, "text_content": out["vision"]}
+        if _nothing(item, out["locked"]):
+            return out
     out["result"] = a.classify(item, folders)
     return out
 
@@ -294,12 +321,21 @@ def _batch(conn, rows, folders, a) -> int:
 
 def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None = None) -> None:
     """asked: what the AI already said of it (_ask), when several were asked at once."""
+    locked = False
     if a and _needs_vision(item):
-        text = asked["vision"] if asked is not None else a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
+        looked = asked if asked is not None else _look(item, a)
+        text, locked = looked["vision"], looked["locked"]
         if text and len(text) > len(item.get("text_content") or ""):
             item["text_content"] = text
         conn.execute("UPDATE items SET text_content=%s, ocr_source='vision', vision_requested=false WHERE id=%s", (item["text_content"], item["id"]))
+        if _nothing(item, locked):
+            a = None                                    # the rules finish it
+        if locked:
+            item["pdf_lock"] = "ask"
+            conn.execute("UPDATE items SET pdf_lock = 'ask' WHERE id = %s", (item["id"],))
     plain = facts.read(item, _senders(conn))
+    if item.get("pdf_lock") in ("ask", "skip") and not a:
+        plain["summary"] = "This PDF needs a password to open, so it's filed by its name."
     result = _filled(asked["result"] if asked is not None else a.classify(item, folders), plain) if a else plain
     if not a and not result["category"]:
         result["category"] = item["category"]           # what its reader said (a RAW photo is Media)
