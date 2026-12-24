@@ -232,7 +232,7 @@ export function ruleForm(r: Partial<Rule> = {}) {
     <div class="grid2"><div class="field"><label>Set category</label><select name="set_category"><option value="">(leave as is)</option>${S.cfg.categories.map(c => `<option ${r.set_category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
       <div class="field"><label>Add tags (comma separated)</label><input name="add_tags" value="${esc((r.add_tags || []).join(", "))}" placeholder="utility, bills"></div></div>
     <div class="field"><label>File into folder (optional, goes to Review)</label><input name="target_folder" list="folderlist" value="${esc(r.target_folder || "")}" placeholder="Bills/Utilities"></div>
-    <div class="field"><label>Priority (lower runs first)</label><input name="priority" type="number" value="${r.priority || 100}"></div>
+    <div class="field"><label>Priority (lower runs first)</label><input name="priority" type="number" value="${r.priority ?? 100}"></div>
     <div class="note small" id="rtest">Type a pattern to see how many files match.</div>
     <div class="actions" style="justify-content:flex-end"><button type="button" data-m="cancel">Cancel</button><button class="primary">Save rule</button></div></form>`;
   document.body.appendChild(bg);

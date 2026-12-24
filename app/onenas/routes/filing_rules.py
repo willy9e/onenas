@@ -1,5 +1,7 @@
 """Filing rules: make, change, test and apply them."""
 
+import re
+
 import psycopg
 from fastapi import APIRouter, Body, HTTPException
 
@@ -13,6 +15,28 @@ RULE_FIELDS = ("name", "enabled", "field", "match_type", "pattern", "set_categor
                "add_tags", "target_folder", "priority")
 
 
+def _priority(v):
+    """A rule's place in the order: lower runs first, and 0 or less is a place like any other. Only a
+    rule sent without one gets 100. The web form and the iPhone app send it as text."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return 100
+    n = None
+    if isinstance(v, int) and not isinstance(v, bool):
+        n = v
+    elif isinstance(v, float) and v.is_integer():
+        n = int(v)
+    elif isinstance(v, str) and re.fullmatch(r"\s*[+-]?\d+\s*", v):
+        try:
+            n = int(v)
+        except ValueError:                              # more digits than Python will read
+            pass
+    if n is None:
+        raise HTTPException(400, "Priority must be a whole number")
+    if not -2 ** 31 <= n < 2 ** 31:                     # what the column holds
+        raise HTTPException(400, f"Priority must be between {-2 ** 31:,} and {2 ** 31 - 1:,}")
+    return n
+
+
 def _rule_body(body):
     r = {
         "name": (body.get("name") or "").strip()[:100] or "Untitled rule",
@@ -23,7 +47,7 @@ def _rule_body(body):
         "set_category": body.get("set_category") or None,
         "add_tags": [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()],
         "target_folder": organize.safe_rel(body.get("target_folder") or "") or None,
-        "priority": int(body.get("priority") or 100),
+        "priority": _priority(body.get("priority")),
     }
     if r["set_category"] and r["set_category"] not in config.CATEGORIES:
         raise HTTPException(400, "unknown category")

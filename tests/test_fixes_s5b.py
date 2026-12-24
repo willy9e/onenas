@@ -313,3 +313,21 @@ def test_changing_an_automation_leaves_the_files_already_here_alone(cl):
     with db.connect() as c:
         assert automations.next_batch(c) == 1
     assert _one("SELECT tags FROM items WHERE id = %s", memo)["tags"] == ["notes"]
+
+
+# ---------------------------------------------------------------- filing rules
+def test_a_rule_keeps_priority_zero(cl):
+    """Priority 0 (before all the others) was saved as 100, and one that isn't a number was a crash, not an answer."""
+    base = {"name": "first", "field": "name", "match_type": "contains", "pattern": "x"}
+    made = lambda **more: cl.post("/api/rules", json=dict(base, **more))
+    r = made(priority=0).json()
+    assert r["priority"] == 0
+    assert cl.put(f"/api/rules/{r['id']}", json={**r, "enabled": False}).json()["priority"] == 0       # what the web's on/off switch sends
+    # the form and the iPhone app send it as text; none at all is still 100
+    assert [made(priority=p).json()["priority"] for p in ("0", "7", " 12 ", -3, "-3", 5.0, 2 ** 31 - 1)] == [0, 7, 12, -3, -3, 5, 2 ** 31 - 1]
+    assert [made(**p).json()["priority"] for p in ({}, {"priority": ""}, {"priority": None}, {"priority": " "})] == [100] * 4
+    for bad in ("soon", "1.5", 1.5, [1], {"a": 1}, True, "1e3", 10 ** 12, "9" * 30, -(2 ** 31) - 1):
+        got = made(priority=bad)
+        assert got.status_code == 400 and "riority" in got.json()["detail"], (bad, got.status_code)
+    assert cl.post("/api/rules/test", json=dict(base, priority="soon")).status_code == 400            # the form's "how many match" too
+    assert [x["priority"] for x in cl.get("/api/rules").json()][:4] == [-3, -3, 0, 0]                   # lower runs first
