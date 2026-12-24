@@ -60,6 +60,42 @@ def get_plan():
         return memo.get(c, "cleanup-plan", lambda: plan(c))     # kept until files change
 
 
+def _last_ones(conn, ids: list[int]) -> set[int]:
+    """Of these files that are to go, the ones that would leave nothing in their place: files with
+    other copies (the same checksum) or, for a photo, others alike (its group of similar photos), when
+    none of those that stay is on the disk as OneNAS last saw it. The plan is made from the index,
+    which still lists a file deleted since the last scan or on a drive that's unplugged. A file that's
+    one of a kind (an old installer), or whose copies are all to go as well, isn't one of these."""
+    from .routes.duplicates import on_disk
+    if not ids:
+        return set()
+    going = set(ids)
+    there: dict[int, bool] = {}           # for each file with others that stay: is one of those on the disk?
+    mine = {r["id"]: r["hash"] for r in conn.execute("SELECT id, hash FROM items WHERE id = ANY(%s) AND hash IS NOT NULL AND size > 0", (ids,))}
+    copies: dict[str, list[dict[str, Any]]] = {}
+    for r in conn.execute(f"SELECT id, hash, path, size, mtime FROM items WHERE hash = ANY(%s) AND size > 0 AND {_not_trash()}",
+                          (sorted(set(mine.values())),)).fetchall():
+        if r["id"] not in going:
+            copies.setdefault(r["hash"], []).append(r)
+    found = {h: any(on_disk(k) for k in rows) for h, rows in copies.items()}       # one look for each set of copies
+    for i, h in mine.items():
+        if h in found:
+            there[i] = found[h]
+    if conn.execute("SELECT 1 FROM items WHERE id = ANY(%s) AND kind = 'image' AND phash <> 0 LIMIT 1", (ids,)).fetchone():
+        alike = []                        # (the photos of a group that go, the ones that stay)
+        for g in similar.groups(conn, limit=200)[0]:
+            group = {p["id"] for p in g["photos"]}
+            if group & going and group - going:
+                alike.append((group & going, group - going))
+        rows = {r["id"]: r for r in conn.execute("SELECT id, path, size, mtime FROM items WHERE id = ANY(%s)",
+                                                 (sorted({i for _, stay in alike for i in stay}),))}
+        for go, stay in alike:
+            ok = any(on_disk(rows[i]) for i in stay if i in rows)
+            for i in go:
+                there[i] = there.get(i, False) or ok
+    return {i for i, ok in there.items() if not ok}
+
+
 @router.post("/api/cleanup/trash")
 def trash(request: Request, body: dict = Body(...)):
     """{"ids": [...]}: those files to the Trash."""
@@ -68,9 +104,13 @@ def trash(request: Request, body: dict = Body(...)):
     ids = [int(i) for i in (body.get("ids") or [])][:5000]
     n, freed, errors = 0, 0, []
     with db.connect() as c:
+        last = _last_ones(c, ids)
         for i in ids:
             r = c.execute("SELECT path, size FROM items WHERE id = %s", (i,)).fetchone()
             if not r or config.in_library(r["path"]):
+                continue
+            if i in last:
+                errors.append(f"{r['path']}: the copy (or the photo like it) that would be kept isn't on the disk as OneNAS last saw it, so this one stays")
                 continue
             try:
                 organize.quarantine(c, i)

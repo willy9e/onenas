@@ -17,7 +17,7 @@ def on_disk(row) -> bool:
     not by the index alone: a file deleted or written over since the last scan, or on a drive that's
     unplugged, still has its row. A row without a size or a date isn't held against the file."""
     try:
-        st = os.stat(os.path.join(config.DATA_ROOT, row["path"]))
+        st = os.stat(os.path.join(config.DATA_ROOT, row["path"]), follow_symlinks=False)      # as the scanner looks
     except OSError:
         return False
     if not stat.S_ISREG(st.st_mode) or (row["size"] is not None and st.st_size != row["size"]):
@@ -63,9 +63,11 @@ def resolve_duplicates(body: dict = Body(...)):
     remove = [int(i) for i in body.get("remove_ids") or [] if int(i) != keep]
     moved, failed = [], []
     with conn() as c:
-        k = c.execute("SELECT hash FROM items WHERE id=%s", (keep,)).fetchone()
+        k = c.execute("SELECT path, hash, size, mtime FROM items WHERE id=%s", (keep,)).fetchone()
         if not k or not k["hash"]:
             raise HTTPException(404, "keeper not found")
+        if not on_disk(k):          # or its "extra" copies are all there is
+            raise HTTPException(409, "The copy you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
         for rid in remove:
             r = c.execute("SELECT hash FROM items WHERE id=%s", (rid,)).fetchone()
             if not r or r["hash"] != k["hash"]:
@@ -119,10 +121,16 @@ def resolve_folder(body: dict = Body(...)):
             raise HTTPException(404, "not found")
     moved, failed = [], []
     with conn() as c:
-        ids = [r["id"] for r in c.execute(f"""SELECT r.id FROM items r WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL
-                                               AND EXISTS (SELECT 1 FROM items k WHERE k.hash = r.hash AND {PARENT.replace('path', 'k.path')} = %s)""",
-                                            (rem, keep))]
-        for rid in ids:
+        # each file that would go, with its copies in the folder that stays: it goes while one of them is there
+        stays: dict[int, list] = {}
+        for r in c.execute(f"""SELECT r.id, k.path, k.size, k.mtime FROM items r
+                               JOIN items k ON k.hash = r.hash AND {PARENT.replace('path', 'k.path')} = %s
+                               WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL ORDER BY r.id""", (keep, rem)):
+            stays.setdefault(r["id"], []).append(r)
+        for rid, copies in stays.items():
+            if not any(on_disk(k) for k in copies):
+                failed.append({"id": rid, "error": "its copy in the folder you're keeping isn't on the disk as OneNAS last saw it"})
+                continue
             try:
                 moved.append(organize.quarantine(c, rid))
             except (organize.MoveError, OSError) as e:

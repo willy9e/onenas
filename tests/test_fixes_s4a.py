@@ -207,3 +207,57 @@ def test_similar_photos_keeper_has_to_be_one_the_account_sees(cl):
     # Mom can't find out through this whether a photo in Dad's own folder is there
     assert _signin("Mom").post("/api/similar/keep", json={"keep": grp["best"], "remove": []}).status_code == 404
     assert _signin("Dad").post("/api/similar/keep", json={"keep": grp["best"], "remove": others}).json()["trashed"] == 2
+
+
+# ---------------------------------------------------------------- duplicates and the clean-up
+def test_copies_are_set_aside_only_while_the_one_kept_is_on_the_disk(cl):
+    a = _real_file("S4a/Docs/will.pdf", b"%PDF the will")
+    b = _real_file("S4a/Old disk/will.pdf", b"%PDF the will")
+    ask = lambda: cl.post("/api/duplicates/resolve", json={"keep_id": a, "remove_ids": [b]})
+    # the one to keep was deleted over the share since the last scan (or its drive is unplugged): its row is still there
+    st = os.stat(_full("S4a/Docs/will.pdf"))
+    os.unlink(_full("S4a/Docs/will.pdf"))
+    r = ask()
+    assert r.status_code == 409 and "nothing was moved" in r.json()["detail"]
+    # or it was written over with something else
+    open(_full("S4a/Docs/will.pdf"), "wb").write(b"%PDF another will, a longer one")
+    assert ask().status_code == 409
+    assert os.path.isfile(_full("S4a/Old disk/will.pdf")) and _trashed("S4a/Old disk") == []
+    # as OneNAS last saw it: the copy goes
+    open(_full("S4a/Docs/will.pdf"), "wb").write(b"%PDF the will")
+    os.utime(_full("S4a/Docs/will.pdf"), ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert ask().json() == {"moved": ["_to_delete/S4a/Old disk/will.pdf"], "failed": []}
+
+    # two folders with the same files: a file goes only while its copy in the folder that stays is there
+    phone = {n: _real_file(f"S4a/Phone/{n}.jpg", n.encode() * 50) for n in "abc"}
+    backup = {n: _real_file(f"S4a/Backup/Phone/{n}.jpg", n.encode() * 50) for n in "abc"}
+    os.unlink(_full("S4a/Phone/a.jpg"))
+    r = cl.post("/api/duplicates/folders/resolve", json={"keep": "S4a/Phone", "remove": "S4a/Backup/Phone"}).json()
+    assert sorted(r["moved"]) == ["_to_delete/S4a/Backup/Phone/b.jpg", "_to_delete/S4a/Backup/Phone/c.jpg"]
+    assert [f["id"] for f in r["failed"]] == [backup["a"]] and "isn't on the disk" in r["failed"][0]["error"]
+    assert os.path.isfile(_full("S4a/Backup/Phone/a.jpg")) and phone
+
+
+def test_cleanup_moves_a_copy_only_while_what_stays_is_on_the_disk(cl):
+    a = _real_file("S4a/Clean/song.mp3", b"same bytes")
+    b = _real_file("S4a/Clean/copy/song.mp3", b"same bytes")
+    inst = _real_file("S4a/Clean/setup.exe", b"MZ installer")
+    trash = lambda *ids: cl.post("/api/cleanup/trash", json={"ids": list(ids)}).json()
+    # the copy the plan keeps was deleted over the share since the last scan: the other one is all there is
+    os.unlink(_full("S4a/Clean/song.mp3"))
+    r = trash(b, inst)
+    assert r["trashed"] == 1 and len(r["errors"]) == 1 and r["errors"][0].startswith("S4a/Clean/copy/song.mp3: ")
+    assert os.path.isfile(_full("S4a/Clean/copy/song.mp3")) and _trashed("S4a/Clean") == ["setup.exe"]
+    # both ticked (as old files, say): they go as asked
+    a = _real_file("S4a/Clean/song.mp3", b"same bytes")
+    assert trash(a, b)["trashed"] == 2
+
+    # photos that are alike: the others go only while one that stays is there
+    grp = _burst("S4a/Trip")
+    best = next(p for p in grp["photos"] if p["id"] == grp["best"])
+    others = [p for p in grp["photos"] if p["id"] != grp["best"]]
+    os.unlink(_full(best["path"]))
+    r = trash(*[p["id"] for p in others])
+    assert r["trashed"] == 0 and len(r["errors"]) == 2 and all(os.path.isfile(_full(p["path"])) for p in others)
+    # with one of them left unticked, that one stays and the other can go
+    assert trash(others[0]["id"])["trashed"] == 1 and os.path.isfile(_full(others[1]["path"]))
