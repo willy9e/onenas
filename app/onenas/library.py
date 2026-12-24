@@ -64,6 +64,18 @@ def _where() -> tuple[str, list[Any]]:
             [audio, *d, video, *b, video, *a, sorted(BOOK_ANYWHERE), *c])
 
 
+def is_audiobook(path: str) -> bool:
+    """_where()'s rule for one path: an .m4b anywhere, or any audio in one of the audiobook folders."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".m4b":
+        return True
+    if ext not in formats.AUDIO_EXT:
+        return False
+    if config.AUDIOBOOK_FOLDERS:
+        return any(path.startswith(f + "/") for f in config.AUDIOBOOK_FOLDERS)
+    return re.search(rf"(^|/)({FOLDERS['audiobook']})/", path, re.I) is not None
+
+
 # ---------------------------------------------------------------- names -> titles
 JUNK = re.compile(r"\b(2160p|1080p|1080i|720p|576p|480p|4k|uhd|hdr10?\+?|dv|dolby|blu-?ray|bdrip|brrip|web-?dl|web-?rip|webrip|hdtv|dvdrip|dvd|remux|x26[45]|h\.?26[45]|"
                   r"hevc|avc|xvid|divx|aac|ac3|dts|ddp?5?|truehd|atmos|10bit|8bit|proper|repack|extended|unrated|directors?\.?cut|remastered|multi|dubbed|subbed|imax)\b.*$", re.I)

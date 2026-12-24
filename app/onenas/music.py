@@ -2,8 +2,10 @@
 
 Tagged music outside the music folder gets a filing suggestion like Music/Artist/Album/01 Title.mp3.
 Audio with no tags at all (voice memos, recordings) goes to Audio/Recordings/<year>. Files already
-inside the music folder, or in an app's library (iTunes, Music), are never moved. Like every
+inside the music folder, or in an app's library (iTunes, Music), are never moved, and neither is
+what the Library lists as an audiobook: its author and title are tags like a song's. Like every
 suggestion, nothing moves until it's approved in Review."""
+import json
 import os
 import posixpath
 import re
@@ -38,6 +40,9 @@ def target(item, meta):
     music = (config.MUSIC_FOLDER or "Music").strip("/")
     if config.in_library(path) or any(h in low for h in LIBRARY_HINTS):
         return None
+    from . import library
+    if library.is_audiobook(path):
+        return None                                   # the Library has it as an audiobook, where it is
     if low.startswith("/" + music.lower() + "/"):
         return None                                   # already in the music folder: it's yours to arrange
     ext = os.path.splitext(item["name"])[1]
@@ -51,13 +56,32 @@ def target(item, meta):
         folder = posixpath.join(music, artist or "Unknown artist", album or "Singles")
         name = f"{int(track.group()):02d} {title}{ext}" if track and title else (f"{title}{ext}" if title else item["name"])
         what = ", ".join(x for x in (artist and f"artist {artist}", album and f"album {album}") if x)
-        return folder, name, 0.95 if artist and album else 0.8, f"Music, from the file's tags: {what}"
+        return folder, name, 0.95 if artist and album else 0.8, TAGS + what
     # no tags: a recording; file it by year
     rec = (config.RECORDINGS_FOLDER or "Audio/Recordings").strip("/")
     if low.startswith("/" + rec.lower() + "/"):
         return None
     year = item["mtime"].year if item.get("mtime") else None
-    return (posixpath.join(rec, str(year)) if year else rec), item["name"], 0.75, "An audio recording with no music tags, filed by year"
+    return (posixpath.join(rec, str(year)) if year else rec), item["name"], 0.75, UNTAGGED
+
+
+TAGS, UNTAGGED = "Music, from the file's tags: ", "An audio recording with no music tags, filed by year"
+
+
+def leave_audiobooks(conn) -> int:
+    """Once per list of audiobook folders: the suggestions that were made for audiobooks before they were left
+    alone (up to 0.23.14 each one was offered a place under Music) are taken out of Review. Only what still
+    waits: nothing that was approved or turned down is touched."""
+    from . import library
+    sig = json.dumps(["audiobooks", sorted(config.AUDIOBOOK_FOLDERS)])
+    if db.get_state(conn, "music_audiobooks") == sig:
+        return 0
+    where, args = library._where()
+    n = conn.execute(f"""DELETE FROM suggestions s USING items i
+                         WHERE i.id = s.item_id AND s.status = 'pending' AND (s.reason LIKE %s OR s.reason = %s) AND ({where}) = 'audiobook'""",
+                     (TAGS + "%", UNTAGGED, *args)).rowcount
+    db.set_state(conn, "music_audiobooks", sig)
+    return n
 
 
 def suggest(conn, item, meta):
