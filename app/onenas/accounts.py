@@ -262,6 +262,14 @@ def in_view(conn, *paths):
     return sight(conn)(*paths)
 
 
+def _home_renamed(conn, old: str, new: str) -> None:
+    """A home folder has another name now: what's written down of the files that were in it follows, as the index
+    does. By these paths an account is shown what it put in the Trash, moved, or has waiting in Review. Left as they
+    were, it would lose sight of all that, and who gets the old name next would see it."""
+    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path")):
+        conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", (new, len(old) + 1, _esc(old) + "/%"))
+
+
 # ---------------------------------------------------------------- the owner manages accounts
 def _owner_only():
     if not is_owner():
@@ -388,6 +396,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
                     c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
                               (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
                                _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))
+                    _home_renamed(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
             except OSError as e:
                 log.warning("couldn't rename the home folder: %s", e)
             ensure_home(v["name"])

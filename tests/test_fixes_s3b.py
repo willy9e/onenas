@@ -549,6 +549,55 @@ def test_what_changed_keeps_to_what_the_account_may_see(cl):
     assert len(cl.get("/api/changes").json()["events"]) == 7
 
 
+def test_what_an_account_threw_away_and_moved_stays_its_own_under_another_name(cl):
+    """The home folder follows a new name. So does what's written down of the files that were in it: or the account
+    loses sight of its own Trash, and who gets the old name next sees it."""
+    from onenas import db
+    uid = _account(cl, "Ann_B")
+    ann, near = _signin("Ann_B"), {}
+    for name in ("Ann-B", "Ann_Bo"):                      # names that are nearly that one
+        _account(cl, name)
+        near[name] = _signin(name)
+        assert near[name].post("/api/fs/trash", json={"item_ids": [_file(f"Users/{name}/hers.txt")]}).json()["trashed"] == 1
+    assert ann.post("/api/fs/trash", json={"item_ids": [_file("Users/Ann_B/diary.txt")]}).json()["trashed"] == 1
+    _file("Users/Ann_B/early.txt")
+    assert cl.post("/api/fs/trash", json={"folders": ["Users/Ann_B"]}).json()["trashed"] == 1      # all of it, by mistake
+    letter, bill, old = (_file(f"Users/Ann_B/{n}") for n in ("letter.txt", "bill.pdf", "old.pdf"))
+    _folder("S3b/Box")
+    assert ann.post("/api/fs/move", json={"item_ids": [letter], "to": "S3b/Box"}).json()["moved"] == 1
+    assert ann.post("/api/fs/move", json={"item_ids": [_file("S3b/Box/note.txt")], "to": "Users/Ann_B"}).json()["moved"] == 1
+    _suggest(bill, "Users/Ann_B/Bills/bill.pdf")
+    assert ann.post(f"/api/suggestions/{_suggest(old, 'S3b/Box/old.pdf')}/approve").status_code == 200
+    with db.connect() as c:
+        c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', 'Users/Ann_B/new.txt', 1)")
+    in_trash = {e["from"]: e["path"] for e in ann.get("/api/trash").json()["items"]}
+    assert set(in_trash) == {"Users/Ann_B", "Users/Ann_B/diary.txt"}
+
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Ann"}).status_code == 200              # she stays signed in
+    _account(cl, "Ann_B")
+    next_one = _signin("Ann_B")
+    lists = ("/api/trash", "/api/moves", "/api/changes", "/api/suggestions", "/api/suggestions/history")
+    for url in lists:
+        assert "Users/Ann" not in next_one.get(url).text and "S3b/Box" not in next_one.get(url).text, url
+    for p in in_trash.values():
+        assert next_one.post("/api/trash/restore", json={"paths": [p]}).status_code == 404
+    for name, who in near.items():
+        assert [e["from"] for e in who.get("/api/trash").json()["items"]] == [f"Users/{name}/hers.txt"]
+
+    assert {e["from"] for e in ann.get("/api/trash").json()["items"]} == {"Users/Ann", "Users/Ann/diary.txt"}
+    assert ann.post("/api/trash/restore", json={"paths": [in_trash["Users/Ann_B/diary.txt"]]}).json()["paths"] == ["Users/Ann/diary.txt"]
+    assert "Users/Ann/new.txt" in {e["path"] for e in ann.get("/api/changes").json()["events"]}
+    s = ann.get("/api/suggestions").json()
+    assert [(x["from_path"], x["to_path"]) for x in s] == [("Users/Ann/bill.pdf", "Users/Ann/Bills/bill.pdf")]
+    assert ann.post(f"/api/suggestions/{s[0]['id']}/approve").json() == {"to_path": "Users/Ann/Bills/bill.pdf"}
+    moves = {(m["from_path"], m["to_path"]): m["id"] for m in ann.get("/api/moves").json()}
+    for here, there in (("Users/Ann/letter.txt", "S3b/Box/letter.txt"), ("S3b/Box/note.txt", "Users/Ann/note.txt")):
+        assert ann.post(f"/api/moves/{moves[here, there]}/undo").json() == {"path": here}
+    h = next(x for x in ann.get("/api/suggestions/history").json()["rows"] if x["to_path"] == "S3b/Box/old.pdf")
+    assert ann.post(f"/api/suggestions/{h['id']}/undo").status_code == 200 and _there("Users/Ann/old.pdf")
+    assert os.listdir(os.path.join(_root(), "Users/Ann_B")) == []
+
+
 def test_the_warning_about_ransomware_names_a_private_file_to_the_owner_only(cl):
     from onenas import changes, db
     _account(cl, "Mom"); _account(cl, "Dad")
