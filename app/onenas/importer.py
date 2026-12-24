@@ -133,6 +133,16 @@ def target(path: str, kind: str, when: float | None) -> str | None:
     return "/".join(["Imports", *parts])
 
 
+def _stays(path: str, dest_rel: str) -> bool:
+    """Does this file of an export stay inside the folders an import fills? Where a file goes is made
+    from its own name in the export, and a name with ".." in it led out of them: into another
+    account's folder, or out of the NAS altogether, anywhere OneNAS can write. No real export has
+    such a name; an archive made to do harm has. So the name is checked, and then the place itself."""
+    if ".." in path.replace("\\", "/").split("/"):
+        return False
+    return ".." not in dest_rel.split("/") and dest_rel.startswith(("Imports/", "Photos/Imported/"))
+
+
 def google_dates(entries: list[Entry]) -> dict[str, float]:
     """photo path → when it was taken, from the .json Google writes beside each photo."""
     out = {}
@@ -249,10 +259,13 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             return st
                     when = _photo_date(dates, e) or icloud.get(posixpath.basename(e.path))
                     dest_rel = target(e.path, kind, when or e.when) or ""
-                    dest = organize._unique(os.path.join(root, dest_rel))
-                    os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    tmp = dest + ".onenas-import"
+                    tmp = ""
                     try:
+                        if not _stays(e.path, dest_rel):
+                            raise ValueError("its name leads out of the folders an import fills")
+                        dest = organize._unique(os.path.join(root, dest_rel))
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        tmp = dest + ".onenas-import"
                         with e.open() as fi, open(tmp, "wb") as fo:
                             shutil.copyfileobj(fi, fo, 1 << 20)
                         h = extract.file_hash(tmp, os.path.getsize(tmp))
@@ -273,7 +286,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             st["bytes"] += e.size
                             folders.add(dest_rel.split("/")[0] + "/" + dest_rel.split("/")[1] if "/" in dest_rel else dest_rel)
                     except Exception as ex:
-                        if os.path.exists(tmp):
+                        if tmp and os.path.exists(tmp):
                             os.unlink(tmp)
                         if len(st["errors"]) < 50:
                             st["errors"].append(f"{e.path}: {ex}"[:300])
