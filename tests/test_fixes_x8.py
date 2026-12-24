@@ -350,3 +350,36 @@ def test_the_bell_starts_afresh_when_its_switched_on_again(cl):
              FROM generate_series(1, 400) n RETURNING id""")
     assert _look() == [("400 new in “Bills”", "400.pdf, 399.pdf, 398.pdf and 397 more")] and _look() == []
     assert cl.delete(f"/api/saved/{sid}").status_code == 200 and _rows("SELECT * FROM watch_told") == []
+
+
+# ---------------------------------------------------------------- automations
+def _batch():
+    from onenas import automations, db
+    with db.connect() as c:
+        return automations.next_batch(c)
+
+
+def _tags(item):
+    return _rows("SELECT tags FROM items WHERE id = %s", item)[0]["tags"]
+
+
+def _leases(**more):
+    return {"name": "Leases", "match": {"field": "text", "match_type": "contains", "pattern": "lease agreement"}, "actions": {"add_tags": ["lease"]}, **more}
+
+
+def test_an_automation_thats_off_isnt_started_on_the_files_here(cl):
+    """ "Run on files already here" said "Started" and did nothing: only the ones that are on are looked at, and switching
+    it on afterwards starts with the files that arrive from then."""
+    old = _file("X8/old.txt", text_content="a lease agreement")
+    aid = cl.post("/api/automations", json=_leases(enabled=False)).json()["id"]
+    _rows("INSERT INTO automation_runs (automation_id, item_id, matched) VALUES (%s, %s, false) RETURNING item_id", aid, old)
+    state = lambda: [_rows(f"SELECT * FROM {t} ORDER BY 1") for t in ("automations", "automation_runs", "activity")]
+    before = state()
+    r = cl.post(f"/api/automations/{aid}/existing")
+    assert r.status_code == 409 and r.json()["detail"] == "“Leases” is switched off. Turn it on first, then run it on the files already here."
+    assert state() == before                            # and it isn't in the log as started
+    assert cl.put(f"/api/automations/{aid}", json=_leases(enabled=True)).status_code == 200
+    assert cl.post(f"/api/automations/{aid}/existing").json() == {"ok": True}
+    assert _batch() == 1 and _tags(old) == ["lease"]
+    assert cl.post("/api/automations/999/existing").status_code == 404
+    assert """data-act="auRun" data-i="${i}" ${a.enabled ? "" : 'disabled title=""" in _src("automations.ts")          # greyed out there, as on the phone

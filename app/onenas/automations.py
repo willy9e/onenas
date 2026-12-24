@@ -329,9 +329,12 @@ def run_existing(aid: int, request: Request):
     """Do it for the files already here too."""
     _owner()
     with db.connect() as c:
-        r = c.execute("UPDATE automations SET since = %s WHERE id = %s RETURNING name", (EPOCH, aid)).fetchone()
-        if not r:
-            raise HTTPException(404)
+        r = c.execute("UPDATE automations SET since = %s WHERE id = %s AND enabled RETURNING name", (EPOCH, aid)).fetchone()
+        if not r:                                     # one that's off does nothing, and turning it on starts from then (change)
+            off = c.execute("SELECT name FROM automations WHERE id = %s", (aid,)).fetchone()
+            if not off:
+                raise HTTPException(404)
+            raise HTTPException(409, f"“{off['name']}” is switched off. Turn it on first, then run it on the files already here.")
         c.execute("DELETE FROM automation_runs WHERE automation_id = %s AND NOT matched", (aid,))
     activity.log("move", f"Started the automation “{r['name']}” on the files already here", request)
     return {"ok": True}
