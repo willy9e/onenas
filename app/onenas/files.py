@@ -30,12 +30,7 @@ TOO_LONG = "That name is too long. Use a shorter one."
 
 def _mv(src: str, dst: str) -> None:
     """Move, also between volumes (another drive indexed as a folder of its own)."""
-    try:
-        os.rename(src, dst)
-    except OSError as e:
-        if e.errno != errno.EXDEV:
-            raise
-        organize._carry(src, dst)
+    organize._carry(src, dst)
 
 
 def _not_drive(c, rel: str) -> None:

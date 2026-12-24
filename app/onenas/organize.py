@@ -157,9 +157,7 @@ def _move(src_rel, dst_rel):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
         _rename(src, dst)
-    except OSError as e:
-        if e.errno != errno.EXDEV:          # a full disk, a name it can't take: a copy wouldn't help
-            raise
+    except OSError:                         # another drive, or a no that _carry gets too, and says
         _carry(src, dst)
     return os.path.relpath(dst, root)
 
