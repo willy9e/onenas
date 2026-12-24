@@ -13,16 +13,35 @@ final class AccountOptions: OptionsKeeper {
     /// How the NAS has them: what the account chose, without what's fixed.
     private var said: [String: PrefValue]
     private var fixed: [String: PrefValue]
-    @ObservationIgnored private let usual: [String: PrefValue]
     /// Changed here, and not on the NAS yet.
     private var unsent: [String: PrefValue] = [:]
-    /// The same for what's fixed: all of it, since the NAS lets go of what it isn't sent.
-    private var unsentFixed: [String: PrefValue]?
+    /// The same for what's fixed.
+    private var unsentLocks = Locks()
     @ObservationIgnored private var sending: Task<Void, Never>?
+
+    /// What was changed about what's fixed, and nothing of the rest: that can have been changed on the web
+    /// since it was read.
+    private struct Locks: Equatable {
+        /// The pages that were locked off, and with a no those that were let go of.
+        var pages: [String: Bool] = [:]
+        /// What was picked for sensitive photos, empty for nothing.
+        var sensitive: String?
+
+        /// All that's fixed, with this changed about it.
+        func made(to fixed: [String: PrefValue]) -> [String: PrefValue] {
+            var all = fixed
+            if !pages.isEmpty {
+                let others = (fixed["menu.hidden"]?.words ?? []).filter { pages[$0] == nil }
+                all["menu.hidden"] = (others + pages.filter(\.value).keys.sorted()).asOption
+            }
+            if let sensitive { all["photos.sensitive"] = sensitive.isEmpty ? .nothing : .text(sensitive) }
+            return all
+        }
+    }
 
     init(_ reply: OptionsReply, of account: Account, session: Session, client: OneNASClient) {
         (self.account, self.session, self.client) = (account, session, client)
-        (said, fixed, usual) = (reply.prefs, reply.locked ?? [:], reply.defaults ?? Options.usual)
+        (said, fixed) = (reply.prefs, reply.locked ?? [:])
     }
 
     /// The account as the NAS knows it once it has signed in.
@@ -55,17 +74,9 @@ final class AccountOptions: OptionsKeeper {
         send()
     }
 
-    /// The NAS has a way to do this only for one's own: here the usual ones are sent, as on the web.
-    func reset(section: String) async -> String? {
-        // What's on its way would be set again after the section was put back
-        await sending?.value
-        let wanted = usual.filter { $0.key.hasPrefix(section + ".") }
-        return await ask { self.take(try await $0.change(options: wanted, of: self.account.id)) }
-    }
-
     // ---------------------------------------------------------------- what's fixed
 
-    private var allFixed: [String: PrefValue] { unsentFixed ?? fixed }
+    private var allFixed: [String: PrefValue] { unsentLocks.made(to: fixed) }
 
     /// The pages that are out of the account's menu for good.
     var lockedOff: [String] { allFixed["menu.hidden"]?.words ?? [] }
@@ -73,20 +84,18 @@ final class AccountOptions: OptionsKeeper {
     /// Takes a page out of the menu for good, or lets go of it: then it's as the account had it.
     func lock(_ name: String, _ on: Bool) {
         guard lockedOff.contains(name) != on else { return }
-        fix("menu.hidden", (on ? lockedOff + [name] : lockedOff.filter { $0 != name }).asOption)
+        unsentLocks.pages[name] = on
+        send()
     }
 
     /// What's always done with sensitive photos: "blur", "hide", or nothing.
     var sensitive: String {
         get { allFixed["photos.sensitive"]?.text ?? "" }
-        set { if newValue != sensitive { fix("photos.sensitive", newValue.isEmpty ? .nothing : .text(newValue)) } }
-    }
-
-    private func fix(_ key: String, _ value: PrefValue) {
-        var all = allFixed
-        all[key] = value
-        unsentFixed = all
-        send()
+        set {
+            guard newValue != sensitive else { return }
+            unsentLocks.sensitive = newValue
+            send()
+        }
     }
 
     // ---------------------------------------------------------------- on their way to the NAS
@@ -102,8 +111,8 @@ final class AccountOptions: OptionsKeeper {
     }
 
     private func deliver() async {
-        while !unsent.isEmpty || unsentFixed != nil {
-            let going = unsent, fixing = unsentFixed
+        while !unsent.isEmpty || unsentLocks != Locks() {
+            let going = unsent, locks = unsentLocks
             var isThere = false
             let wrong = await ask { client in
                 if !going.isEmpty {
@@ -112,21 +121,32 @@ final class AccountOptions: OptionsKeeper {
                     self.unsent = self.unsent.filter { going[$0.key] != $0.value }
                     self.take(reply)
                 }
-                if let fixing {
-                    let reply = try await client.fix(options: fixing, for: self.account.id)
-                    if self.unsentFixed == fixing { self.unsentFixed = nil }
+                if locks != Locks() {
+                    // The NAS lets go of what it isn't sent, so all that's fixed goes along, as it is now
+                    let now = try await client.options(of: self.account.id).locked ?? [:]
+                    let reply = try await client.fix(options: locks.made(to: now), for: self.account.id)
+                    if self.unsentLocks == locks { self.unsentLocks = Locks() }
                     self.take(reply)
                 }
                 isThere = true
             }
             if isThere { continue }
-            (unsent, unsentFixed) = ([:], nil)
+            (unsent, unsentLocks) = ([:], Locks())
             // No words: the sign-in they were changed with is over
             guard let wrong else { return }
             session.optionTrouble = "\(account.name)'s options weren't changed. \(Self.named(wrong, among: going.keys))"
             // It may have been taken all the same, if it was the answer that got lost: the NAS knows
             _ = await ask { self.take(try await $0.options(of: self.account.id)) }
         }
+    }
+
+    /// Reads them again, for a page that was left for a while. Not over a change that's made here
+    /// meanwhile: the answer to that says how all of them are.
+    func catchUp(with client: OneNASClient) async throws {
+        guard sending == nil else { return }
+        let before = (said, fixed)
+        let reply = try await client.options(of: account.id)
+        if sending == nil, (said, fixed) == before { take(reply) }
     }
 
     /// "menu.start: a few words" with the option by the name it has on its page.
@@ -154,7 +174,7 @@ struct AccountOptionsView: View {
     @State private var options: Loaded<AccountOptions> = .waiting
 
     var body: some View {
-        LoadedView(state: options, retry: load, showsWayOut: false, catchesUp: false) { theirs in
+        LoadedView(state: options, retry: load, showsWayOut: false) { theirs in
             CardForm {
                 SettingsIntro(text: "You're changing \(account.name)'s menu and options. They can change them too, except what you lock.")
                 Section {
@@ -204,11 +224,15 @@ struct AccountOptionsView: View {
         }
     }
 
-    /// Once: on the way back from one of its pages what's chosen may still be on its way.
+    /// On the way back from one of its pages they stay the ones it has: what's chosen may still be on its way.
     private func load() async {
-        guard options.value == nil else { return }
+        let theirs = options.value
         await session.load($options) { client in
-            AccountOptions(try await client.options(of: account.id), of: account, session: session, client: client)
+            if let theirs {
+                try await theirs.catchUp(with: client)
+                return theirs
+            }
+            return AccountOptions(try await client.options(of: account.id), of: account, session: session, client: client)
         }
     }
 }

@@ -7,8 +7,12 @@ final class OptionsTests: XCTestCase {
     /// A NAS that keeps options, can be told to refuse one, and can go quiet.
     private struct Desk: Sendable {
         var prefs: [String: PrefValue] = ["photos.group": .text("month"), "search.limit": .number(50), "browse.sizes": .flag(true), "ui.currency": .text("USD")]
+        /// What the owner fixed for this account.
+        var locked: [String: PrefValue] = [:]
         var me = "Ann"
         var refuses: Set<String> = []
+        /// The options it's too old for.
+        var lacks: Set<String> = []
         var isThere = true
         /// What each change held, in the order they came.
         var changes: [[String: PrefValue]] = []
@@ -42,7 +46,7 @@ final class OptionsTests: XCTestCase {
             case (_, "/api/health"): return (200, #"{"ok": true, "version": "0.23.4"}"#)
             case ("GET", "/api/config"):
                 let desk = Self.desk.value
-                return (200, #"{"version": "0.23.4", "me": {"name": "\#(desk.me)", "role": "editor", "owner": false}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": [], "ui": \#(text(desk.prefs))}"#)
+                return (200, #"{"version": "0.23.4", "me": {"name": "\#(desk.me)", "role": "editor", "owner": false}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": [], "ui": \#(text(desk.prefs)), "ui_locked": \#(text(desk.locked))}"#)
             case ("PUT", "/api/prefs"):
                 let stream = request.httpBodyStream
                 stream?.open()
@@ -50,12 +54,12 @@ final class OptionsTests: XCTestCase {
                 while let n = stream?.read(&room, maxLength: room.count), n > 0 { data.append(room, count: n) }
                 let sent = (try? JSONDecoder().decode([String: PrefValue].self, from: request.httpBody ?? data)) ?? [:]
                 Self.desk.value.changes.append(sent)
+                if let new = sent.keys.sorted().first(where: Self.desk.value.lacks.contains) { return (400, #"{"detail": "Unknown option \#(new)"}"#) }
                 if let bad = sent.keys.sorted().first(where: Self.desk.value.refuses.contains) { return (400, #"{"detail": "\#(bad): something else"}"#) }
                 Self.desk.value.prefs.merge(sent) { $1 }
-            case ("DELETE", "/api/prefs"): Self.desk.value.prefs = Desk().prefs
             default: break
             }
-            return (200, #"{"prefs": \#(text(Self.desk.value.prefs)), "locked": {}}"#)
+            return (200, #"{"prefs": \#(text(Self.desk.value.prefs)), "locked": \#(text(Self.desk.value.locked))}"#)
         }
     }
 
@@ -187,6 +191,18 @@ final class OptionsTests: XCTestCase {
         XCTAssertEqual(Told.desk.value.prefs["photos.group"], .text("day"))
     }
 
+    /// It's put back, and not said by a name that's on no page. What else was changed is taken.
+    func testAnOlderNASDoesntHaveEveryOption() async {
+        Told.desk.value.lacks = ["library.subs"]
+        let session = await session()
+        session.choose(["library.subs": .flag(true), "photos.group": .text("day")])
+        await until("the NAS has answered") { !session.hasUnsentOptions }
+        await until("it's said") { session.optionTrouble != nil }
+        XCTAssertEqual(session.optionTrouble, "Your OneNAS doesn't have this option yet. It comes with an update.")
+        await until("it's put back") { session.option("library.subs") == false }
+        XCTAssertEqual(Told.desk.value.prefs["photos.group"], .text("day"))
+    }
+
     func testAChangeMadeWithoutTheNASGoesWhenItsBack() async {
         let session = await session()
         Told.desk.value.isThere = false
@@ -220,13 +236,30 @@ final class OptionsTests: XCTestCase {
         XCTAssertEqual(Told.desk.value.changes, [])
     }
 
-    func testASectionGoesBackToHowItComes() async {
+    /// The options that are on a page go back, whatever they're called, and none that are chosen elsewhere.
+    func testAPageGoesBackToHowItComes() async throws {
+        Told.desk.value.prefs = ["history.days": .number(30), "trash.confirm": .flag(false), "due.days": .number(14),
+                                 "due.leads": .named(["passport": .number(200)]), "search.limit": .number(100)]
         let session = await session()
-        session.choose("photos.group", "year")
-        let failed = await session.reset(section: "photos")
-        XCTAssertNil(failed)
-        XCTAssertEqual(session.option("photos.group"), "month")
-        XCTAssertFalse(session.hasUnsentOptions)
+        session.reset(try XCTUnwrap(Options.section("history")).fields)
+        session.reset(try XCTUnwrap(Options.section("due")).fields)
+        XCTAssertEqual(session.option("trash.confirm"), true, "It's on the page of History")
+        await until("they're on the NAS") { !session.hasUnsentOptions }
+        XCTAssertEqual(Told.desk.value.prefs, ["history.days": .number(90), "trash.confirm": .flag(true), "due.days": .number(60),
+                                               "due.leads": .named(["passport": .number(200)]), "search.limit": .number(100)])
+    }
+
+    /// The NAS would turn it down, and that would be said of an option nobody can change here.
+    func testWhatTheOwnerFixedIsntPutBack() async throws {
+        Told.desk.value.prefs = ["photos.group": .text("year"), "photos.sensitive": .text("hide")]
+        Told.desk.value.locked = ["photos.sensitive": .text("hide")]
+        Told.desk.value.refuses = ["photos.sensitive"]
+        let session = await session()
+        session.reset(try XCTUnwrap(Options.section("photos")).fields)
+        await until("the rest is on the NAS") { !session.hasUnsentOptions }
+        XCTAssertEqual(Told.desk.value.changes, [["photos.group": .text("month")]])
+        XCTAssertNil(session.optionTrouble)
+        XCTAssertEqual(session.option("photos.sensitive"), "hide")
     }
 
     // ---------------------------------------------------------------- how things are written

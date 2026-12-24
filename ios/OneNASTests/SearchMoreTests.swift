@@ -145,6 +145,19 @@ final class SearchMoreTests: XCTestCase {
         XCTAssertEqual(Narrowing.folder(typed: " ", among: folders), "")
     }
 
+    /// A folder that came from a Mac can have its "ü" in two parts, where a keyboard has one. The NAS finds
+    /// it only as it's written there.
+    func testAFolderIsAskedForAsTheNASSpellsIt() {
+        let typed = "B\u{FC}cher", there = "Bu\u{308}cher"
+        XCTAssertEqual(typed, there, "To Swift they're equal")
+        func bytes(_ typed: String, _ folders: [String]) -> [UInt8] { Array(Narrowing.folder(typed: typed, among: folders).utf8) }
+        XCTAssertEqual(bytes(typed, ["Home", there]), Array(there.utf8))
+        XCTAssertEqual(bytes(typed.lowercased(), ["Home", there]), Array(there.utf8))
+        // With both there it's the one that was typed, or picked
+        XCTAssertEqual(bytes(typed, [there, typed]), Array(typed.utf8))
+        XCTAssertEqual(bytes(there, [typed, there]), Array(there.utf8))
+    }
+
     /// Picking one value after another mustn't move the next one away from under the finger.
     func testNewCountsKeepTheOldOrder() {
         func facets(_ kinds: [(String, Int)]) -> Facets {

@@ -102,11 +102,13 @@ enum Narrowing: Hashable {
         return words.first?.split(separator: ".").last?.trimmingCharacters(in: CharacterSet(charactersIn: "*")) ?? ""
     }
 
-    /// The folder that's meant by what was typed. The NAS minds capitals, and people don't.
+    /// The folder that's meant by what was typed, as the NAS spells it. It minds capitals, and which of
+    /// the two ways an "ü" is written. People don't, nor does Swift, which takes both ways for equal.
     static func folder(typed: String, among folders: [String]) -> String {
         let typed = typed.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard !typed.isEmpty, !folders.contains(typed) else { return typed }
-        return folders.first { $0.caseInsensitiveCompare(typed) == .orderedSame } ?? typed
+        guard !typed.isEmpty else { return typed }
+        return folders.first { $0.utf8.elementsEqual(typed.utf8) } ?? folders.first { $0 == typed }
+            ?? folders.first { $0.caseInsensitiveCompare(typed) == .orderedSame } ?? typed
     }
 
     /// What was typed for a size, as the NAS takes one. Nil when it isn't an amount: the NAS has no

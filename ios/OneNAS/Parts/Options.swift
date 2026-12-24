@@ -74,8 +74,6 @@ extension BrowseLayout: OptionValue {}
     func choose(_ changes: [String: PrefValue])
     /// The owner chose this one, and whoever's it is can't change it.
     func isFixed(_ key: String) -> Bool
-    /// A section ("photos") back to how it comes. Says what went wrong, if anything did.
-    func reset(section: String) async -> String?
 }
 
 extension OptionsKeeper {
@@ -91,6 +89,13 @@ extension OptionsKeeper {
 
     func binding<Value: OptionValue>(_ key: String) -> Binding<Value> {
         Binding(get: { self.option(key) }, set: { self.choose(key, $0) })
+    }
+
+    /// The options on a page back to how they come, and no others. The NAS can do it to all whose names
+    /// begin alike, but those aren't the ones on the page: History has "trash.confirm", and Coming up's
+    /// reminder times are chosen elsewhere.
+    func reset(_ fields: [Options.Field]) {
+        choose(Options.usual.filter { usual in !isFixed(usual.key) && fields.contains { $0.key == usual.key } })
     }
 }
 

@@ -815,11 +815,8 @@ struct SearchView: View {
         if shown == q, results.value != nil { await renew(q, whole: picks.isOn) } else { await run(q) }
     }
 
-    /// Pulled down, the page is loaded again as in a browser: the account's options with its files. One
-    /// that was changed on the web counts from here.
+    /// Pulled down, it's looked for again from the start, the strips of photos too.
     private func pulled(_ q: Asked) async {
-        // Asked on its own, so it isn't called off with the pull when the page is drawn again
-        Task { await session.refreshConfig() }
         pulls += 1
         await run(q)
     }
@@ -914,8 +911,10 @@ struct SearchView: View {
                     guard let longer = Self.joined(fresh, with: next) else { break }
                     fresh = longer
                 }
-                // Only if nothing else changed the list meanwhile: another search, or more of this one
-                if q == asked, shown == q, results.value?.results.count == have {
+                // Not over another search. And when more of this one came meanwhile, that was added to the
+                // list as it was, with what has gone still in it: it's read once more, as far as it goes now
+                if q == asked, shown == q {
+                    guard results.value?.results.count == have else { return await renew(q, whole: whole) }
                     grew = fresh.total != results.value?.total
                     show(fresh)
                 }

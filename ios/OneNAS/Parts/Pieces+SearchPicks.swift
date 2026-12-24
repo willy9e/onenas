@@ -203,10 +203,12 @@ struct SearchPicking: ViewModifier {
 
     // ---------------------------------------------------------------- changing them
 
-    /// Files that one search found are from anywhere, and some can be in that folder already.
+    /// Files that one search found are from anywhere, and some can be in that folder already. That goes by
+    /// each byte of its name, as on the NAS: two folders whose "ü" is written differently are equal to Swift.
     private func move(_ items: [Item], to folder: String) {
-        let going = items.filter { $0.folder != folder }
-        picks.putAway(items.filter { $0.folder == folder }.map(\.id))
+        func isThere(_ item: Item) -> Bool { item.folder.utf8.elementsEqual(folder.utf8) }
+        let going = items.filter { !isThere($0) }
+        picks.putAway(items.filter(isThere).map(\.id))
         guard !going.isEmpty else { return said = Said(items.count == 1 ? "It's in that folder already" : "They're in that folder already") }
         change(going, "Moving \(FilesExtra.files(going.count))…", to: folder) { client, ids in try FilesExtra.moved(await client.move(items: ids, to: folder)) }
     }

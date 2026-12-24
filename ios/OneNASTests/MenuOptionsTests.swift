@@ -326,10 +326,10 @@ final class MenuOptionsTests: XCTestCase {
         let theirs = try XCTUnwrap(ann.config)
         XCTAssertFalse(Page.review.isOffered(by: theirs))
         XCTAssertTrue(Page.photos.isOffered(by: theirs))
-        let failed = await ann.reset(section: "photos")
-        XCTAssertNil(failed)
+        ann.reset(try XCTUnwrap(Options.section("photos")).fields)
+        await until("that's on the NAS too") { Told.desk.value.prefs["photos.group"] == Options.usual["photos.group"] }
         XCTAssertEqual(ann.option("photos.group"), Options.usual["photos.group"]?.text)
-        XCTAssertEqual(ann.option("search.limit"), 100, "Another section's")
+        XCTAssertEqual(ann.option("search.limit"), 100, "Another page's")
     }
 
     /// The NAS lets go of what it isn't sent, so all that's fixed goes each time.
@@ -350,6 +350,38 @@ final class MenuOptionsTests: XCTestCase {
         await until("none is") { Told.desk.value.locked.isEmpty }
         XCTAssertEqual(ann.option("photos.sensitive"), "show", "What Ann chose")
         XCTAssertNil(session.optionTrouble)
+    }
+
+    /// The page can be open for days, and what was fixed on the web since isn't to be let go of.
+    func testWhatWasLockedOnTheWebMeanwhileStaysLocked() async throws {
+        let (ann, session) = try await ann()
+        Told.desk.value.locked = ["menu.hidden": .list([.text("trash")]), "photos.sensitive": .text("hide")]
+        ann.lock("music", true)
+        await until("it's on the NAS") { Told.desk.value.locked["menu.hidden"]?.words.contains("music") == true }
+        XCTAssertEqual(Told.desk.value.locked, ["menu.hidden": .list([.text("trash"), .text("music")]), "photos.sensitive": .text("hide")])
+        await until("and here") { ann.sensitive == "hide" }
+        XCTAssertEqual(ann.lockedOff, ["trash", "music"])
+        // Let go of one, the other way round
+        Told.desk.value.locked["menu.hidden"] = .list([.text("music")])
+        ann.sensitive = ""
+        await until("it's let go of") { Told.desk.value.locked["photos.sensitive"] == nil }
+        XCTAssertEqual(Told.desk.value.locked, ["menu.hidden": .list([.text("music")])])
+        XCTAssertNil(session.optionTrouble)
+    }
+
+    func testAPageLeftForAWhileCatchesUp() async throws {
+        let (ann, session) = try await ann()
+        let client = try XCTUnwrap(session.client)
+        Told.desk.value.prefs["photos.group"] = .text("day")
+        Told.desk.value.locked = ["photos.sensitive": .text("blur")]
+        try await ann.catchUp(with: client)
+        XCTAssertEqual(ann.option("photos.group"), "day")
+        XCTAssertEqual(ann.sensitive, "blur")
+        // Not over what was chosen here a moment ago
+        ann.choose("photos.group", "year")
+        try await ann.catchUp(with: client)
+        XCTAssertEqual(ann.option("photos.group"), "year")
+        await until("it's on the NAS") { Told.desk.value.prefs["photos.group"] == .text("year") }
     }
 
     func testWhatTheNASWontHaveIsPutBackAndSaid() async throws {

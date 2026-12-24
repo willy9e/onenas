@@ -25,7 +25,6 @@ struct OptionsPage: View {
     var others: AccountOptions?
     @Environment(Session.self) private var session
     @FocusState private var typing: String?
-    @State private var problem: String?
     @State private var said: Said?
 
     private var keeper: any OptionsKeeper { if let others { others } else { session } }
@@ -50,9 +49,11 @@ struct OptionsPage: View {
             Section {
                 AskingButton("Back to the defaults", question: "Put this section's options back to the defaults?", yes: "Back to the defaults") {
                     Task {
+                        // What's being typed is chosen as the typing ends. That comes first, or it would stay
                         typing = nil
-                        problem = await keeper.reset(section: section.id)
-                        if problem == nil { said = Said("Back to the defaults") }
+                        try? await Task.sleep(for: .milliseconds(50))
+                        keeper.reset(fields)
+                        said = Said("Back to the defaults")
                     }
                 }
                 .accessibilityIdentifier("optionsReset")
@@ -60,7 +61,6 @@ struct OptionsPage: View {
         }
         .optionsTyping($typing)
         .navigationTitle(section.heading)
-        .problem($problem)
         .said($said)
     }
 }

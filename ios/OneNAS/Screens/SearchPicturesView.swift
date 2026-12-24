@@ -48,7 +48,7 @@ struct PhotoStrips: View {
     /// How far the page's own padding is: the strips run through it.
     var bleed: CGFloat
     @State private var found: [PhotoFind: FoundPhotos] = [:]
-    /// Which pull each of them was last looked for in.
+    /// Which pull each of them was last looked for in, since the page was come to.
     @State private var asked: [PhotoFind: Int] = [:]
 
     /// As many as the web shows.
@@ -80,12 +80,17 @@ struct PhotoStrips: View {
                 for find in finds where asked[find] != pulls { group.addTask { await look(for: find, on: c, mode) } }
             }
         }
+        // Come back to, they're looked for again, as the files are: on a page of its own a photo may have
+        // been marked sensitive, moved or trashed
+        .onDisappear { asked = [:] }
     }
 
     private func look(for find: PhotoFind, on c: OneNASClient, _ mode: SensitiveMode) async {
         do {
+            let before = found[find]?.shots
             let now = try await find.look(for: words, on: c, most: Self.most, mode: mode)
-            guard session.client === c, !Task.isCancelled else { return }
+            // One that was marked here meanwhile would be shown as it was before
+            guard session.client === c, !Task.isCancelled, found[find]?.shots == before else { return }
             asked[find] = pulls
             withAnimation(.easeOut(duration: 0.2)) { found[find] = now }
         } catch APIError.notSignedIn {
@@ -172,14 +177,16 @@ struct SearchPicturesView: View {
                 .frame(maxWidth: .infinity)
             }
             .pulledDown { await load() }
-            .modifier(LooksAtPhotos(shots: Binding(get: { found.value?.shots ?? [] }, set: { found = .here(FoundPhotos(shots: $0, note: found.value?.note)) }),
-                                    viewing: $viewing, shown: $shown))
+            .modifier(LooksAtPhotos(shots: Binding(get: { found.value?.shots ?? [] }, set: {
+                _ = round.ask()         // what's on its way would show them as they were before
+                found = .here(FoundPhotos(shots: $0, note: found.value?.note))
+            }), viewing: $viewing, shown: $shown))
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(find.title)
         .navigationBarTitleDisplayMode(.inline)
-        // What was found stays as it is while the page is there: a photo that was opened is come back to
-        .task { if found.value == nil { await load() } }
+        // Back from a photo they're read again: it may have been marked sensitive, moved or trashed
+        .task { await load() }
     }
 
     private func load() async {

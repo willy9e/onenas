@@ -20,8 +20,16 @@ extension OneNASClient {
 
     /// Changes some of this account's options, and says how all of them hold now. The NAS takes all of
     /// them or none.
-    func change(options: [String: PrefValue]) async throws -> OptionsReply {
-        try await call("/api/prefs", method: "PUT", json: options)
+    func change(options: [String: PrefValue]) async throws -> OptionsReply { try await change("/api/prefs", options) }
+
+    /// An older NAS doesn't have all the options there are here. It turns one down by its own name for it,
+    /// which is on no page: "Unknown option library.subs".
+    private func change(_ path: String, _ json: some Encodable) async throws -> OptionsReply {
+        do {
+            return try await call(path, method: "PUT", json: json)
+        } catch APIError.server(status: 400, message: let words) where words.hasPrefix("Unknown option ") {
+            throw APIError.server(status: 400, message: "Your OneNAS doesn't have this option yet. It comes with an update.")
+        }
     }
 
     /// One section's options ("photos") back to how they come.
@@ -36,7 +44,7 @@ extension OneNASClient {
     func options(of account: Int) async throws -> OptionsReply { try await get("/api/accounts/\(account)/prefs") }
 
     func change(options: [String: PrefValue], of account: Int) async throws -> OptionsReply {
-        try await call("/api/accounts/\(account)/prefs", method: "PUT", json: ["prefs": options])
+        try await change("/api/accounts/\(account)/prefs", ["prefs": options])
     }
 
     /// Fixes options for another account, which then can't change them: `menu.hidden` and
