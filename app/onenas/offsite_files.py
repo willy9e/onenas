@@ -271,7 +271,11 @@ def _shown(conn) -> tuple[dict | None, list[dict]]:
     """The status as the apps read it, with how the folder put back last went as "restored", and the ones being put
     back. The iPhone app takes one that failed for the end of the one it asked for when the folder and night are the
     same, so what the last try came to isn't shown while that same one is tried again."""
+    from . import changes
     st, put = status(conn) or {}, _put_backs(conn)
+    if st.get("state") == "held":                 # as it is now: that hold may have been lifted since, or be another one
+        h = changes.held(conn)
+        st["message"] = changes.waits(h) if h else "It was on hold. It goes on at night, or when you press Copy now."
     old = st.pop("restored", None)                # an older OneNAS kept it in the status, whose time was then its own
     last = put["last"] or (old and {**old, "at": st["at"]})
     if last and not any((p["folder"], p["night"]) == (last["folder"], last["night"]) for p in put["going"]):

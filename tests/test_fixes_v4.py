@@ -516,6 +516,20 @@ def test_what_waits_says_which_hold_it_waits_for(cl):
     assert said() == ["On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."] * 2
 
 
+def test_a_hold_thats_lifted_isnt_on_the_page_any_more(cl):
+    """What stands there was written down at the last try: it went on asking you to say it's fine until the next night, after you had."""
+    from onenas import changes, db, offsite_files
+    with db.connect() as c:
+        changes.hold(c, "60 files changed or disappeared in the last hour")
+        assert offsite_files.run(c, force=True) is None
+    on_hold = _status(cl)
+    assert on_hold["message"].startswith("On hold: a lot of files")
+    assert cl.post("/api/changes/hold", json={"on": False}).status_code == 200
+    assert _status(cl) == {**on_hold, "message": "It was on hold. It goes on at night, or when you press Copy now."}
+    assert cl.post("/api/changes/hold", json={"on": True}).status_code == 200       # another one, before it was tried again
+    assert _status(cl)["message"].startswith("On hold: you put it on hold yourself")
+
+
 # ---------------------------------------------------------------- once it has failed
 def test_a_copy_can_start_while_the_alert_of_the_last_one_goes(cl, monkeypatch):
     """The page says that it failed, and only then does the alert go: with no internet that takes as long as it's waited for,
