@@ -171,17 +171,18 @@ def ask(body: dict = Body(...)):
                 config.refresh(c)
                 src = retrieve(c, search_q, folder=folder)
                 tot = totals(c, q, folder)
-        except reading.AIDown:
-            yield json.dumps({"error": "The AI (Ollama) isn't reachable right now."}) + "\n"
+                # documents the total came from become sources too, so every number links to its file
+                if tot and tot["rows"]:
+                    have = {r["id"] for r in src}
+                    extra = [r for r in tot["rows"] if r["id"] not in have][:max(0, 12 - len(src))]
+                    for r in extra:
+                        r["text"] = (c.execute("SELECT left(text_content, 4000) AS t FROM items WHERE id=%s", (r["id"],)).fetchone() or {}).get("t") or ""
+                    src = src + extra
+        except Exception as e:          # the database restarting, say. The reply has begun by now, so it's said in it or not at all
+            log.warning("Ask couldn't look for files: %s", e)
+            yield json.dumps({"error": "OneNAS couldn't search your files just now. Try again in a moment."}) + "\n"
+            yield json.dumps({"done": True}) + "\n"
             return
-        # documents the total came from become sources too, so every number links to its file
-        if tot and tot["rows"]:
-            have = {r["id"] for r in src}
-            extra = [r for r in tot["rows"] if r["id"] not in have][:max(0, 12 - len(src))]
-            with db.connect() as c:
-                for r in extra:
-                    r["text"] = (c.execute("SELECT left(text_content, 4000) AS t FROM items WHERE id=%s", (r["id"],)).fetchone() or {}).get("t") or ""
-            src = src + extra
         yield json.dumps({"sources": [{"n": i + 1, "id": r["id"], "title": r["title"] or r["name"],
                                        "path": r["path"], "amount": r.get("amount"), "date": r.get("doc_date")}
                                       for i, r in enumerate(src)]},

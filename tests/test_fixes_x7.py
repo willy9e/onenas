@@ -212,3 +212,20 @@ def test_without_the_search_model_files_are_found_by_their_words(cl, monkeypatch
     r = _ok(cl.get("/api/search", params={"q": "duke"}))
     assert [x["id"] for x in r["results"]] == [bill] and "these are matches by words" in r["note"]
     assert [x["id"] for x in _ok(cl.get("/api/search", params={"q": "duke", "mode": "semantic"}))["results"]] == [bill]
+
+
+def test_ask_says_so_when_the_files_cant_be_searched(cl, monkeypatch):
+    """The database restarting at that moment, say. The reply just ended; the words for it could never be sent."""
+    from addon_ai import ask
+    _file("Bills/duke.pdf", title="Duke bill", text_content="Duke bill", amount=80, doc_date="2026-03-01")
+    said = [{"error": "OneNAS couldn't search your files just now. Try again in a moment."}, {"done": True}]
+    # finding the files, working out a total, and the texts of the documents in one
+    for part, broken in (("retrieve", lambda *a, **kw: 1 / 0), ("totals", lambda *a, **kw: 1 / 0), ("totals", lambda *a, **kw: {"rows": [{"id": "x"}]})):
+        with monkeypatch.context() as m:
+            m.setattr(ask, part, broken)
+            assert _ask(cl, "How much did I pay Duke?") == said, part
+    # nothing wrong: the documents of a total are sources too, also those that weren't among the best
+    for i in range(9):
+        _file(f"Bills/duke-{i}.pdf", title="Duke bill", text_content="Duke bill", amount=80, doc_date="2026-03-01")
+    lines = _ask(cl, "How much did I pay Duke?")
+    assert _one(lines, "totals")["n"] == 10 and len(_one(lines, "sources")) == 10 and lines[-1] == {"done": True}
