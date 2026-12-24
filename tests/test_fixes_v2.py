@@ -281,3 +281,27 @@ def test_tasks_follows_when_smart_features_are_turned_on_and_off(cl, monkeypatch
     assert looks() == {"meaning": ("off", None), "pictures": ("off", None)}
     monkeypatch.setattr(reading, "ai", lambda: SimpleNamespace(can_embed=lambda: True))      # an AI on another computer does it as it reads
     assert looks()["meaning"] == ("idle", None)
+
+
+def test_tasks_says_what_isnt_set_up_when_a_model_or_the_ai_is_missing(cl, monkeypatch):
+    """Turned on, but nobody can do it here. A settings file brings photo search to a new NAS without its model: "Done for now".
+    Checking for sensitive photos is on from the start, and without an AI to look at them it was "Next in line" for good."""
+    from onenas import config, db, media_text, pictures, reading, sensitive
+    from onenas.connectors import immich
+    monkeypatch.setenv("ONENAS_MEMO", "1")                                                   # kept, as on a NAS
+    monkeypatch.setattr(immich, "enabled", lambda: True)
+    for switch in ("PICTURE_SEARCH", "SENSITIVE_CHECK", "PHOTO_CAPTIONS"):
+        monkeypatch.setattr(config, switch, True)
+    _add("Photos/dog.jpg")
+    here = {"model": False, "ai": None}
+    monkeypatch.setattr(pictures, "ready", lambda: here["model"])
+    monkeypatch.setattr(reading, "ai", lambda: here["ai"])
+
+    def looks():
+        t = {t["key"]: t for t in cl.get("/api/tasks").json()["tasks"]}
+        return {k: (t[k]["state"], t[k]["left"]) for k in ("pictures", "sensitive", "captions")}
+    assert looks() == dict.fromkeys(("pictures", "sensitive", "captions"), ("off", None))
+    with db.connect() as c:
+        assert [job(c) for job in (pictures.next_batch, sensitive.next_batch, media_text.captions_next)] == [0, 0, 0]       # what the jobs do
+    here.update(model=True, ai=SimpleNamespace(can_embed=lambda: False))
+    assert looks() == {"pictures": ("waiting", 1), "sensitive": ("waiting", 1), "captions": ("idle", None)}

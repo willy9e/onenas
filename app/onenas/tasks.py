@@ -471,10 +471,10 @@ def _usage(boxes: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _counted() -> dict[str, bool]:
     """Of the jobs that can be turned off, or lack what they need here: whose waiting files are counted."""
-    from . import faces, meaning, media_text, pictures
-    return {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": config.SENSITIVE_CHECK,
+    from . import faces, meaning, media_text
+    return {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": _sensitive_on(),
             "transcribe": media_text.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0, "library": config.LIBRARY_MENU,
-            "pictures": config.PICTURE_SEARCH and pictures.ready(), "meaning": config.MEANING_SEARCH and meaning.ready()}
+            "pictures": _pictures_on(), "meaning": config.MEANING_SEARCH and meaning.ready()}
 
 
 def _waiting(conn) -> dict[str, int]:
@@ -668,8 +668,19 @@ def _transcribe_on() -> bool:
 
 
 def _captions_on() -> bool:
+    from . import reading
     from .connectors import immich
-    return bool(config.PHOTO_CAPTIONS and immich.enabled())
+    return bool(config.PHOTO_CAPTIONS and immich.enabled() and reading.ai() is not None)
+
+
+def _sensitive_on() -> bool:
+    from . import reading
+    return bool(config.SENSITIVE_CHECK and reading.ai() is not None)      # it's on from the start, but an AI has to look at them
+
+
+def _pictures_on() -> bool:
+    from . import pictures
+    return bool(config.PICTURE_SEARCH and pictures.ready())               # a settings file brings it to a new NAS without its model
 
 
 def _meaning_on() -> bool:
@@ -679,6 +690,6 @@ def _meaning_on() -> bool:
 
 SWITCHED: dict[str, Callable[[], bool]] = {
     "faces": _faces_on, "transcribe": _transcribe_on, "captions": _captions_on, "meaning": _meaning_on, "photo_text": lambda: bool(config.PHOTO_TEXT),
-    "sensitive": lambda: bool(config.SENSITIVE_CHECK), "pictures": lambda: bool(config.PICTURE_SEARCH), "library": lambda: bool(config.LIBRARY_MENU), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
+    "sensitive": _sensitive_on, "pictures": _pictures_on, "library": lambda: bool(config.LIBRARY_MENU), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
     "versions": lambda: bool(config.VERSIONS), "measure": lambda: bool(config.VOLUME_SCAN),
 }
