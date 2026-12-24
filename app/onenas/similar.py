@@ -105,13 +105,15 @@ def _excluded_sql(folders: list[str]) -> str:
 
 
 def groups(conn, limit: int | None = 200, strict: str = "normal", exclude: list[str] | None = None, without: Collection[int] = ()):
-    """The groups of photos that are alike, the most space to save first, and how many there are. `without`: photos
-    (by id) that aren't looked at."""
+    """The groups of photos that are alike, the most space to save first, and how many there are. A photo the bit-rot
+    check found damaged is in none: it was looked at before that, and could be the one that's called the best.
+    `without`: photos (by id) that aren't looked at."""
+    from .routes.duplicates import undamaged
     rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash, coalesce(sensitive, false) AS sensitive,
                                   extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
                                        THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
                            FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
-                             AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + _excluded_sql(exclude or []) + " ORDER BY t").fetchall()
+                             AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + undamaged() + _excluded_sql(exclude or []) + " ORDER BY t").fetchall()
     rows = [r for r in rows if r["id"] not in without]
     max_bits = STRICT_BITS.get(strict) or MAX_BITS
     parent = {r["id"]: r["id"] for r in rows}
@@ -181,7 +183,7 @@ def similar(limit: int = Query(60, ge=1, le=500)):
 def keep(request: Request, body: dict = Body(...)):
     """{"keep": id, "remove": [ids]}: the others go to the Trash. One that can't be moved doesn't stop
     the rest: it's named in `failed`, with why."""
-    from .routes.duplicates import on_disk, set_aside
+    from .routes.duplicates import damaged, on_disk, set_aside
     remove = [int(i) for i in (body.get("remove") or [])][:200]
     best = int(body.get("keep") or 0)
     if best in remove:
@@ -190,11 +192,13 @@ def keep(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         # The others go only while the one that stays is really there. A photo deleted from the share since
         # the last scan, or on a drive that's unplugged, is still in the list: then the others are all there is.
-        k = c.execute("SELECT path, size, mtime FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
+        k = c.execute("SELECT id, path, size, mtime FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
         if not k or not accounts.in_scope(k["path"]):
             raise HTTPException(404, "The photo to keep isn't there any more")
         if not on_disk(k):
             raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
+        if damaged(c, k):
+            raise HTTPException(409, "The bit-rot check found that the photo you're keeping may be damaged, so nothing was moved. Settle that under Status first")
         remove = accounts.seen(c, remove)
         for i in remove:
             row = c.execute("SELECT id, path, size, mtime FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()

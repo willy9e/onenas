@@ -39,16 +39,17 @@ ALONE = (
 )
 
 
-def _extra_copies(conn, hashes: list[str]) -> list[Any]:
+def _extra_copies(conn, hashes: list[str], damaged: bool = False) -> list[Any]:
     """Of the files with each of these checksums, all but the one that's kept: the oldest-named copy (shortest
-    path, then first seen)."""
+    path, then first seen). A file the bit-rot check found damaged is neither, unless those are to be counted too."""
     from . import sensitive
+    from .routes.duplicates import undamaged
     if not hashes:
         return []
     return conn.execute(f"""SELECT {COLS} FROM (
               SELECT *, row_number() OVER (PARTITION BY hash ORDER BY length(path), id) AS n, count(*) OVER (PARTITION BY hash) AS c
-              FROM items WHERE hash = ANY(%s) AND size > 0 AND {_not_trash()}) d WHERE c > 1 AND n > 1{sensitive.sql()} ORDER BY size DESC""",
-                        (hashes,)).fetchall()
+              FROM items WHERE hash = ANY(%s) AND size > 0 AND {_not_trash()}{"" if damaged else undamaged()}) d
+              WHERE c > 1 AND n > 1{sensitive.sql()} ORDER BY size DESC""", (hashes,)).fetchall()
 
 
 def _copies_and_alike(conn, limit: int | None = 200) -> tuple[list[Any], list[dict[str, Any]]]:
@@ -142,7 +143,7 @@ def trash(request: Request, body: dict = Body(...)):
     """{"ids": [...]}: those files to the Trash. An old video, an installer or a leftover file goes as asked. One
     that's on the list because another like it stays goes only while one does, whatever was ticked with it: when all
     of them were, or the list is older than what's on the disk, one stays and is named in `errors`."""
-    from .routes.duplicates import as_listed, set_aside
+    from .routes.duplicates import as_known, as_listed, set_aside
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
     ids = [int(i) for i in (body.get("ids") or [])][:5000]
@@ -151,7 +152,7 @@ def trash(request: Request, body: dict = Body(...)):
         asked = {r["id"]: r for r in c.execute("SELECT id, path, size, mtime, hash, kind, phash FROM items WHERE id = ANY(%s)", (ids,))
                  if not config.in_library(r["path"])}
         alone = _alone(c, list(asked))
-        extra = {r["id"] for r in _extra_copies(c, sorted({r["hash"] for r in asked.values() if r["hash"]}))}
+        extra = {r["id"] for r in _extra_copies(c, sorted({r["hash"] for r in asked.values() if r["hash"]}), damaged=True)}
         like, best = _like(c, list(asked.values()))
         going = set(asked)              # until one turns out to be the last of its kind
         # The one the plan would keep comes first: when all of its kind were ticked that one stays, and the rest can go
@@ -162,12 +163,13 @@ def trash(request: Request, body: dict = Body(...)):
             try:
                 if stay:
                     set_aside(c, r, stay)
-                else:
+                elif i in alone:
                     as_listed(r)
-                    if i not in alone:
-                        going.discard(i)
-                        raise organize.MoveError("nothing else like it would be left, so it stays" if len(like[i]) > 1 else "it isn't on this list any more, so it stays")
                     organize.quarantine(c, i)
+                else:
+                    as_known(c, r)      # or it isn't one that can stay for the others
+                    going.discard(i)
+                    raise organize.MoveError("nothing else like it would be left, so it stays" if len(like[i]) > 1 else "it isn't on this list any more, so it stays")
                 n += 1
                 freed += r["size"] or 0
             except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone

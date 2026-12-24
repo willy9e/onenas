@@ -294,3 +294,74 @@ def test_old_files_go_from_the_clean_up_as_asked(cl):
     r = _clear(cl, new, old)
     assert r["trashed"] == 1 and _there("T2/Downloads/tool.exe", "T2/Desktop/Tools/tool.exe") == ["T2/Desktop/Tools/tool.exe"]
     assert [e.split(": ")[0] for e in r["errors"]] == ["T2/Desktop/Tools/tool.exe"]
+
+
+# ---------------------------------------------------------------- damaged, as the bit-rot check found
+def _rot(rel):
+    """Change what a file holds but neither its size nor its date, as a failing disk does, and let the bit-rot check
+    find that. The number of the problem it reports."""
+    from onenas import db, integrity
+    st = os.stat(_full(rel))
+    with open(_full(rel), "r+b") as f:
+        f.write(b"\0" * (st.st_size // 2))
+    os.utime(_full(rel), ns=(st.st_atime_ns, st.st_mtime_ns))
+    with db.connect() as c:
+        assert integrity.check_one(c, _row(rel)) == "bad"
+        return c.execute("SELECT id FROM integrity_issues WHERE path = %s AND resolved IS NULL", (rel,)).fetchone()["id"]
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_a_damaged_file_isnt_the_copy_that_stays(cl, road):
+    _real_file(KEEP, PHOTO), _real_file(GOES, PHOTO)
+    problem = _rot(KEEP)
+    n, said = _aside(cl, road, KEEP, GOES)
+    assert _there(KEEP, GOES) == [KEEP, GOES] and _read(GOES) == PHOTO and n == 0         # the only good one is still there
+    assert "bit-rot check" in said and "Status" in said                                 # and it's said why, and where to settle it
+    # nor does it go as a copy of the good one: it may as well be an edit that kept its date
+    n, said = _aside(cl, road, GOES, KEEP)
+    assert n == 0 and "bit-rot check" in said and _there(KEEP, GOES) == [KEEP, GOES] and _trashed() == []
+    # settled ("It's fine"), and the good copy put in its place: two good ones, and one can go
+    assert cl.post(f"/api/integrity/{problem}/accept").json()["ok"]
+    _real_file(KEEP, PHOTO)
+    assert _aside(cl, road, KEEP, GOES) == (1, "") and _there(KEEP, GOES) == [KEEP]
+
+
+def test_a_damaged_file_is_in_none_of_the_lists_until_its_settled(cl, monkeypatch):
+    from onenas import db, memo, similar
+    memo.forget()
+    monkeypatch.setenv("ONENAS_MEMO", "1")              # as it runs for real: the lists are kept until something changes
+    one, two, three = "T2/Safe/a.bin", "T2/Safe/deep/a.bin", "T2/Safe/deeper/down/a.bin"
+    for rel in (one, two, three):
+        _real_file(rel, b"three times the same")
+    sets = lambda: [(sorted(f["path"] for f in g["files"]), g["copies"], g["wasted"] // g["size"]) for g in cl.get("/api/duplicates").json()["groups"]]
+    pairs = lambda: [(p["a"], p["b"], p["files"]) for p in cl.get("/api/duplicates/folders").json()["pairs"]]
+    assert sets() == [([one, two, three], 3, 2)] and len(pairs()) == 3 and _listed(cl) == {"duplicates": [two, three]}
+    # the one with the shortest path, which the clean-up would keep, is found damaged: the others are two copies of each other
+    problem = _rot(one)
+    assert sets() == [([two, three], 2, 1)] and pairs() == [("T2/Safe/deep", "T2/Safe/deeper/down", 1)] and _listed(cl) == {"duplicates": [three]}
+    # another one too: what's left is one of a kind
+    other = _rot(two)
+    assert sets() == [] and pairs() == [] and _listed(cl) == {}
+    # settled: they're what they hold now, and in the lists by that
+    for p in (problem, other):
+        assert cl.post(f"/api/integrity/{p}/accept").json()["ok"]
+    assert sets() == [([one, two], 2, 1)] and _listed(cl) == {"duplicates": [two]}
+
+    # photos that are alike: a damaged one isn't the best of them, however sharp it was
+    best, good = "T2/Trip/burst-1.jpg", "T2/Trip/burst-2.jpg"
+    _real_file(best, _scene(1)), _real_file(good, _scene(1, blur=2)), _real_file("T2/Trip/burst-3.jpg", _scene(1, blur=5))
+    with db.connect() as c:
+        similar.compute_batch(c)
+    assert _listed(cl)["similar"] == [good, "T2/Trip/burst-3.jpg"]
+    _rot(best)
+    assert _listed(cl)["similar"] == ["T2/Trip/burst-3.jpg"]
+    assert [sorted(p["path"] for p in g["photos"]) for g in cl.get("/api/similar").json()["groups"]] == [[good, "T2/Trip/burst-3.jpg"]]
+
+
+def test_of_copies_that_were_all_ticked_the_one_that_stays_is_a_good_one(cl):
+    rels = ["T2/a.mp3", "T2/Music/a.mp3", "T2/Music/Mix/a.mp3"]
+    ids = [_real_file(r, b"a song, three times") for r in rels]
+    _rot(rels[0])
+    r = _clear(cl, *ids)
+    assert r["trashed"] == 1 and _there(*rels) == rels[:2]
+    assert [e.split(": ")[0] for e in r["errors"]] == rels[:2] and "bit-rot check" in r["errors"][0]

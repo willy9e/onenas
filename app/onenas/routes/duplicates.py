@@ -35,15 +35,49 @@ def as_listed(r) -> None:
         raise organize.MoveError("it changed since OneNAS last looked at it, so it stays where it is" if there else "it no longer exists")
 
 
+def undamaged(alias: str = "items.") -> str:
+    """For a query: " AND not a file the bit-rot check found damaged" and nobody has settled yet. What such a file
+    holds isn't what its checksum says, so it's no copy of anything: not a good one to keep, and maybe not one to
+    clear either (an edit that kept the file's date looks the same)."""
+    return f" AND NOT EXISTS (SELECT 1 FROM integrity_issues g WHERE g.item_id = {alias}id AND g.resolved IS NULL)"
+
+
+def damaged(c, *rows) -> set[int]:
+    """Which of these files (rows with an id) the bit-rot check found damaged, with nobody having settled it yet."""
+    return {r["item_id"] for r in c.execute("SELECT item_id FROM integrity_issues WHERE item_id = ANY(%s) AND resolved IS NULL",
+                                            ([r["id"] for r in rows],))}
+
+
+def as_known(c, r) -> None:
+    """Refuses (MoveError) a file that may not hold what its checksum says any more: one that changed since
+    (as_listed), or one that's damaged."""
+    as_listed(r)
+    if damaged(c, r):
+        raise organize.MoveError("the bit-rot check found that it may be damaged, so it isn't taken for a copy. Settle that under Status first")
+
+
+def _why_not(k, bad: set[int]) -> str:
+    """Why the file `k` isn't one that another can be set aside for. Empty when it is."""
+    if not on_disk(k):
+        return "the one that would stay isn't on the disk as OneNAS last saw it, so this one stays"
+    if k["id"] in bad:
+        return "the bit-rot check found that the one that would stay may be damaged, so this one stays. Settle that under Status first"
+    return ""
+
+
 def set_aside(c, r, kept) -> str:
     """Move a file (its row `r`: id, path, size, mtime) to the Trash because another one like it stays: one of
-    the rows `kept`. Every place that offers that does it here. Both files are looked at on the disk right before
-    the move, since the index they were found in may be an hour behind. Raises MoveError when it isn't
-    done, in words for the person who asked."""
-    as_listed(r)
-    if not any(on_disk(k) for k in kept):
-        raise organize.MoveError("the one that would stay isn't on the disk as OneNAS last saw it, so this one stays")
-    return organize.quarantine(c, r["id"])
+    the rows `kept`. Every place that offers that does it here. Both files are looked at right before the move,
+    since the index they were found in may be an hour behind the disk. Raises MoveError when it isn't done,
+    in words for the person who asked."""
+    as_known(c, r)
+    bad, why = damaged(c, *kept), ""
+    for k in kept:
+        no = _why_not(k, bad)
+        if not no:
+            return organize.quarantine(c, r["id"])
+        why = why or no
+    raise organize.MoveError(why)
 
 
 def _hide(alias: str = "") -> str:
@@ -71,7 +105,7 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
             for r in c.execute(
                     f"""SELECT hash, json_agg(json_build_object('id', id, 'path', path, 'mtime', mtime, 'ext', ext,
                               'kind', kind) ORDER BY mtime) AS files
-                       FROM items WHERE hash = ANY(%s) AND size > 0{hide} GROUP BY hash""", ([h for h, _, _ in page],)):
+                       FROM items WHERE hash = ANY(%s) AND size > 0{hide}{undamaged()} GROUP BY hash""", ([h for h, _, _ in page],)):
                 files[r["hash"]] = r["files"]
         groups = [{"hash": h, "copies": n, "size": sz, "wasted": (n - 1) * sz, "files": files.get(h, [])}
                   for h, n, sz in page]
@@ -79,7 +113,7 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
     if not accounts.is_owner():          # not another account's home folder
         for g in groups:
             g["files"] = accounts.visible(g["files"])
-    for g in groups:                     # a set the account isn't shown all of counts what it is shown
+    for g in groups:                     # a set that isn't shown whole (to this account, or for a damaged file) counts what is shown
         if len(g["files"]) < g["copies"]:
             g["copies"], g["wasted"] = len(g["files"]), max(0, len(g["files"]) - 1) * g["size"]
     groups = [g for g in groups if len(g["files"]) > 1]         # and with one file left it's no set
@@ -94,12 +128,14 @@ def resolve_duplicates(body: dict = Body(...)):
     remove = [int(i) for i in body.get("remove_ids") or [] if int(i) != keep]
     moved, failed = [], []
     with conn() as c:
-        k = c.execute("SELECT path, hash, size, mtime FROM items WHERE id=%s", (keep,)).fetchone()
+        k = c.execute("SELECT id, path, hash, size, mtime FROM items WHERE id=%s", (keep,)).fetchone()
         seen = accounts.seen(c, [keep, *remove])
         if not k or not k["hash"] or keep not in seen:
             raise HTTPException(404, "keeper not found")
         if not on_disk(k):          # or its "extra" copies are all there is
             raise HTTPException(409, "The copy you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
+        if damaged(c, k):
+            raise HTTPException(409, "The bit-rot check found that the copy you're keeping may be damaged, so nothing was moved. Settle that under Status first")
         failed += [{"id": i, "error": "not a copy of the kept file"} for i in remove if i not in seen]
         remove = [i for i in remove if i in seen]
         for rid in remove:
@@ -129,7 +165,7 @@ def folder_pairs(limit: int = Query(40, ge=1, le=200)):
         hide = _hide()                   # pictures the account hides don't count, here or in the folders' totals
         rows = memo.get(c, ("dupe-folders", sc, tuple(map(str, sp)), hide, limit), lambda: [dict(r) for r in c.execute(f"""
             WITH f AS (SELECT hash, {PARENT} AS folder, max(size) AS size FROM items
-                       WHERE hash = ANY(%s) AND size > 0{sc}{hide} GROUP BY 1, 2)
+                       WHERE hash = ANY(%s) AND size > 0{sc}{hide}{undamaged()} GROUP BY 1, 2)
             SELECT a.folder AS a, b.folder AS b, count(*) AS files, sum(a.size)::bigint AS bytes
             FROM f a JOIN f b ON a.hash = b.hash AND a.folder < b.folder
             GROUP BY 1, 2 ORDER BY 4 DESC LIMIT %s""", [hashes, *sp, limit])])
@@ -162,11 +198,11 @@ def resolve_folder(body: dict = Body(...)):
         # out too: they all have the one checksum, whatever they're called and are for.
         hide = _hide("r.") + _hide("k.")
         goes: dict[int, tuple[Any, list[dict[str, Any]]]] = {}
-        for r in c.execute(f"""SELECT r.id, r.path, r.size, r.mtime, k.path AS k_path, k.size AS k_size, k.mtime AS k_mtime FROM items r
+        for r in c.execute(f"""SELECT r.id, r.path, r.size, r.mtime, k.id AS k_id, k.path AS k_path, k.size AS k_size, k.mtime AS k_mtime FROM items r
                                JOIN items k ON k.hash = r.hash AND k.size > 0 AND {PARENT.replace('path', 'k.path')} = %s
                                WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL AND r.size > 0{hide}
                                ORDER BY r.id""", (keep, rem)):
-            goes.setdefault(r["id"], (r, []))[1].append({"path": r["k_path"], "size": r["k_size"], "mtime": r["k_mtime"]})
+            goes.setdefault(r["id"], (r, []))[1].append({x: r["k_" + x] for x in ("id", "path", "size", "mtime")})
         for r, kept in goes.values():
             try:
                 moved.append(set_aside(c, r, kept))
