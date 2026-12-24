@@ -118,3 +118,26 @@ def test_show_them_lists_the_installers_the_card_counts(cl):
     assert r["total"] == card["files"], f"the card counts {card['files']}, its link shows {r['total']}: {link}"
     assert {"." + e.strip().lstrip(".") for e in link["ext"].split(",")} == set(analytics.INSTALLER_EXT)
     assert [x["name"] for x in r["results"]][:2] == ["setup7.rpm", "setup6.deb"]            # the biggest first: they're there to be cleared
+
+
+def test_show_them_lists_only_the_large_videos_largest_first(cl):
+    from onenas import memo
+    for name, size in (("clip.mp4", 5 * MB), ("film.mkv", 3 * GB), ("long.mp4", 7 * GB), ("disk.iso", 9 * GB)):
+        _file(f"W3/{name}", size=size)
+    memo.forget()
+    card = cl.get("/api/analytics").json()["index"]["cleanup"]["big_videos"]
+    assert card["files"] == 2
+    link = _show_them("Large videos (over 1 GB)")
+    r = cl.get("/api/search", params=link).json()
+    assert [x["name"] for x in r["results"]] == ["long.mp4", "film.mkv"], f"its link shows other files than the card counts: {link}"
+    assert r["total"] == card["files"]
+
+
+def test_links_to_search_ask_for_an_order_it_knows():
+    """An order the search doesn't know isn't refused: it lists the newest first, which is how "sort=size" went unseen."""
+    from onenas.routes.common import SORTS
+    src = os.path.join(ROOT, "app", "web", "src")
+    asked = {(name, m[1]) for name in sorted(os.listdir(src)) if name.endswith(".ts")
+             for m in re.finditer(r'#/search\?[^"`\s]*?\bsort=(\w+)', _page(name))}
+    assert ("home.ts", "newest") in asked                                # it does find them
+    assert not {a for a in asked if a[1] not in (*SORTS, "relevance")}
