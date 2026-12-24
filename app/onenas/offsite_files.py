@@ -45,6 +45,12 @@ def folders() -> list[str]:
     return out
 
 
+def _none_there() -> str:
+    """Why nothing can be copied when folders() has nothing."""
+    names = ", ".join(config.FILES_OFFSITE[:3]) + (", …" if len(config.FILES_OFFSITE) > 3 else "")
+    return f"None of the folders to copy is on the NAS ({names}). Were they renamed or moved, or is a drive missing?"
+
+
 def configured() -> bool:
     return offsite.configured() and bool(config.FILES_OFFSITE)
 
@@ -120,6 +126,8 @@ def run(conn, force=False) -> bool | None:
         return None
     fs = folders()
     try:
+        if not fs:                       # not a copy that went well: nothing of yours went there tonight
+            raise RuntimeError(_none_there())
         t0 = time.time()
         for i, f in enumerate(fs):
             _status(conn, state="running", message=f"Copying {f} ({i + 1} of {len(fs)})", folders=fs)
@@ -268,7 +276,9 @@ def list_versions():
 def run_now(request: Request):
     if not configured():
         raise HTTPException(400, "Choose folders and set up where off-site copies go first")
-    # run() would start nothing in either case, and by then the answer has said that it's copying
+    # run() would copy nothing in any of these cases, and by then the answer has said that it's copying
+    if not folders():
+        raise HTTPException(409, _none_there())
     if _lock.locked():
         raise HTTPException(409, "Your folders are already being copied there. This page shows how it goes.")
     with db.connect() as c:

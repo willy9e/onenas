@@ -361,3 +361,19 @@ def test_what_an_older_onenas_wrote_of_a_put_back_is_still_shown(cl, storage):
     assert "restored" not in _status(cl) and _iphone(_status(cl), before, to) is None
     storage.end()
     assert _iphone(_status(cl), before, to)["to"] == to
+
+
+# ---------------------------------------------------------------- nothing there to copy
+def test_none_of_the_folders_there_is_no_finished_copy(cl, storage, monkeypatch):
+    """They were renamed, or a drive isn't there: "Copied 0 folders in 1 s" was a night that went well."""
+    from onenas import db, offsite_files
+    pruned = []
+    monkeypatch.setattr(offsite_files, "prune", lambda: pruned.append(1) or 0)
+    os.rename(f"{NAS}/V4/Docs", f"{NAS}/V4/Papers")
+    with db.connect() as c:
+        assert offsite_files.run(c, force=True) is False
+        assert db.get_state(c, "files_offsite_day") is None and not pruned      # it's tried again this night, and the nights kept there stay
+    st, why = _status(cl), "None of the folders to copy is on the NAS (V4/Docs). Were they renamed or moved, or is a drive missing?"
+    assert (st["state"], st["message"]) == ("failed", why) and not _history(cl, "Copied")
+    r = cl.post("/api/offsite/files/run")
+    assert r.status_code == 409 and r.json()["detail"] == why and not _history(cl, "Started copying")
