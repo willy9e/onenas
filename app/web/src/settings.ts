@@ -243,7 +243,7 @@ export const WZ: Record<string, () => string> = {
   sessions: () => {
     const ss = S.sec?.sessions || [];
     return `<div class="list">${ss.map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
-        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${fmtDateTime(x.last_seen)}</div></div>
+        <div class="path">${x.who ? `${esc(x.who)} · ` : ""}${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${fmtDateTime(x.last_seen)}</div></div>
         ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
       ${ss.filter(x => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
   },

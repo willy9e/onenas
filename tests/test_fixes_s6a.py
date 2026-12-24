@@ -13,6 +13,7 @@ import pytest
 from conftest import TEST_PASSWORD, client, reset_db
 
 GOOD = "Correct-Horse-42-Battery"
+OTHER = "Another-Good-Pass-77"
 NAS = "/tmp/nas2"
 
 
@@ -36,6 +37,15 @@ def _tc(**kw):
     from fastapi.testclient import TestClient
     from onenas import api
     return TestClient(api.app, **kw)
+
+
+def _signin(name, pw=OTHER):
+    from onenas import auth
+    auth.reset_limits()
+    cl = _tc()
+    r = cl.post("/api/login", json={"name": name, "password": pw})
+    assert r.status_code == 200, r.text
+    return cl
 
 
 # ---------------------------------------------------------------- signed-in browsers
@@ -65,6 +75,22 @@ def test_sign_out_everywhere_else(fresh):
     assert cl.post(f"/api/security/sessions/{sid}/end").json() == {"ended": 1}
     assert phone.get("/api/stats").status_code == 401
     assert cl.post("/api/security/sessions/nope/end").status_code == 400
+
+
+def test_the_list_of_signed_in_browsers_says_whose_each_is(fresh):
+    """The owner's list holds every account's browsers and phones, and nothing said whose each one is:
+    a family member's phone couldn't be told from a stranger's."""
+    owner = _tc()
+    owner.post("/api/setup/password", json={"password": GOOD})
+    assert owner.post("/api/accounts", json={"name": "Mom", "password": OTHER}).status_code == 200
+    mom = _signin("Mom")
+    rows = owner.get("/api/security").json()["sessions"]
+    assert sorted((s["who"], s["current"]) for s in rows) == [("", True), ("Mom", False)]      # "" is the owner, as in the activity log
+    assert all(set(s) == {"id", "created", "last_seen", "ip", "agent", "current", "who"} for s in rows)    # what the apps read is all still there
+    # hers can be signed out by itself, and the owner's own stays
+    assert owner.post(f"/api/security/sessions/{next(s['id'] for s in rows if s['who'] == 'Mom')}/end").json() == {"ended": 1}
+    assert mom.get("/api/me").status_code == 401
+    assert [(s["who"], s["current"]) for s in owner.get("/api/security").json()["sessions"]] == [("", True)]
 
 
 # ---------------------------------------------------------------- import

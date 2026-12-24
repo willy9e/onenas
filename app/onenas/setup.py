@@ -270,11 +270,13 @@ def security(request: Request):
     me = auth._digest(request.cookies.get(COOKIE, ""))
     with db.connect() as c:
         _reload(c)
-        rows = c.execute("SELECT token_hash, created_at, last_seen, ip, agent FROM sessions WHERE expires_at > now() "
-                         "ORDER BY last_seen DESC").fetchall()
+        # Every account's sign-ins are in this list, so each says whose it is ("" is the owner's own, as in
+        # the activity log): a family member's phone has to be told from a stranger's.
+        rows = c.execute("SELECT s.token_hash, s.created_at, s.last_seen, s.ip, s.agent, u.name AS who FROM sessions s "
+                         "LEFT JOIN users u ON u.id = s.user_id WHERE s.expires_at > now() ORDER BY s.last_seen DESC").fetchall()
     return {"twofa": twofa.enabled(), "recovery_left": len(config.AUTH.get("recovery") or []),
             "sessions": [{"id": r["token_hash"][:16], "created": r["created_at"], "last_seen": r["last_seen"], "ip": r["ip"],
-                          "agent": r["agent"], "current": r["token_hash"] == me} for r in rows]}
+                          "agent": r["agent"], "current": r["token_hash"] == me, "who": r["who"] or ""} for r in rows]}
 
 
 # Before the route for one session: the first route that fits a path takes it, and below that one
