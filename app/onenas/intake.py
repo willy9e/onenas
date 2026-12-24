@@ -163,7 +163,7 @@ def convert_item(conn, item):
     st = os.stat(_full(new_rel))
     conn.execute(
         "UPDATE items SET path=%s, name=%s, ext='.pdf', size=%s, mtime=%s, hash=NULL, status='new', "
-        "ocr_state='done', ocr_error=NULL, ocr_source=NULL, updated_at=now() WHERE id=%s",
+        "ocr_state='done', ocr_error=NULL, ocr_source=NULL, seen_at=now(), updated_at=now() WHERE id=%s",     # seen_at: or a scan under way forgets it
         (new_rel, os.path.basename(new_rel), st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item["id"]))
     conn.execute("INSERT INTO conversions (item_id, path, original) VALUES (%s, %s, %s)",
                  (item["id"], new_rel, original))
@@ -187,7 +187,7 @@ def restore(conn, conv_id):
     ext = os.path.splitext(final)[1].lower() or None
     conn.execute(
         "UPDATE items SET path=%s, name=%s, ext=%s, size=%s, mtime=%s, hash=NULL, status='new', ocr_state='skipped', "
-        "updated_at=now() WHERE id=%s",
+        "seen_at=now(), updated_at=now() WHERE id=%s",
         (final, os.path.basename(final), ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), c["item_id"]))
     conn.execute("UPDATE conversions SET restored_at=now() WHERE id=%s", (conv_id,))
     return final

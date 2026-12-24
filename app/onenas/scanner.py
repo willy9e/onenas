@@ -108,10 +108,11 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
                 yield full, st
 
 
-# One file, added or looked at again outside a scan
+# One file, added or looked at again outside a scan. seen_at is the database's own time, as for everything
+# else that touches a file while a scan may be running: the scan tells by it what to leave alone (see scan).
 UPSERT = """
 INSERT INTO items (path, name, ext, size, mtime, seen_at)
-VALUES (%s, %s, %s, %s, %s, %s)
+VALUES (%s, %s, %s, %s, %s, now())
 ON CONFLICT (path) DO UPDATE SET
     seen_at = EXCLUDED.seen_at,
     status = CASE WHEN items.size IS DISTINCT FROM EXCLUDED.size
@@ -226,7 +227,7 @@ def index_one(conn, rel: str) -> int | None:
         return None
     name = os.path.basename(rel)
     ext = os.path.splitext(name)[1].lower() or None
-    conn.execute(UPSERT, (rel, name, ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), datetime.now(timezone.utc)))
+    conn.execute(UPSERT, (rel, name, ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc)))
     row = conn.execute("SELECT id FROM items WHERE path = %s", (rel,)).fetchone()
     return row["id"] if row else None
 
@@ -234,6 +235,8 @@ def index_one(conn, rel: str) -> int | None:
 def scan(conn, sub=None):
     """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen."""
     start = datetime.now(timezone.utc)
+    row = conn.execute("SELECT now() AS t").fetchone()        # the database's clock: the one seen_at is compared with below
+    began = row["t"] if isinstance(row, dict) else row[0]
     root = config.DATA_ROOT
     top = os.path.join(root, sub) if sub else root
     batch, count = [], 0
@@ -268,16 +271,20 @@ def scan(conn, sub=None):
             _write(cur, start, batch)
         cur.execute("ANALYZE scan_seen")
         forget_twice(conn, twice, bool(sub))
-        # Anything not seen this pass is gone from disk
-        unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path)"
+        # Anything not seen this pass is gone from disk. Unless it was touched since the pass began: a file
+        # renamed or moved in Browse, filed from Review or added by an upload after the walk had passed its
+        # folder is at a path the walk never met. Forgetting it would lose its tags, albums, people and earlier
+        # versions, and bring it back at the next scan as a new file. Everything that changes a path or adds
+        # a file sets seen_at = now(); if such a file is really gone, the next scan finds that out.
+        unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND i.seen_at < %s"
         if sub:
             cur.execute(f"DELETE FROM items i WHERE {unseen} AND (i.path = %s OR i.path LIKE %s) RETURNING i.path, i.size",
-                        (sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
+                        (began, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
         else:
             # a volume that isn't there right now keeps its files in the index until it's back
             keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
             likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
-            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING i.path, i.size", likes)
+            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING i.path, i.size", [began, *likes])
         gone = cur.fetchall()
         removed = len(gone)
         cur.execute("TRUNCATE scan_seen")

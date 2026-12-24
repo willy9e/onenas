@@ -80,9 +80,11 @@ def _like(s: str) -> str:
 
 
 def _move_folder_rows(conn, old, new):
-    """Folder moved on disk: move its files in the index too, keeping their ids (and everything linked)."""
+    """Folder moved on disk: move its files in the index too, keeping their ids (and everything linked).
+    seen_at says "touched just now": a scan that has already walked past the new place would otherwise take
+    these files for gone and forget them (scanner.scan)."""
     like = old.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
-    conn.execute("UPDATE items SET path = %s || substr(path, %s), updated_at = now() WHERE path LIKE %s",
+    conn.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now(), updated_at = now() WHERE path LIKE %s",
                  (new, len(old) + 1, like))
 
 
@@ -116,7 +118,7 @@ def rename(request: Request, body: dict = Body(...)):
             if os.path.exists(os.path.join(_root(), dst)):
                 raise HTTPException(409, "There's already something with that name here")
             final = organize._move(rel, dst)
-            c.execute("UPDATE items SET path = %s, name = %s, updated_at = now() WHERE id = %s", (final, os.path.basename(final), it["id"]))
+            c.execute("UPDATE items SET path = %s, name = %s, seen_at = now(), updated_at = now() WHERE id = %s", (final, os.path.basename(final), it["id"]))
             c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (it["id"], rel, final))
         else:
             rel, full = _abs(body.get("path"))
@@ -154,7 +156,7 @@ def move(request: Request, body: dict = Body(...)):
                 if posixpath.dirname(rel) == to:
                     continue
                 final = organize._move(rel, posixpath.join(to, posixpath.basename(rel)))
-                c.execute("UPDATE items SET path = %s, name = %s, updated_at = now() WHERE id = %s", (final, os.path.basename(final), i))
+                c.execute("UPDATE items SET path = %s, name = %s, seen_at = now(), updated_at = now() WHERE id = %s", (final, os.path.basename(final), i))
                 c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (i, rel, final))
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:

@@ -286,7 +286,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
             try:
                 if os.path.isdir(a) and not os.path.exists(b):
                     os.rename(a, b)
-                    c.execute("UPDATE items SET path = %s || substr(path, %s) WHERE path LIKE %s",
+                    c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
                               (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
                                _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))
             except OSError as e:
