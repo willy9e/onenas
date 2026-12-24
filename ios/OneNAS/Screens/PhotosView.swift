@@ -682,6 +682,7 @@ private struct BackToTimeline: View {
 /// whichever of dark and light the app is in.
 struct PhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var vertical
     var shots: [Shot]
     var start: String
     /// What this account wants done with sensitive pictures.
@@ -772,6 +773,8 @@ struct PhotoViewer: View {
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal)
+                // On its side, an iPhone's screen has nothing at the top to keep clear of
+                .padding(.top, vertical == .compact ? 14 : 0)
             }
         }
         .overlay(alignment: .bottom) {
@@ -950,7 +953,7 @@ struct PhotoDetails: View {
             if canMark {
                 Button { Task { await mark() } } label: {
                     HStack {
-                        Label(shot.sensitive ? "Not sensitive" : "Mark as sensitive", systemImage: shot.sensitive ? "eye" : "eye.slash")
+                        action(shot.sensitive ? "Not sensitive" : "Mark as sensitive", icon: shot.sensitive ? "eye" : "eye.slash")
                         Spacer(minLength: 8)
                         if marking { ProgressView() }
                     }
@@ -960,20 +963,16 @@ struct PhotoDetails: View {
                 .accessibilityIdentifier("markSensitive")
             }
             if let link = shot.link {
-                if canMark { CardDivider(inset: 14) }
+                if canMark { CardDivider(inset: 48) }
                 Button { openURL(link) } label: {
-                    Label("Open in Immich", systemImage: "arrow.up.forward.square").cardRow()
+                    action("Open in Immich", icon: "arrow.up.forward.square").cardRow()
                 }
             }
             if let file = shot.file, let onFile {
-                if canMark || shot.link != nil { CardDivider(inset: 14) }
+                if canMark || shot.link != nil { CardDivider(inset: 48) }
                 Button { onFile(file) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label("Go to the file", systemImage: "doc")
-                        Text("Open it, share it, keep it on this iPhone, add it to an album.")
-                            .font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.leading)
-                    }
-                    .cardRow(chevron: true)
+                    action("Go to the file", icon: "doc", detail: "Open it, share it, keep it on this iPhone, add it to an album.")
+                        .cardRow(chevron: true)
                 }
             }
         }
@@ -981,6 +980,19 @@ struct PhotoDetails: View {
         .foregroundStyle(Theme.shared.accent)
         .background(Theme.card, in: shape)
         .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+    }
+
+    /// Something to do about it, its mark and its words under those of the lines above.
+    private func action(_ words: String, icon: String, detail: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: icon).font(.subheadline).frame(width: 22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(words)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(Theme.muted) }
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func mark() async {
