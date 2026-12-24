@@ -63,9 +63,11 @@ def _folder(body: dict) -> str | None:
     return folder
 
 
-def _match(c, what: str, folder: str | None = None) -> list[dict[str, Any]]:
+def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> list[dict[str, Any]]:
     """The files a phrase like "2024 Duke bills" or "everything from State Farm" means: all of them,
-    or those in one folder (and below)."""
+    or those in one folder (and below). Those that are as asked already (they have the tag, the
+    category, or are in that folder) are left out here, before the limit: counted in, the first
+    LIMIT would be found again each time, and "ask again for the rest" would never get past them."""
     years = [int(y) for y in YEAR.findall(what)]
     rest = YEAR.sub(" ", what)
     rest = re.sub(r"\b(from|by|sent by)\b", " ", rest, flags=re.I)
@@ -85,6 +87,16 @@ def _match(c, what: str, folder: str | None = None) -> list[dict[str, Any]]:
     if years:
         sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
         args.append(years)
+    # the same three tests as _preview's
+    if kind == "move":
+        sql += " AND path <> (%s::text || name)"
+        args.append(target + "/")
+    elif kind == "tag":
+        sql += " AND NOT (coalesce(tags, '{}') @> ARRAY[%s]::text[])"
+        args.append(target)
+    else:
+        sql += " AND category IS DISTINCT FROM %s"
+        args.append(target)
     rows = c.execute(sql + " ORDER BY path LIMIT %s", (*args, LIMIT + 1)).fetchall()
     return [r for r in rows if not config.in_library(r["path"])]
 
@@ -150,7 +162,7 @@ def plan(body: dict = Body(...)):
     folder = _folder(body)
     with db.connect() as c:
         target = _target(p["kind"], p["target"])
-        rows = _match(c, p["what"], folder)
+        rows = _match(c, p["what"], p["kind"], target, folder)
     more = len(rows) > LIMIT
     changes = _preview(p["kind"], target, rows[:LIMIT])
     return {"action": {"kind": p["kind"], "what": p["what"], "target": target, "folder": folder, "count": len(changes), "too_many": more,
@@ -169,7 +181,7 @@ def apply(request: Request, body: dict = Body(...)):
     folder = _folder(body)
     with db.connect() as c:
         target = _target(p["kind"], p["target"])
-        changes = [x for x in _preview(p["kind"], target, _match(c, p["what"], folder)) if x["id"] in want]
+        changes = [x for x in _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, folder)) if x["id"] in want]
         done, before, errors = 0, [], []
         batch = None
         if p["kind"] == "move":

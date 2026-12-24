@@ -165,3 +165,35 @@ def test_the_ask_page_sends_its_folder_with_a_change():
     assert 'api<AskPlan>("/api/ask/plan", { method: "POST", body: { text, folder: S.askFolder || undefined } })' in s
     assert "body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined }" in s
     assert "in <b>${esc(a.folder)}</b>" in s                         # and the card says where
+
+
+def test_asking_again_gets_the_rest(cl, monkeypatch):
+    """Past the most Ask changes in one go it said "ask again for the rest", and asking again found
+    the same first files, saw they were done and said no files match."""
+    from onenas import ask_actions
+    monkeypatch.setattr(ask_actions, "LIMIT", 2)
+    os.makedirs(os.path.join(NAS, "W1/Bills"), exist_ok=True)
+
+    def rounds(text, ids):
+        seen, said = [], []
+        for _ in range(4):
+            p = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+            said.append((p["count"], p["too_many"]))
+            assert len(p["ids"]) == p["count"] == len(p["items"]) and not set(p["ids"]) & set(seen)
+            seen += p["ids"]
+            if p["ids"]:
+                assert cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json()["done"] == p["count"]
+        assert said == [(2, True), (2, True), (1, False), (0, False)], said
+        assert sorted(seen) == sorted(ids)
+
+    ids = [_file(f"W1/In/sf-{i}.pdf", correspondent="State Farm", text_content="State Farm policy") for i in range(5)]
+    rounds("tag everything from State Farm as insurance", ids)
+    assert set(map(tuple, _tags(*ids).values())) == {("insurance",)}
+    rounds("set the category of everything from State Farm to Insurance", ids)
+    # a move into a folder that comes before the files' own: the ones already there used to be found first
+    rounds("move everything from State Farm into W1/Bills/SF", ids)
+    assert sorted(os.listdir(os.path.join(NAS, "W1/Bills/SF"))) == [f"sf-{i}.pdf" for i in range(5)]
+    # a file that is as asked already isn't counted or listed, wherever it comes in the order
+    more = [_file(f"W1/In/duke-{i}.pdf", correspondent="Duke Energy", text_content="Duke Energy bill", tags=["paid"] if i < 3 else []) for i in range(5)]
+    p = cl.post("/api/ask/plan", json={"text": "tag everything from Duke as paid"}).json()["action"]
+    assert (p["count"], p["too_many"], p["ids"]) == (2, False, more[3:])
