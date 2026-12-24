@@ -9,9 +9,7 @@ import { openPreview } from "./preview";
 import { view } from "./state";
 
 interface Stamp { page: number; image: string; x: number; y: number; w: number; h: number }
-/** The form as it was read. `state` (a word for the file as it was, sent back when saving) is in the reply, and in api-types.ts once that is made again. */
-type Form = PdfForm & { state?: string };
-interface Draft { form: Form; values: Map<string, string>; stamps: Stamp[] }
+interface Draft { form: PdfForm; values: Map<string, string>; stamps: Stamp[] }
 const drafts = new Map<number, Draft>();
 let D: Draft | null = null, list = false, last: string | null = null, placing: { url: string; ratio: number } | null = null, watch: ResizeObserver | null = null;
 
@@ -19,7 +17,7 @@ export async function viewForm(_: Params, rest?: string) {
   const id = Number(rest);
   if (!id) { view().innerHTML = `<div class="empty">Open a PDF form's details and press <b>Fill in form</b>.</div>`; return; }
   D = drafts.get(id) ?? null;
-  if (!D) { D = { form: await api<Form>(`/api/pdf/${id}/form`), values: new Map(), stamps: [] }; drafts.set(id, D); }
+  if (!D) { D = { form: await api<PdfForm>(`/api/pdf/${id}/form`), values: new Map(), stamps: [] }; drafts.set(id, D); }
   list = matchMedia("(max-width:700px)").matches; last = null; placing = null;
   draw();
 }
@@ -211,7 +209,7 @@ export const actions = {
       // Refused because the PDF is no longer the one these boxes were read from (pdf_tools.Changed, by its words)? A draft is kept for
       // as long as the tab is open, so without this it could never be saved. Read the form as it is now and keep what was filled in, to
       // check and save again. Any other failure is told as it is: when only the NAS's answer got lost, the PDF has been saved.
-      const now = errText(e).includes("has changed on the NAS") ? await api<Form>(`/api/pdf/${d.form.id}/form`).catch(() => null) : null;
+      const now = errText(e).includes("has changed on the NAS") ? await api<PdfForm>(`/api/pdf/${d.form.id}/form`).catch(() => null) : null;
       if (!now) throw e;
       d.form = now; d.stamps = d.stamps.filter(s => s.page < now.pages.length); if (D === d) draw();
       toast(`${now.name} changed on the NAS since you opened it, so nothing was saved. This is the form as it is now, with what you filled in: check it, then save again.`, 9000); return;

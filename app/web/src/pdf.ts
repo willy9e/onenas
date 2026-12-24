@@ -8,10 +8,8 @@ import { S, view } from "./state";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
 interface Page { item: number; page: number; turn: number; marks: Mark[]; w: number; h: number; key: number }
-/** A file as it was read. `total` (the pages it really has: only the first 3,000 are listed) and `state` (a word for the file
- *  as it was, sent back when saving) are in the reply, and in api-types.ts once that is made again. */
-type Info = PdfInfo & { total?: number; state?: string };
-let files: Info[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false;
+/** The files as they were read. `total` is how many pages one really has (only the first 3,000 are listed), and `state` a word for the file as it was */
+let files: PdfInfo[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false;
 
 export async function viewPdf(_: Params, rest?: string) {
   const ids = (rest || "").split(",").map(Number).filter(Boolean);
@@ -22,12 +20,11 @@ export async function viewPdf(_: Params, rest?: string) {
 }
 
 async function addFile(id: number) {
-  const f = await api<Info>(`/api/pdf/${id}`);
+  const f = await api<PdfInfo>(`/api/pdf/${id}`);
   if (!files.some(x => x.id === f.id)) files.push(f);
   pages.push(...f.pages.map(([w, h], page): Page => ({ item: f.id, page, turn: 0, marks: [], w, h, key: nextKey++ })));
 }
 
-const total = (f: Info) => f.total ?? f.pages.length;
 const shown = (p: Page) => p.turn % 180 ? { w: p.h, h: p.w } : { w: p.w, h: p.h };
 const marksHTML = (p: Page) => p.marks.map(m => `<span class="pdmark ${m.kind}" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${m.image ? `<img src="${m.image}" alt="">` : ""}</span>`).join("");
 /** Where a page's picture is. The browser keeps one for ten minutes, so its address says what the file was when it was read: after a save, or a change
@@ -40,10 +37,10 @@ function faceHTML(p: Page, width: number) {
 }
 
 function draw() {
-  const first = files[0], multi = files.length > 1, pdf0 = first.pdf && !multi, n = sel.size, cut = files.filter(f => total(f) > f.pages.length);
+  const first = files[0], multi = files.length > 1, pdf0 = first.pdf && !multi, n = sel.size, cut = files.filter(f => f.total > f.pages.length);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0" class="ellip">${multi ? "Combine into a PDF" : esc(first.name)}</h2><span class="muted small">${pages.length} page${pages.length === 1 ? "" : "s"}</span></div>
     ${files.some(f => f.signed) ? `<div class="note small">This PDF has a digital signature. Any change makes that signature invalid, so keep the original.</div>` : ""}
-    ${cut.map(f => `<div class="note small">Only the first ${f.pages.length.toLocaleString()} of ${multi ? `${esc(f.name)}'s` : "its"} ${total(f).toLocaleString()} pages are shown here. The rest won't be in what you save${pdf0 ? ", so it can't replace the original" : ""}.</div>`).join("")}
+    ${cut.map(f => `<div class="note small">Only the first ${f.pages.length.toLocaleString()} of ${multi ? `${esc(f.name)}'s` : "its"} ${f.total.toLocaleString()} pages are shown here. The rest won't be in what you save${pdf0 ? ", so it can't replace the original" : ""}.</div>`).join("")}
     ${pdf0 && first.form ? `<div class="note small row wrap"><span class="grow">This is a form with ${first.form} box${first.form === 1 ? "" : "es"} to fill in.</span><a class="btn sm" href="#/form/${first.id}">${icon("pen")} Fill it in</a></div>` : ""}
     <div class="toolbar pdbar"><button class="sm" data-act="pdAdd">${icon("plus")} Add pages…</button><span class="pdsep"></span>
       <button class="sm" data-act="pdAll">${n === pages.length ? "Select none" : "Select all"}</button><button class="sm" data-act="pdTurn" ${n ? "" : "disabled"}>${icon("repeat")} Turn</button>
