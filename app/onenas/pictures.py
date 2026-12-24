@@ -31,6 +31,10 @@ router = APIRouter()
 BASE = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/"
 MODELS = {"vision": ("vision_model_quantized.onnx", 89117001, "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299"),
           "text": ("text_model_quantized.onnx", 64504507, "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a")}
+# The same vision model, not shrunk to 8-bit numbers: the one a graphics chip gets. Intel's chips can't do
+# the 8-bit one's arithmetic (MatMulInteger), so the model was cut into pieces around every such step and
+# then refused whole ("the graph is not acyclic"). Downloaded only when the chip is asked for.
+CHIP_MODEL = ("vision_model.onnx", 351685709, "fd6e1402a588279d1723c7534d4bcba5bc0b14b47dfab0e46f8c47b8270d7d40")
 BATCH = 8
 # From the real model's scores on known photos (tests/clip_check.py): right answers 0.25 to 0.31,
 # photos that have nothing to do with the words 0.15 to 0.22
@@ -50,30 +54,35 @@ def ready() -> bool:
     return all((folder() / name).is_file() and (folder() / name).stat().st_size == size for name, size, _ in MODELS.values())
 
 
-def download() -> None:
-    """Fetch the model files that aren't here yet, checked against their checksums."""
+def _fetch(name: str, size: int, want: str, progress: dict[str, Any], before: int = 0) -> None:
+    """One model file, if it isn't here yet, checked against its checksum before it's given its name."""
     d = folder()
     d.mkdir(parents=True, exist_ok=True)
+    dest = d / name
+    if not (dest.is_file() and dest.stat().st_size == size):
+        h, tmp = hashlib.sha256(), dest.with_suffix(".part")
+        with requests.get(BASE + name, stream=True, timeout=(15, 120)) as r:
+            r.raise_for_status()
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_content(1 << 18):
+                    f.write(chunk)
+                    h.update(chunk)
+                    progress["done"] = before + f.tell()
+                    if f.tell() > size:
+                        break
+        if h.hexdigest() != want:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
+        os.replace(tmp, dest)
+    progress["done"] = before + size
+
+
+def download() -> None:
+    """Fetch the model files that aren't here yet, checked against their checksums."""
     before = 0
     for name, size, want in MODELS.values():
-        dest = d / name
-        if not (dest.is_file() and dest.stat().st_size == size):
-            h, tmp = hashlib.sha256(), dest.with_suffix(".part")
-            with requests.get(BASE + name, stream=True, timeout=(15, 120)) as r:
-                r.raise_for_status()
-                with open(tmp, "wb") as f:
-                    for chunk in r.iter_content(1 << 18):
-                        f.write(chunk)
-                        h.update(chunk)
-                        _get["done"] = before + f.tell()
-                        if f.tell() > size:
-                            break
-            if h.hexdigest() != want:
-                tmp.unlink(missing_ok=True)
-                raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
-            os.replace(tmp, dest)
+        _fetch(name, size, want, _get, before)
         before += size
-        _get["done"] = before
 
 
 _used = 0.0
@@ -101,8 +110,9 @@ def _session(which: str):
         _used = time.time()
         if which not in _sessions:
             import onnxruntime as ort
-            chip = which == "vision" and _chip["use"]
-            _sessions[which] = ort.InferenceSession(str(folder() / MODELS[which][0]), _options(), providers=_chip_providers() if chip else ["CPUExecutionProvider"])
+            chip = which == "vision" and _chip["use"] and chip_ready()
+            _sessions[which] = ort.InferenceSession(str(folder() / (CHIP_MODEL if chip else MODELS[which])[0]), _options(),
+                                                    providers=_chip_providers() if chip else ["CPUExecutionProvider"])
             if chip and "OpenVINOExecutionProvider" not in _sessions[which].get_providers():
                 log.warning("the graphics chip couldn't be used this time; photo search is on the processor")
         return _sessions[which]
@@ -142,6 +152,12 @@ def chip_wanted() -> bool:
     return os.environ.get("PHOTO_CHIP", "") == "openvino"
 
 
+def chip_ready() -> bool:
+    """The chip's model is here (the pages download it; the worker can only read that folder)."""
+    p = folder() / CHIP_MODEL[0]
+    return p.is_file() and p.stat().st_size == CHIP_MODEL[1]
+
+
 def chip_test() -> dict[str, Any]:
     """Time the processor against the chip on 8 pictures' worth of numbers. Returns what to remember."""
     import numpy as np
@@ -149,10 +165,11 @@ def chip_test() -> dict[str, Any]:
     out: dict[str, Any] = {"at": time.time(), "use": False, "cpu_ms": None, "chip_ms": None, "same": None, "why": ""}
     if "OpenVINOExecutionProvider" not in ort.get_available_providers():
         return {**out, "why": "The worker wasn't built with support for it."}
-    path = str(folder() / MODELS["vision"][0])
+    path, whole = str(folder() / MODELS["vision"][0]), str(folder() / CHIP_MODEL[0])
     try:
+        # What's timed is what would really run: the small model on the processor, the whole one on the chip
         cpu = ort.InferenceSession(path, _options(), providers=["CPUExecutionProvider"])
-        chip = ort.InferenceSession(path, _options(), providers=_chip_providers())
+        chip = ort.InferenceSession(whole, _options(), providers=_chip_providers())
         if "OpenVINOExecutionProvider" not in chip.get_providers():
             return {**out, "why": "No Intel graphics chip that OneNAS can use was found."}
         i = cpu.get_inputs()[0]
@@ -169,6 +186,10 @@ def chip_test() -> dict[str, Any]:
             return (time.time() - t) / 3 * 1000, y
         out["cpu_ms"], a = timed(cpu)
         out["chip_ms"], b = timed(chip)
+        # Whether the chip's answers are right is asked of the same model on the processor (the small one's
+        # answers to made-up numbers differ a little by themselves)
+        del cpu
+        a = ort.InferenceSession(whole, _options(), providers=["CPUExecutionProvider"]).run(want, {i.name: x})[0]
         cos = (a * b).sum(axis=1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1) + 1e-9)
         out["same"] = round(float(cos.min()), 4)
         out["cpu_ms"], out["chip_ms"] = round(out["cpu_ms"], 1), round(out["chip_ms"], 1)
@@ -190,8 +211,11 @@ def chip_setup(conn) -> None:
         _chip.update(use=False)
         return
     import onnxruntime as ort
-    sig = f"{ort.__version__}:{MODELS['vision'][2][:12]}:2"        # :2 from 0.23.8, so 0.23.7's failed try isn't taken as the answer
+    sig = f"{ort.__version__}:{CHIP_MODEL[2][:12]}:3"        # :3 from 0.23.10: the chip has a model of its own
     if _chip["checked"] == sig:
+        return
+    if not chip_ready():                  # the pages are still downloading it: on the processor until it's here
+        _chip.update(use=False)
         return
     try:
         last = json.loads(db.get_state(conn, "chip_test") or "null") or {}
@@ -371,6 +395,43 @@ def _chip_there() -> bool:
     return False
 
 
+_chip_get: dict[str, Any] = {"running": False, "done": 0, "error": None, "at": 0.0}
+
+
+def _chip_asked() -> bool:
+    """Whether the chip is wanted, as the pages can tell (only the worker is built with PHOTO_CHIP)."""
+    def read(name: str) -> str:
+        try:
+            with open(os.path.join(STATE_DIR, name)) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+    asked, status = read("chip-request"), read("chip-status")
+    if asked:
+        return asked == "openvino"
+    return status in ("openvino", "building") or (chip_wanted() and status != "off")
+
+
+def chip_model() -> None:
+    """Download the chip's model when the chip is wanted and it isn't here (asked for from Settings, and
+    looked at again every few minutes by the pages: an update can bring the need for it)."""
+    if _chip_get["running"] or time.time() - _chip_get["at"] < 300 or not _chip_asked() or not ready() or chip_ready():
+        return                            # (a download that failed is tried again after five minutes)
+    _chip_get.update(running=True, done=0, error=None, at=time.time())
+
+    def go():
+        try:
+            _fetch(*CHIP_MODEL, _chip_get)
+            with db.connect() as c:
+                db.set_state(c, "chip_test", None)        # so the worker measures it now, whatever it found before
+        except Exception as e:
+            log.warning("the graphics chip's model: %s", e)
+            _chip_get["error"] = f"Couldn't download the chip's model: {e}"[:300]
+        finally:
+            _chip_get["running"] = False
+    threading.Thread(target=go, name="chip-model", daemon=True).start()
+
+
 @router.get("/api/pictures/chip")
 def chip_state():
     """Photo search on the graphics chip: whether there's one, whether it was asked for, and what the test said."""
@@ -388,6 +449,11 @@ def chip_state():
         except ValueError:
             test = None
     on = status == "openvino" or (chip_wanted() and status != "off")
+    if on and ready() and not chip_ready():
+        chip_model()
+        pct = round(100 * _chip_get["done"] / CHIP_MODEL[1])
+        test = {"use": False, "cpu_ms": None, "chip_ms": None, "waiting": not _chip_get["error"],
+                "why": _chip_get["error"] or f"Downloading the model the chip uses (350 MB): {pct}%"}
     return {"there": _chip_there(), "on": on, "building": asked or status == "building", "failed": status == "failed", "test": test if on else None}
 
 
@@ -411,6 +477,13 @@ def chip_ask(body: dict = Body(...)):
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "chip-request"), "w") as f:
         f.write("openvino" if on else "off")
+    if on:
+        chip_model()                      # downloaded while the worker is rebuilt
+    else:
+        try:
+            (folder() / CHIP_MODEL[0]).unlink(missing_ok=True)      # 350 MB that nothing else uses
+        except OSError:
+            pass
     return {"ok": True}
 
 

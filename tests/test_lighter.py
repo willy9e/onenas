@@ -509,10 +509,17 @@ def test_the_graphics_chip_is_used_only_if_it_measures_faster_and_the_same(cl, t
     monkeypatch.setattr(pictures, "folder", lambda: models)
     monkeypatch.setenv("CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime())
+    monkeypatch.setattr(pictures, "CHIP_MODEL", ("vision_model.onnx", 5, pictures.CHIP_MODEL[2]))
+    (models / "vision_model.onnx").write_bytes(b"whole")            # the chip's own model, already downloaded
     models.chmod(0o555)                         # as in the worker: the models' folder can only be read (0.23.7 wrote there, and failed)
     try:
+        opened = []
+        real = sys.modules["onnxruntime"].InferenceSession
+        monkeypatch.setattr(sys.modules["onnxruntime"], "InferenceSession", lambda path, o, providers: (opened.append((os.path.basename(path), providers[0] != "CPUExecutionProvider")), real(path, o, providers))[1])
         r = pictures.chip_test()
         assert r["use"] is True and r["chip_ms"] < 0.8 * r["cpu_ms"] and r["same"] >= 0.98 and "error" not in r
+        # the chip never gets the 8-bit model (0.23.8: "the graph is not acyclic"); its answers are checked against its own model's
+        assert opened == [("vision_model_quantized.onnx", False), ("vision_model.onnx", True), ("vision_model.onnx", False)]
         assert (tmp_path / "cache" / "chip").is_dir() and not (models / "chip").exists()
         assert pictures._chip_providers()[0][1] == {"device_type": "GPU", "cache_dir": str(tmp_path / "cache" / "chip")}
         monkeypatch.setenv("CHIP_CACHE", "/proc/nowhere/chip")           # nowhere to keep it: it still runs, without
@@ -544,13 +551,19 @@ def test_the_graphics_chip_is_used_only_if_it_measures_faster_and_the_same(cl, t
         pictures._chip["checked"] = ""
         pictures.chip_setup(c)                                  # the same build: what was measured stands
         assert json.loads(db.get_state(c, "chip_test"))["at"] == first["at"] and pictures._chip["use"] is True
+        # until the chip's model is downloaded nothing is measured or remembered, and the processor does the work
+        (models / "vision_model.onnx").rename(models / "away")
+        pictures._chip.update(use=True, checked="")
+        pictures.chip_setup(c)
+        assert pictures._chip == {"use": False, "checked": ""} and json.loads(db.get_state(c, "chip_test"))["at"] == first["at"]
+        (models / "away").rename(models / "vision_model.onnx")
         # a try that went wrong isn't a measurement: it's made again at the next start (and 0.23.7's is, whatever it says)
         monkeypatch.setitem(sys.modules, "onnxruntime", _FakeRuntime())
         for stale in ({**first, "use": False, "error": True, "why": "The chip couldn't be tried: x"}, {**first, "use": False, "sig": first["sig"][:-2]}):
             db.set_state(c, "chip_test", json.dumps(stale))
             pictures._chip.update(use=False, checked="")
             pictures.chip_setup(c)
-            assert pictures._chip["use"] is True and json.loads(db.get_state(c, "chip_test"))["sig"].endswith(":2")
+            assert pictures._chip["use"] is True and json.loads(db.get_state(c, "chip_test"))["sig"].endswith(":3")
         first = json.loads(db.get_state(c, "chip_test"))
 
     # asking for it from Settings
@@ -563,11 +576,13 @@ def test_the_graphics_chip_is_used_only_if_it_measures_faster_and_the_same(cl, t
     live = {"updater_online": True, "status": {"state": "done"}, "system": {"state": "idle"}}
     monkeypatch.setattr(updates, "info", lambda conn: live)
     assert cl.post("/api/pictures/chip", json={"on": True}).json() == {"ok": True} and (tmp_path / "chip-request").read_text() == "openvino"
+    assert (models / "vision_model.onnx").exists()                                          # here already: nothing to download
     assert cl.get("/api/pictures/chip").json()["building"] is True
     (tmp_path / "chip-request").unlink()
     (tmp_path / "chip-status").write_text("failed")
     assert cl.get("/api/pictures/chip").json() | {"test": 0} == {"there": True, "on": True, "building": False, "failed": True, "test": 0}
     assert cl.post("/api/pictures/chip", json={"on": False}).json() == {"ok": True} and (tmp_path / "chip-request").read_text() == "off"
+    assert not (models / "vision_model.onnx").exists()                                      # turned off: its 350 MB go
     (tmp_path / "chip-request").unlink()
     (tmp_path / "chip-status").write_text("off")
     assert cl.get("/api/pictures/chip").json() == {"there": True, "on": False, "building": False, "failed": False, "test": None}
@@ -622,3 +637,53 @@ def test_a_refresh_stops_going_back_to_set_up_once_onenas_is_in_use(cl):
         assert c.execute("SELECT value FROM settings WHERE key = 'setup_done'").fetchone()["value"] is True
     s = open(os.path.join(ROOT, "app", "web", "src", "settings.ts")).read()
     assert 'data-act="wzLater"' in s
+
+
+def test_the_chips_model_is_downloaded_by_the_pages_when_the_chip_is_on(cl, tmp_path, monkeypatch):
+    """The worker can only read the models' folder, so the pages fetch the chip's model: when it's asked
+    for, and for a NAS that had the chip on before it had a model of its own (0.23.8)."""
+    from onenas import db, pictures
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setattr(pictures, "folder", lambda: models)
+    monkeypatch.setattr(pictures, "ready", lambda: True)
+    monkeypatch.setattr(pictures, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(pictures, "_chip_there", lambda: True)
+    monkeypatch.setattr(pictures, "CHIP_MODEL", ("vision_model.onnx", 5, "x"))
+    monkeypatch.setattr(pictures, "_chip_get", {"running": False, "done": 0, "error": None, "at": 0.0})
+    calls = []
+
+    def fetch(name, size, want, progress, before=0):
+        calls.append(name)
+        if len(calls) == 1:
+            raise RuntimeError("no internet")
+        (models / name).write_bytes(b"whole")
+    monkeypatch.setattr(pictures, "_fetch", fetch)
+
+    def settled():
+        for _ in range(200):
+            if not pictures._chip_get["running"]:
+                return
+            time.sleep(0.01)
+    pictures.chip_model()                                   # the chip isn't on: nothing is fetched
+    assert calls == []
+    (tmp_path / "chip-status").write_text("openvino")
+    with db.connect() as c:
+        db.set_state(c, "chip_test", json.dumps({"use": False, "error": True, "why": "The chip couldn't be tried: the graph is not acyclic."}))
+    r = cl.get("/api/pictures/chip").json()                 # opening Settings starts it, and says so
+    assert r["on"] and r["test"]["use"] is False and (r["test"]["waiting"] or "Couldn't download" in r["test"]["why"])
+    settled()
+    r = cl.get("/api/pictures/chip").json()["test"]         # it failed: said, and not tried again at once
+    assert calls == ["vision_model.onnx"] and "no internet" in r["why"] and r["waiting"] is False
+    pictures.chip_model()
+    assert len(calls) == 1
+    pictures._chip_get["at"] -= 301                         # five minutes on, the pages' loop tries again
+    pictures.chip_model()
+    settled()
+    assert len(calls) == 2 and pictures.chip_ready()
+    with db.connect() as c:
+        assert db.get_state(c, "chip_test") is None         # the old failure is forgotten: the worker measures now
+    assert cl.get("/api/pictures/chip").json()["test"] is None
+    pictures.chip_model()
+    assert len(calls) == 2                                  # it's here: nothing more to fetch
+

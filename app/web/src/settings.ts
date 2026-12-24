@@ -316,21 +316,22 @@ async function smartDraw() {
 }
 
 /** Photo search on an Intel graphics chip (pictures.py): opt-in, and only kept if it measures faster on this NAS */
-interface Chip { there: boolean; on: boolean; building: boolean; failed: boolean; test: { use: boolean; cpu_ms: number | null; chip_ms: number | null; why: string } | null }
+interface Chip { there: boolean; on: boolean; building: boolean; failed: boolean; test: { use: boolean; cpu_ms: number | null; chip_ms: number | null; why: string; waiting?: boolean } | null }
 async function chipDraw() {
   const c = await api<Chip>("/api/pictures/chip").catch(() => null), box = $maybe("#smart");
   if (!box || !c || !(c.there || c.on || c.building)) return;
   const t = c.test, times = t?.cpu_ms != null && t.chip_ms != null ? ` (8 photos: ${t.cpu_ms} ms on the processor, ${t.chip_ms} ms on the chip)` : "";
   const said = c.building ? `<span class="spin"></span> Rebuilding the worker for it. This takes a few minutes; photo search carries on afterwards.`
     : c.failed ? `<span class="err">The worker couldn't be built for it, so nothing changed.</span> The end of the update log (Settings → Updates) says why.`
-    : !c.on ? "Makes photos searchable faster on a big library. OneNAS rebuilds its worker for it (a few minutes, about 400 MB more on the drive, more memory while it runs), measures the chip against the processor on this NAS, and only uses it if it's clearly faster."
+    : !c.on ? "Makes photos searchable faster on a big library. OneNAS rebuilds its worker for it (a few minutes, about 750 MB more on the drive with the model the chip uses, more memory while it runs), measures the chip against the processor on this NAS, and only uses it if it's clearly faster."
     : !t ? `<span class="spin"></span> On. Measuring it against the processor…`
+    : t.waiting ? `<span class="spin"></span> On. ${esc(t.why)}. Photos are learned on the processor meanwhile.`
     : t.use ? `In use: about ${(t.cpu_ms! / Math.max(1, t.chip_ms!)).toFixed(1)}× as fast as the processor here${times}.`
     : `Built, but not used. ${esc(t.why)}${times}`;
   $maybe("#chiprow")?.remove();
   box.insertAdjacentHTML("beforeend", `<div class="it" id="chiprow"><div class="grow"><div class="name">Photo search on the graphics chip <span class="small muted">Intel, optional</span></div><div class="small muted">${said}</div></div>
     ${c.building ? "" : `<button class="sm ${c.on ? "" : "primary"}" data-act="chipSet" data-on="${c.on ? "" : "1"}">${c.on ? "Turn off" : "Try it"}</button>`}</div>`);
-  if (c.building || (c.on && !t)) setTimeout(() => { if ($maybe("#chiprow")) void chipDraw(); }, 5000);
+  if (c.building || (c.on && (!t || t.waiting))) setTimeout(() => { if ($maybe("#chiprow")) void chipDraw(); }, 5000);
 }
 
 export const yesNo = (k: SettingKey, yes: string, no: string) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${yes}</option><option value="false" ${V(k) ? "" : "selected"}>${no}</option></select>`;
