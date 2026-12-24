@@ -66,9 +66,12 @@ export function rerenderItems() {
   $$(".toolbar .right").forEach(el => { const keep = [...el.children].filter(c => !["layout", "selecting"].includes((c as HTMLElement).dataset.act ?? "")); el.innerHTML = layoutButtons(); keep.forEach(c => el.appendChild(c)); });
 }
 
+/** The ticks and round buttons whose action runs on a click, like a button's. Every other input acts when it changes (below). */
+const TICKS = ["pick", "albumPick", "simPick", "trPick"];
+
 document.addEventListener("click", e => {
   const el = (e.target as Element).closest<ActEl>("[data-act]");
-  if (!el || el.tagName === "SELECT" || (el.tagName === "INPUT" && el.dataset.act !== "pick")) return;
+  if (!el || el.tagName === "SELECT" || (el.tagName === "INPUT" && !TICKS.includes(el.dataset.act ?? ""))) return;
   const fn: Action | undefined = (A as Actions)[el.dataset.act ?? ""] ?? XA[el.dataset.act ?? ""]; if (!fn) return;
   if (el.tagName === "A" && el.getAttribute("href") === "javascript:void 0") e.preventDefault();
   if (el.dataset.act === "open" && S.selecting && el.classList.contains("it")) { const ck = $<HTMLInputElement>(".ck", el); ck.checked = !ck.checked; return A.pick(ck, e); }
