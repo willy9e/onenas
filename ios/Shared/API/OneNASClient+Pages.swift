@@ -240,6 +240,8 @@ struct LibFile: Codable, Sendable, Identifiable, Hashable {
     var resolution: String?
     var position: Double
     var done: Bool
+    /// Where a book was left, in the reader's own words: a chapter and how far down it, or a page.
+    var place: String? = nil
 
     var item: Item { Item(id: id, path: path, name: name, ext: ext, kind: nil, size: size, title: title) }
 }

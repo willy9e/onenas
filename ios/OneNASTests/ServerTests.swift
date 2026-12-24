@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import OneNAS
 
 /// The client against a real OneNAS: ios/dev/test_server.py, which the simulator reaches at
@@ -306,6 +307,33 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(Set(books.items.compactMap(\.title)), ["Field Guide to Tides", "Lantern Boy 01", "Lantern Boy 02", "The Quiet Shore"])
         let comic = try await c.comic(try XCTUnwrap(books.items.first { $0.title == "Lantern Boy 02" }).id)
         XCTAssertEqual(comic.pages, 6)
+        // A book to read: its chapters in order with their sizes and its contents, a chapter as
+        // the NAS dresses it, and the place kept in the web reader's words
+        let novel = try XCTUnwrap(books.items.first { $0.title == "The Quiet Shore" })
+        let epub = try await c.epub(novel.id)
+        XCTAssertEqual(epub.chapters.count, epub.sizes.count)
+        XCTAssertGreaterThan(epub.chapters.count, 1)
+        XCTAssertFalse(epub.toc.isEmpty)
+        XCTAssertTrue(epub.chapters[0].hasPrefix("/api/library/epub/\(novel.id)/part/"))
+        let chapter = try await c.data(try XCTUnwrap(URL(string: c.base.absoluteString + epub.chapters[0])))
+        XCTAssertTrue(String(decoding: chapter, as: UTF8.self).contains("</head>"))
+        try await c.reading(novel.id, position: 0.25, place: Reading.words(chapter: 1, part: 0.5))
+        var read = try await c.libraryOne("books", id: novel.id)
+        var kept = try XCTUnwrap(read.files.first)
+        XCTAssertEqual(kept.place, "1:0.5000")
+        XCTAssertEqual(kept.position, 0.25, accuracy: 0.0001)
+        XCTAssertFalse(kept.done)
+        try await c.reading(novel.id, position: 1, place: "2:0.9000")          // the foot of the last chapter
+        read = try await c.libraryOne("books", id: novel.id)
+        kept = try XCTUnwrap(read.files.first)
+        XCTAssertTrue(kept.done)
+        try await c.act("/api/library/progress/\(novel.id)", method: "PUT", ["forget": .b(true)])
+        // A PDF's pages, and a picture of one
+        let guide = try XCTUnwrap(books.items.first { $0.title == "Field Guide to Tides" })
+        let leaves = try await c.pdfPages(guide.id)
+        XCTAssertGreaterThan(leaves.pages.count, 0)
+        let drawn = try await c.data(c.pdfPageURL(guide.id, page: 0, width: 300))
+        XCTAssertEqual(UIImage(data: drawn)?.size.width, 300)
         let stats = try await c.stats()
         XCTAssertGreaterThan(stats.totals.n, 0)
         _ = try await c.backups()

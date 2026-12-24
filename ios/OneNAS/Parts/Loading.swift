@@ -62,6 +62,8 @@ struct LoadedView<Value, Content: View>: View {
     var retry: () async -> Void
     /// Off on screens that are themselves under Settings.
     var showsWayOut = true
+    /// In a cover of its own (a reader), with a Done and no pages to go to: only "Try again".
+    var onItsOwn = false
     @ViewBuilder var content: (Value) -> Content
 
     var body: some View {
@@ -75,7 +77,7 @@ struct LoadedView<Value, Content: View>: View {
         case .here(let value):
             content(value)
         case .failed(let words):
-            Unloaded(words: words, retry: retry, showsWayOut: showsWayOut)
+            Unloaded(words: words, retry: retry, showsFiles: !onItsOwn, showsWayOut: showsWayOut && !onItsOwn)
         }
     }
 }
@@ -87,6 +89,7 @@ private struct Unloaded: View {
     @Environment(Session.self) private var session
     var words: String
     var retry: () async -> Void
+    var showsFiles: Bool
     var showsWayOut: Bool
     @State private var trying = false
 
@@ -134,7 +137,7 @@ private struct Unloaded: View {
             }
             .card(padding: 20)
             VStack(spacing: 0) {
-                if !Offline.shared.items.isEmpty {
+                if showsFiles, !Offline.shared.items.isEmpty {
                     NavigationLink("Files on this iPhone", value: Route.offline)
                 }
                 if showsWayOut {

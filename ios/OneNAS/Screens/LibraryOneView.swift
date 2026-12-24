@@ -5,6 +5,7 @@ import SwiftUI
 struct LibraryOneView: View {
     @Environment(Session.self) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
     var ref: LibRef
     @State private var one: Loaded<LibOne> = .waiting
     /// The marks inside an audiobook that's one long file.
@@ -51,7 +52,13 @@ struct LibraryOneView: View {
             }
         }
         .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { VideoScreen(what: $0, startAt: resume, remembers: true) }
-        .fullScreenCover(item: $reading, onDismiss: { Task { await load() } }) { ComicReader(file: $0) }
+        .fullScreenCover(item: $reading, onDismiss: { Task { await load() } }) { file in
+            if file.type == "epub" {
+                EpubReader(file: file, title: one.value?.title?.nilIfEmpty ?? file.title, appIsDark: scheme == .dark)
+            } else {
+                PageReader(file: file)
+            }
+        }
         .navigationDestination(item: $pushed) { ItemView(item: $0) }
         .problem($problem)
         .task { await load() }
@@ -122,7 +129,7 @@ struct LibraryOneView: View {
                     }
                     // A show's files are its episodes, each with its own; a book that opens on its
                     // file's page has the big button for that
-                    if ref.tab != "shows", ref.tab != "books" || Self.isComic(next) {
+                    if ref.tab != "shows", ref.tab != "books" || Reading.reads(next) {
                         Button { pushed = next.item } label: { Label("Details", systemImage: "info.circle") }
                     }
                 }
@@ -192,7 +199,7 @@ struct LibraryOneView: View {
                 }
             }
         default:
-            if let file = Self.next(in: one), !Self.isComic(file), file.type != "pdf" {
+            if let file = Self.next(in: one), !Reading.reads(file) {
                 CardEmpty(icon: "square.and.arrow.up",
                           text: "OneNAS on iPhone doesn't read this kind of book (\(file.type.uppercased())) itself. Open it, then share it to an app that does, like Books.")
                     .card()
@@ -320,7 +327,7 @@ struct LibraryOneView: View {
         case "audiobooks":
             return started || one.files.contains(where: \.done) ? "Carry on" : "Listen"
         default:
-            guard isComic(next) else { return "Open" }
+            guard Reading.reads(next) else { return "Open" }
             return started ? "Carry on · \(Int((min(1, next.position) * 100).rounded()))%" : "Read"
         }
     }
@@ -359,11 +366,6 @@ struct LibraryOneView: View {
         facts.map { $0.hasPrefix("★ ") ? "rated \($0.dropFirst(2)) out of 10" : $0 }.joined(separator: ", ")
     }
 
-    /// A comic the NAS can hand over a page at a time. It opens .cbz and nothing else.
-    nonisolated static func isComic(_ file: LibFile) -> Bool {
-        (file.ext ?? "").lowercased() == ".cbz"
-    }
-
     nonisolated static func icon(for tab: String) -> String {
         switch tab {
         case "shows": "tv"
@@ -394,7 +396,7 @@ struct LibraryOneView: View {
             MusicPlayer.shared.play(items, at: one.files.firstIndex(of: file) ?? 0, from: c)
             if from > 0 { MusicPlayer.shared.seek(to: from) }
         default:
-            if Self.isComic(file) { reading = file } else { pushed = file.item }
+            if Reading.reads(file) { reading = file } else { pushed = file.item }
         }
     }
 
@@ -535,44 +537,5 @@ private struct LineRow: View {
         }
         .frame(minHeight: 44)
         .contentShape(Rectangle())
-    }
-}
-
-/// A comic, a page at a time.
-struct ComicReader: View {
-    @Environment(Session.self) private var session
-    @Environment(\.dismiss) private var dismiss
-    var file: LibFile
-    @State private var book: Loaded<ComicBook> = .waiting
-    @State private var page = 0
-
-    var body: some View {
-        NavigationStack {
-            LoadedView(state: book, retry: load) { book in
-                TabView(selection: $page) {
-                    ForEach(0..<book.pages, id: \.self) { n in
-                        RemoteImage(url: session.client?.comicPageURL(file.id, page: n), fill: false) { ProgressView() }
-                            .tag(n)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .background(.black)
-                .navigationTitle("\(page + 1) of \(book.pages)")
-                .onChange(of: page) { _, now in
-                    Task { try? await session.client?.progress(file.id, position: Double(now + 1) / Double(max(book.pages, 1)), duration: nil) }
-                }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-        }
-        .task { await load() }
-    }
-
-    private func load() async {
-        await session.load($book) { c in
-            let b = try await c.comic(file.id)
-            await MainActor.run { page = min(Int(file.position * Double(b.pages)), max(b.pages - 1, 0)) }
-            return b
-        }
     }
 }

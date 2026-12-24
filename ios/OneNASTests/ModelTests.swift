@@ -412,6 +412,52 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(LibraryListView.folder(for: "shows"), "TV Shows")
     }
 
+    func testABookIsKeptAtThePlaceTheWebReaderKeepsItAt() {
+        // An EPUB: the chapter and how far down it, in the web reader's words
+        XCTAssertEqual(Reading.words(chapter: 3, part: 0.42101), "3:0.4210")
+        XCTAssertEqual(Reading.words(chapter: 0, part: 0), "0:0.0000")
+        var spot = Reading.spot("3:0.4210", chapters: 10)
+        XCTAssertEqual(spot.chapter, 3)
+        XCTAssertEqual(spot.part, 0.421, accuracy: 0.0001)
+        spot = Reading.spot("", chapters: 10)                  // never opened
+        XCTAssertEqual(spot.chapter, 0)
+        XCTAssertEqual(spot.part, 0)
+        spot = Reading.spot("12:7", chapters: 5)               // a book that has lost chapters since
+        XCTAssertEqual(spot.chapter, 4)
+        XCTAssertEqual(spot.part, 1)
+        spot = Reading.spot("7", chapters: 9)                  // a page, from when it was a comic
+        XCTAssertEqual(spot.chapter, 7)
+        XCTAssertEqual(spot.part, 0)
+        XCTAssertEqual(Reading.spot("x:y", chapters: 3).chapter, 0)
+        XCTAssertEqual(Reading.spot("1:nan", chapters: 3).part, 0)
+        // How far through the whole book that is: chapters count by their size
+        XCTAssertEqual(Reading.share(sizes: [100, 300, 600], chapter: 1, part: 0.5, atEnd: false), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(Reading.share(sizes: [100, 300, 600], chapter: 2, part: 0.2, atEnd: false), 0.52, accuracy: 0.0001)
+        XCTAssertEqual(Reading.share(sizes: [100, 300, 600], chapter: 2, part: 0.2, atEnd: true), 1)     // the foot of the last chapter
+        XCTAssertEqual(Reading.share(sizes: [100, 300, 600], chapter: 1, part: 0.9, atEnd: true), 0.37, accuracy: 0.0001)
+        XCTAssertEqual(Reading.share(sizes: [0, 0], chapter: 0, part: 0.5, atEnd: false), 0)
+        XCTAssertEqual(Reading.share(sizes: [], chapter: 0, part: 0, atEnd: true), 0)
+        // A comic or a PDF: the page, counted from nought, and the last page is the end
+        XCTAssertEqual(Reading.page(place: "4", position: 0.9, done: false, of: 6), 4)
+        XCTAssertEqual(Reading.page(place: "40", position: 0, done: false, of: 6), 5)
+        XCTAssertEqual(Reading.page(place: nil, position: 0.5, done: false, of: 6), 3)       // told by an app that kept no page
+        XCTAssertEqual(Reading.page(place: "", position: 0.5, done: false, of: 6), 3)
+        XCTAssertEqual(Reading.page(place: "4", position: 0.9, done: true, of: 6), 0)        // read: it starts over
+        XCTAssertEqual(Reading.page(place: "4", position: 0.9, done: false, of: 0), 0)
+        XCTAssertEqual(Reading.share(page: 0, of: 6), 0)
+        XCTAssertEqual(Reading.share(page: 2, of: 6), 1.0 / 3, accuracy: 0.0001)
+        XCTAssertEqual(Reading.share(page: 5, of: 6), 1)
+        XCTAssertEqual(Reading.share(page: 0, of: 1), 1)
+        // The chapter as the NAS sends it, dressed for a phone
+        let dressed = String(decoding: BookFetcher.dressed(Data("<!doctype html><html><head><style>x</style></head><body>Hi</body></html>".utf8), style: PageLook.sepia.style(size: 20)), as: UTF8.self)
+        XCTAssertTrue(dressed.contains("width=device-width"))
+        XCTAssertTrue(dressed.contains("<style>:root{--bg:#f6efdf;--fg:#3b3226;--fs:20px}html{background:#f6efdf}</style></head>"))
+        XCTAssertEqual(PageLook.chosen("", dark: true), .dark)
+        XCTAssertEqual(PageLook.chosen("", dark: false), .light)
+        XCTAssertEqual(PageLook.chosen("sepia", dark: true), .sepia)
+        XCTAssertEqual(BookFetcher.address("/api/library/epub/7/part/OEBPS/ch%201.xhtml")?.absoluteString, "onenas-book://book/api/library/epub/7/part/OEBPS/ch%201.xhtml")
+    }
+
     func testATitlesPageSaysWhatTheWebAppSays() {
         func file(_ id: Int, season: Int? = nil, episode: Double? = nil, duration: Double? = nil, ext: String = ".mp4", position: Double = 0, done: Bool = false) -> LibFile {
             LibFile(id: id, title: "T\(id)", season: season, episode: episode, duration: duration, overview: nil, name: "f\(id)\(ext)", path: "x/f\(id)\(ext)", ext: ext,
@@ -440,11 +486,14 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(LibraryOneView.verb(for: part, in: one([part]), tab: "audiobooks"), "Listen")
         XCTAssertEqual(LibraryOneView.next(in: one([heard, part], next: 2))?.id, 2)
         XCTAssertEqual(LibraryOneView.next(in: one([heard, part], next: 99))?.id, 1)
-        // A comic is read here; other books open on their file's page
+        // The books the NAS hands over to be read are read here; any other opens on its file's page
         let comic = file(3, ext: ".cbz", position: 0.34)
         XCTAssertEqual(LibraryOneView.verb(for: comic, in: one([comic]), tab: "books"), "Carry on · 34%")
-        XCTAssertEqual(LibraryOneView.verb(for: file(4, ext: ".epub"), in: one([]), tab: "books"), "Open")
-        XCTAssertFalse(LibraryOneView.isComic(file(5, ext: ".cbr")))        // the NAS opens .cbz and nothing else
+        XCTAssertEqual(LibraryOneView.verb(for: file(4, ext: ".epub"), in: one([]), tab: "books"), "Read")
+        XCTAssertEqual(LibraryOneView.verb(for: file(4, ext: ".pdf", position: 0.5), in: one([]), tab: "books"), "Carry on · 50%")
+        XCTAssertEqual(LibraryOneView.verb(for: file(4, ext: ".mobi"), in: one([]), tab: "books"), "Open")
+        XCTAssertFalse(Reading.reads(file(5, ext: ".cbr")))        // the NAS opens .cbz and no other comic
+        XCTAssertTrue(Reading.reads(file(5, ext: ".EPUB")))
         XCTAssertEqual(file(4, ext: ".EPUB").type, "epub")
         // The facts under the name, in the web's order
         XCTAssertEqual(LibraryOneView.facts(one([fresh], rating: 7.44, duration: 6359), tab: "movies"), ["2021", "1 h 45 min", "★ 7.4", "1920×1080 (Full HD)"])
