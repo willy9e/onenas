@@ -314,13 +314,14 @@ export const actions = {
     const id = el.dataset.id ?? "", v = el.dataset.v;
     await guard(async () => {
       const to = $<HTMLInputElement>(`.rvto[data-id="${id}"]`), dir = (p: string) => p.replace(/\/?[^/]*$/, "");
-      if (v === "approve") await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path: to.value } });
+      let went = "";                                    // where the file is now: a folder put in the box means into it
+      if (v === "approve") went = (await api<{ to_path: string }>(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path: to.value } })).to_path;
       else await api(`/api/suggestions/${id}/reject`, { method: "POST" });
       S.pending = Math.max(0, (S.pending || 0) - 1); renderNav("review");
       toast(v === "approve" ? "Moved" : "Rejected");
       // a corrected folder: offer to make it a rule, so the next ones go there by themselves
       const row = $maybe(`[data-sid="${id}"]`);
-      if (v === "approve" && dir(to.value) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, dir(to.value), row, true);
+      if (v === "approve" && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, dir(went), row, true);
       else row?.remove();
     });
   },

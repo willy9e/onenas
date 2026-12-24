@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from .. import accounts, config, db, organize, rules
+from .. import accounts, config, db, files, organize, rules
 from .common import conn
 
 router = APIRouter()
@@ -251,11 +251,38 @@ def rule_create(sid: int, body: dict = Body(default={})):
     return {"id": rid, "name": rule["name"], "retargeted": moved}
 
 
+def _destination(c, sid, to_path=None):
+    """Where approving this suggestion may take its file: the place it suggests (None), or `to_path`, what
+    somebody put there instead. Either way it's a move like one in Browse and follows its rules: not into a
+    locked folder, someone else's private one, the Trash or an app's library. A folder means into it, under
+    the name suggested, and a name typed without the file's ending, or with another, gets it added: no app
+    could tell any more what's in the file."""
+    s = c.execute("SELECT from_path, to_path FROM suggestions WHERE id=%s AND status='pending'", (sid,)).fetchone()
+    if not s:
+        raise organize.MoveError("suggestion not pending")
+    typed = str(to_path or "").strip()
+    rel, full = files._abs(organize.safe_rel(typed) if typed else s["to_path"])
+    if typed and rel != s["to_path"]:
+        now, suggested = (posixpath.basename(s[k]) for k in ("from_path", "to_path"))
+        if typed.endswith("/") or os.path.isdir(full):
+            rel = posixpath.join(rel, suggested)
+            accounts.check_path(rel)            # Users itself may be seen by all, what's right in it may not
+        else:
+            ending = os.path.splitext(now)[1]
+            if not rel.lower().endswith(ending.lower()):
+                rel += ending
+            if posixpath.basename(rel) not in (now, suggested):
+                files._name(posixpath.basename(rel))
+        files._not_ours(rel)
+    files._guard(c, rel)
+    return rel if typed else None
+
+
 @router.post("/api/suggestions/{sid}/approve")
 def approve(sid: int, body: dict = Body(default={})):
     with conn() as c:
         try:
-            return {"to_path": organize.approve(c, sid, body.get("to_path"))}
+            return {"to_path": organize.approve(c, sid, _destination(c, sid, body.get("to_path")))}
         except (organize.MoveError, OSError) as e:
             raise HTTPException(409, str(e))
 
@@ -301,12 +328,12 @@ def bulk(body: dict = Body(...)):
         for sid in ids:
             try:
                 if action == "approve":
-                    organize.approve(c, int(sid))
+                    organize.approve(c, int(sid), _destination(c, int(sid)))
                 elif action == "reject":
                     organize.reject(c, int(sid))
                 done.append(sid)
             except Exception as e:
-                failed.append({"id": sid, "error": str(e)})
+                failed.append({"id": sid, "error": str(getattr(e, "detail", e))})
     return {"done": done, "failed": failed}
 
 

@@ -37,9 +37,13 @@ def _file(rel, body=b"x", **cols):
                          "ON CONFLICT (path) DO UPDATE SET status='done' RETURNING id", vals).fetchone()["id"]
 
 
-def _there(rel):
+def _root():
     from onenas import config
-    return os.path.exists(os.path.join(config.DATA_ROOT, rel))
+    return config.DATA_ROOT
+
+
+def _there(rel):
+    return os.path.exists(os.path.join(_root(), rel))
 
 
 def _account(cl, name, role="editor", **more):
@@ -54,6 +58,16 @@ def _signin(name):
     t = TestClient(api.app)
     assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
     return t
+
+
+def _suggest(item_id, to, frm=None, confidence=0.9, reason="test", **cols):
+    """A suggestion that waits in Review (or, with a status, one that was decided)."""
+    from onenas import db
+    with db.connect() as c:
+        frm = frm or c.execute("SELECT path FROM items WHERE id = %s", (item_id,)).fetchone()["path"]
+        keys = ["item_id", "from_path", "to_path", "confidence", "reason", *cols]
+        return c.execute(f"INSERT INTO suggestions ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))}) RETURNING id",
+                         (item_id, frm, to, confidence, reason, *cols.values())).fetchone()["id"]
 
 
 def _rows(sql, *args):
@@ -132,3 +146,80 @@ def test_who_is_in_a_private_photo_cant_be_changed_by_the_faces_number(cl):
     assert kid.post(f"/api/faces/{faces[2]}", json={"name": "Anna"}).status_code == 200
     assert cl.post(f"/api/faces/{faces[0]}", json={"name": "Anna"}).status_code == 200
     assert of(faces[0]) == of(faces[2]) == {"name": "Anna", "rejected": False}
+
+
+# ---------------------------------------------------------------- approving with another destination
+def _folder(rel):
+    os.makedirs(os.path.join(_root(), rel), exist_ok=True)
+
+
+def test_a_file_isnt_approved_into_a_place_a_move_in_browse_refuses(cl):
+    _account(cl, "Ed"); _account(cl, "Flo")
+    _file("Users/Flo/diary.txt"); _folder("S3b/Vault")
+    assert cl.post("/api/locked", json={"path": "S3b/Vault"}).status_code == 200
+    i = _file("S3b/In/bill.pdf")
+    sid = _suggest(i, "S3b/Bills/bill.pdf")
+    ed = _signin("Ed")
+    for who, to, status, words in ((ed, "S3b/Vault/bill.pdf", 400, "That's in a locked folder"),
+                                   (ed, "S3b/Vault", 400, "That's in a locked folder"),
+                                   (cl, "S3b/Vault/bill.pdf", 400, "That's in a locked folder"),        # as in Browse, the owner neither
+                                   (ed, "Users/Flo/bill.pdf", 404, "not found"),
+                                   (ed, "Users/Flo", 404, "not found"),
+                                   (ed, "Users", 404, "not found"),              # right in the folder of private folders: nobody's, and hidden from all but the owner
+                                   (ed, "_to_delete/bill.pdf", 400, "Use the Trash page for things in the Trash"),
+                                   (ed, "../bill.pdf", 400, "That isn't a place inside OneNAS"),
+                                   (ed, "S3b/Family.photoslibrary/bill.pdf", 400, "That's part of an app library"),
+                                   (ed, "S3b/Bills/.onenas-bill", 400, "Names can't be empty or use"),
+                                   (ed, "S3b/Bills/what?.pdf", 400, "Names can't be empty or use"),
+                                   (ed, "S3b/Bills/" + "x" * 250, 400, "That name is too long")):
+        r = who.post(f"/api/suggestions/{sid}/approve", json={"to_path": to})
+        assert (r.status_code, r.json().get("detail", "")[:len(words)]) == (status, words), (to, r.text)
+        assert _there("S3b/In/bill.pdf") and _rows("SELECT path FROM items WHERE id = %s", i) == [{"path": "S3b/In/bill.pdf"}]
+        assert _rows("SELECT status, to_path FROM suggestions") == [{"status": "pending", "to_path": "S3b/Bills/bill.pdf"}]
+    assert os.listdir(os.path.join(_root(), "S3b/Vault")) == [] and os.listdir(os.path.join(_root(), "Users/Flo")) == ["diary.txt"]
+
+    # the same when a suggestion itself points into a locked folder: one by one, as both apps send it, and many at once
+    j = _file("S3b/In/passport.pdf")
+    into = _suggest(j, "S3b/Vault/passport.pdf")
+    for body in ({}, {"to_path": "S3b/Vault/passport.pdf"}):
+        r = ed.post(f"/api/suggestions/{into}/approve", json=body)
+        assert r.status_code == 400 and r.json()["detail"] == "That's in a locked folder"
+    r = ed.post("/api/suggestions/bulk", json={"action": "approve", "ids": [into, sid]}).json()
+    assert r == {"done": [sid], "failed": [{"id": into, "error": "That's in a locked folder"}]}
+    assert _there("S3b/In/passport.pdf") and _there("S3b/Bills/bill.pdf")
+    # one that was decided already says just that, whatever place is sent with it (the iPhone app goes by these words)
+    for to in ("S3b/Bills/bill.pdf", "S3b/Vault/bill.pdf", None):
+        r = ed.post(f"/api/suggestions/{sid}/approve", json={"to_path": to})
+        assert r.status_code == 409 and r.json()["detail"] == "suggestion not pending"
+    assert ed.post("/api/suggestions/987654321/approve", json={"to_path": "x"}).json()["detail"] == "suggestion not pending"
+
+
+def test_a_file_approved_under_a_changed_place_keeps_its_ending(cl):
+    _folder("S3b/Utilities/2026")
+    for typed, final in (("S3b/Bills/January", "S3b/Bills/January.pdf"),
+                         ("S3b/Bills/February.txt", "S3b/Bills/February.txt.pdf"),          # nothing typed is cut off
+                         ("S3b/Bills/March.PDF", "S3b/Bills/March.PDF"),
+                         ("  S3b/Bills/April.pdf ", "S3b/Bills/April.pdf"),
+                         # a folder, picked from the list under the box or ended with a slash: into it, under the name suggested
+                         ("S3b/Utilities", "S3b/Utilities/Duke bill.pdf"),
+                         ("S3b/Utilities/2026/", "S3b/Utilities/2026/Duke bill.pdf"),
+                         ("S3b/New/2027/", "S3b/New/2027/Duke bill.pdf"),
+                         ("   ", "S3b/Suggested/Duke bill.pdf"),                              # emptied: where it was suggested
+                         ("S3b/Suggested/Duke bill.pdf", "S3b/Suggested/Duke bill (2).pdf")):  # the name is taken by now
+        i = _file("S3b/In/scan 1.pdf")
+        sid = _suggest(i, "S3b/Suggested/Duke bill.pdf")
+        r = cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": typed})
+        assert r.status_code == 200 and r.json() == {"to_path": final}, (typed, r.text)
+        assert _there(final) and _rows("SELECT path, ext, kind FROM items WHERE id = %s", i) == [{"path": final, "ext": ".pdf", "kind": "pdf"}]
+    # a name the suggestion itself has isn't questioned when only the folder is changed
+    i = _file("S3b/In/scan 2.pdf")
+    sid = _suggest(i, "S3b/Suggested/Paid? Duke.pdf")
+    assert cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "S3b/Bills/Paid? Duke.pdf"}).json() == {"to_path": "S3b/Bills/Paid? Duke.pdf"}
+    # nor is the one the file has now
+    i = _file("S3b/In/Why? 3.pdf")
+    sid = _suggest(i, "S3b/Suggested/Duke.pdf")
+    assert cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "S3b/Bills/Why? 3.pdf"}).json() == {"to_path": "S3b/Bills/Why? 3.pdf"}
+    # and a file without an ending gets the one it's given
+    i = _file("S3b/In/letter")
+    sid = _suggest(i, "S3b/Letters/letter")
+    assert cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "S3b/Letters/letter.md"}).json() == {"to_path": "S3b/Letters/letter.md"}
