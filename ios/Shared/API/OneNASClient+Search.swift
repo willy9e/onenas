@@ -341,8 +341,8 @@ extension OneNASClient {
         try await get("/api/search", search.params(by: ways, offset: offset, limit: limit))
     }
     func facets(_ search: FullSearch, by ways: SearchWays) async throws -> Facets { try await get("/api/facets", search.facetParams(by: ways)) }
-    /// The folders there are, three deep, for a filter to be picked from.
-    func folders() async throws -> [String] { try await get("/api/folders") }
+    /// The folders there are, so many deep, four at most. The NAS names a thousand of them.
+    func folders(deep: Int = 3) async throws -> [String] { try await get("/api/folders", ["depth": "\(deep)"]) }
 
     func savedSearches() async throws -> [SavedSearch] { try await get("/api/saved") }
     func save(_ search: FullSearch, as name: String) async throws {

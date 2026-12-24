@@ -547,7 +547,7 @@ struct BrowseView: View {
         let rows = stride(from: 0, to: all.count, by: per).map { Array(all[$0..<min($0 + per, all.count)]) }
         return ForEach(rows.indices, id: \.self) { row in
             HStack(alignment: .top, spacing: 10) {
-                ForEach(rows[row], id: \.name) { folder in folderTile(folder) }
+                ForEach(rows[row], id: \.name.onDisk) { folder in folderTile(folder) }
                 ForEach(0..<(per - rows[row].count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity).frame(height: 1) }
             }
             .fixedSize(horizontal: false, vertical: true)

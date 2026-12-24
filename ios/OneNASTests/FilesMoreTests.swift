@@ -448,8 +448,19 @@ final class FilesMoreTests: XCTestCase {
         uploads.putOffUnsaved()
         uploads.belong(to: "nas owner", by: "abc", with: session)
         XCTAssertTrue(uploads.unsaved.isEmpty, "Not now")
+        XCTAssertEqual(uploads.later.count, 1, "The menus lead back to it")
+        XCTAssertNotNil(uploads.staying)
         uploads.appIsOpened()
         uploads.belong(to: "nas owner", by: "abc", with: session)
         XCTAssertEqual(uploads.unsaved.count, 1)
+        XCTAssertTrue(uploads.later.isEmpty)
+
+        // Taken up again out of a menu, and saved for good or not at all
+        uploads.putOffUnsaved()
+        let again = ScanDesk(try XCTUnwrap(uploads.later.last), with: session, scans: scans, uploads: uploads)
+        again.open()
+        XCTAssertTrue(uploads.later.isEmpty)
+        again.throwAway()
+        XCTAssertNil(uploads.staying)
     }
 }

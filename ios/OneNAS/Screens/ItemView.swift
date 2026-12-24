@@ -101,10 +101,11 @@ struct ItemView: View {
         .navigationTitle(it.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { menu }
-        .sheet(item: $sharing) { ShareSheet(file: $0.url) }
+        .coveredWhenPutAway(isBlurred)
+        .sheet(item: $sharing) { ShareSheet(file: $0.url, isVeiled: isBlurred) }
         .sheet(isPresented: $moving) {
             FolderPicker(title: "Move to", action: "Move here") { to in
-                guard to != it.folder else { return said = Said("It's in this folder already") }
+                guard to.onDisk != it.folder.onDisk else { return said = Said("It's in this folder already") }
                 change(Said("Moved", see: .moves, me: me)) { try await $0.move(items: [it.id], to: to).checked() }
             }
         }
@@ -308,6 +309,10 @@ struct ItemView: View {
     }
 
     /// Says a picture is sensitive, or that it isn't, and what that does to it for this account.
+    /// This account has it blurred. Neither the share sheet nor iOS's picture of the app is to show it sharp,
+    /// also when it was tapped to show.
+    private var isBlurred: Bool { (session.config?.sensitiveMode ?? .blur).veils(it.sensitive) }
+
     private var sensitivity: some View {
         let on = it.sensitive != true
         return Button(on ? "Mark as sensitive" : "Not sensitive", systemImage: on ? "eye.slash" : "eye") {
@@ -1097,14 +1102,18 @@ actor Opened {
 /// The system's share sheet for a file, or for several: AirDrop, Save to Files, other apps.
 struct ShareSheet: UIViewControllerRepresentable {
     var files: [URL]
+    /// Those of them that this account has blurred.
+    var veiled: Set<URL>
     /// They went somewhere: it wasn't just closed.
     var shared: @MainActor () -> Void
 
-    init(files: [URL], shared: @escaping @MainActor () -> Void = {}) { (self.files, self.shared) = (files, shared) }
-    init(file: URL) { self.init(files: [file]) }
+    init(files: [URL], veiled: Set<URL> = [], shared: @escaping @MainActor () -> Void = {}) {
+        (self.files, self.veiled, self.shared) = (files, veiled, shared)
+    }
+    init(file: URL, isVeiled: Bool = false) { self.init(files: [file], veiled: isVeiled ? [file] : []) }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        let sheet = UIActivityViewController(activityItems: files, applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: files.map { veiled.contains($0) ? VeiledCopy($0) : $0 as Any }, applicationActivities: nil)
         let shared = shared
         sheet.completionWithItemsHandler = { @Sendable _, went, _, _ in
             if went { Task { @MainActor in shared() } }

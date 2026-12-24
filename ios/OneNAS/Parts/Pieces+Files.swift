@@ -303,7 +303,8 @@ extension FilesExtra {
 
         var body: some View {
             VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 19, weight: .medium)).frame(height: 22)
+                // A symbol with a tick in it would call its button "Selected"
+                Image(systemName: icon).font(.system(size: 19, weight: .medium)).frame(height: 22).accessibilityHidden(true)
                 Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
             }
             .foregroundStyle(warns ? Theme.warn : Theme.shared.accent)
@@ -649,6 +650,8 @@ extension FilesExtra {
                     Text(account.name).foregroundStyle(Theme.ink)
                     if let detail { Text(detail).font(.footnote).foregroundStyle(Theme.muted) }
                 }
+                // The line under a row starts at its name
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                 Spacer(minLength: 8)
                 mark()
             }

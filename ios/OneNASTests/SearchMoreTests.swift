@@ -138,6 +138,7 @@ final class SearchMoreTests: XCTestCase {
         let folders = ["Bills", "Bills/2024", "Documents", "Documents/Bills", "Home"]
         XCTAssertEqual(SearchFiltersSheet.offered("bil", among: folders), ["Bills", "Bills/2024", "Documents/Bills"])
         XCTAssertEqual(SearchFiltersSheet.offered("Bills", among: folders, most: 1), ["Bills/2024"])
+        XCTAssertEqual(SearchFiltersSheet.offered("Bills", among: folders, orItself: true, most: 1), ["Bills"], "where it's to be opened")
         XCTAssertEqual(SearchFiltersSheet.offered("", among: folders), [])
         // The NAS minds capitals, and people don't
         XCTAssertEqual(Narrowing.folder(typed: "/documents/bills/", among: folders), "Documents/Bills")

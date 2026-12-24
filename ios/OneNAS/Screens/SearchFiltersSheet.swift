@@ -336,11 +336,11 @@ struct SearchFiltersSheet: View {
     }
 
     /// The folders to offer for what's typed, as the web's field does: those with it anywhere in
-    /// their path, the ones that begin with it first.
-    nonisolated static func offered(_ typed: String, among folders: [String], most: Int = 6) -> [String] {
+    /// their path, the ones that begin with it first. `orItself`: also the one whose path is just that.
+    nonisolated static func offered(_ typed: String, among folders: [String], orItself: Bool = false, most: Int = 6) -> [String] {
         let whole = typed.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")), typed = whole.lowercased()
         guard !typed.isEmpty else { return [] }
-        let hits = folders.filter { $0.lowercased().contains(typed) && $0 != whole }
+        let hits = folders.filter { $0.lowercased().contains(typed) && (orItself || $0 != whole) }
         return Array((hits.filter { $0.lowercased().hasPrefix(typed) } + hits.filter { !$0.lowercased().hasPrefix(typed) }).prefix(most))
     }
 

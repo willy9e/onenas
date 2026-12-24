@@ -45,6 +45,8 @@ final class Uploads {
     private(set) var landed: [String: Int] = [:]
     /// Scans that were begun and are neither saved nor thrown away, the oldest first.
     private(set) var unsaved: [Scans.Scan] = []
+    /// Those that nobody wants to be reminded of just now. The menus for adding something lead back to them.
+    private(set) var later: [Scans.Scan] = []
 
     /// The first one is the one being sent.
     private var queue: [Job] = []
@@ -55,9 +57,8 @@ final class Uploads {
     @ObservationIgnored private var left: (who: String, jobs: [Job])?
     /// The folders made for this lot.
     @ObservationIgnored private var made: Set<String> = []
-    /// The unsaved scans nothing has to remind of: the one that's open, and any that were put off.
+    /// The unsaved scan that's open: nothing has to remind of it, nor lead back to it.
     @ObservationIgnored private var aside: Set<UUID> = []
-    @ObservationIgnored private var putOff: Set<UUID> = []
     @ObservationIgnored private let scans: Scans
 
     init(scans: Scans = Scans()) { self.scans = scans }
@@ -122,7 +123,8 @@ final class Uploads {
         left = nil
         let here = Set((queue + failed.map(\.job)).compactMap(\.scan?.id))
         let kept = scans.all(of: who, signIn: Offline.mark(token)).filter { !here.contains($0.id) }
-        unsaved = scans.drafts(of: who, signIn: Offline.mark(token)).filter { !aside.contains($0.id) && !putOff.contains($0.id) }
+        let begun = scans.drafts(of: who, signIn: Offline.mark(token)).filter { !aside.contains($0.id) }, putOff = Set(later.map(\.id))
+        (unsaved, later) = (begun.filter { !putOff.contains($0.id) }, begun.filter { putOff.contains($0.id) })
         add(jobs + kept.map { Job(source: .scan($0), folder: $0.folder, name: $0.name, again: true) }, with: session)
     }
 
@@ -149,27 +151,41 @@ final class Uploads {
 
     func opened(_ scan: Scans.Scan) {
         aside.insert(scan.id)
-        unsaved.removeAll { $0.id == scan.id }
+        letGo(of: scan)
     }
 
     /// `isLeft`: it's to be gone on with, by whoever made it.
     func closed(_ scan: Scans.Scan, isLeft: Bool) {
         aside.remove(scan.id)
-        unsaved.removeAll { $0.id == scan.id }
+        letGo(of: scan)
         if isLeft, scan.who == PhotoBackup.shared.who { unsaved.append(scan) }
     }
 
-    /// Not now. They're kept, and come up again when the app is next opened.
-    func putOffUnsaved() {
-        putOff.formUnion(unsaved.map(\.id))
-        unsaved = []
+    private func letGo(of scan: Scans.Scan) {
+        unsaved.removeAll { $0.id == scan.id }
+        later.removeAll { $0.id == scan.id }
     }
-    func appIsOpened() { putOff = [] }
+
+    /// Not now. They're kept, and come up again when the app is next opened.
+    func putOffUnsaved() { (later, unsaved) = (later + unsaved, []) }
+    func appIsOpened() { (unsaved, later) = (later + unsaved, []) }
 
     // ------------------------------------------------------------ what's let go of
 
     /// The scans among what couldn't be sent.
     var unsentScans: Int { failed.count { $0.job.scan != nil } }
+    var unsentPDFs: [URL] { failed.compactMap(\.job.scan).map(scans.file) }
+
+    /// What's said before somebody signs out: their scans wait for them here. Nil when there are none.
+    var staying: String? { Self.staying((queue + failed.map(\.job)).count { $0.scan != nil } + unsaved.count + later.count) }
+
+    nonisolated static func staying(_ scans: Int) -> String? {
+        switch scans {
+        case 0: nil
+        case 1: "A scan that isn't on the NAS yet stays on this iPhone until you sign in again."
+        default: "\(scans.formatted()) scans that aren't on the NAS yet stay on this iPhone until you sign in again."
+        }
+    }
 
     /// Seen. The scans are kept, and tried again when the app is next opened, unless they aren't wanted.
     func dismissFailures(deletingScans: Bool = false) {
@@ -194,7 +210,7 @@ final class Uploads {
         left = PhotoBackup.shared.who.map { ($0, rest) }
         letGo()
         (failed, saved) = ([], nil)
-        (unsaved, aside, putOff) = ([], [], [])
+        (unsaved, later, aside) = ([], [], [])
     }
 
     /// Signed out for good: nobody is waited for. The scans stay.
@@ -318,9 +334,7 @@ final class Uploads {
         // A file that has gone since it was picked is found out here: on its way that would look as if the
         // NAS had gone
         guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init) else { throw Trouble.notAFile }
-        // A file's address gives its name back taken apart, "ü" as a "u" and its dots. The NAS would keep it like
-        // that, and not find it by the name that's typed
-        let name = file.lastPathComponent.precomposedStringWithCanonicalMapping, place = job.folder ?? session.config?.inbox ?? "Scans"
+        let name = file.lastPathComponent, place = job.folder ?? session.config?.inbox ?? "Scans"
         if job.again {
             for folder in [place, job.folder == nil ? SharedStore().sending?.folder : nil].compactMap(\.self) {
                 if let twin = try? await client.browse(folder, sort: .newest).twin(of: name, size: size),
@@ -430,6 +444,8 @@ struct PickedFile: Transferable {
 /// The ways to add something to a folder.
 enum Adding: String, Identifiable {
     case scan, scanPhotos, photos, files
+    /// The scan that was put off last.
+    case later
     var id: String { rawValue }
 }
 
@@ -439,6 +455,11 @@ struct AddMenu: View {
     @Binding var adding: Adding?
 
     var body: some View {
+        if let scan = Uploads.shared.later.last {
+            Section {
+                Button("Go on with your scan (\(Upkeep.count(scan.draft?.pages.count ?? 0, "page", "pages")))", systemImage: "arrow.uturn.forward") { adding = .later }
+            }
+        }
         if DocumentScanner.isAvailable {
             Button("Scan a document", systemImage: "doc.viewfinder") { adding = .scan }
         }
@@ -482,9 +503,13 @@ private struct AddSheets: ViewModifier {
                 Uploads.shared.send(photos: items, to: folder, with: session)
             }
             .onChange(of: adding) { _, now in
-                guard now == .scan || now == .scanPhotos else { return }
+                switch now {
+                case .scan: desk = ScanDesk(.camera, in: folder, with: session)
+                case .scanPhotos: desk = ScanDesk(.photos, in: folder, with: session)
+                case .later: desk = Uploads.shared.later.last.map { ScanDesk($0, with: session) }
+                case .photos, .files, nil: return
+                }
                 adding = nil
-                desk = ScanDesk(now == .scan ? .camera : .photos, in: folder, with: session)
             }
             .fullScreenCover(item: $desk) { ScanView(desk: $0) }
             .problem($problem)
@@ -500,6 +525,13 @@ struct UploadBar: View {
     @State private var asking = false
     /// A scan that's taken up again.
     @State private var desk: ScanDesk?
+    /// The scans the NAS wouldn't take, on their way somewhere else.
+    @State private var sharing: Shared?
+
+    private struct Shared: Identifiable {
+        let id = UUID()
+        var files: [URL]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -507,6 +539,7 @@ struct UploadBar: View {
             if let words = Uploads.shared.summary { strip(words) }
         }
         .fullScreenCover(item: $desk) { ScanView(desk: $0) }
+        .sheet(item: $sharing) { ShareSheet(files: $0.files).presentationDetents([.medium, .large]) }
         // The app is opened again, or the NAS is back
         .onChange(of: scenePhase) { before, _ in
             guard before == .background else { return }
@@ -582,6 +615,8 @@ struct UploadBar: View {
         }
         .confirmationDialog(one ? "This scan is only on this iPhone" : "These scans are only on this iPhone", isPresented: $asking, titleVisibility: .visible) {
             Button("Keep for later") { uploads.dismissFailures() }
+            // Where it's meant for may not take it any more: this is the way out then
+            Button(one ? "Share or save a copy…" : "Share or save copies…") { sharing = Shared(files: uploads.unsentPDFs) }
             Button(one ? "Delete the scan" : "Delete the scans", role: .destructive) { uploads.dismissFailures(deletingScans: true) }
         } message: {
             Text("What you keep is sent the next time you open OneNAS.")

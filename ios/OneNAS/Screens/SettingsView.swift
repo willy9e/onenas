@@ -31,7 +31,10 @@ struct SettingsView: View {
                 } label: {
                     Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                 }
-                .task { unsent = await FilesApp.unsent() }
+                .task {
+                    let words = [Uploads.shared.staying, await FilesApp.unsent()].compactMap(\.self)
+                    unsent = words.isEmpty ? nil : words.joined(separator: " ")
+                }
             }
 
             Section {

@@ -291,7 +291,7 @@ final class OneNASClient: Sendable {
     /// Never overwrites: a taken name gets (2). The reply says where the file went.
     @discardableResult
     func upload(_ data: Data, name: String, to path: String) async throws -> PathReply {
-        var req = request("/api/fs/upload", ["path": path, "name": name], method: "POST")
+        var req = request("/api/fs/upload", ["path": path, "name": Self.whole(name)], method: "POST")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let (body, http) = try await send(req, upload: .data(data))
         try Self.check(http, body)
@@ -300,16 +300,20 @@ final class OneNASClient: Sendable {
 
     @discardableResult
     func upload(file: URL, name: String, to path: String) async throws -> PathReply {
-        var req = request("/api/fs/upload", ["path": path, "name": name], method: "POST")
+        var req = request("/api/fs/upload", ["path": path, "name": Self.whole(name)], method: "POST")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let (body, http) = try await send(req, upload: .file(file))
         try Self.check(http, body)
         return try Self.decode(body)
     }
 
+    /// A file's address gives its name back taken apart, "ü" as a "u" and its dots. The NAS would keep it like
+    /// that, and not find it by the name that's typed.
+    private static func whole(_ name: String) -> String { name.precomposedStringWithCanonicalMapping }
+
     /// The request for an upload, for a background session to carry.
     func uploadRequest(name: String, to path: String) -> URLRequest {
-        var req = request("/api/fs/upload", ["path": path, "name": name], method: "POST")
+        var req = request("/api/fs/upload", ["path": path, "name": Self.whole(name)], method: "POST")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         return req
     }
@@ -330,7 +334,7 @@ final class OneNASClient: Sendable {
     /// Sends one file with a device key. Needs no session, so the share extension can use it.
     @discardableResult
     func send(_ data: Data, name: String, key: String) async throws -> SendReply {
-        var req = URLRequest(url: url("/api/send", ["name": name]))
+        var req = URLRequest(url: url("/api/send", ["name": Self.whole(name)]))
         req.httpMethod = "POST"
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue(Self.bytes, forHTTPHeaderField: "Content-Type")
@@ -343,7 +347,7 @@ final class OneNASClient: Sendable {
     /// `gone` hears how much of it has left, from 0 to 1.
     @discardableResult
     func send(file: URL, name: String, key: String, gone: (@Sendable (Double) -> Void)? = nil) async throws -> SendReply {
-        var req = URLRequest(url: url("/api/send", ["name": name]))
+        var req = URLRequest(url: url("/api/send", ["name": Self.whole(name)]))
         req.httpMethod = "POST"
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue(Self.bytes, forHTTPHeaderField: "Content-Type")

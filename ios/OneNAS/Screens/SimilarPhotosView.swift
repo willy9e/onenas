@@ -98,6 +98,7 @@ struct SimilarPhotosView: View {
                               pushed = file
                           })
         }
+        .coveredWhenPutAway(!shown.isEmpty)
         .opens($pushed) { Route.item($0) }
         .said($said)
         .problem($problem)

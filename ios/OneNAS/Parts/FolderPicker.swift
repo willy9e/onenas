@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A sheet for choosing a folder on the NAS: walk down, then "Choose".
+/// A sheet for choosing a folder on the NAS: walk down, or type a part of its name, then "Choose".
 struct FolderPicker: View {
     var title = "Choose a folder"
     var action = "Choose"
@@ -8,10 +8,13 @@ struct FolderPicker: View {
     var hidden: Set<String> = []
     var onPick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
 
     var body: some View {
         NavigationStack {
-            FolderLevel(path: "", title: title, action: action, hidden: hidden, pick: { _ in }, cancel: { dismiss() })
+            FolderLevel(path: "", words: text.trimmingCharacters(in: .whitespaces), title: title, action: action, hidden: hidden,
+                        pick: { _ in }, cancel: { dismiss() })
+            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a folder")
             .navigationDestination(for: String.self) { path in
                 FolderLevel(path: path, title: title, action: action, hidden: hidden, pick: { picked in
                     onPick(picked)
@@ -27,12 +30,16 @@ struct FolderPicker: View {
 private struct FolderLevel: View {
     @Environment(Session.self) private var session
     var path: String
+    /// What's typed over it, to find a folder by.
+    var words = ""
     var title: String
     var action: String
     var hidden: Set<String>
     var pick: (String) -> Void
     var cancel: () -> Void = {}
     @State private var folders: Loaded<[BrowseFolder]> = .waiting
+    /// All there are, by their paths. They're asked for once somebody types.
+    @State private var all: Loaded<[String]> = .waiting
     @State private var naming = false
     @State private var newName = ""
     @State private var problem: String?
@@ -41,7 +48,7 @@ private struct FolderLevel: View {
     private var name: String { Upkeep.name(path) }
 
     var body: some View {
-        LoadedView(state: folders, retry: load, onItsOwn: true) { list($0) }
+        page
             .navigationTitle(path.isEmpty ? title : name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -69,6 +76,38 @@ private struct FolderLevel: View {
             }
             .problem($problem)
             .task { await load() }
+            .task(id: words.isEmpty) { if !words.isEmpty { await loadAll() } }
+    }
+
+    @ViewBuilder private var page: some View {
+        if words.isEmpty {
+            LoadedView(state: folders, retry: load, onItsOwn: true) { list($0) }
+        } else {
+            LoadedView(state: all, retry: loadAll, onItsOwn: true) { found(among: $0) }
+        }
+    }
+
+    /// The folders with what's typed in their path, as on the web. A tap opens one, as in the list, so what's
+    /// in it can be seen before it's chosen.
+    private func found(among all: [String]) -> some View {
+        let most = 100, hits = SearchFiltersSheet.offered(words, among: all, orItself: true, most: most)
+            .filter { path in !hidden.contains { path.onDisk == $0.onDisk || path.onDisk.starts(with: ($0 + "/").onDisk) } }
+        return CardList {
+            if hits.isEmpty {
+                Section {
+                    EmptyNote(icon: "magnifyingglass", title: "No folder found",
+                              text: "OneNAS looks through folders up to four deep. Walk down to one that's deeper.")
+                }
+            } else {
+                Section {
+                    ForEach(hits, id: \.onDisk) { path in
+                        NavigationLink(value: path) { row(Upkeep.name(path), isTop: !path.contains("/"), detail: path.contains("/") ? "In \(Upkeep.folder(path))" : nil) }
+                    }
+                } footer: {
+                    if hits.count == most { Text("The first \(most). Type more of the name to narrow it down.") }
+                }
+            }
+        }
     }
 
     private func list(_ all: [BrowseFolder]) -> some View {
@@ -83,7 +122,7 @@ private struct FolderLevel: View {
             } else {
                 Section {
                     ForEach(open, id: \.name.onDisk) { folder in
-                        NavigationLink(value: child(folder.name)) { row(folder) }
+                        NavigationLink(value: child(folder.name)) { row(folder.name, isTop: path.isEmpty, detail: Self.detail(folder)) }
                     }
                 } footer: {
                     Text(path.isEmpty ? "Open the folder you want, then tap \(action)." : "Tap \(action) to use \(name), or open a folder inside it.")
@@ -92,18 +131,18 @@ private struct FolderLevel: View {
         }
     }
 
-    private func row(_ folder: BrowseFolder) -> some View {
+    private func row(_ name: String, isTop: Bool, detail: String?) -> some View {
         HStack(spacing: 12) {
             // The NAS's own top folders get the icons Files gives them.
-            IconTile(icon: path.isEmpty ? FolderTile.icon(for: folder.name) : "folder.fill", size: 36)
+            IconTile(icon: isTop ? FolderTile.icon(for: name) : "folder.fill", size: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(folder.name).foregroundStyle(Theme.ink).lineLimit(2)
-                Text(Self.detail(folder)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(name).foregroundStyle(Theme.ink).lineLimit(2)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.head) }
             }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(folder.name), folder, \(Self.detail(folder))")
+        .accessibilityLabel([name, "folder", detail].compactMap(\.self).joined(separator: ", "))
     }
 
     /// "12 files · 3.4 MB", as Files says under a folder.
@@ -114,5 +153,9 @@ private struct FolderLevel: View {
 
     private func load() async {
         await session.load($folders) { try await $0.browse(path).folders }
+    }
+
+    private func loadAll() async {
+        await session.load($all) { try await $0.folders(deep: 4) }
     }
 }

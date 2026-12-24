@@ -373,6 +373,8 @@ extension FilesExtra {
         @Environment(Session.self) private var session
         @Environment(\.dismiss) private var dismiss
         @State private var copies: [URL] = []
+        /// Those of them that this account has blurred.
+        @State private var veiled: Set<URL> = []
         @State private var done = 0
         /// How much of the one it's at is here, 0 to 1.
         @State private var part = 0.0
@@ -385,7 +387,7 @@ extension FilesExtra {
         var body: some View {
             Group {
                 if shares {
-                    ShareSheet(files: copies, shared: shared).ignoresSafeArea()
+                    ShareSheet(files: copies, veiled: veiled, shared: shared).ignoresSafeArea()
                 } else {
                     NavigationStack {
                         ScrollView {
@@ -437,7 +439,7 @@ extension FilesExtra {
                 Awake.stay(false, for: "copies")
                 hold.end()
             }
-            (copies, done, part, why, isOver) = ([], 0, 0, nil, false)
+            (copies, veiled, done, part, why, isOver) = ([], [], 0, 0, nil, false)
             var waiting = files[...], triedAgain = false
             fetching: while let file = waiting.first {
                 part = 0
@@ -445,6 +447,7 @@ extension FilesExtra {
                     let kept = Offline.shared.file(for: file)
                     let copy = if let kept { kept } else { try await Opened.shared.file(for: file, from: client) { part = $0 } }
                     copies.append(copy)
+                    if (session.config?.sensitiveMode ?? .blur).veils(file.sensitive) { veiled.insert(copy) }
                     triedAgain = false
                 } catch APIError.notSignedIn {
                     return session.ended(for: client)
