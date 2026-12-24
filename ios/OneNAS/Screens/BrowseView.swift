@@ -7,14 +7,22 @@ struct BrowseView: View {
     @Environment(Session.self) private var session
     @Environment(Router.self) private var router
     var path: String
+    /// It's Files being opened, and not a way back up to the top: it goes on to the folder this account
+    /// starts in. A tab's own first page does either way.
+    var starts = false
     /// How many pages lie under this one, known from the first time it came up.
     @State private var depth: Int?
+    /// The folder it went on to last, and whether it was then left for another tab from the top itself.
+    @State private var startedIn: String?
+    @State private var setAside = false
     @State private var listing: Loaded<Listing> = .waiting
     @State private var round = Round()
     @AccountOption("browse.layout") private var layout: BrowseLayout
     @AccountOption("browse.sort") private var sort: BrowseSort
     @AccountOption("browse.sizes") private var showsSizes: Bool
     @AccountOption("browse.hidden") private var showsHidden: Bool
+    @AccountOption("browse.start") private var startsIn: String
+    @AccountOption("browse.drives") private var otherDrives: OtherDrives
     @State private var naming: Naming?
     @State private var newName = ""
     @State private var trashing: Trashing?
@@ -29,6 +37,9 @@ struct BrowseView: View {
     /// The files as they were when Rename was opened on them, until it's known what came of it.
     @State private var sentToRename: [Item] = []
     @State private var asking: FilesExtra.BulkAsk?
+    @State private var asksToRead = false
+    /// Details filled in for some files that the NAS hasn't taken yet: nobody should have to type them twice.
+    @State private var unsaved: (files: Set<Int>, details: FilesExtra.BulkDetails)?
     @State private var trashingPicked = false
     @State private var tagging: FilesExtra.BulkTagging?
     @State private var tag = ""
@@ -56,8 +67,14 @@ struct BrowseView: View {
         var here: BrowseResult
         /// This folder is a locked one, or is inside one.
         var locked = false
-        /// At the top of the NAS: the folders that are other drives, for an account that wants those in a row of their own.
-        var drives: Set<String> = []
+    }
+
+    /// Where the folders that are other drives go, at the top of the NAS.
+    private enum OtherDrives: String, OptionValue {
+        /// With the other folders.
+        case mixed
+        /// In their own row at the top.
+        case group
     }
 
     enum Naming: Identifiable {
@@ -139,7 +156,10 @@ struct BrowseView: View {
             let mine = depth ?? router.path.count
             depth = mine
             router.folders[mine] = path
+            if path.isEmpty, starts || mine == 0 { goToStart() }
         }
+        // Gone for another tab, and not under a page opened from here
+        .onDisappear { setAside = router.path.count == depth }
         .task(id: "\(sort.rawValue) \(showsHidden)") { await load() }
         .task(id: Uploads.shared.landed[path]) {
             // What was sent shows once the NAS has looked at the folder again: ask a few times
@@ -211,6 +231,10 @@ struct BrowseView: View {
                         said = Said(words)
                         stopSelecting()
                     }
+                case .details:
+                    FilesExtra.BulkDetailsSheet(files: ask.files, details: ask.details) { edit(ask.files, $0) }
+                case .copies:
+                    FilesExtra.BulkCopiesSheet(files: ask.files, shared: stopSelecting)
                 }
             }
             .sheet(item: $sharing) { how in
@@ -316,6 +340,11 @@ struct BrowseView: View {
                 stopSelecting()
             }
             .accessibilityIdentifier("browseBulkKeep")
+            // For an account that may do more, it's in More
+            if !session.canEdit {
+                FilesExtra.BulkButton(title: "Share", icon: "square.and.arrow.up", says: "Share or save copies") { ask(.copies) }
+                    .accessibilityIdentifier("browseBulkShare")
+            }
             if session.canEdit {
                 FilesExtra.BulkButton(title: "Trash", icon: "trash", says: "Move to Trash", warns: true) { trashingPicked = true }
                     .accessibilityIdentifier("browseBulkTrash")
@@ -330,9 +359,16 @@ struct BrowseView: View {
         .disabled(picked.isEmpty || held.contains { !$0.files.isDisjoint(with: picked) })
     }
 
-    /// The rest of the web's bulk bar.
+    /// The rest of the web's bulk bar, and what a file's page can do that's as good for many.
     private var more: some View {
-        Menu {
+        let all = chosen
+        let pictures = all.filter { $0.kind == "image" || $0.kind == "video" }
+        let pdfs = all.filter { $0.type == "pdf" }, pages = all.filter { $0.kind == "pdf" || $0.kind == "image" }
+        // What's for some of the selected files only says for how many
+        func words(_ title: String, _ some: [Item]) -> String {
+            some.count == all.count ? title : "\(title) (\(some.count.formatted()) of \(all.count.formatted()))"
+        }
+        return Menu {
             Button("Add tag", systemImage: "tag") { tag = ""; tagging = .add }
             Button("Remove tag", systemImage: "tag.slash") { tag = ""; tagging = .remove }
             Menu("Set category", systemImage: "square.grid.2x2") {
@@ -341,18 +377,39 @@ struct BrowseView: View {
                     Button(name) { edit(.category(name)) }
                 }
             }
-            Button("Rename…", systemImage: "pencil") {
-                sentToRename = chosen
-                router.push(.rename(chosen))
+            Button("Edit details…", systemImage: "square.and.pencil") { ask(.details) }
+            Section {
+                Button("Share or save copies", systemImage: "square.and.arrow.up") { ask(.copies) }
+                Button("Rename…", systemImage: "pencil") {
+                    sentToRename = all
+                    router.push(.rename(all))
+                }
+                if FilesExtra.arePages(all) {
+                    Button(all.count > 1 ? "Combine into a PDF" : "Edit pages", systemImage: "doc.on.doc") { router.push(.pdfPages(all)) }
+                }
             }
-            if FilesExtra.arePages(chosen) {
-                Button(picked.count > 1 ? "Combine into a PDF" : "Edit pages", systemImage: "doc.on.doc") { router.push(.pdfPages(chosen)) }
+            Section {
+                if !pictures.isEmpty {
+                    let on = !pictures.allSatisfy { $0.sensitive == true }
+                    Button(words(on ? "Mark as sensitive" : "Not sensitive", pictures), systemImage: on ? "eye.slash" : "eye") { mark(pictures, sensitive: on) }
+                }
+                if isOwner, !pdfs.isEmpty {
+                    Button(words("Make searchable", pdfs), systemImage: "doc.text.magnifyingglass") { makeSearchable(pdfs) }
+                }
+                if isOwner, !pages.isEmpty, session.config?.has(addon: "ai") == true {
+                    Button(words("Read with AI vision", pages), systemImage: "text.viewfinder") { asksToRead = true }
+                }
             }
         } label: {
             FilesExtra.BulkLabel(title: "More", icon: "ellipsis.circle")
         }
         .accessibilityLabel("More for the selected files")
         .accessibilityIdentifier("browseBulkMore")
+        .confirmationDialog("Read \(FilesExtra.files(pages.count)) with AI vision?", isPresented: $asksToRead, titleVisibility: .visible) {
+            Button("Read with AI vision") { readWithAI(pages) }
+        } message: {
+            Text(pages.count == 1 ? "The AI looks at each page of it." : "The AI looks at each page, one file after another. Many can take it a while.")
+        }
     }
 
     // ---------------------------------------------------------------- folders, then files
@@ -505,8 +562,11 @@ struct BrowseView: View {
         var id: String { title ?? "" }
     }
 
+    /// The folders here that are other drives, when those are wanted apart.
+    private var drives: Set<String> { path.isEmpty && otherDrives == .group ? Set(session.config?.drives ?? []) : [] }
+
     private func groups(_ folders: [BrowseFolder]) -> [FolderGroup] {
-        let drives = listing.value?.drives ?? []
+        let drives = drives
         let apart = folders.filter { drives.contains($0.name) }, rest = folders.filter { !drives.contains($0.name) }
         let all = apart.isEmpty ? [FolderGroup(folders: rest)]
                                 : [FolderGroup(title: "Drives", folders: apart), FolderGroup(title: "Folders", folders: rest)]
@@ -539,7 +599,7 @@ struct BrowseView: View {
     @ViewBuilder
     private func folderTile(_ folder: BrowseFolder) -> some View {
         let full = join(folder.name), away = held.contains { $0.folders.contains(full) }
-        let tile = FolderTile(folder: folder, top: path.isEmpty, sizes: showsSizes, drive: listing.value?.drives.contains(folder.name) == true)
+        let tile = FolderTile(folder: folder, top: path.isEmpty, sizes: showsSizes, drive: drives.contains(folder.name))
         if folder.locked == true {
             // Only the owner is shown a locked folder. It isn't one of OneNAS's folders any more:
             // it opens on a page of its own, after the password, and can only stop being locked.
@@ -651,13 +711,23 @@ struct BrowseView: View {
     /// Asking about a folder is for every account that isn't kept to some folders.
     private var asksHere: Bool { Page.ask.isOffered(by: session.config) }
 
+    /// Files opens in the folder this account chose for it, with the top one step back. Once: who goes
+    /// up from there is at the top and stays there, until another folder is chosen.
+    private func goToStart() {
+        guard startedIn == nil || setAside, startsIn != startedIn else { return }
+        startedIn = startsIn
+        guard let start = FilesExtra.folder(typed: startsIn) else { return }
+        // It's where the tab opens, not a page somebody went to: it's simply there
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { router.push(.folder(start)) }
+    }
+
     private func load() async {
         let last = listing.value?.id
         await session.load($listing, round: $round) { client in
             var now = Listing(here: try await client.browse(path, sort: sort, hidden: showsHidden))
-            if path.isEmpty {
-                if session.config?.option("browse.drives")?.text == "group" { now.drives = Set(session.config?.drives ?? []) }
-            } else if session.config?.me.owner != false, now.here.files.isEmpty, now.here.folders.allSatisfy({ $0.locked == true }) {
+            if !path.isEmpty, session.config?.me.owner != false, now.here.files.isEmpty, now.here.folders.allSatisfy({ $0.locked == true }) {
                 // To the owner a locked folder answers as one with nothing in it, or nothing but locked folders
                 now.locked = FilesExtra.isWithin(path, (try? await client.lockedFolders()) ?? [])
             }
@@ -775,6 +845,7 @@ struct BrowseView: View {
     private func ask(_ what: FilesExtra.BulkAsk.What) {
         guard !chosen.isEmpty else { return }
         asking = FilesExtra.BulkAsk(what: what, files: chosen)
+        if let unsaved, unsaved.files.isSuperset(of: chosen.map(\.id)) { asking?.details = unsaved.details }
     }
 
     /// Makes one change to many files. When the NAS has taken it, what it did is said in the web's
@@ -794,6 +865,7 @@ struct BrowseView: View {
                 if let result {
                     if let why = result.why {
                         problem = "\(result.words). \(why)"
+                        if let left = result.left { picked.subtract(Set(ids).subtracting(left)) }
                     } else {
                         said = result.page.map { Said(result.words, see: $0, me: me) } ?? Said(result.words)
                         putAway(ids)
@@ -826,6 +898,37 @@ struct BrowseView: View {
         change(chosen, "Updating \(FilesExtra.files(chosen.count))…") { client, ids in
             let updated = try await client.bulkEdit(ids, what)
             return FilesExtra.BulkResult(words: "Updated \(FilesExtra.files(updated))")
+        }
+    }
+
+    private func edit(_ items: [Item], _ details: FilesExtra.BulkDetails) {
+        unsaved = (Set(items.map(\.id)), details)
+        change(items, "Updating \(FilesExtra.files(items.count))…") { client, ids in
+            let result = try await FilesExtra.edit(ids, details, on: client)
+            if result.why == nil { unsaved = nil }
+            return result
+        }
+    }
+
+    private func mark(_ items: [Item], sensitive: Bool) {
+        let mode = session.config?.sensitiveMode ?? .blur
+        change(items, "Updating \(FilesExtra.files(items.count))…") { client, ids in
+            let came = try await FilesExtra.each(ids) { try await client.markSensitive(item: $0, on: sensitive) }
+            return FilesExtra.BulkResult(words: FilesExtra.marked(came.done, sensitive: sensitive, mode), why: came.why, left: came.left)
+        }
+    }
+
+    private func makeSearchable(_ items: [Item]) {
+        change(items, "Queuing \(FilesExtra.files(items.count))…") { client, ids in
+            FilesExtra.queued(try await FilesExtra.each(ids) { try await client.makeSearchable(item: $0) },
+                              one: "It'll be a searchable PDF in a minute or two.", then: "OneNAS makes them searchable one after another.")
+        }
+    }
+
+    private func readWithAI(_ items: [Item]) {
+        change(items, "Queuing \(FilesExtra.files(items.count))…") { client, ids in
+            FilesExtra.queued(try await FilesExtra.each(ids) { try await client.readWithAI(item: $0) },
+                              one: "The AI will read it next.", then: "The AI will read them next.")
         }
     }
 

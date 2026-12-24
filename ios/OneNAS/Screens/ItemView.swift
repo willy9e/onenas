@@ -55,6 +55,8 @@ struct ItemView: View {
     @State private var choosingAlbum = false
     @State private var linking = false
     @State private var reminding = false
+    /// It's being written down as something owned.
+    @State private var owning = false
     /// The file as the form is to be filled from it: only once the NAS has said all it knows.
     @State private var editing: Item?
     /// How tall the page is, so the picture leaves room under it on a short screen.
@@ -112,6 +114,7 @@ struct ItemView: View {
         }
         .sheet(isPresented: $reminding, onDismiss: { Task { await readReminders() } }) { Filing.RemindersSheet(item: it, adding: reminders.isEmpty) }
         .sheet(item: $editing) { DetailsEditor(item: $0) { saved($0) } }
+        .sheet(isPresented: $owning) { ItemPieces.InventorySheet(item: it) { said = Said($0) } }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -254,6 +257,7 @@ struct ItemView: View {
                 }
             }
             Section { paperwork }
+            Section { errands }
             if session.canEdit {
                 Section { Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true }.tint(.red) }
             }
@@ -286,6 +290,19 @@ struct ItemView: View {
         if owner, asked, it.ext?.lowercased() == ".pdf", extras.conversion == nil, !["done", "skipped", "queued"].contains(extras.ocrState ?? "") {
             Button("Make searchable", systemImage: "doc.text.magnifyingglass") {
                 change(Said("Queued: it'll be a searchable PDF in a minute or two.")) { try await $0.makeSearchable(item: it.id) }
+            }
+        }
+    }
+
+    /// What the add-ons do with a file like this one. An invoice's form is on the add-on's own page.
+    private var errands: some View {
+        ForEach(ItemPieces.errands(for: it, with: session.config), id: \.self) { errand in
+            Button(errand.title, systemImage: errand.icon) {
+                switch errand {
+                case .invoice: router?.push(.web(route: "business?invoice_from=\(it.id)", title: "Business"))
+                case .resume: change(Said("Added to Resumes")) { try await $0.addToResumes(item: it.id) }
+                case .inventory: owning = true
+                }
             }
         }
     }
@@ -326,19 +343,22 @@ struct ItemView: View {
 
     /// The big preview, as tall as half the page at most. A tap on a picture does what the file
     /// is for: plays a film or a song, opens anything else.
-    private var picture: some View {
+    @ViewBuilder private var picture: some View {
         let streams = it.kind == "video" || it.kind == "audio"
-        return Button {
+        let big = FilePreview(item: it, url: bigThumb, retries: retries, most: height > 0 ? min(320, max(132, height * 0.5)) : 260)
+        let tapped = {
             guard !opening else { return }
             if streams { play() } else { fetchFile(toShare: false) }
-        } label: {
-            FilePreview(item: it, url: bigThumb, retries: retries, most: height > 0 ? min(320, max(132, height * 0.5)) : 260)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        // A file with no picture has a button for opening it: a stray tap shouldn't fetch all of it
-        .allowsHitTesting(streams || bigThumb != nil)
-        .accessibilityHidden(true)
+        if it.kind == "image", let clip = it.liveId, bigThumb != nil {
+            LivePicture(clip: clip, tap: tapped) { big }
+        } else {
+            Button(action: tapped) { big.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                // A file with no picture has a button for opening it: a stray tap shouldn't fetch all of it
+                .allowsHitTesting(streams || bigThumb != nil)
+                .accessibilityHidden(true)
+        }
     }
 
     private var name: some View {
@@ -1074,12 +1094,22 @@ actor Opened {
     }
 }
 
-/// The system's share sheet for a file: AirDrop, Save to Files, other apps.
+/// The system's share sheet for a file, or for several: AirDrop, Save to Files, other apps.
 struct ShareSheet: UIViewControllerRepresentable {
-    var file: URL
+    var files: [URL]
+    /// They went somewhere: it wasn't just closed.
+    var shared: @MainActor () -> Void
+
+    init(files: [URL], shared: @escaping @MainActor () -> Void = {}) { (self.files, self.shared) = (files, shared) }
+    init(file: URL) { self.init(files: [file]) }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: files, applicationActivities: nil)
+        let shared = shared
+        sheet.completionWithItemsHandler = { @Sendable _, went, _, _ in
+            if went { Task { @MainActor in shared() } }
+        }
+        return sheet
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

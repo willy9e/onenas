@@ -10,10 +10,12 @@ extension FilesExtra {
     /// What's asked about the selected files on a sheet, with the files that were selected when it
     /// was: the sheet's words stay as they are while the selection is put away.
     struct BulkAsk: Identifiable {
-        enum What { case move, album }
+        enum What { case move, album, details, copies }
 
         var what: What
         var files: [Item]
+        /// For their details: what the form starts with.
+        var details = BulkDetails()
 
         var id: What { what }
     }
@@ -40,6 +42,13 @@ extension FilesExtra {
     /// A folder's own name, without the folders it's in.
     static func name(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? "Files" }
 
+    /// A folder that's an option, as the rest of the app writes one. In a browser it's typed, and may well
+    /// be "/Documents/". Nil is no folder: the top, or the usual one.
+    static func folder(typed: String) -> String? {
+        let pieces = typed.split(separator: "/").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && $0 != "." }
+        return pieces.isEmpty || pieces.contains("..") ? nil : pieces.joined(separator: "/")
+    }
+
     /// "1 file", "1,204 files"
     static func files(_ n: Int) -> String { Upkeep.count(n, "file", "files") }
 
@@ -56,6 +65,8 @@ extension FilesExtra {
         var why: String?
         /// Where it can be seen, or taken back.
         var page: Page?
+        /// The files it wasn't done for, where the NAS says which.
+        var left: [Int]?
     }
 
     /// Files moved to another folder. When none of them would, that's a failure, and says why.

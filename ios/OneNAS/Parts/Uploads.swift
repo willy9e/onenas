@@ -43,6 +43,8 @@ final class Uploads {
     private(set) var saved: String?
     /// The last folder something landed in, and how many times: screens showing it reload when this changes.
     private(set) var landed: [String: Int] = [:]
+    /// Scans that were begun and are neither saved nor thrown away, the oldest first.
+    private(set) var unsaved: [Scans.Scan] = []
 
     /// The first one is the one being sent.
     private var queue: [Job] = []
@@ -53,6 +55,9 @@ final class Uploads {
     @ObservationIgnored private var left: (who: String, jobs: [Job])?
     /// The folders made for this lot.
     @ObservationIgnored private var made: Set<String> = []
+    /// The unsaved scans nothing has to remind of: the one that's open, and any that were put off.
+    @ObservationIgnored private var aside: Set<UUID> = []
+    @ObservationIgnored private var putOff: Set<UUID> = []
     @ObservationIgnored private let scans: Scans
 
     init(scans: Scans = Scans()) { self.scans = scans }
@@ -79,6 +84,15 @@ final class Uploads {
         return "Couldn't send \(what): \(why)"
     }
 
+    /// The web's words for a scan the NAS has. From the inbox it goes on.
+    nonisolated static func saved(_ pages: Int, at path: String, isInbox: Bool) -> String {
+        "Saved \(Upkeep.count(pages, "page", "pages")) to \(path)" + (isInbox ? ". OneNAS will make it searchable and suggest where it goes." : "")
+    }
+
+    nonisolated static func unsaved(_ scans: Int, pages: Int) -> String {
+        scans == 1 ? "A scan of \(Upkeep.count(pages, "page", "pages")) isn't saved yet." : "\(scans.formatted()) scans aren't saved yet."
+    }
+
     // ------------------------------------------------------------ what's to be sent
 
     func send(files: [URL], to folder: String?, with session: Session) {
@@ -89,10 +103,13 @@ final class Uploads {
         add(photos.map { Job(source: .photo($0), folder: folder, name: "a photo") }, with: session)
     }
 
-    func send(scan pdf: URL, to folder: String?, with session: Session) {
-        let scan = Scans.Scan(name: pdf.lastPathComponent, folder: folder, who: PhotoBackup.shared.who, signIn: session.client?.token.map(Offline.mark))
+    /// Answers whether it's kept until the NAS has it, whatever becomes of the app meanwhile.
+    @discardableResult
+    func send(scan pdf: URL, to folder: String?, pages: Int? = nil, with session: Session) -> Bool {
+        let scan = Scans.Scan(name: pdf.lastPathComponent, folder: folder, who: PhotoBackup.shared.who, signIn: session.client?.token.map(Offline.mark), pages: pages)
         let isKept = (try? scans.keep(pdf, as: scan)) != nil
         add([Job(source: isKept ? .scan(scan) : .file(pdf), folder: folder, name: scan.name)], with: session)
+        return isKept
     }
 
     /// Somebody is signed in, and it's known who: what they had left to send goes on.
@@ -101,6 +118,7 @@ final class Uploads {
         left = nil
         let here = Set((queue + failed.map(\.job)).compactMap(\.scan?.id))
         let kept = scans.all(of: who, signIn: Offline.mark(token)).filter { !here.contains($0.id) }
+        unsaved = scans.drafts(of: who, signIn: Offline.mark(token)).filter { !aside.contains($0.id) && !putOff.contains($0.id) }
         add(jobs + kept.map { Job(source: .scan($0), folder: $0.folder, name: $0.name, again: true) }, with: session)
     }
 
@@ -122,6 +140,27 @@ final class Uploads {
         failed = []
         add(jobs, with: session)
     }
+
+    // ------------------------------------------------------------ scans that are still being looked over
+
+    func opened(_ scan: Scans.Scan) {
+        aside.insert(scan.id)
+        unsaved.removeAll { $0.id == scan.id }
+    }
+
+    /// `isLeft`: it's to be gone on with, by whoever made it.
+    func closed(_ scan: Scans.Scan, isLeft: Bool) {
+        aside.remove(scan.id)
+        unsaved.removeAll { $0.id == scan.id }
+        if isLeft, scan.who == PhotoBackup.shared.who { unsaved.append(scan) }
+    }
+
+    /// Not now. They're kept, and come up again when the app is next opened.
+    func putOffUnsaved() {
+        putOff.formUnion(unsaved.map(\.id))
+        unsaved = []
+    }
+    func appIsOpened() { putOff = [] }
 
     // ------------------------------------------------------------ what's let go of
 
@@ -150,6 +189,7 @@ final class Uploads {
         left = PhotoBackup.shared.who.map { ($0, rest) }
         letGo()
         (failed, saved) = ([], nil)
+        (unsaved, aside, putOff) = ([], [], [])
     }
 
     /// Signed out for good: nobody is waited for. The scans stay.
@@ -282,13 +322,17 @@ final class Uploads {
             // Most likely the folder isn't there yet: make it and try once more
             try await client.ensureFolder(place)
             made.insert(place)
-            sent = try await client.upload(file: file, name: name, to: place)
+            do {
+                sent = try await client.upload(file: file, name: name, to: place)
+            } catch APIError.server(status: 400, _) where job.scan != nil {
+                sent = try await client.save(scan: file, in: place)
+            }
         } catch let refusal as APIError where job.folder == nil && refusal.isRefusal {
             guard let elsewhere = try await sendWithKey(file, client, session) else { throw refusal }
             return elsewhere
         }
         guard sent.bytes ?? size == size else { throw Trouble.notWhole }
-        return (place, nil)
+        return (place, job.scan?.pages.map { Self.saved($0, at: sent.path, isInbox: place == session.config?.inbox) })
     }
 
     /// Whether a file on the NAS is this one to the last byte. Another one can have its name and size, and a
@@ -333,6 +377,26 @@ extension OneNASClient {
             above += "/\(piece)"
         }
     }
+
+    /// Saves a scan the way the web's Scan page does: a page at a time, and the NAS puts the PDF together
+    /// again. For that it makes any folder there is to make, also at the top, where `newFolder` can't.
+    func save(scan pdf: URL, in folder: String) async throws -> PathReply {
+        struct Kept: Decodable { var id: String }
+        var pages: [J] = []
+        for number in 1...max(1, CGPDFDocument(pdf as CFURL)?.numberOfPages ?? 1) {
+            let picture = try await Task.detached { try ScanPicture.page(number, of: pdf) }.value
+            guard let jpeg = UIImage(cgImage: picture).jpegData(compressionQuality: 0.9) else { throw ScanPicture.Unreadable() }
+            var req = request("/api/capture/page", method: "POST")
+            req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+            let (body, http) = try await send(req, upload: .data(jpeg))
+            try Self.check(http, body)
+            let kept: Kept = try Self.decode(body)
+            // It's flat and upright, and has its look
+            pages.append(["id": .s(kept.id), "corners": .a(ScanPicture.whole.map { .a([.d($0.x), .d($0.y)]) }), "rotate": 0])
+        }
+        return try await ask("/api/capture/save", ["pages": .a(pages), "name": .s(pdf.deletingPathExtension().lastPathComponent), "look": "color",
+                                                   "folder": .s(folder)], within: 300)
+    }
 }
 
 /// A photo or video picked from the library, as a file with its own name.
@@ -352,7 +416,7 @@ struct PickedFile: Transferable {
 
 /// The ways to add something to a folder.
 enum Adding: String, Identifiable {
-    case scan, photos, files
+    case scan, scanPhotos, photos, files
     var id: String { rawValue }
 }
 
@@ -365,6 +429,7 @@ struct AddMenu: View {
         if DocumentScanner.isAvailable {
             Button("Scan a document", systemImage: "doc.viewfinder") { adding = .scan }
         }
+        Button("Scan from photos", systemImage: "doc.text.image") { adding = .scanPhotos }
         Button("Upload photos", systemImage: "photo.badge.plus") { adding = .photos }
         Button("Upload files", systemImage: "arrow.up.doc") { adding = .files }
     }
@@ -382,8 +447,7 @@ private struct AddSheets: ViewModifier {
     @Binding var adding: Adding?
     var folder: String?
     @State private var picked: [PhotosPickerItem] = []
-    /// Why there's no scan. Said once the scanner has closed: nothing can be shown over it meanwhile.
-    @State private var noScan: String?
+    @State private var desk: ScanDesk?
     @State private var problem: String?
 
     private func showing(_ what: Adding) -> Binding<Bool> {
@@ -404,17 +468,12 @@ private struct AddSheets: ViewModifier {
                 picked = []
                 Uploads.shared.send(photos: items, to: folder, with: session)
             }
-            .fullScreenCover(isPresented: showing(.scan), onDismiss: { (problem, noScan) = (noScan, nil) }) {
-                DocumentScanner { scan in
-                    adding = nil
-                    switch scan {
-                    case .success(let pdf): Uploads.shared.send(scan: pdf, to: folder, with: session)
-                    case .failure(let e): noScan = "The document wasn't scanned: \(e.localizedDescription)"
-                    case nil: break
-                    }
-                }
-                .ignoresSafeArea()
+            .onChange(of: adding) { _, now in
+                guard now == .scan || now == .scanPhotos else { return }
+                adding = nil
+                desk = ScanDesk(now == .scan ? .camera : .photos, in: folder, with: session)
             }
+            .fullScreenCover(item: $desk) { ScanView(desk: $0) }
             .problem($problem)
     }
 }
@@ -426,13 +485,21 @@ struct UploadBar: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var asking = false
+    /// A scan that's taken up again.
+    @State private var desk: ScanDesk?
 
     var body: some View {
         VStack(spacing: 0) {
+            if let scan = Uploads.shared.unsaved.last { unsaved(scan) }
             if let words = Uploads.shared.summary { strip(words) }
         }
+        .fullScreenCover(item: $desk) { ScanView(desk: $0) }
         // The app is opened again, or the NAS is back
-        .onChange(of: scenePhase) { before, _ in if before == .background { sendKept() } }
+        .onChange(of: scenePhase) { before, _ in
+            guard before == .background else { return }
+            Uploads.shared.appIsOpened()
+            sendKept()
+        }
         .onChange(of: session.freshness) { sendKept() }
     }
 
@@ -440,6 +507,27 @@ struct UploadBar: View {
     private func sendKept() {
         guard let who = PhotoBackup.shared.who, let token = session.client?.token else { return }
         Uploads.shared.belong(to: who, by: token, with: session)
+    }
+
+    /// A scan that was being looked over when it was closed, or the app was.
+    private func unsaved(_ scan: Scans.Scan) -> some View {
+        VStack(alignment: .trailing, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.viewfinder").foregroundStyle(Theme.shared.accent).accessibilityHidden(true)
+                Text(Uploads.unsaved(Uploads.shared.unsaved.count, pages: scan.draft?.pages.count ?? 0))
+                    .font(.subheadline).foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Flow(spacing: 24, lineSpacing: 24) {
+                TextButton("Look it over") { desk = ScanDesk(scan, with: session) }
+                TextButton("Not now") { Uploads.shared.putOffUnsaved() }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .footStrip()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("unsavedScan")
     }
 
     private func strip(_ words: String) -> some View {

@@ -1,12 +1,12 @@
 import SwiftUI
 import VisionKit
 
-/// The camera that finds a page's edges and straightens it. Hands back a PDF of the pages in a folder of
-/// its own, or why there is none; nil if it was cancelled.
+/// The camera that finds a page's edges and straightens it. Hands back the pages it took, or why there
+/// are none; nil if it was cancelled.
 struct DocumentScanner: UIViewControllerRepresentable {
     static var isAvailable: Bool { VNDocumentCameraViewController.isSupported }
 
-    var done: (Result<URL, Error>?) -> Void
+    var done: (Result<VNDocumentCameraScan, Error>?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(done: done) }
 
@@ -19,13 +19,12 @@ struct DocumentScanner: UIViewControllerRepresentable {
     func updateUIViewController(_ c: VNDocumentCameraViewController, context: Context) {}
 
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
-        var done: (Result<URL, Error>?) -> Void
+        var done: (Result<VNDocumentCameraScan, Error>?) -> Void
 
-        init(done: @escaping (Result<URL, Error>?) -> Void) { self.done = done }
+        init(done: @escaping (Result<VNDocumentCameraScan, Error>?) -> Void) { self.done = done }
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
-            guard scan.pageCount > 0 else { return done(nil) }
-            done(Result { try Self.pdf(of: scan.pageCount, page: scan.imageOfPage) })
+            done(scan.pageCount > 0 ? .success(scan) : nil)
         }
 
         func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) { done(nil) }
@@ -34,28 +33,40 @@ struct DocumentScanner: UIViewControllerRepresentable {
 
         /// One page per picture, each page the picture's own shape. Named for now: "Scan 2026-12-23 14.05.pdf".
         /// The pictures are asked for one at a time: twenty of them at once are more than the app may hold.
-        static func pdf(of pages: Int, at date: Date = .now, page: (Int) -> UIImage) throws -> URL {
-            let stamp = DateFormatter()
-            stamp.locale = Locale(identifier: "en_US_POSIX")
-            stamp.dateFormat = "yyyy-MM-dd HH.mm"
+        static func pdf(of pages: Int, at date: Date = .now, page: (Int) throws -> UIImage) throws -> URL {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent("Scan \(stamp.string(from: date)).pdf")
+            let url = folder.appendingPathComponent("Scan \(ScanDraft.stamp(date)).pdf")
             let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+            var trouble: Error?, points: CGFloat?
             try renderer.writePDF(to: url) { context in
-                for number in 0..<pages {
+                for number in 0..<pages where trouble == nil {
                     autoreleasepool {
-                        let page = page(number)
-                        // 72 points to the inch, taking the scan as 200 dots to the inch
-                        let size = CGSize(width: page.size.width * page.scale * 72 / 200, height: page.size.height * page.scale * 72 / 200)
-                        let box = CGRect(origin: .zero, size: size)
-                        context.beginPage(withBounds: box, pageInfo: [:])
-                        // JPEG inside the PDF keeps a ten-page scan to a few megabytes
-                        (page.jpegData(compressionQuality: 0.7).flatMap(UIImage.init(data:)) ?? page).draw(in: box)
+                        do {
+                            let page = try page(number)
+                            let across = page.size.width * page.scale, down = page.size.height * page.scale
+                            // All of them by the first one's measure, as on the NAS: a small receipt among
+                            // letters stays small
+                            let each = points ?? 72 / dots(across)
+                            points = each
+                            let box = CGRect(x: 0, y: 0, width: across * each, height: down * each)
+                            context.beginPage(withBounds: box, pageInfo: [:])
+                            // JPEG inside the PDF keeps a ten-page scan to a few megabytes
+                            (page.jpegData(compressionQuality: 0.7).flatMap(UIImage.init(data:)) ?? page).draw(in: box)
+                        } catch {
+                            trouble = error
+                        }
                     }
                 }
             }
+            if let trouble {
+                try? FileManager.default.removeItem(at: folder)
+                throw trouble
+            }
             return url
         }
+
+        /// How many dots of a page this wide go to the inch: the NAS takes a page to be about as wide as a letter.
+        static func dots(_ across: CGFloat) -> CGFloat { min(400, max(150, (across / 8.5).rounded(.down))) }
     }
 }
