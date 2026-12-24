@@ -310,6 +310,24 @@ def test_a_smart_album_needs_more_than_an_order(cl, nas):
     assert cl.post("/api/albums", json={"name": "Old first", "smart": {"kind": "image", "sort": "oldest"}}).status_code == 200
 
 
+def test_a_smart_album_whose_search_comes_down_to_nothing_is_refused(cl, nas):
+    _file("S4b/Trips/beach.jpg", _jpeg("blue"), tags=["sea"]); _file("S4b/Trips/a, b.txt"); _file("S4b/Other/else.jpg", _jpeg())
+    nothing = "A smart album needs something to look for"
+    trips = cl.post("/api/albums", json={"name": "Trips", "smart": {"folder": "S4b/Trips"}}).json()["id"]
+    # tags with no tag among them, the top folder, and a folder that is no place on the NAS: every file, all the same
+    for rule in ({"tag": ","}, {"tag": " ,\t, "}, {"folder": "/"}, {"folder": "."}, {"folder": ".."}, {"folder": "../x"}, {"folder": " \\ "},
+                 {"folder": "/", "tag": ",", "sort": "newest"}, {"kind": ","}, {"date_to": ","}):
+        r = cl.post("/api/albums", json={"name": "All", "smart": rule})
+        assert r.status_code == 400 and r.json()["detail"] == nothing, (rule, r.text)
+        r = cl.put(f"/api/albums/{trips}", json={"name": "Everything", "smart": rule})
+        assert r.status_code == 400 and r.json()["detail"] == nothing, (rule, r.text)
+    assert [a["name"] for a in cl.get("/api/albums").json()] == ["Trips"] and _album_row(trips)["smart"] == {"folder": "S4b/Trips"}
+    # beside something to look for they do no harm, and a comma is something: names have them
+    for rule, n in (({"folder": "/", "tag": "sea"}, 1), ({"folder": "S4b/Trips", "tag": ","}, 2), ({"q": ","}, 1)):
+        aid = cl.post("/api/albums", json={"name": "Some", "smart": rule}).json()["id"]
+        assert cl.get(f"/api/albums/{aid}").json()["total"] == n, rule
+
+
 def test_a_part_of_a_smart_albums_rule_that_is_too_long_is_refused_not_cut(cl, nas):
     tags = ",".join(f"tag{i:03d}" for i in range(30))          # 209 characters: cut at 200, the list ended in the middle of a tag
     assert len(tags) == 209

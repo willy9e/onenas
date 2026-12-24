@@ -128,9 +128,10 @@ def _rule(smart: dict[str, Any]) -> dict[str, str]:
 
 
 def _looks_for(rule: dict[str, str]) -> bool:
-    """Whether a smart album's search names anything to find. An order alone doesn't: the album would
-    hold every file the account can see."""
-    return any(k != "sort" for k in rule)
+    """Whether a smart album's search names anything to find. An order alone doesn't, nor does the top
+    folder or a list with nothing in it (","): the album would hold every file the account can see."""
+    return any(organize.safe_rel(v) if k == "folder" else k == "q" or v.replace(",", " ").strip()
+               for k, v in rule.items() if k != "sort")
 
 
 @router.post("/api/albums")
