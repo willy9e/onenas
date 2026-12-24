@@ -123,3 +123,22 @@ def test_a_page_opened_while_the_drives_are_being_applied_waits_for_them(nas):
     assert s.count("location.reload()") == 1 and "location.reload()" in done and "!st.pending" in done
     assert '$maybe("#drvwait")' in ran_out                                    # the note says it's taking long, where it is
     assert 'id="drvwait"' in _part(s, "export function drivesHTML()", "\n}\n") and "It's taking longer than it should." in s
+
+
+def test_the_drives_page_is_drawn_again_without_losing_whats_typed():
+    """After "Index the ticked volumes" the page stayed as it was: no word that OneNAS restarts, and "Not indexed" on the
+    volume just added. And wherever it was drawn again, or reloaded when the drives were ready, folders to leave out that
+    were typed and not saved yet were gone. "Look again" drew it six seconds later, over whatever page was open by then."""
+    s = _src("storage.ts")
+    again = _part(s, "function redraw()", "\n}\n")
+    assert 'const was = $maybe<HTMLTextAreaElement>("#exclf")' in again and "if (!was || !box) return;" in again     # only this page has that box
+    assert "drivesHTML()" in again and "replaceWith(was)" in again
+    assert s.count(".innerHTML = drivesHTML()") == 1                          # and nothing else draws it
+    assert _part(s, "async function applyDrives(", "\n}\n").rstrip().endswith("redraw();")
+    for act in ("drvSys", "drvRefresh"):
+        assert "redraw();" in _part(s, f"  {act}: ", "\n"), act
+    ready = _part(s, "function waitForRestart()", "\n}\n").split("ranOut = true;")[0]
+    assert re.search(r"if \(typed\(\)\) redraw\(\);\s+else if \(\$maybe\(\"#exclf\"\)\) location\.reload\(\);", ready)
+    # settings.ts puts the page in these two places
+    st = _src("settings.ts")
+    assert 'id="ws-${p}"' in st and 'id="wz"' in st and '"#ws-drives, #wz"' in again

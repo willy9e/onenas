@@ -106,6 +106,19 @@ export function drivesHTML() {
     <p class="small muted">OneNAS reads how the drives are set up; it doesn't create or change RAID. Do that in your NAS's own storage manager.</p>`;
 }
 
+/** Whether the folders to leave out were changed and not saved yet */
+const typed = () => { const t = $maybe<HTMLTextAreaElement>("#exclf"); return !!t && t.value !== t.defaultValue; };
+
+/** The page drawn again where it is, if it's still the one that's open. Folders to leave out that aren't saved yet stay in their box. */
+function redraw() {
+  const was = $maybe<HTMLTextAreaElement>("#exclf"), box = was?.closest("#ws-drives, #wz");
+  if (!was || !box) return;
+  const keep = typed(), here = document.activeElement === was;
+  box.innerHTML = drivesHTML();
+  if (keep) $("#exclf").replaceWith(was);
+  if (here) $("#exclf").focus();
+}
+
 /** Saving the page also applies a changed choice of volumes */
 export async function saveDrivesIfChanged() {
   if (!$maybe("#drvtable") || !S.stor) return;
@@ -139,6 +152,7 @@ async function applyDrives(want: DriveChoice[]) {
   toast("Restarting OneNAS to mount the drives…", 5000);
   await loadStorage();
   waitForRestart();
+  redraw();
 }
 
 function waitForRestart() {
@@ -153,7 +167,8 @@ function waitForRestart() {
     if (st && !st.pending) {
       toast("Drives are ready. They'll be scanned now.");
       await api("/api/scan", { method: "POST" }).catch(() => null);
-      if ($maybe("#exclf")) location.reload();                            // this page is open, even if it couldn't list the drives
+      if (typed()) redraw();
+      else if ($maybe("#exclf")) location.reload();                       // this page is open, even if it couldn't list the drives
       return;
     }
     if (st?.error) { toast("OneNAS couldn't restart with the drives. Settings → Drives & folders says why."); redraw(); return; }
@@ -166,8 +181,8 @@ function waitForRestart() {
 export const actions: Actions = {
   drvApply: () => guard(() => applyDrives(chosen())),
   drvDetails: () => guard(async () => { const d = await api<{ text: string }>("/api/storage/details"); await copyText(d.text, "Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong."); }),
-  drvSys: () => { S._drvSys = !S._drvSys; const w = $maybe("#ws-drives") ?? $maybe("#wz"); if (w) w.innerHTML = drivesHTML(); },
-  drvRefresh: () => guard(async () => { await api("/api/storage/refresh", { method: "POST" }); toast("Looking at the drives…"); setTimeout(() => guard(async () => { await loadStorage(); const w = $maybe("#ws-drives") ?? $maybe("#wz"); if (w) w.innerHTML = drivesHTML(); }), 6000); }),
+  drvSys: () => { S._drvSys = !S._drvSys; redraw(); },
+  drvRefresh: () => guard(async () => { await api("/api/storage/refresh", { method: "POST" }); toast("Looking at the drives…"); setTimeout(() => guard(async () => { await loadStorage(); redraw(); }), 6000); }),
   drvExclude: el => { const t = $<HTMLTextAreaElement>("#exclf"), v = el.dataset.v ?? ""; const cur = t.value.split("\n").map(x => x.trim()).filter(Boolean); if (!cur.includes(v)) cur.push(v); t.value = cur.join("\n"); el.remove(); toast("Added. Save to apply."); },
 };
 
