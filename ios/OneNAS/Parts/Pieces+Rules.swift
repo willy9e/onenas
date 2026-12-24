@@ -340,62 +340,6 @@ extension Filing {
     }
 }
 
-// MARK: - Said in passing
-
-extension Filing {
-    /// Words for a toast. Saying the same thing twice is two toasts.
-    struct Said: Equatable, Sendable {
-        var text: String
-        private let id = UUID()
-
-        init(_ text: String) { self.text = text }
-    }
-
-    /// The web app's toast: a few words at the foot of the page saying that something was done, gone
-    /// after a few seconds or at a tap. VoiceOver reads them out, wherever on the page it is.
-    struct Toast: ViewModifier {
-        @Binding var said: Said?
-
-        func body(content: Content) -> some View {
-            content
-                .overlay(alignment: .bottom) {
-                    ZStack {
-                        if let said {
-                            Text(said.text)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Theme.bg)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(Theme.ink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .frame(maxWidth: 480)
-                                .padding(16)
-                                .onTapGesture { self.said = nil }
-                                .transition(.opacity)
-                                .accessibilityIdentifier("filingToast")
-                        }
-                    }
-                    .animation(.easeOut(duration: 0.2), value: said)
-                }
-                .task(id: said) {
-                    guard let text = said?.text else { return }
-                    // The sheet or question that led to it is still closing, and VoiceOver would
-                    // drop the words for what comes into view after it
-                    try? await Task.sleep(for: .milliseconds(700))
-                    guard !Task.isCancelled else { return }
-                    AccessibilityNotification.Announcement(text).post()
-                    try? await Task.sleep(for: .seconds(Self.seconds(text)))
-                    if !Task.isCancelled { said = nil }
-                }
-                // Coming back to a page doesn't say it all over again
-                .onDisappear { said = nil }
-        }
-
-        /// Long enough to read: four seconds, as the web app gives its longer ones, up to eight.
-        nonisolated static func seconds(_ text: String) -> Double { min(8, max(4, Double(text.count) / 14)) }
-    }
-}
-
 // MARK: - On a card
 
 extension Filing {
@@ -741,7 +685,7 @@ extension Filing {
                         Button("Done") { dismiss() }.accessibilityIdentifier("remindersDone")
                     }
                 }
-                .modifier(Toast(said: $said))
+                .said($said)
                 .problem($problem)
                 .task { await load() }
             }

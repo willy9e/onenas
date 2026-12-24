@@ -26,7 +26,7 @@ struct DuplicatesView: View {
     @State private var fetching = false
     /// The page is on screen: not under another, and not left.
     @State private var here = true
-    @State private var said: Tidy.Saying?
+    @State private var said: Said?
     @State private var problem: String?
 
     /// A set of copies, and the one to keep.
@@ -99,7 +99,7 @@ struct DuplicatesView: View {
         .navigationTitle("Duplicates")
         .navigationBarTitleDisplayMode(.inline)
         .tidyOptions("duplicatesOptions")
-        .tidySaid($said)
+        .said($said)
         .problem($problem)
         // Asked again when an option changes: which copy is picked and which folders count are options
         .task(id: Tidy.Choices(session.config)) { await load() }
@@ -190,7 +190,7 @@ struct DuplicatesView: View {
             let failed = await session.attempt { result = try await $0.resolveDuplicateFolders(keep: keep, remove: remove) }
             if let result {
                 changes += 1
-                said = Tidy.Saying("Set aside \(Upkeep.count(result.moved.count, "copy", "copies"))")
+                said = Said("Set aside \(Upkeep.count(result.moved.count, "copy", "copies"))", see: .trash, me: session.config?.me)
                 problem = stuck(result.failed.count, result.failed.first?.error)
                 if result.failed.isEmpty { withAnimation(.snappy) { pairs.removeAll { $0.id == pair.id } } }
             } else {
@@ -232,7 +232,7 @@ struct DuplicatesView: View {
         Task {
             let (result, failed) = await setAside(copies)
             if let result {
-                said = Tidy.Saying("Moved \(Upkeep.count(result.moved.count, "file", "files")) to the Trash")
+                said = Said("Moved \(Upkeep.count(result.moved.count, "file", "files")) to the Trash", see: .trash, me: session.config?.me)
                 problem = stuck(result.failed.count, result.failed.first?.error)
             } else {
                 problem = failed
@@ -269,7 +269,7 @@ struct DuplicatesView: View {
                 run?.done += 1
             }
             run = nil
-            if moved > 0 { said = Tidy.Saying("Moved \(Upkeep.count(moved, "extra copy", "extra copies")) to the Trash") }
+            if moved > 0 { said = Said("Moved \(Upkeep.count(moved, "extra copy", "extra copies")) to the Trash", see: .trash, me: session.config?.me) }
             problem = left > 0 ? stuck(left, why) : why
             // Left meanwhile, it's read when it's next opened
             if here { await next() }

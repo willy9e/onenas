@@ -37,16 +37,6 @@ extension FilesExtra {
         var id: Self { self }
     }
 
-    /// A page Files leads to that isn't one of the app's routes. It goes on the stack's path as
-    /// they do. A page that's opened by a flag instead is dropped from the stack once another is
-    /// pushed from it: from a shared folder, Back would skip the Shared page.
-    enum Place: Hashable {
-        case shared
-        case locked(String)
-        /// Pages other writers make: see HOOKS.
-        case rename([Item]), combine([Item]), editPages(Item), ask(String), importing
-    }
-
     /// How a folder was sorted before the choice moved to the web's name for it ("browse.sort"):
     /// what that starts as, so nobody's choice is lost.
     static var sortBefore: BrowseSort {
@@ -70,13 +60,15 @@ extension FilesExtra {
     struct BulkResult: Equatable {
         var words: String
         var why: String?
+        /// Where it can be seen, or taken back.
+        var page: Page?
     }
 
     /// Files moved to another folder. When none of them would, that's a failure, and says why.
     static func moved(_ reply: MoveReply) throws -> BulkResult {
         if reply.moved == 0 { try reply.checked() }
         let words = "Moved \(reply.moved.formatted())"
-        guard let why = reply.errors.first else { return BulkResult(words: undoable(words)) }
+        guard let why = reply.errors.first else { return BulkResult(words: words, page: .moves) }
         return BulkResult(words: "\(words); \(left(reply.errors)) couldn't move", why: why)
     }
 
@@ -84,7 +76,7 @@ extension FilesExtra {
     static func trashed(_ reply: TrashReply) throws -> BulkResult {
         if reply.trashed == 0 { try reply.checked() }
         let words = "\(reply.trashed.formatted()) in the Trash"
-        guard let why = reply.errors.first else { return BulkResult(words: words) }
+        guard let why = reply.errors.first else { return BulkResult(words: words, page: .trash) }
         return BulkResult(words: "\(words); \(left(reply.errors)) couldn't go there", why: why)
     }
 
@@ -92,9 +84,6 @@ extension FilesExtra {
     private static func left(_ errors: [String]) -> String {
         errors.count < 20 ? errors.count.formatted() : "20 or more"
     }
-
-    /// The web adds where a move or a new name can be undone, once the app has that page.
-    static func undoable(_ words: String) -> String { hasMovesPage ? words + ". Undo it from History." : words }
 
     /// What the web says once copies are on the device: all of them, or how many of how many.
     static func kept(_ kept: Int, of all: Int) -> String {
@@ -110,58 +99,6 @@ extension FilesExtra {
     static func arePages(_ items: [Item]) -> Bool {
         !items.isEmpty && items.allSatisfy { $0.kind == "pdf" || $0.kind == "image" }
     }
-}
-
-// MARK: - HOOKS: pages other writers make
-
-@MainActor
-extension FilesExtra {
-    // Files leads to a few pages that aren't its own. Each stays out of the menus while its hook
-    // is nil. To wire one in, put what the comment beside it says in place of nil. They open over
-    // the folder, on its stack, and the folder is read again when they're left.
-
-    /// "Rename…": the selected files, renamed by a pattern. For accounts that may change files.
-    static let renameMany: (@MainActor ([Item]) -> AnyView)? = nil      // { AnyView(RenameView(items: $0)) }
-
-    /// "Combine into a PDF": two or more selected PDFs and pictures, as the pages of one. For
-    /// accounts that may change files.
-    static let combinePages: (@MainActor ([Item]) -> AnyView)? = nil    // { AnyView(PdfPagesView(items: $0)) }
-
-    /// "Edit pages": the one PDF or picture that's selected. For accounts that may change files.
-    static let editPages: (@MainActor (Item) -> AnyView)? = nil         // { AnyView(PdfPagesView(item: $0)) }
-
-    /// "Ask": questions about one folder, by its path. For accounts that aren't kept to some folders.
-    static let askAbout: (@MainActor (String) -> AnyView)? = nil        // { AnyView(AskView(folder: $0)) }
-
-    /// "Import": a Google Takeout or an iCloud export, from the top of Files. The owner's.
-    static let importHere: (@MainActor () -> AnyView)? = nil            // { AnyView(ImportView()) }
-}
-
-extension FilesExtra {
-    /// The page at a place.
-    struct PlaceView: View {
-        var place: Place
-
-        var body: some View {
-            Group {
-                switch place {
-                case .shared: SharedView()
-                case .locked(let path): LockedFolderView(path: path)
-                case .rename(let files): FilesExtra.renameMany?(files)
-                case .combine(let files): FilesExtra.combinePages?(files)
-                case .editPages(let file): FilesExtra.editPages?(file)
-                case .ask(let folder): FilesExtra.askAbout?(folder)
-                case .importing: FilesExtra.importHere?()
-                }
-            }
-            // As the app's own routes have it: behind every page, whatever the page is made of
-            .background(Theme.bg.ignoresSafeArea())
-        }
-    }
-
-    /// Whether the app has the web's History of moves, where a move is undone. Turn it on with that
-    /// page, and what's said after a move or a new name ends as the web's does: "Undo it from History."
-    static let hasMovesPage = false
 }
 
 // MARK: - A locked folder's file, while it's looked at
@@ -217,53 +154,6 @@ private extension View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12).padding(.bottom, 6)
     }
-}
-
-extension FilesExtra {
-    /// What the web app says in a toast after a change ("3 in the Trash", "Shared"): a line of
-    /// words on a strip at the foot of the page.
-    struct BulkNote: View {
-        var words: String
-
-        var body: some View {
-            Text(words)
-                .font(.subheadline)
-                .foregroundStyle(Theme.ink)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14).padding(.vertical, 11)
-                .footStrip()
-                .accessibilityAddTraits(.isStaticText)
-        }
-    }
-
-    /// Shows the words at the foot of a page for a few seconds, reads them out, then clears them.
-    struct BulkNoteHolder: ViewModifier {
-        @Binding var words: String?
-
-        func body(content: Content) -> some View {
-            content
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    ZStack {
-                        if let words { BulkNote(words: words).transition(.opacity) }
-                    }
-                    .animation(.easeOut(duration: 0.2), value: words)
-                }
-                .task(id: words) {
-                    guard let said = words else { return }
-                    // VoiceOver is on the button that was pressed, and wouldn't otherwise say that anything came of it
-                    AccessibilityNotification.Announcement(said).post()
-                    try? await Task.sleep(for: .seconds(4))
-                    // Clearing them is the last thing done: it ends this very wait
-                    if !Task.isCancelled { words = nil }
-                }
-        }
-    }
-}
-
-extension View {
-    /// What a change did, said at the foot of this page for a few seconds: the web app's toast.
-    func bulkNote(_ words: Binding<String?>) -> some View { modifier(FilesExtra.BulkNoteHolder(words: words)) }
 }
 
 // MARK: - Selecting many
@@ -576,141 +466,6 @@ extension FilesExtra {
     }
 }
 
-// MARK: - Adding many files to an album
-
-extension FilesExtra {
-    /// Pick an album for the selected files, or name a new one: the web's "Add N to an album".
-    /// Only albums this account may add to are offered: its own, and ones shared with it whose
-    /// owner lets others add.
-    struct BulkAlbumChooser: View {
-        @Environment(Session.self) private var session
-        @Environment(\.dismiss) private var dismiss
-        var items: [Int]
-        /// Told what happened, in the web's words, once the files are in.
-        var done: (String) -> Void
-        @State private var albums: Loaded<[FileAlbum]> = .waiting
-        @State private var name = ""
-        @State private var busy = false
-        @State private var problem: String?
-
-        private var newName: String { name.trimmingCharacters(in: .whitespaces) }
-
-        var body: some View {
-            NavigationStack {
-                LoadedView(state: albums, retry: load, onItsOwn: true) { all in
-                    let open = all.filter(\.takesFiles)
-                    CardList {
-                        Section {
-                            if open.isEmpty {
-                                CardEmpty(icon: "rectangle.stack", text: "No albums to add to yet. Name one below and these files start it.")
-                            }
-                            ForEach(open) { album in
-                                Button { add(to: album) } label: { row(album) }
-                            }
-                        }
-                        Section("New album") {
-                            TextField("New album's name", text: $name)
-                                .accessibilityIdentifier("bulkAlbumName")
-                            Button("Create and add") { create() }
-                                .disabled(newName.isEmpty)
-                                .accessibilityIdentifier("bulkAlbumCreate")
-                        }
-                    }
-                    .disabled(busy)
-                }
-                .navigationTitle("Add \(items.count.formatted()) to an album")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-                .problem($problem)
-                .task { await load() }
-            }
-        }
-
-        /// An album as Albums lists it: its cover, its name, and how much is in it.
-        private func row(_ album: FileAlbum) -> some View {
-            HStack(spacing: 12) {
-                BulkAlbumCover(album: album)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(album.name).foregroundStyle(Theme.ink)
-                    Text([FilesExtra.files(album.files), album.sharedBy.map { "Shared by \($0)" }].compactMap { $0 }.joined(separator: " · "))
-                        .font(.footnote).foregroundStyle(Theme.muted)
-                }
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-        }
-
-        private func add(to album: FileAlbum) {
-            send { client in
-                let added = try await client.bulkAdd(items, toAlbum: album.id)
-                return "Added \(added.formatted()) to \(album.name)"
-            }
-        }
-
-        private func create() {
-            let name = newName
-            guard !name.isEmpty else { return }
-            send { client in
-                try await client.newAlbum(name, items: items)
-                return "Made the album \(name)"
-            }
-        }
-
-        /// Sends one of the two, once. The sheet goes when the NAS has taken it.
-        private func send(_ work: @escaping (OneNASClient) async throws -> String) {
-            guard !busy else { return }
-            busy = true
-            Task {
-                var words: String?
-                problem = await session.attempt { words = try await work($0) }
-                busy = false
-                if let words {
-                    done(words)
-                    dismiss()
-                }
-            }
-        }
-
-        private func load() async {
-            await session.load($albums) { try await $0.photoAlbums() }
-        }
-    }
-
-    /// An album's cover on a chooser's row, by the Albums page's rule: for an account that blurs
-    /// sensitive pictures nothing is drawn until the NAS has said whether this is one, and one it
-    /// won't answer for isn't shown.
-    struct BulkAlbumCover: View {
-        @Environment(Session.self) private var session
-        var album: FileAlbum
-        /// What the NAS said about the picture. Nil until it has, and when it wouldn't.
-        @State private var sensitive: Bool?
-        @State private var asked = false
-
-        var body: some View {
-            let blurs = album.cover != nil && (session.config?.sensitiveMode ?? .blur) == .blur
-            PhotoTile(url: blurs && asked && sensitive == nil ? nil : url, veiled: blurs && sensitive == true, tapShows: false,
-                      held: blurs && !asked, icon: "rectangle.stack", corner: 8)
-                .frame(width: 44, height: 44)
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
-                .accessibilityHidden(true)
-                .task {
-                    guard blurs, !asked, let cover = album.cover, let client = session.client else { return }
-                    let answer = await client.isSensitive(item: cover, in: album.id, mine: album.mine)
-                    if Task.isCancelled { return }
-                    sensitive = answer
-                    asked = true
-                }
-        }
-
-        /// One that was shared is asked for through its album, which is the permission: the file may
-        /// be in a folder this account can't open.
-        private var url: URL? {
-            guard let client = session.client, let cover = album.cover else { return nil }
-            return album.mine ? client.thumbURL(cover) : client.albumThumbURL(album.id, item: cover)
-        }
-    }
-}
-
 // MARK: - Sharing a folder with other accounts
 
 extension FilesExtra {
@@ -831,7 +586,7 @@ extension FilesExtra {
     struct SharedLinkSheet: View {
         @Environment(Session.self) private var session
         @Environment(\.dismiss) private var dismiss
-        var path: String
+        var to: SharedLinkTarget
         @State private var terms = SharedLinkTerms()
         @State private var made: SharedLinkMade?
         @State private var busy = false
@@ -843,7 +598,7 @@ extension FilesExtra {
             NavigationStack {
                 CardForm {
                     Section {
-                        SettingsNote(text: "Anyone with the link can see the files in this folder (and its folders) without signing in, until the link ends. \(owner ? "You" : "The owner") can turn it off any time in NAS settings, under People & sharing.")
+                        SettingsNote(text: "Anyone with the link can see \(to.words) without signing in, until the link ends. \(owner ? "You" : "The owner") can turn it off any time in NAS settings, under People & sharing.")
                     }
                     if let made {
                         SharedLinkRows(made: made, words: works(made))
@@ -869,7 +624,7 @@ extension FilesExtra {
                     }
                 }
                 .disabled(busy)
-                .navigationTitle("Share “\(FilesExtra.name(path))”")
+                .navigationTitle("Share “\(to.name)”")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if made == nil {
@@ -899,7 +654,7 @@ extension FilesExtra {
             busy = true
             Task {
                 var link: SharedLinkMade?
-                problem = await session.attempt { link = try await $0.shareLink(to: path, terms) }
+                problem = await session.attempt { link = try await $0.shareLink(to: to, terms) }
                 busy = false
                 if let link { made = link }
             }

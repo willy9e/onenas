@@ -305,8 +305,8 @@ struct AnalyticsView: View {
         var note: String
         /// A search that shows them.
         var search: SearchQuery?
-        /// The web app's own page for it, with the words that lead there.
-        var page: (title: String, name: String)?
+        /// The page for it, with the words that lead there.
+        var page: (title: String, to: Route)?
 
         var id: String { title }
     }
@@ -317,11 +317,11 @@ struct AnalyticsView: View {
         func files(_ sum: Insight.Analytics.Sum?) -> String { (sum?.count ?? 0).formatted() }
         return [
             Idea(bytes: c?.duplicates?.size ?? 0, title: "Duplicate files", note: "\(files(c?.duplicates)) extra copies of files you already have",
-                 page: ("Review duplicates", "dupes")),
+                 page: ("Review duplicates", Page.dupes.route)),
             Idea(bytes: a.volume?.recycle?.whole ?? 0, title: "Recycle bin", note: "Files deleted over the network but still taking space"),
             // This app's search can't be kept to a file's ending yet, so the web app's shows these
             Idea(bytes: c?.installers?.size ?? 0, title: "Installers and disk images", note: "\(files(c?.installers)) .dmg, .exe, .iso and similar files",
-                 page: ("Show them", "search?ext=.dmg,.pkg,.exe,.msi,.iso")),
+                 page: ("Show them", .web(route: "search?ext=.dmg,.pkg,.exe,.msi,.iso", title: "Installers"))),
             Idea(bytes: c?.bigVideos?.size ?? 0, title: "Large videos (over 1 GB)", note: "\(files(c?.bigVideos)) videos",
                  search: SearchQuery(kind: "video", sort: .largest)),
             Idea(bytes: c?.old?.size ?? 0, title: "Not changed in 5+ years", note: "\(files(c?.old)) files: good candidates for an archive drive"),
@@ -337,7 +337,7 @@ struct AnalyticsView: View {
         if !ideas.isEmpty {
             TitledCard(title: "Where you could free space") {
                 Insight.Note("Nothing is deleted from here; this just points the way.")
-                Insight.PageLink(title: "Make a clean-up plan", to: .web(route: "cleanup", title: "Free up space"))
+                Insight.PageLink(title: "Make a clean-up plan", to: Page.cleanup.route)
                     .accessibilityIdentifier("analyticsCleanupPlan")
                 Upkeep.Lines(leading: true) {
                     ForEach(ideas) { idea in
@@ -362,7 +362,7 @@ struct AnalyticsView: View {
                     if leads { Text("Show them").font(.footnote.weight(.medium)).foregroundStyle(Theme.shared.accent) }
                 }
                 .accessibilityElement(children: .combine)
-                if let page = idea.page { Insight.PageLink(title: page.title, to: .web(route: page.name, title: "Duplicates")) }
+                if let page = idea.page { Insight.PageLink(title: page.title, to: page.to) }
             }
             Spacer(minLength: 8)
             Text(Words.size(idea.bytes) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.ink)

@@ -26,8 +26,10 @@ struct ItemExtras: Decodable, Sendable {
     /// Making a scan searchable: "queued", "done", "failed" or "skipped".
     var ocrState: String?
     var ocrError: String?
-    /// Where the original is kept, once OneNAS has made a searchable copy of a scan.
+    /// Where the original is kept, once OneNAS has made a searchable copy of a scan, and the
+    /// number that work has, to undo it by.
     var original: String?
+    var conversion: Int?
     /// What the file's own format says: a photo's camera, a song's album, a film's length.
     var meta: [String: String] = [:]
 
@@ -44,7 +46,9 @@ struct ItemExtras: Decodable, Sendable {
         ocrSource = try? c.decode(String.self, forKey: .ocrSource)
         ocrState = try? c.decode(String.self, forKey: .ocrState)
         ocrError = try? c.decode(String.self, forKey: .ocrError)
-        original = (try? c.decode(Kept.self, forKey: .conversion))?.original
+        let kept = try? c.decode(Kept.self, forKey: .conversion)
+        original = kept?.original
+        conversion = kept?.id
         meta = ((try? c.decode([String: Loose].self, forKey: .meta)) ?? [:]).compactMapValues(\.text)
     }
 
@@ -59,6 +63,7 @@ struct ItemExtras: Decodable, Sendable {
 
     /// The record of a scan made searchable, of which the page shows where the original went.
     private struct Kept: Decodable {
+        var id: Int?
         var original: String
     }
 

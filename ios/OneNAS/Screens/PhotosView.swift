@@ -578,6 +578,11 @@ struct PhotosView: View {
         searchNote = nil
         // An answer that comes after a newer asking leaves that one's spinner turning
         defer { if mine == searchRound { searching = false } }
+        // After it went quiet nothing sits out a whole request to learn that it still is
+        guard await session.isBack() else {
+            if mine == searchRound, !Task.isCancelled { found = []; searchNote = "Your OneNAS isn't answering." }
+            return
+        }
         do {
             var hits: [Shot], note: String?
             if nas {
@@ -599,6 +604,7 @@ struct PhotosView: View {
             session.ended()
         } catch is CancellationError {
         } catch {
+            if case APIError.unreachable = error, session.client === c { session.wentQuiet() }
             // What an earlier search found isn't the answer to this one
             guard mine == searchRound else { return }
             found = []

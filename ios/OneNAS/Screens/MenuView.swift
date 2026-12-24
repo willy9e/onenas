@@ -7,12 +7,14 @@ struct MenuView: View {
     @State private var stats: Stats?
     /// The add-ons' pages as the NAS gave them, for an add-on this app has no list for.
     @State private var asked: [WebPages.Entry]?
+    /// The pages this account hid in the web app's menu are shown as well.
+    @State private var showsHidden = false
 
     var body: some View {
         let config = session.config
         CardList {
             ForEach(Page.Group.allCases) { group in
-                let pages = group.pages.filter { $0.isOffered(by: config) && !Prefs.shared.isTab($0) }
+                let pages = group.pages.filter { $0.isOffered(by: config) && !Prefs.shared.isTab($0) && (showsHidden || !$0.isHidden(by: config)) }
                 if !pages.isEmpty {
                     Section(group.title) {
                         ForEach(pages) { page in
@@ -38,6 +40,18 @@ struct MenuView: View {
                         }
                         .accessibilityIdentifier("menu-addon-\(entry.route)")
                     }
+                }
+            }
+            let hidden = Page.allCases.filter { $0.isOffered(by: config) && $0.isHidden(by: config) }.count
+            if hidden > 0 {
+                Section {
+                    Button { showsHidden.toggle() } label: {
+                        SettingsLabel(title: showsHidden ? "Hide them again" : "Show \(Upkeep.count(hidden, "hidden page", "hidden pages"))",
+                                      icon: showsHidden ? "eye.slash" : "eye")
+                    }
+                    .accessibilityIdentifier("menu-hidden")
+                } footer: {
+                    Text("You hid \(hidden == 1 ? "it" : "them") in the web app's menu.")
                 }
             }
             Section {

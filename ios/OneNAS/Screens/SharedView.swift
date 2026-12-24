@@ -7,7 +7,7 @@ struct SharedView: View {
     @Environment(Session.self) private var session
     @State private var page: Loaded<FilesExtra.SharedPage> = .waiting
     @State private var problem: String?
-    @State private var said: String?
+    @State private var said: Said?
     /// The shares being stopped, so none is asked for twice.
     @State private var stopping: Set<Int> = []
 
@@ -24,7 +24,7 @@ struct SharedView: View {
             }
             .refreshable { await load() }
         }
-        .bulkNote($said)
+        .said($said)
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Shared")
         .navigationBarTitleDisplayMode(.inline)
@@ -141,7 +141,7 @@ struct SharedView: View {
         Task {
             let failed = await session.attempt { try await $0.stopSharingFolder(share.id) }
             problem = failed
-            if failed == nil { said = "Stopped sharing" }
+            if failed == nil { said = Said("Stopped sharing") }
             await load()
             stopping.remove(share.id)
         }

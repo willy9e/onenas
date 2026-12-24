@@ -5,6 +5,7 @@ import SwiftUI
 enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
     case files, photos, library, music, review, due, albums, offline, trash, tasks, status, activity, settings
     case menu, rules, automations, moves, analytics, pools, apps, importing, ask, addons
+    case shared, dupes, similar, cleanup
 
     var id: String { rawValue }
 
@@ -26,8 +27,8 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         var pages: [Page] {
             switch self {
             case .main: [.ask, .files]
-            case .library: [.photos, .albums, .offline, .music, .library]
-            case .organize: [.due, .review, .rules, .automations, .moves, .trash]
+            case .library: [.photos, .albums, .shared, .offline, .music, .library]
+            case .organize: [.due, .review, .dupes, .similar, .cleanup, .rules, .automations, .moves, .trash]
             case .system: [.analytics, .status, .pools, .tasks, .apps, .activity, .importing, .addons]
             }
         }
@@ -42,10 +43,10 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
     func isOpen(to me: Me?) -> Bool {
         guard let me, !me.owner else { return true }
         switch self {
-        case .files, .library, .albums, .offline, .settings, .menu: return true
+        case .files, .library, .albums, .shared, .offline, .settings, .menu: return true
         case .photos, .music, .due, .ask: return !me.isLimited
-        case .review, .moves, .trash: return me.canEdit
-        case .tasks, .status, .activity, .rules, .automations, .analytics, .pools, .apps, .importing, .addons: return false
+        case .review, .dupes, .similar, .moves, .trash: return me.canEdit
+        case .cleanup, .tasks, .status, .activity, .rules, .automations, .analytics, .pools, .apps, .importing, .addons: return false
         }
     }
 
@@ -89,6 +90,10 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .importing: "Import"
         case .ask: "Ask"
         case .addons: "Add-ons"
+        case .shared: "Shared"
+        case .dupes: "Duplicates"
+        case .similar: "Similar photos"
+        case .cleanup: "Free up space"
         }
     }
 
@@ -117,6 +122,10 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .importing: "square.and.arrow.down.on.square"
         case .ask: "questionmark.bubble"
         case .addons: "puzzlepiece.extension"
+        case .shared: "person.2"
+        case .dupes: "doc.on.doc"
+        case .similar: "square.on.square"
+        case .cleanup: "externaldrive.badge.minus"
         }
     }
 
@@ -157,6 +166,10 @@ struct PageView: View {
         case .importing: ImportView()
         case .ask: AskView()
         case .addons: AddonPagesView()
+        case .shared: SharedView()
+        case .dupes: DuplicatesView()
+        case .similar: SimilarPhotosView()
+        case .cleanup: CleanupView()
         }
     }
 }

@@ -263,6 +263,12 @@ struct SearchView: View {
         SearchCard {
             Button { search(for: typed) } label: { line("magnifyingglass", "All results for “\(typed)”", note: nil) }
                 .buttonStyle(.plain)
+            if Page.ask.isOffered(by: session.config) {
+                CardDivider(inset: 48)
+                NavigationLink(value: Route.ask(question: typed)) { line(Page.ask.icon, "Ask: \(typed)", note: nil) }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("searchAsk")
+            }
         }
     }
 

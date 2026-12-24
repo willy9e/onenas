@@ -225,6 +225,7 @@ final class Session {
         let store = SharedStore()
         if var sending = store.sending, sending.address == old.base { sending.address = url; store.sending = sending }
         client = c
+        MusicPlayer.shared.use(c)
         config = got
         away = false
         phase = .signedIn
@@ -393,7 +394,10 @@ final class Session {
         keychain.set(nil, for: Self.tokenKey)
         unshareSignIn()
         MusicPlayer.shared.stop()
+        Uploads.shared.stop()
         Pictures.shared.clear()
+        Tidy.Shrunk.shared.clear()
+        Asking.Talk.shared.startOver()
         Task { await Opened.shared.clear() }
         config = nil
         // Another client, not the same one without its token: that's how an answer that's still on

@@ -6,12 +6,18 @@ import SwiftUI
 /// the file is in the menu at the top.
 struct ItemView: View {
     @Environment(Session.self) private var session
+    /// The tab's stack of pages, which the menu opens pages on.
+    @Environment(Router.self) private var router: Router?
     @Environment(\.dismiss) private var dismiss
     /// What the list that led here knew. The rest is fetched.
     var item: Item
     @State private var full: Item?
     /// What only this page is told: copies, a move waiting in Review, what the file's format says.
     @State private var extras = ItemExtras()
+    /// The file's reminders, for an account that may set them.
+    @State private var reminders: [Filing.Reminder] = []
+    /// It's a PDF with boxes to fill in.
+    @State private var hasForm = false
     /// The NAS has been asked about the file, and has answered.
     @State private var asked = false
     /// The NAS couldn't be asked about the file: the page says so, and can ask again.
@@ -23,6 +29,7 @@ struct ItemView: View {
     @State private var onScreen = false
     @State private var preview: URL?
     @State private var problem: String?
+    @State private var said: Said?
     @State private var playing: Playable?
     @State private var offline = Offline.shared
     @State private var sharing: Shared?
@@ -31,6 +38,8 @@ struct ItemView: View {
     @State private var moving = false
     @State private var trashing = false
     @State private var choosingAlbum = false
+    @State private var linking = false
+    @State private var reminding = false
     /// The file as the form is to be filled from it: only once the NAS has said all it knows.
     @State private var editing: Item?
     /// How tall the page is, so the picture leaves room under it on a short screen.
@@ -70,61 +79,32 @@ struct ItemView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .navigationTitle(it.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            do {
-                Menu("Actions", systemImage: "ellipsis.circle") {
-                    Button("Share or save a copy", systemImage: "square.and.arrow.up") { fetchFile(toShare: true) }
-                        .disabled(opening)
-                    // Sharing a link and changing the file are for the owner and editors, as on the web
-                    if session.canEdit {
-                        Button("Share a link (a week)", systemImage: "link") {
-                            Task {
-                                problem = await session.attempt { c in
-                                    if let made = try await c.share(item: it.id, days: 7).url, let url = URL(string: made) { sharing = Shared(url: url) }
-                                }
-                            }
-                        }
-                        // The form is filled from what the NAS knows, so it waits for the NAS to have said it:
-                        // filled from a list's few facts, saving would wipe the rest
-                        Button("Edit details", systemImage: "square.and.pencil") { editing = full }
-                            .disabled(full == nil)
-                        Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
-                        Button("Move", systemImage: "folder") { moving = true }
-                    }
-                    Button("Add to album", systemImage: "rectangle.stack.badge.plus") { choosingAlbum = true }
-                    if session.canEdit {
-                        Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true }
-                    }
-                }
-                .confirmationDialog("Move \(it.name) to the Trash?", isPresented: $trashing, titleVisibility: .visible) {
-                    Button("Move to Trash", role: .destructive) {
-                        Task {
-                            problem = await session.attempt { try await $0.trash(items: [it.id]).checked() }
-                            if problem == nil { dismiss() }
-                        }
-                    }
-                }
-            }
-        }
+        .toolbar { menu }
         .sheet(item: $sharing) { ShareSheet(file: $0.url) }
         .sheet(isPresented: $moving) {
             FolderPicker(title: "Move to", action: "Move here") { to in
-                change { try await $0.move(items: [it.id], to: to).checked() }
+                guard to != it.folder else { return said = Said("It's in this folder already") }
+                change(Said("Moved", see: .moves, me: me)) { try await $0.move(items: [it.id], to: to).checked() }
             }
         }
-        .sheet(isPresented: $choosingAlbum) { AlbumChooser(item: it.id) }
+        .sheet(isPresented: $choosingAlbum) { AlbumChooser(items: [it.id]) { said = Said($0) } }
+        .sheet(isPresented: $linking) {
+            FilesExtra.SharedLinkSheet(to: .file(id: it.id, name: it.name)).presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $reminding, onDismiss: { Task { await readReminders() } }) { Filing.RemindersSheet(item: it) }
         .sheet(item: $editing) { DetailsEditor(item: $0) { full = $0 } }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
             Button("Rename") {
                 let name = newName.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty, name != it.name { change { _ = try await $0.rename(item: it.id, to: name) } }
+                if !name.isEmpty, name != it.name { change(Said("Renamed", see: .moves, me: me)) { _ = try await $0.rename(item: it.id, to: name) } }
             }
         }
         .quickLookPreview($preview)
         .fullScreenCover(item: $playing) { VideoScreen(what: $0) }
         .problem($problem)
+        .said($said)
         .task { await load() }
         // A file that finished coming while the page was out of sight is shown when it's back
         .onAppear { onScreen = true; showWhatCame() }
@@ -148,6 +128,7 @@ struct ItemView: View {
             if again || unread { retries += 1 }
             unread = false
             asked = true
+            await readRest(c)
         } catch is CancellationError {
         } catch APIError.notSignedIn {
             session.ended()
@@ -160,6 +141,91 @@ struct ItemView: View {
             if case APIError.unreachable = error { session.wentQuiet() }
             unread = true
         }
+    }
+
+    /// What the web asks for after the rest, for an account that may change files: whether a PDF has
+    /// boxes to fill in, and the file's reminders. The page is whole without them.
+    private func readRest(_ c: OneNASClient) async {
+        guard session.canEdit else { return }
+        await readReminders()
+        if it.kind == "pdf", let form = try? await c.pdfForm(item.id) { hasForm = form.fields.contains { !$0.readonly } }
+    }
+
+    private func readReminders() async {
+        guard session.canEdit, !session.away, let c = session.client, let now = try? await c.reminders(item: item.id) else { return }
+        reminders = now
+    }
+
+    // ---------------------------------------------------------------- the menu
+
+    /// What can be done with the file, and on this account's say: links and changes are for the
+    /// owner and editors, having it read again for the owner, as on the web.
+    private var menu: some View {
+        Menu("Actions", systemImage: "ellipsis.circle") {
+            Section {
+                Button("Share or save a copy", systemImage: "square.and.arrow.up") { fetchFile(toShare: true) }
+                    .disabled(opening)
+                if session.canEdit { Button("Share a link…", systemImage: "link") { linking = true } }
+                Button("Add to album", systemImage: "rectangle.stack.badge.plus") { choosingAlbum = true }
+            }
+            if session.canEdit {
+                Section {
+                    // The form is filled from what the NAS knows, so it waits for the NAS to have said it:
+                    // filled from a list's few facts, saving would wipe the rest
+                    Button("Edit details", systemImage: "square.and.pencil") { editing = full }
+                        .disabled(full == nil)
+                    Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
+                    Button("Move", systemImage: "folder") { moving = true }
+                    Button("Remind me…", systemImage: "bell.badge") { reminding = true }
+                    if it.kind == "image" || it.kind == "video" { sensitivity }
+                }
+            }
+            Section { paperwork }
+            if session.canEdit {
+                Section { Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true } }
+            }
+        }
+        .confirmationDialog("Move \(it.name) to the Trash?", isPresented: $trashing, titleVisibility: .visible) {
+            Button("Move to Trash", role: .destructive) {
+                Task {
+                    problem = await session.attempt { try await $0.trash(items: [it.id]).checked() }
+                    if problem == nil { dismiss() }
+                }
+            }
+        }
+    }
+
+    /// For a document: its pages, its boxes, the editor, and having its words read again.
+    @ViewBuilder private var paperwork: some View {
+        let pdf = it.kind == "pdf", owner = me?.owner == true
+        if pdf, session.canEdit {
+            Button("Edit pages", systemImage: "doc.on.doc") { router?.push(.pdfPages([it])) }
+            if hasForm { Button("Fill in form", systemImage: "checklist") { router?.push(.pdfForm(it)) } }
+        }
+        if owner, session.config?.has(addon: "docedit") == true, session.config?.addons != nil, ItemPieces.editorOpens(it.ext) {
+            Button("Edit", systemImage: "pencil.and.scribble") { router?.push(.web(route: "edit/\(it.id)", title: it.name)) }
+        }
+        if owner, pdf || it.kind == "image", session.config?.has(addon: "ai") == true {
+            Button(extras.ocrSource == "vision" ? "Re-read with AI" : "Read with AI vision", systemImage: "text.viewfinder") {
+                change(Said("Queued: the AI will read this file next.")) { try await $0.readWithAI(item: it.id) }
+            }
+        }
+        if owner, asked, it.ext?.lowercased() == ".pdf", extras.conversion == nil, !["done", "skipped", "queued"].contains(extras.ocrState ?? "") {
+            Button("Make searchable", systemImage: "doc.text.magnifyingglass") {
+                change(Said("Queued: it'll be a searchable PDF in a minute or two.")) { try await $0.makeSearchable(item: it.id) }
+            }
+        }
+    }
+
+    /// Says a picture is sensitive, or that it isn't, and what that does to it for this account.
+    private var sensitivity: some View {
+        let on = it.sensitive != true
+        return Button(on ? "Mark as sensitive" : "Not sensitive", systemImage: on ? "eye.slash" : "eye") {
+            change(Said(on ? ItemPieces.marked(session.config?.sensitiveMode ?? .blur) : "Marked as not sensitive")) {
+                try await $0.markSensitive(item: it.id, on: on)
+            }
+        }
+        .disabled(full == nil)
     }
 
     // ---------------------------------------------------------------- the picture, the name, and opening it
@@ -354,6 +420,7 @@ struct ItemView: View {
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let next = reminders.first { reminder(next) }
                 if let to = extras.suggestedMove, !to.isEmpty { suggestion(to) }
             }
         }
@@ -430,6 +497,21 @@ struct ItemView: View {
         .padding(.vertical, -5)
     }
 
+    /// The file's next reminder. All of them, and setting another, are a tap away.
+    private func reminder(_ next: Filing.Reminder) -> some View {
+        Button { reminding = true } label: {
+            SoftNote(icon: "bell", leads: true) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(next.text.isEmpty ? "Reminder" : next.text)
+                    Text(Filing.when(next) + (reminders.count > 1 ? " · and \(Upkeep.count(reminders.count - 1, "more", "more"))" : ""))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows the file's reminders")
+    }
+
     /// The web's note on a file that Review has a move waiting for. It leads there for an account
     /// that has Review.
     @ViewBuilder
@@ -460,6 +542,22 @@ struct ItemView: View {
                 }
                 if let original = extras.original, !original.isEmpty {
                     SoftNote(icon: "text.viewfinder") { Text("Searchable PDF made by OneNAS. The original is kept in \(original).") }
+                    if me?.owner == true, let conversion = extras.conversion {
+                        AskingButton("Restore original", question: "Put the original file back?", detail: "The searchable copy moves to the Trash.",
+                                     yes: "Put it back") {
+                            change(Said("Original restored")) { try await $0.restoreOriginal(conversion: conversion) }
+                        }
+                        .buttonStyle(.doorLink)
+                        .padding(.vertical, -10)
+                    }
+                }
+                if extras.versions > 1 {
+                    NavigationLink(value: Route.versions(it)) {
+                        SoftNote(icon: "clock.arrow.circlepath", leads: true) {
+                            Text(Upkeep.count(extras.versions - 1, "earlier version is kept", "earlier versions are kept"))
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
                 if !extras.copies.isEmpty { copies }
             }
@@ -483,7 +581,6 @@ struct ItemView: View {
             .filter { !$0.isEmpty }.joined(separator: " · ")
         let error = extras.error?.isEmpty == false ? extras.error : nil
         if !status.isEmpty || error != nil { all.append(FileFact("Status", status, trouble: error)) }
-        if extras.versions > 1 { all.append(FileFact("Earlier versions", (extras.versions - 1).formatted())) }
         return all
     }
 
@@ -580,10 +677,16 @@ struct ItemView: View {
         return c.thumbURL(it.id, large: true)
     }
 
-    /// Makes a change to this file, then reads it again.
-    private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
+    /// Makes a change to this file, then reads it again. `words` are said once the NAS has taken it.
+    private func change(_ words: Said? = nil, _ work: @escaping (OneNASClient) async throws -> Void) {
         Task {
-            problem = await session.attempt(work)
+            var taken = false
+            problem = await session.attempt {
+                try await work($0)
+                taken = true
+            }
+            if taken { said = words }
+            if session.away { return }          // nobody there to read it from
             if let c = session.client, let now = try? await c.itemPage(item.id) {
                 full = now.item
                 extras = now.extras
@@ -793,6 +896,23 @@ actor Opened {
         return dest
     }
 
+    /// One of a file's earlier versions, fetched to look at. Kept apart from the file as it is now.
+    func version(_ version: Int, of item: Item, from client: OneNASClient) async throws -> URL {
+        let dir = folder.appendingPathComponent("\(client.base.host ?? "nas")-\(item.id)-version-\(version)", isDirectory: true)
+        let dest = dir.appendingPathComponent(item.name.replacingOccurrences(of: "/", with: "_"))
+        if FileManager.default.fileExists(atPath: dest.path) { return dest }
+        let mine = round
+        let tmp = try await client.download(client.versionURL(version, of: item.id))
+        guard mine == round, !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw CancellationError()
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
+    }
+
     /// Whoever signs in next on this iPhone may be somebody else. What was kept on purpose
     /// (`Offline`) isn't here, and stays.
     func clear() {
@@ -810,79 +930,4 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
-/// Pick an album to add a file to, or make a new one.
-struct AlbumChooser: View {
-    @Environment(Session.self) private var session
-    @Environment(\.dismiss) private var dismiss
-    var item: Int
-    @State private var albums: Loaded<[FileAlbum]> = .waiting
-    @State private var name = ""
-    @State private var problem: String?
-
-    var body: some View {
-        NavigationStack {
-            LoadedView(state: albums, retry: load, onItsOwn: true) { albums in
-                // A smart album fills itself from a search: nothing is added to it by hand. Nor to an
-                // album someone else shared, unless they let the people it's shared with add
-                let byHand = albums.filter(\.takesFiles)
-                CardList {
-                    Section {
-                        if byHand.isEmpty {
-                            CardEmpty(icon: "rectangle.stack", text: "No albums yet. Name one below and this file starts it.")
-                        }
-                        ForEach(byHand) { album in
-                            Button { add { try await $0.addToAlbum(album.id, items: [item]) } } label: { row(album) }
-                        }
-                    }
-                    Section("New album") {
-                        TextField("New album's name", text: $name)
-                        Button("Create and add") { add { try await $0.newAlbum(name.trimmingCharacters(in: .whitespaces), items: [item]) } }
-                            .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-            }
-            .navigationTitle("Add to album")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .problem($problem)
-            .task { await load() }
-        }
-    }
-
-    /// An album as Albums lists it: its cover, its name, and how much is in it.
-    private func row(_ album: FileAlbum) -> some View {
-        HStack(spacing: 12) {
-            RemoteImage(url: album.cover.flatMap { session.client?.thumbURL($0) }) {
-                ZStack {
-                    Theme.field
-                    Image(systemName: "rectangle.stack").foregroundStyle(Theme.muted)
-                }
-            }
-            .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(album.name).foregroundStyle(Theme.ink)
-                Text([album.files == 1 ? "1 file" : "\(album.files.formatted()) files", album.sharedBy.map { "Shared by \($0)" }]
-                    .compactMap { $0 }.joined(separator: " · "))
-                    .font(.footnote).foregroundStyle(Theme.muted)
-            }
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-    }
-
-    private func add(_ work: @escaping (OneNASClient) async throws -> Void) {
-        Task {
-            problem = await session.attempt(work)
-            if problem == nil { dismiss() }
-        }
-    }
-
-    private func load() async {
-        await session.load($albums) { try await $0.photoAlbums() }
-    }
 }

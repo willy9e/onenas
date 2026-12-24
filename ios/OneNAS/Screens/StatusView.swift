@@ -464,6 +464,13 @@ struct StatusView: View {
         }
     }
 
+    /// Where to go about a check that isn't well, or isn't set up. None for what's on this page.
+    static func way(from check: CheckRow) -> Route? {
+        guard let state = check.state, state != "ok", let link = check.link,
+              let to = Route.link(link, title: check.name), to != Page.status.route else { return nil }
+        return to
+    }
+
     /// The web app's word for how a check came out.
     nonisolated static func verdict(_ state: String?) -> String {
         switch state {
@@ -557,6 +564,10 @@ struct StatusView: View {
                     }
                 }
                 .accessibilityHidden(true)
+                if !busy, let to = Self.way(from: check) {
+                    Insight.PageLink(title: check.state == "off" ? "Set it up" : "Open", to: to)
+                        .accessibilityLabel("\(check.state == "off" ? "Set up" : "Open where to fix"): \(check.name)")
+                }
             }
         }
     }
@@ -581,6 +592,7 @@ struct StatusView: View {
                 row.state = "fail"
                 row.said = "The check couldn't finish: \(error.localizedDescription)"
                 row.fix = ""
+                row.link = nil
             }
             if var now = status.value, let i = now.checks?.checks.firstIndex(where: { $0.key == row.key }) {
                 now.checks?.checks[i] = row

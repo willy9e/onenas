@@ -97,70 +97,6 @@ extension Tidy.Top where Actions == EmptyView {
     }
 }
 
-// MARK: - What a change came to
-
-extension Tidy {
-    /// Something to say once, told apart from the same words said a moment before.
-    struct Saying: Equatable {
-        var words: String
-        private let id = UUID()
-
-        init(_ words: String) { self.words = words }
-    }
-
-    /// The web app's toast: what a change came to, at the foot of the page for a few seconds, with
-    /// the way to where the files went.
-    struct Said: ViewModifier {
-        @Environment(Session.self) private var session
-        @Binding var saying: Saying?
-
-        func body(content: Content) -> some View {
-            content
-                .overlay(alignment: .bottom) {
-                    if let saying { note(saying.words).transition(.opacity) }
-                }
-                .animation(.easeOut(duration: 0.2), value: saying)
-                .task(id: saying) {
-                    guard let saying else { return }
-                    AccessibilityNotification.Announcement(saying.words).post()
-                    try? await Task.sleep(for: .seconds(6))
-                    if !Task.isCancelled { self.saying = nil }
-                }
-        }
-
-        /// The page's own colors the other way round, as the web draws its toasts.
-        private func note(_ words: String) -> some View {
-            HStack(spacing: 14) {
-                Text(words).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
-                if Page.trash.isOpen(to: session.config?.me) {
-                    NavigationLink(value: Route.page(.trash)) {
-                        HStack(spacing: 4) {
-                            Text("Trash")
-                            Image(systemName: "chevron.right").font(.caption.weight(.bold)).accessibilityHidden(true)
-                        }
-                        .font(.subheadline.weight(.bold))
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open the Trash")
-                }
-            }
-            .foregroundStyle(Theme.bg)
-            .padding(.horizontal, 16)
-            .background(Theme.ink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .frame(maxWidth: 480)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-        }
-    }
-}
-
-extension View {
-    /// Says what a change came to at the foot of the page, for a few seconds.
-    func tidySaid(_ saying: Binding<Tidy.Saying?>) -> some View { modifier(Tidy.Said(saying: saying)) }
-}
-
 // MARK: - Pictures
 
 extension Tidy {
@@ -219,6 +155,8 @@ extension Tidy {
         init() { kept.totalCostLimit = 48 << 20 }
 
         func cached(_ url: URL) -> UIImage? { kept.object(forKey: url as NSURL) }
+        /// Whoever signs in next may be somebody else.
+        func clear() { kept.removeAllObjects() }
 
         func image(_ url: URL, from client: OneNASClient) async -> UIImage? {
             if let hit = cached(url) { return hit }

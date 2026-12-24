@@ -514,6 +514,8 @@ struct CheckRow: Codable, Sendable, Identifiable, Hashable {
     var state: String?
     var said: String
     var fix: String
+    /// Where what to do about it is done, as the web app's address: "#/settings/backups".
+    var link: String?
     var at: String?
     var id: String { key }
 }

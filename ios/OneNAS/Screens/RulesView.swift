@@ -10,7 +10,7 @@ struct RulesView: View {
     /// The rule in the form: one of the list, or a new one.
     @State private var editing: Filing.Rule?
     @State private var problem: String?
-    @State private var said: Filing.Said?
+    @State private var said: Said?
     /// Rules with something on its way to the NAS, and those of them being applied.
     @State private var busy: Set<Int> = []
     @State private var applying: Set<Int> = []
@@ -57,11 +57,11 @@ struct RulesView: View {
         .sheet(item: $editing) { rule in
             RuleEditor(rule: rule) { kept in
                 applied[kept.id] = nil
-                said = Filing.Said("Rule saved. It applies to newly tagged files; use Apply to run it on existing ones.")
+                said = Said("Rule saved. It applies to newly tagged files; use Apply to run it on existing ones.")
                 Task { await load() }
             }
         }
-        .modifier(Filing.Toast(said: $said))
+        .said($said)
         .problem($problem)
         .task { await load() }
     }

@@ -39,7 +39,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         switch error {
         case APIError.notSignedIn: return NSFileProviderError(.notAuthenticated)
         case APIError.notFound: return NSFileProviderError(.noSuchItem)
-        case APIError.unreachable: return NSFileProviderError(.serverUnreachable)
+        case APIError.unreachable, APIError.notOneNAS: return NSFileProviderError(.serverUnreachable)
         case APIError.notAllowed: return CocoaError(.fileWriteNoPermission)
         case APIError.server(_, let message):
             return NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError, userInfo: [NSLocalizedDescriptionKey: message])

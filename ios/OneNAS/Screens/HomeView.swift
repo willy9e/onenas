@@ -33,8 +33,11 @@ struct HomeView: View {
         var sensitive = false
     }
 
-    /// How far ahead "Coming up" looks: the same choice as its own page's, as on the web.
-    @AppStorage("due.days") private var dueDays = 60
+    /// How far ahead "Coming up" looks, and what it leaves out: the same choices as its own page's,
+    /// made there or, until then, in the web app.
+    @AppStorage("due.days") private var daysChoice: Int?
+    @AppStorage("due.hidden_sources") private var leftOutChoice: String?
+    private var dueDays: Int { DuePieces.days(here: daysChoice, config: session.config) }
     /// The narrowest a shortcut may be: bigger type gets fewer across.
     @ScaledMetric(relativeTo: .subheadline) private var shortcutWidth: CGFloat = 150
     private let edge: CGFloat = 16
@@ -217,8 +220,10 @@ struct HomeView: View {
         return "\(group.n.formatted()) · \(Int((conf * 100).rounded()))% sure"
     }
 
-    private func dueCard(_ due: [Due]) -> some View {
-        TitledCard(title: "Coming up", to: Page.due.route) {
+    private func dueCard(_ all: [Due]) -> some View {
+        let leftOut = DuePieces.leftOut(here: leftOutChoice, config: session.config)
+        let due = all.filter { !leftOut.contains($0.source) }
+        return TitledCard(title: "Coming up", to: Page.due.route) {
             if due.isEmpty {
                 CardEmpty(icon: "calendar", text: "Nothing in the next \(dueDays) days.")
             } else {

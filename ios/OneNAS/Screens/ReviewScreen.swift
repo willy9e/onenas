@@ -284,6 +284,7 @@ struct ReviewScreen: View {
 
 /// A file OneNAS would move: what it is, where it would go and why, and the three answers.
 private struct SuggestionCard: View {
+    @Environment(Session.self) private var session
     var row: QueueRow
     var canEdit: Bool
     var busy: Bool
@@ -338,8 +339,21 @@ private struct SuggestionCard: View {
         .card()
     }
 
+    /// A filing rule's suggestion leads to the rules, for whoever may see them.
+    private var leadsToRules: Bool { Self.source(row.reason) == "Rule" && Page.rules.isOpen(to: session.config?.me) }
+
+    @ViewBuilder private var why: some View {
+        if leadsToRules {
+            NavigationLink(value: Page.rules.route) { reasons.frame(minHeight: 32).contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the rules")
+        } else {
+            reasons
+        }
+    }
+
     /// Why OneNAS thinks so, and how sure it is: under 70% is said in the warning color, as on the web.
-    private var why: some View {
+    private var reasons: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             switch Self.source(row.reason) ?? "" {
             case "Rule": Chip(text: "Rule")
@@ -359,6 +373,10 @@ private struct SuggestionCard: View {
 
     /// The reason, with who the document is from and what it is after it, quieter.
     private var reason: Text {
+        if leadsToRules {
+            return Text("Matched rule \(Text(Self.words(row.reason).dropFirst("Matched rule ".count)).foregroundStyle(Theme.shared.accent))")
+                .foregroundStyle(Theme.ink)
+        }
         let words = Text(Self.words(row.reason)).foregroundStyle(Theme.ink)
         let facts = [row.correspondent, row.docType].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         guard !facts.isEmpty, Self.source(row.reason) != "Rule" else { return words }

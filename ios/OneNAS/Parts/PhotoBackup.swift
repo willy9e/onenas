@@ -145,6 +145,9 @@ final class PhotoBackup {
         let access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard access == .authorized || access == .limited else { return status = .needsAccess }
         guard let client else { return status = .signedOut }
+        // Away from home something else may be at the NAS's address: the sign-in is only for a OneNAS
+        guard (try? await Session.within(8, { try await client.health() })) != nil else { return status = .stopped("Your OneNAS isn't answering.") }
+        guard isOn else { return status = .off }
         loadDone()
 
         if pending == nil {

@@ -49,9 +49,11 @@ private struct FolderLevel: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { cancel() } }
                 if !path.isEmpty {
                     ToolbarItem(placement: .confirmationAction) { Button(action) { pick(path) } }
-                    ToolbarItem(placement: .bottomBar) {
-                        Button("New folder", systemImage: "folder.badge.plus") { newName = ""; naming = true }
-                            .labelStyle(.titleAndIcon)
+                    if session.canEdit {
+                        ToolbarItem(placement: .bottomBar) {
+                            Button("New folder", systemImage: "folder.badge.plus") { newName = ""; naming = true }
+                                .labelStyle(.titleAndIcon)
+                        }
                     }
                 }
             }
@@ -93,7 +95,8 @@ private struct FolderLevel: View {
                 if open.isEmpty {
                     Section {
                         SettingsEmpty(icon: "folder", title: "No folders in here",
-                                      text: path.isEmpty ? "Folders you make in Files show up here." : "Tap \(action) to use \(name), or make a new folder inside it.")
+                                      text: path.isEmpty ? "Folders you make in Files show up here."
+                                          : "Tap \(action) to use \(name)\(session.canEdit ? ", or make a new folder inside it" : "").")
                     }
                 } else {
                     Section {

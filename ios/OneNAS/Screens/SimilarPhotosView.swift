@@ -22,7 +22,7 @@ struct SimilarPhotosView: View {
     @State private var shown: Set<Int> = []
     /// The file whose own page the viewer left for.
     @State private var pushed: Item?
-    @State private var said: Tidy.Saying?
+    @State private var said: Said?
     @State private var problem: String?
 
     /// What the NAS found.
@@ -88,7 +88,7 @@ struct SimilarPhotosView: View {
                           })
         }
         .navigationDestination(item: $pushed) { ItemView(item: $0).background(Theme.bg.ignoresSafeArea()) }
-        .tidySaid($said)
+        .said($said)
         .problem($problem)
         // Asked again when an option changes: how alike is alike, and which folders count
         .task(id: Tidy.Choices(session.config)) { await load() }
@@ -144,7 +144,7 @@ struct SimilarPhotosView: View {
             problem = await session.attempt { trashed = try await $0.keepSimilar(kept, remove: rest) }
             if let trashed {
                 changes += 1
-                if trashed > 0 { said = Tidy.Saying("Kept one; \(trashed.formatted()) in the Trash") }
+                if trashed > 0 { said = Said("Kept one; \(trashed.formatted()) in the Trash", see: .trash, me: session.config?.me) }
                 if trashed < rest.count {
                     problem = "\(Upkeep.count(rest.count - trashed, "photo", "photos")) couldn't be moved. They may be gone already, or part of an app's library."
                 }

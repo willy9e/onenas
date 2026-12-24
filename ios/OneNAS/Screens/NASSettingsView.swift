@@ -625,7 +625,7 @@ struct NASSettingsView: View {
     @ViewBuilder private var pages: some View {
         Section {
             ForEach(SettingGroup.all) { group in
-                NavigationLink { page(group) } label: { SettingGroupLabel(title: group.title, icon: group.icon, note: group.note) }
+                NavigationLink { SettingPageView(name: group.id) } label: { SettingGroupLabel(title: group.title, icon: group.icon, note: group.note) }
             }
         } footer: {
             Text("The web app's Menu, Pages and Appearance arrange the web app itself. This app's own are in Settings, under Look and layout.")
@@ -675,20 +675,39 @@ struct NASSettingsView: View {
         case .web: EmptyView()      // drawn as a row that opens a browser, not as a page
         }
     }
+}
 
-    /// Security and People & sharing are pages of their own; a page with one part opens on it, as
-    /// the web app shows such a page with no headings; the rest list their parts.
-    @ViewBuilder private func page(_ group: SettingGroup) -> some View {
-        switch group.id {
+/// One page of the NAS's settings, or a part of one, by the web app's name for it: "backups",
+/// "immich". Security and People & sharing are pages of their own; a page with one part opens on
+/// it, as the web app shows such a page with no headings; the rest list their parts.
+struct SettingPageView: View {
+    var name: String
+
+    var body: some View {
+        switch name {
         case "security": SecurityView()
         case "people": PeopleSharingView()
         default:
-            if group.parts.count == 1, group.pages.isEmpty, group.web.isEmpty, let only = group.parts.first {
-                SettingsForm(part: only)
+            if let group = Self.group(name) {
+                if group.parts.count == 1, group.pages.isEmpty, group.web.isEmpty, let only = group.parts.first {
+                    SettingsForm(part: only)
+                } else {
+                    SettingGroupView(group: group)
+                }
+            } else if let part = Self.part(name) {
+                SettingsForm(part: part)
             } else {
-                SettingGroupView(group: group)
+                SettingsEmpty(icon: "gearshape", title: "No such page", text: "This page isn't in the app. The web app may have it.")
             }
         }
+    }
+
+    nonisolated static func has(_ name: String) -> Bool { group(name) != nil || part(name) != nil }
+
+    nonisolated private static func group(_ name: String) -> SettingGroup? { SettingGroup.all.first { $0.id == name } }
+    /// The two at the end are on Security and on Accounts, not on a page's list of parts.
+    nonisolated private static func part(_ name: String) -> SettingPart? {
+        (SettingGroup.all.flatMap(\.parts) + [.reset, .homes]).first { $0.id == name }
     }
 }
 

@@ -114,27 +114,41 @@ struct TabPages<Root: View>: View {
 /// Where a tap can lead from any list.
 enum Route: Hashable {
     case folder(String)
+    /// A folder the owner has locked: its door, then what's in it.
+    case locked(String)
     case item(Item)
+    /// What a file was on the days the NAS kept a copy of it.
+    case versions(Item)
     case search(SearchQuery)
     case settings
+    /// One page of the NAS's settings, by the web app's name for it: "backups", "immich".
+    case setting(String)
     case offline
     case page(Page)
     /// What's waiting in Review for one folder ("" is the top folder).
     case reviewGroup(String)
     /// Ask, kept to one folder or with a question to ask at once.
     case ask(folder: String? = nil, question: String? = nil)
+    /// The pages of a PDF, or of several PDFs and pictures to put together as one.
+    case pdfPages([Item])
+    /// A PDF's boxes, to fill in.
+    case pdfForm(Item)
+    /// Many files, renamed by one pattern.
+    case rename([Item])
     /// A page of the web app's own, by what follows "#/" in its address: "settings/cloud".
     case web(route: String, title: String)
 }
 
-/// The strips above the tab bar: what's being sent, and the song that's playing. They make way for
-/// the keyboard: riding on it, they'd take the few rows there are to see while typing.
+/// The strips above the tab bar: what's being sent, what's being kept on this iPhone, and the song
+/// that's playing. They make way for the keyboard: riding on it, they'd take the few rows there are
+/// to see while typing.
 private struct Strips: View {
     @State private var typing = false
 
     var body: some View {
         VStack(spacing: 0) {
             UploadBar()
+            FilesExtra.BulkKeepBar()
             MiniPlayer()
         }
         // Folded away rather than taken out: the open player's sheet hangs on its strip
@@ -160,13 +174,19 @@ extension View {
             Group {
                 switch route {
                 case .folder(let path): BrowseView(path: path)
+                case .locked(let path): LockedFolderView(path: path)
                 case .item(let item): ItemView(item: item)
+                case .versions(let item): VersionsView(item: item)
                 case .search(let q): SearchView(start: q)
                 case .settings: SettingsView()
+                case .setting(let name): SettingPageView(name: name)
                 case .offline: OfflineView()
                 case .page(let page): PageView(page: page)
                 case .reviewGroup(let folder): ReviewScreen(group: folder)
                 case .ask(let folder, let question): AskView(folder: folder, question: question)
+                case .pdfPages(let items): PdfPagesView(items: items)
+                case .pdfForm(let item): PdfFormView(item: item)
+                case .rename(let items): RenameView(items: items)
                 case .web(let route, let title): WebPageView(route: route, title: title)
                 }
             }

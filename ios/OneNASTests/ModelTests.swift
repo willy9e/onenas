@@ -348,9 +348,9 @@ final class ModelTests: XCTestCase {
 
         XCTAssertEqual(pages(nil), Set(Page.allCases))              // before the NAS has said who this is
         XCTAssertEqual(pages(owner), Set(Page.allCases))
-        XCTAssertEqual(pages(editor), [.ask, .files, .photos, .library, .music, .review, .due, .albums, .offline, .moves, .trash, .settings, .menu])
-        XCTAssertEqual(pages(viewer), [.ask, .files, .photos, .library, .music, .due, .albums, .offline, .settings, .menu])
-        XCTAssertEqual(pages(limited), [.files, .library, .albums, .offline, .settings, .menu])   // an editor, but kept to a folder
+        XCTAssertEqual(pages(editor), [.ask, .files, .photos, .library, .music, .review, .due, .albums, .shared, .offline, .dupes, .similar, .moves, .trash, .settings, .menu])
+        XCTAssertEqual(pages(viewer), [.ask, .files, .photos, .library, .music, .due, .albums, .shared, .offline, .settings, .menu])
+        XCTAssertEqual(pages(limited), [.files, .library, .albums, .shared, .offline, .settings, .menu])   // an editor, but kept to a folder
 
         // The menu has every page once: all but itself and Settings are in one of the web's groups
         let grouped = Page.Group.allCases.flatMap(\.pages)

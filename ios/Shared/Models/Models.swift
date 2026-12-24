@@ -53,6 +53,8 @@ struct ServerConfig: Codable, Sendable {
     var libraryMenu: Bool?
     /// The add-ons that are on. A NAS from before there were add-ons names none.
     var addons: [AddonOn]?
+    /// The other drives in the NAS, by the names of their folders at the top.
+    var drives: [String]?
 
     struct AddonOn: Codable, Sendable, Hashable {
         var id: String

@@ -39,12 +39,6 @@ enum FilesExtra {
         var added: Int?
     }
 
-    /// The other drives in the NAS, by the names of their folders at the top: the part of
-    /// `/api/config` that Files needs when they're shown in a row of their own.
-    struct DriveNames: Decodable, Sendable {
-        var drives: [String]?
-    }
-
     // ---------------------------------------------------------------- sharing between accounts
 
     /// A folder another account shares with this one.
@@ -118,7 +112,27 @@ enum FilesExtra {
 
     // ---------------------------------------------------------------- links for people without an account
 
-    /// What a link to a folder may do, as the web's Share asks it.
+    /// What a link opens: a folder and all that's in it, or one file.
+    enum SharedLinkTarget: Sendable, Hashable {
+        case folder(String), file(id: Int, name: String)
+
+        var name: String {
+            switch self {
+            case .folder(let path): path.split(separator: "/").last.map(String.init) ?? "Files"
+            case .file(_, let name): name
+            }
+        }
+
+        /// What whoever has the link can see.
+        var words: String {
+            switch self {
+            case .folder: "the files in this folder (and its folders)"
+            case .file: "this file"
+            }
+        }
+    }
+
+    /// What a link may do, as the web's Share asks it.
     struct SharedLinkTerms: Sendable, Equatable {
         /// How many days it works. Nil has no end, which the web offers only to the owner.
         var days: Int? = 7
@@ -237,12 +251,6 @@ extension OneNASClient {
         return try await get("/api/browse", params)
     }
 
-    /// The names of the other drives' folders. Asked for only by an account that wants those in a row of their own.
-    func filesDrives() async throws -> [String] {
-        let reply: FilesExtra.DriveNames = try await get("/api/config")
-        return reply.drives ?? []
-    }
-
     // Many files at once
 
     /// Adds a tag to, takes a tag off, or sets the category of many files. Answers how many.
@@ -275,10 +283,14 @@ extension OneNASClient {
 
     // Links to a folder, for people without an account. For the owner and editors.
 
-    /// A link anyone can open, to a folder and what's inside it.
-    func shareLink(to folder: String, _ terms: FilesExtra.SharedLinkTerms) async throws -> FilesExtra.SharedLinkMade {
-        try await ask("/api/shares", ["path": .s(folder), "days": terms.days.map(J.i) ?? .null,
-                                      "download": .b(terms.downloads), "note": .s(terms.note)])
+    /// A link anyone can open, to a file, or to a folder and what's inside it.
+    func shareLink(to target: FilesExtra.SharedLinkTarget, _ terms: FilesExtra.SharedLinkTerms) async throws -> FilesExtra.SharedLinkMade {
+        var body: [String: J] = ["days": terms.days.map(J.i) ?? .null, "download": .b(terms.downloads), "note": .s(terms.note)]
+        switch target {
+        case .folder(let path): body["path"] = .s(path)
+        case .file(let id, _): body["item_id"] = .i(id)
+        }
+        return try await ask("/api/shares", .o(body))
     }
 
     /// A link anyone can send files into a folder with. They see nothing of what's in it.

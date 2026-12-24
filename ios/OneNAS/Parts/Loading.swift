@@ -143,6 +143,10 @@ private struct Unloaded: View {
         }
     }
 
+    /// The NAS isn't there, or something else is at its address. When it's there and answered with
+    /// a fault of its own, another address or signing out wouldn't help.
+    private var lost: Bool { session.away || words == APIError.notOneNAS.localizedDescription }
+
     private var page: some View {
         VStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 16) {
@@ -165,10 +169,10 @@ private struct Unloaded: View {
             }
             .card(padding: 20)
             VStack(spacing: 0) {
-                if showsFiles, !Offline.shared.items.isEmpty {
+                if lost, showsFiles, !Offline.shared.items.isEmpty {
                     NavigationLink("Files on this iPhone", value: Route.offline)
                 }
-                if showsWayOut {
+                if lost, showsWayOut {
                     NavigationLink("Change the address or sign out", value: Route.settings)
                 }
             }

@@ -13,7 +13,7 @@ struct MovesView: View {
     /// The most moves asked for: the web app's 300, or all the NAS sends once "Show older" is pressed.
     @State private var most = Self.few
     @State private var problem: String?
-    @State private var said: Filing.Said?
+    @State private var said: Said?
     /// Rows being undone.
     @State private var busy: Set<Int> = []
     @State private var fetching = false
@@ -63,7 +63,7 @@ struct MovesView: View {
         }
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(Filing.Toast(said: $said))
+        .said($said)
         .problem($problem)
         .task(id: days) { await load() }
     }
@@ -108,14 +108,14 @@ struct MovesView: View {
             if let batch = row.move.batch, row.all != nil {
                 var did: Filing.BatchUndone?
                 problem = await session.attempt { did = try await $0.undoMoveRecords(batch: batch) }
-                if let did { said = Filing.Said(Filing.undone(did, renames: row.renames)) }
+                if let did { said = Said(Filing.undone(did, renames: row.renames)) }
             } else {
                 var done = false
                 problem = await session.attempt {
                     try await $0.undoMoveRecord(row.id)
                     done = true
                 }
-                if done { said = Filing.Said("Undone") }
+                if done { said = Said("Undone") }
             }
             await load()
         }

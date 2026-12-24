@@ -41,6 +41,14 @@ final class Uploads {
 
     func dismissFailures() { failed = [] }
 
+    /// Signed out: what hasn't left yet isn't sent as whoever signs in next.
+    func stop() {
+        for job in waiting where job.temporary { try? FileManager.default.removeItem(at: job.file) }
+        waiting = []
+        failed = []
+        why = nil
+    }
+
     private func run(_ session: Session) async {
         running = true
         defer { running = false }

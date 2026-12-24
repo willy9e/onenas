@@ -1,0 +1,44 @@
+import Foundation
+
+// Where a link of the NAS's own leads in this app. The NAS names its pages as the web app's
+// addresses do: "#/settings/backups", "#/cleanup", "#/browse/Documents/Bills".
+
+extension Page {
+    /// The page's name in the web app's addresses, and in this account's options for its menu.
+    /// Nil for what is a page of its own only here.
+    var webName: String? {
+        switch self {
+        case .files: "browse"
+        case .due: "deadlines"
+        case .moves: "history"
+        case .importing: "import"
+        case .activity: "changes"
+        case .menu, .settings, .pools: nil
+        default: rawValue
+        }
+    }
+
+    /// This account took the page out of its menu, in the web app's options.
+    func isHidden(by config: ServerConfig?) -> Bool {
+        guard let webName else { return false }
+        return config?.option("menu.hidden")?.words.contains(webName) ?? false
+    }
+}
+
+extension Route {
+    /// The page of this app a link of the NAS's stands for. What the app has no page for opens as
+    /// the web app's own, under `title`. Nil when it isn't a link to a page of the NAS.
+    static func link(_ link: String, title: String) -> Route? {
+        guard link.hasPrefix("#/") else { return nil }
+        let address = link.dropFirst(2)
+        let parts = address.prefix { $0 != "?" }.split(separator: "/").map { $0.removingPercentEncoding ?? String($0) }
+        guard let first = parts.first else { return nil }
+        // With more in it than the page's name ("search?q=…"), only the web app knows what it means
+        if !address.contains("?") {
+            if first == "settings", parts.count == 2, SettingPageView.has(parts[1]) { return .setting(parts[1]) }
+            if first == "browse", parts.count > 1 { return .folder(parts.dropFirst().joined(separator: "/")) }
+            if parts.count == 1, let page = Page.allCases.first(where: { $0.webName == first }) { return page.route }
+        }
+        return .web(route: String(address), title: title)
+    }
+}

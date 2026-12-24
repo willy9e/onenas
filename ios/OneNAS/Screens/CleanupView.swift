@@ -54,7 +54,7 @@ struct CleanupView: View {
                 .animation(.snappy, value: files.isEmpty)
             }
         }
-        .navigationTitle("Clean-up")
+        .navigationTitle(Page.cleanup.title)
         .navigationBarTitleDisplayMode(.inline)
         .tidyOptions("cleanupOptions")
         .problem($problem)
@@ -63,22 +63,28 @@ struct CleanupView: View {
 
     // ---------------------------------------------------------------- the top
 
+    private func leads(_ words: String, to page: Page) -> some View {
+        NavigationLink(value: page.route) {
+            HStack(spacing: 6) {
+                Text(words)
+                Chevron()
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Theme.shared.accent)
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     /// How much could be freed, what ticking does, and the Trash: emptying it is what frees the room.
     private func top(_ plan: CleanupPlan) -> some View {
         Tidy.Top(value: Words.size(plan.bytes) ?? "0 B", words: "could be freed",
                  note: "Tick what to clear. It goes to the Trash, not deleted: you can put it back for \(plan.trashDays > 0 ? Upkeep.count(plan.trashDays, "day", "days") : "as long as you keep it there"). Nothing here is chosen for you.") {
-            NavigationLink(value: Route.page(.trash)) {
-                HStack(spacing: 6) {
-                    Text("Trash (\(Words.size(plan.trash.bytes) ?? "0 B"))")
-                    Chevron()
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.shared.accent)
-                .frame(minHeight: 40)
-                .contentShape(Rectangle())
+            Upkeep.Flow(spacing: 20, lineSpacing: 0) {
+                leads("Trash (\(Words.size(plan.trash.bytes) ?? "0 B"))", to: .trash).accessibilityIdentifier("cleanupTrashLink")
+                leads(Page.analytics.title, to: .analytics)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("cleanupTrashLink")
         }
     }
 

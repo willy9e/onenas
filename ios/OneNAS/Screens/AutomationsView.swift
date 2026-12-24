@@ -9,7 +9,7 @@ struct AutomationsView: View {
     /// The automation in the form: one of the list, a new one, or one of the ideas.
     @State private var editing: Filing.Automation?
     @State private var problem: String?
-    @State private var said: Filing.Said?
+    @State private var said: Said?
     /// Automations with something on its way to the NAS.
     @State private var busy: Set<Int> = []
 
@@ -47,11 +47,11 @@ struct AutomationsView: View {
         }
         .sheet(item: $editing) { automation in
             AutomationEditor(automation: automation) {
-                said = Filing.Said("Saved")
+                said = Said("Saved")
                 Task { await load() }
             }
         }
-        .modifier(Filing.Toast(said: $said))
+        .said($said)
         .problem($problem)
         .task { await load() }
     }
@@ -98,7 +98,7 @@ struct AutomationsView: View {
         problem = await session.attempt { found = try await $0.testAutomation(automation) }
         guard let found else { return nil }
         if found.matched == 0 {
-            said = Filing.Said("No files here match it")
+            said = Said("No files here match it")
             return nil
         }
         return found.matched
@@ -113,7 +113,7 @@ struct AutomationsView: View {
                 started = true
             }
             busy.remove(automation.id)
-            if started { said = Filing.Said("Started. It works through them in the background.") }
+            if started { said = Said("Started. It works through them in the background.") }
         }
     }
 
