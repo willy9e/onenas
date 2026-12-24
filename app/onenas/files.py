@@ -78,15 +78,30 @@ def _name(n):
     return n
 
 
+# What a disk may refuse, and the answer to it. Never a 403: the phone's photo backup takes one to mean that this
+# account may not add files, and stops.
+AWAY = (409, "That folder isn't there any more. It may have been moved or renamed just now.")
+TAKEN = (409, "There's already something with that name here")
+FULL = (507, "The NAS is full")
+REFUSED = {
+    errno.ENAMETOOLONG: (400, TOO_LONG),        # some disks take far fewer than 255 bytes (an encrypted shared folder: 143)
+    errno.ENOENT: AWAY, errno.ENOTDIR: AWAY,
+    errno.EEXIST: TAKEN, errno.ENOTEMPTY: TAKEN, errno.EISDIR: TAKEN,
+    errno.ENOSPC: FULL, errno.EDQUOT: FULL,
+    errno.EFBIG: (413, "That file is bigger than this drive can take"),         # 4 GB, on many USB drives
+}
+
+
 @contextlib.contextmanager
 def _disk():
     """What the disk itself refuses, as an answer with words. Left alone, an OSError is a server error with none."""
     try:
         yield
     except OSError as e:
-        if e.errno == errno.ENAMETOOLONG:       # some disks take far fewer than 255 bytes (an encrypted shared folder: 143)
-            raise HTTPException(400, TOO_LONG) from None
-        raise
+        if e.errno in REFUSED:
+            raise HTTPException(*REFUSED[e.errno]) from None
+        why = "" if isinstance(e, shutil.Error) else f" ({e.strerror or e})"         # that one is a list of paths
+        raise HTTPException(500, f"The NAS couldn't write there{why}.") from None
 
 
 def _fits(folder: str, name: str) -> None:
@@ -175,8 +190,11 @@ def rename(request: Request, body: dict = Body(...)):
             _not_ours(dst)
             if os.path.exists(os.path.join(_root(), dst)):
                 raise HTTPException(409, "There's already something with that name here")
-            with _disk():
-                final = organize._move(rel, dst)
+            try:
+                with _disk():
+                    final = organize._move(rel, dst)
+            except organize.MoveError:
+                raise HTTPException(404, "That file isn't there any more") from None
             c.execute(f"UPDATE items SET path = %s, name = %s, {organize.NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
                       (final, os.path.basename(final), organize.ending(final), organize.ending(final), it["id"]))
             c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (it["id"], rel, final))
@@ -305,27 +323,31 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         _guard(c, posixpath.join(rel, fname))
     _fits(full, fname)          # said now, not after all of the file has been sent
     size = 0
-    fd, tmp = tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
-    try:
-        with os.fdopen(fd, "wb") as out:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > MAX_UPLOAD:
-                    raise HTTPException(413, "That file is bigger than 20 GB")
-                out.write(chunk)
-        dest = organize._unique(os.path.join(full, fname))
-        # The temporary file was made for the user OneNAS runs as and nobody else. It gets its folder's owner
-        # and permissions, so it opens over the NAS's own file sharing and in other apps too.
-        from . import intake
-        intake.match_owner(tmp, full)
-        with _disk():
-            os.replace(tmp, dest)
-    except BaseException:
+    with _disk():
+        # The folder is held open: should it be renamed while the file comes in, the temporary file is still found
+        # in it and goes again. (O_PATH, where there is one, also opens a folder that can't be listed.)
+        folder, tmp = os.open(full, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY)), ""
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+            fd, tmp = tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
+            with os.fdopen(fd, "wb") as out:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        raise HTTPException(413, "That file is bigger than 20 GB")
+                    out.write(chunk)
+            dest = organize._unique(os.path.join(full, fname))
+            # The temporary file was made for the user OneNAS runs as and nobody else. It gets its folder's owner
+            # and permissions, so it opens over the NAS's own file sharing and in other apps too.
+            from . import intake
+            intake.match_owner(tmp, full)
+            os.replace(tmp, dest)
+        except BaseException:
+            if tmp:
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.basename(tmp), dir_fd=folder)
+            raise
+        finally:
+            os.close(folder)
     out_rel = os.path.relpath(dest, _root())
     with db.connect() as c:
         # In the index straight away, not at the end of the next scan of everything: the file shows in its
@@ -519,7 +541,8 @@ def restore(request: Request, body: dict = Body(...)):
         if back:
             _rescan(c)
     if first is not None and not back:
-        raise first
+        with _disk():
+            raise first
     if back:
         activity.log("move", f"Put back {len(back)} item{'s' if len(back) != 1 else ''} from the Trash", request)
     return {"restored": len(back), "paths": back, "errors": errors[:20]}

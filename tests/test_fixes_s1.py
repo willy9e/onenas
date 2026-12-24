@@ -1,6 +1,7 @@
 """Moving, renaming, uploading and trashing files (files.py): what a scan must not forget, and the Trash."""
 import contextlib
 import errno
+import io
 import os
 import shutil
 import stat
@@ -430,6 +431,110 @@ def test_a_name_too_long_for_the_disk_is_refused_with_words(cl, monkeypatch):
     to = organize.build_target({"name": "a.pdf"}, {"suggested_folder": "L", "suggested_name": "\u9577" * 200})
     assert to == "L/" + "\u9577" * 78 + ".pdf" and len(os.path.basename(to).encode()) <= 240
     assert organize.build_target({"name": "a.pdf"}, {"suggested_folder": "L", "suggested_name": "Lease 2026"}) == "L/Lease 2026.pdf"
+
+
+# ---------------------------------------------------------------- what else a disk refuses
+AWAY = "That folder isn't there any more. It may have been moved or renamed just now."
+
+
+def _no(code):
+    """Something the disk is asked, refused for this reason."""
+    def no(*a, **k):
+        raise OSError(code, os.strerror(code))
+    return no
+
+
+def _said(r):
+    return r.status_code, r.json()["detail"]
+
+
+def test_an_upload_whose_folder_is_renamed_meanwhile_is_told_so(cl, monkeypatch):
+    """The folder got another name while a file was on its way into it: a server error without a word, and what had
+    arrived, up to 20 GB, stayed in the renamed folder as a hidden file nobody would ever find."""
+    from onenas import db, files
+    keep = _file("U/keep.txt")
+
+    def renamed(then):
+        def first(*a, **k):
+            os.rename(os.path.join(_root(), "U"), os.path.join(_root(), "U2"))
+            return then(*a, **k)
+        return first
+    # before the first of it was written, before the last, and when all of it had come
+    for where, name in ((files, "_fits"), (files.organize, "_unique"), (os, "replace")):
+        with monkeypatch.context() as m:
+            m.setattr(where, name, renamed(getattr(where, name)))
+            assert _said(cl.post("/api/fs/upload", params={"path": "U", "name": "a.txt"}, content=b"x" * 5000)) == (409, AWAY), name
+        assert os.listdir(os.path.join(_root(), "U2")) == ["keep.txt"] and not _here("U"), name
+        os.rename(os.path.join(_root(), "U2"), os.path.join(_root(), "U"))
+    # another folder took the name: that one's left alone too
+    with monkeypatch.context() as m:
+        def swapped(*a, _real=os.replace, **k):
+            os.rename(os.path.join(_root(), "U"), os.path.join(_root(), "U2"))
+            _write("U/other.txt")
+            return _real(*a, **k)
+        m.setattr(os, "replace", swapped)
+        assert _said(cl.post("/api/fs/upload", params={"path": "U", "name": "a.txt"}, content=b"x")) == (409, AWAY)
+    assert os.listdir(os.path.join(_root(), "U2")) == ["keep.txt"] and os.listdir(os.path.join(_root(), "U")) == ["other.txt"]
+    # and with nothing in the way it's as it was
+    assert cl.post("/api/fs/upload", params={"path": "U", "name": "a.txt"}, content=b"x").json()["path"] == "U/a.txt"
+    assert cl.post("/api/fs/upload", params={"path": "Nowhere", "name": "a.txt"}, content=b"x").status_code == 400
+    with db.connect() as c:
+        assert _ids(c)["U/keep.txt"] == keep and "U/a.txt" in _ids(c)
+
+
+def test_what_the_disk_refuses_is_said_in_words(cl, monkeypatch):
+    """A full disk, a drive that can only be read, a folder that OneNAS may not write to: each was a server error
+    without a word. None of them is a 403: the phone's photo backup takes that to mean that this account may
+    not add files, and stops."""
+    from onenas import db, files
+    doc = _file("W/a.txt")
+    os.makedirs(os.path.join(_root(), "W/Sub"))
+
+    class Full(io.FileIO):              # a file on a disk with no room left
+        write = _no(errno.ENOSPC)
+    for code, status, words in (
+            (errno.ENOSPC, 507, "The NAS is full"), (errno.EDQUOT, 507, "The NAS is full"),
+            (errno.EFBIG, 413, "That file is bigger than this drive can take"),
+            (errno.EEXIST, 409, "There's already something with that name here"),
+            (errno.ENOTDIR, 409, AWAY),
+            (errno.EACCES, 500, "The NAS couldn't write there (Permission denied)."),
+            (errno.EROFS, 500, "The NAS couldn't write there (Read-only file system).")):
+        with monkeypatch.context() as m:
+            m.setattr(os, "replace", _no(code))
+            assert _said(cl.post("/api/fs/upload", params={"path": "W", "name": "b.txt"}, content=b"x")) == (status, words)
+        with monkeypatch.context() as m:
+            m.setattr(files.tempfile, "mkstemp", _no(code))
+            assert _said(cl.post("/api/fs/upload", params={"path": "W", "name": "b.txt"}, content=b"x")) == (status, words)
+        with monkeypatch.context() as m:
+            m.setattr(os, "mkdir", _no(code))
+            assert _said(cl.post("/api/fs/folder", json={"path": "W", "name": "New"})) == (status, words)
+        with monkeypatch.context() as m:
+            m.setattr(os, "rename", _no(code))
+            m.setattr(shutil, "move", _no(code))
+            assert _said(cl.post("/api/fs/rename", json={"item_id": doc, "name": "b.txt"})) == (status, words)
+            assert _said(cl.post("/api/fs/rename", json={"path": "W/Sub", "name": "Sub2"})) == (status, words)
+    with monkeypatch.context() as m:    # there's no room for all of it
+        m.setattr(os, "fdopen", lambda fd, mode: Full(fd, mode))
+        assert _said(cl.post("/api/fs/upload", params={"path": "W", "name": "b.txt"}, content=b"x" * 5000)) == (507, "The NAS is full")
+    assert sorted(os.listdir(os.path.join(_root(), "W"))) == ["Sub", "a.txt"]           # and nothing half written
+
+    # put back, when none of it can be: the same words. A reason without a number is said as it is
+    _trash(cl, _file("W/c.txt"))
+    for why, status, words in ((OSError(errno.ENOSPC, "No space left on device"), 507, "The NAS is full"),
+                               (OSError("c.txt changed while it was being copied"), 500, "The NAS couldn't write there (c.txt changed while it was being copied)."),
+                               (shutil.Error([("/nas/W", "/nas/X", "why")]), 500, "The NAS couldn't write there.")):
+        def fails(*a, _why=why):
+            raise _why
+        with monkeypatch.context() as m:
+            m.setattr(files, "_mv", fails)
+            assert _said(cl.post("/api/trash/restore", json={"paths": ["_to_delete/W/c.txt"]})) == (status, words)
+    assert _said(cl.post("/api/trash/restore", json={"paths": ["_to_delete/W/none.txt"]})) == (404, "It's not in the Trash any more")
+
+    # a file that has gone from the disk since the last scan. It's the scan that forgets it, not this
+    os.unlink(os.path.join(_root(), "W/a.txt"))
+    assert _said(cl.post("/api/fs/rename", json={"item_id": doc, "name": "b.txt"})) == (404, "That file isn't there any more")
+    with db.connect() as c:
+        assert _ids(c)["W/a.txt"] == doc
 
 
 def test_the_trash_lists_the_newest_and_counts_everything(cl, monkeypatch):
