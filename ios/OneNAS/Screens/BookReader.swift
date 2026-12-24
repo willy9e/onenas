@@ -280,10 +280,14 @@ struct EpubReader: View {
                     Button { pages.turn(-1) } label: { Label("Back", systemImage: "chevron.left") }
                         .disabled(!pages.turns(-1))
                     Spacer()
-                    Text("\(Int((pages.share * 100).rounded()))%")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(Theme.muted)
-                        .accessibilityLabel("\(Int((pages.share * 100).rounded())) percent read")
+                    if pages.aside {
+                        Button("Back to the text", action: pages.comeBack).disabled(!pages.settled)
+                    } else {
+                        Text("\(Int((pages.share * 100).rounded()))%")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(Theme.muted)
+                            .accessibilityLabel("\(Int((pages.share * 100).rounded())) percent read")
+                    }
                     Spacer()
                     Button { pages.turn(1) } label: { Label("Next", systemImage: "chevron.right") }
                         .disabled(!pages.turns(1))
@@ -390,6 +394,10 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
     /// What to say of a link in the book that led nowhere. The page it's on is still there.
     var missed: String?
 
+    /// A link went to a page of the book that isn't one of its chapters, such as a note: there's no
+    /// saying where in the book that is, so the place stays the one it was followed from.
+    private(set) var aside = false
+
     /// The load whose page shows, or will.
     @ObservationIgnored private var loading: WKNavigation?
     /// How far down the chapter to come to rest once it's laid out. Below nought, wherever the
@@ -397,9 +405,6 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
     @ObservationIgnored private var landing: Double
     /// How far down the chapter the reader was last seen.
     @ObservationIgnored private var held = 0.0
-    /// A link went to a page of the book that isn't one of its chapters, such as a note: there's no
-    /// saying where in the book that is, so the place stays the one it was followed from.
-    @ObservationIgnored private var aside = false
     /// How many times in a row iOS took the page before it had shown.
     @ObservationIgnored private var taken = 0
     @ObservationIgnored private var settling: Task<Void, Never>?
@@ -446,6 +451,9 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
     /// Asks again for a chapter that couldn't be had, to open where it would have.
     func retry() { open(chapter, at: resting) }
 
+    /// From a note, back to the line whose link was followed.
+    func comeBack() { open(chapter, at: held) }
+
     /// Whether the pages turn that way now: once the chapter shows, or past one the NAS won't give.
     func turns(_ way: Int) -> Bool {
         problem == nil ? settled : refused && book.chapters.indices.contains(chapter + way)
@@ -460,12 +468,12 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         let step = max(40, seen - 60)
         if way > 0 {
             if top + seen >= tall - 4 {
-                if aside { open(chapter, at: held) } else if chapter < book.chapters.count - 1 { open(chapter + 1) } else { mark() }
+                if aside { comeBack() } else if chapter < book.chapters.count - 1 { open(chapter + 1) } else { mark() }
             } else {
                 scroll.setContentOffset(CGPoint(x: 0, y: min(top + step, max(0, tall - seen))), animated: true)
             }
         } else if top < 4 {
-            if aside { open(chapter, at: held) } else if chapter > 0 { open(chapter - 1, at: 0.9999) }
+            if aside { comeBack() } else if chapter > 0 { open(chapter - 1, at: 0.9999) }
         } else {
             scroll.setContentOffset(CGPoint(x: 0, y: max(0, top - step)), animated: true)
         }
