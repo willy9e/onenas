@@ -1,5 +1,6 @@
 """Faults found by reading and using it, each with the test that shows it: PDF tools, music, alerts
 from watched searches, automations and filing rules."""
+import json
 import os
 import shutil
 
@@ -19,6 +20,27 @@ def cl():
         shutil.rmtree(f"{NAS}/{d}", ignore_errors=True)
     os.makedirs(f"{NAS}/S5b", exist_ok=True)
     return client(addons=())
+
+
+def _file(rel, body=b"x", **cols):
+    """A file on the NAS and its row in the index, without waiting for a scan."""
+    from onenas import db
+    os.makedirs(os.path.dirname(f"{NAS}/{rel}"), exist_ok=True)
+    with open(f"{NAS}/{rel}", "wb") as f:
+        f.write(body)
+    keys = ["path", "name", "ext", "status", "size", *cols]
+    vals = [rel, os.path.basename(rel), os.path.splitext(rel)[1].lower(), "done", len(body), *cols.values()]
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))}) RETURNING id", vals).fetchone()["id"]
+
+
+def _signin(name):
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
 
 
 def _rewrite(rel, data):
@@ -144,3 +166,56 @@ def test_a_form_that_changed_since_it_was_opened_is_not_filled_in_over(cl, monke
     assert r.status_code == 409 and "changed" in r.json()["detail"], r.text
     monkeypatch.setattr(pdf_forms, "fill", fill)
     assert filled() == "" and len(cl.get(f"/api/items/{i}/versions").json()) == 2
+
+
+# ---------------------------------------------------------------- music
+def test_music_keeps_other_peoples_private_folders_to_themselves(cl):
+    """Every list in Music named the songs and voice memos in Users/<somebody else>."""
+    for name, role in (("Ann", "editor"), ("Bob", "viewer")):
+        assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": role}).status_code == 200
+    one = _file("S5b/Music/one.mp3", meta=json.dumps({"Artist": "Band", "Album": "LP", "Title": "One", "Track": "1"}))
+    memo = _file("Users/Bob/memo.m4a", meta=json.dumps({"Artist": "Bob", "Album": "Private", "Title": "Note to self"}))
+    two = _file("S5b/Music/two.mp3", meta=json.dumps({"Artist": "Band", "Album": "LP", "Title": "Two", "Track": "2"}))
+    ann, bob = _signin("Ann"), _signin("Bob")
+    ids = lambda who, path: [t["id"] for t in who.get(path).json()]
+
+    d = ann.get("/api/music/albums").json()
+    assert [a["album"] for a in d["albums"]] == ["LP"] and (d["tracks"], d["artists"]) == (2, 1)
+    assert [a["artist"] for a in ann.get("/api/music/artists").json()] == ["Band"]
+    assert ids(ann, "/api/music/tracks") == [one, two] and ids(ann, "/api/music/tracks?q=memo") == [] and ids(ann, "/api/music/tracks?artist=Bob") == []
+    assert [a["album"] for a in ann.get("/api/music/recent").json()] == ["LP"]
+    # Bob has his own, and the owner has everything, as before
+    assert ids(bob, "/api/music/tracks") == [one, two, memo] and ids(cl, "/api/music/tracks") == [one, two, memo]
+    d = cl.get("/api/music/albums").json()
+    assert [a["album"] for a in d["albums"]] == ["LP", "Private"] and (d["tracks"], d["artists"]) == (3, 2)
+    assert [a["album"] for a in cl.get("/api/music/recent").json()] == ["LP", "Private"]
+
+    # a playlist is everybody's: Ann sees the songs on it that she may see
+    pid = cl.post("/api/music/playlists", json={"name": "Mix", "ids": [one, memo, two]}).json()["id"]
+    tracks = lambda who: [t["id"] for t in who.get(f"/api/music/playlists/{pid}").json()["tracks"]]
+    assert tracks(ann) == [one, two] and tracks(bob) == [one, memo, two]
+    assert [(p["n"], p["cover"]) for p in ann.get("/api/music/playlists").json()] == [(2, one)]
+    assert [(p["n"], p["cover"]) for p in cl.get("/api/music/playlists").json()] == [(3, one)]
+    # she puts her two the other way round: the song she can't see stays on it, in its place
+    r = ann.put(f"/api/music/playlists/{pid}", json={"ids": [two, one]})
+    assert [t["id"] for t in r.json()["tracks"]] == [two, one] and tracks(cl) == [two, memo, one]
+    assert ann.put(f"/api/music/playlists/{pid}", json={"ids": [one]}).status_code == 200 and tracks(cl) == [memo, one]
+    # and she can't put a song on a playlist by guessing its number
+    assert ann.post(f"/api/music/playlists/{pid}/add", json={"ids": [memo, two]}).json() == {"added": 1}
+    assert tracks(cl) == [memo, one, two]
+    mine = ann.post("/api/music/playlists", json={"name": "Ann's", "ids": [memo]}).json()["id"]
+    assert cl.get(f"/api/music/playlists/{mine}").json()["tracks"] == []
+    assert ann.put(f"/api/music/playlists/{pid}", json={"ids": [memo, two, one, two]}).status_code == 200 and tracks(cl) == [memo, one, two]      # nor move it
+    assert ann.put(f"/api/music/playlists/{pid}", json={"ids": []}).json()["tracks"] == [] and tracks(cl) == [memo]
+    # the owner arranges all of it, as before: a song left out comes off, and one that isn't on it isn't put on
+    assert cl.post(f"/api/music/playlists/{pid}/add", json={"ids": [one]}).json() == {"added": 1} and tracks(cl) == [memo, one]
+    assert [t["id"] for t in cl.put(f"/api/music/playlists/{pid}", json={"ids": [two, one, memo]}).json()["tracks"]] == [one, memo] and tracks(ann) == [one]
+    assert cl.put(f"/api/music/playlists/{pid}", json={"ids": [memo]}).status_code == 200 and tracks(cl) == [memo] and tracks(ann) == []
+    assert [(q["name"], q["n"], q["cover"]) for q in ann.get("/api/music/playlists").json()] == [("Ann's", 0, None), ("Mix", 0, None)]
+
+    # where somebody stopped listening
+    assert bob.put(f"/api/music/position/{memo}", json={"position": 100, "duration": 4000}).status_code == 200
+    assert ann.get("/api/music/continue").json() == [] and ids(cl, "/api/music/continue") == [memo] and ids(bob, "/api/music/continue") == [memo]
+    assert ann.get(f"/api/music/position/{memo}").json() == {"position": 0, "duration": None}
+    assert ann.put(f"/api/music/position/{memo}", json={"position": 3990, "duration": 4000}).status_code == 200       # "finished": not hers to say
+    assert bob.get(f"/api/music/position/{memo}").json() == {"position": 100, "duration": 4000}

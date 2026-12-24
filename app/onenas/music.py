@@ -10,7 +10,7 @@ import re
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from . import config, db, formats, organize
+from . import accounts, config, db, formats, organize
 
 router = APIRouter()
 LIBRARY_HINTS = ("/itunes/", "/itunes media/", "/music/media.localized/", "/music library/", "/apple music/")
@@ -81,6 +81,8 @@ def suggest(conn, item, meta):
                         (item["id"], item["path"], to, reason, conf)).fetchone()["id"]
 
 
+# Every list here ends with the account's own limits (accounts.scope_sql): an account never gets the
+# audio in somebody else's home folder, not its name, its tags, its cover or a count that includes it.
 AUDIO = "ext = ANY(%s)"
 ART = "coalesce(nullif(meta->>'Album artist', ''), nullif(meta->>'Artist', ''), 'Unknown artist')"
 ALB = "coalesce(nullif(meta->>'Album', ''), CASE WHEN coalesce(meta->>'Artist', '') = '' THEN 'Recordings' ELSE 'Singles' END)"
@@ -109,23 +111,25 @@ def albums(q: str = Query("", max_length=100), artist: str = Query("", max_lengt
     if artist:
         w += f" AND {ART} = %s"
         p.append(artist)
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
         rows = c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover
-                             FROM items WHERE {AUDIO}{w} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 2000""",
-                         [sorted(formats.AUDIO_EXT), *p]).fetchall()
-        total = c.execute(f"SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}",
-                          [sorted(formats.AUDIO_EXT)]).fetchone()
+                             FROM items WHERE {AUDIO}{w}{sc} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 2000""",
+                         [sorted(formats.AUDIO_EXT), *p, *sp]).fetchall()
+        total = c.execute(f"SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}{sc}",
+                          [sorted(formats.AUDIO_EXT), *sp]).fetchone()
     return {"albums": rows, "tracks": total["n"], "artists": total["artists"]}
 
 
 @router.get("/api/music/artists")
 def artists(q: str = Query("", max_length=100)):
     w, p = _q(q)
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
         return c.execute(f"""SELECT {ART} AS artist, count(*) AS n, count(DISTINCT {ALB}) AS albums, min(id) AS cover
-                             FROM items WHERE {AUDIO}{w} GROUP BY 1 ORDER BY 1 LIMIT 2000""",
-                         [sorted(formats.AUDIO_EXT), *p]).fetchall()
+                             FROM items WHERE {AUDIO}{w}{sc} GROUP BY 1 ORDER BY 1 LIMIT 2000""",
+                         [sorted(formats.AUDIO_EXT), *p, *sp]).fetchall()
 
 
 @router.get("/api/music/tracks")
@@ -138,13 +142,14 @@ def tracks(q: str = Query("", max_length=100), artist: str | None = Query(None, 
     if album is not None:
         w += f" AND {ALB} = %s"
         p.append(album)
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
         rows = c.execute(f"""SELECT id, path, name, ext, {ART} AS artist, {ALB} AS album, meta->>'Title' AS title,
                                     meta->>'Artist' AS track_artist, meta->>'Track' AS track, meta->>'Length' AS length,
                                     meta->>'Year' AS year, meta->>'Genre' AS genre
-                             FROM items WHERE {AUDIO}{w}
+                             FROM items WHERE {AUDIO}{w}{sc}
                              ORDER BY 5, 6, (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name LIMIT %s""",
-                         [sorted(formats.AUDIO_EXT), *p, limit]).fetchall()
+                         [sorted(formats.AUDIO_EXT), *p, *sp, limit]).fetchall()
     return rows
 
 
@@ -171,12 +176,13 @@ TRACK_COLS = f"""i.id, i.path, i.name, i.ext, {ART.replace('meta', 'i.meta')} AS
 @router.get("/api/music/recent")
 def recent(limit: int = Query(24, ge=1, le=100)):
     """Albums with the newest songs first."""
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
         return c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover,
                                     max(id) AS newest
-                             FROM items WHERE {AUDIO} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
-                         [sorted(formats.AUDIO_EXT), limit]).fetchall()
+                             FROM items WHERE {AUDIO}{sc} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
+                         [sorted(formats.AUDIO_EXT), *sp, limit]).fetchall()
 
 
 def _name(v):
@@ -194,10 +200,12 @@ def _ids(v, n=2000):
 
 @router.get("/api/music/playlists")
 def playlists():
+    """Playlists are everybody's. Each account's count and cover are of the songs it may see, like the list it opens."""
+    sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
-        return c.execute("""SELECT p.id, p.name, count(pi.item_id) AS n, (array_agg(pi.item_id ORDER BY pi.pos))[1] AS cover
-                            FROM playlists p LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
-                            GROUP BY p.id ORDER BY lower(p.name)""").fetchall()
+        return c.execute(f"""SELECT p.id, p.name, count(pi.item_id) AS n, (array_agg(pi.item_id ORDER BY pi.pos))[1] AS cover
+                             FROM playlists p LEFT JOIN (playlist_items pi JOIN items i ON i.id = pi.item_id{sc}) ON pi.playlist_id = p.id
+                             GROUP BY p.id ORDER BY lower(p.name)""", sp).fetchall()
 
 
 @router.post("/api/music/playlists")
@@ -212,8 +220,9 @@ def new_playlist(body: dict = Body(...)):
 
 
 def _add(c, pid, ids):
+    sc, sp = accounts.scope_sql()                     # a song is put on a playlist by somebody who can see it
     top = c.execute("SELECT coalesce(max(pos), 0) AS m FROM playlist_items WHERE playlist_id=%s", (pid,)).fetchone()["m"]
-    real = {r["id"] for r in c.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND {AUDIO}", (ids, sorted(formats.AUDIO_EXT)))}
+    real = {r["id"] for r in c.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND {AUDIO}{sc}", (ids, sorted(formats.AUDIO_EXT), *sp))}
     n = 0
     for i in ids:
         if i in real and c.execute("INSERT INTO playlist_items (playlist_id, item_id, pos) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
@@ -233,8 +242,9 @@ def _pl(c, pid):
 def playlist(pid: int):
     with db.connect() as c:
         p = _pl(c, pid)
+        sc, sp = accounts.scope_sql("i.path")
         p["tracks"] = c.execute(f"""SELECT {TRACK_COLS} FROM playlist_items pi JOIN items i ON i.id = pi.item_id
-                                    WHERE pi.playlist_id = %s ORDER BY pi.pos""", (pid,)).fetchall()
+                                    WHERE pi.playlist_id = %s{sc} ORDER BY pi.pos""", (pid, *sp)).fetchall()
     return p
 
 
@@ -246,10 +256,19 @@ def edit_playlist(pid: int, body: dict = Body(...)):
         if "name" in body:
             c.execute("UPDATE playlists SET name=%s WHERE id=%s", (_name(body["name"]), pid))
         if "ids" in body:
-            ids = _ids(body["ids"])
-            c.execute("DELETE FROM playlist_items WHERE playlist_id=%s AND NOT (item_id = ANY(%s))", (pid, ids))
-            for n, i in enumerate(ids, 1):
-                c.execute("UPDATE playlist_items SET pos=%s WHERE playlist_id=%s AND item_id=%s", (n, pid, i))
+            place = {i: n for n, i in enumerate(_ids(body["ids"]))}        # sent twice: its last place counts
+            # The account sends back the list it was shown, and that list leaves out the songs in other
+            # people's home folders. Those are not "left out" by it: they stay on the playlist, each
+            # where it was, and the account's own songs take the other places in the order it asked for.
+            sc, sp = accounts.scope_sql("i.path")
+            have = c.execute(f"""SELECT pi.item_id AS id, i.id IS NOT NULL AS mine FROM playlist_items pi LEFT JOIN items i ON i.id = pi.item_id{sc}
+                                 WHERE pi.playlist_id = %s ORDER BY pi.pos, pi.item_id""", (*sp, pid)).fetchall()
+            mine = [r["id"] for r in have if r["mine"]]
+            want = iter(sorted((i for i in mine if i in place), key=place.__getitem__))
+            order = [next(want) if r["mine"] else r["id"] for r in have if not r["mine"] or r["id"] in place]
+            c.execute("DELETE FROM playlist_items WHERE playlist_id=%s AND item_id = ANY(%s)", (pid, [i for i in mine if i not in place]))
+            c.execute("""UPDATE playlist_items pi SET pos = o.n FROM unnest(%s::bigint[]) WITH ORDINALITY AS o(id, n)
+                         WHERE pi.playlist_id = %s AND pi.item_id = o.id""", (order, pid))
     return playlist(pid)
 
 
@@ -275,25 +294,29 @@ def save_position(item_id: int, body: dict = Body(...)):
         pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0) or None
     except (TypeError, ValueError):
         raise HTTPException(400, "bad position")
+    sc, sp = accounts.scope_sql()                     # a file the account can't see is, here too, as if it weren't there
     with db.connect() as c:
         if dur and pos >= dur - 30:                   # finished: start from the top next time
-            c.execute("DELETE FROM play_positions WHERE item_id=%s", (item_id,))
+            c.execute(f"DELETE FROM play_positions WHERE item_id IN (SELECT id FROM items WHERE id=%s{sc})", (item_id, *sp))
         else:
-            c.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE id=%s
-                         ON CONFLICT (item_id) DO UPDATE SET position=EXCLUDED.position, duration=EXCLUDED.duration, updated_at=now()""",
-                      (max(0.0, pos), dur, item_id))
+            c.execute(f"""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE id=%s{sc}
+                          ON CONFLICT (item_id) DO UPDATE SET position=EXCLUDED.position, duration=EXCLUDED.duration, updated_at=now()""",
+                      (max(0.0, pos), dur, item_id, *sp))
     return {"ok": True}
 
 
 @router.get("/api/music/position/{item_id}")
 def get_position(item_id: int):
+    sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
-        r = c.execute("SELECT position, duration FROM play_positions WHERE item_id=%s", (item_id,)).fetchone()
+        r = c.execute(f"SELECT pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id WHERE pp.item_id=%s{sc}",
+                      (item_id, *sp)).fetchone()
     return r or {"position": 0, "duration": None}
 
 
 @router.get("/api/music/continue")
 def continue_listening():
+    sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
         return c.execute(f"""SELECT {TRACK_COLS}, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
-                             WHERE pp.position > 30 ORDER BY pp.updated_at DESC LIMIT 12""").fetchall()
+                             WHERE pp.position > 30{sc} ORDER BY pp.updated_at DESC LIMIT 12""", sp).fetchall()
