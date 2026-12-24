@@ -79,21 +79,14 @@ final class RulesFixTests: XCTestCase {
         XCTAssertEqual(body["priority"], .s("0"))
     }
 
+    /// The app sees to this as it opens, for each field as it begins to be typed in.
     @MainActor
-    func testAPatternIsLeftAsTyped() {
-        let field = Filing.ExactField.bare()
-        XCTAssertEqual(field.smartQuotesType, .no)
-        XCTAssertEqual(field.smartDashesType, .no)
-        XCTAssertEqual(field.smartInsertDeleteType, .no)
-        XCTAssertEqual(field.autocorrectionType, .no)
-        XCTAssertEqual(field.autocapitalizationType, .none)
-
-        // Each letter goes to the form as it's typed
-        var typed = ""
-        let typing = Filing.ExactField.Typing(Binding(get: { typed }, set: { typed = $0 }))
-        field.text = "driver's license --"
-        typing.changed(field)
-        XCTAssertEqual(typed, "driver's license --")
+    func testQuotesAndDashesAreLeftAsTyped() {
+        let line = UITextField(), search = UISearchTextField(), lines = UITextView()
+        for field in [line, search] { NotificationCenter.default.post(name: UITextField.textDidBeginEditingNotification, object: field) }
+        NotificationCenter.default.post(name: UITextView.textDidBeginEditingNotification, object: lines)
+        XCTAssertEqual([line.smartQuotesType, search.smartQuotesType, lines.smartQuotesType], [.no, .no, .no])
+        XCTAssertEqual([line.smartDashesType, search.smartDashesType, lines.smartDashesType], [.no, .no, .no])
     }
 
     /// The NAS undoes all of a bulk rename, and sends 2,000 moves at most: where the list ends in the

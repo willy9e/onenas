@@ -352,6 +352,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         PhotoBackup.registerNudge()
         PhotoBackup.shared.wake()
+        ExactWords.shared.begin()
         return true
     }
 

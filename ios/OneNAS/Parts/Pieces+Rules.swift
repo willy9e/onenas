@@ -670,88 +670,14 @@ extension Filing {
             .padding(.vertical, 2)
         }
 
-        @ViewBuilder private var field: some View {
-            if asTyped {
-                ExactField(label: label, prompt: prompt, text: $text, id: id)
-            } else {
-                TextField(prompt, text: $text)
-                    .foregroundStyle(Theme.ink)
-                    .keyboardType(number ? .numberPad : .default)
-                    .textInputAutocapitalization(number ? .never : .sentences)
-                    .autocorrectionDisabled(number)
-                    .accessibilityLabel(label)
-                    .accessibilityIdentifier(id)
-            }
-        }
-    }
-
-    /// A text field that leaves what's typed as it is. While one types, iOS makes curly quotes of
-    /// straight ones and a long dash of two short ones, and to the NAS those are other letters: a
-    /// rule for "driver's license" would match nothing, and "Dad's papers" be a second folder beside
-    /// the first. `autocorrectionDisabled` doesn't stop that, and SwiftUI has nothing that does. In
-    /// all else this looks and behaves like the TextField it stands in for.
-    struct ExactField: UIViewRepresentable {
-        /// What VoiceOver calls it.
-        var label: String
-        var prompt = ""
-        @Binding var text: String
-        /// The field's accessibilityIdentifier.
-        var id = ""
-
-        /// The field with everything turned off that iOS would do to the words.
-        static func bare() -> UITextField {
-            let field = UITextField()
-            field.smartQuotesType = .no
-            field.smartDashesType = .no
-            field.smartInsertDeleteType = .no
-            field.autocorrectionType = .no
-            field.autocapitalizationType = .none
-            field.font = .preferredFont(forTextStyle: .body)
-            field.adjustsFontForContentSizeCategory = true
-            return field
-        }
-
-        func makeUIView(context: Context) -> UITextField {
-            let field = Self.bare()
-            field.delegate = context.coordinator
-            field.addTarget(context.coordinator, action: #selector(Typing.changed), for: .editingChanged)
-            return field
-        }
-
-        func updateUIView(_ field: UITextField, context: Context) {
-            context.coordinator.text = $text
-            field.placeholder = prompt
-            field.accessibilityLabel = label
-            field.accessibilityIdentifier = id
-            // Asked for here, so the words are colored afresh when the app goes light or dark
-            let dark = context.environment.colorScheme == .dark
-            let ink = UIColor(Theme.ink).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
-            // A field that's being typed in is given only what it doesn't have: handed its own words,
-            // it puts the cursor at their end
-            if field.textColor != ink { field.textColor = ink }
-            if field.text != text { field.text = text }
-        }
-
-        /// As wide as there's room for, and one line high.
-        func sizeThatFits(_ proposal: ProposedViewSize, uiView field: UITextField, context: Context) -> CGSize? {
-            let own = field.intrinsicContentSize
-            return CGSize(width: proposal.width ?? own.width, height: own.height)
-        }
-
-        func makeCoordinator() -> Typing { Typing($text) }
-
-        /// Passes on what's typed, and puts the keyboard away at Return.
-        final class Typing: NSObject, UITextFieldDelegate {
-            var text: Binding<String>
-
-            init(_ text: Binding<String>) { self.text = text }
-
-            @objc func changed(_ field: UITextField) { text.wrappedValue = field.text ?? "" }
-
-            func textFieldShouldReturn(_ field: UITextField) -> Bool {
-                field.resignFirstResponder()
-                return true
-            }
+        private var field: some View {
+            TextField(prompt, text: $text)
+                .foregroundStyle(Theme.ink)
+                .keyboardType(number ? .numberPad : .default)
+                .textInputAutocapitalization(number || asTyped ? .never : .sentences)
+                .autocorrectionDisabled(number || asTyped)
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(id)
         }
     }
 
@@ -803,7 +729,12 @@ extension Filing {
             VStack(alignment: .leading, spacing: 4) {
                 FieldName(text: label)
                 HStack(spacing: 0) {
-                    ExactField(label: label, prompt: prompt, text: $text, id: id)
+                    TextField(prompt, text: $text)
+                        .foregroundStyle(Theme.ink)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityLabel(label)
+                        .accessibilityIdentifier(id)
                     Button("Choose", action: choose)
                         .buttonStyle(.doorLink)
                         // A finger's room around the word, which the row doesn't grow by
