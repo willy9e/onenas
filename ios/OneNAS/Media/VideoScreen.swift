@@ -72,6 +72,7 @@ struct VideoScreen: View {
         .task { await watchTheClock() }
         .onDisappear {
             player?.pause()
+            MusicPlayer.shared.standAside(false)
             Task { await remember() }
             if let s = playing, let c = session.client {
                 Task { try? await c.keepPlaying(s.session, stop: true) }
@@ -81,7 +82,7 @@ struct VideoScreen: View {
 
     private func start() async {
         guard player == nil, let c = session.client else { return }
-        MusicPlayer.shared.pause()
+        MusicPlayer.shared.standAside(true)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         do {
             let url: URL

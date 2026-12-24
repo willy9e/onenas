@@ -23,6 +23,8 @@ final class MusicPlayer {
     @ObservationIgnored private let player = AVPlayer()
     @ObservationIgnored private var client: OneNASClient?
     @ObservationIgnored private var ready = false
+    /// A film is on screen: the lock screen and the headphones' buttons are its, not the music's.
+    @ObservationIgnored private(set) var isAside = false
     @ObservationIgnored private var watching: NSKeyValueObservation?
 
     func play(_ tracks: [Item], at start: Int, from client: OneNASClient) {
@@ -50,6 +52,20 @@ final class MusicPlayer {
         player.play()
         isPlaying = true
         tellLockScreen()
+    }
+
+    /// While a film plays the song stays paused, and the system's buttons and the lock screen are
+    /// left to the film: both would answer the same press otherwise. The queue is kept for after.
+    func standAside(_ aside: Bool) {
+        guard aside != isAside else { return }
+        if aside {
+            pause()
+            isAside = true
+            if current != nil { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+        } else {
+            isAside = false
+            tellLockScreen()
+        }
     }
 
     func next() {
@@ -129,24 +145,29 @@ final class MusicPlayer {
             }
         }
         let remote = MPRemoteCommandCenter.shared()
-        remote.playCommand.addTarget { [weak self] _ in Self.onMain { self?.resume() } }
-        remote.pauseCommand.addTarget { [weak self] _ in Self.onMain { self?.pause() } }
-        remote.togglePlayPauseCommand.addTarget { [weak self] _ in Self.onMain { self?.toggle() } }
-        remote.nextTrackCommand.addTarget { [weak self] _ in Self.onMain { self?.next() } }
-        remote.previousTrackCommand.addTarget { [weak self] _ in Self.onMain { self?.previous() } }
+        remote.playCommand.addTarget { [weak self] _ in Self.answer(self) { $0.resume() } }
+        remote.pauseCommand.addTarget { [weak self] _ in Self.answer(self) { $0.pause() } }
+        remote.togglePlayPauseCommand.addTarget { [weak self] _ in Self.answer(self) { $0.toggle() } }
+        remote.nextTrackCommand.addTarget { [weak self] _ in Self.answer(self) { $0.next() } }
+        remote.previousTrackCommand.addTarget { [weak self] _ in Self.answer(self) { $0.previous() } }
         remote.changePlaybackPositionCommand.addTarget { [weak self] event in
             let to = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime ?? 0
-            return Self.onMain { self?.seek(to: to) }
+            return Self.answer(self) { $0.seek(to: to) }
         }
     }
 
-    private nonisolated static func onMain(_ work: @MainActor @Sendable @escaping () -> Void) -> MPRemoteCommandHandlerStatus {
-        Task { @MainActor in work() }
+    /// One of the system's buttons, from whatever thread it calls on: done unless a film has the floor.
+    private nonisolated static func answer(_ music: MusicPlayer?,
+                                           _ work: @MainActor @Sendable @escaping (MusicPlayer) -> Void) -> MPRemoteCommandHandlerStatus {
+        Task { @MainActor in
+            guard let music, !music.isAside else { return }
+            work(music)
+        }
         return .success
     }
 
     private func tellLockScreen() {
-        guard let t = current else { return }
+        guard let t = current, !isAside else { return }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: t.displayName,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
