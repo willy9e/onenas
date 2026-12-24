@@ -1,6 +1,7 @@
 // Clean-up: what could go to free space, ticked and sent to the Trash in one go
 import type { Actions, CleanupPlan } from "./types";
 import { $, $$, api, esc, fmtBytes, fmtDate, guard, toast } from "./dom";
+import { comparing } from "./review";
 import { view } from "./state";
 
 let plan: CleanupPlan | null = null;
@@ -40,10 +41,10 @@ document.addEventListener("change", e => {
 });
 
 export const actions = {
-  cuTrash: () => guard(async () => {
+  cuTrash: el => guard(async () => {
     if (!picked.size || !confirm(`Move ${picked.size} file${picked.size === 1 ? "" : "s"} to the Trash?`)) return;
-    const r = await api<{ trashed: number; bytes: number; errors: string[] }>("/api/cleanup/trash", { method: "POST", body: { ids: [...picked] } });
+    const r = await comparing(el, () => api<{ trashed: number; bytes: number; errors: string[] }>("/api/cleanup/trash", { method: "POST", body: { ids: [...picked] } }));
     toast(`Moved ${r.trashed} to the Trash · ${fmtBytes(r.bytes)} freed when it's emptied${r.errors.length ? ` · ${r.errors.length} couldn't move: ${r.errors[0]}${r.errors.length > 1 ? ", and more" : ""}` : ""}`, r.errors.length ? 9000 : 4500);
-    await viewCleanup();
+    if (el.isConnected) await viewCleanup();            // not over another page, opened meanwhile
   }),
 } satisfies Actions;

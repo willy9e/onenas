@@ -1,11 +1,12 @@
 """Identical files, and setting the extra copies aside."""
+import hashlib
 import os
 import stat
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from .. import accounts, config, memo, organize
+from .. import accounts, config, extract, memo, organize
 from .common import conn
 
 router = APIRouter()
@@ -56,28 +57,55 @@ def as_known(c, r) -> None:
         raise organize.MoveError("the bit-rot check found that it may be damaged, so it isn't taken for a copy. Settle that under Status first")
 
 
-def _why_not(k, bad: set[int]) -> str:
-    """Why the file `k` isn't one that another can be set aside for. Empty when it is."""
-    if not on_disk(k):
-        return "the one that would stay isn't on the disk as OneNAS last saw it, so this one stays"
-    if k["id"] in bad:
-        return "the bit-rot check found that the one that would stay may be damaged, so this one stays. Settle that under Status first"
-    return ""
+class Aside:
+    """One request's files that go to the Trash because others like them stay. Every place that offers that does it
+    here. The index the files were found in may be an hour behind the disk, so both are looked at right before each
+    move. A row here has the file's id, path, size, mtime and hash."""
 
+    def __init__(self, c) -> None:
+        self.c = c
+        self._read: dict[tuple[str, int, int], str] = {}        # what _whole found, by path, size and date
 
-def set_aside(c, r, kept) -> str:
-    """Move a file (its row `r`: id, path, size, mtime) to the Trash because another one like it stays: one of
-    the rows `kept`. Every place that offers that does it here. Both files are looked at right before the move,
-    since the index they were found in may be an hour behind the disk. Raises MoveError when it isn't done,
-    in words for the person who asked."""
-    as_known(c, r)
-    bad, why = damaged(c, *kept), ""
-    for k in kept:
-        no = _why_not(k, bad)
-        if not no:
-            return organize.quarantine(c, r["id"])
-        why = why or no
-    raise organize.MoveError(why)
+    def _whole(self, row) -> str:
+        """The checksum of all of a file, which is read once for a request."""
+        with open(os.path.join(config.DATA_ROOT, row["path"]), "rb") as f:
+            st = os.fstat(f.fileno())
+            key = (row["path"], st.st_size, st.st_mtime_ns)
+            if key not in self._read:
+                self._read[key] = hashlib.file_digest(f, "blake2b").hexdigest()
+        return self._read[key]
+
+    def _why_not(self, r, k, bad: set[int]) -> str:
+        """Why the file `r` can't be set aside for `k`. Empty when it can."""
+        gone = "the one that would stay isn't on the disk as OneNAS last saw it, so this one stays"
+        if not on_disk(k):
+            return gone
+        if k["id"] in bad:
+            return "the bit-rot check found that the one that would stay may be damaged, so this one stays. Settle that under Status first"
+        # The checksum of a big file is of its start, its middle and its end alone (extract.file_hash)
+        if r["hash"] and r["hash"] == k["hash"] and (r["size"] or 0) > extract.FULL_HASH_LIMIT:
+            try:
+                same = self._whole(r) == self._whole(k)
+            except OSError as e:
+                return f"it couldn't be compared with the one that would stay ({e.strerror or e}), so it stays"
+            if not same:
+                return "it isn't the same all the way through as the one that would stay, so it stays"
+            as_listed(r)                # reading them can take minutes
+            if not on_disk(k):
+                return gone
+        return ""
+
+    def move(self, r, kept) -> str:
+        """Move the file `r` to the Trash while one of the files `kept` stays. Where it is now. Raises MoveError
+        when it isn't done, in words for the person who asked."""
+        as_known(self.c, r)
+        bad, why = damaged(self.c, *kept), ""
+        for k in kept:
+            no = self._why_not(r, k, bad)
+            if not no:
+                return organize.quarantine(self.c, r["id"])
+            why = why or no
+        raise organize.MoveError(why)
 
 
 def _hide(alias: str = "") -> str:
@@ -138,13 +166,14 @@ def resolve_duplicates(body: dict = Body(...)):
             raise HTTPException(409, "The bit-rot check found that the copy you're keeping may be damaged, so nothing was moved. Settle that under Status first")
         failed += [{"id": i, "error": "not a copy of the kept file"} for i in remove if i not in seen]
         remove = [i for i in remove if i in seen]
+        aside = Aside(c)
         for rid in remove:
             r = c.execute("SELECT id, path, hash, size, mtime FROM items WHERE id=%s", (rid,)).fetchone()
             if not r or r["hash"] != k["hash"]:
                 failed.append({"id": rid, "error": "not a copy of the kept file"})
                 continue
             try:
-                moved.append(set_aside(c, r, [k]))
+                moved.append(aside.move(r, [k]))
             except (organize.MoveError, OSError) as e:
                 failed.append({"id": rid, "error": str(e)})
     return {"moved": moved, "failed": failed}
@@ -198,14 +227,15 @@ def resolve_folder(body: dict = Body(...)):
         # out too: they all have the one checksum, whatever they're called and are for.
         hide = _hide("r.") + _hide("k.")
         goes: dict[int, tuple[Any, list[dict[str, Any]]]] = {}
-        for r in c.execute(f"""SELECT r.id, r.path, r.size, r.mtime, k.id AS k_id, k.path AS k_path, k.size AS k_size, k.mtime AS k_mtime FROM items r
+        for r in c.execute(f"""SELECT r.id, r.path, r.size, r.mtime, r.hash, k.id AS k_id, k.path AS k_path, k.size AS k_size, k.mtime AS k_mtime FROM items r
                                JOIN items k ON k.hash = r.hash AND k.size > 0 AND {PARENT.replace('path', 'k.path')} = %s
                                WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL AND r.size > 0{hide}
                                ORDER BY r.id""", (keep, rem)):
-            goes.setdefault(r["id"], (r, []))[1].append({x: r["k_" + x] for x in ("id", "path", "size", "mtime")})
+            goes.setdefault(r["id"], (r, []))[1].append({"hash": r["hash"], **{x: r["k_" + x] for x in ("id", "path", "size", "mtime")}})
+        aside = Aside(c)
         for r, kept in goes.values():
             try:
-                moved.append(set_aside(c, r, kept))
+                moved.append(aside.move(r, kept))
             except (organize.MoveError, OSError) as e:
                 failed.append({"id": r["id"], "error": str(e)})
     return {"moved": moved, "failed": failed}

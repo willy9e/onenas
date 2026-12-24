@@ -183,7 +183,7 @@ def similar(limit: int = Query(60, ge=1, le=500)):
 def keep(request: Request, body: dict = Body(...)):
     """{"keep": id, "remove": [ids]}: the others go to the Trash. One that can't be moved doesn't stop
     the rest: it's named in `failed`, with why."""
-    from .routes.duplicates import damaged, on_disk, set_aside
+    from .routes.duplicates import Aside, damaged, on_disk
     remove = [int(i) for i in (body.get("remove") or [])][:200]
     best = int(body.get("keep") or 0)
     if best in remove:
@@ -192,7 +192,7 @@ def keep(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         # The others go only while the one that stays is really there. A photo deleted from the share since
         # the last scan, or on a drive that's unplugged, is still in the list: then the others are all there is.
-        k = c.execute("SELECT id, path, size, mtime FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
+        k = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
         if not k or not accounts.in_scope(k["path"]):
             raise HTTPException(404, "The photo to keep isn't there any more")
         if not on_disk(k):
@@ -200,12 +200,13 @@ def keep(request: Request, body: dict = Body(...)):
         if damaged(c, k):
             raise HTTPException(409, "The bit-rot check found that the photo you're keeping may be damaged, so nothing was moved. Settle that under Status first")
         remove = accounts.seen(c, remove)
+        aside = Aside(c)
         for i in remove:
-            row = c.execute("SELECT id, path, size, mtime FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
+            row = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
             if not row or config.in_library(row["path"]):
                 continue
             try:
-                set_aside(c, row, [k])
+                aside.move(row, [k])
                 n += 1
             except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone
                 failed.append({"id": i, "error": getattr(e, "strerror", None) or str(e)})

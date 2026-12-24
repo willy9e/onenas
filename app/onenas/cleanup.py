@@ -143,7 +143,7 @@ def trash(request: Request, body: dict = Body(...)):
     """{"ids": [...]}: those files to the Trash. An old video, an installer or a leftover file goes as asked. One
     that's on the list because another like it stays goes only while one does, whatever was ticked with it: when all
     of them were, or the list is older than what's on the disk, one stays and is named in `errors`."""
-    from .routes.duplicates import as_known, as_listed, set_aside
+    from .routes.duplicates import Aside, as_known, as_listed
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
     ids = [int(i) for i in (body.get("ids") or [])][:5000]
@@ -154,6 +154,7 @@ def trash(request: Request, body: dict = Body(...)):
         alone = _alone(c, list(asked))
         extra = {r["id"] for r in _extra_copies(c, sorted({r["hash"] for r in asked.values() if r["hash"]}), damaged=True)}
         like, best = _like(c, list(asked.values()))
+        aside = Aside(c)
         going = set(asked)              # until one turns out to be the last of its kind
         # The one the plan would keep comes first: when all of its kind were ticked that one stays, and the rest can go
         for i, r in sorted(asked.items(), key=lambda x: (x[0] not in best, len(x[1]["path"]), x[0])):
@@ -162,7 +163,7 @@ def trash(request: Request, body: dict = Body(...)):
                 stay = [k for k in stay if k["hash"] == r["hash"]] or stay
             try:
                 if stay:
-                    set_aside(c, r, stay)
+                    aside.move(r, stay)
                 elif i in alone:
                     as_listed(r)
                     organize.quarantine(c, i)

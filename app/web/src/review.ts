@@ -1,5 +1,5 @@
 import { hasAddon } from "./addons";
-import type { Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
+import type { ActEl, Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
 import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast } from "./dom";
 import { thumbHTML } from "./items";
 import { renderNav } from "./router";
@@ -208,6 +208,13 @@ async function folderPairs() {
     <div class="fpairs">${d.pairs.slice(0, 12).map(row).join("")}</div><h3>Each set of copies</h3>`);
 }
 
+/** A button that sets copies aside. Files over 64 MB are compared from start to end before one goes, which can take
+ *  minutes: it says what it's doing meanwhile, and can't be pressed a second time. */
+export async function comparing<T>(el: ActEl, run: () => Promise<T>): Promise<T> {
+  const label = el.textContent; el.disabled = true; el.textContent = "Comparing and moving…";
+  try { return await run(); } finally { el.disabled = false; el.textContent = label; }
+}
+
 export async function resolveGroup(hash: string) {
   const g = need(S.dupes[hash], "That set of copies"); const keep = Number($<HTMLInputElement>(`input[name="k-${CSS.escape(hash)}"]:checked`).value);
   const res = await api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/resolve", { method: "POST", body: { keep_id: keep, remove_ids: g.files.map(f => f.id).filter(id => id !== keep) } });
@@ -271,8 +278,8 @@ export function ruleForm(r: Partial<Rule> = {}) {
 export const actions = {
   fpKeep: el => guard(async () => {
     if (!confirm(`Move the files in “${el.dataset.remove || "the top folder"}” that “${el.dataset.keep || "the top folder"}” also has to the Trash? Files only it has stay.`)) return;
-    const r = await api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/folders/resolve", { method: "POST", body: { keep: el.dataset.keep, remove: el.dataset.remove } });
-    toast(`Set aside ${r.moved.length} cop${r.moved.length === 1 ? "y" : "ies"}${r.failed.length ? `; ${r.failed.length} couldn't be moved` : ""}`); viewDupes();
+    const r = await comparing(el, () => api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/folders/resolve", { method: "POST", body: { keep: el.dataset.keep, remove: el.dataset.remove } }));
+    toast(`Set aside ${r.moved.length} cop${r.moved.length === 1 ? "y" : "ies"}${r.failed.length ? `; ${r.failed.length} couldn't be moved` : ""}`); if (el.isConnected) viewDupes();       // not over another page, opened meanwhile
   }),
   addExclude: el => { const t = $<HTMLInputElement>("#excl"), v = el.dataset.v ?? ""; const cur = t.value.split(",").map(x => x.trim()).filter(Boolean); if (!cur.includes(v)) cur.push(v); t.value = cur.join(", "); el.remove(); },
   rvAll: () => $$<HTMLInputElement>(".rvck").forEach(c => { c.checked = true; }),
@@ -357,12 +364,14 @@ export const actions = {
       viewReview();
     });
   },
-  dupResolve: el => guard(async () => { const r = await resolveGroup(el.dataset.hash ?? ""); toast(`Moved ${r.moved.length} file(s) to the Trash`); }),
-  dupAuto: async () => {
+  dupResolve: el => guard(async () => { const r = await comparing(el, () => resolveGroup(el.dataset.hash ?? "")); toast(`Moved ${r.moved.length} file(s) to the Trash`); }),
+  dupAuto: async el => {
     const hashes = $$(".dgroup").map(g => g.dataset.hash ?? ""); if (!hashes.length) return;
     if (!confirm(`Keep ${KEEP_LABEL[pref("dupes.keep")]} in ${hashes.length} sets and move the rest to the Trash?`)) return;
     let n = 0;
-    for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; const r = await resolveGroup(h).catch(() => null); if (r) n += r.moved.length; }
+    await comparing(el, async () => {
+      for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; const r = await resolveGroup(h).catch(() => null); if (r) n += r.moved.length; }
+    });
     toast(`Moved ${n} extra copies to the Trash`);
   },
   ruleEdit: el => ruleForm(el.dataset.id ? S.rules[el.dataset.id] : {}),

@@ -365,3 +365,56 @@ def test_of_copies_that_were_all_ticked_the_one_that_stays_is_a_good_one(cl):
     r = _clear(cl, *ids)
     assert r["trashed"] == 1 and _there(*rels) == rels[:2]
     assert [e.split(": ")[0] for e in r["errors"]] == rels[:2] and "bit-rot check" in r["errors"][0]
+
+
+# ---------------------------------------------------------------- big files, whose checksum is of three places in them
+@pytest.fixture()
+def small_is_big(monkeypatch):
+    """Over 64 MB a checksum is of the start, the middle and the end. Here that's from 1 KB up, in pieces of 64 bytes."""
+    from onenas import extract
+    monkeypatch.setattr(extract, "FULL_HASH_LIMIT", 1024)
+    monkeypatch.setattr(extract, "CHUNK", 64)
+
+
+CARD = bytes(range(256)) * 16                                                       # the image of a memory card, 4 KB of it
+LATER = CARD[:600] + b"the pictures of another week" + CARD[628:]                   # and one of the same card, made a week later
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_big_files_that_differ_between_the_samples_are_no_copies(cl, small_is_big, road):
+    _real_file(KEEP, CARD), _real_file(GOES, LATER)
+    assert len(CARD) == len(LATER) and _row(KEEP)["hash"] == _row(GOES)["hash"]       # all that OneNAS knows of them is the same
+    n, said = _aside(cl, road, KEEP, GOES)
+    assert _there(KEEP, GOES) == [KEEP, GOES] and _read(GOES) == LATER
+    assert n == 0 and "isn't the same all the way through" in said
+    # two that are the same from start to end: one goes
+    _real_file(GOES, CARD)
+    assert _aside(cl, road, KEEP, GOES) == (1, "") and _there(KEEP, GOES) == [KEEP] and _trashed() == [GOES]
+
+
+def test_each_big_copy_is_read_once_and_looked_at_again_after(cl, small_is_big, monkeypatch):
+    from onenas.routes import duplicates
+    rels = [f"T2/Films/{n}/film.mkv" for n in "abcd"]
+    ids = [_real_file(r, CARD) for r in rels]
+    read, real = [], duplicates.hashlib.file_digest
+
+    def digest(f, how):
+        read.append(os.path.relpath(f.name, _full("")))
+        return real(f, how)
+    monkeypatch.setattr(duplicates.hashlib, "file_digest", digest)
+    r = cl.post("/api/duplicates/resolve", json={"keep_id": ids[0], "remove_ids": ids[1:]}).json()
+    assert len(r["moved"]) == 3 and r["failed"] == [] and sorted(read) == rels          # not the kept one again for each
+
+    # reading a big file takes minutes: one that was saved again meanwhile isn't moved, nor is anything for one that was
+    for changes in ("b", "a"):
+        ids = [_real_file(f"T2/Films/{n}/film.mkv", CARD) for n in "ab"]
+
+        def meanwhile(f, how):
+            out = real(f, how)
+            if f.name == _full(f"T2/Films/{changes}/film.mkv"):
+                with open(f.name, "ab") as g:
+                    g.write(b"the end, cut again")
+            return out
+        monkeypatch.setattr(duplicates.hashlib, "file_digest", meanwhile)
+        r = cl.post("/api/duplicates/resolve", json={"keep_id": ids[0], "remove_ids": [ids[1]]}).json()
+        assert r["moved"] == [] and len(r["failed"]) == 1 and _there("T2/Films/a/film.mkv", "T2/Films/b/film.mkv") == ["T2/Films/a/film.mkv", "T2/Films/b/film.mkv"]
