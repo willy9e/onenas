@@ -454,6 +454,22 @@ final class SmartFeaturesTests: XCTestCase {
         XCTAssertEqual(SmartFeaturesView.ended(.pictures, state(error: "Couldn't download it: no network")), "Photo search and tags: the download didn't finish")
     }
 
+    /// The page can be out of sight for days with a download it saw begin, in a tab nobody went back
+    /// to. The web app can turn the feature off again meanwhile: that's no download that failed.
+    func testOneTurnedOffElsewhereIsNotADownloadThatFailed() {
+        // The model is on the NAS and nothing went wrong: it's off, and that's all there is to say
+        XCTAssertEqual(SmartFeaturesView.ended(.pictures, state(ready: true, bytes: Self.picturesBytes)), "Photo search and tags is off")
+        XCTAssertEqual(SmartFeaturesView.ended(.meaning, state(ready: true, error: "", left: 80)), "Search by meaning is off")
+        // Not all of the model is there, whether or not the NAS says why
+        XCTAssertEqual(SmartFeaturesView.ended(.meaning, state()), "Search by meaning: the download didn't finish")
+        XCTAssertEqual(SmartFeaturesView.ended(.pictures, state(on: true)), "Photo search and tags: the download didn't finish")
+        // All of it came and it couldn't be turned on: the NAS's words on the card call that a download too
+        XCTAssertEqual(SmartFeaturesView.ended(.meaning, state(ready: true, error: "Couldn't download it: the settings couldn't be saved")),
+                       "Search by meaning: the download didn't finish")
+        // A button that was tapped says the same as before: nothing when nothing is known to be wrong
+        XCTAssertNil(SmartFeaturesView.done(.meaning, on: true, state(ready: true)))
+    }
+
     func testTheWordsAreTheWebs() {
         XCTAssertEqual(SmartFeature.allCases.map(\.name), ["Search by meaning", "Photo search and tags"])
         XCTAssertEqual(SmartFeature.meaning.what, "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.")

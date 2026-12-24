@@ -330,9 +330,13 @@ struct SmartFeaturesView: View {
         return trouble(now) == nil ? nil : ended(feature, now)
     }
 
-    /// How a download that was watched from this page ended.
+    /// How a download that was watched from this page ended. The page may not have looked for days,
+    /// in a tab nobody went back to, and the web app can have turned it off again since: with the
+    /// model on the NAS and nothing gone wrong, the download did finish.
     nonisolated static func ended(_ feature: SmartFeature, _ now: SmartState) -> String {
-        now.works ? "\(feature.name) is on" : "\(feature.name): the download didn't finish"
+        if now.works { return "\(feature.name) is on" }
+        if now.ready, trouble(now) == nil { return "\(feature.name) is off" }
+        return "\(feature.name): the download didn't finish"
     }
 
     /// The web's note about the AI add-on, for a NAS that has it and for one that hasn't.
