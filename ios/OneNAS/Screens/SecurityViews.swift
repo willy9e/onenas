@@ -633,6 +633,7 @@ struct LinksView: View {
     @State private var links: Loaded<[SharedLink]> = .waiting
     @State private var problem: String?
     @State private var showsEnded = false
+    @State private var ending: SharedLink?
 
     var body: some View {
         LoadedView(state: links, retry: load, showsWayOut: false) { shares in
@@ -651,7 +652,7 @@ struct LinksView: View {
                             } accessory: {
                                 SendLink(url: link.url)
                             }
-                            .swipeActions { Button("Turn off", role: .destructive) { change { try await $0.endShare(link.id) } } }
+                            .swipeActions { Button("Turn off", role: .destructive) { ending = link } }
                         }
                     } footer: {
                         Text("Share a file from its page (Actions, then Share a link). Swipe a link to turn it off: it stops working right away.")
@@ -673,16 +674,30 @@ struct LinksView: View {
         }
         .navigationTitle("Share links")
         .navigationBarTitleDisplayMode(.inline)
+        // The web app asks first too: whoever has the link loses it at once.
+        .confirmationDialog("Turn off this link?", isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), titleVisibility: .visible) {
+            Button("Turn off", role: .destructive) {
+                guard let link = ending else { return }
+                change { try await $0.endShare(link.id) }
+            }
+        } message: {
+            Text(ending.map { "The link to \(Self.file($0)) stops working right away." } ?? "It stops working right away.")
+        }
         .problem($problem)
         .task { await load() }
     }
 
-    /// What a link shares: the file's or folder's own name, and the note beside it if it has one.
-    nonisolated static func name(_ link: SharedLink) -> String {
+    /// The file's or folder's own name, without the folders it's in.
+    nonisolated static func file(_ link: SharedLink) -> String {
         let last = link.path.split(separator: "/").last.map(String.init) ?? ""
-        let name = last.isEmpty ? (link.path.isEmpty ? "The main folder" : link.path) : last
-        guard let note = link.note, !note.isEmpty else { return name }
-        return "\(name) · \(note)"
+        return last.isEmpty ? (link.path.isEmpty ? "the main folder" : link.path) : last
+    }
+
+    /// What a link shares, as its row's name: the file or folder, and the note beside it if it has one.
+    nonisolated static func name(_ link: SharedLink) -> String {
+        let file = link.path.isEmpty ? "The main folder" : Self.file(link)
+        guard let note = link.note, !note.isEmpty else { return file }
+        return "\(file) · \(note)"
     }
 
     /// "opened 3 times · view only · by Ann · Documents/Lease.pdf", with how it ended in front once it has.
