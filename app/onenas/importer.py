@@ -46,6 +46,7 @@ EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google an
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
          re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
          re.compile(r"^(.*icloud[^/]* )\d+( [^/\d]+ \d+\.zip)$", re.I))                   # iCloud Photos Part 1 of 3.zip
+ICLOUD_DRIVE = ("icloud drive", "iclouddrive")      # the folder with somebody's own files in an iCloud export
 RECORD = re.compile(r"^(.+?)(\(\d+\))?\.json$", re.I)
 STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")      # a Live Photo's two halves (routes/common.py pairs them)
 
@@ -79,8 +80,22 @@ def _tar(full: str) -> tuple[list[Entry], Callable[[], None]]:
     return out, t.close
 
 
+def _archives(full: str) -> list[str]:
+    """The names of the exports' archives in a folder that was chosen for an import, by typing its path or
+    on the phone. They're imported along with it (start). They used to be taken for files of an unpacked
+    export and copied to Imports as they are, and the page said so many files were imported when nothing
+    in them was. In somebody's own iCloud Drive, though, an archive is a file of theirs."""
+    if os.path.basename(full).lower() in ICLOUD_DRIVE:
+        return []
+    try:
+        return sorted(n for n in os.listdir(full) if re.match(EXPORT, n.lower()) and os.path.isfile(os.path.join(full, n)))
+    except OSError:                     # not a folder, or one that can't be read
+        return []
+
+
 def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
     out = []
+    others = set(_archives(full))       # exports of their own, not files of this one
     # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
     # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
     top = re.sub(r"^(Takeout) \d+$", r"\1", os.path.basename(full), flags=re.I)
@@ -90,23 +105,12 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
     for dp, dirs, names in os.walk(full):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for n in names:
-            if dp == full and re.match(EXPORT, n.lower()):
-                continue                # an export of its own, and no file of this one: see _archives
+            if dp == full and n in others:
+                continue
             p = os.path.join(dp, n)
             st = os.stat(p)
             out.append(Entry(os.path.join(top, os.path.relpath(p, full)), st.st_size, st.st_mtime, opener(p)))
     return out, lambda: None
-
-
-def _archives(rel: str) -> list[str]:
-    """The exports' archives in a folder that was chosen for the import, by typing its path or on the phone.
-    They were taken for files of an unpacked export and copied to Imports as they are, and the page said
-    so many files were imported when nothing in them was."""
-    full = os.path.join(config.DATA_ROOT, rel)
-    try:
-        return sorted(f"{rel}/{n}" for n in os.listdir(full) if re.match(EXPORT, n.lower()) and os.path.isfile(os.path.join(full, n)))
-    except OSError:                     # not a folder, or one that can't be read
-        return []
 
 
 def _open(full: str):
@@ -150,7 +154,7 @@ def target(path: str, kind: str, when: float | None) -> str | None:
         return "/".join(["Imports", label, *rest])
     if kind == "icloud":
         low = [x.lower() for x in parts]
-        i = next((k for k, x in enumerate(low) if x in ("icloud drive", "iclouddrive")), None)
+        i = next((k for k, x in enumerate(low) if x in ICLOUD_DRIVE), None)
         if i is not None:
             return "/".join(["Imports", "iCloud Drive", *parts[i + 1:]])
         return "/".join(["Imports", "iCloud", *parts[1:]]) if len(parts) > 1 else f"Imports/iCloud/{name}"
@@ -392,7 +396,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 todo.sort(key=lambda x: _half(x[1], CLIP) and posixpath.splitext(x[0].path)[0] in live)
                 need = sum(e.size for e, _ in todo)
                 free = shutil.disk_usage(root).free
-                if need + (1 << 30) > free:
+                if todo and need + (1 << 30) > free:
                     raise RuntimeError(f"{src} needs {need / 1e9:.1f} GB unpacked and the NAS has {free / 1e9:.1f} GB free")
                 st["total"] += len(todo)
                 st["message"] = f"Importing {src}"
@@ -524,7 +528,7 @@ def start(request: Request, body: dict = Body(...)):
         full = os.path.join(config.DATA_ROOT, rel or "")
         if not rel or not (os.path.isdir(full) or (os.path.isfile(full) and ARCHIVE.search(rel))):
             raise HTTPException(400, f"Not an export OneNAS can read: {p}")
-        srcs += [*_archives(rel), rel]
+        srcs += [*(f"{rel}/{n}" for n in _archives(full)), rel]
     srcs = list(dict.fromkeys(srcs))      # one named twice would only be unpacked twice
     if not srcs:
         raise HTTPException(400, "Choose an export")

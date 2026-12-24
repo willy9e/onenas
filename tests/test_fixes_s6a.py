@@ -645,6 +645,27 @@ def test_the_folder_the_archives_are_in_can_be_chosen_too(imp):
     assert _tree(["Photos", "Imports"]) == want
     st = _run(c, [archives[1], "S6a/exports"])                                           # one of them named as well: nothing is there twice
     assert len(st["sources"]) == 3 and st["imported"] == 0 and _tree(["Photos", "Imports"]) == want, st
+    # somebody's own iCloud Drive, unpacked: an archive in it is one of their files, whatever it's called
+    os.makedirs(os.path.join(NAS, "S6a", "iCloud Drive"))
+    own = _pack("iCloud Drive/takeout-2019.zip", {"Takeout/Drive/a.txt": b"a"})
+    st = _run(c, ["S6a/iCloud Drive"])
+    assert st["sources"] == ["S6a/iCloud Drive"] and _tree(["Photos", "Imports"]) == sorted([*want, "Imports/iCloud Drive/takeout-2019.zip"]), st
+    with open(os.path.join(NAS, own), "rb") as a, open(os.path.join(NAS, "Imports/iCloud Drive/takeout-2019.zip"), "rb") as b:
+        assert a.read() == b.read()
+
+
+def test_a_folder_with_only_archives_needs_no_room_of_its_own(imp, monkeypatch):
+    """Once they're imported there's nothing left in it to import, and that fits on a full disk too."""
+    from collections import namedtuple
+    from onenas import importer
+    c, usage, free = imp, namedtuple("usage", "total used free"), [5 << 30, 1 << 20]
+    os.makedirs(os.path.join(NAS, "S6a", "exports"))
+    archive = _pack("exports/takeout-20261201T000000Z-001.zip", {"Takeout/Drive/a.txt": b"a"})
+    monkeypatch.setattr(importer.shutil, "disk_usage", lambda p: usage(10 << 30, 0, free.pop(0) if len(free) > 1 else free[0]))
+    st = _run(c, ["S6a/exports"])
+    assert (st["state"], st["imported"], st["sources"]) == ("done", 1, [archive, "S6a/exports"]), st
+    st = _run(c, [_pack("takeout-20261202T000000Z-001.zip", {"Takeout/Drive/b.txt": b"b"})])          # and what does need room is still refused
+    assert st["state"] == "failed" and "GB free" in st["message"], st
 
 
 def test_every_unpacked_part_is_offered_and_every_failure_counted(imp):
