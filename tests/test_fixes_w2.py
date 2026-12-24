@@ -125,3 +125,47 @@ def test_viewers_and_editors_can_open_the_add_on_pages_their_menu_shows():
     assert "navAll().filter(([r]) => mayOpen(r))" in web
     gate = next(line for line in web.splitlines() if 'location.hash = meRole() === "limited" ? "#/browse" : "#/home"' in line)
     assert "!mayOpen(route)" in gate and "ROLE_NAV" not in gate
+
+
+def _signin(name):
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def _people(cl):
+    """An account of each kind that isn't the owner's: one that looks, one that files, one kept to a folder."""
+    for name, role, folders in (("Vera", "viewer", ""), ("Ed", "editor", ""), ("Lim", "viewer", "Docs")):
+        assert cl.post("/api/accounts", json={"name": name, "role": role, "folders": folders, "password": OTHER}).status_code == 200
+    return {name: _signin(name) for name in ("Vera", "Ed", "Lim")}
+
+
+def test_everyone_gets_to_their_own_menu_and_the_options_for_everywhere(cl):
+    """Only the owner has Settings. Anyone else's gear led to a page with their password and passkeys alone, so
+    their menu (order, hidden pages, the phone's tabs, the start page) and text size couldn't be changed on the web."""
+    for name, who in _people(cl).items():          # the NAS has always let each of them
+        r = who.put("/api/prefs", json={"menu.order": ["browse", "search"], "menu.start": "browse", "ui.text": "large", "menu.merge_files": False})
+        assert r.status_code == 200, (name, r.text)
+        got = who.get("/api/prefs").json()["prefs"]
+        assert (got["menu.order"], got["menu.start"], got["ui.text"], got["menu.merge_files"]) == (["browse", "search"], "browse", "large", False), name
+        assert who.get("/api/settings").status_code == 403         # and still keeps Settings itself the owner's
+    # Their account page (the gear) now has the two
+    me = _part(_src("security.ts"), "export async function viewMe(", "\n}")
+    assert '<div id="ws-menu">${need(WZ["menu"])()}</div>' in me and 'need(WZ["uiopts"])()' in me and "wireDrag();" in me
+    assert "me.owner ?" in me                                      # the owner's are in Settings, as before
+    # The menu form lists what the account can open, and leaves out what means nothing to it
+    form = _src("menu-settings.ts")
+    assert "const pages = () => S.prefTarget ? navAll() : navAll().filter(n => mayOpen(n[0]));" in form
+    assert form.count("all = pages()") == 2 and "all = navAll()" not in form       # the list of items, and every choice made from it
+    for k, gate in (('"menu.badge_review"', 'has("review")'), ('"menu.badge_due"', 'has("deadlines")'), ('"menu.foot"', "!own"), ('"menu.saved"', 'meRole() !== "limited"')):
+        line = next(x for x in form.splitlines() if f"F({{ k: {k}," in x)
+        assert gate in line, (k, line)
+    # A tick box says yes or no. It said "on", which the NAS refuses, so the pages that share a menu item couldn't be changed
+    assert cl.put("/api/prefs", json={"menu.merge_files": "on"}).status_code == 400
+    assert 'if (el.type === "checkbox") return el.checked;' in _part(_src("prefs.ts"), "function valueOf(", "\n}")
+    # Each page's Options box sent them to Settings → Pages, which only the owner can open
+    box = _part(_src("prefs.ts"), "  pageOpts: el => {", "\n  },")
+    assert 'href="#/settings/pages"' in box and 'href="#/me"' in box and "S.cfg.me.owner" in box

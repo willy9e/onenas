@@ -5,7 +5,7 @@ import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
 import { $, $$, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { GROUPS, MERGES, groupOf, navAll } from "./router";
+import { GROUPS, MERGES, groupOf, mayOpen, meRole, navAll } from "./router";
 import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
 import { S } from "./state";
 
@@ -30,9 +30,13 @@ function whoBar() {
     ${t ? `<span class="small muted">You're changing ${esc(t.name)}'s menu and options. They can change them too, except what you lock.</span>` : ""}</div>`;
 }
 
+/** The pages the form is about: every one for the owner (at their own menu or at another account's), and for
+ *  anyone else the ones their account can open */
+const pages = () => S.prefTarget ? navAll() : navAll().filter(n => mayOpen(n[0]));
+
 /** The order the items are in now (the account being edited's) */
 function rows() {
-  const order = cur("menu.order"), all = navAll();
+  const order = cur("menu.order"), all = pages();
   const pos = (r: string) => { const i = order.indexOf(r); return i < 0 ? 1000 : i; };
   return all.map((it, i) => [it, i] as const).sort((a, b) => pos(a[0][0]) - pos(b[0][0]) || a[1] - b[1]).map(x => x[0]);
 }
@@ -43,7 +47,12 @@ export function menuHTML() {
   const groups = cur("menu.groups"), gof = cur("menu.group_of");
   const merged = new Map<string, string>();
   for (const [k, label, , members] of MERGES) if (cur(k)) members.slice(1).forEach(m => merged.set(m, label));
-  const all = navAll();
+  const all = pages(), has = (r: string) => all.some(a => a[0] === r);
+  // Someone who isn't the owner, at their own menu: what means nothing to their account is left out
+  const own = !t && meRole() !== "owner";
+  const sets = MERGES.map(([k, label, , members]) => [k, label, own ? members.filter(has) : members] as const).filter(m => m[2].length > 1);
+  // the start page that's saved stays a choice, so the box shows it and any other can be picked
+  const start = cur("menu.start"), starts = navAll().filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0]) && (has(a[0]) || a[0] === start));
   const routeOpts = all.map(([r, l]) => `<option value="${r}">${esc(l)}</option>`).join("");
   const sel = (k: string, v: string) => `<select data-menutab="${k}" aria-label="Tab ${Number(k) + 1}">${routeOpts.replace(`value="${v}"`, `value="${v}" selected`)}</select>`;
   const F = (f: Field) => fieldHTML(f);
@@ -62,17 +71,17 @@ export function menuHTML() {
     <h3>Groups and merged pages</h3>
     ${F({ k: "menu.groups", label: "Headings", opts: yes("Group the menu under headings (Main, Library, Organize, System, Add-ons); click one to fold it", "One plain list") })}
     ${F({ k: "addons.group", label: "Add-ons' pages", opts: yes("Together at the end, under “Add-ons”", "Mixed in with the rest") })}
-    <div class="field"><label>Pages that share one menu item, as tabs at the top</label><div class="chips">${MERGES.map(([k, label, , members]) =>
-      `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? (m === "cleanup" ? "Free up space" : m))).join(" + ")}</label>`).join("")}</div></div>
+    ${sets.length ? `<div class="field"><label>Pages that share one menu item, as tabs at the top</label><div class="chips">${sets.map(([k, label, members]) =>
+      `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? (m === "cleanup" ? "Free up space" : m))).join(" + ")}</label>`).join("")}</div></div>` : ""}
     <h3>Start page, phone and badges</h3>
-    ${F({ k: "menu.start", label: "Open OneNAS on", opts: all.filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0])).map(a => [a[0], a[1]]) })}
+    ${F({ k: "menu.start", label: "Open OneNAS on", opts: starts.map(a => [a[0], a[1]]) })}
     <div class="field"><label>The phone's tab bar (4 tabs, then More)</label><div class="row wrap">${cur("menu.tabs").map((v, i) => sel(String(i), v)).join("")}</div></div>
-    ${F({ k: "menu.badge_review", label: "Review's count", opts: yes("Show it", "Hide it") })}
-    ${F({ k: "menu.badge_review_min", label: "Only show Review's count from", unit: "waiting (0: always)" })}
-    ${F({ k: "menu.badge_due", label: "Coming up's count", opts: [["month", "Due in the next 30 days"], ["week", "Due in the next 7 days"], ["overdue", "Overdue only"], ["off", "No count"]] })}
+    ${!own || has("review") ? F({ k: "menu.badge_review", label: "Review's count", opts: yes("Show it", "Hide it") }) : ""}
+    ${!own || has("review") ? F({ k: "menu.badge_review_min", label: "Only show Review's count from", unit: "waiting (0: always)" }) : ""}
+    ${!own || has("deadlines") ? F({ k: "menu.badge_due", label: "Coming up's count", opts: [["month", "Due in the next 30 days"], ["week", "Due in the next 7 days"], ["overdue", "Overdue only"], ["off", "No count"]] }) : ""}
     <h3>Sidebar</h3>
-    ${F({ k: "menu.saved", label: "Saved searches", opts: [["show", "Under the menu"], ["top", "Above the menu"], ["hide", "Hidden"]] })}
-    ${F({ k: "menu.foot", label: "Storage and backup card at the bottom", opts: yes("Show it", "Just what's running and the status line") })}
+    ${!own || meRole() !== "limited" ? F({ k: "menu.saved", label: "Saved searches", opts: [["show", "Under the menu"], ["top", "Above the menu"], ["hide", "Hidden"]] }) : ""}
+    ${!own ? F({ k: "menu.foot", label: "Storage and backup card at the bottom", opts: yes("Show it", "Just what's running and the status line") }) : ""}
     ${F({ k: "menu.compact", label: "Sidebar width", opts: yes("Icons only (names when you point at one)", "Icons and names") })}`;
 }
 

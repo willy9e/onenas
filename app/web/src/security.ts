@@ -4,7 +4,8 @@ import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, 
 import { b64u, unb64u } from "./b64";
 import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
-import { V, WZ, viewSettings, wzCollect } from "./settings";
+import { SET_SUB, STEP_LABEL, V, WZ, viewSettings, wzCollect } from "./settings";
+import { wireDrag } from "./menu-settings";
 import { signedOut } from "./signed-out";
 import { S, view } from "./state";
 import { saveDrivesIfChanged } from "./storage";
@@ -69,6 +70,10 @@ export async function viewMe() {
   const me = await api<Me>("/api/me");
   S.pk = await api<PasskeyState>("/api/passkeys").catch(() => undefined);
   const what = me.owner ? "the owner" : me.folders.length ? `${(ROLE_LABEL[me.role] ?? me.role).toLowerCase()}, in ${me.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : (ROLE_LABEL[me.role] ?? me.role).toLowerCase();
+  // Settings is the owner's. Anyone else finds their own menu and the options for every page here, as Settings has them.
+  S.prefTarget = null;
+  const mine = (p: string, inner: string) => `<section class="card" style="padding:18px;margin-bottom:16px"><h3 class="wsech">${STEP_LABEL[p]}</h3><p class="muted small wsecsub">${SET_SUB[p]}</p>${inner}</section>`;
+  const own = me.owner ? "" : mine("menu", `<div id="ws-menu">${need(WZ["menu"])()}</div>`) + mine("uiopts", need(WZ["uiopts"])());
   view().innerHTML = `<div style="max-width:640px"><h2>${esc(me.name)}</h2><p class="muted">Your account on this OneNAS: ${what}.</p>
     <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Password</h3>
       <div class="field"><label>Current password</label><input id="mp0" type="password" autocomplete="current-password"></div>
@@ -76,7 +81,8 @@ export async function viewMe() {
         <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div></div>
       <button class="primary sm" data-act="myPw">Change password</button></section>
     <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Passkeys</h3>${passkeysHTML()}</section>
-    <button data-act="signOut">Sign out</button></div>`;
+    ${own}<button data-act="signOut">Sign out</button></div>`;
+  wireDrag();
 }
 
 /** A new or used passkey, as JSON the server can check (a registration or a sign-in, whichever the browser made) */

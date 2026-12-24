@@ -245,6 +245,7 @@ function valueOf(el: HTMLInputElement): unknown {
     return $$<HTMLInputElement>(`input[data-pref="${k}"][data-listv]`, el.closest(".prefsec") ?? document).filter(c => c.checked).map(c => c.dataset.listv ?? "");
   }
   if (el.dataset.list === "lines") return el.value.split("\n").map(x => x.trim()).filter(Boolean);
+  if (el.type === "checkbox") return el.checked;        // a tick box on its own is a yes or a no (its value is always "on")
   if (el.dataset.num) return Number(el.value);
   if (el.value === "true" || el.value === "false") return el.value === "true";
   return el.value;
@@ -276,7 +277,8 @@ export const actions: Actions = {
     pop.className = "optpop card";
     const label = SECTIONS.find(s => s[0] === sec)?.[1] ?? "";
     pop.innerHTML = `<div class="row"><b class="grow">${esc(label)} options</b><button class="x" data-act="pageOptsClose" aria-label="Close">${icon("x")}</button></div>${sectionHTML(sec)}
-      <div class="small muted" style="margin-top:8px">Every page's options are also in <a href="#/settings/pages">Settings → Pages</a>.</div>`;
+      <div class="small muted" style="margin-top:8px">${!S.cfg.me || S.cfg.me.owner ? `Every page's options are also in <a href="#/settings/pages" data-act="pageOptsClose">Settings → Pages</a>.`
+        : `Your menu and the options for everywhere are in <a href="#/me" data-act="pageOptsClose">Your account</a>.`}</div>`;
     document.body.appendChild(pop);
     const r = el.getBoundingClientRect();
     pop.style.top = `${Math.min(r.bottom + window.scrollY + 6, window.scrollY + innerHeight - 80)}px`;
