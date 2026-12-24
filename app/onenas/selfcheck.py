@@ -229,7 +229,7 @@ def off_site() -> Result:
             offsite._rclone(["copy", d, "safe:", "--include", name], timeout=120)
             got = offsite._rclone(["cat", f"safe:{name}"], timeout=120)
             offsite._rclone(["deletefile", f"safe:{name}"], timeout=120)
-    except RuntimeError as e:
+    except (RuntimeError, offsite.Slow) as e:
         return fail(f"Couldn't use it: {str(e)[:200]}", "Check the address, keys and passphrase.", "#/settings/offsite")
     if "OneNAS off-site test" not in got:
         return fail("Wrote a test file there but couldn't read it back.", "Check the passphrase hasn't changed.", "#/settings/offsite")

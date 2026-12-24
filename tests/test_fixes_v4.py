@@ -1,0 +1,61 @@
+"""Fixes to the off-site copies and the settings file: what's said when the storage doesn't answer, when a
+copy can't start, was cut short or found nothing to copy, and how putting a folder back went. Nothing here
+runs rclone or reaches a network: a stand-in answers in its place."""
+import os
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import client, reset_db
+
+NAS = "/tmp/nas2"
+DUMP = "onenas-2026-12-20_0300.dump"
+
+
+@pytest.fixture()
+def cl(monkeypatch, tmp_path):
+    """The owner, signed in, on a NAS with a place to send copies to (made up), one backup (DUMP) and a folder
+    chosen to be copied there too (V4/Docs, with one file)."""
+    from onenas import config, offsite
+    reset_db()
+    for k in ("OFFSITE_KIND", "OFFSITE_BUCKET", "OFFSITE_KEY_ID", "OFFSITE_SECRET", "OFFSITE_PASSPHRASE", "FILES_OFFSITE"):
+        monkeypatch.setattr(config, k, getattr(config, k))       # put back after the test
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    (backups / DUMP).write_bytes(b"PGDMP all of it")
+    monkeypatch.setattr(offsite, "BACKUP_DIR", str(backups))
+    mine = [f"{NAS}/{d}" for d in ("V4", "_restored")]
+    for d in mine:
+        shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(f"{NAS}/V4/Docs")
+    with open(f"{NAS}/V4/Docs/a.txt", "w") as f:
+        f.write("a")
+    c = client(addons=())
+    assert c.put("/api/settings", json={"offsite_kind": "s3", "offsite_bucket": "b", "offsite_key_id": "K", "offsite_secret": "S",
+                                        "offsite_passphrase": "a long passphrase", "files_offsite": "V4/Docs"}).status_code == 200
+    yield c
+    for d in mine:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- a storage that doesn't answer
+def test_a_storage_that_doesnt_answer_is_said_to_be_silent(cl, monkeypatch):
+    from onenas import db, offsite, offsite_files
+
+    def silent(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw["timeout"])
+    monkeypatch.setattr(offsite, "_env", dict)          # rclone writes the passwords its own way for it: nothing to do with the storage
+    monkeypatch.setattr(offsite, "subprocess", SimpleNamespace(run=silent, TimeoutExpired=subprocess.TimeoutExpired))
+    r = cl.post("/api/offsite/test")
+    assert r.status_code == 400 and r.json()["detail"] == "The storage didn't answer in 2 minutes, so OneNAS stopped waiting"
+    r = cl.get("/api/offsite/files/versions")            # not "no earlier nights are kept": nobody knows
+    assert r.status_code == 400 and "didn't answer in 10 minutes" in r.json()["detail"]
+    row = cl.post("/api/selfcheck/offsite").json()
+    assert row["state"] == "fail" and row["said"].startswith("Couldn't use it: The storage didn't answer in 2 minutes")
+    # the same on the page after a copy that went on too long, in place of Python's words and rclone's command
+    with db.connect() as c:
+        assert offsite.send(c) is False and offsite_files.run(c, force=True) is False
+        said = [offsite.status(c)["message"], offsite_files.status(c)["message"]]
+    assert said == ["It took longer than 6 hours, so OneNAS stopped it", "It took longer than 24 hours, so OneNAS stopped it"]

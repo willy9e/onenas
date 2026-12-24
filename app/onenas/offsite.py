@@ -76,14 +76,30 @@ def _env():
     return e
 
 
+class Slow(Exception):
+    """The storage took longer than it was given. On purpose no RuntimeError, which is what the storage said:
+    where that may be passed over (an old copy it won't delete), not hearing from it mustn't be."""
+
+
 def _rclone(args, timeout=3600):
     env = {**os.environ, **_env()}
-    r = subprocess.run(["rclone", *args, "--retries", "3", "--low-level-retries", "5", "--stats", "0"],
-                       capture_output=True, text=True, timeout=timeout, env=env)
+    try:
+        r = subprocess.run(["rclone", *args, "--retries", "3", "--low-level-retries", "5", "--stats", "0"],
+                           capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise Slow(_too_long(timeout)) from None
     if r.returncode:
         msg = (r.stderr or r.stdout).strip().splitlines()
         raise RuntimeError(_plain(msg[-1] if msg else "rclone failed"))
     return r.stdout
+
+
+def _too_long(seconds):
+    """What to say when the time was up: minutes are for a question, hours are for copying."""
+    if seconds < 3600:
+        return f"The storage didn't answer in {seconds // 60} minutes, so OneNAS stopped waiting"
+    h = seconds // 3600
+    return f"It took longer than {h} hour{'s' if h != 1 else ''}, so OneNAS stopped it"
 
 
 def _plain(m):
@@ -226,7 +242,7 @@ def test(request: Request):
             _rclone(["copy", d, "safe:", "--include", name], timeout=120)
             got = _rclone(["cat", f"safe:{name}"], timeout=120)
             _rclone(["deletefile", f"safe:{name}"], timeout=120)
-        except RuntimeError as e:
+        except (RuntimeError, Slow) as e:
             raise HTTPException(400, str(e))
     if "OneNAS off-site test" not in got:
         raise HTTPException(400, "Wrote a test file but couldn't read it back")

@@ -177,7 +177,10 @@ def get_files():
 def list_versions():
     if not configured():
         raise HTTPException(400, "Off-site copies of your files aren't set up")
-    return {"nights": versions()}
+    try:
+        return {"nights": versions()}
+    except offsite.Slow as e:
+        raise HTTPException(400, str(e))
 
 
 @router.post("/api/offsite/files/run")
