@@ -10,8 +10,7 @@ struct LibraryOneView: View {
     @State private var one: Loaded<LibOne> = .waiting
     /// The marks inside an audiobook that's one long file.
     @State private var chapters: [PlayChapter] = []
-    @State private var playing: Playable?
-    @State private var resume = 0.0
+    @State private var showing: Showing?
     @State private var reading: LibFile?
     @State private var pushed: Item?
     /// Seasons opened or closed by hand. The rest are open when they hold the next episode.
@@ -20,6 +19,24 @@ struct LibraryOneView: View {
     /// The name at the top of the page has scrolled under the bar, which then says it instead.
     @State private var nameInBar = false
     @State private var problem: String?
+    /// A film has closed and the NAS hasn't been heard since: it knows better than this page where
+    /// that was left.
+    @State private var behind = false
+    /// A tap to start is waiting to hear where that is.
+    @State private var asking = false
+    /// Goes up when something happens that changes what the NAS would say. An answer that was asked
+    /// for before that is old news, and isn't shown over what the page knows by now.
+    @State private var news = 0
+
+    /// A film or an episode to play, and where to begin, in seconds. The player is handed the two as
+    /// one: a start kept in a state of its own, which nothing on this page reads, still said nought
+    /// when the player was made. So the film began at 0:00, and that was then kept as its place.
+    private struct Showing: Identifiable {
+        var what: Playable
+        var at: Double
+
+        var id: String { what.id }
+    }
 
     var body: some View {
         LoadedView(state: one, retry: load) { one in
@@ -51,19 +68,21 @@ struct LibraryOneView: View {
                     .accessibilityHidden(true)
             }
         }
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { what in
-            VideoScreen(what: what, startAt: resume, remembers: true, queue: queue(for: what))
+        .fullScreenCover(item: $showing, onDismiss: watched) { it in
+            VideoScreen(what: it.what, startAt: it.at, remembers: true, queue: queue(for: it.what))
         }
-        .fullScreenCover(item: $reading, onDismiss: { Task { await load() } }) { file in
+        .fullScreenCover(item: $reading) { file in
             if file.type == "epub" {
-                EpubReader(file: file, title: one.value?.title?.nilIfEmpty ?? file.title, appIsDark: scheme == .dark)
+                EpubReader(file: file, title: one.value?.title?.nilIfEmpty ?? file.title, appIsDark: scheme == .dark) { left(file, at: $0, kept: $1) }
             } else {
-                PageReader(file: file)
+                PageReader(file: file) { left(file, at: $0, kept: $1) }
             }
         }
-        .navigationDestination(item: $pushed) { ItemView(item: $0) }
+        .opens($pushed) { Route.item($0) }
         .problem($problem)
         .task { await load() }
+        // The player has told the NAS how far a book has got
+        .onChange(of: MusicPlayer.shared.heard) { if ref.tab == "audiobooks" { Task { await load() } } }
     }
 
     /// What the player goes on to after `what`: the show's other episodes, as this page has them.
@@ -82,7 +101,7 @@ struct LibraryOneView: View {
         let width: CGFloat = 116
         return VStack(alignment: .leading, spacing: 16) {
             layout {
-                RemoteImage(url: session.client?.libraryCoverURL(one.cover)) { CoverBlank(icon: Self.icon(for: ref.tab)) }
+                RemoteImage(url: session.client?.libraryCoverURL(one.cover), oneAtATime: ref.tab == "books") { CoverBlank(icon: Self.icon(for: ref.tab)) }
                     .frame(width: width, height: ref.tab == "audiobooks" ? width : width * 1.5)
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
@@ -122,12 +141,15 @@ struct LibraryOneView: View {
     @ViewBuilder private func actions(_ one: LibOne) -> some View {
         if let next = Self.next(in: one) {
             let all = one.files.allSatisfy(\.done)
+            // Whether it's read here, or opens on its file's page
+            let read = ref.tab != "books" || Self.reads(next, limited: session.config?.me.isLimited == true)
             VStack(alignment: .leading, spacing: 10) {
-                Button { open(next, in: one) } label: {
-                    Label(Self.verb(for: next, in: one, tab: ref.tab), systemImage: ref.tab == "books" ? "book.fill" : "play.fill")
+                Button { start(next, in: one) } label: {
+                    Label(read ? Self.verb(for: next, in: one, tab: ref.tab) : "Open", systemImage: ref.tab == "books" ? "book.fill" : "play.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.primary)
+                .disabled(asking)
                 Flow(spacing: 8, lineSpacing: 8) {
                     if let first = Self.restart(in: one, tab: ref.tab) {
                         Button("From the start") { open(first, in: one, at: 0) }
@@ -137,7 +159,7 @@ struct LibraryOneView: View {
                     }
                     // A show's files are its episodes, each with its own; a book that opens on its
                     // file's page has the big button for that
-                    if ref.tab != "shows", ref.tab != "books" || Reading.reads(next) {
+                    if ref.tab != "shows", read {
                         Button { pushed = next.item } label: { Label("Details", systemImage: "info.circle") }
                     }
                 }
@@ -158,9 +180,15 @@ struct LibraryOneView: View {
                     .lineLimit(long && !wholeStory ? 4 : nil)
                     .fixedSize(horizontal: false, vertical: true)
                 if long {
-                    Button(wholeStory ? "Less" : "More") { withAnimation(.snappy) { wholeStory.toggle() } }
-                        .font(.subheadline.weight(.medium))
-                        .frame(minHeight: 30)
+                    Button { withAnimation(.snappy) { wholeStory.toggle() } } label: {
+                        // Easier to hit than it looks: the gaps above and below it take the tap too
+                        Text(wholeStory ? "Less" : "More")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 30, alignment: .leading)
+                            .padding(.vertical, 7)
+                            .contentShape(Rectangle())
+                    }
+                    .padding(.vertical, -7)
                 }
             }
         }
@@ -200,7 +228,7 @@ struct LibraryOneView: View {
                 rowsCard("Versions", note: one.files.count.formatted()) {
                     ForEach(Array(one.files.enumerated()), id: \.element.id) { n, file in
                         if n > 0 { CardDivider() }
-                        Button { open(file, in: one) } label: {
+                        Button { start(file, in: one) } label: {
                             LineRow(lead: nil, title: file.resolution?.nilIfEmpty ?? file.name, note: Words.size(file.size) ?? "", done: file.done)
                         }
                     }
@@ -253,7 +281,7 @@ struct LibraryOneView: View {
                 .buttonStyle(.plain)
                 .accessibilityValue(open ? "Open" : "Closed")
                 Menu {
-                    Button(left > 0 ? "Mark season as watched" : "Mark season as not watched", systemImage: left > 0 ? "checkmark" : "arrow.uturn.backward") {
+                    Button(left > 0 ? "Mark as watched" : "Mark as not watched", systemImage: left > 0 ? "checkmark.circle" : "arrow.uturn.backward") {
                         mark(season.files.map(\.id), done: left > 0)
                     }
                 } label: {
@@ -268,7 +296,7 @@ struct LibraryOneView: View {
             if open {
                 ForEach(season.files) { file in
                     CardDivider(inset: 16)
-                    EpisodeRow(file: file, play: { self.open(file, in: one) }, mark: { mark([file.id], done: !file.done) }, details: { pushed = file.item })
+                    EpisodeRow(file: file, play: { start(file, in: one) }, mark: { mark([file.id], done: !file.done) }, details: { pushed = file.item })
                 }
             }
         }
@@ -383,6 +411,17 @@ struct LibraryOneView: View {
         }
     }
 
+    /// The title with a book of it read to a new place, as the NAS keeps one: a hair from the end
+    /// it's finished, and a finished book has no place to go back to.
+    nonisolated static func read(_ id: Int, to place: Bookmark.Place, in one: LibOne) -> LibOne {
+        guard let n = one.files.firstIndex(where: { $0.id == id }) else { return one }
+        var one = one
+        one.files[n].done = place.share >= 0.995
+        one.files[n].position = one.files[n].done ? 0 : place.share
+        one.files[n].place = place.words
+        return one
+    }
+
     // MARK: - Doing it
 
     /// `at` is where to begin, in seconds; nil picks up where this person stopped.
@@ -391,8 +430,7 @@ struct LibraryOneView: View {
         let from = start ?? (file.done ? 0 : file.position)
         switch ref.tab {
         case "movies", "shows":
-            resume = from
-            playing = .file(file.item)
+            showing = Showing(what: .file(file.item), at: from)
         case "audiobooks":
             let music = MusicPlayer.shared
             // The part that's on carries on from where it is, which this page may not have heard yet
@@ -424,12 +462,59 @@ struct LibraryOneView: View {
     private func mark(_ ids: [Int], done: Bool) {
         Task {
             problem = await session.attempt { try await $0.markSeen(ids, done: done) }
+            news += 1
             await load()
         }
     }
 
+    /// Starts something from where it was left. Just after a film has closed this page may still
+    /// hold the place from before, and a film started there is soon kept there: a tap then waits
+    /// for the NAS to say where it really is.
+    private func start(_ file: LibFile, in one: LibOne) {
+        guard behind else { return open(file, in: one) }
+        guard !asking else { return }
+        asking = true
+        Task {
+            problem = await session.attempt { c in
+                guard await session.isBack() else { throw APIError.unreachable("Your OneNAS isn't answering.") }
+                self.one = .here(try await ask(c))
+            }
+            asking = false
+            guard !behind, let now = self.one.value, let file = now.files.first(where: { $0.id == file.id }) else { return }
+            open(file, in: now)
+        }
+    }
+
+    /// A film has closed, and where it stopped is on its way to the NAS.
+    private func watched() {
+        news += 1
+        behind = true
+        Task { await load() }
+    }
+
+    /// A book has closed at a place. The page has it from the reader, at once: a tap before the NAS
+    /// has answered would open the book where it was before, and that would then be kept.
+    private func left(_ file: LibFile, at place: Bookmark.Place, kept: Bool) {
+        news += 1
+        if let now = one.value { one = .here(Self.read(file.id, to: place, in: now)) }
+        // A NAS that hasn't heard of the place yet could only say the old one
+        if kept { Task { await load() } }
+    }
+
+    /// What the NAS knows about this title now.
+    private func ask(_ c: OneNASClient) async throws -> LibOne {
+        let asked = news
+        // The film's own word of where it stopped goes first, as in the web app
+        if behind { try await Task.sleep(for: .milliseconds(250)) }
+        let got = try await c.libraryOne(ref.tab, id: ref.id)
+        try Task.checkCancellation()
+        guard asked == news else { throw CancellationError() }
+        behind = false
+        return got
+    }
+
     private func load() async {
-        await session.load($one) { try await $0.libraryOne(ref.tab, id: ref.id) }
+        await session.load($one) { try await ask($0) }
         // One long file has its chapters inside it: what the NAS knows about playing it lists them
         if ref.tab == "audiobooks", chapters.isEmpty, let files = one.value?.files, files.count == 1, let c = session.client {
             chapters = (try? await c.playInfo(files[0].id))?.chapters ?? []
@@ -445,15 +530,19 @@ extension LibFile {
 /// An episode in its season: a frame from it, its number and name, what happens, and whether it's been watched.
 private struct EpisodeRow: View {
     @Environment(Session.self) private var session
+    @Environment(\.dynamicTypeSize) private var typeSize
     var file: LibFile
     var play: () -> Void
     var mark: () -> Void
     var details: () -> Void
 
     var body: some View {
+        // Big type gets the still above the words, as the cover at the top of the page is then
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                                                  : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         HStack(alignment: .top, spacing: 4) {
             Button(action: play) {
-                HStack(alignment: .top, spacing: 12) {
+                layout {
                     still
                     VStack(alignment: .leading, spacing: 3) {
                         Text(name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
@@ -464,6 +553,8 @@ private struct EpisodeRow: View {
                             Text(text).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3).padding(.top, 1)
                         }
                     }
+                    // Under the still they'd share the row's height with it, and lose lines to it
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
@@ -485,7 +576,7 @@ private struct EpisodeRow: View {
         .padding(.vertical, 12)
         .contextMenu {
             Button("Play", systemImage: "play", action: play)
-            Button(file.done ? "Mark as not watched" : "Mark as watched", systemImage: file.done ? "arrow.uturn.backward" : "checkmark", action: mark)
+            Button(file.done ? "Mark as not watched" : "Mark as watched", systemImage: file.done ? "arrow.uturn.backward" : "checkmark.circle", action: mark)
             Button("Details", systemImage: "info.circle", action: details)
         }
     }

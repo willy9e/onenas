@@ -23,6 +23,11 @@ struct EpubMark: Codable, Sendable, Hashable {
 /// A PDF's pages, each with the size it shows at.
 struct PdfPages: Decodable, Sendable {
     var pages: [[Double]]
+
+    /// The same as sizes; nil for a page that has none.
+    var sizes: [CGSize?] {
+        pages.map { $0.count == 2 && $0[0] > 0 && $0[1] > 0 ? CGSize(width: $0[0], height: $0[1]) : nil }
+    }
 }
 
 extension OneNASClient {

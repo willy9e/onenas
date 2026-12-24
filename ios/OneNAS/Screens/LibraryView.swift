@@ -4,6 +4,10 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(Session.self) private var session
     @State private var library: Loaded<Shelves> = .waiting
+    /// Bigger type gets wider covers, as on a shelf's own page: under a narrow one a name is cut to
+    /// a few letters.
+    @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
+    @ScaledMetric(relativeTo: .subheadline) private var albumWidth: CGFloat = 120
 
     struct Shelves {
         var library: Library
@@ -26,7 +30,7 @@ struct LibraryView: View {
                             TitledCard(title: tab.1, note: count.formatted(), to: LibTab(tab: tab.0, title: tab.1)) {
                                 Strip(bleed: 16) {
                                     ForEach(lib.recent[tab.0] ?? []) { card in
-                                        NavigationLink(value: LibRef(tab: tab.0, id: card.id, title: card.title ?? "")) { LibPoster(card: card, width: 104) }
+                                        NavigationLink(value: LibRef(tab: tab.0, id: card.id, title: card.title ?? "")) { LibPoster(card: card, width: min(coverWidth, LibPoster.widest)) }
                                             .buttonStyle(.plain)
                                     }
                                 }
@@ -38,7 +42,7 @@ struct LibraryView: View {
                         TitledCard(title: "Music", to: Page.music.route) {
                             Strip(bleed: 16) {
                                 ForEach(shelves.albums, id: \.self) { album in
-                                    NavigationLink(value: album) { AlbumCard(album: album).frame(width: 120) }
+                                    NavigationLink(value: album) { AlbumCard(album: album).frame(width: min(albumWidth, LibPoster.widest)) }
                                         .buttonStyle(.plain)
                                 }
                             }
@@ -143,12 +147,17 @@ struct LibPoster: View {
     /// Nil fills the width it's given (a grid's cell).
     var width: CGFloat?
 
+    /// As wide as big type makes a cover on a strip: some of the next one still shows beside it, so
+    /// the strip is seen to go on.
+    static let widest: CGFloat = 220
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             Color.clear
                 .aspectRatio(card.isSquare ? 1 : 2 / 3, contentMode: .fit)
-                .overlay { RemoteImage(url: session.client?.libraryCoverURL(card.cover)) { CoverBlank(icon: card.icon) } }
+                // A PDF's cover is its first page, which the NAS draws when it has no picture of it yet
+                .overlay { RemoteImage(url: session.client?.libraryCoverURL(card.cover), oneAtATime: card.kind == "book") { CoverBlank(icon: card.icon) } }
                 .frame(width: width)
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
@@ -247,16 +256,19 @@ extension LibGoing {
 /// A film, episode or book that was left part-way: its cover, how far along, and what's left.
 struct GoingTile: View {
     var going: LibGoing
+    /// Wider for bigger type, as the shelves' covers are.
+    @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
 
     var body: some View {
+        let width = min(coverWidth, LibPoster.widest)
         VStack(alignment: .leading, spacing: 4) {
-            GoingCover(going: going, width: 104)
+            GoingCover(going: going, width: width)
             Text(going.series ?? going.title).font(.caption.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
             if let left = going.timeLeft {
                 Text(left).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
             }
         }
-        .frame(width: 104, alignment: .leading)
+        .frame(width: width, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -298,7 +310,7 @@ private struct GoingCover: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: width > 80 ? 10 : 8, style: .continuous)
-        RemoteImage(url: session.client?.libraryCoverURL(going.id)) { CoverBlank(icon: going.icon, big: width > 80) }
+        RemoteImage(url: session.client?.libraryCoverURL(going.id), oneAtATime: going.kind == "book") { CoverBlank(icon: going.icon, big: width > 80) }
             .frame(width: width, height: going.kind == "audiobook" ? width : width * 1.5)
             .overlay(alignment: .bottom) {
                 if bar, let share = going.share, share > 0 {
@@ -393,12 +405,15 @@ struct LibraryListView: View {
     }
 
     private func genres(_ all: [String]) -> some View {
-        Strip(bleed: 16) {
+        Strip(bleed: 16, reach: 4) {
             ForEach([""] + all, id: \.self) { name in
                 Button { genre = name } label: {
+                    // Easier to hit than it looks: the gap around a chip takes the tap too
                     Chip(text: name.isEmpty ? "Every genre" : name, filled: genre == name)
                         .frame(minHeight: 36)
+                        .padding(4)
                         .contentShape(Rectangle())
+                        .padding(-4)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(genre == name ? .isSelected : [])

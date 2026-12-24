@@ -46,6 +46,111 @@ enum Reading {
     nonisolated static func share(page: Int, of count: Int) -> Double {
         count > 1 ? (page + 1 >= count ? 1 : Double(max(0, page)) / Double(count)) : 1
     }
+
+    /// How large a comic's or a PDF's page is shown: whole, unless that leaves more than half the
+    /// room's width empty, as it does with the iPhone on its side, where the words would be too
+    /// small to read. Then it's as wide as the room, and scrolled down.
+    nonisolated static func fitted(_ page: CGSize, in room: CGSize) -> CGSize {
+        guard page.width > 0, page.height > 0, room.width > 0, room.height > 0 else { return room }
+        let across = room.width / page.width
+        let whole = min(across, room.height / page.height)
+        let scale = page.width * whole < room.width / 2 ? across : whole
+        return CGSize(width: page.width * scale, height: page.height * scale)
+    }
+}
+
+/// Sees that the NAS hears how far a book has been read: once the page has held still for a moment,
+/// one place at a time and in order, so the place said last is the one that's kept. One that
+/// couldn't be sent is still owed: it goes with the next, or as the book closes.
+@MainActor
+final class Bookmark {
+    /// How far through the book, 0 to 1, and the place in the reader's own words.
+    struct Place: Equatable, Sendable {
+        var share: Double
+        var words: String
+    }
+
+    /// Where the reader is now.
+    private var here: Place?
+    /// The place the NAS has, or is being told.
+    private var told: Place?
+    private let pause: Double
+    private let send: @MainActor (Place) async throws -> Void
+    /// The wait before telling it, and the telling.
+    private var later: Task<Void, Never>?
+    private var telling: Task<Void, Never>?
+
+    init(pause: Double, send: @escaping @MainActor (Place) async throws -> Void) {
+        self.pause = pause
+        self.send = send
+    }
+
+    convenience init(book id: Int, on client: OneNASClient, pause: Double, heard: @escaping @MainActor (Error) -> Void) {
+        self.init(pause: pause) { place in
+            do {
+                try await client.reading(id, position: place.share, place: place.words)
+            } catch {
+                heard(error)
+                throw error
+            }
+        }
+    }
+
+    private var isKept: Bool { telling == nil && here == told }
+
+    /// The reader is here now.
+    func mark(_ place: Place) {
+        guard place != here else { return }
+        here = place
+        later?.cancel()
+        later = Task { [weak self, pause] in
+            try? await Task.sleep(for: .seconds(pause))
+            if !Task.isCancelled { await self?.tell() }
+        }
+    }
+
+    private func tell() async {
+        while let telling { await telling.value }
+        // Scrolled on and straight back, say: the NAS has this one already
+        guard let place = here, place != told else { return }
+        told = place
+        let work = Task {
+            do { try await send(place) } catch { told = nil }
+            telling = nil
+        }
+        telling = work
+        await work.value
+    }
+
+    /// The book is being closed: what the NAS hasn't heard goes to it now, and once more if that
+    /// fails. It's waited for, so that the page behind the book says the same, but not for long: a
+    /// NAS that has gone quiet doesn't hold a book open. What's on its way by then still goes.
+    /// Gives back where the book was left, and whether the NAS has that.
+    func close(waiting seconds: Double = 3) async -> (place: Place, kept: Bool)? {
+        later?.cancel()
+        let (ended, end) = AsyncStream.makeStream(of: Void.self)
+        Task {
+            await tell()
+            if !isKept { await tell() }
+            end.finish()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            end.finish()
+        }
+        for await _ in ended {}
+        return here.map { ($0, isKept) }
+    }
+}
+
+private extension Session {
+    /// What a request says of the sign-in and of the NAS by failing, for those made out of sight of
+    /// any screen's own loading.
+    func heard(_ error: Error, from client: OneNASClient) {
+        guard self.client === client else { return }
+        if case APIError.notSignedIn = error { ended() }
+        if case APIError.unreachable = error { wentQuiet() }
+    }
 }
 
 /// The page colors the web reader offers, in its own values.
@@ -103,6 +208,8 @@ struct EpubReader: View {
     /// Whether the app behind the reader is dark: what a reader with no page color chosen goes by.
     /// Asked of the page that opened it, since the reader's own bars take the page's color.
     var appIsDark: Bool
+    /// Told, as the book closes, where it was left and whether the NAS has that.
+    var onLeave: (Bookmark.Place, Bool) -> Void = { _, _ in }
     @State private var book: Loaded<EpubBook> = .waiting
     @State private var pages: EpubPages?
     @State private var contents = false
@@ -132,14 +239,15 @@ struct EpubReader: View {
     }
 
     private func reader(_ book: EpubBook, _ pages: EpubPages) -> some View {
-        WebPage(web: pages.web)
+        @Bindable var pages = pages
+        return WebPage(web: pages.web)
             .opacity(pages.settled && pages.problem == nil ? 1 : 0)
             .background(Color(hex: look.paper).ignoresSafeArea())
             .overlay {
                 if let problem = pages.problem {
                     VStack(spacing: 12) {
                         Text(problem).font(.subheadline).foregroundStyle(Color(hex: look.ink)).multilineTextAlignment(.center)
-                        Button("Try again") { pages.open(pages.chapter) }.buttonStyle(.quiet)
+                        Button("Try again", action: pages.retry).buttonStyle(.quiet)
                     }
                     .padding(24)
                 } else if !pages.settled {
@@ -169,7 +277,7 @@ struct EpubReader: View {
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button { pages.turn(-1) } label: { Label("Back", systemImage: "chevron.left") }
-                        .disabled(!pages.settled)
+                        .disabled(!pages.turns(-1))
                     Spacer()
                     Text("\(Int((pages.share * 100).rounded()))%")
                         .font(.footnote.monospacedDigit())
@@ -177,7 +285,7 @@ struct EpubReader: View {
                         .accessibilityLabel("\(Int((pages.share * 100).rounded())) percent read")
                     Spacer()
                     Button { pages.turn(1) } label: { Label("Next", systemImage: "chevron.right") }
-                        .disabled(!pages.settled)
+                        .disabled(!pages.turns(1))
                 }
             }
             .onChange(of: look.style(size: size)) { _, style in pages.dress(style, paper: look.paper) }
@@ -185,6 +293,7 @@ struct EpubReader: View {
                 BookContents(marks: book.toc, chapter: pages.chapter) { pages.open($0) }
                     .preferredColorScheme(chrome)
             }
+            .problem($pages.missed)
     }
 
     private func load() async {
@@ -194,7 +303,10 @@ struct EpubReader: View {
             return book
         }
         if pages == nil, let book = book.value, let client = session.client {
-            pages = EpubPages(book: book, file: file, client: client, style: look.style(size: size), paper: look.paper)
+            let heard: @MainActor (Error) -> Void = { [session] in session.heard($0, from: client) }
+            pages = EpubPages(book: book, file: file, fetcher: BookFetcher(client: client, book: file.id, heard: heard),
+                              bookmark: Bookmark(book: file.id, on: client, pause: 1.5, heard: heard),
+                              style: look.style(size: size), paper: look.paper)
         }
     }
 
@@ -203,7 +315,7 @@ struct EpubReader: View {
         guard !leaving else { return }
         leaving = true
         Task {
-            await pages?.leave()
+            if let left = await pages?.leave() { onLeave(left.place, left.kept) }
             dismiss()
         }
     }
@@ -260,8 +372,7 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
     let web: WKWebView
     private let fetcher: BookFetcher
     private let book: EpubBook
-    private let client: OneNASClient
-    private let id: Int
+    private let bookmark: Bookmark
     /// The chapters' paths as the web view reports them, to tell which one a link in the book went to.
     private let paths: [String]
 
@@ -271,25 +382,34 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
     /// The chapter is laid out and at its place. Until then it's kept out of sight.
     private(set) var settled = false
     private(set) var problem: String?
+    /// The chapter was asked for and isn't to be had: the NAS said no, or sent what can't be shown.
+    /// It would be the same again, so the pages turn past it. One that couldn't be asked for is
+    /// waited for instead: nobody is moved on through a book while the NAS is away.
+    private(set) var refused = false
+    /// What to say of a link in the book that led nowhere. The page it's on is still there.
+    var missed: String?
 
+    /// The load whose page shows, or will.
+    @ObservationIgnored private var loading: WKNavigation?
     /// How far down the chapter to come to rest once it's laid out. Below nought, wherever the
     /// link that was followed points.
     @ObservationIgnored private var landing: Double
-    /// The place the NAS was last told, and the one it hasn't been told yet.
-    @ObservationIgnored private var said = ""
-    @ObservationIgnored private var unsaid: (share: Double, words: String)?
-    @ObservationIgnored private var later: Task<Void, Never>?
+    /// How far down the chapter the reader was last seen.
+    @ObservationIgnored private var held = 0.0
+    /// A link went to a page of the book that isn't one of its chapters, such as a note: there's no
+    /// saying where in the book that is, so the place stays the one it was followed from.
+    @ObservationIgnored private var aside = false
+    /// How many times in a row iOS took the page before it had shown.
+    @ObservationIgnored private var taken = 0
     @ObservationIgnored private var settling: Task<Void, Never>?
 
-    init(book: EpubBook, file: LibFile, client: OneNASClient, style: String, paper: UInt32) {
+    init(book: EpubBook, file: LibFile, fetcher: BookFetcher, bookmark: Bookmark, style: String, paper: UInt32) {
         self.book = book
-        self.client = client
-        id = file.id
+        self.bookmark = bookmark
         paths = book.chapters.map { $0.removingPercentEncoding ?? $0 }
         let spot = Reading.spot(file.done ? "" : file.place ?? "", chapters: book.chapters.count)
         chapter = spot.chapter
         landing = spot.part
-        let fetcher = BookFetcher(client: client, book: file.id)
         fetcher.style = style
         self.fetcher = fetcher
         let setup = WKWebViewConfiguration()
@@ -317,23 +437,34 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         landing = part
         settled = false
         problem = nil
-        web.load(URLRequest(url: url))
+        refused = false
+        aside = false
+        loading = web.load(URLRequest(url: url))
+    }
+
+    /// Asks again for a chapter that couldn't be had, to open where it would have.
+    func retry() { open(chapter, at: resting) }
+
+    /// Whether the pages turn that way now: once the chapter shows, or past one the NAS won't give.
+    func turns(_ way: Int) -> Bool {
+        problem == nil ? settled : refused && book.chapters.indices.contains(chapter + way)
     }
 
     /// A screen on, or back: at the foot of a chapter the next one opens, at its head the one before.
     func turn(_ way: Int) {
-        guard settled, problem == nil else { return }
+        guard turns(way) else { return }
+        if problem != nil { return open(chapter + way, at: way > 0 ? 0 : 0.9999) }
         let scroll = web.scrollView
         let tall = scroll.contentSize.height, seen = scroll.bounds.height, top = scroll.contentOffset.y
         let step = max(40, seen - 60)
         if way > 0 {
             if top + seen >= tall - 4 {
-                if chapter < book.chapters.count - 1 { open(chapter + 1) } else { mark() }
+                if aside { open(chapter, at: held) } else if chapter < book.chapters.count - 1 { open(chapter + 1) } else { mark() }
             } else {
                 scroll.setContentOffset(CGPoint(x: 0, y: min(top + step, max(0, tall - seen))), animated: true)
             }
         } else if top < 4 {
-            if chapter > 0 { open(chapter - 1, at: 0.9999) }
+            if aside { open(chapter, at: held) } else if chapter > 0 { open(chapter - 1, at: 0.9999) }
         } else {
             scroll.setContentOffset(CGPoint(x: 0, y: max(0, top - step)), animated: true)
         }
@@ -344,14 +475,15 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
     func dress(_ style: String, paper: UInt32) {
         fetcher.style = style
         paint(paper)
-        open(chapter, at: settled ? part : max(0, landing))
+        open(chapter, at: resting)
     }
 
     /// The book is being closed: the NAS is told where, now, and that is waited for (not for long).
-    func leave() async {
-        later?.cancel()
+    func leave() async -> (place: Bookmark.Place, kept: Bool)? {
+        mark()
         settling?.cancel()
-        await say()
+        web.scrollView.delegate = nil           // a page that's still gliding was left here, not where it stops
+        return await bookmark.close()
     }
 
     private func paint(_ paper: UInt32) {
@@ -371,62 +503,67 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         return scroll.contentOffset.y + scroll.bounds.height >= scroll.contentSize.height - 4
     }
 
+    /// Where the chapter opens when it has to be fetched again: where the reader is in it, or where
+    /// one that isn't here yet was going.
+    private var resting: Double { aside || settled && problem == nil ? held : max(0, landing) }
+
     /// Works out where the reader is, and sees that the NAS hears of it once the page holds still.
     private func mark() {
-        guard settled, problem == nil else { return }
-        let part = part
-        share = Reading.share(sizes: book.sizes, chapter: chapter, part: part, atEnd: atEnd)
-        let words = Reading.words(chapter: chapter, part: part)
-        guard words != said, words != unsaid?.words else { return }
-        unsaid = (share, words)
-        later?.cancel()
-        later = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            await self?.say()
-        }
+        guard settled, problem == nil, !aside else { return }
+        held = part
+        share = Reading.share(sizes: book.sizes, chapter: chapter, part: held, atEnd: atEnd)
+        bookmark.mark(.init(share: share, words: Reading.words(chapter: chapter, part: held)))
     }
 
-    private func say() async {
-        guard let place = unsaid, place.words != said else { return }
-        unsaid = nil
-        said = place.words
-        let client = client, id = id
-        // Bounded: closing a book doesn't hang on a NAS that has gone quiet
-        _ = try? await Session.within(2) { try await client.reading(id, position: place.share, place: place.words) }
-    }
-
-    /// The page's length arrives a moment after the page. Once it holds still the chapter is put
-    /// at its place and shown.
+    /// Brings a chapter that's in to its place, and shows it once it's there. The page is asked to
+    /// go there itself, as the web reader does it: it knows how long it is. The web view hears of a
+    /// new page's length and place a moment later and goes by the page before's until then, so a
+    /// chapter put in its place from out here came up at another one, and that was then kept.
     private func settle() {
         settling?.cancel()
         settling = Task { [weak self] in
-            var last: CGFloat = -1
-            for _ in 0..<25 {
+            var agreed = 0, tries = 0
+            while agreed < 2 {
                 guard let self, !Task.isCancelled else { return }
-                let tall = self.web.scrollView.contentSize.height
-                if tall > 0, tall == last { break }
-                last = tall
-                try? await Task.sleep(for: .milliseconds(60))
+                let go = self.landing < 0 ? "" : "scrollTo(0, \(self.landing) * all.scrollHeight); "
+                let ask = "{ const all = document.scrollingElement || document.documentElement; \(go)[all.scrollHeight, scrollY] }"
+                let page = try? await self.web.evaluateJavaScript(ask, contentWorld: .defaultClient) as? [Double]
+                guard !Task.isCancelled else { return }
+                let scroll = self.web.scrollView
+                let tall = scroll.contentSize.height, top = scroll.contentOffset.y, scale = scroll.zoomScale
+                let same = page.map { $0.count == 2 && abs($0[0] * scale - tall) < 2 && abs($0[1] * scale - top) < 2 } ?? false
+                agreed = same && tall > 0 ? agreed + 1 : 0
+                tries += 1
+                // The two never quite agree: by now the web view has the new length, so it goes by that
+                if tries > 40, tall > 0 {
+                    if self.landing >= 0 { scroll.contentOffset.y = min(self.landing * tall, max(0, tall - scroll.bounds.height)) }
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(20))
             }
             guard let self, !Task.isCancelled else { return }
-            let scroll = self.web.scrollView
-            if self.landing >= 0 {
-                let most = max(0, scroll.contentSize.height - scroll.bounds.height)
-                scroll.contentOffset = CGPoint(x: 0, y: min(most, self.landing * scroll.contentSize.height))
-            }
             self.landing = -1
+            self.taken = 0
             self.settled = true
             self.mark()
         }
     }
 
-    private func failed(_ error: Error) {
+    private func failed(_ navigation: WKNavigation?, _ error: Error) {
         let e = error as NSError
-        // One load taking another's place, or a link this reader doesn't follow, isn't a failure
+        // One load taking another's place isn't a failure
         if e.domain == NSURLErrorDomain, e.code == NSURLErrorCancelled { return }
-        if e.domain == "WebKitErrorDomain", e.code == 102 { return }
+        guard navigation === loading else {
+            // Nor is a link this reader doesn't follow
+            if e.domain != "WebKitErrorDomain" || e.code != 102 { missed = "That part of the book couldn't be opened." }
+            return
+        }
+        stop(refused: e.domain != NSURLErrorDomain || e.code != BookFetcher.unanswered.errorCode)
+    }
+
+    private func stop(refused: Bool) {
         settling?.cancel()
+        self.refused = refused
         problem = "This part of the book couldn't be opened."
         settled = true
     }
@@ -438,30 +575,38 @@ final class EpubPages: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         action.request.url?.scheme == BookFetcher.scheme ? .allow : .cancel
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor reply: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        if reply.isForMainFrame, let http = reply.response as? HTTPURLResponse, http.statusCode != 200 {
-            settling?.cancel()
-            problem = "This part of the book couldn't be opened."
-            settled = true
-            return .cancel
-        }
-        return .allow
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard navigation !== loading else { return }
+        // A link inside the book: where it went is where the reader is now
+        settling?.cancel()
+        loading = navigation
+        landing = -1
+        settled = false
+        let n = webView.url.flatMap { paths.firstIndex(of: $0.path(percentEncoded: false)) }
+        aside = n == nil
+        if let n { chapter = n }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        // A link inside the book went to another chapter: that's where the reader is now
-        if let path = webView.url?.path(percentEncoded: false), let n = paths.firstIndex(of: path), n != chapter {
-            chapter = n
-            landing = -1
-        }
-        settle()
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { settle() }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(navigation, error) }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(navigation, error) }
+
+    /// iOS takes a page's memory when it needs it, and the page with it: it's opened again where it
+    /// was. One that keeps going before it has even shown is more than this iPhone can hold, and
+    /// isn't tried for ever.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard problem == nil else { return }
+        taken += 1
+        if taken > 3 { stop(refused: true) } else { open(chapter, at: resting) }
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { mark() }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // In a moment and not at once: a page that iOS has taken goes back to its head just before
+        // the news of it, and that isn't a place anybody read to
+        Task { mark() }
+    }
 }
 
 /// Fetches a book's pieces for the web view. The web view asks for them under a name of its own
@@ -473,15 +618,23 @@ final class BookFetcher: NSObject, WKURLSchemeHandler {
     /// Nothing from anywhere but the book, and nothing that runs.
     private nonisolated static let policy = "default-src 'none'; img-src \(scheme): data:; style-src \(scheme): 'unsafe-inline'; font-src \(scheme): data:; media-src \(scheme):"
 
+    /// What the web view is told when the NAS says no, and when it says nothing. Of an error it
+    /// passes on this much and no more.
+    private nonisolated static let refused = URLError(.badServerResponse)
+    nonisolated static let unanswered = URLError(.cannotConnectToHost)
+
     private let client: OneNASClient
     private let prefix: String
+    private let heard: @MainActor (Error) -> Void
     /// Set into each chapter's head: the page's color, its ink and the size of its letters.
     var style = ""
     /// What's being fetched. Once the web view calls a fetch off, it may not be told another word.
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
 
-    init(client: OneNASClient, book id: Int) {
+    /// `heard` is told of each request that failed.
+    init(client: OneNASClient, book id: Int, heard: @escaping @MainActor (Error) -> Void) {
         self.client = client
+        self.heard = heard
         prefix = "/api/library/epub/\(id)/part/"
     }
 
@@ -519,7 +672,15 @@ final class BookFetcher: NSObject, WKURLSchemeHandler {
         running[key] = Task { [weak self] in
             guard let self else { return }
             let answer: Result<(Data, HTTPURLResponse), Error>
-            do { answer = .success(try await self.client.send(self.client.authorized(source))) } catch { answer = .failure(error) }
+            do {
+                let (data, http) = try await self.client.send(self.client.authorized(source))
+                // A refusal has to fail here: under a name of its own the web view passes a reply on
+                // without its status, and what the NAS said would be shown as a page of the book
+                try OneNASClient.check(http, data)
+                answer = .success((data, http))
+            } catch {
+                answer = .failure(error)
+            }
             // Called off while it was on its way
             guard self.running.removeValue(forKey: key) != nil else { return }
             switch answer {
@@ -536,7 +697,8 @@ final class BookFetcher: NSObject, WKURLSchemeHandler {
                 task.didReceive(page ? Self.dressed(data, style: self.style) : data)
                 task.didFinish()
             case .failure(let error):
-                task.didFailWithError(error)
+                self.heard(error)
+                if case APIError.unreachable = error { task.didFailWithError(Self.unanswered) } else { task.didFailWithError(Self.refused) }
             }
         }
     }
@@ -548,20 +710,18 @@ final class BookFetcher: NSObject, WKURLSchemeHandler {
 
 // MARK: - Comics and PDFs
 
-/// Reads a comic or a PDF a page at a time: swipe to turn. The NAS draws a PDF's pages as
-/// pictures, as wide as this screen shows them.
+/// Reads a comic or a PDF a page at a time: swipe to turn, pinch or tap twice for a closer look.
+/// The NAS draws a PDF's pages as pictures, as wide as they're shown.
 struct PageReader: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.displayScale) private var scale
     var file: LibFile
-    @State private var count: Loaded<Int> = .waiting
+    /// Told, as the book closes, where it was left and whether the NAS has that.
+    var onLeave: (Bookmark.Place, Bool) -> Void = { _, _ in }
+    /// The pages, each with its size where the NAS gives one: it does for a PDF.
+    @State private var sizes: Loaded<[CGSize?]> = .waiting
     @State private var page = 0
-    @State private var opened = false
-    /// The page the NAS hasn't been told yet, the wait before telling it, and the telling.
-    @State private var unsaid: (page: Int, count: Int)?
-    @State private var later: Task<Void, Never>?
-    @State private var telling: Task<Void, Never>?
+    @State private var bookmark: Bookmark?
     @State private var leaving = false
     /// Manga reads the other way. Kept for the next comic, as the web reader keeps it.
     @AppStorage("reader.rtl") private var rightToLeft = false
@@ -570,36 +730,25 @@ struct PageReader: View {
 
     var body: some View {
         NavigationStack {
-            LoadedView(state: count, retry: load, onItsOwn: true) { count in
-                GeometryReader { box in
-                    TabView(selection: $page) {
-                        ForEach(0..<count, id: \.self) { n in
-                            RemoteImage(url: address(of: n, width: box.size.width), fill: false) { ProgressView().tint(.white) }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .accessibilityLabel("Page \(n + 1)")
-                                .tag(n)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .environment(\.layoutDirection, rightToLeft && !isPDF ? .rightToLeft : .leftToRight)
-                }
-                .background(.black)
-                .navigationTitle("Page \(page + 1) of \(count)")
-                .onChange(of: page) { _, now in say(now, of: count) }
-                .toolbar {
-                    if !isPDF {
-                        ToolbarItem(placement: .primaryAction) {
-                            Menu {
-                                Picker("Pages turn", selection: $rightToLeft) {
-                                    Text("Left to right").tag(false)
-                                    Text("Right to left").tag(true)
+            LoadedView(state: sizes, retry: load, onItsOwn: true) { sizes in
+                Leaves(sizes: sizes, rightToLeft: rightToLeft && !isPDF, page: $page, picture: picture)
+                    .background(.black)
+                    .navigationTitle("Page \(page + 1) of \(sizes.count)")
+                    .onChange(of: page) { _, now in say(now, of: sizes.count) }
+                    .toolbar {
+                        if !isPDF {
+                            ToolbarItem(placement: .primaryAction) {
+                                Menu {
+                                    Picker("Pages turn", selection: $rightToLeft) {
+                                        Text("Left to right").tag(false)
+                                        Text("Right to left").tag(true)
+                                    }
+                                } label: {
+                                    Label("Which way the pages turn", systemImage: "arrow.left.arrow.right")
                                 }
-                            } label: {
-                                Label("Which way the pages turn", systemImage: "arrow.left.arrow.right")
                             }
                         }
                     }
-                }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -612,62 +761,270 @@ struct PageReader: View {
         .task { await load() }
     }
 
-    private func address(of page: Int, width: CGFloat) -> URL? {
+    /// A page's picture. A PDF's is drawn `dots` across, in line with the thumbnails the NAS draws
+    /// from PDFs: it may not be able to do two at once (`Pictures.image`).
+    private func picture(_ page: Int, _ dots: Int) async -> UIImage? {
         guard let client = session.client else { return nil }
-        guard isPDF else { return client.comicPageURL(file.id, page: page) }
-        return client.pdfPageURL(file.id, page: page, width: Int((min(max(width, 200), 1200) * scale).rounded()))
+        let url = isPDF ? client.pdfPageURL(file.id, page: page, width: dots) : client.comicPageURL(file.id, page: page)
+        return await Pictures.shared.image(url, from: client, oneAtATime: isPDF)
     }
 
     private func load() async {
-        await session.load($count) { c in
-            let pages: Int
-            if isPDF { pages = try await c.pdfPages(file.id).pages.count } else { pages = try await c.comic(file.id).pages }
-            guard pages > 0 else { throw APIError.server(status: 400, message: "There are no pages in that book.") }
+        await session.load($sizes) { c in
+            let sizes = try await isPDF ? c.pdfPages(file.id).sizes : Array(repeating: nil, count: c.comic(file.id).pages)
+            guard !sizes.isEmpty else { throw APIError.server(status: 400, message: "There are no pages in that book.") }
             // Before the pages show, so they open on the right one
-            if !opened { page = Reading.page(place: file.place, position: file.position, done: file.done, of: pages) }
-            return pages
+            if bookmark == nil { page = Reading.page(place: file.place, position: file.position, done: file.done, of: sizes.count) }
+            return sizes
         }
-        if !opened, let pages = count.value {
-            opened = true
-            say(page, of: pages)
+        if bookmark == nil, let sizes = sizes.value, let client = session.client {
+            // The NAS hears of each page shown, as from the web reader, once a flick through has come to rest
+            bookmark = Bookmark(book: file.id, on: client, pause: 0.4) { [session] in session.heard($0, from: client) }
+            say(page, of: sizes.count)
         }
     }
 
-    /// The NAS hears of each page shown, as from the web reader, once a flick through has come to rest.
     private func say(_ page: Int, of count: Int) {
-        unsaid = (page, count)
-        later?.cancel()
-        later = Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            await tell()
-        }
-    }
-
-    /// One at a time and in order, so the page said last is the page kept. Each is given two
-    /// seconds: a NAS that has gone quiet doesn't hold a book open.
-    private func tell() async {
-        await telling?.value
-        guard let place = unsaid, let client = session.client else { return }
-        unsaid = nil
-        let id = file.id
-        let work = Task {
-            _ = try? await Session.within(2) {
-                try await client.reading(id, position: Reading.share(page: place.page, of: place.count), place: String(place.page))
-            }
-        }
-        telling = work
-        await work.value
+        bookmark?.mark(.init(share: Reading.share(page: page, of: count), words: String(page)))
     }
 
     /// The last page goes to the NAS before the book closes, so the page behind it says the same.
     private func leave() {
         guard !leaving else { return }
         leaving = true
-        later?.cancel()
         Task {
-            await tell()
+            if let left = await bookmark?.close() { onLeave(left.place, left.kept) }
             dismiss()
         }
     }
+}
+
+/// The pages side by side, turned with a finger.
+private struct Leaves: UIViewControllerRepresentable {
+    var sizes: [CGSize?]
+    var rightToLeft: Bool
+    @Binding var page: Int
+    var picture: Leaf.Picture
+
+    func makeUIViewController(context: Context) -> Turner {
+        Turner(sizes, at: page, rightToLeft: rightToLeft, picture: picture) { page = $0 }
+    }
+
+    func updateUIViewController(_ turner: Turner, context: Context) { turner.rightToLeft = rightToLeft }
+}
+
+/// UIKit's own page turner. It stays on its page when the iPhone is turned, and holds the page that
+/// shows and the one on each side of it, no more: a page can take 20 MB once it's unpacked.
+private final class Turner: UIPageViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+    var rightToLeft: Bool {
+        didSet {
+            guard rightToLeft != oldValue else { return }
+            // Given its source again it lets go of the pages it has at hand, which are on the wrong sides now
+            dataSource = nil
+            dataSource = self
+        }
+    }
+    private let sizes: [CGSize?]
+    private let picture: Leaf.Picture
+    private let turned: (Int) -> Void
+    private var page: Int
+    /// The page that shows and the ones beside it.
+    private var near: [Int: Leaf] = [:]
+
+    init(_ sizes: [CGSize?], at page: Int, rightToLeft: Bool, picture: @escaping Leaf.Picture, turned: @escaping (Int) -> Void) {
+        self.sizes = sizes
+        self.page = page
+        self.rightToLeft = rightToLeft
+        self.picture = picture
+        self.turned = turned
+        super.init(transitionStyle: .scroll, navigationOrientation: .horizontal, options: [.interPageSpacing: 16])
+        dataSource = self
+        delegate = self
+        setViewControllers([leaf(page)], direction: .forward, animated: false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // Which side the next page is on goes by the book, whatever language the iPhone is in
+        view.semanticContentAttribute = .forceLeftToRight
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        prepare()
+    }
+
+    /// Has the page that shows fetch its picture, then the next one and the one before, so that
+    /// those are there by the time they're turned to. UIKit asks for them only as a turn begins.
+    private func prepare() {
+        near = near.filter { abs($0.key - page) < 2 }
+        for n in [page, page + 1, page - 1] where sizes.indices.contains(n) { leaf(n).lay(in: view.bounds.size) }
+    }
+
+    private func leaf(_ n: Int) -> Leaf {
+        if let leaf = near[n] { return leaf }
+        let leaf = Leaf(n, size: sizes[n], picture: picture)
+        near[n] = leaf
+        return leaf
+    }
+
+    private func beside(_ leaf: UIViewController, _ way: Int) -> UIViewController? {
+        guard let leaf = leaf as? Leaf else { return nil }
+        let n = leaf.number + (rightToLeft ? -way : way)
+        return sizes.indices.contains(n) ? self.leaf(n) : nil
+    }
+
+    func pageViewController(_ pager: UIPageViewController, viewControllerBefore leaf: UIViewController) -> UIViewController? { beside(leaf, -1) }
+
+    func pageViewController(_ pager: UIPageViewController, viewControllerAfter leaf: UIViewController) -> UIViewController? { beside(leaf, 1) }
+
+    func pageViewController(_ pager: UIPageViewController, didFinishAnimating finished: Bool,
+                            previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+        // A turn that was let go of half way comes to rest on the page it began on
+        guard let leaf = viewControllers?.first as? Leaf, leaf.number != page else { return }
+        page = leaf.number
+        near[page] = leaf
+        turned(page)
+        prepare()
+    }
+}
+
+/// One page of a comic or a PDF: whole, or as wide as the screen with the iPhone on its side. It can
+/// be pinched, tapped twice and moved about, and is back as it was once it's turned away from.
+private final class Leaf: UIViewController, UIScrollViewDelegate {
+    /// The picture of a page, so many dots across; nil when it can't be had.
+    typealias Picture = @MainActor (_ page: Int, _ dots: Int) async -> UIImage?
+
+    let number: Int
+    /// The page's size, for one the NAS draws as wide as it's asked to. Nil for a picture that is
+    /// what it is: how large that's shown is known once it's here.
+    private let size: CGSize?
+    private let picture: Picture
+    private let scroll = UIScrollView()
+    private let sheet = UIImageView()
+    /// The room the page was last laid out in.
+    private var room = CGSize.zero
+    /// How many dots across the picture that's here, or on its way, was asked for.
+    private var asked = 0
+    private var fetching: Task<Void, Never>?
+
+    init(_ number: Int, size: CGSize?, picture: @escaping Picture) {
+        self.number = number
+        self.size = size
+        self.picture = picture
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    deinit { fetching?.cancel() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        scroll.delegate = self
+        scroll.maximumZoomScale = 5
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.indicatorStyle = .white
+        view.addSubview(scroll)
+        sheet.contentMode = .scaleAspectFit
+        sheet.isAccessibilityElement = true
+        sheet.accessibilityLabel = "Page \(number + 1)"
+        sheet.accessibilityTraits = .image
+        scroll.addSubview(sheet)
+        let twice = UITapGestureRecognizer(target: self, action: #selector(tappedTwice))
+        twice.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(twice)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        lay(in: view.bounds.size)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // It couldn't be had while the page beside it was read: asked again now that it's wanted
+        if room != .zero { ask() }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        fit()
+    }
+
+    /// Lays the page out in a room, which it may only come into later, and sees to its picture.
+    func lay(in room: CGSize) {
+        guard room != self.room, room.width > 0, room.height > 0 else { return }
+        loadViewIfNeeded()
+        self.room = room
+        fit()
+        ask()
+    }
+
+    /// The page as it opens: not zoomed, and at its top.
+    private func fit() {
+        scroll.zoomScale = 1
+        scroll.frame = CGRect(origin: .zero, size: room)
+        sheet.frame = CGRect(origin: .zero, size: Reading.fitted(size ?? sheet.image?.size ?? room, in: room))
+        scroll.contentSize = sheet.frame.size
+        center()
+        scroll.contentOffset = CGPoint(x: -scroll.contentInset.left, y: -scroll.contentInset.top)
+    }
+
+    /// A page smaller than the room lies in the middle of it.
+    private func center() {
+        let side = max(0, (room.width - scroll.contentSize.width) / 2), above = max(0, (room.height - scroll.contentSize.height) / 2)
+        scroll.contentInset = UIEdgeInsets(top: above, left: side, bottom: above, right: side)
+    }
+
+    /// Asks for the picture as wide as it's shown, and again when it's shown a good deal wider:
+    /// zoomed into, or with the iPhone on its side. The one that's here stays until then.
+    private func ask() {
+        guard sheet.image == nil || size != nil else { return }
+        let dots = Int(min(2000, sheet.frame.width * traitCollection.displayScale))         // the most the NAS draws
+        guard Double(dots) > Double(asked) * 1.2 else { return }
+        asked = dots
+        if sheet.image == nil { contentUnavailableConfiguration = UIHostingConfiguration { ProgressView().tint(.white) } }
+        fetching?.cancel()
+        fetching = Task { [weak self, picture, number] in
+            let got = await picture(number, dots)
+            guard let self, !Task.isCancelled else { return }
+            show(got)
+        }
+    }
+
+    private func show(_ got: UIImage?) {
+        if let got {
+            let first = sheet.image == nil
+            sheet.image = got
+            contentUnavailableConfiguration = nil
+            if first { fit() }
+        } else {
+            asked = 0
+            guard sheet.image == nil else { return }
+            contentUnavailableConfiguration = UIHostingConfiguration {
+                VStack(spacing: 12) {
+                    Text("This page couldn't be loaded").font(.subheadline).foregroundStyle(Theme.ink).multilineTextAlignment(.center)
+                    Button("Try again") { [weak self] in self?.ask() }.buttonStyle(.quiet)
+                }
+            }
+        }
+    }
+
+    @objc private func tappedTwice(_ tap: UITapGestureRecognizer) {
+        guard sheet.image != nil else { return }
+        if scroll.zoomScale > 1.01 { return scroll.setZoomScale(1, animated: true) }
+        // The spot that was tapped comes to the middle, as near as the page's edges let it
+        let at = tap.location(in: sheet), seen = CGSize(width: room.width / 2.5, height: room.height / 2.5)
+        scroll.zoom(to: CGRect(x: at.x - seen.width / 2, y: at.y - seen.height / 2, width: seen.width, height: seen.height), animated: true)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { sheet.image == nil ? nil : sheet }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { ask() }
 }

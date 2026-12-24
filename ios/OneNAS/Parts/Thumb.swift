@@ -16,12 +16,15 @@ final class Pictures {
         if let hit = cached(url) { return hit }
         guard oneAtATime else { return await fetch(url, from: client) }
         let before = line
+        // A cover scrolled past while it waited in line isn't asked for, so what's on the screen has
+        // its turn. One that was asked for runs its course: the NAS draws on, whoever still listens.
+        let gone = Locked(false)
         let mine = Task { () -> UIImage? in
             await before?.value
-            return await self.fetch(url, from: client)
+            return gone.value ? nil : await self.fetch(url, from: client)
         }
         line = Task { _ = await mine.value }
-        return await mine.value
+        return await withTaskCancellationHandler { await mine.value } onCancel: { gone.value = true }
     }
 
     private var line: Task<Void, Never>?
@@ -70,9 +73,12 @@ struct RemoteImage<Placeholder: View>: View {
             guard let url, let client = session.client else { return image = nil }
             image = Pictures.shared.cached(url)
             if image == nil {
-                image = await Pictures.shared.image(url, from: client, oneAtATime: oneAtATime)
-                // Scrolled away before it answered isn't "no picture": that row asks again
-                if image == nil, !Task.isCancelled { missed?.wrappedValue = true }
+                let got = await Pictures.shared.image(url, from: client, oneAtATime: oneAtATime)
+                // Scrolled away before it answered isn't "no picture": that row asks again. And where
+                // another picture is wanted by now, this isn't put over that one.
+                guard !Task.isCancelled else { return }
+                image = got
+                if got == nil { missed?.wrappedValue = true }
             }
         }
     }
