@@ -194,14 +194,29 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     except OSError as e:
         # No room on the disk, no rights in the folder, a drive that went away. The file itself is as it was: the
         # copy is written beside it and takes its place in one step. Said in words, which both apps show.
-        log.warning("couldn't put a version of %s back: %s (what was written of the copy: %s)", it["path"], e,
-                    os.path.basename(tmp) if tmp and os.path.exists(tmp) else "nothing")
+        left = _set_aside(tmp, os.path.dirname(src))
+        log.warning("couldn't put a version of %s back: %s%s", it["path"], e, f" (what was written of it is still beside it: {left})" if left else "")
         raise HTTPException(500, f"Couldn't put that version back: {e.strerror or e}. The file is as it was.") from e
     st = os.stat(full)
     conn.execute("UPDATE items SET hash = %s, size = %s, mtime = %s, status = 'new' WHERE id = %s",
                  (v["hash"], st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item_id))
     conn.execute("UPDATE file_versions SET saved_at = now() WHERE id = %s", (vid,))     # it's the newest again
     return it["path"]
+
+
+def _set_aside(tmp: str, store: str) -> str:
+    """The copy that restore_version couldn't finish doesn't stay in the person's folder, where its hidden
+    name would keep it out of sight for good: it goes to the store, as one of the unfinished copies that
+    collect() clears there. "" when nothing is left in the folder, or its name when it can't go there: the
+    store is on another drive, or in another of the NAS's shares."""
+    if not tmp or not os.path.exists(tmp):
+        return ""
+    name = os.path.basename(tmp)
+    try:
+        os.rename(tmp, os.path.join(store, name.replace(".onenas-", ".tmp-", 1)))
+    except OSError:
+        return name
+    return ""
 
 
 def _keep_now(conn, it) -> bool:

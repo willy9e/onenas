@@ -2,6 +2,7 @@
 Trash or write over a file, and what they show to an account that hides sensitive pictures."""
 import os
 import shutil
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -230,6 +231,8 @@ def test_a_version_that_cant_be_put_back_says_why_and_the_file_is_as_it_was(cl, 
         assert versions.run_batch(c) == 1
     first = cl.get(f"/api/items/{doc}/versions").json()[0]["id"]
     put_back = lambda: cl.post(f"/api/items/{doc}/versions/{first}/restore")
+    with db.connect() as c:
+        store = os.path.dirname(versions.obj_path(c.execute("SELECT hash FROM file_versions WHERE id = %s", (first,)).fetchone()["hash"], ".txt"))
     open(_full("S4a/Papers/lease.txt"), "wb").write(b"the lease as it is now")
     real_replace, real_copy = os.replace, shutil.copyfileobj
 
@@ -251,6 +254,29 @@ def test_a_version_that_cant_be_put_back_says_why_and_the_file_is_as_it_was(cl, 
         assert r.status_code == 500 and r.json()["detail"] == "Couldn't put that version back: No space left on device. The file is as it was."
         assert open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the lease as it is now"
         monkeypatch.undo()
+        # what was written of the copy isn't left in the folder, under a hidden name nobody would ever see
+        assert os.listdir(_full("S4a/Papers")) == ["lease.txt"]
+    # it's with the store's own unfinished copies, which the daily tidy-up clears when they're an hour old
+    unfinished = lambda: sorted(n for n in os.listdir(store) if n.startswith(".tmp-"))
+    left = unfinished()
+    with db.connect() as c:
+        assert len(left) == 2 and versions.collect(c) == 0 and unfinished() == left
+        for n in left:
+            os.utime(os.path.join(store, n), (time.time() - 7200, time.time() - 7200))
+        assert versions.collect(c) == 2 and unfinished() == []
+    # a file on another drive than the store: the answer is the same, and the log says what was left beside it
+    real_rename = os.rename
+
+    def rename(src, dst, **k):
+        if os.path.basename(src).startswith(".onenas-restore-"):
+            raise OSError(18, "Invalid cross-device link")
+        return real_rename(src, dst, **k)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "rename", rename)
+    r = put_back()
+    monkeypatch.undo()
+    assert r.status_code == 500 and r.json()["detail"].endswith("No space left on device. The file is as it was.")
+    assert open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the lease as it is now" and len(os.listdir(_full("S4a/Papers"))) == 2
     # with room again it goes back, and what the file held is kept as a version
     assert put_back().json()["ok"] and open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the first lease"
     assert len(cl.get(f"/api/items/{doc}/versions").json()) == 2
