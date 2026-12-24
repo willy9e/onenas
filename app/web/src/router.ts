@@ -196,8 +196,12 @@ export function renderNav(route: string) {
     $("#nav").innerHTML = items.map(link).join("");
   }
   renderMergeTabs(route);
-  const all = new Map(navAll().map(n => [n[0], n] as const));
-  const tabs = [...pref("menu.tabs").filter(r => all.has(r) || r === "home").slice(0, 4).map(r => all.get(r) ?? ["home", "Home", "home"]), ["more", "More", "more"]];
+  // The phone's tabs: the saved ones this account can open and hasn't hidden (a page the owner locked off counts
+  // as hidden), then the next pages of its own menu until there are four. With fewer pages than that, fewer tabs.
+  const all = new Map(navAll().map(n => [n[0], n] as const)), off = new Set(pref("menu.hidden"));
+  const mine = pref("menu.tabs").filter(r => all.has(r) && mayOpen(r) && !off.has(r)).slice(0, 4);
+  for (const [r] of items) { if (mine.length >= 4) break; if (!mine.includes(r)) mine.push(r); }
+  const tabs = [...mine.map(r => all.get(r) ?? ["home", "Home", "home"]), ["more", "More", "more"]];
   $("#tabbar").innerHTML = tabs.map(([r, label, ic]) => {
     const on = r === route || (r === "more" && more().includes(route));
     return `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${label}${badge(r)}</a>`;

@@ -294,3 +294,22 @@ def test_after_another_accounts_options_changes_are_the_owners_own_again(cl):
     load = _part(_src("menu-settings.ts"), "export async function loadTarget(", "\n}")
     assert 'if (now.route === "settings" && now.params.account === account) S.prefTarget = {' in load
     assert load.index("await api<PrefsReply>") < load.index("const now = parseHash();")
+
+
+# ---------------------------------------------------------------- the phone's tab bar
+def test_the_phones_tab_bar_shows_only_pages_the_account_can_open(cl):
+    """The bar at the bottom of a phone drew the saved tabs whenever the page existed: Review for a viewer (which
+    sent them to Home), Ask and Review for an account kept to folders, and pages hidden or locked off."""
+    people = _people(cl)
+    # every account starts with the same four, and the NAS keeps Review's list from a viewer's
+    for who in people.values():
+        assert who.get("/api/prefs").json()["prefs"]["menu.tabs"] == ["search", "ask", "browse", "review"]
+    assert people["Vera"].get("/api/review/views").status_code == 200 and people["Vera"].post("/api/suggestions/1/approve").status_code == 403
+    assert people["Lim"].get("/api/suggestions").status_code == 403
+    web = _src("router.ts")
+    bar = web[web.index("  renderMergeTabs(route);\n"):web.index('  $("#filterBtn").innerHTML')]
+    # a saved tab stays when the account can open the page and hasn't hidden it (what the owner locked off counts as hidden)
+    assert 'off = new Set(pref("menu.hidden"))' in bar
+    assert 'pref("menu.tabs").filter(r => all.has(r) && mayOpen(r) && !off.has(r))' in bar
+    # and the free places go to the next pages of the account's own menu, up to four
+    assert "for (const [r] of items) { if (mine.length >= 4) break; if (!mine.includes(r)) mine.push(r); }" in bar
