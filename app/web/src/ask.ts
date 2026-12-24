@@ -1,4 +1,4 @@
-import type { Actions, AskAction, AskApplied, AskChunk, AskPlan, AskTotals, ChatMsg, Params } from "./types";
+import type { Actions, AskApplied, AskChunk, AskPlan, AskTotals, AskUndone, ChatMsg, Params } from "./types";
 import { hasAddon } from "./addons";
 import { pickFolder } from "./browse";
 import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, toast } from "./dom";
@@ -38,10 +38,9 @@ export async function viewAsk(params: Params = {}) {
 
 const VERB: Record<string, string> = { move: "Move", tag: "Tag", category: "Set the category of" };
 
-/** A change's card. The folder it's kept to, and how many files couldn't be changed, are missing from a card kept in
- *  this browser since before OneNAS sent them. Once Undo was pressed: how many files it put back so far, how many it
- *  couldn't, and why not the first of those. */
-interface Card extends ChatMsg { action?: AskAction & { folder?: string | null }; applied?: AskApplied & { failed?: number }; back?: number; stuck?: number; stuckWhy?: string }
+/** A change's card. Once Undo was pressed: how many files it put back so far, how many it couldn't, and why not the
+ *  first of those. (A card this browser kept from an older OneNAS has no `folder` and no `failed`, whatever the types say.) */
+interface Card extends ChatMsg { back?: number; stuck?: number; stuckWhy?: string }
 
 /** Under a change Undo couldn't take back whole (a moved file's old place is taken by now, or the file is gone) */
 function stuckHTML(m: Card) {
@@ -151,7 +150,7 @@ export const actions = {
     const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.applied?.action_id) return;
     el.disabled = true;                         // a second click would find the files back already and call them stuck
     try {
-      const r = await api<{ undone: number; skipped: { id: number; reason: string }[] }>(`/api/ask/actions/${m.applied.action_id}/undo`, { method: "POST" });
+      const r = await api<AskUndone>(`/api/ask/actions/${m.applied.action_id}/undo`, { method: "POST" });
       const stuck = r.skipped;                  // moved files that couldn't go back: Undo stays for them
       m.back = (m.back ?? 0) + r.undone; m.stuck = stuck.length; m.stuckWhy = stuck[0]?.reason;
       m.undone = !stuck.length;
