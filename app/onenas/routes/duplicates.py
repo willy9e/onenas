@@ -2,6 +2,7 @@
 import hashlib
 import os
 import stat
+import tempfile
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
@@ -57,13 +58,51 @@ def as_known(c, r) -> None:
         raise organize.MoveError("the bit-rot check found that it may be damaged, so it isn't taken for a copy. Settle that under Status first")
 
 
+def _opens(row) -> bool:
+    """Is the file there? Found out by opening it: on pooled storage, and over a network, what the disk says about a
+    file that has just gone (on_disk) can be a second old."""
+    try:
+        with open(os.path.join(config.DATA_ROOT, row["path"]), "rb") as f:
+            f.read(1)
+        return True
+    except OSError:
+        return False
+
+
+def _one_file(r, kept) -> bool:
+    """Is one of `kept` not another file but `r` itself, reached in another way? Where a drive is in twice both have the
+    same numbers on the disk, and so have two names of one file (a hard link), where clearing one frees nothing. Where
+    drives are pooled (Unraid, mergerfs) a file in the pool and the same one on its own drive have not: they look like
+    two files on two drives. There a file made beside the one turns up beside the other."""
+    folder, name = os.path.split(os.path.join(config.DATA_ROOT, r["path"]))
+    me, beside = os.stat(os.path.join(folder, name)), set()
+    for k in kept:
+        full = os.path.join(config.DATA_ROOT, k["path"])
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue                    # it isn't there, and won't do for that
+        if os.path.samestat(me, st):
+            return True
+        if st.st_dev != me.st_dev and os.path.basename(full) == name:
+            beside.add(os.path.dirname(full))
+    if not beside:
+        return False
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".onenas-") as t:
+            return any(os.path.lexists(os.path.join(d, os.path.basename(t.name))) for d in beside)
+    except OSError:                     # a full drive, or one that's read-only: the look after the move (Aside._go) still tells
+        return False
+
+
 class Aside:
     """One request's files that go to the Trash because others like them stay. Every place that offers that does it
     here. The index the files were found in may be an hour behind the disk, so both are looked at right before each
-    move. A row here has the file's id, path, size, mtime and hash."""
+    move, and the one that stays right after it. A row here has the file's id, path, size, mtime and hash."""
 
     def __init__(self, c) -> None:
         self.c = c
+        self._stop = ""                                         # why nothing more is moved for this request
         self._read: dict[tuple[str, int, int], str] = {}        # what _whole found, by path, size and date
 
     def _whole(self, row) -> str:
@@ -78,7 +117,7 @@ class Aside:
     def _why_not(self, r, k, bad: set[int]) -> str:
         """Why the file `r` can't be set aside for `k`. Empty when it can."""
         gone = "the one that would stay isn't on the disk as OneNAS last saw it, so this one stays"
-        if not on_disk(k):
+        if not on_disk(k) or not _opens(k):
             return gone
         if k["id"] in bad:
             return "the bit-rot check found that the one that would stay may be damaged, so this one stays. Settle that under Status first"
@@ -98,14 +137,40 @@ class Aside:
     def move(self, r, kept) -> str:
         """Move the file `r` to the Trash while one of the files `kept` stays. Where it is now. Raises MoveError
         when it isn't done, in words for the person who asked."""
+        if self._stop:
+            raise organize.MoveError(self._stop)
         as_known(self.c, r)
+        if _one_file(r, kept):
+            raise organize.MoveError("it isn't a second copy but the very same file as the one that would stay, reached in another way, so it stays")
         bad, why = damaged(self.c, *kept), ""
         for k in kept:
             no = self._why_not(r, k, bad)
             if not no:
-                return organize.quarantine(self.c, r["id"])
+                return self._go(r, k)
             why = why or no
         raise organize.MoveError(why)
+
+    def _go(self, r, k) -> str:
+        """Moves the file `r`, and sees that `k` is still there. When it went too, the two were one file and nothing
+        told so beforehand: then it goes straight back, as if nothing had happened, and the rest of the request,
+        which may well be more of the same, is left alone."""
+        stuck = ""
+
+        def look(final: str) -> None:
+            nonlocal stuck
+            if _opens(k):
+                return
+            self._stop = "left as it is, since one before it turned out to be the only one there is: files here can be reached in two ways"
+            try:
+                organize._move(final, r["path"])
+            except (organize.MoveError, OSError) as e:
+                stuck = getattr(e, "strerror", None) or str(e)
+                return                  # and is written down like every move, so that it can be put back by hand
+            raise organize.MoveError("the one that would stay was gone as soon as this one was moved, so it was put straight back. They may be one file, reached in two ways")
+        final = organize.quarantine(self.c, r["id"], look)
+        if stuck:
+            raise organize.MoveError(f"the one that would stay was gone as soon as this one was moved, and it couldn't be put back ({stuck}). It's in the Trash: put it back from there")
+        return final
 
 
 def _hide(alias: str = "") -> str:

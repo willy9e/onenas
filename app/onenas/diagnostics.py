@@ -144,7 +144,7 @@ def build() -> str:
                     f"answering right now (from the pages): {alive}", f"worker says: {'not answering' if db.get_state(c, 'ai_ok') == '0' else 'fine, or nothing to ask it'}"]
         part("AI", ai)
 
-        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps(changes.held(c))) if changes.held(c) else 'no'}", f"main folder met again inside a volume (left out there): {sorted(scanner.main_twice(c)) or 'no'}"])
+        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps(changes.held(c))) if changes.held(c) else 'no'}", f"folders met again inside a volume (left out there): {sorted(scanner.main_twice(c)) or 'no'}"])
 
         def scans() -> list[str]:
             rows = json.loads(db.get_state(c, "scan_stats") or "[]")

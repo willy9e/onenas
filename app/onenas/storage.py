@@ -184,7 +184,7 @@ def overview(conn=None) -> dict[str, Any]:
     # ---- volumes: what's mounted on the NAS that holds files
     main = host_root()
     drives = configured(conn) if conn is not None else []
-    added = {d["path"]: d["name"] for d in drives}
+    added = {d["path"]: d["name"] for d in reversed(drives)}          # one that's in twice goes by its first name, as in scans
     vols: dict[str, dict[str, Any]] = {}
     cands: dict[str, list[tuple[dict[str, str], dict[str, Any] | None]]] = {}
     for m in parse_mountinfo(_file("mountinfo") or ""):
@@ -533,6 +533,12 @@ def set_drives(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, f"OneNAS can't mount {path}: {ODD_PATH}")
             if name != away.get(path, name):
                 raise HTTPException(400, f"{path} isn't connected right now. Connect it before giving its folder another name")
+            for w in want:                 # its files would be there under two names, each a "copy" of the other
+                if w["path"] == path:
+                    raise HTTPException(400, f"{path} is in the list twice, as “{w['name']}” and “{name}”. Once is enough")
+                inner, outer = (path, w["path"]) if _within(path, w["path"]) else (w["path"], path)
+                if _within(inner, outer):
+                    raise HTTPException(400, f"{inner} is inside {outer}, so its files are in there already. Choose one of the two")
             if not NAME.match(name) or name.lower() in ("users", "imports", "photos") or name.startswith("_"):
                 raise HTTPException(400, f"“{name}” can't be used as a folder name: letters, numbers, spaces, dots and dashes")
             if name.lower() in names:

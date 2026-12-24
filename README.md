@@ -393,7 +393,8 @@ are never indexed.
 The NAS's own system volumes (its boot and firmware partitions, read-only images, the system pool) are
 kept out of the list, under **Advanced**: indexing one fills search with system files, and changing them
 can stop the NAS from starting. When the main folder is inside a volume you add (on a UGREEN, `/home` is
-part of a volume), that part is left out so nothing is indexed twice. If a volume is missing or looks
+part of a volume), that part is left out so nothing is indexed twice. For the same reason a volume that's
+inside another one can't be added beside it: its files are in there already. If a volume is missing or looks
 wrong on your NAS, **Copy details** gives the text to put in an issue (mount points, device names and
 sizes; no file names): each such report becomes a test in `tests/nas`.
 

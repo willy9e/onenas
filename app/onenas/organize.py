@@ -470,19 +470,23 @@ def trash_place(conn, rel):
     return posixpath.join(place, posixpath.basename(rel))
 
 
-def set_aside(conn, rel, item_id=None):
-    """Move a file into the Trash, with a row in moves that says where it was. Undoable from History; never deletes."""
+def set_aside(conn, rel, item_id=None, look=None):
+    """Move a file into the Trash, with a row in moves that says where it was. Undoable from History; never deletes.
+    `look`, when given, is called with its new place before anything is written down: one that raises has put the
+    file back."""
     final = _move(rel, trash_place(conn, rel))
+    if look:
+        look(final)
     conn.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (item_id, rel, final))
     return final
 
 
-def quarantine(conn, item_id):
+def quarantine(conn, item_id, look=None):
     """Move an indexed file into the Trash."""
     it = conn.execute("SELECT id, path FROM items WHERE id=%s", (item_id,)).fetchone()
     if not it:
         raise MoveError("no such file")
-    final = set_aside(conn, it["path"], it["id"])
+    final = set_aside(conn, it["path"], it["id"], look)
     # The scanner skips _to_delete, so the file drops out of the index on the next scan.
     conn.execute("DELETE FROM items WHERE id=%s", (it["id"],))
     return final

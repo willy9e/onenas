@@ -418,3 +418,196 @@ def test_each_big_copy_is_read_once_and_looked_at_again_after(cl, small_is_big, 
         monkeypatch.setattr(duplicates.hashlib, "file_digest", meanwhile)
         r = cl.post("/api/duplicates/resolve", json={"keep_id": ids[0], "remove_ids": [ids[1]]}).json()
         assert r["moved"] == [] and len(r["failed"]) == 1 and _there("T2/Films/a/film.mkv", "T2/Films/b/film.mkv") == ["T2/Films/a/film.mkv", "T2/Films/b/film.mkv"]
+
+
+# ---------------------------------------------------------------- one file, reached in two ways
+POOL, DISK = "T2/pool/beach.jpg", "T2/disk1/beach.jpg"
+
+
+def _twice(*names, body=PHOTO):
+    """T2/disk1 is the folder T2/pool, reached in another way: a link here, on a NAS a drive that's in twice. Each file
+    in it has two rows and is there once. Their ids."""
+    os.makedirs(_full("T2/pool"))
+    os.symlink(_full("T2/pool"), _full("T2/disk1"))
+    return {r: _real_file(r, body + n.encode()) for n in names or ("beach.jpg",) for r in (f"T2/pool/{n}", f"T2/disk1/{n}")}
+
+
+def _pooled(monkeypatch):
+    """As on Unraid and with mergerfs: a file in the pool and the same one on its own drive have different numbers."""
+    from onenas.routes import duplicates
+    real = os.stat
+
+    class OnItsDrive:
+        st_dev = -1
+
+        def __init__(self, st):
+            self._st = st
+
+        def __getattr__(self, name):
+            return getattr(self._st, name)
+    monkeypatch.setattr(duplicates.os, "stat", lambda p, *a, **k: OnItsDrive(real(p, *a, **k)) if "/T2/disk1/" in str(p) else real(p, *a, **k))
+
+
+def _written_down():
+    from onenas import db
+    with db.connect() as c:
+        return [(r["from_path"], r["to_path"]) for r in c.execute("SELECT from_path, to_path FROM moves ORDER BY id")]
+
+
+def _spied(monkeypatch):
+    """Every move that's made, there and back."""
+    from onenas import organize
+    made, real = [], organize._move
+    monkeypatch.setattr(organize, "_move", lambda src, dst: made.append(src) or real(src, dst))
+    return made
+
+
+@pytest.mark.parametrize("pooled", (False, True))
+@pytest.mark.parametrize("road", ROADS)
+def test_the_same_file_reached_in_another_way_is_no_copy(cl, monkeypatch, road, pooled):
+    ids, made = _twice(), _spied(monkeypatch)
+    if pooled:
+        _pooled(monkeypatch)
+    for keep, goes in ((POOL, DISK), (DISK, POOL)):
+        n, said = _aside(cl, road, keep, goes)
+        assert _there(POOL, DISK) == [POOL, DISK] and _trashed() == [], "the only one there is went to the Trash"
+        assert n == 0 and "the very same file as the one that would stay" in said
+    # it never left its place, nothing says it did, and nothing was left beside it
+    assert made == [] and _written_down() == [] and {r: _row(r)["id"] for r in ids} == ids
+    assert os.listdir(_full("T2/pool")) == ["beach.jpg"]
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_a_real_copy_on_another_drive_still_goes(cl, monkeypatch, road):
+    _real_file(POOL, PHOTO), _real_file(DISK, PHOTO)
+    _pooled(monkeypatch)
+    assert _aside(cl, road, POOL, DISK) == (1, "") and _there(POOL, DISK) == [POOL] and _trashed() == [DISK]
+    assert os.listdir(_full("T2/disk1")) == [] and os.listdir(_full("T2/pool")) == ["beach.jpg"]
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_when_the_one_that_stays_went_too_the_file_is_put_straight_back(cl, monkeypatch, road):
+    from onenas.routes import duplicates
+    ids, made = _twice(), _spied(monkeypatch)
+    _pooled(monkeypatch)
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(duplicates.tempfile, "NamedTemporaryFile", full)        # nothing tells beforehand that the two are one
+    n, said = _aside(cl, road, POOL, DISK)
+    assert _there(POOL, DISK) == [POOL, DISK] and _read(POOL) == PHOTO + b"beach.jpg"
+    assert n == 0 and "put straight back" in said and made == [DISK, f"_to_delete/{DISK}"]
+    assert _trashed() == [] and _written_down() == [] and {r: _row(r)["id"] for r in ids} == ids     # with its tags, albums and people
+
+
+def test_after_one_such_file_the_rest_of_the_request_stays(cl, monkeypatch):
+    from onenas.routes import duplicates
+    names = ("a.jpg", "b.jpg", "c.jpg")
+    ids, made = _twice(*names), _spied(monkeypatch)
+    _pooled(monkeypatch)
+    monkeypatch.setattr(duplicates, "_one_file", lambda r, kept: False)
+    r = cl.post("/api/duplicates/folders/resolve", json={"keep": "T2/pool", "remove": "T2/disk1"}).json()
+    assert r["moved"] == [] and [f["id"] for f in r["failed"]] == [ids[f"T2/disk1/{n}"] for n in names]
+    assert len(made) == 2                                                       # there and back, for the first one alone
+    assert "put straight back" in r["failed"][0]["error"] and all("left as it is" in f["error"] for f in r["failed"][1:])
+    made.clear()
+    r = cl.post("/api/cleanup/trash", json={"ids": [ids[f"T2/disk1/{n}"] for n in names]}).json()
+    assert r["trashed"] == 0 and len(r["errors"]) == 3 and len(made) == 2
+    assert _there(*ids) == list(ids) and _written_down() == []
+
+
+def test_one_that_cant_be_put_back_waits_in_the_trash(cl, monkeypatch):
+    from onenas import organize
+    from onenas.routes import duplicates
+    _twice()
+    _pooled(monkeypatch)
+    monkeypatch.setattr(duplicates, "_one_file", lambda r, kept: False)
+    real = organize._move
+
+    def one_way(src, dst):
+        if src.startswith("_to_delete/"):
+            raise OSError(28, "No space left on device")
+        return real(src, dst)
+    monkeypatch.setattr(organize, "_move", one_way)
+    r = cl.post("/api/duplicates/resolve", json={"keep_id": _row(POOL)["id"], "remove_ids": [_row(DISK)["id"]]}).json()
+    assert r["moved"] == [] and "No space left on device" in r["failed"][0]["error"] and "in the Trash" in r["failed"][0]["error"]
+    # it's written down like every move, so it can be put back by hand
+    assert _written_down() == [(DISK, f"_to_delete/{DISK}")] and _trashed() == [DISK]
+    monkeypatch.undo()
+    assert cl.post("/api/trash/restore", json={"paths": [f"_to_delete/{DISK}"]}).json()["restored"] == 1
+    assert _read(POOL) == PHOTO + b"beach.jpg"
+
+
+def test_a_second_name_for_a_file_is_no_copy_of_it(cl):
+    a, b = "T2/Downloads/film.mkv", "T2/Films/The film.mkv"
+    one = _real_file(a, b"a film, there once")
+    os.makedirs(_full("T2/Films"))
+    os.link(_full(a), _full(b))                             # a hard link: clearing one frees nothing
+    two = _real_file(b, b"a film, there once")
+    r = cl.post("/api/duplicates/resolve", json={"keep_id": two, "remove_ids": [one]}).json()
+    assert r["moved"] == [] and "the very same file" in r["failed"][0]["error"] and _there(a, b) == [a, b]
+    assert cl.post("/api/cleanup/trash", json={"ids": [one, two]}).json()["trashed"] == 0
+
+
+# ---------------------------------------------------------------- a folder that's indexed already, met again in a volume
+def _nas_with(monkeypatch, tmp_path, volumes, same, *files):
+    """A main folder with these volumes added to it, where the folder same[0] is the folder same[1] reached in another way."""
+    from onenas import config, scanner, storage
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": n, "path": f"/mnt/{n}"} for n in volumes])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    for f in files:
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_text("x")
+    real, again, first = os.stat, str(tmp_path / same[0]), str(tmp_path / same[1])
+    monkeypatch.setattr(scanner.os, "stat", lambda p, *a, **k: real(first if str(p) == again else p, *a, **k))
+
+
+def _indexed(c):
+    return {r["path"] for r in c.execute("SELECT path FROM items")}
+
+
+def _was_indexed(c, *rels):
+    for r in rels:
+        c.execute("INSERT INTO items (path, name, size, mtime, hash, status) VALUES (%s, %s, 1, now(), 'x', 'done')", (r, os.path.basename(r)))
+        c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', %s, 1)", (r,))
+
+
+def test_a_volume_inside_another_is_indexed_once(cl, monkeypatch, tmp_path):
+    from onenas import config, db, scanner, storage
+    _nas_with(monkeypatch, tmp_path, ("Volume1", "Usb"), ("Volume1/usb", "Usb"), "Docs/a.txt", "Volume1/Shared/b.txt", "Volume1/usb/x.txt", "Usb/x.txt")
+    once = {"Docs/a.txt", "Volume1/Shared/b.txt", "Usb/x.txt"}
+    with db.connect() as c:
+        _was_indexed(c, "Volume1/usb/x.txt", "Usb/x.txt")                       # as every version before this one did
+        assert scanner.scan(c) == 3 and _indexed(c) == once
+        # it isn't gone, so nothing says it was deleted: thousands of those would set off the alarm for it
+        assert not c.execute("SELECT 1 FROM file_events WHERE kind = 'deleted' OR path LIKE 'Volume1/usb/%%'").fetchone()
+        assert scanner.main_twice(c) == {"Volume1/usb"}
+        assert scanner.scan(c, "Volume1") == 1 and scanner.scan(c, "Volume1/usb") == 0 and _indexed(c) == once
+    assert [f["name"] for f in cl.get("/api/browse", params={"path": "Volume1"}).json()["folders"]] == ["Shared"]
+    with db.connect() as c:
+        # while the drive's own folder isn't indexed, the way through the other volume is the only one, and stays
+        for off in ({"left out": ["Usb"]}, {"away": ["Usb"]}):
+            monkeypatch.setattr(config, "EXCLUDE_FOLDERS", off.get("left out", []))
+            monkeypatch.setattr(storage, "offline", lambda conn: off.get("away", []))
+            assert scanner.scan(c) == 3 and "Volume1/usb/x.txt" in _indexed(c) and scanner.main_twice(c) == set()
+
+
+def test_a_volume_thats_in_twice_is_indexed_under_its_first_name(cl, monkeypatch, tmp_path):
+    from onenas import db, scanner
+    _nas_with(monkeypatch, tmp_path, ("Usb", "Backup"), ("Backup", "Usb"), "Docs/a.txt", "Usb/Trip/x.txt", "Backup/Trip/x.txt")
+    with db.connect() as c:
+        _was_indexed(c, "Usb/Trip/x.txt", "Backup/Trip/x.txt")
+        assert scanner.scan(c) == 2 and _indexed(c) == {"Docs/a.txt", "Usb/Trip/x.txt"}
+        assert not c.execute("SELECT 1 FROM file_events WHERE kind = 'deleted'").fetchone()
+        # a look at just a part of it (the inbox) doesn't bring it back
+        assert scanner.scan(c, "Backup/Trip") == 0 and scanner.scan(c, "Backup") == 0 and _indexed(c) == {"Docs/a.txt", "Usb/Trip/x.txt"}
+    assert [f["name"] for f in cl.get("/api/browse").json()["folders"]] == ["Docs", "Usb"]
+
+
+def test_folders_of_a_drive_without_numbers_all_stay(cl, monkeypatch, tmp_path):
+    """Some drivers give every folder on a drive the same number: that says nothing, least of all that a volume is inside itself."""
+    from onenas import db, scanner
+    _nas_with(monkeypatch, tmp_path, ("Usb",), ("Usb/Trip", "Usb"), "Usb/Trip/x.txt", "Usb/y.txt")
+    with db.connect() as c:
+        assert scanner.scan(c) == 2 and _indexed(c) == {"Usb/Trip/x.txt", "Usb/y.txt"} and scanner.main_twice(c) == set()

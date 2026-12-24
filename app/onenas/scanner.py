@@ -65,29 +65,44 @@ def pseudo_mounts() -> frozenset[str]:
 
 def walk(root, skip_paths=(), volumes=(), twice=None):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
-    locked folders. volumes: the names of the volumes added beside the main folder. twice: a set that
-    is given the places where the main folder itself turns up again inside one of those volumes (on a
-    UGREEN /home is a part of /volume2, on a Synology /volume1/homes): it's the same folder by another
-    road, so it isn't walked, or everything in it would be indexed twice."""
+    locked folders. volumes: the names of the volumes added beside the main folder, in their order.
+    twice: a set that is given the places where a folder that's indexed already turns up again: the main
+    folder inside one of those volumes (on a UGREEN /home is a part of /volume2, on a Synology
+    /volume1/homes), a volume inside another, or one that's in under two names. It's the same folder
+    by another road, so it isn't walked, or everything in it would be indexed twice."""
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
-    try:
-        me = os.stat(base)
-        main = (me.st_dev, me.st_ino)
-    except OSError:
-        main = None
+    first: dict[tuple[int, int], str] = {}          # the folders indexed as what they are, by their numbers on the disk ("": the main one)
+    for name in ("", *volumes):
+        if name and (name in skip_paths or excluded(name) or config.library_dir(name)):
+            continue                                # left out itself: another road to it is the only one then
+        try:
+            st = os.stat(os.path.join(base, name) if name else base)
+        except OSError:
+            continue
+        first.setdefault((st.st_dev, st.st_ino), name)
+
+    def again(rel: str) -> bool:
+        """Is this folder, a volume or one inside a volume, indexed already under another name?"""
+        try:
+            st = os.stat(os.path.join(base, rel))
+        except OSError:
+            return False
+        # not when it's only like the top of its own volume: some drivers give all folders of a drive one number
+        if first.get((st.st_dev, st.st_ino), rel.split("/")[0]) == rel.split("/")[0]:
+            return False
+        if twice is not None:
+            twice.add(rel)
+        return True
+    start = os.path.relpath(root, base).replace(os.sep, "/").split("/")
+    if start[0] in volumes and any(again("/".join(start[:n + 1])) for n in range(len(start))):
+        return
     for dirpath, dirnames, filenames in os.walk(root):
         tasks.beat()                        # a long first scan is still work getting done
-        if main and volumes and dirpath != base and os.path.relpath(dirpath, base).split(os.sep)[0] in volumes:
-            for d in list(dirnames):
-                try:
-                    st = os.stat(os.path.join(dirpath, d))
-                except OSError:
-                    continue
-                if (st.st_dev, st.st_ino) == main:
-                    dirnames.remove(d)
-                    if twice is not None:
-                        twice.add(os.path.relpath(os.path.join(dirpath, d), base).replace(os.sep, "/"))
+        if volumes:
+            here = "" if dirpath == base else os.path.relpath(dirpath, base).replace(os.sep, "/") + "/"
+            if not here or here.split("/")[0] in volumes:
+                dirnames[:] = [d for d in dirnames if not ((here or d in volumes) and again(here + d))]
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
         if dirpath == base or (os.path.dirname(dirpath) == base and os.path.basename(dirpath) in volumes):
             dirnames[:] = [d for d in dirnames if not system_top(d)]
@@ -247,7 +262,7 @@ def scan(conn, sub=None):
     count = 0
     from . import changes, locked, storage
     away = storage.offline(conn)
-    vols = {d["name"] for d in storage.configured(conn)}
+    vols = [d["name"] for d in storage.configured(conn)]            # in their order: walk goes by it
     left_out = set(config.EXCLUDE_FOLDERS)
     forget_excluded(conn)
     forget_system(conn)
@@ -265,7 +280,7 @@ def scan(conn, sub=None):
         skip |= twice
 
         def put() -> None:          # a volume can be taken off the list meanwhile: its files just left the index, and stay out
-            off = vols - {d["name"] for d in storage.configured(conn)}
+            off = set(vols) - {d["name"] for d in storage.configured(conn)}
             _write(cur, start, [b for b in batch if b[0].split(os.sep)[0] not in off])
             batch.clear()
         for full, st in walk(top, skip, vols, twice):
@@ -309,7 +324,8 @@ def scan(conn, sub=None):
 
 
 def main_twice(conn) -> set[str]:
-    """Where the last full scan met the main folder again inside a volume ("Volume2/@home/me")."""
+    """Where the last full scan met a folder again that's indexed already: the main folder inside a volume
+    ("Volume2/@home/me"), or a volume by another road (see walk)."""
     from . import db
     try:
         return set(json.loads(db.get_state(conn, "main_twice") or "[]"))
@@ -318,8 +334,8 @@ def main_twice(conn) -> set[str]:
 
 
 def forget_twice(conn, twice: set[str], part: bool = False) -> None:
-    """What was indexed there before OneNAS noticed is forgotten, not recorded as deleted: the files are
-    all still in the main folder, and thousands of "deletions" would set off the mass-change alarm."""
+    """What was indexed there before OneNAS noticed is forgotten, not recorded as deleted: the files are all
+    still there, and indexed by their other road. Thousands of "deletions" would set off the mass-change alarm."""
     from . import db
     n = 0
     for p in sorted(twice):
@@ -327,7 +343,7 @@ def forget_twice(conn, twice: set[str], part: bool = False) -> None:
         n += db.delete_many(conn, "items", "path = %s OR path LIKE %s", args)
         db.delete_many(conn, "file_events", "path = %s OR path LIKE %s", args)
     if n:
-        log.info("forgot %d files that were indexed twice: %s is the main folder itself, inside a volume", n, ", ".join(sorted(twice)))
+        log.info("forgot %d files that were indexed twice: %s is a folder that's indexed already, reached in another way", n, ", ".join(sorted(twice)))
     known = main_twice(conn)
     if (twice - known) if part else (twice != known):
         db.set_state(conn, "main_twice", json.dumps(sorted(twice | known if part else twice)))

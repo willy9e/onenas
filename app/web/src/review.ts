@@ -215,10 +215,18 @@ export async function comparing<T>(el: ActEl, run: () => Promise<T>): Promise<T>
   try { return await run(); } finally { el.disabled = false; el.textContent = label; }
 }
 
+/** What was moved, and why the rest stays where it is */
+const asideText = (moved: number, failed: { error: string }[]) => `Moved ${moved.toLocaleString()} cop${moved === 1 ? "y" : "ies"} to the Trash` + (failed.length ? ` · ${failed.length.toLocaleString()} couldn't be moved: ${failed[0]?.error}` : "");
+
 export async function resolveGroup(hash: string) {
   const g = need(S.dupes[hash], "That set of copies"); const keep = Number($<HTMLInputElement>(`input[name="k-${CSS.escape(hash)}"]:checked`).value);
   const res = await api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/resolve", { method: "POST", body: { keep_id: keep, remove_ids: g.files.map(f => f.id).filter(id => id !== keep) } });
-  $(`.dgroup[data-hash="${CSS.escape(hash)}"]`)?.remove();
+  const card = $maybe(`.dgroup[data-hash="${CSS.escape(hash)}"]`);
+  if (!res.failed.length) { card?.remove(); return res; }
+  // Some couldn't be moved: they stay on the card beside the one that's kept, and the page says why
+  g.files = g.files.filter(f => f.id === keep || res.failed.some(x => x.id === f.id));
+  card?.querySelectorAll<HTMLInputElement>("label input").forEach(i => { if (!g.files.some(f => f.id === Number(i.value))) i.closest("label")?.remove(); });
+  const head = card?.querySelector("b"); if (head) head.textContent = `${g.files.length} copies`;
   return res;
 }
 
@@ -279,7 +287,7 @@ export const actions = {
   fpKeep: el => guard(async () => {
     if (!confirm(`Move the files in “${el.dataset.remove || "the top folder"}” that “${el.dataset.keep || "the top folder"}” also has to the Trash? Files only it has stay.`)) return;
     const r = await comparing(el, () => api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/folders/resolve", { method: "POST", body: { keep: el.dataset.keep, remove: el.dataset.remove } }));
-    toast(`Set aside ${r.moved.length} cop${r.moved.length === 1 ? "y" : "ies"}${r.failed.length ? `; ${r.failed.length} couldn't be moved` : ""}`); if (el.isConnected) viewDupes();       // not over another page, opened meanwhile
+    toast(asideText(r.moved.length, r.failed), r.failed.length ? 9000 : undefined); if (el.isConnected) viewDupes();       // not over another page, opened meanwhile
   }),
   addExclude: el => { const t = $<HTMLInputElement>("#excl"), v = el.dataset.v ?? ""; const cur = t.value.split(",").map(x => x.trim()).filter(Boolean); if (!cur.includes(v)) cur.push(v); t.value = cur.join(", "); el.remove(); },
   rvAll: () => $$<HTMLInputElement>(".rvck").forEach(c => { c.checked = true; }),
@@ -364,15 +372,15 @@ export const actions = {
       viewReview();
     });
   },
-  dupResolve: el => guard(async () => { const r = await comparing(el, () => resolveGroup(el.dataset.hash ?? "")); toast(`Moved ${r.moved.length} file(s) to the Trash`); }),
+  dupResolve: el => guard(async () => { const r = await comparing(el, () => resolveGroup(el.dataset.hash ?? "")); toast(asideText(r.moved.length, r.failed), r.failed.length ? 9000 : undefined); }),
   dupAuto: async el => {
     const hashes = $$(".dgroup").map(g => g.dataset.hash ?? ""); if (!hashes.length) return;
     if (!confirm(`Keep ${KEEP_LABEL[pref("dupes.keep")]} in ${hashes.length} sets and move the rest to the Trash?`)) return;
-    let n = 0;
+    let n = 0; const stuck: { error: string }[] = [];
     await comparing(el, async () => {
-      for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; const r = await resolveGroup(h).catch(() => null); if (r) n += r.moved.length; }
+      for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; const r = await resolveGroup(h).catch((e: unknown) => ({ moved: [], failed: [{ error: errText(e) }] })); n += r.moved.length; stuck.push(...r.failed); }
     });
-    toast(`Moved ${n} extra copies to the Trash`);
+    toast(asideText(n, stuck), stuck.length ? 9000 : undefined);
   },
   ruleEdit: el => ruleForm(el.dataset.id ? S.rules[el.dataset.id] : {}),
   ruleToggle: el => guard(async () => { const r = need(S.rules[el.dataset.id ?? ""], "The rule"); await api(`/api/rules/${r.id}`, { method: "PUT", body: { ...r, enabled: !r.enabled } }); viewRules(); }),
