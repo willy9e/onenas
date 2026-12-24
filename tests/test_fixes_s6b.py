@@ -152,6 +152,20 @@ def test_saving_an_account_signs_it_out_only_when_its_rights_changed(cl):
     assert _signin("Mum", "Brand-New-Pass-99").get("/api/me").status_code == 200
 
 
+def test_a_folder_with_a_comma_in_its_name_stays_one(cl):
+    for d in ("Smith, John", "John", "Trips"):
+        os.makedirs(f"{NAS}/S6b/{d}")
+    # as the iPhone app makes it, and then saved on the web with nothing changed: the form sends one folder on each line
+    assert cl.post("/api/accounts", json={"name": "Jo", "password": OTHER, "role": "viewer", "folders": ["S6b/Smith, John"]}).status_code == 200
+    jid, jo = _accounts(cl)["Jo"]["id"], _signin("Jo")
+    save = lambda folders: cl.put(f"/api/accounts/{jid}", json={"name": "Jo", "role": "viewer", "folders": folders}).json()["folders"]
+    assert save("S6b/Smith, John") == ["S6b/Smith, John"]
+    assert jo.get("/api/me").json()["folders"] == ["S6b/Smith, John"]                  # still signed in, and not let into John
+    assert save("S6b/Trips\n S6b/Smith, John/ \n") == ["S6b/Trips", "S6b/Smith, John"]
+    # a comma between two folders goes as it always did
+    assert save("S6b/Trips, S6b/John") == ["S6b/Trips", "S6b/John"] and save("") == []
+
+
 # ---------------------------------------------------------------- moving to a new NAS
 class _Sent:
     """Stands in for the request of PUT /api/move/upload: the file comes in pieces, and after the first

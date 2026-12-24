@@ -219,6 +219,14 @@ def _owner_only():
         raise HTTPException(403, "Only the owner can do that")
 
 
+def _on_line(line: str) -> list[str]:
+    """The folders on one line of the web's form: one, or several with commas between them. A comma can be
+    in a folder's own name, too: "Smith, John" taken for two would let the account into John's."""
+    from . import organize
+    rel = organize.safe_rel(line.strip().strip("/")) if "," in line else None
+    return [line] if rel and os.path.isdir(os.path.join(config.DATA_ROOT, rel)) else line.split(",")
+
+
 def _clean(body, new):
     out: dict[str, Any] = {}
     if new or "name" in body:
@@ -236,7 +244,7 @@ def _clean(body, new):
         from . import organize
         raw = body.get("folders") or []
         if isinstance(raw, str):
-            raw = [x for x in re.split(r"[\n,]", raw) if x.strip()]
+            raw = [x for line in raw.split("\n") for x in _on_line(line) if x.strip()]
         if not isinstance(raw, list) or len(raw) > 50:
             raise HTTPException(400, "up to 50 folders")
         folders = []
