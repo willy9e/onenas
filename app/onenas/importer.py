@@ -7,10 +7,11 @@ organized there, everything else into Imports/Google <product> (Google Mail, Goo
 Imports/iCloud. A file already on the NAS (the same contents anywhere) is skipped, so albums that
 repeat a photo, or a second export, add nothing twice. Photo dates come from the export's own
 records (Google's .json beside each photo, or iCloud's "Photo Details.csv", which can be in another
-part of an export that came in several), then the photo's EXIF, then the date in the archive, and are
-set as the file's date, which is what OneNAS and most photo apps sort by. The clip of a Live Photo
-goes by its photo. Those records of Google's own are all that's left out of an export (OWN), and the result says how
-many: a .json in Drive is somebody's file like any other.
+part of an export that came in several), then the photo's EXIF or the date in the video, then the
+date in the archive, and are set as the file's date, which is what OneNAS and most photo apps sort
+by. The clip of a Live Photo goes by its photo. Those records of Google's own are all that's left
+out of an export (OWN), and the result says how many: a .json in Drive is somebody's file like any
+other.
 
 The exports themselves are left where they are; delete them when you're happy with the result.
 Runs in the background; its progress is on the Import page.
@@ -23,6 +24,7 @@ import os
 import posixpath
 import re
 import shutil
+import subprocess
 import tarfile
 import threading
 import time
@@ -38,8 +40,8 @@ from . import accounts, activity, config, db, extract, organize, scanner
 log = logging.getLogger("onenas.importer")
 router = APIRouter()
 _lock = threading.Lock()
-MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".dng", ".raw", ".cr2", ".nef", ".arw",
-         ".mp4", ".mov", ".m4v", ".avi", ".3gp", ".mkv", ".webm", ".mts"}
+VIDEO = {".mp4", ".mov", ".m4v", ".avi", ".3gp", ".mkv", ".webm", ".mts"}
+MEDIA = VIDEO | {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".dng", ".raw", ".cr2", ".nef", ".arw"}
 # What Google adds to its export for itself: in Google Photos a .json beside each photo (google_dates reads those),
 # one for each album and a few for all of them, and at the top a page that lists what's in the archive. Only there.
 # Every .json used to be left out, and who deleted the export had lost those in Drive, which are somebody's own
@@ -337,6 +339,20 @@ def exif_date(path: str) -> float | None:
         return None
 
 
+def video_date(path: str) -> float | None:
+    """When a video was recorded, as it says itself. An iPhone writes the time on its clock into it, and that's
+    taken like the one in a photo (exif_date), so what was taken together stays together. Others write the moment, in UTC."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_entries", "format_tags", path],
+                           capture_output=True, text=True, errors="replace", timeout=60)
+        tags = {k.lower(): v.split(";")[0] for k, v in json.loads(r.stdout)["format"]["tags"].items()}
+        clock = tags.get("com.apple.quicktime.creationdate")
+        at = datetime.fromisoformat(clock).replace(tzinfo=None) if clock else datetime.fromisoformat(tags["creation_time"])
+        return at.timestamp() if at.year > 1980 and at.timestamp() < time.time() + 86400 else None      # a clock that was never set
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------- the job
 def status(conn) -> dict[str, Any] | None:
     try:
@@ -466,8 +482,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 if src in unpacked and kind == "other":
                     there = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL AND starts_with(path, %s)", (f"{src}/",))} - have
                 # A Live Photo is a photo and a short clip of the same name, and OneNAS plays it when the two are
-                # in one folder. The clip has no date that's read here, so one without a record goes by its
-                # photo's, and after it. (live: their path without the extension → that date, once it's known)
+                # in one folder. So a clip without a record goes by its photo's date, and after it, whatever date
+                # is in the clip. (live: their path without the extension → that date, once it's known)
                 photos = {posixpath.splitext(e.path)[0] for e, t in todo if _half(t, STILL)}
                 live: dict[str, float | None] = {}
                 given: dict[str, str] = {}               # and → the name one with no date got on the NAS
@@ -489,12 +505,13 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             return st
                     stem = posixpath.splitext(e.path)[0]
                     when = _recorded(e.path, kind, dates, others) or (live.get(stem) if _half(plain, CLIP) else None)
-                    media = os.path.splitext(plain)[1].lower() in MEDIA
+                    ext = os.path.splitext(plain)[1].lower()
+                    media = ext in MEDIA
                     tmp = ""
                     try:
                         dest_rel = _place(e.path, kind, when or e.when)
                         # Unpacked in the folder it's bound for, under a name that scans leave out. Except a photo
-                        # with no record of its date: the date inside it says which year and month it belongs
+                        # or video with no record of its date: the date inside it says which year and month it belongs
                         # in, so it's unpacked beside the year folders and read before one is chosen. (The folder
                         # used to be chosen first, from the archive's date, and the photo read only afterwards.)
                         undated = media and not when and plain.startswith("Photos/Imported/")
@@ -506,7 +523,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
                         if media and not when and (h not in have or stem in live):
-                            when = exif_date(tmp) or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" else None)
+                            inside = exif_date(tmp) if ext not in VIDEO else None if stem in live else video_date(tmp)
+                            when = inside or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" else None)
                             if undated:
                                 dest_rel = _place(e.path, kind, when or e.when)
                         if stem in live and _half(plain, STILL):

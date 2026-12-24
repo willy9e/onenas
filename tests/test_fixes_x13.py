@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -416,6 +416,61 @@ def test_what_was_imported_before_a_stop_or_a_failure_is_found_at_once_too(imp, 
         save(conn, {**importer._begun([one]), "imported": 0, "done": 0, "total": 60})
     assert c.get("/api/import").json()["status"]["state"] == "failed" and looks()
     assert c.get("/api/import").json()["status"]["state"] == "failed" and not looks()      # once
+
+
+def _exif(when):
+    from PIL import Image
+    ex = Image.Exif()
+    ex.get_ifd(0x8769)[36867] = when
+    return ex
+
+
+def _video(tmp_path, name, clock="", moment=""):
+    """A fifth of a second of red. An iPhone writes the time on its clock into its videos (and the zone), others the moment in UTC."""
+    full = tmp_path / name
+    said = [x for key, at in (("com.apple.quicktime.creationdate", clock), ("creation_time", moment)) if at for x in ("-metadata", f"{key}={at}")]
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=16x16:d=0.2", *(["-movflags", "use_metadata_tags"] if clock else []), *said, "-y", str(full)],
+                   check=True, timeout=30)
+    return full.read_bytes() + name.encode()                       # (a few bytes after its end: no two are the same file)
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="no ffmpeg here")
+def test_a_video_goes_by_the_date_in_it(imp, tmp_path):
+    """iCloud Photos' own download has no list of dates. A photo went by the date in it, and a video by the archive's:
+    years of them landed in the month they were downloaded in."""
+    c, i, now = imp, "Photos/Imported/iCloud", datetime.now().strftime("%Y/%m")
+    video = lambda *a, **kw: _video(tmp_path, *a, **kw)
+    st = _run(c, [_pack("iCloud Photos.zip", {f"iCloud Photos/{name}": body for name, body in {
+        "IMG_0001.MOV": video("1.mov", clock="2019-07-31T23:30:00-0700", moment="2019-08-01T06:30:00Z"),       # the evening of the 31st where it was filmed
+        "IMG_0002.MP4": video("2.mp4", moment="2018-05-06T12:00:00Z"),
+        "IMG_0003.MP4": video("3.mp4"),                            # with none
+        "IMG_0004.MP4": video("4.mp4", moment="2039-01-01T00:00:00Z"),       # and one that can't be
+        # a Live Photo's clip goes by its photo, also when the photo has no date
+        "IMG_0005.MOV": video("5.mov", clock="2017-03-04T10:00:00+0100"), "IMG_0005.JPG": _jpeg(exif=_exif("2016:01:02 03:04:05")),
+        "IMG_0006.MOV": video("6.mov", clock="2017-03-04T10:00:00+0100"), "IMG_0006.JPG": _jpeg((1, 2, 3))}.items()})])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree(i) == sorted([f"{i}/2019/07/IMG_0001.MOV", f"{i}/2018/05/IMG_0002.MP4", f"{i}/{now}/IMG_0003.MP4", f"{i}/{now}/IMG_0004.MP4",
+                               f"{i}/2016/01/IMG_0005.MOV", f"{i}/2016/01/IMG_0005.JPG", f"{i}/{now}/IMG_0006.MOV", f"{i}/{now}/IMG_0006.JPG"])
+    at = lambda path: os.path.getmtime(os.path.join(NAS, i, path))
+    assert at("2019/07/IMG_0001.MOV") == datetime(2019, 7, 31, 23, 30).timestamp()       # the same clock as a photo's taken then
+    assert at("2018/05/IMG_0002.MP4") == datetime(2018, 5, 6, 12, tzinfo=timezone.utc).timestamp()
+    # a record goes before it, and Google's exports have videos without one too
+    st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", {
+        f"{YEAR}/a.mp4": video("7.mp4", moment="2018-05-06T12:00:00Z"), f"{YEAR}/a.mp4.supplemental-metadata.json": _record(FIRST),
+        f"{YEAR}/b.mp4": video("8.mp4", moment="2018-05-06T12:00:00Z")})])
+    assert st["dated"] == 2 and _tree("Photos/Imported/Google") == ["Photos/Imported/Google/2018/05/b.mp4", f"{JULY}/a.mp4"], st
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="no ffmpeg here")
+def test_a_clip_finds_its_photo_in_another_part_by_the_date_in_it(imp, tmp_path):
+    """The two halves of a Live Photo in two parts of an iCloud download, after another phone's photo of that name."""
+    for folder in ("mine", "hers"):
+        os.makedirs(os.path.join(NAS, "X13", folder))
+    part = lambda n: f"iCloud Photos Part {n} of 2"
+    st = _run(imp, [_pack(f"mine/{part(1)}.zip", {f"{part(1)}/IMG_7.JPG": _jpeg(exif=_exif("2019:07:10 08:00:00")) + b"phone 1"}),
+                    _pack(f"hers/{part(1)}.zip", {f"{part(1)}/IMG_7.JPG": _jpeg(exif=_exif("2019:07:20 09:15:02")) + b"phone 2"}),
+                    _pack(f"hers/{part(2)}.zip", {f"{part(2)}/IMG_7.MOV": _video(tmp_path, "7.mov", clock="2019-07-20T09:15:00-0700") + b"2"})])
+    assert _whose("Photos/Imported/iCloud/2019/07") == {"IMG_7.JPG": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2}, st
 
 
 # ---------------------------------------------------------------- a drive's self-test
