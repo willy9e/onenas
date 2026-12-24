@@ -284,11 +284,11 @@ private struct MoveRecordRow: View {
         } else if let id = move.itemId, !forgotten.contains(id) {
             let item = Filing.file(id, at: isOver ? move.fromPath : move.toPath)
             if picked == nil {
-                NavigationLink(value: Route.item(item)) { ItemThumb(item: item).opacity(isOver ? 0.5 : 1) }
+                NavigationLink(value: Route.item(item)) { ItemThumb(item: item, asksMark: true).opacity(isOver ? 0.5 : 1) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open \(item.name)")
             } else {
-                ItemThumb(item: item)
+                ItemThumb(item: item, asksMark: true)
             }
         } else {
             // A folder's move names no file, and neither does something put back from the Trash

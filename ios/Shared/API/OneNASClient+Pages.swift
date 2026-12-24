@@ -189,6 +189,8 @@ struct QueueRow: Codable, Sendable, Identifiable, Hashable {
     /// Who the document is from and what kind it is, when OneNAS read them in it.
     var correspondent: String?
     var docType: String?
+    /// The NAS marked it sensitive. Nil from one that doesn't say so here.
+    var sensitive: Bool?
 }
 
 struct BulkResult: Codable, Sendable {
@@ -214,6 +216,8 @@ struct ReviewDecision: Codable, Sendable, Identifiable, Hashable {
     /// The file has a newer suggestion waiting, so this decision can't be taken back.
     var hasPending: Bool?
     var canUndo: Bool?
+    /// The NAS marked the file sensitive. Nil from one that doesn't say so here.
+    var sensitive: Bool?
 }
 
 struct ReviewHistory: Codable, Sendable {

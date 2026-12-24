@@ -631,6 +631,11 @@ enum Tidy {
         func covers(_ id: Int, kind: String?) -> Bool {
             marked?.contains(id) ?? (kind == "image" || kind == "video")
         }
+
+        /// Somebody marked this one, or took its mark off.
+        mutating func mark(_ id: Int, _ on: Bool) {
+            if on { marked?.insert(id) } else { marked?.remove(id) }
+        }
     }
 
     /// A file as the NAS listed it, to hold against what's there now.

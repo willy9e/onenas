@@ -139,6 +139,7 @@ extension FilesExtra {
 
     @MainActor static func mark(_ ids: [Int], sensitive: Bool, _ mode: SensitiveMode, on client: OneNASClient) async throws -> BulkResult {
         let came = try await each(ids) { try await client.markSensitive(item: $0, on: sensitive) }
+        Marks.shared.mark(ids.filter { !came.left.contains($0) }, sensitive)
         return BulkResult(words: marked(came.done, sensitive: sensitive, mode), why: came.why, left: came.left)
     }
 

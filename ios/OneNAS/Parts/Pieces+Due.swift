@@ -244,7 +244,7 @@ extension DuePieces {
             HStack(spacing: 8) {
                 HStack(alignment: .top, spacing: 12) {
                     if let file = entry.file {
-                        ItemThumb(item: file)
+                        ItemThumb(item: file, asksMark: true)
                     } else {
                         IconTile(icon: DuePieces.symbol(entry.icon), size: 44)
                     }

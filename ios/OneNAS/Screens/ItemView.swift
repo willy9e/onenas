@@ -325,6 +325,7 @@ struct ItemView: View {
         return Button(on ? "Mark as sensitive" : "Not sensitive", systemImage: on ? "eye.slash" : "eye") {
             change(Said(on ? ItemPieces.marked(session.config?.sensitiveMode ?? .blur) : "Marked as not sensitive")) {
                 try await $0.markSensitive(item: it.id, on: on)
+                Marks.shared.mark([it.id], on)
             }
         }
         .disabled(full == nil)

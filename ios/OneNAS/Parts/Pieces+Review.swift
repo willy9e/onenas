@@ -542,14 +542,14 @@ extension Filing {
         }
 
         private var item: Item {
-            Item(id: row.itemId, path: row.fromPath, name: Upkeep.name(row.fromPath), ext: row.ext, kind: row.kind, size: row.size)
+            Item(id: row.itemId, path: row.fromPath, name: Upkeep.name(row.fromPath), ext: row.ext, kind: row.kind, size: row.size, sensitive: row.sensitive)
         }
 
         private var head: some View {
             let folder = Upkeep.folder(row.fromPath)
             return HStack(spacing: 12) {
                 if let picked { PickMark(picked: picked ? .yes : .no) }
-                ItemThumb(item: item, size: 48)
+                ItemThumb(item: item, size: 48, asksMark: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Upkeep.name(row.fromPath)).foregroundStyle(Theme.ink).lineLimit(2, large: nil)
                     Text("From \(folder.isEmpty ? "the top folder" : folder)").font(.footnote).foregroundStyle(Theme.muted)

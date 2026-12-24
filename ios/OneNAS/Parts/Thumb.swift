@@ -124,6 +124,8 @@ struct ItemThumb: View {
     var item: Item
     /// The square's side. Nil takes the width it's given (grids).
     var size: CGFloat? = 44
+    /// The list this one is in isn't told which files are marked sensitive: `Marks` is asked instead.
+    var asksMark = false
     /// The NAS was asked for a picture and had none: a song with no cover, a document it can't draw.
     @State private var missed = false
 
@@ -133,7 +135,7 @@ struct ItemThumb: View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                RemoteImage(url: url, oneAtATime: drawn, paper: drawn, missed: $missed) {
+                RemoteImage(url: waits ? nil : url, oneAtATime: drawn, paper: drawn, missed: $missed) {
                     // As the web app marks a file it has no picture of: its ending, in the accent.
                     // A picture that's on its way gets the bare tile.
                     Text(url == nil || missed ? Self.badge(for: item) : "")
@@ -164,10 +166,26 @@ struct ItemThumb: View {
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
             .accessibilityHidden(true)
+            .task(id: isUnsaid ? session.returns : nil) {
+                if isUnsaid, let client = session.client { await Marks.shared.look(with: client) }
+            }
     }
 
+    private var mode: SensitiveMode { session.config?.sensitiveMode ?? .blur }
+
     /// Whether it's drawn blurred, as this account chose in Photos' options (the same on the web).
-    private var hides: Bool { url != nil && (session.config?.sensitiveMode ?? .blur).veils(item.sensitive) }
+    private var hides: Bool {
+        url != nil && mode.veils(isUnsaid ? Marks.shared.veil?.covers(item.id, kind: item.kind) : item.sensitive)
+    }
+
+    /// It may be a marked one, and its list doesn't say. To an account that hides those the NAS sends no
+    /// picture of one, whatever the list says.
+    private var isUnsaid: Bool {
+        asksMark && item.sensitive == nil && mode == .blur && (item.kind == "image" || item.kind == "video")
+    }
+
+    /// The NAS is being asked whether it's a marked one. Until it has said, it's a picture that's on its way.
+    private var waits: Bool { isUnsaid && Marks.shared.veil == nil }
 
     /// "PDF", "DOCX": a file's ending without its dot, else its kind, in at most five capitals.
     nonisolated static func badge(for item: Item) -> String {

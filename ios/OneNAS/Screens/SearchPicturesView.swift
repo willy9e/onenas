@@ -254,10 +254,7 @@ private struct LooksAtPhotos: ViewModifier {
 
     private func mark(_ shot: Shot, sensitive on: Bool) async -> String? {
         let failed = await session.attempt { c in
-            switch shot.home {
-            case .immich(let id): try await c.markSensitive(asset: id, on: on)
-            case .nas(let id): try await c.markSensitive(item: id, on: on)
-            }
+            try await c.mark(shot, sensitive: on)
         }
         if let failed { return failed }
         // Hidden means gone, also from in front of whoever has just marked it

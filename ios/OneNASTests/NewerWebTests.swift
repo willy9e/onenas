@@ -45,12 +45,12 @@ final class NewerWebTests: XCTestCase {
         }
     }
 
-    private func nas(_ replies: [String: (status: Int, body: String, headers: [String: String])]) -> OneNASClient {
+    private func nas(_ replies: [String: (status: Int, body: String, headers: [String: String])], token: String = "abc") -> OneNASClient {
         Told.replies.value = replies
         Told.sent.value = []
         let setup = OneNASClient.configuration()
         setup.protocolClasses = [Told.self]
-        return OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
+        return OneNASClient(base: URL(string: "http://nas:8484")!, token: token, session: URLSession(configuration: setup))
     }
 
     private func said(_ body: String) -> (status: Int, body: String, headers: [String: String]) { (200, body, [:]) }
@@ -312,6 +312,57 @@ final class NewerWebTests: XCTestCase {
         let form = try OneNASClient.decoder.decode(PdfTools.Form.self, from: Data(#"{"id": 7, "name": "a.pdf", "path": "a.pdf", "sums": false, "state": "17-a", "pages": [], "fields": []}"#.utf8))
         XCTAssertEqual(form.asRead, "17-a")
         XCTAssertEqual(form.state, "", "that's what this app looks up itself")
+    }
+
+    // ---------------------------------------------------------------- pictures marked sensitive, in lists that don't say so
+
+    private static let marked = #"{"results": [{"id": 5, "path": "a.jpg", "name": "a.jpg", "kind": "image", "sensitive": true}], "total": 1}"#
+
+    func testWhichPicturesAreMarkedIsAskedOnce() async {
+        let marks = Marks(), client = nas(["GET /api/search": said(Self.marked)])
+        XCTAssertNil(marks.veil, "nothing is known yet: such a picture waits")
+        async let one: Void = marks.look(with: client)
+        async let two: Void = marks.look(with: client)
+        _ = await (one, two)
+        await marks.look(with: client)
+        XCTAssertEqual(Told.sent.value.map(\.what), ["GET /api/search"], "once, for every row that asks")
+        XCTAssertEqual(marks.veil?.covers(5, kind: "image"), true)
+        XCTAssertEqual(marks.veil?.covers(6, kind: "image"), false)
+
+        // Marked here, it's so at once
+        marks.mark([6], true)
+        marks.mark([5], false)
+        XCTAssertEqual(marks.veil?.marked, [6])
+
+        // Another account's are its own
+        await marks.look(with: nas(["GET /api/search": said(Self.marked)], token: "xyz"))
+        XCTAssertEqual(marks.veil?.marked, [5])
+        XCTAssertEqual(Told.sent.value.count, 1)
+    }
+
+    /// Not told which are marked, any picture may be one: they're blurred, and the NAS is asked again.
+    func testNotHeardFromIsNotNoneMarked() async {
+        let marks = Marks()
+        await marks.look(with: nas(["GET /api/search": (500, #"{"detail": "no"}"#, [:])]))
+        XCTAssertEqual(marks.veil?.covers(6, kind: "image"), true)
+        XCTAssertEqual(marks.veil?.covers(6, kind: "video"), true)
+        XCTAssertEqual(marks.veil?.covers(6, kind: "pdf"), false)
+        await marks.look(with: nas(["GET /api/search": said(Self.marked)]))
+        XCTAssertEqual(marks.veil?.marked, [5])
+        // One from before there were marks takes the question for a search without it: none are marked
+        let old = Marks()
+        await old.look(with: nas(["GET /api/search": said(#"{"results": [{"id": 9, "path": "b.jpg", "name": "b.jpg", "kind": "image"}], "total": 1}"#)]))
+        XCTAssertEqual(old.veil?.marked, [])
+    }
+
+    func testRowsSayItOnceTheNASDoes() throws {
+        let read = OneNASClient.decoder
+        let due = try read.decode(DueEntry.self, from: Data(#"{"id": 5, "name": "a.jpg", "path": "a.jpg", "expires": "2027-01-01", "source": "document", "kind": "image", "sensitive": true}"#.utf8))
+        XCTAssertEqual(due.file?.sensitive, true)
+        let plain = try read.decode(DueEntry.self, from: Data(#"{"id": 5, "name": "a.jpg", "path": "a.jpg", "expires": "2027-01-01", "source": "document", "kind": "image"}"#.utf8))
+        XCTAssertNil(plain.file?.sensitive)
+        let row = try read.decode(QueueRow.self, from: Data(#"{"id": 1, "item_id": 5, "from_path": "a.jpg", "to_path": "b/a.jpg", "confidence": 1, "status": "pending", "sensitive": false}"#.utf8))
+        XCTAssertEqual(row.sensitive, false)
     }
 
     // ---------------------------------------------------------------- a folder that's gone

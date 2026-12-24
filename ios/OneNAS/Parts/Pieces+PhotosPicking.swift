@@ -399,7 +399,9 @@ extension OneNASClient {
     func mark(_ shot: Shot, sensitive on: Bool) async throws {
         switch shot.home {
         case .immich(let id): try await markSensitive(asset: id, on: on)
-        case .nas(let id): try await markSensitive(item: id, on: on)
+        case .nas(let id):
+            try await markSensitive(item: id, on: on)
+            await Marks.shared.mark([id], on)
         }
     }
 }

@@ -147,6 +147,8 @@ struct Due: Codable, Sendable, Hashable {
     var amount: Double?
     var link: String?
     var icon: String?
+    /// The file is marked sensitive. Nil when it isn't, and from an older NAS, which doesn't say.
+    var sensitive: Bool?
 }
 
 struct SearchResult: Codable, Sendable {

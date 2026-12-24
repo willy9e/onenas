@@ -843,7 +843,7 @@ extension Asking {
             HStack(spacing: 10) {
                 Text(file.n.formatted()).font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.shared.accent)
                     .frame(minWidth: 18)
-                ItemThumb(item: Asking.file(file.id, path: file.path), size: 34)
+                ItemThumb(item: Asking.file(file.id, path: file.path), size: 34, asksMark: true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(file.title).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
                     Text(Upkeep.place(Upkeep.folder(file.path)))
@@ -1104,7 +1104,7 @@ extension Asking {
 
         private func row(_ one: Change) -> some View {
             HStack(spacing: 10) {
-                ItemThumb(item: Asking.file(one.id, path: one.path), size: 34)
+                ItemThumb(item: Asking.file(one.id, path: one.path), size: 34, asksMark: true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Upkeep.name(one.path)).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
                     Text(place(one)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2).multilineTextAlignment(.leading)

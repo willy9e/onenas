@@ -31,6 +31,8 @@ struct DueEntry: Sendable, Hashable, Identifiable {
     /// An add-on's entry: its page of the web app ("#/properties/3"), and the web app's name for its icon.
     var link: String?
     var icon: String?
+    /// The file is marked sensitive. Nil when it isn't, and from an older NAS, which doesn't say.
+    var sensitive: Bool?
     /// Which one this is among entries that read exactly alike, so each keeps a place of its own in a list.
     var copy = 0
 
@@ -58,7 +60,7 @@ struct DueEntry: Sendable, Hashable, Identifiable {
         let own = source == "document"
         let ending = (path as NSString).pathExtension.lowercased()
         return Item(id: item, path: path, name: own || path.isEmpty ? name : (path as NSString).lastPathComponent,
-                    ext: ext ?? (ending.isEmpty ? nil : "." + ending), kind: kind, title: own ? title : nil)
+                    ext: ext ?? (ending.isEmpty ? nil : "." + ending), kind: kind, title: own ? title : nil, sensitive: sensitive)
     }
 }
 
@@ -67,13 +69,13 @@ extension DueEntry {
     init(_ due: Due) {
         self.init(item: due.id, name: due.name, path: due.path, title: due.title, expires: due.expires, source: due.source,
                   what: due.what, label: due.label, warnDays: due.warnDays, kind: due.kind, ext: due.ext, amount: due.amount,
-                  link: due.link, icon: due.icon)
+                  link: due.link, icon: due.icon, sensitive: due.sensitive)
     }
 }
 
 extension DueEntry: Decodable {
     private enum Keys: String, CodingKey {
-        case id, name, path, title, expires, source, what, label, warnDays, kind, ext, amount, correspondent, link, icon
+        case id, name, path, title, expires, source, what, label, warnDays, kind, ext, amount, correspondent, link, icon, sensitive
     }
 
     /// Only the date has to be there. An add-on writes its own entries, and one that leaves a word
@@ -97,6 +99,7 @@ extension DueEntry: Decodable {
         correspondent = text(.correspondent)
         link = text(.link)
         icon = text(.icon)
+        sensitive = try? c.decode(Bool.self, forKey: .sensitive)
     }
 
     /// The NAS's list without any entry that can't be read: one odd entry from an add-on mustn't

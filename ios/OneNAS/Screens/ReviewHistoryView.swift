@@ -285,13 +285,13 @@ private struct DecisionRow: View {
 
     @ViewBuilder private var thumb: some View {
         if let id = row.itemId {
-            let item = Item(id: id, path: path, name: Upkeep.name(path), ext: row.ext, kind: row.kind)
+            let item = Item(id: id, path: path, name: Upkeep.name(path), ext: row.ext, kind: row.kind, sensitive: row.sensitive)
             if picked == nil {
-                NavigationLink(value: Route.item(item)) { ItemThumb(item: item) }
+                NavigationLink(value: Route.item(item)) { ItemThumb(item: item, asksMark: true) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open \(Upkeep.name(path))")
             } else {
-                ItemThumb(item: item)
+                ItemThumb(item: item, asksMark: true)
             }
         } else {
             IconTile(icon: "doc", size: 44, color: Theme.muted)
