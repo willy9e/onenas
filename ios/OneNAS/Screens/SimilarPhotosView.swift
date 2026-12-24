@@ -23,6 +23,8 @@ struct SimilarPhotosView: View {
     @State private var shown: Set<Int> = []
     /// The file whose own page the viewer left for.
     @State private var pushed: Item?
+    /// Tells what was asked for here from what was on another page, see `Tidy.Underway`.
+    @State private var page = UUID()
     @State private var said: Said?
     @State private var problem: String?
 
@@ -46,16 +48,20 @@ struct SimilarPhotosView: View {
         var id: Int { group.id }
     }
 
+    /// What another page is at. These photos may be among its files: they wait till it's done.
+    private var others: [Tidy.Underway.Work] { Tidy.Underway.shared.works(besides: page, on: session.client) }
+
     var body: some View {
         LoadedView(state: similar, retry: load) { found in
             let groups = found.groups.filter { !left.contains($0.id) }
             Upkeep.Scroll {
+                Tidy.Waiting(works: others)
                 if !groups.isEmpty {
                     top(found, total: found.total - (found.groups.count - groups.count))
-                    // Wide enough for two photos side by side at a good size
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 14, alignment: .top)], spacing: 14) {
+                    // Wide enough for two photos side by side, and no wider than the narrowest screen has room for
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 14, alignment: .top)], spacing: 14) {
                         ForEach(groups) { group in
-                            SimilarSetCard(group: group, kept: kept(group), canEdit: session.canEdit, busy: busy.contains(group.id),
+                            SimilarSetCard(group: group, kept: kept(group), canEdit: session.canEdit, busy: busy.contains(group.id), waits: !others.isEmpty,
                                            veiled: { found.veil.covers($0, kind: "image") && !shown.contains($0) },
                                            look: { look(at: $0, of: group, veil: found.veil) },
                                            pick: { chosen[group.id] = $0 },
@@ -95,6 +101,7 @@ struct SimilarPhotosView: View {
         .opens($pushed) { Route.item($0) }
         .said($said)
         .problem($problem)
+        .sharesTidying(page, problem: $problem, load: load)
         // Asked again when an option changes: how alike is alike, and which folders count
         .task(id: Tidy.Choices(session.config)) { await load() }
     }
@@ -146,25 +153,32 @@ struct SimilarPhotosView: View {
     /// Keeps a group's marked photo and sends the others to the Trash. The web doesn't ask first
     /// either: the photos are in front of whoever taps, and the way to put them back comes up after.
     private func keep(_ group: SimilarSet) {
-        guard !busy.contains(group.id) else { return }
-        let kept = kept(group), rest = group.photos.map(\.id).filter { $0 != kept }
+        guard !busy.contains(group.id), others.isEmpty else { return }
+        let kept = kept(group)
         busy.insert(group.id)
         Task {
-            var trashed: Int?
-            problem = await session.attempt { trashed = try await $0.keepSimilar(kept, remove: rest) }
-            if let trashed {
-                changes += 1
-                if trashed > 0 { said = Said("Kept one; \(trashed.formatted()) in the Trash", see: .trash, me: session.config?.me) }
-                if trashed < rest.count {
-                    problem = "\(Upkeep.count(rest.count - trashed, "photo", "photos")) couldn't be moved. They may be gone already, or part of an app's library."
+            var wentWell = false
+            await Tidy.Underway.shared.during("Moving photos to the Trash…", by: page, on: session.client) {
+                var all: (trashed: Int, left: [String], trouble: (any Error)?)?
+                let failed = await session.attempt {
+                    all = await $0.keepSimilar(kept, of: group)
+                    if let trouble = all?.trouble { throw trouble }
                 }
+                guard let all else { return failed }
+                changes += 1
+                if all.trashed > 0 { said = Said("Kept one; \(all.trashed.formatted()) in the Trash", see: .trash, me: session.config?.me) }
+                if all.trouble != nil { return failed }
+                let stuck = group.photos.count - 1 - all.trashed
+                wentWell = stuck <= 0
+                return wentWell ? nil : "\(Upkeep.count(stuck, "photo", "photos")) couldn't be moved"
+                    + (all.left.first.map { ": \($0)" } ?? ". They may be gone already, or part of an app's library.")
             }
-            if problem != nil {
-                // What is left of the group, if anything is, the NAS says
-                await load()
-            } else if trashed != nil {
+            if wentWell {
                 take(group)
                 await next()
+            } else {
+                // What is left of the group, if anything is, the NAS says
+                await load()
             }
             busy.remove(group.id)
         }
@@ -237,6 +251,8 @@ private struct SimilarSetCard: View {
     var kept: Int
     var canEdit: Bool
     var busy: Bool
+    /// Another page is moving files: none of these may go until that's done.
+    var waits: Bool
     var veiled: (Int) -> Bool
     var look: (Int) -> Void
     var pick: (Int) -> Void
@@ -260,7 +276,7 @@ private struct SimilarSetCard: View {
                 }
             }
             if canEdit {
-                Flow(spacing: 14) {
+                Flow(spacing: 14, lineSpacing: 12) {
                     Button(action: keep) {
                         HStack(spacing: 8) {
                             if busy { ProgressView().controlSize(.small).tint(Theme.shared.accentInk) }
@@ -268,13 +284,9 @@ private struct SimilarSetCard: View {
                         }
                     }
                     .buttonStyle(.primary)
+                    .disabled(waits)
                     .accessibilityIdentifier("similarKeep")
-                    Button(action: leave) {
-                        Text("Leave them").frame(minHeight: 44).padding(.horizontal, 4).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .tint(Theme.shared.accent)
-                    .accessibilityIdentifier("similarLeave")
+                    TextButton("Leave them", action: leave).accessibilityIdentifier("similarLeave")
                 }
             }
         }

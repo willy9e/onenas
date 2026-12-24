@@ -27,6 +27,8 @@ struct DuplicatesView: View {
     @State private var fetching = false
     /// The page is on screen: not under another, and not left.
     @State private var here = true
+    /// Tells what was asked for here from what was on another page, see `Tidy.Underway`.
+    @State private var page = UUID()
     @State private var said: Said?
     @State private var problem: String?
 
@@ -82,9 +84,13 @@ struct DuplicatesView: View {
         var stops = false
     }
 
+    /// What another page is at. Its files are in the sets here as well: they wait till it's done.
+    private var others: [Tidy.Underway.Work] { Tidy.Underway.shared.works(besides: page, on: session.client) }
+
     var body: some View {
         LoadedView(state: found, retry: { await load() }) { found in
             Upkeep.Scroll {
+                Tidy.Waiting(works: others)
                 if found.sets.isEmpty, found.total == 0 {
                     nothing("No duplicates found", "Files are hashed as they're processed, so copies show here once OneNAS has been through them.")
                 } else {
@@ -112,6 +118,7 @@ struct DuplicatesView: View {
         .tidyOptions("duplicatesOptions")
         .said($said)
         .problem($problem)
+        .sharesTidying(page, problem: $problem) { await load() }
         // Asked again when an option changes: which copy is picked and which folders count are options
         .task(id: Tidy.Choices(session.config)) { await load() }
         .onAppear { here = true }
@@ -170,7 +177,7 @@ struct DuplicatesView: View {
                     Text("Keep \(found.options.keep.label) in every set below").multilineTextAlignment(.leading)
                 }
                 .buttonStyle(.quiet)
-                .disabled(!busy.isEmpty || pairing != nil)
+                .disabled(!busy.isEmpty || pairing != nil || !others.isEmpty)
                 .accessibilityIdentifier("duplicatesAll")
                 .confirmationDialog("Keep \(found.options.keep.label) in \(Upkeep.count(found.sets.count, "set", "sets")) and move the rest to the Trash?",
                                     isPresented: $asking, titleVisibility: .visible) {
@@ -200,7 +207,7 @@ struct DuplicatesView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
             ForEach(allPairs ? pairs : Array(pairs.prefix(2))) { pair in
                 DuplicatePairCard(pair: pair, canEdit: session.canEdit, busy: pairing == pair.id,
-                                  waits: run != nil || pairing != nil || !busy.isEmpty) { keep, remove in
+                                  waits: run != nil || pairing != nil || !busy.isEmpty || !others.isEmpty) { keep, remove in
                     resolve(pair, keep: keep, remove: remove)
                 }
             }
@@ -209,20 +216,24 @@ struct DuplicatesView: View {
     }
 
     private func resolve(_ pair: DuplicatePair, keep: String, remove: String) {
-        guard run == nil, pairing == nil, busy.isEmpty else { return }
+        guard run == nil, pairing == nil, busy.isEmpty, others.isEmpty else { return }
         pairing = pair.id
         Task {
-            var result: DuplicateResult?
-            let failed = await session.attempt { result = try await $0.resolveDuplicateFolders(keep: keep, remove: remove) }
-            if let result {
-                changes += 1
-                if !result.moved.isEmpty {
-                    said = Said("Set aside \(Upkeep.count(result.moved.count, "copy", "copies"))", see: .trash, me: session.config?.me)
+            await Tidy.Underway.shared.during("Setting aside copies in \(remove.isEmpty ? "the top folder" : "“\(remove)”")…", by: page, on: session.client) {
+                var all: (result: DuplicateResult, unlisted: Int, trouble: (any Error)?)?
+                let failed = await session.attempt {
+                    all = await $0.resolveDuplicateFolders(pair, keep: keep, remove: remove)
+                    if let trouble = all?.trouble { throw trouble }
                 }
-                problem = stuck(result.failed.count, result.failed.first?.error)
-                if result.failed.isEmpty { withAnimation(.snappy) { pairs.removeAll { $0.id == pair.id } } }
-            } else {
-                problem = failed
+                guard let all else { return failed }
+                changes += 1
+                if !all.result.moved.isEmpty {
+                    said = Said("Set aside \(Upkeep.count(all.result.moved.count, "copy", "copies"))", see: .trash, me: session.config?.me)
+                }
+                let rest = all.trouble == nil && all.unlisted > 0 ? "OneNAS doesn't list \(all.unlisted.formatted()) of them as copies any more, so \(all.unlisted == 1 ? "it stays" : "they stay")." : nil
+                let words = [stuck(all.result.failed.count, all.result.failed.first?.error), rest, failed].compactMap { $0 }
+                if words.isEmpty, all.trouble == nil { withAnimation(.snappy) { pairs.removeAll { $0.id == pair.id } } }
+                return words.isEmpty ? nil : words.joined(separator: "\n")
             }
             // The sets have changed with it, so they wait until they've been read again. Not for the
             // folders as well: those take the NAS longer.
@@ -239,7 +250,7 @@ struct DuplicatesView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
             ForEach(found.sets) { copies in
                 DuplicateSetCard(copies: copies, kept: kept(copies), canEdit: session.canEdit, busy: busy.contains(copies.id),
-                                 waits: run != nil || pairing != nil || busy.contains(copies.id),
+                                 waits: run != nil || pairing != nil || busy.contains(copies.id) || !others.isEmpty,
                                  pick: { chosen[copies.id] = $0 },
                                  resolve: { resolve(copies) })
             }
@@ -257,63 +268,74 @@ struct DuplicatesView: View {
 
     /// Sends one set's extra copies to the Trash.
     private func resolve(_ copies: Copies) {
-        guard run == nil, pairing == nil, !busy.contains(copies.id) else { return }
+        guard run == nil, pairing == nil, !busy.contains(copies.id), others.isEmpty else { return }
         busy.insert(copies.id)
         Task {
-            let (result, failed) = await setAside(copies)
-            if let result {
+            let trouble = await Tidy.Underway.shared.during("Moving extra copies to the Trash…", by: page, on: session.client) {
+                let (result, failed, _) = await setAside(copies)
+                guard let result else { return failed }
                 if !result.moved.isEmpty {
                     said = Said("Moved \(Upkeep.count(result.moved.count, "file", "files")) to the Trash", see: .trash, me: session.config?.me)
                 }
-                problem = stuck(result.failed.count, result.failed.first?.error)
-            } else {
-                problem = failed
+                return stuck(result.failed.count, result.failed.first?.error)
             }
             // What went wrong may be that the files have changed since the page was read
-            if found.value?.sets.isEmpty == true { await next() } else if problem != nil { await load() }
+            if found.value?.sets.isEmpty == true { await next() } else if trouble != nil { await load() }
         }
     }
 
     /// Goes through the sets one after another, as the web app does, until they're done, the NAS
     /// stops answering, or it's told to stop.
     private func resolveAll(_ sets: [Copies]) {
-        guard run == nil, pairing == nil, busy.isEmpty else { return }
+        guard run == nil, pairing == nil, busy.isEmpty, others.isEmpty else { return }
         run = Run(of: sets.count)
         Task {
-            var moved = 0, left = 0
-            var why: String?
-            for copies in sets {
-                if run?.stops != false { break }
-                let (result, failed) = await setAside(copies)
-                if let result {
-                    moved += result.moved.count
-                    left += result.failed.count
-                    why = why ?? result.failed.first?.error
-                } else if let failed, !session.away {
-                    // The NAS wouldn't, for this one: the others may be fine
-                    left += copies.group.copies - 1
-                    why = why ?? failed
-                } else {
-                    // Signed out, or nothing answers: no use asking for the next
-                    why = why ?? failed
-                    break
+            var moved = 0
+            await Tidy.Underway.shared.during("Moving extra copies to the Trash…", by: page, on: session.client) {
+                var left = 0
+                var why: String?, end: String?
+                for copies in sets {
+                    if run?.stops != false { break }
+                    let (result, failed, isOne) = await setAside(copies)
+                    if let result {
+                        moved += result.moved.count
+                        left += result.failed.count
+                        why = why ?? result.failed.first?.error
+                    } else if let failed, !isOne, !session.away {
+                        // Not this one: the others may be fine
+                        left += copies.group.copies - 1
+                        why = why ?? failed
+                    } else {
+                        // Signed out, nothing answers, or its list has one file for two: it's no use, or
+                        // no good, to ask for the next
+                        end = failed
+                        break
+                    }
+                    run?.done += 1
                 }
-                run?.done += 1
+                let words = [stuck(left, why), end].compactMap { $0 }
+                return words.isEmpty ? nil : words.joined(separator: "\n")
             }
             run = nil
             if moved > 0 { said = Said("Moved \(Upkeep.count(moved, "extra copy", "extra copies")) to the Trash", see: .trash, me: session.config?.me) }
-            problem = left > 0 ? stuck(left, why) : why
             // Left meanwhile, it's read when it's next opened
             if here { await next() }
         }
     }
 
     /// One set: keeps its copy, sends the others to the Trash, and takes the set off the page.
-    private func setAside(_ copies: Copies) async -> (result: DuplicateResult?, failed: String?) {
-        let keep = kept(copies), rest = copies.group.files.map(\.id).filter { $0 != keep }
+    /// `isOne`: they were one file, listed twice.
+    private func setAside(_ copies: Copies) async -> (result: DuplicateResult?, failed: String?, isOne: Bool) {
         busy.insert(copies.id)
-        var result: DuplicateResult?
-        let failed = await session.attempt { result = try await $0.resolveDuplicates(keep: keep, remove: rest, size: copies.group.size) }
+        var result: DuplicateResult?, isOne = false
+        let failed = await session.attempt {
+            do {
+                result = try await $0.resolveDuplicates(copies.group, keep: kept(copies))
+            } catch let twice as Tidy.ListedTwice {
+                isOne = true
+                throw twice
+            }
+        }
         busy.remove(copies.id)
         // When none would move the set stays, to be tried again
         if let result, !result.moved.isEmpty || result.failed.isEmpty, var now = found.value {
@@ -325,7 +347,7 @@ struct DuplicatesView: View {
             chosen[copies.id] = nil
             withAnimation(.snappy) { found = .here(now) }
         }
-        return (result, failed)
+        return (result, failed, isOne)
     }
 
     /// "2 copies couldn't be moved: …", with the NAS's reason for the first.
@@ -420,18 +442,10 @@ private struct DuplicateSetCard: View {
                 }
             }
             if shown.count < group.files.count {
-                Button {
+                TextButton(group.files.count - shown.count > 50 ? "Show 50 more of \(group.files.count.formatted())" : "Show all \(group.files.count.formatted())",
+                           small: true) {
                     withAnimation(.snappy) { most += 50 }
-                } label: {
-                    Text(group.files.count - shown.count > 50 ? "Show 50 more of \(group.files.count.formatted())" : "Show all \(group.files.count.formatted())")
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.borderless)
-                .tint(Theme.shared.accent)
-                // As much to tap as a finger needs, and no more room between the lines than they had
-                .padding(.vertical, -10)
             }
             if canEdit {
                 CardDivider()
@@ -494,7 +508,7 @@ private struct DuplicateSetCard: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(item.name).foregroundStyle(Theme.ink).lineLimit(2).truncationMode(.middle)
             // The folder is what tells copies apart: it's never cut to a line
-            Text(item.folder.isEmpty ? "Top folder" : item.folder).font(.footnote).foregroundStyle(Theme.muted)
+            Text(Upkeep.place(item.folder)).font(.footnote).foregroundStyle(Theme.muted)
             Flow(spacing: 8, lineSpacing: 5) {
                 if let day = Words.day(file.mtime) { Text(day).font(.footnote).foregroundStyle(Theme.muted) }
                 if file.id == copies.pick.id {

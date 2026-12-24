@@ -2,6 +2,10 @@ import Foundation
 
 /// Duplicates, Similar photos and Clean-up: what takes up room on the NAS without needing to, and
 /// setting it aside. Nothing here deletes: whatever isn't kept goes to the Trash, and waits there.
+///
+/// The NAS goes by its list for this, which can be an hour old, and moves whatever is at a path by
+/// then. A copy may have been edited over the network since, and the one to keep deleted. So the files
+/// themselves are looked at: the ones that go, the one that stays, and that one again afterwards.
 extension OneNASClient {
     // Duplicates
     /// Sets of files with the very same contents, the most wasted space first.
@@ -24,32 +28,92 @@ extension OneNASClient {
         }
         return (sets, from, to)
     }
-    /// Keeps one copy and sends the others to the Trash. The NAS checks that each really is a copy
-    /// of the one kept, and says which ones it wouldn't move. `size` is how big each of them is.
-    func resolveDuplicates(keep: Int, remove: [Int], size: Int64) async throws -> DuplicateResult {
-        guard try await stays(keep, size: size) else {
-            await lookAgain()
-            throw APIError.notFound("The copy to keep has changed or isn't there any more, so the others stay where they are.")
-        }
+    /// Keeps one copy of a set and sends the others to the Trash. One that has changed since the NAS
+    /// listed it isn't a copy any more: it stays, and is among those that couldn't be moved.
+    func resolveDuplicates(_ set: DuplicateSet, keep: Int) async throws -> DuplicateResult {
+        let files = set.files.map { Tidy.Listed($0, size: set.size) }
         do {
-            return try await patiently("/api/duplicates/resolve", body: ["keep_id": .i(keep), "remove_ids": .ints(remove)])
-        } catch APIError.notFound {
-            throw APIError.notFound("The copy to keep isn't there any more, so the others stay where they are.")
+            let result = try await setAside(files.filter { $0.id != keep }, keeping: files.filter { $0.id == keep })
+            if !result.failed.isEmpty { await lookAgain() }
+            return result
+        } catch let unfit as Tidy.Unfit {
+            if unfit.why.isBehind { await lookAgain() }
+            throw unfit
         }
     }
     /// Pairs of folders that hold the same files, the most shared space first.
     func duplicateFolders() async throws -> DuplicateFolders { try await patiently("/api/duplicates/folders") }
-    /// Sends the files in one folder that another also has to the Trash. "" is the top folder.
-    func resolveDuplicateFolders(keep: String, remove: String) async throws -> DuplicateResult {
-        async let going = browse(remove), staying = browse(keep)
-        // Copies are the same size: none of the others is why a file goes
-        let sizes = Set(try await going.files.compactMap(\.size))
-        let copies = try await staying.files.filter { $0.size.map(sizes.contains) == true }
-        guard try await each(copies, isSo: { try await self.stays($0.id, size: $0.size) }).allSatisfy({ $0 }) else {
-            await lookAgain()
-            throw APIError.notFound("Some files in \(keep.isEmpty ? "the top folder" : "“\(keep)”") have changed or aren't there any more, so nothing was moved.")
+    /// Sends the files in one folder of a pair that the other also has to the Trash. "" is the top
+    /// folder. `unlisted` are those the NAS doesn't list as copies any more: they stay. What was done
+    /// until something ended it early is done all the same, so that comes back as well.
+    ///
+    /// The NAS can do a pair in one go, but then nobody looks at a file, and the empty ones that lie in
+    /// both go as well. So it's done set by set.
+    func resolveDuplicateFolders(_ pair: DuplicatePair, keep: String, remove: String) async -> (result: DuplicateResult, unlisted: Int, trouble: (any Error)?) {
+        var done = DuplicateResult(moved: [], failed: []), unlisted = 0
+        let trouble = Locked<(any Error)?>(nil)
+        do {
+            let sets = try await shared(by: pair, keep: keep, remove: remove)
+            unlisted = max(0, pair.files - sets.count)
+            // One by itself first: where the two folders turn out to be one, that's as far as it goes.
+            // Then a few at once. More would only be in each other's way: to another drive they're copied.
+            for lot in [sets.prefix(1), sets.dropFirst()] where trouble.value == nil {
+                let answers = try await each(Array(lot), atOnce: 4) { set -> DuplicateResult? in
+                    guard trouble.value == nil else { return nil }
+                    do {
+                        return try await self.setAside(set.going, keeping: set.staying ?? [])
+                    } catch let unfit as Tidy.Unfit {
+                        // That's about these files alone: the others may be fine
+                        return DuplicateResult(moved: [], failed: set.going.map { .init(id: $0.id, error: unfit.localizedDescription) })
+                    } catch {
+                        // Of several that end at once, the one to be told of is what was put back
+                        if !(trouble.value is Tidy.ListedTwice) { trouble.value = error }
+                        return nil
+                    }
+                }
+                for answer in answers.compactMap({ $0 }) {
+                    done.moved += answer.moved
+                    done.failed += answer.failed
+                }
+            }
+        } catch {
+            trouble.value = error
         }
-        return try await patiently("/api/duplicates/folders/resolve", body: ["keep": .s(keep), "remove": .s(remove)])
+        if !done.failed.isEmpty { await lookAgain() }
+        return (done, unlisted, trouble.value)
+    }
+    /// The files two folders have in common, by the sets of copies as the NAS lists them now. An
+    /// empty file is in no set.
+    private func shared(by pair: DuplicatePair, keep: String, remove: String) async throws -> [Tidy.Parting] {
+        var found: [Tidy.Parting] = [], seen: Set<String> = []
+        var offset = 0
+        while true {
+            let some = try await duplicates(limit: 500, offset: offset)
+            // The list can shift between two readings: a set at the end of one starts the next as well
+            for set in some.groups where seen.insert(set.hash).inserted {
+                let files = set.files.map { Tidy.Listed($0, size: set.size) }
+                let going = files.filter { $0.folder == remove }, staying = files.filter { $0.folder == keep }
+                if !going.isEmpty, !staying.isEmpty { found.append(Tidy.Parting(going: going, staying: staying)) }
+            }
+            offset += 500
+            if found.count >= pair.files || offset >= some.totalGroups || offset > Self.lastSet { return found }
+        }
+    }
+    /// Sends copies to the Trash when one of `those` can stay for them. Throws `Tidy.Unfit` when none
+    /// can.
+    private func setAside(_ going: [Tidy.Listed], keeping those: [Tidy.Listed]) async throws -> DuplicateResult {
+        let kept = try await keepers(among: those).get(), looks = try await sorted(going)
+        var result = DuplicateResult(moved: [], failed: looks.left.map { .init(id: $0.file.id, error: $0.why.words(for: $0.file.name)) })
+        if looks.same.isEmpty { return result }
+        do {
+            let reply: DuplicateResult = try await patiently("/api/duplicates/resolve", body: ["keep_id": .i(kept[0].id), "remove_ids": .ints(looks.same.map(\.id))])
+            result.moved = reply.moved
+            result.failed += reply.failed
+        } catch APIError.notFound {
+            throw Tidy.Unfit(why: .gone, name: kept[0].name)
+        }
+        if !result.moved.isEmpty, try await isMissing(kept) { throw await bringBack(result.moved, in: kept[0].name) }
+        return result
     }
 
     // Similar photos
@@ -57,93 +121,240 @@ extension OneNASClient {
     func similarPhotos(limit: Int = 60) async throws -> SimilarPhotos {
         try await patiently("/api/similar", ["limit": String(limit)])
     }
-    /// Keeps one photo and sends the others to the Trash. Gives back how many went: the NAS passes
-    /// over one it can't move without saying so. It takes 200 at a time, and a long burst has more.
-    func keepSimilar(_ keep: Int, remove: [Int]) async throws -> Int {
-        var trashed = 0
-        for start in stride(from: 0, to: remove.count, by: 200) {
-            guard try await stays(keep) else {
-                await lookAgain()
-                throw APIError.notFound("The photo to keep isn't there any more, so the others stay where they are.")
+    /// Keeps one photo of a group and sends the others to the Trash, 200 at a time as the NAS takes
+    /// them: a long burst has more. Gives back how many went, why others weren't asked for, and what
+    /// ended it early. The NAS passes over one it can't move without saying so.
+    func keepSimilar(_ keep: Int, of group: SimilarSet) async -> (trashed: Int, left: [String], trouble: (any Error)?) {
+        let photos = group.photos.map { Tidy.Listed($0) }
+        let going = photos.filter { $0.id != keep }, those = photos.filter { $0.id == keep }
+        var trashed = 0, left: [String] = [], trouble: (any Error)?
+        do {
+            for start in stride(from: 0, to: going.count, by: 200) where trouble == nil {
+                let kept = try await keepers(among: those).get()
+                let looks = try await sorted(Array(going[start..<min(start + 200, going.count)])), ids = looks.same.map(\.id)
+                left += looks.left.map { $0.why.words(for: $0.file.name) }
+                if ids.isEmpty { continue }
+                var went = 0
+                do {
+                    let reply: SimilarResult = try await patiently("/api/similar/keep", body: ["keep": .i(kept[0].id), "remove": .ints(ids)])
+                    went = reply.trashed
+                } catch {
+                    trouble = error
+                    went = await whereabouts(of: ids, after: error).count
+                }
+                trashed += went
+                if went > 0, try await isMissing(kept) {
+                    let twice = await bringBack(Array(whereabouts(of: ids).values), in: kept[0].name)
+                    if twice.isBack { trashed -= went }
+                    throw twice
+                }
             }
-            let some = Array(remove[start..<min(start + 200, remove.count)])
-            let reply: SimilarResult = try await patiently("/api/similar/keep", body: ["keep": .i(keep), "remove": .ints(some)])
-            trashed += reply.trashed
+        } catch {
+            trouble = error
         }
-        return trashed
+        if !left.isEmpty || (trouble as? Tidy.Unfit)?.why.isBehind == true { await lookAgain() }
+        return (trashed, left, trouble)
     }
 
     // Clean-up
     /// Everything that could go to free space, in one plan. The owner's.
     func cleanupPlan() async throws -> CleanupPlan { try await patiently("/api/cleanup") }
     /// Sends files from the plan to the Trash. The NAS takes up to 5,000 at a time. The owner's.
-    func cleanupTrash(_ ids: [Int]) async throws -> CleanupResult {
+    private func cleanupTrash(_ ids: [Int]) async throws -> CleanupResult {
         try await patiently("/api/cleanup/trash", body: ["ids": .ints(ids)])
     }
-    /// The files among those `going` that would leave nothing behind: the plan lists them for being
-    /// copies, or for another photo that's sharper, and nothing that stays of their set is there any
-    /// more. One that's listed for what it is itself, an old installer say, may go all the same.
-    func lastOnes(among going: [Int], of plan: CleanupPlan) async throws -> Set<Int> {
-        let reasons = plan.reasons, all = Set(going)
-        var sets: [[(id: Int, size: Int64?)]] = []
-        var copies = all.filter { reasons[$0]?.contains("duplicates") == true && reasons[$0]?.isSubset(of: ["duplicates", "similar"]) == true }
+    /// Sends what's ticked in Clean-up to the Trash, as far as it can go: see `Tidy.lots`. `ticked`
+    /// says which sections each file was ticked in. Ticked as a copy, or for a photo like it, it goes
+    /// only while another stays; ticked as an old installer it goes whatever else there is.
+    ///
+    /// `loose`: this account has photos count as alike that the plan wouldn't. Gives back what was
+    /// done, and what ended it early.
+    func cleanUp(_ files: [Int], ticked: [Int: Set<String>], loose: Bool) async -> (outcome: CleanupOutcome, trouble: (any Error)?) {
+        var done = CleanupOutcome(waiting: files), trouble: (any Error)?
+        do {
+            while !done.waiting.isEmpty {
+                let plan = try await cleanupPlan()
+                let (next, later) = Tidy.lots(of: done.waiting, ticked: ticked, now: plan)
+                done.hold(Set(done.waiting).subtracting(next + later), .gone)
+                let (sets, last, unsure) = try await partings(of: next, ticked: ticked, in: plan, loose: loose)
+                done.hold(last, .gone)
+                done.hold(unsure, .unsure)
+                for lot in Tidy.inTurn(sets) { try await send(lot, &done) }
+                done.waiting = later
+            }
+        } catch {
+            trouble = error
+        }
+        if done.held.keys.contains(where: \.isBehind) { await lookAgain() }
+        return (done, trouble)
+    }
+    /// What of `next` goes on account of what. A copy that's in no set by now is the `last`. Of a photo
+    /// the NAS shows none that are like it's `unsure` whether there are any: the plan goes by the usual
+    /// options, and the list of similar photos by this account's own.
+    private func partings(of next: [Int], ticked: [Int: Set<String>], in plan: CleanupPlan, loose: Bool) async throws
+        -> (sets: [Tidy.Parting], last: Set<Int>, unsure: Set<Int>) {
+        let listed = plan.reasons, all = Set(next)
+        let files = Dictionary(plan.groups.flatMap(\.items).map { ($0.id, Tidy.Listed($0)) }, uniquingKeysWith: { first, _ in first })
+        var sets: [Tidy.Parting] = [], copies: Set<Int> = [], alike: Set<Int> = []
+        for id in next {
+            let why = ticked[id, default: []].intersection(listed[id, default: []])
+            if why == ["similar"] {
+                alike.insert(id)
+            } else if why.isSubset(of: ["duplicates", "similar"]) {
+                copies.insert(id)
+            } else if let file = files[id] {
+                sets.append(Tidy.Parting(going: [file]))
+            }
+        }
         var offset = 0
-        while !copies.isEmpty {
+        while !copies.isEmpty, offset <= Self.lastSet {
             let some = try await duplicates(limit: 500, offset: offset)
             for set in some.groups where !copies.isDisjoint(with: set.files.map(\.id)) {
-                sets.append(set.files.map { ($0.id, set.size) })
+                let same = set.files.map { Tidy.Listed($0, size: set.size) }
+                sets.append(Tidy.Parting(going: same.filter { copies.contains($0.id) }, staying: same.filter { !all.contains($0.id) }))
                 copies.subtract(set.files.map(\.id))
             }
             offset += 500
             if offset >= some.totalGroups { break }
         }
-        let alike = all.filter { reasons[$0] == ["similar"] }
         if !alike.isEmpty {
-            sets += try await similarPhotos(limit: 500).groups.map { $0.photos.map { ($0.id, nil) } }.filter { !alike.isDisjoint(with: $0.map(\.id)) }
-        }
-        let answers = try await each(sets) { set in
-            for file in set where !all.contains(file.id) {
-                if try await self.stays(file.id, size: file.size) { return true }
+            for group in try await similarPhotos(limit: 500).groups where !alike.isDisjoint(with: group.photos.map(\.id)) {
+                let staying = group.photos.filter { !all.contains($0.id) }.map { Tidy.Listed($0) }
+                // The one the plan keeps for them is in a folder this account leaves out
+                if staying.isEmpty { continue }
+                // Where more photos count as alike than in the plan, any of them may be the one it keeps
+                sets.append(Tidy.Parting(going: group.photos.filter { alike.contains($0.id) }.map { files[$0.id] ?? Tidy.Listed($0) },
+                                         staying: staying, needsAll: loose))
+                alike.subtract(group.photos.map(\.id))
             }
-            return false
         }
-        let last = zip(sets, answers).filter { !$1 }.flatMap { $0.0.map(\.id) }
-        if !last.isEmpty { await lookAgain() }
-        return all.intersection(last)
+        return (sets, copies, alike)
+    }
+    /// Has a lot moved, less what has to stay, and adds it to what's `done`.
+    private func send(_ lot: [Tidy.Parting], _ done: inout CleanupOutcome) async throws {
+        let copies = lot.filter { $0.staying != nil }, looks = try await sorted(copies.flatMap(\.going))
+        for one in looks.left { done.hold([one.file.id], one.why) }
+        let same = Set(looks.same.map(\.id))
+        let answers = try await each(copies) { try await self.keepers(among: $0.staying ?? [], all: $0.needsAll) }
+        var files = lot.filter { $0.staying == nil }.flatMap(\.going)
+        var parted: [(going: [Tidy.Listed], kept: [Tidy.Listed])] = []
+        for (set, answer) in zip(copies, answers) {
+            let going = set.going.filter { same.contains($0.id) }
+            switch answer {
+            case .success(let kept):
+                files += going
+                parted.append((going, kept))
+            case .failure(let unfit):
+                // Where all have to be there, the one that isn't may be the one that was to stay, or not
+                done.hold(Set(going.map(\.id)), unfit.why.isBehind ? (set.needsAll ? .unsure : .gone) : unfit.why)
+            }
+        }
+        if files.isEmpty { return }
+        var trouble: (any Error)?
+        do {
+            done.add(try await cleanupTrash(files.map(\.id)), of: files)
+        } catch {
+            trouble = error
+            let went = await whereabouts(of: files.map(\.id), after: error), those = files.filter { went[$0.id] != nil }
+            done.add(CleanupResult(trashed: those.count, bytes: Tidy.size(of: those), errors: []), of: those)
+        }
+        let missing = try await each(parted.map(\.kept)) { try await self.isMissing($0) }
+        let lost = zip(parted, missing).filter { $1 }.map { $0.0 }
+        if let first = lost.first {
+            let went = await whereabouts(of: lost.flatMap(\.going).map(\.id)), error = await bringBack(Array(went.values), in: first.kept[0].name)
+            if error.isBack { done.takeBack(lost.flatMap(\.going).filter { went[$0.id] != nil }) }
+            throw error
+        }
+        if let trouble { throw trouble }
     }
 
-    // Before anything goes
-    /// Whether a file that's to be kept really is there, as big as it was. The NAS sets the others
-    /// aside by its list, and that may be an hour old: with this one deleted over the network since,
-    /// they'd be all there is.
-    private func stays(_ id: Int, size: Int64? = nil) async throws -> Bool {
+    // Before anything goes, and after
+    /// The furthest into the sets of copies the NAS reads.
+    private static let lastSet = 100_000
+
+    /// What's in the way of going by what the NAS lists of a file. Nil: it's there, as it was.
+    private func snag(with file: Tidy.Listed) async throws -> Tidy.Snag? {
         do {
-            guard let file = try await fileItself(id) else { return false }
-            guard let size, let range = file.value(forHTTPHeaderField: "Content-Range"),
-                  let now = range.split(separator: "/").last.flatMap({ Int64($0) }) else { return true }
-            return now == size
+            return Tidy.hasChanged(file, by: try await fileItself(file.id)) ? .changed : nil
         } catch APIError.notFound {
-            return false
+            // It says the same of a sensitive one to an account that hides those
+            guard (try? await itemPage(file.id))?.item.sensitive == true, (try? await config())?.sensitiveMode == .hide else { return .gone }
+            return .hidden
         }
+    }
+    /// Looks at files that are to go. The ones that are the `same` can.
+    private func sorted(_ files: [Tidy.Listed]) async throws -> (same: [Tidy.Listed], left: [(file: Tidy.Listed, why: Tidy.Snag)]) {
+        var same: [Tidy.Listed] = [], left: [(file: Tidy.Listed, why: Tidy.Snag)] = []
+        for (file, snag) in zip(files, try await each(files, { try await self.snag(with: $0) })) {
+            if let snag { left.append((file, snag)) } else { same.append(file) }
+        }
+        return (same, left)
+    }
+    /// Why a file can't be the one that stays. Nil when it can. Damage leaves it as big and as old as
+    /// it was: only its own page tells.
+    private func whyNot(_ file: Tidy.Listed) async throws -> Tidy.Snag? {
+        if let why = try await snag(with: file) { return why }
+        do {
+            return try await itemPage(file.id).extras.damaged ? .damaged : nil
+        } catch APIError.notFound {
+            return .gone
+        }
+    }
+    /// The first of `those` that can stay while others go, or `all` of them where each has to.
+    private func keepers(among those: [Tidy.Listed], all: Bool = false) async throws -> Result<[Tidy.Listed], Tidy.Unfit> {
+        var kept: [Tidy.Listed] = [], none = Tidy.Unfit(why: .gone, name: those.first?.name ?? "")
+        for file in those {
+            if let why = try await whyNot(file) {
+                // That one is damaged, or hidden, says more than that another has gone
+                if none.why.isBehind { none = Tidy.Unfit(why: why, name: file.name) }
+                if all { break }
+            } else if all {
+                kept.append(file)
+            } else {
+                return .success([file])
+            }
+        }
+        return all && !kept.isEmpty && kept.count == those.count ? .success(kept) : .failure(none)
+    }
+    /// Whether one of the files that were to stay went along with the others.
+    private func isMissing(_ kept: [Tidy.Listed]) async throws -> Bool {
+        for file in kept where try await snag(with: file) == .gone { return true }
+        return false
+    }
+    /// Puts files back that turned out to be all there was, and gives what there is to say about it.
+    private func bringBack(_ paths: [String], in name: String) async -> Tidy.ListedTwice {
+        var isBack = !paths.isEmpty
+        for start in stride(from: 0, to: paths.count, by: 2000) where isBack {
+            isBack = (try? await restore(Array(paths[start..<min(start + 2000, paths.count)]))) != nil
+        }
+        return Tidy.ListedTwice(name: name, isBack: isBack)
+    }
+    /// Where files that were just sent to the Trash are, by their numbers, as the NAS's History has it:
+    /// only for copies does it say so in its answer. After an `error`, how far it got: it stops at the
+    /// first file that a full drive has no room for, and what went before that has gone.
+    private func whereabouts(of ids: [Int], after error: (any Error)? = nil) async -> [Int: String] {
+        if let error { guard case APIError.server = error else { return [:] } }
+        return Tidy.whereabouts(of: ids, in: (try? await moveRecords(days: 1, limit: 2000)) ?? [])
     }
     /// Has the NAS go through its folders now, so that its list is right the next time it's read. It
     /// does that for the owner only; for anyone else it's done within the hour.
     private func lookAgain() async { try? await act("/api/scan") }
-    /// Asks the same of many, eight at a time, and gives the answers in their order.
-    private func each<T: Sendable>(_ things: [T], isSo: @escaping @Sendable (T) async throws -> Bool) async throws -> [Bool] {
-        try await withThrowingTaskGroup(of: (Int, Bool).self) { group in
-            var answers = [Bool](repeating: false, count: things.count), next = 0
+    /// Asks the same of many, a few at a time, and gives the answers in their order.
+    private func each<T: Sendable, Answer: Sendable>(_ things: [T], atOnce: Int = 8,
+                                                     _ work: @escaping @Sendable (T) async throws -> Answer) async throws -> [Answer] {
+        try await withThrowingTaskGroup(of: (Int, Answer).self) { group in
+            var answers = [Answer?](repeating: nil, count: things.count), next = 0
             func ask() {
                 guard next < things.count else { return }
-                group.addTask { [next] in (next, try await isSo(things[next])) }
+                group.addTask { [next] in (next, try await work(things[next])) }
                 next += 1
             }
-            for _ in 0..<8 { ask() }
+            for _ in 0..<atOnce { ask() }
             while let (place, answer) = try await group.next() {
                 answers[place] = answer
                 ask()
             }
-            return answers
+            return answers.compactMap { $0 }
         }
     }
 
@@ -319,6 +530,41 @@ struct CleanupResult: Codable, Sendable {
     var errors: [String]
 }
 
+/// What a clean-up came to, all of it in one sum.
+struct CleanupOutcome: Sendable {
+    var result = CleanupResult(trashed: 0, bytes: 0, errors: [])
+    /// How many the NAS was asked to move.
+    var asked = 0
+    /// Ticked, and not asked for: which, and what was in the way.
+    var held: [Tidy.Snag: Set<Int>] = [:]
+    /// The ones whose turn hasn't come.
+    var waiting: [Int]
+    /// Asked for, and still where they were.
+    var stuck: Int { max(0, asked - result.trashed) }
+
+    mutating func hold(_ ids: Set<Int>, _ why: Tidy.Snag) {
+        guard !ids.isEmpty else { return }
+        held[why, default: []].formUnion(ids)
+        waiting.removeAll { ids.contains($0) }
+    }
+
+    mutating func add(_ lot: CleanupResult, of files: [Tidy.Listed]) {
+        result.trashed += lot.trashed
+        result.bytes += lot.bytes
+        result.errors += lot.errors
+        asked += files.count
+        let ids = Set(files.map(\.id))
+        waiting.removeAll { ids.contains($0) }
+    }
+
+    /// These were moved, and are where they were again.
+    mutating func takeBack(_ files: [Tidy.Listed]) {
+        result.trashed -= files.count
+        result.bytes -= Tidy.size(of: files)
+        asked -= files.count
+    }
+}
+
 // ------------------------------------------------------------------ which copy to keep
 
 /// The rules Duplicates, Similar photos and Clean-up share.
@@ -331,6 +577,73 @@ enum Tidy {
         func covers(_ id: Int, kind: String?) -> Bool {
             marked?.contains(id) ?? (kind == "image" || kind == "video")
         }
+    }
+
+    /// A file as the NAS listed it, to hold against what's there now.
+    struct Listed: Sendable, Equatable {
+        var id: Int
+        var path: String
+        var size: Int64?
+        /// When it was last changed. Nil where the list doesn't say.
+        var changed: Date?
+
+        var name: String { path.split(separator: "/").last.map(String.init) ?? path }
+        /// The folder it's in ("" at the top).
+        var folder: String { path.lastIndex(of: "/").map { String(path[..<$0]) } ?? "" }
+    }
+
+    /// What's in the way of sending a file to the Trash, or of counting on it to stay.
+    enum Snag: Sendable, CaseIterable {
+        case gone, changed
+        /// The NAS keeps it from this account as sensitive, and won't say whether it's there.
+        case hidden
+        case damaged
+        /// Nobody can say whether another one stays for it.
+        case unsure
+
+        /// The NAS's list is behind what's on its drives.
+        var isBehind: Bool { self == .gone || self == .changed }
+
+        func words(for name: String) -> String {
+            switch self {
+            case .gone: "“\(name)” isn't there any more."
+            case .changed: "“\(name)” has changed since OneNAS last read it."
+            case .hidden: "“\(name)” is hidden from this account as sensitive, so it couldn't be checked."
+            // The web's words on the file's own page
+            case .damaged: "The bit-rot check found “\(name)” changed without being saved, a sign of damage."
+            case .unsure: "It couldn't be checked that another one stays for “\(name)”."
+            }
+        }
+    }
+
+    /// Files go because another one stays, and there's none that can be counted on to.
+    struct Unfit: LocalizedError, Equatable {
+        var why: Snag
+        var name: String
+
+        var errorDescription: String? { why.words(for: name) + " It's the one to keep, so the others stay where they are." }
+    }
+
+    /// The one that was to stay went along with the others: the NAS lists one file in two places, as
+    /// it does with a drive that's in the share twice, and took it for two copies.
+    struct ListedTwice: LocalizedError, Equatable {
+        var name: String
+        /// It was put back.
+        var isBack: Bool
+
+        var errorDescription: String? {
+            "“\(name)” turned out to be one file that OneNAS lists twice, not two copies. "
+                + (isBack ? "It's back where it was." : "It's in the Trash: put it back from there.")
+        }
+    }
+
+    /// Files that go, and the ones that stay for it.
+    struct Parting: Sendable {
+        var going: [Listed]
+        /// Nil: they go for what they are themselves, an old installer say.
+        var staying: [Listed]?
+        /// Every one of them has to stay, and not just one.
+        var needsAll = false
     }
 
     /// Which copy Duplicates picks to keep: the account's "dupes.keep" option, under the web's names.
@@ -372,18 +685,26 @@ enum Tidy {
     static func pick(from files: [DuplicateFile], keep: Keep) -> Pick? {
         guard let first = files.first else { return nil }
         let day = { (file: DuplicateFile) in file.mtime ?? Date(timeIntervalSince1970: 0) }
+        // Copies made in one go have the very same date: then none of them is the oldest. From one
+        // drive to another a date can lose its fractions, and that doesn't make it an older one.
+        let byDate = { (best: DuplicateFile, files: [DuplicateFile], words: String) in
+            let same = files.count { abs(day($0).timeIntervalSince(day(best))) <= 2 }
+            return same == 1 ? words : same == files.count ? "As old as the others" : "One of \(words.lowercased())"
+        }
         switch keep {
         case .newest:
-            return Pick(id: files.dropFirst().reduce(first) { day($1) > day($0) ? $1 : $0 }.id, why: "The newest")
+            let best = files.dropFirst().reduce(first) { day($1) > day($0) ? $1 : $0 }
+            return Pick(id: best.id, why: byDate(best, files, "The newest"))
         case .oldest, .largest:
-            return Pick(id: files.dropFirst().reduce(first) { day($1) < day($0) ? $1 : $0 }.id, why: "The oldest")
+            let best = files.dropFirst().reduce(first) { day($1) < day($0) ? $1 : $0 }
+            return Pick(id: best.id, why: byDate(best, files, "The oldest"))
         case .organized:
             let tidy = files.filter { !isMessy($0.path) }
             let among = tidy.isEmpty ? files : tidy
             let best = among.dropFirst().reduce(among[0]) { depth($1.path) < depth($0.path) ? $1 : $0 }
             // Said as it was decided: copies that are all in tidy folders weren't told apart by that
             let why = !tidy.isEmpty && tidy.count < files.count ? "In a tidy folder"
-                : among.contains { depth($0.path) > depth(best.path) } ? "Nearest the top folder" : "The oldest"
+                : among.contains { depth($0.path) > depth(best.path) } ? "Nearest the top folder" : byDate(best, among, "The oldest")
             return Pick(id: best.id, why: why)
         }
     }
@@ -404,7 +725,8 @@ enum Tidy {
     static func depth(_ path: String) -> Int { path.split(separator: "/", omittingEmptySubsequences: false).count }
 
     /// The copies that count: those in folders the account said never count (backups, mostly) are
-    /// left out, and with them a set that has only one copy left.
+    /// left out, and with them a set that has only one copy left. Empty files are no copies of each
+    /// other, though they have the same in them.
     static func counted(_ sets: [DuplicateSet], without folders: [String]) -> [DuplicateSet] {
         let left = folders.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" }
         return sets.compactMap { set in
@@ -412,23 +734,74 @@ enum Tidy {
             set.files.removeAll { file in left.contains { file.path.hasPrefix($0) } }
             set.copies = set.files.count
             set.wasted = Int64(max(0, set.copies - 1)) * set.size
-            return set.copies > 1 ? set : nil
+            return set.copies > 1 && set.size > 0 ? set : nil
         }
     }
 
     /// Which of the files ticked in Clean-up can go now, by the plan as the NAS has it `now`, and
-    /// which have to wait for the plan after that.
+    /// which have to wait for the plan after that. `ticked` says which sections each was ticked in.
     ///
     /// A file goes only while it's still listed for a reason it was ticked for. Since the page was
     /// read the copy that was to stay may have gone, and this one be the last. And "Extra copies" and
     /// "Similar photos" each keep one without a look at the other: between them they can list every
     /// copy of a photo there is. With both ticked the copies go first, and what's only like another
     /// photo waits until the NAS has worked out again which one stays.
-    static func lots(of ticked: [Int], shown: CleanupPlan, now: CleanupPlan) -> (next: [Int], later: [Int]) {
-        let before = shown.reasons, after = now.reasons
-        let still = ticked.filter { !before[$0, default: []].isDisjoint(with: after[$0, default: []]) }
-        guard still.contains(where: { after[$0, default: []].contains("duplicates") }) else { return (still, []) }
-        return (still.filter { after[$0] != ["similar"] }, still.filter { after[$0] == ["similar"] })
+    static func lots(of files: [Int], ticked: [Int: Set<String>], now: CleanupPlan) -> (next: [Int], later: [Int]) {
+        let listed = now.reasons
+        let why = { (id: Int) in ticked[id, default: []].intersection(listed[id, default: []]) }
+        let still = files.filter { !why($0).isEmpty }
+        guard still.contains(where: { why($0).contains("duplicates") }) else { return (still, []) }
+        return (still.filter { why($0) != ["similar"] }, still.filter { why($0) == ["similar"] })
+    }
+
+    /// The order sets are sent off in: one by itself, and the rest in lots once that went well. Where
+    /// a drive is in the share twice every set is one file in truth, and the first already tells.
+    static func inTurn(_ sets: [Parting]) -> [[Parting]] {
+        var rest = sets, lots: [[Parting]] = [], lot: [Parting] = [], files = 0
+        if let first = sets.firstIndex(where: { $0.staying != nil }) { lots.append([rest.remove(at: first)]) }
+        for set in rest {
+            if files + set.going.count > 500, !lot.isEmpty {
+                lots.append(lot)
+                (lot, files) = ([], 0)
+            }
+            lot.append(set)
+            files += set.going.count
+        }
+        return lot.isEmpty ? lots : lots + [lot]
+    }
+
+    static func size(of files: [Listed]) -> Int64 { files.reduce(0) { $0 + ($1.size ?? 0) } }
+
+    /// Which of these files are in the Trash and where, by History, which has the newest first. One
+    /// that was put back since, from the Trash or from History, isn't.
+    static func whereabouts(of ids: [Int], in moves: [Filing.Move]) -> [Int: String] {
+        var open = Set(ids), back: Set<String> = []
+        return moves.reduce(into: [:]) { all, move in
+            if move.fromPath.hasPrefix("_to_delete/") { back.insert(move.fromPath) }
+            // Only the last thing that happened to a file counts
+            guard let id = move.itemId, open.remove(id) != nil else { return }
+            if move.undoneAt == nil, move.toPath.hasPrefix("_to_delete/"), !back.contains(move.toPath) { all[id] = move.toPath }
+        }
+    }
+
+    /// Whether a file is another than the NAS listed, by what it says of the file itself: how big it
+    /// is, and when it was last changed. What either doesn't say isn't held against it. No `reply`
+    /// means there's a byte in it at most, and that's right only for one that was listed so.
+    static func hasChanged(_ file: Listed, by reply: HTTPURLResponse?) -> Bool {
+        guard let reply else { return (file.size ?? .max) > 1 }
+        let total = reply.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap { Int64($0) }
+        if let total, let size = file.size, total != size { return true }
+        // The one is in whole seconds, and some drives keep only every other
+        guard let changed = file.changed, let now = reply.value(forHTTPHeaderField: "Last-Modified").flatMap(moment) else { return false }
+        return abs(now.timeIntervalSince(changed)) > 2
+    }
+
+    /// "Fri, 01 May 2026 12:34:56 GMT", as a time stands beside a file on the web.
+    private static func moment(_ text: String) -> Date? {
+        let reader = DateFormatter()
+        reader.locale = Locale(identifier: "en_US_POSIX")
+        reader.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return reader.date(from: text)
     }
 
     /// "12.2 MP": how many millions of dots a photo has, as the web app writes it.
@@ -447,4 +820,11 @@ enum Tidy {
         case (false, false): "Some files in both"
         }
     }
+}
+
+extension Tidy.Listed {
+    /// A copy is as big as the others of its set.
+    init(_ file: DuplicateFile, size: Int64) { self.init(id: file.id, path: file.path, size: size, changed: file.mtime) }
+    init(_ photo: SimilarPhoto) { self.init(id: photo.id, path: photo.path, size: photo.size) }
+    init(_ item: Item) { self.init(id: item.id, path: item.path, size: item.size, changed: item.mtime) }
 }

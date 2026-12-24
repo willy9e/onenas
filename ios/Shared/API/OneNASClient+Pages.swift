@@ -92,9 +92,14 @@ extension OneNASClient {
 
     // Trash
     func trashList() async throws -> TrashList { try await get("/api/trash") }
-    func restore(_ paths: [String]) async throws { try await act("/api/trash/restore", ["paths": .strings(paths)]) }
-    func deleteForever(_ paths: [String]) async throws { try await act("/api/trash/delete", ["paths": .strings(paths)]) }
-    func emptyTrash() async throws { try await act("/api/trash/delete", ["all": true]) }
+    /// Puts things back, and says where each is now: where a name was taken meanwhile it gets a "(2)".
+    @discardableResult
+    func restore(_ paths: [String]) async throws -> [String] {
+        let back: PutBack = try await ask("/api/trash/restore", ["paths": .strings(paths)], within: Self.movingFiles)
+        return back.paths ?? []
+    }
+    func deleteForever(_ paths: [String]) async throws { try await act("/api/trash/delete", ["paths": .strings(paths)], within: Self.movingFiles) }
+    func emptyTrash() async throws { try await act("/api/trash/delete", ["all": true], within: Self.movingFiles) }
 
     // Tasks
     func tasks() async throws -> Tasks { try await get("/api/tasks") }
@@ -121,7 +126,6 @@ extension OneNASClient {
         try await get("/api/albums/\(id)", ["offset": String(offset), "limit": "200"])
     }
     func newAlbum(_ name: String, items: [Int] = []) async throws { try await act("/api/albums", ["name": .s(name), "items": .ints(items)]) }
-    func addToAlbum(_ id: Int, items: [Int]) async throws { try await act("/api/albums/\(id)", method: "PUT", ["add": .ints(items)]) }
     func removeFromAlbum(_ id: Int, items: [Int]) async throws { try await act("/api/albums/\(id)", method: "PUT", ["remove": .ints(items)]) }
     func renameAlbum(_ id: Int, to name: String) async throws { try await act("/api/albums/\(id)", method: "PUT", ["name": .s(name)]) }
     func deleteAlbum(_ id: Int) async throws { try await act("/api/albums/\(id)", method: "DELETE") }
@@ -226,6 +230,10 @@ struct TrashEntry: Codable, Sendable, Identifiable, Hashable {
     var at: Date?
     var empties: Date?
     var id: String { path }
+}
+
+private struct PutBack: Decodable {
+    var paths: [String]?
 }
 
 struct TrashList: Codable, Sendable {

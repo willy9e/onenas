@@ -7,37 +7,29 @@ struct CleanupView: View {
     @Environment(Session.self) private var session
     @State private var plan: Loaded<CleanupPlan> = .waiting
     @State private var round = Round()
-    /// The files that are ticked. One can be in two sections: it's ticked in both, and counts once.
-    @State private var picked: Set<Int> = []
+    /// The files that are ticked, and the sections they were ticked in. One can be in two: it shows
+    /// ticked in both, and counts once. But ticked as an extra copy, it isn't to go for being an old
+    /// video as well when no other copy is left.
+    @State private var picked: [Int: Set<String>] = [:]
     /// Which sections are open, by key.
     @State private var open: [String: Bool] = [:]
     @State private var asking = false
     @State private var moving = false
-    @State private var outcome: Outcome?
+    /// What the last clean-up came to.
+    @State private var outcome: CleanupOutcome?
+    /// Tells what was asked for here from what was on another page, see `Tidy.Underway`.
+    @State private var page = UUID()
     @State private var problem: String?
     @State private var position = ScrollPosition(edge: .top)
 
-    /// What the last clean-up came to, all of it in one sum.
-    private struct Outcome {
-        var result = CleanupResult(trashed: 0, bytes: 0, errors: [])
-        /// How many the NAS was asked to move.
-        var asked = 0
-        /// Ticked, and not asked for: they weren't on the list any more by then.
-        var passed = 0
-        var stuck: Int { max(0, asked - result.trashed) }
-
-        mutating func add(_ lot: CleanupResult, of asked: Int) {
-            result.trashed += lot.trashed
-            result.bytes += lot.bytes
-            result.errors += lot.errors
-            self.asked += asked
-        }
-    }
+    /// What another page is at. Its files may be among these: they wait till it's done.
+    private var others: [Tidy.Underway.Work] { Tidy.Underway.shared.works(besides: page, on: session.client) }
 
     var body: some View {
         LoadedView(state: plan, retry: load) { plan in
             let files = ticked(in: plan)
             Upkeep.Scroll {
+                Tidy.Waiting(works: others)
                 top(plan)
                 if let outcome { said(outcome) }
                 if plan.groups.isEmpty {
@@ -67,6 +59,7 @@ struct CleanupView: View {
         .navigationBarTitleDisplayMode(.inline)
         .tidyOptions("cleanupOptions")
         .problem($problem)
+        .sharesTidying(page, problem: $problem, load: load)
         .task { await load() }
     }
 
@@ -98,7 +91,7 @@ struct CleanupView: View {
     }
 
     /// What was moved, what wouldn't move and why, and what was left where it is.
-    @ViewBuilder private func said(_ outcome: Outcome) -> some View {
+    @ViewBuilder private func said(_ outcome: CleanupOutcome) -> some View {
         let result = outcome.result
         if result.trashed > 0 {
             Upkeep.Notice(icon: "checkmark.circle", title: "Moved \(result.trashed.formatted()) to the Trash",
@@ -112,11 +105,27 @@ struct CleanupView: View {
             Upkeep.Notice(icon: "exclamationmark.triangle", title: "\(outcome.stuck.formatted()) couldn't move",
                           text: (result.errors + rest).joined(separator: "\n"), warn: true)
         }
-        if outcome.passed > 0 {
-            Upkeep.Notice(icon: "info.circle", title: outcome.passed == 1 ? "1 wasn't moved" : "\(outcome.passed.formatted()) weren't moved",
-                          text: outcome.passed == 1 ? "With the others gone it's the one to keep, or it has gone already."
-                                                    : "With the others gone they're the ones to keep, or they have gone already.")
+        ForEach(Tidy.Snag.allCases.filter { outcome.held[$0] != nil }, id: \.self) { why in
+            let n = outcome.held[why]?.count ?? 0
+            Upkeep.Notice(icon: "info.circle", title: n == 1 ? "1 wasn't moved" : "\(n.formatted()) weren't moved",
+                          text: Self.words(for: why, many: n > 1, options: Tidy.Choices(session.config)))
                 .accessibilityIdentifier("cleanupPassed")
+        }
+    }
+
+    /// Why files that were ticked are still where they were.
+    nonisolated static func words(for why: Tidy.Snag, many: Bool, options: Tidy.Choices) -> String {
+        switch why {
+        case .gone: return many ? "With the others gone they're the ones to keep, or they have gone already."
+                                : "With the others gone it's the one to keep, or it has gone already."
+        case .changed: return many ? "They have changed since OneNAS last read them." : "It has changed since OneNAS last read it."
+        case .hidden: return "This account hides what's marked sensitive, so it couldn't be checked that one stays."
+        case .damaged: return "The bit-rot check found the \(many ? "ones" : "one") to keep changed without being saved, a sign of damage."
+        case .unsure:
+            // The plan has the usual options, whatever this account's are
+            let usual = options.strict == Tidy.Choices().strict && options.exclude.isEmpty
+            return "It couldn't be checked that another photo like \(many ? "them" : "it") stays."
+                + (usual ? "" : " This page goes by “Normal” for similar photos and leaves no folder out, whatever your Options say.")
         }
     }
 
@@ -131,7 +140,7 @@ struct CleanupView: View {
     private func ticked(in plan: CleanupPlan) -> [Item] {
         guard !picked.isEmpty else { return [] }
         var seen: Set<Int> = []
-        return plan.groups.flatMap(\.items).filter { picked.contains($0.id) && seen.insert($0.id).inserted }
+        return plan.groups.flatMap(\.items).filter { picked[$0.id] != nil && seen.insert($0.id).inserted }
     }
 
     /// At the foot of the page while something is ticked: how much, and the button that moves it.
@@ -153,7 +162,7 @@ struct CleanupView: View {
                 }
             }
             .buttonStyle(.primary)
-            .disabled(moving)
+            .disabled(moving || !others.isEmpty)
             .accessibilityIdentifier("cleanupMove")
             .confirmationDialog("Move \(count) to the Trash?", isPresented: $asking, titleVisibility: .visible) {
                 Button("Move to Trash", role: .destructive) { trash(files) }
@@ -161,38 +170,34 @@ struct CleanupView: View {
                 Text("\(size), freed when the Trash is emptied. You can put them back \(days > 0 ? "for \(Upkeep.count(days, "day", "days"))" : "until then").")
             }
         }
+        // It covers what's behind it, so its words stop growing where those of the bars do
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.leading, 14)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .footStrip()
     }
 
-    /// Sends what's ticked to the Trash. The plan is read again just before, and once more before
-    /// what can't go along with the rest: see `Tidy.lots`.
+    /// Sends what's ticked to the Trash. What wasn't got to stays ticked.
     private func trash(_ files: [Item]) {
-        guard !moving, !files.isEmpty, let shown = plan.value else { return }
+        guard !moving, others.isEmpty, !files.isEmpty else { return }
         moving = true
         Task {
-            var done = Outcome()
-            problem = await session.attempt { client in
-                var waiting = files.map(\.id), seen = shown
-                while !waiting.isEmpty {
-                    let now = try await client.cleanupPlan()
-                    let lots = Tidy.lots(of: waiting, shown: seen, now: now)
-                    let last = try await client.lastOnes(among: lots.next, of: now)
-                    let next = lots.next.filter { !last.contains($0) }
-                    if !next.isEmpty { done.add(try await client.cleanupTrash(next), of: next.count) }
-                    done.passed += waiting.count - next.count - lots.later.count
-                    picked.subtract(Set(waiting).subtracting(lots.later))
-                    waiting = lots.later
-                    seen = now
+            await Tidy.Underway.shared.during("Moving \(Upkeep.count(files.count, "file", "files")) to the Trash…", by: page, on: session.client) {
+                var done: CleanupOutcome?
+                let failed = await session.attempt {
+                    let (outcome, trouble) = await $0.cleanUp(files.map(\.id), ticked: picked, loose: Tidy.Choices(session.config).strict == "loose")
+                    done = outcome
+                    if let trouble { throw trouble }
                 }
-            }
-            if done.asked + done.passed > 0 {
-                outcome = done
-                let moved = done.result.trashed
-                AccessibilityNotification.Announcement(moved > 0 ? "Moved \(moved.formatted()) to the Trash" : "Nothing was moved").post()
-                withAnimation { position.scrollTo(edge: .top) }
+                if let done, done.asked > 0 || !done.held.isEmpty {
+                    outcome = done
+                    for file in files where !done.waiting.contains(file.id) { picked[file.id] = nil }
+                    let moved = done.result.trashed
+                    AccessibilityNotification.Announcement(moved > 0 ? "Moved \(moved.formatted()) to the Trash" : "Nothing was moved").post()
+                    withAnimation { position.scrollTo(edge: .top) }
+                }
+                return failed
             }
             // Until the plan has been read again, the files just moved are still in it
             await load()
@@ -217,8 +222,12 @@ struct CleanupView: View {
             return plan
         }
         guard let plan = plan.value else { return }
-        // A look at a file and back keeps the ticks; what has gone from the plan loses its tick
-        picked.formIntersection(plan.groups.flatMap(\.items).map(\.id))
+        // A look at a file and back keeps the ticks. What has gone from the section it was ticked in loses its tick
+        let listed = plan.reasons
+        picked = picked.reduce(into: [:]) { ticks, tick in
+            let still = tick.value.intersection(listed[tick.key, default: []])
+            if !still.isEmpty { ticks[tick.key] = still }
+        }
         // Closed at first stays closed, though clearing one section leaves only two
         for group in plan.groups where open[group.key] == nil { open[group.key] = plan.groups.count <= 2 }
     }
@@ -229,11 +238,11 @@ struct CleanupView: View {
 /// Files that could go for the same reason: all of them can be ticked at once, or one by one.
 private struct CleanupSection: View {
     var group: CleanupGroup
-    @Binding var picked: Set<Int>
+    @Binding var picked: [Int: Set<String>]
     @Binding var open: Bool
 
     var body: some View {
-        let ticked = group.items.count { picked.contains($0.id) }
+        let ticked = group.items.count { picked[$0.id] != nil }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Button { all(ticked < group.items.count) } label: {
@@ -288,14 +297,19 @@ private struct CleanupSection: View {
     }
 
     private func all(_ on: Bool) {
-        let ids = group.items.map(\.id)
-        if on { picked.formUnion(ids) } else { picked.subtract(ids) }
+        var now = picked
+        for item in group.items { tick(item, on, in: &now) }
+        picked = now
+    }
+
+    private func tick(_ item: Item, _ on: Bool, in picked: inout [Int: Set<String>]) {
+        if on { picked[item.id, default: []].insert(group.key) } else { picked[item.id] = nil }
     }
 
     private func row(_ item: Item) -> some View {
-        let on = picked.contains(item.id)
+        let on = picked[item.id] != nil
         return HStack(spacing: 4) {
-            Button { if on { picked.remove(item.id) } else { picked.insert(item.id) } } label: {
+            Button { tick(item, !on, in: &picked) } label: {
                 HStack(spacing: 10) {
                     PickMark(picked: on ? .yes : .no)
                     ItemThumb(item: item, size: 40)
@@ -303,7 +317,7 @@ private struct CleanupSection: View {
                         Text(item.name).foregroundStyle(Theme.ink).lineLimit(2).truncationMode(.middle)
                         // Size and date have a line of their own: after a long folder they'd be cut off
                         Group {
-                            Text(item.folder.isEmpty ? "Top folder" : item.folder).lineLimit(2).truncationMode(.middle)
+                            Text(Upkeep.place(item.folder)).lineLimit(2).truncationMode(.middle)
                             Text([Words.size(item.size), Words.day(item.mtime)].compactMap { $0 }.joined(separator: " · "))
                         }
                         .font(.footnote).foregroundStyle(Theme.muted)

@@ -69,6 +69,28 @@ extension Tidy {
         }
     }
 
+    /// At the top of a page while something else is at work on the same files: why nothing on this
+    /// one can be tapped.
+    struct Waiting: View {
+        var works: [Underway.Work]
+
+        var body: some View {
+            if !works.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(works) { Text($0.words).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink) }
+                        Text("You can go on here once that's done.").font(.footnote).foregroundStyle(Theme.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .card(padding: 14)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("tidyWaiting")
+            }
+        }
+    }
+
     /// The end of a list the NAS cut short.
     struct Rest: View {
         var text: String
@@ -84,6 +106,115 @@ extension Tidy.Top where Actions == EmptyView {
     /// A top with nothing to tap in it.
     init(value: String, words: String, note: String) {
         self.init(value: value, words: words, note: note) { EmptyView() }
+    }
+}
+
+// MARK: - One at a time
+
+extension Tidy {
+    /// What these pages and the Trash have sent off and not heard back about. Duplicates, Similar
+    /// photos and Clean-up list the same files, and each keeps one without a look at the others: two
+    /// at it at once could send every copy of a photo to the Trash between them. So what one is at,
+    /// the others wait for. That's the app's to know and not a page's: a page can be left meanwhile,
+    /// or be open in two tabs.
+    @MainActor @Observable
+    final class Underway {
+        static let shared = Underway()
+
+        struct Work: Identifiable {
+            let id = UUID()
+            /// "Moving extra copies to the Trash…"
+            var words: String
+            /// The page it was asked for on. That one shows it itself, and knows what goes with it.
+            var page: UUID
+            /// The one thing in the Trash it's about, when it is: no page has to wait for that.
+            var path: String?
+            /// The NAS that's at it: on another one they're other files.
+            var client: OneNASClient?
+        }
+
+        private var works: [Work] = []
+        /// How much is done, by the page it was asked for on.
+        private var done: [UUID: Int] = [:]
+        /// What went wrong, until a page has said it.
+        private var troubles: [(words: String, client: OneNASClient?)] = []
+
+        /// What everybody waits for, or everybody but `page`.
+        func works(besides page: UUID? = nil, on client: OneNASClient?) -> [Work] {
+            works.filter { $0.page != page && $0.path == nil && $0.client === client }
+        }
+
+        /// What's being done with one thing in the Trash.
+        func work(with path: String, on client: OneNASClient?) -> Work? { works.first { $0.path == path && $0.client === client } }
+
+        /// Nothing at all is being done, not even with one thing in the Trash.
+        func isIdle(on client: OneNASClient?) -> Bool { !works.contains { $0.client === client } }
+
+        /// How much was done that `page` didn't ask for: its list is older than that.
+        func done(besides page: UUID) -> Int { done.reduce(0) { $0 + ($1.key == page ? 0 : $1.value) } }
+
+        var hasTrouble: Bool { !troubles.isEmpty }
+
+        /// Counts something as going on for as long as `work` takes. The iPhone stays awake for it:
+        /// it asks the NAS set by set, and would stop halfway. What `work` gives back is what went
+        /// wrong. A page that's in sight says it: this one, or the next that's opened.
+        @discardableResult
+        func during(_ words: String, with path: String? = nil, by page: UUID, on client: OneNASClient?, _ work: () async -> String?) async -> String? {
+            let one = Work(words: words, page: page, path: path, client: client)
+            works.append(one)
+            Awake.stay(true, for: "tidying up")
+            let trouble = await work()
+            works.removeAll { $0.id == one.id }
+            Awake.stay(!works.isEmpty, for: "tidying up")
+            done[page, default: 0] += 1
+            if let trouble, !troubles.contains(where: { $0.words == trouble }) { troubles.append((trouble, client)) }
+            return trouble
+        }
+
+        /// What went wrong since this was last asked, for the page that says it.
+        func takeTrouble(on client: OneNASClient?) -> String? {
+            defer { troubles = [] }
+            let words = troubles.filter { $0.client === client }.map(\.words)
+            return words.isEmpty ? nil : words.joined(separator: "\n")
+        }
+
+        /// Whoever signs in next may be somebody else.
+        func forget() { (works, troubles) = ([], []) }
+    }
+
+    fileprivate struct Sharing: ViewModifier {
+        @Environment(Session.self) private var session
+        var page: UUID
+        @Binding var problem: String?
+        var load: () async -> Void
+        @State private var onScreen = false
+
+        func body(content: Content) -> some View {
+            let underway = Underway.shared
+            content
+                .onAppear {
+                    onScreen = true
+                    say()
+                }
+                .onDisappear { onScreen = false }
+                .onChange(of: underway.hasTrouble) { say() }
+                .onChange(of: underway.done(besides: page)) {
+                    // Out of sight it needn't: it's read again when it comes back
+                    if onScreen, underway.works(besides: page, on: session.client).isEmpty { Task { await load() } }
+                }
+        }
+
+        private func say() {
+            if onScreen, let why = Underway.shared.takeTrouble(on: session.client) { problem = why }
+        }
+    }
+}
+
+extension View {
+    /// For a page that works on files others list as well: it's read again (`load`) once another one
+    /// has done something with them, and says what went wrong with what was asked for anywhere.
+    func sharesTidying(_ page: UUID, problem: Binding<String?>, load: @escaping () async -> Void) -> some View {
+        modifier(Tidy.Sharing(page: page, problem: problem, load: load))
     }
 }
 
