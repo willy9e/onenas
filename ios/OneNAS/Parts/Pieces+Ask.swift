@@ -495,13 +495,14 @@ extension Asking {
         return applied.message.replacingOccurrences(of: "file(s)", with: applied.done == 1 ? "file" : "files") + "."
     }
 
-    /// How many files a change couldn't be made to: the NAS names no more than twenty.
+    /// How many files a change couldn't be made to: the NAS names no more than twenty, and not every one
+    /// says how many there are.
     static func failed(_ applied: Applied, of plan: Plan) -> Int {
-        applied.errors.count < 20 ? applied.errors.count : max(applied.errors.count, plan.count - applied.done)
+        applied.failed ?? (applied.errors.count < 20 ? applied.errors.count : max(applied.errors.count, plan.count - applied.done))
     }
 
     /// What came of taking a change back: a file whose old place is taken by now stays where it is, and one
-    /// whose tag or category was changed by hand since keeps that (the NAS doesn't count it, from 0.23.14 on).
+    /// whose tag or category was changed by hand since keeps that (an older NAS put it back all the same).
     static func undone(_ back: Filing.BatchUndone, of applied: Applied) -> String {
         guard let why = back.skipped.first?.reason else {
             let kept = applied.batch == nil ? max(0, applied.done - back.done) : 0

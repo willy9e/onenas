@@ -3,8 +3,9 @@ import XCTest
 
 /// What the web app has gained since OneNAS 0.23.4, and the app with it: PDFs that need a password, photo
 /// search on the graphics chip, the diagnostics file, compacting the database, and leaving out the
-/// set-up steps. What each call sends, what the pages say for each answer, and that an older OneNAS,
-/// which knows none of it, is no trouble. No server needed: the replies are made here.
+/// set-up steps. And what its replies say more of: what couldn't be put back or changed, how full the
+/// Trash is and how long it keeps things. What each call sends, what the pages say for each answer, and
+/// that an older OneNAS, which knows none of it, is no trouble. No server needed: the replies are made here.
 @MainActor
 final class NewerWebTests: XCTestCase {
     private struct Sent: Sendable, Equatable {
@@ -276,5 +277,92 @@ final class NewerWebTests: XCTestCase {
         let client = nas(["POST /api/setup/complete": said(#"{"ok": true}"#)])
         try await client.finishSetUp()
         XCTAssertEqual(Told.sent.value, [Sent(what: "POST /api/setup/complete", body: "{}")])
+    }
+
+    // ---------------------------------------------------------------- the Trash
+
+    /// One that can't be put back doesn't stop the others any more: they're counted, and the first say why.
+    func testWhatCouldntBePutBackIsSaid() async throws {
+        let list = ["a", "b", "c"].map { #"{"path": "_to_delete/\#($0).pdf", "from": "\#($0).pdf", "folder": false, "bytes": 1}"# }.joined(separator: ",")
+        let client = nas(["GET /api/trash": said(#"{"items": [\#(list)], "bytes": 3, "days": 30, "total": 3, "more": 0}"#),
+                          "POST /api/trash/restore": said(#"{"restored": 2, "paths": ["a.pdf", "c.pdf"], "errors": ["_to_delete/b.pdf: That drive isn't connected"]}"#)])
+        let back = try await client.putBack(["_to_delete/a.pdf", "_to_delete/b.pdf", "_to_delete/c.pdf"])
+        XCTAssertEqual(back, .init(done: 2, left: 1, errors: ["_to_delete/b.pdf: That drive isn't connected"]))
+        XCTAssertEqual(TrashView.returned(back), .init(words: "Put back 2; 1 couldn't be put back", why: "_to_delete/b.pdf: That drive isn't connected"))
+        XCTAssertEqual(TrashView.returned(.init(done: 3)), .init(words: "Put back 3"))
+        XCTAssertEqual(TrashView.returned(.init(done: 1, left: 2)).why, "They're still in the Trash.")
+    }
+
+    /// The NAS lists the newest five thousand, and says how many there are.
+    func testATrashThatIsntListedToItsEnd() async throws {
+        func trash(_ total: Int?, _ more: Int?) -> TrashList {
+            TrashList(items: [TrashEntry(path: "_to_delete/a.pdf", from: "a.pdf", folder: false, bytes: 1)], bytes: 1, days: 30, total: total, more: more)
+        }
+        XCTAssertEqual(trash(5012, 5011).count, 5012)
+        XCTAssertEqual(TrashView.items(trash(5012, 5011)), "items")
+        XCTAssertEqual(TrashView.unlisted(trash(5012, 5011)), "Showing the newest 1; \(5011.formatted()) more are in the Trash too.")
+        XCTAssertEqual(TrashView.unlisted(trash(2, 1)), "Showing the newest 1; 1 more is in the Trash too.")
+        XCTAssertNil(TrashView.unlisted(trash(1, 0)))
+        XCTAssertNil(TrashView.unlisted(trash(nil, nil)), "an older NAS doesn't say")
+        // Emptying it is about what's listed, and only when that isn't all is it left to the NAS to look
+        let client = nas(["POST /api/trash/delete": said(#"{"deleted": 1, "bytes": 1}"#)])
+        _ = try await client.empty(trash(1, 0))
+        _ = try await client.empty(trash(5012, 5011))
+        XCTAssertEqual(Told.sent.value.map(\.body), [#"{"paths":["_to_delete\/a.pdf"]}"#, #"{"all":true}"#])
+    }
+
+    // ---------------------------------------------------------------- Duplicates, Analytics, Search
+
+    func testHowLongTheTrashKeepsACopy() async throws {
+        let client = nas(["GET /api/duplicates": said(#"{"groups": [], "total_groups": 0, "total_wasted": 0, "trash_days": 14}"#)])
+        let days = try await client.duplicates().trashDays
+        XCTAssertEqual(days, 14)
+        let back = "Extra copies go to the Trash, a _to_delete folder in your share. Put them back from there, or undo from History."
+        XCTAssertEqual(DuplicatesView.note(trashDays: 14, owner: false), back + " Each is deleted for good 14 days after it went in.")
+        XCTAssertEqual(DuplicatesView.note(trashDays: 1, owner: true),
+                       back + " Each is deleted for good 1 day after it went in (change it in Settings, NAS settings, Rules, Organizing).")
+        XCTAssertEqual(DuplicatesView.note(trashDays: 0, owner: true), back + " Nothing is deleted until you empty the Trash.")
+        XCTAssertEqual(DuplicatesView.note(trashDays: nil, owner: true), back + " How long they stay there is on the Trash's page.")
+    }
+
+    /// The link is there once the NAS looks for several endings at a time.
+    func testInstallersAreASearchOfTheirOwn() async throws {
+        func found(_ n: Int) -> OneNASClient { nas(["GET /api/search": said(#"{"total": \#(n), "results": []}"#)]) }
+        let new = try await found(3).findsInstallers(), old = try await found(0).findsInstallers()
+        XCTAssertTrue(new)
+        XCTAssertFalse(old)
+
+        let a = try OneNASClient.decoder.decode(Insight.Analytics.self, from: Data(#"{"index": {"cleanup": {"installers": {"files": 3, "bytes": 3000}}}}"#.utf8))
+        let without = try XCTUnwrap(AnalyticsView.ideas(a).first), with = try XCTUnwrap(AnalyticsView.ideas(a, finds: true).first)
+        XCTAssertNil(without.search)
+        XCTAssertEqual(without.page?.title, "Show the old ones")
+        XCTAssertNil(with.page)
+        let search = try XCTUnwrap(with.search), ways = SearchWays(sort: .relevance, limit: 50, exact: false, withoutKinds: ["archive"], withoutCategories: ["Mail"])
+        // Archives are left out otherwise, and .dmg files are archives
+        XCTAssertEqual(search.params(by: ways), ["ext": "dmg,.pkg,.exe,.msi,.iso,.appimage,.deb,.rpm", "sort": "largest", "limit": "50", "not_category": "Mail"])
+        XCTAssertEqual(Narrowing.ending.words(in: search), ".dmg, .pkg and 6 more")
+        XCTAssertEqual(Narrowing.ending.words(in: FullSearch(saved: ["ext": ".pdf"])), ".pdf")
+        XCTAssertEqual(Narrowing.said(["pdf", "docx"]), ".pdf, .docx")
+        XCTAssertEqual(Narrowing.said(["pdf", "docx", "odt"]), ".pdf, .docx, .odt")
+    }
+
+    // ---------------------------------------------------------------- Ask, albums
+
+    func testHowManyAChangeCouldntBeMadeTo() throws {
+        let plan = Asking.Plan(kind: "tag", what: "bills", target: "tax", count: 320, tooMany: false, ids: [], items: [])
+        func applied(_ failed: String) throws -> Asking.Applied {
+            let errors = Array(repeating: #""a.pdf: no""#, count: 20).joined(separator: ",")
+            return try OneNASClient.decoder.decode(Asking.Applied.self, from: Data(#"{"done": 280, "errors": [\#(errors)], "action_id": 7, "message": ""\#(failed)}"#.utf8))
+        }
+        XCTAssertEqual(Asking.failed(try applied(#", "failed": 31"#), of: plan), 31, "the rest were as asked already")
+        XCTAssertEqual(Asking.failed(try applied(""), of: plan), 40, "an older NAS doesn't count them")
+    }
+
+    func testTheListOfAlbumsSaysWhichCoversAreSensitive() throws {
+        func album(_ more: String) throws -> FileAlbum {
+            try OneNASClient.decoder.decode(FileAlbum.self, from: Data(#"{"id": 1, "name": "Beach", "smart": false, "cover": 7, "files": 3, "mine": true\#(more)}"#.utf8))
+        }
+        XCTAssertEqual(try album(#", "cover_sensitive": true"#).coverSensitive, true)
+        XCTAssertNil(try album("").coverSensitive)
     }
 }

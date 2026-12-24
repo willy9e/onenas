@@ -56,6 +56,9 @@ extension Filing {
         var filter: Filter
         /// The group's name as the NAS gave it: "" is the top folder. Nil is every group.
         var group: String?
+        /// The newest of them there was when they were counted. What has come in since isn't one of them. Nil
+        /// with a NAS that doesn't say (`SuggestionGroups.newest`): that one takes what's waiting when it's asked.
+        var upto: Int?
 
         /// What the NAS is sent to decide them all.
         var body: J {
@@ -66,8 +69,12 @@ extension Filing {
             } else {
                 all["all"] = true
             }
+            if let upto { all["upto"] = .i(upto) }
             return .o(all)
         }
+
+        /// How many the NAS decides at one press, the surest first. For more it's pressed again.
+        static let most = 5000
     }
 
     /// A filter under a name of its own. The NAS keeps one list of them for everybody who has Review.
@@ -163,11 +170,22 @@ extension String {
 }
 
 extension TrashList {
-    /// These are all there is. The NAS stops listing at about five thousand.
-    var isWhole: Bool { items.count < 5000 }
+    /// These are all there is. The NAS stops listing at five thousand.
+    var isWhole: Bool { more.map { $0 <= 0 } ?? (items.count < 5000) }
+    /// How many things are in it, as far as the NAS says.
+    var count: Int { total ?? items.count }
 }
 
 extension Tidy {
+    /// What came of putting several things back from the Trash.
+    struct Returned: Sendable, Equatable {
+        /// How many are back, and how many couldn't be.
+        var done: Int
+        var left = 0
+        /// Why, for the first of those: "path: why".
+        var errors: [String] = []
+    }
+
     /// What was deleted from the Trash for good: how many things, and the room they took.
     struct Deleted: Decodable, Sendable, Equatable {
         var deleted: Int
@@ -195,8 +213,8 @@ extension OneNASClient {
         try await get("/api/suggestions/groups", filter.params.merging(["by": filter.by.rawValue]) { $1 })
     }
 
-    /// Approves or rejects ("approve", "reject") all of a lot as it stands when the NAS is asked, up
-    /// to 5,000 of them. Each goes where OneNAS suggested.
+    /// Approves or rejects ("approve", "reject") all of a lot, up to 5,000 of them: as it was counted, or,
+    /// with a NAS that can't tell, as it stands when it's asked. Each goes where OneNAS suggested.
     func bulk(_ action: String, lot: Filing.Lot) async throws -> BulkResult {
         try await ask("/api/suggestions/bulk", ["action": .s(action), "group": lot.body], within: Self.movingFiles)
     }
@@ -254,18 +272,23 @@ extension OneNASClient {
 
     // The Trash. Putting back is for the owner and editors, deleting for good the owner's.
 
-    /// Puts several things back where they were, and says how many it was. The NAS stops at the first
-    /// one that isn't in the Trash any more, and says nothing of those it had put back already: so
-    /// it's asked what's there first, and only for that.
-    func putBack(_ paths: [String]) async throws -> Int {
+    /// Puts several things back where they were, and says how many it was. An older NAS stops
+    /// at the first one that isn't in the Trash any more, and says nothing of those it had put back
+    /// already: so it's asked what's there first, and only for that.
+    func putBack(_ paths: [String]) async throws -> Tidy.Returned {
         let there = Set(try await trashList().items.map(\.path.onDisk))
         let left = paths.filter { there.contains($0.onDisk) }
         guard !left.isEmpty else {
             throw APIError.notFound(paths.count == 1 ? "It's not in the Trash any more." : "They're not in the Trash any more.")
         }
-        var back = 0
-        for lot in Self.lots(of: left, most: 2000) { back += try await restore(lot).count }
-        return back
+        var all = Tidy.Returned(done: 0)
+        for lot in Self.lots(of: left, most: 2000) {
+            let back = try await bringBack(lot), done = back.paths?.count ?? 0
+            all.done += done
+            all.left += lot.count - done
+            all.errors += back.errors ?? []
+        }
+        return all
     }
 
     /// Deletes several things for good. What isn't in the Trash any more is passed over.

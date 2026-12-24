@@ -94,9 +94,10 @@ extension OneNASClient {
     func trashList() async throws -> TrashList { try await get("/api/trash") }
     /// Puts things back, and says where each is now: where a name was taken meanwhile it gets a "(2)".
     @discardableResult
-    func restore(_ paths: [String]) async throws -> [String] {
-        let back: PutBack = try await ask("/api/trash/restore", ["paths": .strings(paths)], within: Self.movingFiles)
-        return back.paths ?? []
+    func restore(_ paths: [String]) async throws -> [String] { try await bringBack(paths).paths ?? [] }
+    /// The same, with why some couldn't be put back. When that's all of them it's thrown.
+    func bringBack(_ paths: [String]) async throws -> PutBack {
+        try await ask("/api/trash/restore", ["paths": .strings(paths)], within: Self.movingFiles)
     }
     func deleteForever(_ paths: [String]) async throws { try await act("/api/trash/delete", ["paths": .strings(paths)], within: Self.movingFiles) }
 
@@ -233,14 +234,23 @@ struct TrashEntry: Codable, Sendable, Identifiable, Hashable {
     var id: String { path }
 }
 
-private struct PutBack: Decodable {
+/// What the NAS says once it put things back from the Trash.
+struct PutBack: Decodable, Sendable {
+    /// Where each is now.
     var paths: [String]?
+    /// The first twenty that couldn't be, each as "path: why". An older NAS stops at the first
+    /// one instead, and says only why.
+    var errors: [String]?
 }
 
 struct TrashList: Codable, Sendable {
     var items: [TrashEntry]
     var bytes: Int64
     var days: Int
+    /// How many things are in it, and how many of those aren't listed: the NAS stops at the newest five
+    /// thousand. An older one says neither.
+    var total: Int?
+    var more: Int?
 }
 
 struct TaskRow: Codable, Sendable, Identifiable, Hashable {
@@ -385,6 +395,8 @@ struct FileAlbum: Codable, Sendable, Identifiable, Hashable {
     var name: String
     var smart: Bool
     var cover: Int?
+    /// The cover is marked sensitive. Nil from an older NAS, which has to be asked about the picture.
+    var coverSensitive: Bool?
     var files: Int
     var mine: Bool
     var sharedBy: String?

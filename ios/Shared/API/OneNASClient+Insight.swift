@@ -10,6 +10,9 @@ import Foundation
 /// on the NAS, its volumes and pools, and Import. The NAS's answers are here, where every target
 /// can read them; what the app draws them with extends this in Pieces+Insight.swift.
 enum Insight {
+    /// The endings that the NAS counts as installers and disk images, as a search takes them.
+    static let installers = ".dmg,.pkg,.exe,.msi,.iso,.appimage,.deb,.rpm"
+
     /// A count or a number of bytes. OneNAS sends most as numbers, but a big sum straight from its
     /// database can arrive as text, and a size the NAS's own tools read can be either.
     struct Amount: Decodable, Sendable, Hashable, Comparable, ExpressibleByIntegerLiteral {
@@ -630,6 +633,12 @@ extension Insight.ImportState {
 extension OneNASClient {
     // Analytics
     func analytics() async throws -> Insight.Analytics { try await get("/api/analytics") }
+    /// Whether a search shows the files that "Installers and disk images" counts. That takes several endings
+    /// at once, which an older NAS looks for in one piece, and finds nothing.
+    func findsInstallers() async throws -> Bool {
+        let found: SearchResult = try await get("/api/search", ["ext": Insight.installers, "limit": "1"])
+        return found.total > 0
+    }
     /// When the NAS will be full. Every analytics answer carries this too, from the OneNAS that has it.
     func storageForecast() async throws -> Insight.Analytics.Forecast { try await get("/api/storage/forecast") }
     /// Asks for the whole volume to be measured again. The worker does it in the background.

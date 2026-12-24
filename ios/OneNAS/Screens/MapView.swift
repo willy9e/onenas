@@ -293,9 +293,9 @@ extension [MapPin] {
     }
 }
 
-/// What was done lately with what's on the map. The NAS sends its files as they were for up to five minutes,
-/// whatever becomes of them, and of Immich's pictures it never says which are marked: the next answer would
-/// put back what's in the Trash, and show what has just been blurred. So each answer is put right with this.
+/// What was done lately with what's on the map. An older NAS sends its files as they were for up to five
+/// minutes, whatever becomes of them, and of Immich's pictures it never says which are marked: the next answer
+/// would put back what's in the Trash, and show what has just been blurred. So each answer is put right with this.
 struct MapNews {
     private var heard: [(news: ShotDeeds.News, at: Date)] = []
     var isEmpty: Bool { heard.isEmpty }

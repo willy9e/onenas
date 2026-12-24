@@ -252,6 +252,10 @@ struct SuggestionGroup: Codable, Sendable, Hashable {
 struct SuggestionGroups: Codable, Sendable {
     var total: Int
     var groups: [SuggestionGroup]
+    /// How many the filters let through, those in groups past the 200 sent among them, and the number of the
+    /// newest one counted, for a button to take no more than that. An older NAS says neither.
+    var matching: Int?
+    var newest: Int?
 }
 
 // ---------------------------------------------------------------- photos

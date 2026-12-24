@@ -88,7 +88,7 @@ extension OneNASClient {
     }
 
     /// The same for several folders, all told at once and by the names the backup had: the only way to tell
-    /// of two that have taken each other's names. No from a NAS that hears of one at a time (up to 0.23.13),
+    /// of two that have taken each other's names. No from an older NAS, that hears of one at a time,
     /// which has changed nothing then.
     func movedFolders(_ moved: [(old: String, new: String)]) async throws -> Bool {
         let pairs = moved.map { J.o(["from": .s($0.old), "to": .s($0.new)]) }

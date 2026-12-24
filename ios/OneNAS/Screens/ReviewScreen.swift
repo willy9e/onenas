@@ -85,12 +85,13 @@ struct ReviewScreen: View {
         var asOf: Int
 
         /// How many the NAS counted: those of a group, or all that a filter leaves. Nil when it didn't
-        /// say, or may have left some out: it names the biggest 200 groups at most.
+        /// say, or may have left some out: it names the biggest 200 groups at most, and an older NAS
+        /// doesn't count the rest.
         func counted(in group: String?, of filter: Filing.Filter) -> Int? {
             guard let groups else { return nil }
             if let group { return groups.groups.first { ($0.key ?? "").onDisk == group.onDisk }?.n }
             if !filter.isFiltered { return groups.total }
-            return groups.groups.count < 200 ? groups.groups.reduce(0) { $0 + $1.n } : nil
+            return groups.matching ?? (groups.groups.count < 200 ? groups.groups.reduce(0) { $0 + $1.n } : nil)
         }
 
         /// The rows are all there is. Then the page goes by them alone, and what it asks about is what
@@ -376,7 +377,7 @@ struct ReviewScreen: View {
                         .accessibilityIdentifier("reviewMatching")
                 }
                 if session.canEdit, n > 1 {
-                    button(more ? "Approve all" : "Approve all \(n.formatted())", approve: true, n, orMore: more, about: review)
+                    button(more ? "Approve all" : "Approve \(Filing.allOf(n))", approve: true, n, orMore: more, about: review)
                         .buttonStyle(.quiet)
                         .accessibilityIdentifier("reviewApproveAll")
                 }
@@ -400,7 +401,7 @@ struct ReviewScreen: View {
             .accessibilityAddTraits(.isHeader)
             if session.canEdit {
                 Flow(spacing: 8, lineSpacing: 0) {
-                    button("Approve \(n.formatted())", approve: true, n, in: key, about: review)
+                    button("Approve \(min(n, Filing.Lot.most).formatted())", approve: true, n, in: key, about: review)
                         .buttonStyle(.primary)
                     button("Reject", approve: false, n, in: key, about: review)
                         .buttonStyle(.doorLink)
@@ -416,12 +417,12 @@ struct ReviewScreen: View {
     /// How many the filters leave, all groups together.
     private func matching(_ review: Review) -> Int {
         guard let groups = review.groups, !review.isWhole(in: nil, of: filter) else { return review.rows.count }
-        return filter.isFiltered ? groups.groups.reduce(0) { $0 + $1.n } : groups.total
+        return review.counted(in: nil, of: filter) ?? groups.groups.reduce(0) { $0 + $1.n }
     }
 
-    /// With a filter there may be more than that: the NAS counts them by group, the biggest 200 at most.
+    /// With a filter there may be more than that, when the NAS counted no more than the biggest 200 groups.
     private func isMore(_ review: Review) -> Bool {
-        filter.isFiltered && (review.groups?.groups.count ?? 0) >= 200 && !review.isWhole(in: nil, of: filter)
+        review.groups != nil && review.counted(in: nil, of: filter) == nil && !review.isWhole(in: nil, of: filter)
     }
 
     /// How many are waiting in the group the page is about: those it lists, or as many as the NAS
@@ -583,7 +584,7 @@ struct ReviewScreen: View {
             .buttonStyle(.plain)
             if session.canEdit {
                 Flow(spacing: 6, lineSpacing: 0) {
-                    button("Approve \(one.n.formatted())", approve: true, one.n, in: key, about: review)
+                    button("Approve \(min(one.n, Filing.Lot.most).formatted())", approve: true, one.n, in: key, about: review)
                         .buttonStyle(.quiet)
                         .accessibilityLabel("Approve \(which)")
                     button("Reject", approve: false, one.n, in: key, about: review)
@@ -604,25 +605,27 @@ struct ReviewScreen: View {
     /// A button that decides many files at once: all that the page is kept to, or a group of them.
     /// Its question is about `review`, what the page listed when it asked, and so is the answer.
     private func button(_ title: String, approve: Bool, _ n: Int, orMore: Bool = false, in key: String? = nil, about review: Review) -> some View {
-        let which = Self.asked(about: orMore ? .max : n, to: key, in: review.rows, of: filter)
+        let which = Self.asked(about: orMore ? .max : n, to: key, in: review.rows, of: filter, upto: review.groups?.newest)
         return Upkeep.MayAskButton(title, asks: asks,
                                    question: Filing.question(approve: approve, n, in: key.map(filter.by.label), all: key == nil, orMore: orMore,
                                                              filtered: filter.isFiltered),
                                    detail: approve ? goElsewhere(which) : nil,
-                                   yes: key == nil ? title : "\(approve ? "Approve" : "Reject") \(n.formatted())") {
+                                   yes: key == nil ? title : "\(approve ? "Approve" : "Reject") \(min(n, Filing.Lot.most).formatted())") {
             // On a group's own page there's nothing left to show after it, so it goes back where it came from
             decide(which, approve: approve, closes: group != nil)
         }
     }
 
-    /// What a question about `n` files was about. When the page lists every one of them it's those,
-    /// and nothing that came in since is moved unseen. When there are more than the page lists, the
-    /// NAS goes by what's waiting when it's asked, as for the web app.
-    nonisolated static func asked(about n: Int, to group: String?, in rows: [QueueRow], of filter: Filing.Filter = .init()) -> Filing.Underway.Many {
+    /// What a question about `n` files was about. When the page lists every one of them it's those, and
+    /// nothing that came in since is moved unseen. When there are more than the page lists, the NAS finds
+    /// them: up to the newest it had counted (`upto`), as for the web app, or, when it doesn't say which that
+    /// was, whatever is waiting when it's asked.
+    nonisolated static func asked(about n: Int, to group: String?, in rows: [QueueRow], of filter: Filing.Filter = .init(),
+                                  upto: Int? = nil) -> Filing.Underway.Many {
         let key = group?.onDisk
         let these = rows.filter { key == nil || filter.group(of: $0).onDisk == key }
         if these.count >= n { return .these(these.map(\.id)) }
-        if filter.isFiltered || (group != nil && filter.by != .to) { return .lot(.init(filter: filter, group: group)) }
+        if upto != nil || filter.isFiltered || (group != nil && filter.by != .to) { return .lot(.init(filter: filter, group: group, upto: upto)) }
         return group.map { .folder($0) } ?? .everything
     }
 

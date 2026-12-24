@@ -110,7 +110,7 @@ struct TrashView: View {
         if owner {
             ToolbarItem(placement: .topBarTrailing) {
                 Upkeep.MayAskButton("Empty Trash", asks: asks,
-                                    question: "Empty the Trash? Everything in it (\(trash.items.count.formatted()) \(Self.items(trash))) is deleted for good. This can't be undone.",
+                                    question: "Empty the Trash? Everything in it (\(trash.count.formatted()) \(Self.items(trash))) is deleted for good. This can't be undone.",
                                     yes: "Empty the Trash", role: .destructive) { empty(trash) }
                     .disabled(!Tidy.Underway.shared.isIdle(on: session.client))
                     .accessibilityIdentifier("emptyTrash")
@@ -165,17 +165,34 @@ struct TrashView: View {
     private func header(_ trash: TrashList) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Tidy.Waiting(works: works).padding(.bottom, 6)
-            BigNumber(value: trash.items.count.formatted(), words: "\(Self.items(trash)) in the Trash · \(Words.size(trash.bytes) ?? "")")
+            BigNumber(value: trash.count.formatted(), words: "\(Self.items(trash)) in the Trash · \(Words.size(trash.bytes) ?? "")")
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("trashCount")
             Text(Self.rule(days: trash.days, owner: owner)).font(.footnote).foregroundStyle(Theme.muted)
+            if let more = Self.unlisted(trash) { Text(more).font(.footnote).foregroundStyle(Theme.muted) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// What's counted, after the number. Emptying the Trash takes what the NAS didn't list too.
-    nonisolated static func items(_ trash: TrashList) -> String { trash.items.count == 1 ? "item" : trash.isWhole ? "items" : "items or more" }
+    nonisolated static func items(_ trash: TrashList) -> String {
+        trash.count == 1 ? "item" : trash.isWhole || trash.total != nil ? "items" : "items or more"
+    }
+
+    /// The web app's words when the NAS doesn't list all there is, and says how many more there are.
+    nonisolated static func unlisted(_ trash: TrashList) -> String? {
+        guard let more = trash.more, more > 0 else { return nil }
+        return "Showing the newest \(trash.items.count.formatted()); \(more.formatted()) more \(more == 1 ? "is" : "are") in the Trash too."
+    }
+
+    /// What's said once several things were put back: how many, and, when others wouldn't, why not.
+    nonisolated static func returned(_ back: Tidy.Returned) -> FilesExtra.BulkResult {
+        let words = "Put back \(back.done.formatted())"
+        guard back.left > 0 else { return .init(words: words) }
+        return .init(words: "\(words); \(back.left.formatted()) couldn't be put back",
+                     why: back.errors.isEmpty ? "They're still in the Trash." : Filing.reasons(back.errors).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
 
     /// A row, or, while things are being picked, one that a tap picks.
     @ViewBuilder private func line(_ entry: TrashEntry, free: Bool) -> some View {
@@ -246,11 +263,13 @@ struct TrashView: View {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// Where the owner says how long the Trash keeps things.
+    nonisolated static let place = "Settings, NAS settings, Rules, Organizing"
+
     /// The web app's words for what the Trash holds and when it empties itself. Where to change
     /// that is the owner's to know: the setting is theirs.
     nonisolated static func rule(days: Int, owner: Bool) -> String {
         let what = "Things you deleted, duplicates set aside, and originals OneNAS replaced."
-        let place = "Settings, NAS settings, Rules, Organizing"
         return days > 0 ? "\(what) Each is deleted for good \(days) days after it came in\(owner ? " (change it in \(place))" : "")."
                         : "\(what) Nothing is deleted automatically\(owner ? " (\(place))" : "")."
     }
@@ -259,39 +278,44 @@ struct TrashView: View {
         change("Putting “\(Upkeep.name(entry.from))” back…", [entry.path]) {
             let back = try await $0.restore([entry.path])
             // The web's words. The whole path, as its name may be another one now
-            return "Put back in \(back.first ?? entry.from)"
+            return .init(words: "Put back in \(back.first ?? entry.from)")
         }
     }
 
     private func putBack(_ paths: [String]) {
-        change("Putting \(Upkeep.count(paths.count, "item", "items")) back…", paths) { "Put back \(try await $0.putBack(paths).formatted())" }
+        change("Putting \(Upkeep.count(paths.count, "item", "items")) back…", paths) { Self.returned(try await $0.putBack(paths)) }
     }
 
     private func delete(_ paths: [String], saying words: String) {
         change(words, paths) {
             let gone = try await $0.deleteTrash(paths)
-            return "Deleted \(gone.deleted.formatted())" + (Words.size(gone.bytes).map { " (\($0))" } ?? "")
+            return .init(words: "Deleted \(gone.deleted.formatted())" + (Words.size(gone.bytes).map { " (\($0))" } ?? ""))
         }
     }
 
     private func empty(_ trash: TrashList) {
         change("Emptying the Trash…") {
             let gone = try await $0.empty(trash)
-            return Words.size(gone.bytes).map { "Emptied: \($0) freed" } ?? "The Trash is empty"
+            return .init(words: Words.size(gone.bytes).map { "Emptied: \($0) freed" } ?? "The Trash is empty")
         }
     }
 
     /// Has the NAS do something with some of what's here, or with all there is. A folder with thousands
     /// of files takes it a while, and one that goes back to another drive is copied. `work` says what
-    /// was done.
-    private func change(_ words: String, _ paths: [String] = [], _ work: @escaping (OneNASClient) async throws -> String) {
+    /// was done, and why it wasn't done to all of them.
+    private func change(_ words: String, _ paths: [String] = [], _ work: @escaping (OneNASClient) async throws -> FilesExtra.BulkResult) {
         let underway = Tidy.Underway.shared, client = session.client
         guard works.isEmpty, !paths.contains(where: { underway.work(with: $0, on: client) != nil }) else { return }
         // Those are spoken for, and what's left is for the page to show
         picks.stop()
         Task {
             await underway.during(words, with: Set(paths), by: page, on: client) {
-                await session.attempt { said = Said(try await work($0)) }
+                var result: FilesExtra.BulkResult?
+                let trouble = await session.attempt { result = try await work($0) }
+                guard let result else { return trouble }
+                if let why = result.why { return Problem.titled(result.words, why) }
+                said = Said(result.words)
+                return nil
             }
             await load()
         }

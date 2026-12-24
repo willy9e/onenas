@@ -300,10 +300,10 @@ extension PhotoTile {
     }
 }
 
-/// An album's cover, wherever albums are listed. The list names a picture for each and doesn't say
-/// whether that's one the NAS marked sensitive, and with "hide" it names one that's hidden all the
-/// same. So unless this account shows them, nothing is drawn until the NAS has been asked about the
-/// picture. A sensitive one is then blurred, and stays so (the album still opens, and in it the picture
+/// An album's cover, wherever albums are listed. The list names a picture for each, and says whether
+/// that's one the NAS marked sensitive. An older NAS doesn't, and with "hide" it names one
+/// that's hidden all the same. So there, unless this account shows them, nothing is drawn until the NAS
+/// has been asked about the picture. A sensitive one is then blurred, and stays so (the album still opens, and in it the picture
 /// can be tapped to show), or isn't there at all, as this account chose.
 struct AlbumCover: View {
     @Environment(Session.self) private var session
@@ -347,8 +347,8 @@ struct AlbumCover: View {
 
     var body: some View {
         let mode = session.config?.sensitiveMode ?? .blur
-        let asks = album.cover != nil && mode != .show
-        let look = Self.look(mode, asked: !asks || answer?.cover == album.cover, sensitive: answer?.sensitive)
+        let asks = album.cover != nil && album.coverSensitive == nil && mode != .show
+        let look = Self.look(mode, asked: !asks || answer?.cover == album.cover, sensitive: album.coverSensitive ?? answer?.sensitive)
         PhotoTile(url: look == .mark ? nil : url, veiled: look == .blurred, tapShows: false, held: look == .waiting,
                   icon: album.smart ? "magnifyingglass" : "rectangle.stack", corner: corner)
             .task(id: Asking(cover: asks ? album.cover : nil, round: round, returns: session.returns)) {

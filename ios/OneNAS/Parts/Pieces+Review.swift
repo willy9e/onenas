@@ -47,6 +47,7 @@ extension Filing.Lot {
     /// Whether a suggestion on a list can be one of them. What the list doesn't say, whether a file counts
     /// as a document, isn't held against it.
     func mayHave(_ row: QueueRow) -> Bool {
+        if let upto, row.id > upto { return false }
         if let group, filter.group(of: row).onDisk != group.onDisk { return false }
         func has(_ words: String, in text: String) -> Bool { words.isEmpty || text.range(of: words, options: .caseInsensitive) != nil }
         // The NAS keeps 0.9 as something just under it
@@ -89,12 +90,15 @@ extension Filing {
         return words.isEmpty ? "My view" : words
     }
 
+    /// How many of `n` files one press decides, in the web app's words: "all 40", "the 5,000 surest of 12,345".
+    static func allOf(_ n: Int) -> String { n > Lot.most ? "the \(Lot.most.formatted()) surest of \(n.formatted())" : "all \(n.formatted())" }
+
     /// The web app's questions before many are decided at once, word for word but for the quotes and
     /// for a single file. `group` is one group's name; `all` when it's every one there is, and `orMore`
     /// when there may be more than were counted: then it goes without a number.
     static func question(approve: Bool, _ n: Int, in group: String? = nil, all: Bool = false, orMore: Bool = false, filtered: Bool = false) -> String {
         let one = n == 1 && !orMore
-        let count = orMore ? "all files" : (all && !one ? "all " : "") + Upkeep.count(n, "file", "files")
+        let count = orMore ? "all files" : one ? "1 file" : (all || n > Lot.most ? allOf(n) : n.formatted()) + " files"
         let files = "\(count)\(group.map { " in “\($0)”" } ?? "")\(filtered ? " (matching your filters)" : "")"
         return approve ? "Move \(files) to \(one ? "its suggested location" : "their suggested locations")? You can undo \(one ? "the" : "each") move in History."
                        : "Reject the suggestion\(one ? "" : "s") for \(files)?"

@@ -213,6 +213,43 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertEqual(asked(1, "(no category)", category), .these([2]))
     }
 
+    /// The NAS says which was the newest it counted, and gets it back: what has come in since then isn't
+    /// decided with the rest, as nobody has seen it.
+    func testManyAreDecidedAsTheyWereCounted() throws {
+        let rows = [waiting(1, "Finance"), waiting(2, to: "Taxes/b.pdf"), waiting(3, from: "Scans/c.pdf", "Finance")]
+        func asked(_ n: Int, _ group: String?, _ filter: Filing.Filter = .init()) -> Filing.Underway.Many {
+            ReviewScreen.asked(about: n, to: group, in: rows, of: filter, upto: 812)
+        }
+        XCTAssertEqual(asked(3, nil), .these([1, 2, 3]), "all of them are on the page")
+        XCTAssertEqual(asked(9, nil), .lot(.init(filter: .init(), upto: 812)))
+        XCTAssertEqual(asked(9, "Bills"), .lot(.init(filter: .init(), group: "Bills", upto: 812)))
+        XCTAssertEqual(Filing.Lot(filter: .init(), upto: 812).body, .o(["all": true, "upto": 812]))
+        XCTAssertEqual(Filing.Lot(filter: .init(words: "tax"), group: "Bills", upto: 812).body, .o(["by": "to", "key": "Bills", "q": "tax", "upto": 812]))
+        let many = asked(9, nil)
+        XCTAssertTrue(many.has(waiting(812)))
+        XCTAssertFalse(many.has(waiting(813)), "it came in later")
+
+        // How many a filter leaves is known past the biggest 200 groups as well, once the NAS counts them all
+        let said = try OneNASClient.decoder.decode(SuggestionGroups.self, from: Data(#"{"total": 12345, "matching": 900, "newest": 812, "groups": []}"#.utf8))
+        XCTAssertEqual([said.matching, said.newest], [900, 812])
+        var groups = SuggestionGroups(total: 12345, groups: (0..<200).map { .init(key: "\($0)", n: 1, examples: []) })
+        let some = Filing.Filter(words: "pdf")
+        XCTAssertNil(ReviewScreen.Review(rows: rows, groups: groups, limit: 3, asOf: 0).counted(in: nil, of: some))
+        groups.matching = 900
+        XCTAssertEqual(ReviewScreen.Review(rows: rows, groups: groups, limit: 3, asOf: 0).counted(in: nil, of: some), 900)
+    }
+
+    /// The NAS takes five thousand at a press, the surest first. The button and its question say so.
+    func testMoreThanAPressTakes() {
+        XCTAssertEqual(Filing.allOf(40), "all 40")
+        XCTAssertEqual(Filing.allOf(5000), "all \(5000.formatted())")
+        XCTAssertEqual(Filing.allOf(12345), "the \(5000.formatted()) surest of \(12345.formatted())")
+        XCTAssertEqual(Filing.question(approve: true, 12345, all: true),
+                       "Move the \(5000.formatted()) surest of \(12345.formatted()) files to their suggested locations? You can undo each move in History.")
+        XCTAssertEqual(Filing.question(approve: false, 12345, in: "Bills"),
+                       "Reject the suggestions for the \(5000.formatted()) surest of \(12345.formatted()) files in “Bills”?")
+    }
+
     func testOnlyWhatALotCanHaveWaits() {
         let many = Filing.Underway.Many.lot(.init(filter: .init(by: .from, sure: .init(least: 0.9), words: "tax"), group: "Inbox"))
         XCTAssertTrue(many.has(waiting(1, from: "Inbox/Tax 2025.pdf")))
@@ -449,8 +486,8 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertNil(underway.takeNews())
     }
 
-    /// The NAS stops at the first thing that isn't in the Trash any more, with those before it put back
-    /// and nothing said of them. So it's asked only for what's there.
+    /// An older NAS stops at the first thing that isn't in the Trash any more, with those before
+    /// it put back and nothing said of them. So it's asked only for what's there.
     func testOnlyWhatsStillInTheTrashIsPutBack() async throws {
         let nas = nas { what in
             switch what {
@@ -462,7 +499,7 @@ final class ReviewMoreTests: XCTestCase {
             }
         }
         let back = try await nas.putBack(["_to_delete/a.pdf", "_to_delete/b.pdf", "_to_delete/c.pdf"])
-        XCTAssertEqual(back, 2)
+        XCTAssertEqual(back, .init(done: 2))
         XCTAssertEqual(asked, ["GET /api/trash", "POST /api/trash/restore"])
         XCTAssertEqual(try sent(1), .named(["paths": .list([.text("_to_delete/a.pdf"), .text("_to_delete/c.pdf")])]))
         do {

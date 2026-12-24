@@ -47,7 +47,7 @@ struct AlbumRule: Equatable, Sendable {
 
     /// The NAS's word for "no category".
     static let uncategorized = "__none__"
-    /// How much the NAS keeps of each part. It would cut the rest off without a word.
+    /// How much the NAS keeps of each part. An older one cuts the rest off without a word.
     static let most = 200
 
     init() {}
@@ -131,7 +131,7 @@ extension OneNASClient {
         try await act("/api/albums/\(album)", method: "PUT", ["cover": item.map(J.i) ?? .null])
     }
 
-    /// Takes files out of an album. A picture that was chosen as its cover goes from there too: the NAS
+    /// Takes files out of an album. A picture that was chosen as its cover goes from there too: an older NAS
     /// would keep it on the front of an album it isn't in any more.
     func takeOut(_ items: [Int], of album: Int, cover: Int?) async throws {
         var body: [String: J] = ["remove": .ints(items)]

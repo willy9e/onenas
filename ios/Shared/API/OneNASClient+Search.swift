@@ -199,15 +199,20 @@ struct FullSearch: Sendable, Hashable {
             p["mode"] = mode(by: ways).rawValue
             if isExact(by: ways) { p["exact"] = "1" }
         }
-        if base.kind.isEmpty, !ways.withoutKinds.isEmpty { p["not_kind"] = ways.withoutKinds.joined(separator: ",") }
-        if base.category.isEmpty, !ways.withoutCategories.isEmpty { p["not_category"] = ways.withoutCategories.joined(separator: ",") }
-        return p
+        return p.merging(never(by: ways)) { mine, _ in mine }
     }
 
-    /// The request for how many files each filter would leave. The NAS counts without minding who's
-    /// in a photo.
+    /// What the account never wants shown, unless it's what's asked for. An ending says the kind as well:
+    /// whoever asks for .dmg files wants to see them, archives left out or not.
+    private func never(by ways: SearchWays) -> [String: String] {
+        ["not_kind": base.kind.isEmpty && ext.isEmpty ? ways.withoutKinds.joined(separator: ",") : "",
+         "not_category": base.category.isEmpty ? ways.withoutCategories.joined(separator: ",") : ""].filter { !$0.value.isEmpty }
+    }
+
+    /// The request for how many files each filter would leave. An older NAS counts without
+    /// minding who's in a photo, so among somebody's photos there are no numbers.
     func facetParams(by ways: SearchWays) -> [String: String] {
-        var p = base.filterParams.merging(bounds) { $1 }
+        var p = base.filterParams.merging(bounds) { $1 }.merging(never(by: ways)) { mine, _ in mine }
         p["person"] = nil
         if !base.text.isEmpty, isExact(by: ways) { p["exact"] = "1" }
         return p
@@ -238,6 +243,11 @@ struct FullSearch: Sendable, Hashable {
         var mine = self
         (mine.sort, mine.mode, mine.exact) = (other.sort, other.mode, other.exact)
         return mine == other
+    }
+
+    /// The endings it's kept to, without their dots: "pdf". Several come from a link, as the filters take one.
+    var endings: [String] {
+        ext.split(separator: ",").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) }.filter { !$0.isEmpty }
     }
 
     /// It's among the photos of one person, or of several.

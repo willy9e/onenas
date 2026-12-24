@@ -146,8 +146,8 @@ extension OneNASClient {
     /// One photo of Immich's, with all that's known about it.
     func immichPhoto(_ id: String) async throws -> Photo { try await get("/api/immich/asset/\(id)", within: 30) }
 
-    /// Which files the NAS marked sensitive, of one person's photos or of all there are. Neither the
-    /// map nor a person's page says it of a photo, and an account that wants them blurred has to know.
+    /// Which files the NAS marked sensitive, of one person's photos or of all there are. In an older NAS neither
+    /// the map nor a person's page says it of a photo, and an account that wants them blurred has to know.
     func sensitiveItems(person: Int? = nil) async throws -> Set<Int> {
         let lot = 300
         var params = ["sensitive": "only", "sort": "newest", "limit": String(lot)]

@@ -110,8 +110,7 @@ struct SearchFiltersSheet: View {
 
     /// The search as it's put together here. Nil while something typed can't be read.
     private var asked: FullSearch? {
-        guard let least = Narrowing.size(typed: least), let most = Narrowing.size(typed: most),
-              let ending = Narrowing.ending(typed: draft.ext) else { return nil }
+        guard let least = Narrowing.size(typed: least), let most = Narrowing.size(typed: most), let ending = typedEnding else { return nil }
         var search = draft
         (search.least, search.most, search.ext) = (least, most, ending)
         search.folder = Narrowing.folder(typed: search.folder, among: folders)
@@ -276,6 +275,9 @@ struct SearchFiltersSheet: View {
         return "No file is over \(Narrowing.size(String(from), locale: locale)) MB and under \(Narrowing.size(String(to), locale: locale)) MB."
     }
 
+    /// The ending that's typed. Several that the search came with (Analytics' installers) stay as they are.
+    private var typedEnding: String? { draft.ext == was.ext ? draft.ext : Narrowing.ending(typed: draft.ext) }
+
     private var ending: some View {
         TitledCard(title: "File ending") {
             TextField("File ending", text: $draft.ext, prompt: .standIn("e.g. pdf"))
@@ -287,7 +289,7 @@ struct SearchFiltersSheet: View {
                 .typingWell(on: typing == .ending) { typing = .ending }
                 .accessibilityLabel("File ending")
                 .accessibilityIdentifier("searchFilterEnding")
-            if Narrowing.ending(typed: draft.ext) == nil { warning("One ending at a time, like pdf.") }
+            if typedEnding == nil { warning("One ending at a time, like pdf.") }
         }
     }
 

@@ -124,6 +124,8 @@ enum Asking {
         var done: Int
         /// The first twenty of what couldn't be done, and why.
         var errors: [String]
+        /// How many it was in all. Nil from an older NAS.
+        var failed: Int?
         /// For taking it back. Nil when nothing was changed.
         var actionId: Int?
         /// What History knows a move by.

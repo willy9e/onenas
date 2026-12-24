@@ -50,7 +50,7 @@ enum Narrowing: Hashable {
         case .people: SearchWords.photosOfSeveral
         case .value(let filter, let value): filter.chip(value, in: search.base)
         case .year(let year): String(year)
-        case .ending: ".\(search.ext.drop { $0 == "." })"
+        case .ending: Self.said(search.endings)
         case .from: "From \(Self.day(search.from))"
         case .to: "To \(Self.day(search.to))"
         case .least: "≥ \(Self.size(search.least)) MB"
@@ -63,7 +63,7 @@ enum Narrowing: Hashable {
     func spoken(in search: FullSearch) -> String {
         switch self {
         case .value(.tag, let tag): "Tag \(tag)"
-        case .ending: "Files ending in \(search.ext.drop { $0 == "." })"
+        case .ending: "Files ending in \(search.endings.formatted(.list(type: .or)))"
         case .least: "At least \(Self.size(search.least)) MB"
         case .most: "At most \(Self.size(search.most)) MB"
         default: words(in: search)
@@ -88,6 +88,12 @@ enum Narrowing: Hashable {
     static func cleared(_ search: FullSearch) -> FullSearch { FullSearch(SearchQuery(text: search.text)) }
 
     private static func day(_ text: String) -> String { Dates.day(text)?.asDay ?? text }
+
+    /// ".pdf", ".dmg, .pkg", ".dmg, .pkg and 6 more".
+    static func said(_ endings: [String]) -> String {
+        let more = endings.count - 2, dotted = endings.map { "." + $0 }
+        return more > 1 ? "\(dotted.prefix(2).joined(separator: ", ")) and \(more) more" : dotted.joined(separator: ", ")
+    }
 
     /// An amount of megabytes in this iPhone's way of writing numbers. The NAS has it with a point.
     static func size(_ mb: String, locale: Locale = .current) -> String {

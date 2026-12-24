@@ -18,7 +18,8 @@ final class SearchMoreTests: XCTestCase {
         XCTAssertEqual(roof.params(by: strict, offset: 100),
                        ["q": "roof", "sort": "newest", "limit": "100", "offset": "100", "mode": "keyword", "exact": "1",
                         "not_kind": "image,video", "not_category": "Mail"])
-        XCTAssertEqual(roof.facetParams(by: strict), ["q": "roof", "exact": "1"])
+        // The numbers beside the filters are of the same files
+        XCTAssertEqual(roof.facetParams(by: strict), ["q": "roof", "exact": "1", "not_kind": "image,video", "not_category": "Mail"])
 
         // What's picked on the page comes before the options, and a kind that's filtered for isn't kept out
         var picked = roof
@@ -65,7 +66,7 @@ final class SearchMoreTests: XCTestCase {
         search.least = "0.5"
         search.most = "20"
         let bounds = ["date_from": "2024-01-01", "date_to": "2024-12-31", "ext": "pdf", "size_min": "0.5", "size_max": "20"]
-        // The NAS counts without minding who's in a photo
+        // Not every NAS minds who's in a photo when it counts
         XCTAssertEqual(search.facetParams(by: usual), bounds.merging(["q": "roof"]) { $1 })
         XCTAssertEqual(search.params(by: usual),
                        bounds.merging(["q": "roof", "person": "3", "sort": "relevance", "limit": "50", "mode": "hybrid"]) { $1 })

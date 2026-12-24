@@ -477,6 +477,9 @@ struct DuplicateSets: Codable, Sendable {
     /// Of every set there is, not only the ones sent.
     var totalGroups: Int
     var totalWasted: Int64
+    /// How many days the Trash keeps a copy that's set aside: 0 is until it's emptied by hand. Nil from an
+    /// older NAS.
+    var trashDays: Int?
 }
 
 /// Two folders with some of the same files in them.

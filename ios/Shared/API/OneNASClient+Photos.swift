@@ -296,8 +296,8 @@ extension OneNASClient {
     /// What the camera wrote into a file on the NAS, and whether it's marked sensitive.
     func photoFacts(_ id: Int) async throws -> PhotoFacts { try await get("/api/items/\(id)") }
 
-    /// Whether a file in an album is a picture the NAS marked sensitive. The list of albums shows
-    /// one as each album's cover and doesn't say. Nil when the NAS wouldn't say either.
+    /// Whether a file in an album is a picture the NAS marked sensitive: for the cover of an album, when the
+    /// list of albums doesn't say (`FileAlbum.coverSensitive`). Nil when the NAS wouldn't say either.
     func isSensitive(item id: Int, in album: Int, mine: Bool) async -> Bool? {
         // The file answers for itself, when it's this account's to ask about
         if let facts = try? await photoFacts(id) { return facts.sensitive == true }

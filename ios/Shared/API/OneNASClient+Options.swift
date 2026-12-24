@@ -41,8 +41,8 @@ extension OneNASClient {
     }
 
     /// Fixes options for another account, which then can't change them: `menu.hidden` and
-    /// `photos.sensitive` are the two the NAS lets the owner fix. All that stays fixed is to be named: up to
-    /// 0.23.13 the NAS lets go of what isn't.
+    /// `photos.sensitive` are the two the NAS lets the owner fix. All that stays fixed is to be named: an older
+    /// NAS lets go of what isn't.
     func fix(options: [String: PrefValue], for account: Int) async throws -> OptionsReply {
         try await call("/api/accounts/\(account)/prefs", method: "PUT", json: ["locked": options])
     }

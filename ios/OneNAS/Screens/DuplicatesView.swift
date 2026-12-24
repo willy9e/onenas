@@ -55,6 +55,8 @@ struct DuplicatesView: View {
         var before: Int
         /// None counted of all that were looked through for this.
         var noneCounts: Bool
+        /// How many days the Trash keeps what's set aside, if the NAS says.
+        var trashDays: Int?
         var options: Tidy.Choices
 
         /// `reply` is the sets `from` one place in the NAS's list `to` another.
@@ -68,6 +70,7 @@ struct DuplicatesView: View {
             }
             total = reply.totalGroups
             wasted = reply.totalWasted
+            trashDays = reply.trashDays
             beyond = max(0, reply.totalGroups - to)
             noneCounts = sets.isEmpty
             // Through to the end without one, it starts over: there may be new ones by then
@@ -156,7 +159,7 @@ struct DuplicatesView: View {
     private func top(_ found: Found) -> some View {
         Tidy.Top(value: Words.size(found.wasted) ?? "0 B",
                  words: "reclaimable in \(Upkeep.count(found.total, "set", "sets")) of identical files",
-                 note: "Extra copies move to the Trash, a _to_delete folder in your share. Nothing is deleted outright: put them back from there, or undo from History.") {
+                 note: Self.note(trashDays: found.trashDays, owner: session.config?.me.owner == true)) {
             if let run {
                 HStack(spacing: 12) {
                     ProgressView().controlSize(.small)
@@ -187,6 +190,15 @@ struct DuplicatesView: View {
                 }
             }
         }
+    }
+
+    /// Where the extra copies go, and for how long, in the web app's words. An older NAS doesn't say how long
+    /// here: the Trash's own page does.
+    nonisolated static func note(trashDays days: Int?, owner: Bool) -> String {
+        let back = "Extra copies go to the Trash, a _to_delete folder in your share. Put them back from there, or undo from History."
+        guard let days else { return "\(back) How long they stay there is on the Trash's page." }
+        guard days > 0 else { return "\(back) Nothing is deleted until you empty the Trash." }
+        return "\(back) Each is deleted for good \(Upkeep.count(days, "day", "days")) after it went in\(owner ? " (change it in \(TrashView.place))" : "")."
     }
 
     /// How much "the rest" is, and that a copy picked by hand is the one kept in its set.
