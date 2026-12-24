@@ -58,6 +58,9 @@ final class Session {
     private(set) var freshness = 0
     /// How many screens say themselves, right now, that the NAS isn't answering.
     var saying = 0
+    /// Somebody has just signed in, and the NAS couldn't be asked yet who that is: the options kept here may
+    /// be another's.
+    @ObservationIgnored private var isUnknown = false
     /// This account's options as last heard, with what was changed here since: see `OptionsKeeper`.
     private(set) var optionsKept: OptionsKept? {
         didSet { if optionsKept != oldValue { keep(options: optionsKept) } }
@@ -337,6 +340,7 @@ final class Session {
         keychain.set(client.token, for: Self.tokenKey)
         shareSignIn()
         if let got { take(got) } else { config = nil }
+        isUnknown = got == nil
         away = false
         notice = nil
         phase = .signedIn
@@ -515,12 +519,18 @@ final class Session {
 /// This account's own options. A change holds at once and goes to the NAS behind it; one that couldn't
 /// go, because the NAS wasn't there, goes when it's back. What the NAS won't have is put back as it was.
 extension Session: OptionsKeeper {
+    /// The options as last heard, to go by until the NAS has said more.
+    private var lastHeard: OptionsKept? { config == nil && !isUnknown ? optionsKept : nil }
+
     func kept(_ key: String) -> PrefValue {
-        (config?.ui ?? optionsKept?.held)?[key] ?? Options.usual[key] ?? .nothing
+        (config?.ui ?? lastHeard?.held)?[key] ?? Options.usual[key] ?? .nothing
     }
 
+    /// The owner took this page out of the account's menu for good.
+    func isLockedOff(_ name: String) -> Bool { (config?.isLockedOff(name) ?? lastHeard?.isLockedOff(name)) == true }
+
     func isFixed(_ key: String) -> Bool {
-        switch config?.uiLocked?[key] {
+        switch (config?.uiLocked ?? lastHeard?.fixed)?[key] {
         case .text(let words): !words.isEmpty
         case .list(let list): !list.isEmpty
         default: false
@@ -540,20 +550,6 @@ extension Session: OptionsKeeper {
         sendOptions()
     }
 
-    func reset(section: String) async -> String? {
-        await attempt { c in
-            // What's on its way would be set again after the section was put back
-            await self.sendingOptions?.value
-            let reply = try await c.resetOptions(section: section)
-            guard self.client === c else { return }
-            if var now = self.optionsKept {
-                now.unsent = now.unsent.filter { !$0.key.hasPrefix(section + ".") }
-                self.optionsKept = now
-            }
-            self.adopt(reply)
-        }
-    }
-
     /// What the NAS said about this account, with what was changed here and isn't there yet.
     private func take(_ got: ServerConfig) {
         // The NAS may have been new when the app came to it. Somebody is in now, so it has a password: when this
@@ -564,10 +560,15 @@ extension Session: OptionsKeeper {
         var next = got
         if let ui = got.ui {
             now.said = ui
+            now.fixed = got.uiLocked
+            // Chosen here while the NAS was away, and the owner has fixed it since: it's not to hold even for
+            // the moment until the NAS turns it down
+            if got.sensitiveIsLocked { now.unsent["photos.sensitive"] = nil }
             next.ui = now.held
         }
         optionsKept = now
         config = next
+        isUnknown = false
     }
 
     /// Shows options as they hold from now on, on every page.
@@ -584,6 +585,7 @@ extension Session: OptionsKeeper {
         asked += 1
         answered = asked
         optionsKept?.said = reply.prefs
+        if let locked = reply.locked { optionsKept?.fixed = locked }
         guard var next = config else { return }
         next.ui = optionsKept?.held ?? reply.prefs
         next.uiLocked = reply.locked ?? next.uiLocked
@@ -635,7 +637,12 @@ extension Session: OptionsKeeper {
                 // "ui.currency: a 3-letter currency code, like USD": by the name it has on the page
                 optionTrouble = error.localizedDescription.replacingOccurrences(of: "\(first.key): ", with: "“\(Options.label(first.key))” has to be ")
                 // It may have been taken all the same, if it was the answer that got lost: the NAS knows
-                if let truth = try? await c.options(), client === c { adopt(truth) } else { self.hold(optionsKept?.said ?? [:]) }
+                if let truth = try? await c.options(), client === c {
+                    adopt(truth)
+                } else if var next = config, let held = optionsKept?.held {
+                    next.ui = held          // as the NAS last had them, without the one it won't have
+                    config = next
+                }
             }
         }
     }

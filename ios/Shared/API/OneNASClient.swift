@@ -323,13 +323,17 @@ final class OneNASClient: Sendable {
         return try await call("/api/phone", method: "POST", json: body)
     }
 
+    /// Just bytes. A name without an ending gets one there by what kind the file is said to be, and for the
+    /// usual "application/octet-stream" that's ".bin": README would become README.bin.
+    private static let bytes = "binary/octet-stream"
+
     /// Sends one file with a device key. Needs no session, so the share extension can use it.
     @discardableResult
     func send(_ data: Data, name: String, key: String) async throws -> SendReply {
         var req = URLRequest(url: url("/api/send", ["name": name]))
         req.httpMethod = "POST"
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.bytes, forHTTPHeaderField: "Content-Type")
         let (body, http) = try await send(req, upload: .data(data))
         try Self.check(http, body)
         return try Self.decode(body)
@@ -342,7 +346,7 @@ final class OneNASClient: Sendable {
         var req = URLRequest(url: url("/api/send", ["name": name]))
         req.httpMethod = "POST"
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.bytes, forHTTPHeaderField: "Content-Type")
         let (body, http) = try await send(req, upload: .file(file), gone: gone)
         try Self.check(http, body)
         return try Self.decode(body)

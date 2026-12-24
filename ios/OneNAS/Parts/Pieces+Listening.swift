@@ -28,6 +28,12 @@ enum Listening {
         return duration > 0 && to >= duration ? nil : to
     }
 
+    /// Where to go on with something that was paused here, when the NAS knows of a place further on in it:
+    /// somebody has listened to it in a browser since. A few seconds more are none.
+    static func further(_ there: (part: Int, at: Double), than here: (part: Int, at: Double)) -> Bool {
+        there.part > here.part || (there.part == here.part && there.at > here.at + 15)
+    }
+
     /// The song that's on first, and the others mixed after it.
     static func mixed(_ queue: [Item], from index: Int) -> [Item] {
         guard queue.indices.contains(index) else { return queue.shuffled() }

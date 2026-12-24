@@ -228,6 +228,28 @@ final class PhotosMoreTests: XCTestCase {
         await until { gone == nil }
     }
 
+    /// What was so already isn't sent again, and doesn't stay picked: there's nothing left to do about it.
+    @MainActor func testWhatWasMarkedAlreadyIsDoneWithToo() async {
+        let session = session(), deeds = ShotDeeds()
+        var heard: [ShotDeeds.News] = [], was = file(2)
+        was.sensitive = true
+        deeds.mark([file(1), was], true, with: session) { heard.append($0) }
+        await until { !heard.isEmpty }
+        XCTAssertEqual(heard.first?.ids, ["n1", "n2"])
+        XCTAssertEqual(Told.asked.value.filter { $0.hasSuffix("/sensitive") }, ["POST /api/items/1/sensitive"])
+    }
+
+    /// The viewer goes on when the picture that's open has gone.
+    func testWhichPictureTheViewerGoesOnTo() {
+        let all = ["a", "b", "c", "d"]
+        XCTAssertEqual(PhotoViewer.next(after: "b", in: all, without: ["b"]), "c")
+        XCTAssertEqual(PhotoViewer.next(after: "b", in: all, without: ["b", "c"]), "d")
+        XCTAssertEqual(PhotoViewer.next(after: "d", in: all, without: ["d"]), "c")
+        XCTAssertEqual(PhotoViewer.next(after: "d", in: all, without: ["c", "d"]), "b")
+        XCTAssertNil(PhotoViewer.next(after: "b", in: all, without: Set(all)))
+        XCTAssertNil(PhotoViewer.next(after: "z", in: all, without: ["z"]))
+    }
+
     /// As many as went move up from the pages after, which come 120 at a time.
     func testNoPictureIsSkippedOnceOthersAreGone() {
         XCTAssertEqual(PhotosView.next(4, without: 0), 4)

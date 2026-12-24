@@ -531,9 +531,9 @@ struct PersonView: View {
         if now.photos.isEmpty, now.total > 0 { Task { await load() } }
     }
 
-    /// The same from the viewer, which closes with the photo that was open in it.
+    /// The same from the viewer. When it closes, with the last photo it had, it's said here.
     private func heardInViewer(_ news: ShotDeeds.News) {
-        if news.isGone(mode) {
+        if news.closes {
             viewing = nil
             deeds.said = news.said
         }

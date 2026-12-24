@@ -32,13 +32,6 @@ extension OneNASClient {
         }
     }
 
-    /// One section's options ("photos") back to how they come.
-    func resetOptions(section: String) async throws -> OptionsReply {
-        let (data, http) = try await send(request("/api/prefs", ["section": section], method: "DELETE"))
-        try Self.check(http, data)
-        return try Self.decode(data)
-    }
-
     // The owner sees to the other accounts' as well.
 
     func options(of account: Int) async throws -> OptionsReply { try await get("/api/accounts/\(account)/prefs") }

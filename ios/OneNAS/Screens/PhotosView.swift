@@ -161,6 +161,8 @@ struct PhotosView: View {
     @State private var viewing: Viewing?
     /// The timeline was to be read again while a picture was open: it is once that's closed.
     @State private var owed = false
+    /// What was searched for is to be looked for again: see `catchUp`.
+    @State private var searchOwed = false
     /// Something was done with pictures here, and what became of them isn't known: when the timeline is
     /// next read, none of it is kept.
     @State private var stale = false
@@ -254,7 +256,8 @@ struct PhotosView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 head
-                if nas, config?.me.owner == true { PictureSearchNote(pulls: pulls) }
+                // It stays where it is while pictures are being picked, or they'd all move up under the finger
+                if nas, config?.me.owner == true { PictureSearchNote(pulls: pulls).disabled(picks.on) }
                 if let found { results(found) } else { timeline }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -311,8 +314,8 @@ struct PhotosView: View {
         // Come back to, from another tab or a file's page, and when the app looks afresh. The first
         // time there's nothing here yet, and the end of it asks (above).
         .task { if first.value != nil { await renew() } }
-        .catchesUp { await renew() }
-        .fullScreenCover(item: $viewing, onDismiss: { if owed { Task { await renew() } } }) { v in
+        .catchesUp { await catchUp() }
+        .fullScreenCover(item: $viewing, onDismiss: { if owed || searchOwed { Task { await catchUp() } } }) { v in
             PhotoViewer(shots: v.searching ? found ?? [] : shots, start: v.id, mode: mode, shown: $shown, showsLive: showsLive,
                         onNearEnd: { if !v.searching { Task { await more() } } },
                         onMark: session.canEdit ? { await mark($0, sensitive: $1) } : nil,
@@ -638,6 +641,12 @@ struct PhotosView: View {
         }
     }
 
+    /// Reads again what had to wait for the NAS to be back, or for the viewer to close.
+    private func catchUp() async {
+        await renew()
+        if searchOwed, found != nil, viewing == nil, !session.away { await search() }
+    }
+
     /// What stays of a timeline under its first page once that has been read again: all that came
     /// after the last of the page's shots. Nothing when the two have too little in common to say where
     /// the one goes on in the other. The timeline then starts over from the page.
@@ -679,6 +688,7 @@ struct PhotosView: View {
         guard !asked.isEmpty, let c = session.client else { return }
         searchRound += 1
         let mine = searchRound
+        searchOwed = false
         searching = true
         found = found ?? []
         searchNote = nil
@@ -717,6 +727,7 @@ struct PhotosView: View {
     /// for nobody now.
     private func endSearch() {
         searchRound += 1
+        searchOwed = false
         searching = false
         searchNote = nil
         // What's picked in the timeline stays when a word is only typed and taken back
@@ -748,18 +759,18 @@ struct PhotosView: View {
         case .partly, .unsure:
             stale = true
             Task {
-                await renew()
-                // Not for a NAS that's gone quiet, nor under a picture that's open: there'd be nothing in its place
-                if found != nil, viewing == nil, !session.away { await search() }
+                // What was found waits for a NAS that's gone quiet, and isn't changed under a picture that's open
+                searchOwed = found != nil
+                await catchUp()
             }
         case .gone, .changed, .cover: break
         }
     }
 
-    /// The same from the viewer. It closes with the picture that was open in it, and what was done with
-    /// that is then said here.
+    /// The same from the viewer. When it closes, with the last picture it had, what was done with that is
+    /// said here.
     private func heardInViewer(_ news: ShotDeeds.News) {
-        if news.isGone(mode) {
+        if news.closes {
             viewing = nil
             deeds.said = news.said
         }
@@ -900,6 +911,14 @@ struct PhotoViewer: View {
                 .onScrollPhaseChange { _, phase in
                     if phase == .idle, let at { settled = at }
                 }
+                .onChange(of: shots.count) { was, now in
+                    // Some have gone from among them, and the pages have moved up: stay with the one that's there
+                    guard now < was, let here = settled else { return }
+                    Task {
+                        pages.scrollTo(here, anchor: .leading)
+                        at = here
+                    }
+                }
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
                     // The iPhone was turned, or a folding one opened or closed. Every page is a new width,
                     // so where the pages were scrolled to may now fall between two pictures: go back to
@@ -994,9 +1013,27 @@ struct PhotoViewer: View {
     }
 
     private func heard(_ news: ShotDeeds.News) {
-        // With its picture gone the viewer closes, and it's said on the page behind it
-        if news.isGone(mode) { deeds.said = nil }
+        var news = news
+        if news.isGone(mode), let here = at, news.ids.contains(here) {
+            if let next = Self.next(after: here, in: shots.map(\.id), without: news.ids) {
+                at = next
+                settled = next
+            } else {
+                // It's said on the page behind
+                news.closes = true
+                deeds.said = nil
+            }
+        }
+        // There's no way from here to another page of the app
+        if let now = deeds.said, now.to != nil { deeds.said = Said(now.words) }
         onNews?(news)
+    }
+
+    /// Where to go when the picture that's open has gone: on to the next, as in iOS's own Photos, or back to
+    /// the one before when there's none after it.
+    nonisolated static func next(after id: String, in all: [String], without gone: Set<String>) -> String? {
+        guard let i = all.firstIndex(of: id) else { return nil }
+        return all[(i + 1)...].first { !gone.contains($0) } ?? all[..<i].last { !gone.contains($0) }
     }
 
     /// The picture the pages have come to rest on. It's looked at again when it's tapped to show, and when

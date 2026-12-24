@@ -449,7 +449,11 @@ struct LibraryOneView: View {
             let music = MusicPlayer.shared
             // The part that's on carries on from where it is, which this page may not have heard yet
             if music.isBook, music.current?.id == file.id {
-                if let start { music.seek(to: start) }
+                if let start {
+                    music.seek(to: start)
+                } else if !music.isPlaying, Listening.further((0, file.position), than: (0, music.position)) {
+                    music.seek(to: file.position)       // somebody has listened on in a browser since
+                }
                 music.resume()
                 return
             }

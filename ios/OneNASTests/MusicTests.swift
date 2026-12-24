@@ -55,6 +55,15 @@ final class MusicTests: XCTestCase {
         XCTAssertEqual(Listening.speed(3), 1)
     }
 
+    /// Paused here, and listened to in a browser since.
+    func testFurtherOnInABrowser() {
+        XCTAssertTrue(Listening.further((2, 5), than: (1, 900)))        // another part of the book
+        XCTAssertTrue(Listening.further((1, 960), than: (1, 900)))
+        XCTAssertFalse(Listening.further((1, 910), than: (1, 900)))     // what it said itself, a moment ago
+        XCTAssertFalse(Listening.further((1, 60), than: (1, 900)))      // the NAS wasn't told how far it had got here
+        XCTAssertFalse(Listening.further((0, 960), than: (1, 900)))
+    }
+
     func testMixingKeepsTheSongThatsOn() {
         let songs = (1...30).map { Item(id: $0, path: "m/\($0).mp3", name: "\($0).mp3") }
         let mixed = Listening.mixed(songs, from: 11)

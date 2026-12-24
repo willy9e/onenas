@@ -13,6 +13,7 @@ final class OptionsTests: XCTestCase {
         var refuses: Set<String> = []
         /// The options it's too old for.
         var lacks: Set<String> = []
+        var leavesAfterRefusing = false
         var isThere = true
         /// What each change held, in the order they came.
         var changes: [[String: PrefValue]] = []
@@ -54,7 +55,10 @@ final class OptionsTests: XCTestCase {
                 while let n = stream?.read(&room, maxLength: room.count), n > 0 { data.append(room, count: n) }
                 let sent = (try? JSONDecoder().decode([String: PrefValue].self, from: request.httpBody ?? data)) ?? [:]
                 Self.desk.value.changes.append(sent)
-                if let new = sent.keys.sorted().first(where: Self.desk.value.lacks.contains) { return (400, #"{"detail": "Unknown option \#(new)"}"#) }
+                if let new = sent.keys.sorted().first(where: Self.desk.value.lacks.contains) {
+                    if Self.desk.value.leavesAfterRefusing { Self.desk.value.isThere = false }
+                    return (400, #"{"detail": "Unknown option \#(new)"}"#)
+                }
                 if let bad = sent.keys.sorted().first(where: Self.desk.value.refuses.contains) { return (400, #"{"detail": "\#(bad): something else"}"#) }
                 Self.desk.value.prefs.merge(sent) { $1 }
             default: break
@@ -247,6 +251,51 @@ final class OptionsTests: XCTestCase {
         await until("they're on the NAS") { !session.hasUnsentOptions }
         XCTAssertEqual(Told.desk.value.prefs, ["history.days": .number(90), "trash.confirm": .flag(true), "due.days": .number(60),
                                                "due.leads": .named(["passport": .number(200)]), "search.limit": .number(100)])
+    }
+
+    /// "Show them" was chosen without the NAS, and the owner has said "Always hidden" since.
+    func testWhatTheOwnerFixedGoesOverAnOlderChoice() async throws {
+        let session = await session()
+        Told.desk.value.isThere = false
+        session.choose("photos.sensitive", "show")
+        session.choose("photos.group", "year")
+        await until("nobody answered") { session.away }
+        XCTAssertEqual(session.option("photos.sensitive"), "show")
+        Told.desk.value.prefs["photos.sensitive"] = .text("hide")
+        Told.desk.value.locked = ["photos.sensitive": .text("hide")]
+        Told.desk.value.isThere = true
+        await session.refreshConfig()
+        XCTAssertEqual(session.option("photos.sensitive"), "hide", "Not even for a moment")
+        await until("the rest went") { !session.hasUnsentOptions }
+        XCTAssertEqual(Told.desk.value.changes, [["photos.group": .text("year")]])
+        XCTAssertNil(session.optionTrouble)
+    }
+
+    /// Opened without the NAS, the app still knows which pages the owner took out of the menu, and doesn't
+    /// send them as this account's own choice.
+    func testWhatTheOwnerLockedOffIsKnownWithoutTheNAS() async throws {
+        Told.desk.value.prefs["menu.hidden"] = .list([.text("map")])
+        Told.desk.value.locked = ["menu.hidden": .list([.text("map")])]
+        _ = await session()
+        let again = Session(defaults: store)
+        XCTAssertNil(again.config)
+        XCTAssertTrue(again.isLockedOff("map"))
+        XCTAssertFalse(again.isLockedOff("people"))
+        XCTAssertTrue(again.isFixed("menu.hidden"))
+        // As an older version of the app kept them
+        store.set(Data(#"{"who": "x", "said": {}, "unsent": {}}"#.utf8), forKey: OptionsKept.key)
+        XCTAssertEqual(Session(defaults: store).optionsKept?.who, "x")
+        XCTAssertFalse(Session(defaults: store).isLockedOff("map"))
+    }
+
+    /// Turned down, and then the NAS falls silent: what it doesn't have isn't shown as chosen.
+    func testARefusedOneIsPutBackWithoutTheNASToo() async {
+        Told.desk.value.lacks = ["library.subs"]
+        Told.desk.value.leavesAfterRefusing = true
+        let session = await session()
+        session.choose("library.subs", true)
+        await until("it's said") { session.optionTrouble != nil }
+        await until("it's put back") { session.kept("library.subs") == Options.usual["library.subs"] }
     }
 
     /// The NAS would turn it down, and that would be said of an option nobody can change here.

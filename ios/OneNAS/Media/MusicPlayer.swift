@@ -50,6 +50,8 @@ final class MusicPlayer {
     @ObservationIgnored private var following: NSKeyValueObservation?
     /// The seek that hasn't landed yet. Until it does, the player still tells the old time.
     @ObservationIgnored private var seeking: UUID?
+    /// Since when it has been paused, while it is.
+    @ObservationIgnored private var paused: Date?
     /// When the place was last kept, and the last word to the NAS about it.
     @ObservationIgnored private var kept = Date.now
     @ObservationIgnored private var telling: Task<Void, Never>?
@@ -133,6 +135,7 @@ final class MusicPlayer {
         guard current != nil else { return }
         // A song that failed never plays again as it is: it's asked for afresh, from where it had got to
         if problem != nil { return load(index, at: position) }
+        catchUp()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
         player.play()
@@ -145,6 +148,7 @@ final class MusicPlayer {
         let playing = current != nil && player.timeControlStatus != .paused
         if playing != isPlaying {
             isPlaying = playing
+            paused = playing ? nil : .now
             if !playing { keepPlace() }
         }
         tellLockScreen()
@@ -234,6 +238,7 @@ final class MusicPlayer {
         artwork = nil
         problem = nil
         kept = .now
+        paused = nil
         asking = nil
         hasAsked = false
         // A song that's kept on this iPhone plays from here, whether or not the NAS is there
@@ -268,6 +273,31 @@ final class MusicPlayer {
             guard asking == this else { return }
             asking = nil
             if let place, place > 5 { seek(to: place) }
+        }
+    }
+
+    /// Paused for a while, and somebody may have listened on in a browser since. It goes on from there then:
+    /// the older place here would soon be the one the NAS keeps. It starts meanwhile, as in `pickUp`.
+    private func catchUp() {
+        guard let since = paused, Date.now.timeIntervalSince(since) > 60, let client, let track = current,
+              isBook || (picksUp && Listening.isLong(track, duration)) else { return }
+        let this = UUID(), isBook = isBook
+        asking = this
+        Task {
+            let there = try? await Session.within(10) { () -> (id: Int, at: Double)? in
+                guard isBook else { return (track.id, try await client.listeningPlace(track.id)) }
+                // It may have got to another of its parts
+                let book = try await client.libraryOne("audiobooks", id: track.id)
+                return book.files.first { $0.id == book.next }.map { ($0.id, $0.position) }
+            }
+            // Something else is on by now, or somebody has chosen a place
+            guard asking == this else { return }
+            asking = nil
+            guard let there = there ?? nil, let part = queue.firstIndex(where: { $0.id == there.id }),
+                  Listening.further((part, there.at), than: (index, position)) else { return }
+            // Paused again already: it's asked again when it goes on
+            guard isPlaying else { return paused = since }
+            if part == index { seek(to: there.at) } else { load(part, at: there.at) }
         }
     }
 

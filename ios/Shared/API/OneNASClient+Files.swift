@@ -320,12 +320,14 @@ extension OneNASClient {
 
     /// Stops locking a folder, for good: OneNAS indexes it again. Takes the owner's password.
     func stopLocking(_ path: String, password: String) async throws {
+        try await knock(again: true)
         try await act("/api/locked/remove", ["path": .s(path), "password": .s(password)])
     }
 
     /// Opens the locked folders for this sign-in. The NAS keeps the time, and says how long it is in
     /// seconds: ten minutes.
     func openLocked(password: String) async throws -> Double {
+        try await knock(again: true)
         let reply: FilesExtra.LockedOpened = try await ask("/api/locked/open", ["password": .s(password)])
         return reply.openFor ?? 600
     }

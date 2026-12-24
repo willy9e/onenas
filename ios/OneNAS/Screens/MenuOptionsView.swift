@@ -128,7 +128,7 @@ struct MenuOptionsView: View {
                 }
             }
             .accessibilityIdentifier("menuShows-\(name)")
-        } else if config?.isLockedOff(name) == true {
+        } else if session.isLockedOff(name) {
             HStack(spacing: 8) {
                 SettingsLabel(title: title, icon: icon, detail: "Off, set by the owner")
                 Spacer(minLength: 8)
@@ -170,7 +170,7 @@ struct MenuOptionsView: View {
     private func show(_ name: String, _ on: Bool, _ plan: MenuPlan) {
         // The pages the owner locked off are among the hidden ones the NAS tells of. They aren't this
         // account's choice, and sent as one they'd stay hidden when the owner lets go of them
-        session.choose("menu.hidden", plan.showing(name, on).filter { config?.isLockedOff($0) != true })
+        session.choose("menu.hidden", plan.showing(name, on).filter { !session.isLockedOff($0) })
     }
 
     /// The same as dragging, for VoiceOver and for whoever can't drag.

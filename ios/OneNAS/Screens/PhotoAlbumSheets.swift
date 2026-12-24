@@ -109,6 +109,8 @@ struct AlbumShareSheet: View {
         HStack(spacing: 12) {
             AccountAvatar(name: account.name, size: 40)
             Text(account.name).foregroundStyle(Theme.ink).multilineTextAlignment(.leading)
+                // The line under a row starts at its name
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 8)
             PickMark(picked: picked ? .yes : .no)
         }

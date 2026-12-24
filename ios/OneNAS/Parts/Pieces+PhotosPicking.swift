@@ -182,9 +182,10 @@ final class ShotDeeds {
         var ids: Set<String>
         /// The words for it, when the viewer they were done in closes with the picture.
         var said: Said?
+        /// It was the last picture the viewer had, which closes now.
+        var closes = false
 
-        /// Whether they're to be seen no more, so that the viewer closes that has one of them open. Hidden
-        /// means gone, too.
+        /// Whether they're to be seen no more, so that the viewer goes on to another. Hidden means gone, too.
         func isGone(_ mode: SensitiveMode) -> Bool {
             if case .marked(let on) = what { return mode.leavesOut(on) }
             return what == .gone
@@ -292,7 +293,9 @@ final class ShotDeeds {
             let words = Said(n == all ? Self.words(marked: n, on, mode: mode) : "Marked \(n.formatted()) of \(all.formatted())")
             // Where some weren't marked it's said why, unless somebody stopped it, who knows that
             if n == all || out.stopped { said = words } else { problem = n == 0 ? out.why : "\(words.words). \(out.why ?? "")" }
-            if n > 0 { tell(News(what: .marked(on), ids: Set(out.done.map { these[$0].id }), said: words)) }
+            // Those that were so already are done with too, and don't stay picked
+            let ids = Set(out.done.map { these[$0].id }).union(shots.lazy.filter { $0.sensitive == on }.map(\.id))
+            if n > 0 { tell(News(what: .marked(on), ids: ids, said: words)) }
         }
     }
 
@@ -321,8 +324,9 @@ final class ShotDeeds {
     }
 
     func move(_ shots: [Shot], to folder: String, with session: Session, _ tell: @escaping Teller) {
-        // The NAS would take one that's there already for one it has moved
-        let away = shots.filter { $0.file?.folder != folder }
+        // The NAS would take one that's there already for one it has moved. That goes by the bytes of the
+        // folder's name, as there: an "ü" can be written in two ways, which are equal to Swift
+        let away = shots.filter { $0.file?.folder.utf8.elementsEqual(folder.utf8) != true }
         guard !away.isEmpty else { return said = Said(shots.count == 1 ? "It's in this folder already" : "They're in this folder already") }
         change(away, "Moving \(FilesExtra.files(away.count))…", to: folder, means: .moved(folder), with: session, tell) { client, ids in
             try FilesExtra.moved(await client.move(items: ids, to: folder))

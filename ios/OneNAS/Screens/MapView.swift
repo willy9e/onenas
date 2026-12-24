@@ -462,12 +462,15 @@ private struct PlaceViewer: ViewModifier {
 
     private func mark(_ shot: Shot, _ on: Bool) async -> String? {
         if let failed = await session.attempt({ try await $0.mark(shot, sensitive: on) }) { return failed }
+        // Hidden means gone, also from in front of whoever has just marked it
+        if mode.leavesOut(on) { viewing = nil }
         heard(ShotDeeds.News(what: .marked(on), ids: [shot.id]))
         return nil
     }
 
     private func heard(_ news: ShotDeeds.News) {
-        if news.isGone(mode) {
+        // With the last picture it had, the viewer closes
+        if news.closes {
             viewing = nil
             said = news.said
         }

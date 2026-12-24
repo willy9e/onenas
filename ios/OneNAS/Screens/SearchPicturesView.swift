@@ -240,6 +240,7 @@ private struct LooksAtPhotos: ViewModifier {
         // Read here, and not only once the viewer is up: it would show them as they were before
         let mode = mode, all = shots.filter { !mode.leavesOut($0.sensitive) }, showsLive = session.config?.showsLivePhotos ?? true
         return content
+            .coveredWhenPutAway(mode == .blur && !shown.isEmpty)
             .fullScreenCover(item: $viewing) { one in
                 PhotoViewer(shots: all, start: one.id, mode: mode, shown: $shown, showsLive: showsLive,
                             onMark: session.canEdit ? { await mark($0, sensitive: $1) } : nil,

@@ -40,8 +40,12 @@ extension OneNASClient {
         try await ask("/api/settings", method: "PUT", .o(settings))
     }
 
+    // Whatever holds a password asks first whether it's a OneNAS that's there (`knock`): on another network the
+    // same address can be somebody else's device
+
     /// The owner's password. The NAS signs every other device out and gives this one a new session.
     func changeOwnerPassword(current: String, new: String) async throws {
+        try await knock(again: true)
         var req = request("/api/settings/password", method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(["current_password": current, "password": new])
@@ -51,6 +55,7 @@ extension OneNASClient {
     }
 
     func changeMyPassword(current: String, new: String) async throws {
+        try await knock(again: true)
         try await act("/api/me/password", ["current_password": .s(current), "password": .s(new)])
     }
 
@@ -88,22 +93,31 @@ extension OneNASClient {
         return out
     }
     func twoStepStart(password: String) async throws -> TwoStepSetup {
-        try await ask("/api/security/2fa/start", ["password": .s(password)])
+        try await knock(again: true)
+        return try await ask("/api/security/2fa/start", ["password": .s(password)])
     }
     func twoStepConfirm(code: String) async throws -> RecoveryCodes {
         try await ask("/api/security/2fa/confirm", ["code": .s(code)])
     }
     func twoStepNewCodes(password: String) async throws -> RecoveryCodes {
-        try await ask("/api/security/2fa/recovery", ["password": .s(password)])
+        try await knock(again: true)
+        return try await ask("/api/security/2fa/recovery", ["password": .s(password)])
     }
-    func twoStepOff(password: String) async throws { try await act("/api/security/2fa/disable", ["password": .s(password)]) }
+    func twoStepOff(password: String) async throws {
+        try await knock(again: true)
+        try await act("/api/security/2fa/disable", ["password": .s(password)])
+    }
 
     // Accounts
     func accounts() async throws -> [Account] { try await get("/api/accounts") }
     func addAccount(name: String, password: String, role: String, folders: [String]) async throws {
+        try await knock(again: true)
         try await act("/api/accounts", ["name": .s(name), "password": .s(password), "role": .s(role), "folders": .strings(folders)])
     }
-    func editAccount(_ id: Int, _ changes: [String: J]) async throws { try await act("/api/accounts/\(id)", method: "PUT", .o(changes)) }
+    func editAccount(_ id: Int, _ changes: [String: J]) async throws {
+        if changes["password"] != nil { try await knock(again: true) }
+        try await act("/api/accounts/\(id)", method: "PUT", .o(changes))
+    }
     func deleteAccount(_ id: Int) async throws { try await act("/api/accounts/\(id)", method: "DELETE") }
 
     // Add-ons

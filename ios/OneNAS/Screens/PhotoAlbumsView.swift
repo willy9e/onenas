@@ -20,6 +20,7 @@ struct PhotoAlbumsView: View {
     @State private var problem: String?
     /// How many times the list has been read: see `AlbumCover`.
     @State private var round = 0
+    @State private var asking = Round()
 
     /// Room for a name's first words, whatever size the type is.
     @ScaledMetric(relativeTo: .subheadline) private var nameWidth: CGFloat = 98
@@ -173,7 +174,7 @@ struct PhotoAlbumsView: View {
     }
 
     private func load() async {
-        await session.load($albums) { try await $0.photoAlbums() }
+        await session.load($albums, round: $asking) { try await $0.photoAlbums() }
         round += 1
     }
 }
@@ -629,9 +630,9 @@ struct PhotoAlbumView: View {
         }
     }
 
-    /// The same from the viewer, which closes with the picture that was open in it.
+    /// The same from the viewer. When it closes, with the last picture it had, it's said here.
     private func heardInViewer(_ news: ShotDeeds.News) {
-        if news.isGone(mode) {
+        if news.closes {
             viewing = nil
             deeds.said = news.said
         }

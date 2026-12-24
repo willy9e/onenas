@@ -121,6 +121,8 @@ struct OptionsKept: Codable, Equatable {
     /// The account, on its NAS: another that signs in here doesn't find them.
     var who: String
     var said: [String: PrefValue] = [:]
+    /// What the owner fixed for this account. Nothing when an older app kept them.
+    var fixed: [String: PrefValue]?
     /// Not on the NAS yet.
     var unsent: [String: PrefValue] = [:]
 
@@ -128,6 +130,9 @@ struct OptionsKept: Codable, Equatable {
 
     /// Both together: what holds.
     var held: [String: PrefValue] { said.merging(unsent) { $1 } }
+
+    /// Whether the owner took this page out of the menu for good.
+    func isLockedOff(_ name: String) -> Bool { fixed?["menu.hidden"]?.words.contains(name) ?? false }
 
     static func load(from defaults: UserDefaults) -> OptionsKept? {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(OptionsKept.self, from: $0) }
