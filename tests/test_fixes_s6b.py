@@ -1,12 +1,13 @@
 """Fixes to moving to a new NAS, accounts and the backup script: two accounts never get one private folder,
 two backup files sent at once don't mix, a restore that was cut short says so, "They're here" works at
-the 95% the page shows, folders that changed names among themselves keep their tags, and saving an account signs
-it out only when its rights changed."""
+the 95% the page shows, folders that changed names among themselves keep their tags, saving an account signs
+it out only when its rights changed, and the backup service says it's there all through a long job."""
 import asyncio
 import calendar
 import json
 import os
 import shutil
+import signal
 import subprocess
 import time
 
@@ -289,8 +290,12 @@ def _service(tmp_path, **kw):
     (bin_ / "pg_dump").write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && { echo dump > "$2"; }; shift; done\n')
     (bin_ / "pg_dump").chmod(0o755)
     (tmp_path / "st").mkdir(exist_ok=True)
-    return dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", OUT=str(tmp_path / "out"), ST=str(tmp_path / "st"),
-                ENVF="/nonexistent", ONCE="1", BACKUP_HOUR="0", BACKUP_VERIFY_DAYS="0", **kw)
+    return _service_env(tmp_path, **kw)
+
+
+def _service_env(tmp_path, **kw):
+    return {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "OUT": str(tmp_path / "out"), "ST": str(tmp_path / "st"),
+            "ENVF": "/nonexistent", "ONCE": "1", "BACKUP_HOUR": "0", "BACKUP_VERIFY_DAYS": "0", **kw}
 
 
 def _starts(env):
@@ -348,3 +353,48 @@ def test_after_a_restore_was_cut_short_it_can_be_started_again(cl, monkeypatch, 
     st.chmod(0o444)
     assert ask().json() == {"ok": True} and (tmp_path / "st" / "restore-request").read_text() == "upload"
     assert json.loads(st.read_text())["state"] == "running" and not list((tmp_path / "st").glob("restore-status.json.*"))
+
+
+def _until(happened, secs=20):
+    end = time.time() + secs
+    while not happened():
+        assert time.time() < end, "waited for it too long"
+        time.sleep(0.1)
+
+
+def test_the_service_says_its_there_all_through_a_long_job(tmp_path):
+    st = tmp_path / "st"
+
+    def said():
+        while True:
+            try:
+                return int((st / "backup-alive").read_text())
+            except ValueError:                                     # caught just as it's written
+                pass
+    running = lambda: (st / "backup-status.json").exists() and '"state":"running"' in (st / "backup-status.json").read_text()
+    # one turn (as every other test runs it) says so once, and leaves nothing running behind it: that would keep these pipes open
+    subprocess.run(["sh", SCRIPT], env=_service(tmp_path), check=True, timeout=10, capture_output=True)
+    assert abs(time.time() - said()) < 60
+    # the service as it runs on a NAS, with a backup that takes its time, as one of a big index does
+    (st / "backup-last-day").unlink()
+    (st / "backup-status.json").unlink()
+    (tmp_path / "bin" / "pg_dump").write_text("#!/bin/sh\nexec sleep 60\n")
+    p = subprocess.Popen(["sh", SCRIPT], env=_service_env(tmp_path, ALIVE_EVERY="1", ONCE=""), start_new_session=True)
+    try:
+        _until(running)
+        began = said()
+        _until(lambda: said() > began)                              # it was said when the turn began, and not again until the backup ended
+        assert running() and p.poll() is None
+        # and once the service is gone, nothing goes on saying that it's there
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        time.sleep(2.5)
+        last = said()
+        time.sleep(2.5)
+        assert said() == last
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)                        # the made-up pg_dump, and anything else it started
+        except ProcessLookupError:
+            pass
+        p.wait()

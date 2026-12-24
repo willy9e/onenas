@@ -12,6 +12,8 @@ KEEP=${BACKUP_KEEP:-14}
 VERIFY_DAYS=${BACKUP_VERIFY_DAYS:-30}   # restore the newest backup into a scratch database this often (0: never)
 HOUR=${BACKUP_HOUR:-3}              # local hour to run at (TZ in .env)
 ONCE=${ONCE:-}
+EVERY=${ALIVE_EVERY:-30}            # seconds between the times it says it's there while a long job runs
+case "$EVERY" in ''|*[!0-9]*|0*) EVERY=30 ;; esac
 case "$KEEP" in ''|*[!0-9]*) KEEP=14 ;; esac
 [ "$KEEP" -ge 1 ] || KEEP=1
 case "$HOUR" in ''|*[!0-9]*) HOUR=3 ;; esac
@@ -167,9 +169,23 @@ verify_due() {  # true when the last check is VERIFY_DAYS or more ago
   [ $(( ($(date +%s) - then) / 86400 )) -ge "$VERIFY_DAYS" ]
 }
 
+# Says this service is there: the pages take it for gone once the time in this file is three minutes old.
+# The time is worked out first and then written by the shell itself: while `date` wrote it, the file was
+# empty for a moment, and a page that read it just then said the service wasn't running. It's written
+# into the same file every time: a new file put in its place would be this service's alone (umask), and
+# pages that run as another user (PUID) couldn't read it.
+alive() {
+  t=$(date -u +%s) && echo "$t" > "$ST/backup-alive"
+}
+
 cut_short
+# A backup, a check or a restore can take longer than those three minutes, and each runs inside one turn
+# of the loop below. So a helper says it too, for as long as this script is there.
+if [ -z "$ONCE" ]; then
+  ( while sleep "$EVERY" && kill -0 $$ 2>/dev/null; do alive; done ) &
+fi
 while true; do
-  date -u +%s > "$ST/backup-alive"
+  alive
   if [ -f "$ST/backup-request" ]; then
     rm -f "$ST/backup-request"
     run_backup
