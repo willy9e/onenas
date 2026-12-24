@@ -25,6 +25,12 @@ def code_at(secret, counter):
     return str((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** DIGITS).zfill(DIGITS)
 
 
+def digits(typed):
+    """The digits of a code somebody typed, as 0-9. A keyboard set to Japanese or Chinese writes wide ones (１２３),
+    an Arabic, Persian or Hindi one its own, and they mean the code that was given out. The rest (spaces, dashes) goes."""
+    return "".join(str(int(ch)) for ch in str(typed or "") if ch.isdecimal())
+
+
 def check_code(secret, code, conn=None, now=None):
     """True for a current code that hasn't been used yet (it's then marked used)."""
     code = "".join(ch for ch in str(code or "") if ch.isdigit())

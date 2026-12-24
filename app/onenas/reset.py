@@ -45,7 +45,7 @@ def _new_code():
 
 
 def _check(rec, code):
-    code = re.sub(r"\D", "", str(code or ""))
+    code = twofa.digits(code)
     if not rec or rec["exp"] < time.time() or rec["tries"] >= MAX_TRIES or len(code) != 8:
         return False
     return hmac.compare_digest(rec["hash"], _hash(rec["salt"], code))
