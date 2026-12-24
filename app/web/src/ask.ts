@@ -6,12 +6,12 @@ import { money } from "./items";
 import { go, meRole, parseHash } from "./router";
 import { S, view } from "./state";
 import { pref } from "./prefs";
-import { toSignIn } from "./signed-out";
+import { forgotten, toSignIn } from "./signed-out";
 
 S.chat = [];
 // Ask's options: keep the conversation in this browser between visits
 try { if (pref("ask.keep")) S.chat = JSON.parse(sessionStorage.getItem("onenas.chat") || "[]") as ChatMsg[]; } catch { S.chat = []; }
-const keepChat = () => { try { if (pref("ask.keep")) sessionStorage.setItem("onenas.chat", JSON.stringify(S.chat.filter(m => !m.pending).slice(-40))); else sessionStorage.removeItem("onenas.chat"); } catch { /* full or blocked */ } };
+const keepChat = () => { if (forgotten) return; try { if (pref("ask.keep")) sessionStorage.setItem("onenas.chat", JSON.stringify(S.chat.filter(m => !m.pending).slice(-40))); else sessionStorage.removeItem("onenas.chat"); } catch { /* full or blocked */ } };
 
 export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Move all 2024 Duke bills into Bills/Duke"];
 

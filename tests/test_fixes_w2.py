@@ -135,14 +135,18 @@ def test_signing_out_clears_the_conversation_the_searches_and_the_signature():
     # where the app keeps the three (if one is renamed, signed-out.ts has to follow)
     assert 'sessionStorage.setItem("onenas.chat"' in _src("ask.ts")
     assert 'const RECENT = "recentSearches"' in _src("search.ts") and 'ls("sign", ' in _src("pdf.ts")
+    assert 'ls("renamePattern", pat.value)' in _src("rename.ts")      # and one more thing somebody typed
     out = _src("signed-out.ts")
     gone = _part(out, "export async function signedOut(", "\n}")
     assert 'sessionStorage.removeItem("onenas.chat")' in gone
     # by both names: ls() in dom.ts still reads the ones from before 0.1.0, so an old signature would come back
-    assert 'const THEIRS = ["recentSearches", "sign"]' in out
+    assert 'const THEIRS = ["recentSearches", "sign", "renamePattern"]' in out
     assert 'localStorage.removeItem("onenas." + k); localStorage.removeItem("hub." + k);' in gone
     # how the app looks in this browser is nobody's secret, and stays
     assert not re.search(r"\.clear\(\)|mode|accent|layout", gone)
+    # an answer that is still arriving in Ask as someone signs out doesn't put the conversation back
+    assert gone.index("forgotten = true;") < gone.index('sessionStorage.removeItem("onenas.chat")')
+    assert "const keepChat = () => { if (forgotten) return; " in _src("ask.ts")
 
 
 # ---------------------------------------------------------------- what an account that isn't the owner's can open

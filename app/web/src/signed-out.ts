@@ -3,13 +3,19 @@
 // page (a small bundle of its own) can use it too.
 
 // What someone left in this browser for themselves, and the next person to sign in here shouldn't find: the
-// recent searches and the saved signature. (How the app looks here, its colours, layouts and sizes, stays.)
-const THEIRS = ["recentSearches", "sign"];
+// recent searches, the saved signature and the last name typed in Rename. (How the app looks here, its colours,
+// layouts and sizes, stays.)
+const THEIRS = ["recentSearches", "sign", "renamePattern"];
+
+/** Whether this page has forgotten already. An answer in Ask may still be arriving then: some browsers break it off as
+ *  the page is left, and Ask would keep the conversation once more (ask.ts). */
+export let forgotten = false;
 
 /** Forget what this browser kept for whoever was signed in: the Ask conversation, the recent searches and the
  *  signature, the files kept offline, and the last copies of the binder and the settings (static/sw.js would go
  *  on serving them when there's no connection). */
 export async function signedOut() {
+  forgotten = true;
   // by both names: ls() in dom.ts still reads the ones from before 0.1.0 ("hub."), so an old one would come back
   try { sessionStorage.removeItem("onenas.chat"); for (const k of THEIRS) { localStorage.removeItem("onenas." + k); localStorage.removeItem("hub." + k); } } catch { /* storage is blocked: nothing was kept */ }
   try { await caches.delete("onenas-offline"); await caches.delete("onenas-pages-v1"); } catch { /* none, or not over HTTPS */ }
