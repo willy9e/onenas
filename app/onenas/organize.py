@@ -243,24 +243,87 @@ def reject(conn, suggestion_id):
 
 
 def undo(conn, move_id):
+    """Take a move back: the file goes where it was, and so does a whole folder that went to the Trash or
+    was put back from it. What comes out of the Trash this way is listed again, what goes back in isn't."""
     m = conn.execute("SELECT * FROM moves WHERE id=%s", (move_id,)).fetchone()
     if not m or m["undone_at"]:
         raise MoveError("move not found or already undone")
     if os.path.exists(os.path.join(config.DATA_ROOT, m["from_path"])):
         raise MoveError("something already exists at the original location")
-    if m["from_path"].startswith(QUARANTINE + "/"):        # it was put back from the Trash: it goes there again as anything does
+    if _whole_folder(conn, m):
+        final = _move_folder(conn, m["to_path"], m["from_path"])
+    elif _trashed(m["from_path"]):          # it was put back from the Trash: it goes there again as anything does
         went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1",
                             (m["from_path"], move_id)).fetchone()
         final = set_aside(conn, m["to_path"], went and went["item_id"])
     else:
         final = _move(m["to_path"], m["from_path"])
+    if _trashed(final):
+        _unlist(conn, m["to_path"])
     conn.execute(
         f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() "
         "WHERE path=%s",
         (final, os.path.basename(final), ending(final), ending(final), m["to_path"]),
     )
     conn.execute("UPDATE moves SET undone_at=now() WHERE id=%s", (move_id,))
+    if _trashed(m["to_path"]):
+        _list_again(conn, m["to_path"], final)
     return final
+
+
+def _trashed(rel):
+    return rel.startswith(QUARANTINE + "/")
+
+
+def _whole_folder(conn, m):
+    """Did this move take a whole folder to the Trash, or put one back from there? No other move of a folder
+    is recorded, and such a row names no file. The row of a file put back names none either, so what a
+    put-back was is told by the move that had taken it to the Trash.
+    This has to be sure. A folder that has taken a file's place since is somebody's own, and stays. And a
+    folder the Trash has no such move of is listed there file by file, each emptied by its own old date."""
+    if m["item_id"] is not None or not os.path.isdir(os.path.join(config.DATA_ROOT, m["to_path"])):
+        return False
+    if _trashed(m["to_path"]):
+        return True
+    went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1",
+                        (m["from_path"], m["id"])).fetchone()
+    return went is not None and went["item_id"] is None
+
+
+def _move_folder(conn, src_rel, dst_rel):
+    """A whole folder, moved as Browse does it, and like there not out of a locked one. Nor onto a drive
+    that isn't there right now: what's put into the empty folder it leaves on the NAS is out of sight as
+    soon as the drive is back."""
+    from . import files, locked, storage
+    if locked.is_locked(conn, src_rel):
+        raise MoveError("That's in a locked folder")
+    if locked.is_locked(conn, dst_rel, storage.offline(conn)):
+        raise MoveError("The drive it was on isn't connected right now")
+    dst = os.path.join(config.DATA_ROOT, dst_rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    files._mv(os.path.join(config.DATA_ROOT, src_rel), dst)
+    return dst_rel
+
+
+def _unlist(conn, rel):
+    """What was at `rel`, a file or a folder with all that's in it, is in the Trash now, where nothing is
+    listed: its rows go, as they do when something is sent there (quarantine, files.to_trash)."""
+    from . import files
+    conn.execute("DELETE FROM items WHERE path=%s OR path LIKE %s", (rel, files._like(rel) + "/%"))
+
+
+def _list_again(conn, was, rel):
+    """What was at `was` in the Trash is back at `rel`. Its rows went when it was sent there, so it's listed
+    as new, and now, not when the next scan comes round: a file here, the files of a folder by a scan that's
+    asked for. Not a file where scans don't look any more: a folder may have been locked, or left out in
+    Settings, since."""
+    from . import files, locked, scanner
+    files._drop_empty(os.path.join(files._root(), was))
+    if os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
+        files._rescan(conn)
+    elif not (locked.is_locked(conn, rel, [*locked.folders(conn), *config.EXCLUDE_FOLDERS])
+              or any(scanner.excluded(name) for name in rel.split("/"))):
+        scanner.index_one(conn, rel)
 
 
 def reopen(conn, suggestion_id):

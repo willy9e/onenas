@@ -323,3 +323,201 @@ def test_approving_to_the_place_the_file_is_in_renames_nothing():
     assert now["S2a/Post/f.pdf"]["to_path"] == "S2a/Downloads/f.pdf" and not [s for s in now.values() if s["to_path"] == s["from_path"]]
     # they weren't decided, so History has nothing of them
     assert [x["id"] for x in cl.get("/api/suggestions/history").json()["rows"]] == [a]
+
+
+# ---------------------------------------------------------------- Undo in History, into and out of the Trash
+def _in_trash(cl):
+    return {e["path"]: e for e in cl.get("/api/trash").json()["items"] if e["path"].startswith("_to_delete/S2a/")}
+
+
+def _indexed(like):
+    from onenas import db
+    with db.connect() as c:
+        return sorted(r["path"] for r in c.execute("SELECT path FROM items WHERE path LIKE %s", (like,)))
+
+
+def _scan():
+    """What the worker does when a scan was asked for."""
+    from onenas import db, scanner
+    with db.connect() as c:
+        scanner.scan(c, "S2a")
+
+
+def _move_from(cl, path):
+    """The newest move in History from a place that hasn't been undone."""
+    return next(m for m in cl.get("/api/moves").json() if m["from_path"] == path and not m["undone_at"])
+
+
+def test_undo_brings_back_a_folder_that_was_moved_to_the_trash():
+    from onenas import db
+    cl = _fresh()
+    _file("S2a/Box/a.txt"); _file("S2a/Box/Sub/b.txt"); _file("S2a/Boxes/c.txt")
+    assert cl.post("/api/fs/trash", json={"folders": ["S2a/Box"]}).json() == {"trashed": 1, "errors": []}
+    assert _indexed("S2a/%") == ["S2a/Boxes/c.txt"]
+    with db.connect() as c:
+        db.set_state(c, "scan_requested", "0")
+    move = _move_from(cl, "S2a/Box")
+    r = cl.post(f"/api/moves/{move['id']}/undo")
+    assert r.status_code == 200 and r.json() == {"path": "S2a/Box"}                 # was: 409 "source no longer exists"
+    assert _names("S2a/Box") == ["Sub", "Sub/b.txt", "a.txt"]
+    assert _in_trash(cl) == {} and not os.path.exists(f"{_root()}/_to_delete/S2a")   # no empty folder left behind either
+    assert next(m for m in cl.get("/api/moves").json() if m["id"] == move["id"])["undone_at"]
+    with db.connect() as c:
+        assert db.get_state(c, "scan_requested") == "1"                             # a scan lists its files again
+    _scan()
+    assert _indexed("S2a/%") == ["S2a/Box/Sub/b.txt", "S2a/Box/a.txt", "S2a/Boxes/c.txt"]
+    r = cl.post(f"/api/moves/{move['id']}/undo")                                    # once
+    assert r.status_code == 409 and r.json()["detail"] == "move not found or already undone"
+    # a folder that isn't in the Trash any more (put back from the Trash page, emptied) is still said to be gone
+    assert cl.post("/api/fs/trash", json={"folders": ["S2a/Boxes"]}).json()["trashed"] == 1
+    shutil.move(f"{_root()}/_to_delete/S2a/Boxes", f"{_root()}/S2a/Elsewhere")
+    r = cl.post(f"/api/moves/{_move_from(cl, 'S2a/Boxes')['id']}/undo")
+    assert r.status_code == 409 and r.json()["detail"] == "source no longer exists: _to_delete/S2a/Boxes"
+    # and nothing is put over a folder that took its place meanwhile
+    assert cl.post("/api/fs/trash", json={"folders": ["S2a/Box"]}).json()["trashed"] == 1
+    os.makedirs(f"{_root()}/S2a/Box")
+    r = cl.post(f"/api/moves/{_move_from(cl, 'S2a/Box')['id']}/undo")
+    assert r.status_code == 409 and r.json()["detail"] == "something already exists at the original location"
+    assert _names("S2a/Box") == [] and _names("_to_delete/S2a/Box") == ["Sub", "Sub/b.txt", "a.txt"]
+
+
+def test_undo_puts_a_folder_that_was_put_back_into_the_trash_again(monkeypatch):
+    import json, time
+    from onenas import config, db, files
+    cl = _fresh()
+    _file("S2a/B_x/a.txt"); _file("S2a/B_x/Sub/b.txt")
+    _file("S2a/B_xes/c.txt"); _file("S2a/Box/d.txt")                                 # neighbours with names much like it
+    assert cl.post("/api/fs/trash", json={"folders": ["S2a/B_x"]}).json()["trashed"] == 1
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/S2a/B_x"]}).json()["paths"] == ["S2a/B_x"]
+    _scan()                                                                         # the scan the put-back asks for
+    assert _indexed("S2a/%") == ["S2a/B_x/Sub/b.txt", "S2a/B_x/a.txt", "S2a/B_xes/c.txt", "S2a/Box/d.txt"]
+    r = cl.post(f"/api/moves/{_move_from(cl, '_to_delete/S2a/B_x')['id']}/undo")
+    assert r.status_code == 200 and r.json() == {"path": "_to_delete/S2a/B_x"}       # was: 409 "source no longer exists"
+    # it's in the Trash as the one folder it was, and nothing of it is listed: not where it was, not inside the Trash
+    assert not os.path.exists(f"{_root()}/S2a/B_x") and _names("_to_delete/S2a/B_x") == ["Sub", "Sub/b.txt", "a.txt"]
+    assert [(e["from"], e["folder"], e["files"]) for e in _in_trash(cl).values()] == [("S2a/B_x", True, 2)]
+    assert _indexed("%S2a/B\\_x/%") == [] and _indexed("S2a/%") == ["S2a/B_xes/c.txt", "S2a/Box/d.txt"]
+    # it's emptied by the day it went in, not by the old days of the files in it
+    assert config.TRASH_DAYS
+    with monkeypatch.context() as m:
+        m.setattr(files, "_when", lambda full: time.time() - (0 if full.endswith("B_x") else 400 * 86400))
+        files.empty_old()
+    assert _names("_to_delete/S2a/B_x") == ["Sub", "Sub/b.txt", "a.txt"]
+    # and it can still be put back from there
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/S2a/B_x"]}).json()["paths"] == ["S2a/B_x"]
+    assert _names("S2a/B_x") == ["Sub", "Sub/b.txt", "a.txt"]
+    # locked since, it stays: OneNAS moves nothing in a locked folder, by this as little as from Browse
+    with db.connect() as c:
+        db.set_state(c, "locked_folders", json.dumps(["S2a/B_x"]))
+    r = cl.post(f"/api/moves/{_move_from(cl, '_to_delete/S2a/B_x')['id']}/undo")
+    assert r.status_code == 409 and r.json()["detail"] == "That's in a locked folder"
+    assert _names("S2a/B_x") == ["Sub", "Sub/b.txt", "a.txt"] and _in_trash(cl) == {}
+
+
+def test_undo_leaves_a_folder_alone_that_took_the_place_of_a_file():
+    """What moved was a file. It was deleted outside OneNAS since, and somebody made a folder of that name."""
+    cl = _fresh()
+    i, j = _file("S2a/Docs/plan"), _file("S2a/Docs/notes")
+    os.makedirs(f"{_root()}/S2a/Other")
+    assert cl.post("/api/fs/move", json={"item_ids": [i], "to": "S2a/Other"}).json()["moved"] == 1
+    assert cl.post("/api/fs/trash", json={"item_ids": [j]}).json()["trashed"] == 1
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/S2a/Docs/notes"]}).json()["paths"] == ["S2a/Docs/notes"]
+    for was, now in (("S2a/Docs/plan", "S2a/Other/plan"), ("_to_delete/S2a/Docs/notes", "S2a/Docs/notes")):
+        os.remove(f"{_root()}/{now}")
+        _file(f"{now}/mine.txt")
+        move = _move_from(cl, was)["id"]
+        r = cl.post(f"/api/moves/{move}/undo")
+        assert r.status_code == 409 and r.json()["detail"] == f"source no longer exists: {now}"
+        assert _names(now) == ["mine.txt"] and _indexed(f"{now}/%") == [f"{now}/mine.txt"]
+        assert not os.path.exists(f"{_root()}/{was}")
+    # Nor when that folder has been in the Trash itself and was put back: only the move that put it back is its own
+    assert cl.post("/api/fs/trash", json={"folders": ["S2a/Docs/notes"]}).json()["trashed"] == 1
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/S2a/Docs/notes"]}).json()["paths"] == ["S2a/Docs/notes"]
+    r = cl.post(f"/api/moves/{move}/undo")
+    assert r.status_code == 409 and r.json()["detail"] == "source no longer exists: S2a/Docs/notes"
+    assert _names("S2a/Docs/notes") == ["mine.txt"]
+    assert cl.post(f"/api/moves/{_move_from(cl, '_to_delete/S2a/Docs/notes')['id']}/undo").json() == {"path": "_to_delete/S2a/Docs/notes"}
+    # and in the Trash, where the file had been too, the folder isn't taken for the file either
+    trashed = next(m["id"] for m in cl.get("/api/moves").json() if m["item_id"] == j)
+    r = cl.post(f"/api/moves/{trashed}/undo")
+    assert r.status_code == 409 and r.json()["detail"] == "source no longer exists: _to_delete/S2a/Docs/notes"
+    assert _names("_to_delete/S2a/Docs/notes") == ["mine.txt"] and not os.path.exists(f"{_root()}/S2a/Docs/notes")
+
+
+def test_undo_moves_a_folder_between_drives_too(monkeypatch):
+    """A folder on another drive is copied to the Trash and back, and a copy that stops half way loses nothing."""
+    from onenas import storage
+    cl = _fresh()
+    body = b"0123456789" * 1000
+    _file("S2a/Other/Box/a.bin", body); _file("S2a/Other/Box/Sub/b.bin", body)
+    _other_drive(monkeypatch)
+    assert cl.post("/api/fs/trash", json={"folders": ["S2a/Other/Box"]}).json() == {"trashed": 1, "errors": []}
+    move = _move_from(cl, "S2a/Other/Box")["id"]
+    # while that drive is unplugged the folder stays in the Trash, and isn't put where the drive will hide it
+    with monkeypatch.context() as away:
+        away.setattr(storage, "configured", lambda conn: [{"path": "/mnt/usb", "name": "S2a/Other"}])
+        r = cl.post(f"/api/moves/{move}/undo")
+        assert r.status_code == 409 and r.json()["detail"] == "The drive it was on isn't connected right now"
+    assert _names("S2a/Other") == [] and _names("_to_delete/S2a/Other/Box") == ["Sub", "Sub/b.bin", "a.bin"]
+    with monkeypatch.context() as full:
+        _fills_up(full)
+        r = cl.post(f"/api/moves/{move}/undo")
+        assert r.status_code == 409 and "No space left" in r.json()["detail"]
+    # all of it is still in the Trash, no cut-off file is where it was going, and the move can still be undone
+    assert _names("_to_delete/S2a/Other/Box") == ["Sub", "Sub/b.bin", "a.bin"]
+    assert not [n for n in _names("S2a/Other") if n.endswith(".bin") or ".onenas-" in n]
+    assert _move_from(cl, "S2a/Other/Box")["id"] == move
+    shutil.rmtree(f"{_root()}/S2a/Other/Box", ignore_errors=True)                    # the empty folders the copy had made
+    assert cl.post(f"/api/moves/{move}/undo").json() == {"path": "S2a/Other/Box"}
+    assert _names("S2a/Other/Box") == ["Sub", "Sub/b.bin", "a.bin"] and _in_trash(cl) == {}
+    assert open(f"{_root()}/S2a/Other/Box/Sub/b.bin", "rb").read() == body
+
+
+def test_a_file_brought_back_from_the_trash_by_undo_is_listed_at_once(monkeypatch):
+    import json
+    from onenas import config, db
+    cl = _fresh()
+    i = _file("S2a/Docs/letter.txt", b"dear")
+    assert cl.post("/api/fs/trash", json={"item_ids": [i]}).json() == {"trashed": 1, "errors": []}
+    assert _indexed("%letter.txt") == []
+    assert cl.post(f"/api/moves/{_move_from(cl, 'S2a/Docs/letter.txt')['id']}/undo").json() == {"path": "S2a/Docs/letter.txt"}
+    # no scan has run, and it's listed all the same
+    assert _indexed("%letter.txt") == ["S2a/Docs/letter.txt"]
+    assert not os.path.exists(f"{_root()}/_to_delete/S2a")                           # no empty folder left in the Trash
+    with db.connect() as c:
+        row = c.execute("SELECT id, name, ext, size FROM items WHERE path = 'S2a/Docs/letter.txt'").fetchone()
+    assert (row["name"], row["ext"], row["size"]) == ("letter.txt", ".txt", 4)
+    assert cl.get(f"/api/items/{row['id']}").json()["path"] == "S2a/Docs/letter.txt"
+
+    # A file that goes back into a folder locked meanwhile isn't listed: OneNAS keeps nothing of what's in one.
+    # Nor is one where scans don't look any more (a folder or a kind of name left out in Settings since).
+    left_out = ["S2a/Private/id.txt", "S2a/Left/old.txt", "S2a/Docs/letter.draft"]
+    ids = [_file(rel) for rel in left_out]
+    assert cl.post("/api/fs/trash", json={"item_ids": ids}).json()["trashed"] == 3
+    with db.connect() as c:
+        db.set_state(c, "locked_folders", json.dumps(["S2a/Private"]))
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["S2a/Left"])
+    monkeypatch.setattr(config, "EXCLUDE", [*config.EXCLUDE, "*.draft"])
+    for rel in left_out:
+        assert cl.post(f"/api/moves/{_move_from(cl, rel)['id']}/undo").json() == {"path": rel}
+        assert os.path.exists(f"{_root()}/{rel}") and _indexed(rel) == []
+
+    # An ordinary move undone keeps the file's row, as before
+    k = _file("S2a/Docs/note.txt")
+    os.makedirs(f"{_root()}/S2a/Kept")
+    assert cl.post("/api/fs/move", json={"item_ids": [k], "to": "S2a/Kept"}).json()["moved"] == 1
+    assert cl.post(f"/api/moves/{_move_from(cl, 'S2a/Docs/note.txt')['id']}/undo").json() == {"path": "S2a/Docs/note.txt"}
+    assert cl.get(f"/api/items/{k}").json()["path"] == "S2a/Docs/note.txt" and _indexed("%note.txt") == ["S2a/Docs/note.txt"]
+
+
+def test_a_put_back_undone_doesnt_leave_the_file_listed_inside_the_trash():
+    cl = _fresh()
+    i = _file("S2a/Docs/letter.txt", b"dear")
+    assert cl.post("/api/fs/trash", json={"item_ids": [i]}).json()["trashed"] == 1
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/S2a/Docs/letter.txt"]}).json()["paths"] == ["S2a/Docs/letter.txt"]
+    _scan()                                                                         # the scan the put-back asks for
+    assert _indexed("%letter.txt") == ["S2a/Docs/letter.txt"]
+    r = cl.post(f"/api/moves/{_move_from(cl, '_to_delete/S2a/Docs/letter.txt')['id']}/undo")
+    assert r.status_code == 200 and r.json() == {"path": "_to_delete/S2a/Docs/letter.txt"}
+    assert _indexed("%letter.txt") == []                                            # was: _to_delete/S2a/Docs/letter.txt
+    assert list(_in_trash(cl)) == ["_to_delete/S2a/Docs/letter.txt"]
