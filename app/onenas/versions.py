@@ -19,9 +19,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
 
-from . import accounts, activity, config, db, extract
+from . import accounts, activity, config, db, delivery, extract
 
 log = logging.getLogger("onenas.versions")
 router = APIRouter()
@@ -288,10 +287,10 @@ def open_version(item_id: int, vid: int, request: Request):
     kept = os.path.splitext(src)[1].lower()
     risky = any(e in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js") for e in (ext.lower(), kept))
     activity.log("download", f"Opened an earlier version of {it['path']}", request, dedupe=600)
-    return FileResponse(src, filename=f"{stem} (version from {v['saved_at']:%Y-%m-%d}){ext}",
-                        media_type=mimetypes.guess_type("x" + kept)[0] or "application/octet-stream",
-                        content_disposition_type="attachment" if risky else "inline",
-                        headers={"X-Content-Type-Options": "nosniff"})
+    return delivery.file_reply(request, src, filename=f"{stem} (version from {v['saved_at']:%Y-%m-%d}){ext}",
+                               media_type=mimetypes.guess_type("x" + kept)[0] or "application/octet-stream",
+                               content_disposition_type="attachment" if risky else "inline",
+                               headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/api/items/{item_id}/versions/{vid}/restore")

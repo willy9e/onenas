@@ -6,16 +6,22 @@
 - Versioned file names: index.html and login.html name each script and style with a short hash
   of its contents (/static/app.js?v=3f2a…). A request that carries ?v= may be kept by the browser
   for a year; the next update changes the hash, so the browser fetches the new file then.
+
+And how a person's own files are sent (file_reply): kept by the browser, but not shown without asking.
 """
 from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import re
 import threading
 from pathlib import Path
+from typing import Any
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import Request
+from starlette.responses import FileResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 COMPRESSIBLE = re.compile(r"^(text/|application/(json|javascript|xml|manifest\+json)|image/svg\+xml)")
@@ -59,6 +65,24 @@ def page(p: Path) -> str:
     with _lock:
         _pages[key] = html
     return html
+
+
+def file_reply(request: Request, path: str, **kw: Any) -> Response:
+    """A person's file, sent as FileResponse does. The browser may keep it, but asks each time before it shows it
+    again: the file may have changed since, or whoever opened it have signed out. Left to itself it decides that
+    from the file's age. When what it has is still right it's told just that (304), not sent it all again.
+    It asks with a tag: FileResponse's, made of the file's date and size, and what the file is sent as. A browser
+    that's told "not changed" goes by the kind it kept: page.html, only ever saved, may be called page.txt by now,
+    and shown, and would then run its scripts as a page of OneNAS."""
+    r = FileResponse(path, stat_result=os.stat(path), **kw)
+    r.headers["cache-control"] = "private, no-cache"
+    sent_as = f"{r.media_type} {r.headers.get('content-disposition', '').split(';')[0]}"
+    r.headers["etag"] = f'{r.headers["etag"][:-1]}-{hashlib.sha1(sent_as.encode()).hexdigest()[:8]}"'
+    has = [tag.strip().removeprefix("W/") for tag in request.headers.get("if-none-match", "").split(",")]
+    if r.headers["etag"] not in has:
+        return r
+    return Response(status_code=304, headers={k: v for k, v in r.headers.items()
+                                              if k not in ("content-length", "content-type", "accept-ranges")})
 
 
 class Compress:

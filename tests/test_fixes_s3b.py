@@ -561,3 +561,80 @@ def test_the_warning_about_ransomware_names_a_private_file_to_the_owner_only(cl)
     assert "divorce" not in str(d) and d["events"] == []
     for text in (d["alert"], d["hold"]["text"]):
         assert text.startswith("6 files got names ransomware uses in the last hour. Check that computer, "), text
+
+
+# ---------------------------------------------------------------- what a browser may keep of a file
+ASK = "private, no-cache"           # kept in this browser only, and not shown again without asking the NAS
+
+
+def test_a_browser_asks_about_a_file_each_time_and_gets_it_again_only_if_it_changed(cl):
+    from fastapi.testclient import TestClient
+    from onenas import api
+    i = _file("S3b/report.txt", b"first words")
+    url = f"/api/file/{i}"
+    r = cl.get(url)
+    assert r.status_code == 200 and r.headers.get("cache-control") == ASK, r.headers
+    tag = r.headers["etag"]
+    # it has it already: it's told so, and isn't sent the file again. A tag comes alone, among others, or made weak on the way
+    for has in (tag, f'"another", {tag}', f"W/{tag}"):
+        r = cl.get(url, headers={"If-None-Match": has})
+        assert r.status_code == 304 and r.content == b"" and r.headers["etag"] == tag and r.headers["cache-control"] == ASK, r.headers
+        assert "content-length" not in r.headers and "content-type" not in r.headers
+    r = cl.get(url, headers={"If-None-Match": '"another"'})
+    assert r.status_code == 200 and r.content == b"first words"
+    # a part of it, as a player asks for a film
+    r = cl.get(url, headers={"Range": "bytes=0-4", "If-Range": tag})
+    assert r.status_code == 206 and r.content == b"first" and r.headers["cache-control"] == ASK and r.headers["etag"] == tag
+    assert cl.get(url, headers={"Range": "bytes=0-4", "If-None-Match": '"another"'}).status_code == 206
+    assert cl.get(url, headers={"Range": "bytes=0-4", "If-None-Match": tag}).status_code == 304       # it has that part
+    # signed out, what the browser has isn't confirmed
+    r = TestClient(api.app).get(url, headers={"If-None-Match": tag})
+    assert r.status_code == 401
+    # it's changed: sent again
+    _file("S3b/report.txt", b"other, longer words")
+    r = cl.get(url, headers={"If-None-Match": tag})
+    assert r.status_code == 200 and r.content == b"other, longer words" and r.headers["etag"] != tag
+    r = cl.get(url, headers={"Range": "bytes=0-4", "If-Range": tag})
+    assert r.status_code == 200 and r.content == b"other, longer words"
+
+
+def test_a_file_renamed_to_another_kind_is_sent_again(cl):
+    """A page is only saved, a text is shown. A browser that kept page.html and is told "not changed" when it's
+    page.txt by now would show what it has as the page it was, scripts and all, on OneNAS's own site."""
+    i = _file("S3b/page.html", b"<script>alert(1)</script>")
+    r = cl.get(f"/api/file/{i}")
+    assert r.headers["content-type"].startswith("text/html") and r.headers["content-disposition"].startswith("attachment")
+    page = r.headers["etag"]
+    assert cl.post("/api/fs/rename", json={"item_id": i, "name": "page.txt"}).status_code == 200
+    r = cl.get(f"/api/file/{i}", headers={"If-None-Match": page})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain") and r.headers["content-disposition"].startswith("inline")
+    text = r.headers["etag"]
+    assert cl.get(f"/api/file/{i}?download=true", headers={"If-None-Match": text}).status_code == 200      # to save and to show are two things
+    # Another name of the same kind is the same file still (the iPhone app goes by the tag while a PDF's pages are open), and the name comes with the answer
+    assert cl.post("/api/fs/rename", json={"item_id": i, "name": "notes.txt"}).status_code == 200
+    r = cl.get(f"/api/file/{i}", headers={"If-None-Match": text})
+    assert r.status_code == 304 and 'filename="notes.txt"' in r.headers["content-disposition"]
+
+
+def test_files_in_albums_earlier_versions_and_immichs_photos_say_who_may_keep_them(cl, monkeypatch, tmp_path):
+    from conftest import PIC, VID
+    from onenas import db, extract, thumbs, versions
+    i = _file("S3b/a.txt", b"some words")
+    aid = cl.post("/api/albums", json={"name": "Trip", "items": [i]}).json()["id"]
+    full = os.path.join(_root(), "S3b/a.txt")
+    with db.connect() as c:
+        assert versions.save_current(c, {"id": i, "path": "S3b/a.txt", "ext": ".txt", "size": 10, "mtime": None, "hash": extract.file_hash(full, 10)})
+    vid = cl.get(f"/api/items/{i}/versions").json()[0]["id"]
+    for url in (f"/api/albums/{aid}/file/{i}", f"/api/items/{i}/versions/{vid}/file"):
+        r = cl.get(url)
+        assert r.status_code == 200 and r.content == b"some words" and r.headers.get("cache-control") == ASK, (url, r.headers)
+        assert cl.get(url, headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    # Immich's: small pictures may be shown for a day without asking, but are for this browser only
+    frame = tmp_path / "frame.jpg"
+    frame.write_bytes(b"jpg")
+    assert cl.get(f"/api/immich/thumb/{PIC}").headers["cache-control"] == "private, max-age=86400"
+    monkeypatch.setattr(thumbs, "immich_video_frame", lambda asset_id: str(frame))
+    r = cl.get("/api/immich/thumb/bbbbdead-0000-4000-8000-000000000001?kind=video")
+    assert r.content == b"jpg" and r.headers["cache-control"] == "private, max-age=86400"
+    assert cl.get(f"/api/immich/video/{VID}").headers.get("cache-control") == ASK
+    shutil.rmtree(os.path.join(_root(), ".onenas-versions"), ignore_errors=True)

@@ -31,6 +31,7 @@ def immich_video(asset_id: str, request: Request):
         raise HTTPException(404 if up.status_code == 404 else 502)
     headers = {k: up.headers[k] for k in ("Content-Length", "Content-Range", "Accept-Ranges") if k in up.headers}
     headers.setdefault("Accept-Ranges", "bytes")
+    headers["Cache-Control"] = "private, no-cache"
 
     def body():
         try:
@@ -226,5 +227,5 @@ def immich_thumb(asset_id: str, size: str = "thumbnail", kind: str = ""):
         out = thumbs.immich_video_frame(asset_id) if kind == "video" else None
         if not out:
             raise HTTPException(404)
-        return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
-    return Response(content=data, media_type=ctype, headers={"Cache-Control": "max-age=86400"})
+        return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    return Response(content=data, media_type=ctype, headers={"Cache-Control": "private, max-age=86400"})

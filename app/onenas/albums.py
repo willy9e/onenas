@@ -13,11 +13,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
-from . import accounts, db, organize, sensitive, thumbs
+from . import accounts, db, delivery, organize, sensitive, thumbs
 
 router = APIRouter()
 SMART_KEYS = ("q", "kind", "category", "tag", "folder", "ext", "date_from", "date_to", "doc_type", "correspondent", "person", "sort")
@@ -294,7 +294,7 @@ def album_thumb(aid: int, item_id: int, size: str = ""):
 
 
 @router.get("/api/albums/{aid}/file/{item_id}")
-def album_file(aid: int, item_id: int, download: bool = False):
+def album_file(aid: int, item_id: int, request: Request, download: bool = False):
     import os
     from . import config
     with db.connect() as c:
@@ -303,8 +303,8 @@ def album_file(aid: int, item_id: int, download: bool = False):
     if not os.path.isfile(full):
         raise HTTPException(404)
     risky = os.path.splitext(it["name"])[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
-    return FileResponse(full, filename=it["name"], content_disposition_type="attachment" if (download or risky) else "inline",
-                        headers={"X-Content-Type-Options": "nosniff"})
+    return delivery.file_reply(request, full, filename=it["name"], content_disposition_type="attachment" if (download or risky) else "inline",
+                               headers={"X-Content-Type-Options": "nosniff"})
 
 
 # ---------------------------------------------------------------- shared folders
