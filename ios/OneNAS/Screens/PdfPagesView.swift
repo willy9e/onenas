@@ -117,7 +117,7 @@ struct PdfPagesView: View {
         }
         if let cut = stack.files.first(where: \.isCut) {
             SoftNote(icon: "exclamationmark.triangle", warn: true) {
-                Text("Only the first \(PdfTools.mostPages.formatted()) pages of a PDF can be shown here. If \(cut.name) has more, they won't be in what you save\(stack.files.count == 1 ? ", so it can't replace the original" : "").")
+                Text(cut.cutNote(alone: stack.files.count == 1))
             }
             .accessibilityIdentifier("pdfPagesCut")
         }
@@ -290,7 +290,7 @@ struct PdfPagesView: View {
     /// told which pages by their numbers, and what's blacked out has to be what was seen here.
     /// However it went, the files are looked at again after it, for the NAS may have done what it
     /// wasn't heard to have done.
-    private func run(_ words: String, of leaves: [PdfTools.Leaf] = [], _ work: @escaping (OneNASClient) async throws -> Void) {
+    private func run(_ words: String, of leaves: [PdfTools.Leaf] = [], _ work: @escaping (OneNASClient, [PdfTools.Info]) async throws -> Void) {
         let key = key
         guard PdfTools.Busy.shared[key] == nil else { return }
         PdfTools.Busy.shared[key] = words
@@ -299,7 +299,7 @@ struct PdfPagesView: View {
         Task {
             problem = await session.attempt { client in
                 if let changed = try await client.pdfChanged(files) { throw PdfTools.Changed(name: changed.name) }
-                try await work(client)
+                try await work(client, files)
             }
             PdfTools.Busy.shared[key] = nil
         }
@@ -307,8 +307,8 @@ struct PdfPagesView: View {
 
     private func save(_ leaves: [PdfTools.Leaf], as name: String, in folder: String?, all: Bool) {
         let key = key
-        run("Saving…", of: leaves) { client in
-            let saved = try await client.pdfSave(leaves, name: name, in: folder)
+        run("Saving…", of: leaves) { client, files in
+            let saved = try await client.pdfSave(leaves, from: files, name: name, in: folder)
             if all {
                 stack.saved()
                 // Said here as well: with the page gone meanwhile, nothing sees the change above
@@ -321,8 +321,8 @@ struct PdfPagesView: View {
     private func replace() {
         guard let file = stack.files.first else { return }
         let key = key, pages = stack.pages
-        run("Saving…", of: pages) { client in
-            let saved = try await client.pdfReplace(file.id, with: pages)
+        run("Saving…", of: pages) { client, files in
+            let saved = try await client.pdfReplace(file.id, with: pages, from: files)
             Offline.shared.changed(file.id, for: session)
             // It's all in the file now. Carried on with later, it would be done to it twice.
             PdfTools.Left.shared[key] = nil
@@ -337,14 +337,14 @@ struct PdfPagesView: View {
 
     private func split() {
         guard let file = stack.files.first, let every = PdfTools.each(each) else { return }
-        run("Splitting…", of: stack.pages) { client in
+        run("Splitting…", of: stack.pages) { client, _ in
             let made = try await client.pdfSplit(file.id, every: every).made
             said = PdfTools.Said(words: "Made \(made.count.formatted()) files next to it", to: .folder(file.folder))
         }
     }
 
     private func add(_ item: Item) {
-        run("Adding pages…") { client in
+        run("Adding pages…") { client, _ in
             let file = try await client.pdfInfo(item.id)
             withAnimation(.snappy) { stack.add(file, read: PdfTools.reading()) }
         }

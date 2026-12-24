@@ -279,6 +279,41 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(Told.sent.value, [Sent(what: "POST /api/setup/complete", body: "{}")])
     }
 
+    // ---------------------------------------------------------------- a PDF that changes while it's open
+
+    /// The NAS says what a PDF was when it read it, and refuses a save that says another one than it is by
+    /// then. An older one has no word for it, and is sent none.
+    func testASaveSaysWhatThePDFWasWhenItWasOpened() async throws {
+        func info(_ id: Int, _ state: String?) throws -> PdfTools.Info {
+            let state = state.map { #", "state": "\#($0)""# } ?? ""
+            return try OneNASClient.decoder.decode(PdfTools.Info.self, from: Data(#"{"id": \#(id), "name": "a.pdf", "path": "a.pdf", "pages": [[612, 792]]\#(state)}"#.utf8))
+        }
+        let one = try info(7, "17-a"), two = try info(8, "18-b"), old = try info(9, nil)
+        let saved = said(#"{"id": 3, "path": "b.pdf", "name": "b.pdf", "bytes": 1}"#)
+        let client = nas(["POST /api/pdf/save": saved, "POST /api/pdf/fill": saved])
+        _ = try await client.pdfSave([], from: [one, two, old], name: "b")
+        _ = try await client.pdfReplace(7, with: [], from: [one])
+        _ = try await client.pdfReplace(9, with: [], from: [old])
+        _ = try await client.pdfFill(7, asRead: "17-a", values: [:], stamps: [:], lock: false, name: nil)
+        _ = try await client.pdfFill(9, values: [:], stamps: [:], lock: false, name: nil)
+        let sent = try Told.sent.value.map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.body.utf8)) as? [String: Any]) }
+        XCTAssertEqual(sent.map { $0["seen"] as? [String: String] }, [["7": "17-a", "8": "18-b"], ["7": "17-a"], nil, nil, nil])
+        XCTAssertEqual(sent.map { $0["state"] as? String }, [nil, nil, nil, "17-a", nil])
+
+        // Refused, it's in the NAS's words, and nothing was saved
+        let changed = nas(["POST /api/pdf/save": (409, #"{"detail": "a.pdf has changed on the NAS since you opened it, so nothing was saved. Open it again to see it as it is now"}"#, [:])])
+        do {
+            _ = try await changed.pdfReplace(7, with: [], from: [one])
+            XCTFail("saved over what somebody else had saved")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("a.pdf has changed on the NAS since you opened it"), error.localizedDescription)
+        }
+
+        let form = try OneNASClient.decoder.decode(PdfTools.Form.self, from: Data(#"{"id": 7, "name": "a.pdf", "path": "a.pdf", "sums": false, "state": "17-a", "pages": [], "fields": []}"#.utf8))
+        XCTAssertEqual(form.asRead, "17-a")
+        XCTAssertEqual(form.state, "", "that's what this app looks up itself")
+    }
+
     // ---------------------------------------------------------------- the Trash
 
     /// One that can't be put back doesn't stop the others any more: they're counted, and the first say why.

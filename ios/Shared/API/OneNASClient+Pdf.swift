@@ -16,12 +16,17 @@ enum PdfTools {
         var pdf: Bool
         /// Each page's width and height in points, as it shows.
         var pages: [[Double]]
+        /// How many pages it really has, which can be more than the NAS lists. An older one doesn't say.
+        var total: Int?
         /// It carries a digital signature, which any change makes invalid.
         var signed: Bool
         /// How many boxes its form has to fill in. 0 when it isn't a form.
         var form: Int
         /// What the file was when its pages were read (`pdfState`): what's done to a page is for that file.
         var state = ""
+        /// The NAS's own word for the same. Sent along with a save, it has the NAS refuse it when the file is
+        /// another one by the time it's written, a moment after this app has looked. "" from an older one.
+        var asRead: String
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -33,9 +38,14 @@ enum PdfTools {
             pdf = try c.decodeIfPresent(Bool.self, forKey: .pdf) ?? true
             signed = try c.decodeIfPresent(Bool.self, forKey: .signed) ?? false
             form = try c.decodeIfPresent(Int.self, forKey: .form) ?? 0
+            total = try c.decodeIfPresent(Int.self, forKey: .total)
+            asRead = try c.decodeIfPresent(String.self, forKey: .asRead) ?? ""
         }
 
-        enum CodingKeys: String, CodingKey { case id, name, path, pdf, pages, signed, form }
+        enum CodingKeys: String, CodingKey {
+            case id, name, path, pdf, pages, total, signed, form
+            case asRead = "state"
+        }
 
         /// The folder it's in ("" at the top): where a new file that starts with its pages is saved.
         var folder: String { PdfTools.folder(of: path) }
@@ -45,8 +55,17 @@ enum PdfTools {
         }
         /// Its name without the ending: what a new file's name starts from.
         var stem: String { PdfTools.stem(of: name) }
-        /// It may have more pages than these: the NAS lists so many, and doesn't say when there are more.
-        var isCut: Bool { pages.count >= PdfTools.mostPages }
+        /// It has more pages than these, or may have: an older NAS lists so many, and doesn't say when there are more.
+        var isCut: Bool { total.map { $0 > pages.count } ?? (pages.count >= PdfTools.mostPages) }
+
+        /// What's said of one that's cut, when it's `alone` and when others are put together with it.
+        func cutNote(alone: Bool) -> String {
+            let cant = alone ? ", so it can't replace the original" : ""
+            guard let total else {
+                return "Only the first \(PdfTools.mostPages.formatted()) pages of a PDF can be shown here. If \(name) has more, they won't be in what you save\(cant)."
+            }
+            return "Only the first \(pages.count.formatted()) of \(alone ? "its" : "\(name)'s") \(total.formatted()) pages are shown here. The rest won't be in what you save\(cant)."
+        }
     }
 
     /// The most pages of one PDF the NAS lists.
@@ -105,8 +124,13 @@ enum PdfTools {
         var fields: [Field]
         /// What the PDF was when its boxes were read (`pdfState`).
         var state = ""
+        /// The NAS's own word for the same: see `Info.asRead`. An older one has none.
+        var asRead: String?
 
-        enum CodingKeys: String, CodingKey { case id, name, path, sums, pages, fields }
+        enum CodingKeys: String, CodingKey {
+            case id, name, path, sums, pages, fields
+            case asRead = "state"
+        }
 
         /// The boxes a person can fill in: not the ones the form keeps to itself, nor a signature's.
         var open: [Field] { fields.filter { !$0.readonly && $0.kind != "sign" } }
@@ -281,6 +305,12 @@ extension PdfTools {
             pages = pages * 10 + value
         }
         return pages > 0 ? pages : nil
+    }
+
+    /// What the files a save is made of were when they were read, by their numbers. Nil when no NAS said so.
+    static func seen(_ files: [Info]) -> J? {
+        let known = files.filter { !$0.asRead.isEmpty }
+        return known.isEmpty ? nil : .o(Dictionary(known.map { (String($0.id), J.s($0.asRead)) }) { first, _ in first })
     }
 
     /// A PDF isn't what it was when its pages were read. What was done to them here is for the pages it
@@ -533,16 +563,20 @@ extension OneNASClient {
     }
 
     /// Makes a new PDF of these pages, in `folder` or else in the folder of the file the first of them
-    /// comes from. Never over another file: a taken name gets a number.
-    func pdfSave(_ leaves: [PdfTools.Leaf], name: String, in folder: String? = nil) async throws -> PdfTools.Saved {
+    /// comes from. Never over another file: a taken name gets a number. `files` are those the pages were
+    /// read from: when one is no longer what it was then, the NAS makes nothing of them.
+    func pdfSave(_ leaves: [PdfTools.Leaf], from files: [PdfTools.Info] = [], name: String, in folder: String? = nil) async throws -> PdfTools.Saved {
         var body: [String: J] = ["pages": PdfTools.body(leaves), "name": .s(name)]
         if let folder { body["folder"] = .s(folder) }
+        body["seen"] = PdfTools.seen(files)
         return try await ask("/api/pdf/save", .o(body), within: Self.longWork)
     }
 
     /// Puts these pages in place of a PDF. The NAS keeps the one before among its earlier versions.
-    func pdfReplace(_ id: Int, with leaves: [PdfTools.Leaf]) async throws -> PdfTools.Saved {
-        try await ask("/api/pdf/save", ["pages": PdfTools.body(leaves), "replace": .i(id)], within: Self.longWork)
+    func pdfReplace(_ id: Int, with leaves: [PdfTools.Leaf], from files: [PdfTools.Info] = []) async throws -> PdfTools.Saved {
+        var body: [String: J] = ["pages": PdfTools.body(leaves), "replace": .i(id)]
+        body["seen"] = PdfTools.seen(files)
+        return try await ask("/api/pdf/save", .o(body), within: Self.longWork)
     }
 
     /// Cuts a PDF into files of `every` pages each, beside it. The original stays.
@@ -568,11 +602,13 @@ extension OneNASClient {
     /// Writes answers into a form, and stamps signatures on its pages. `stamps` are the marks of
     /// each page, by the page's number. With a `name` it makes a filled-in copy beside the form;
     /// without one it fills in the PDF itself, whose empty form stays among its earlier versions.
-    /// `lock` draws the answers into the pages and takes the boxes away.
-    func pdfFill(_ id: Int, values: [String: String], stamps: [Int: [PdfTools.PageMark]], lock: Bool, name: String?) async throws -> PdfTools.Saved {
+    /// `lock` draws the answers into the pages and takes the boxes away. `asRead` is the form's: when the
+    /// PDF is no longer what it was then, the NAS saves nothing.
+    func pdfFill(_ id: Int, asRead: String? = nil, values: [String: String], stamps: [Int: [PdfTools.PageMark]], lock: Bool, name: String?) async throws -> PdfTools.Saved {
         let marks = stamps.keys.sorted().flatMap { page in (stamps[page] ?? []).map { PdfTools.body($0, page: page) } }
         var body: [String: J] = ["item": .i(id), "values": .o(values.mapValues(J.s)), "marks": .a(marks), "lock": .b(lock)]
         if let name { body["name"] = .s(name) } else { body["replace"] = true }
+        if let asRead { body["state"] = .s(asRead) }
         return try await ask("/api/pdf/fill", .o(body), within: Self.longWork)
     }
 

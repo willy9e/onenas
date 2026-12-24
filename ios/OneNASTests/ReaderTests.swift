@@ -106,6 +106,10 @@ final class ReaderTests: XCTestCase {
     func testAPageIsShownWholeOrAsWideAsTheScreen() throws {
         let sizes = try OneNASClient.decoder.decode(PdfPages.self, from: Data(#"{"id": 8, "pages": [[595.3, 841.9], [960, 540], [], [0, 12]]}"#.utf8)).sizes
         XCTAssertEqual(sizes, [CGSize(width: 595.3, height: 841.9), CGSize(width: 960, height: 540), nil, nil])
+        // The NAS measures a book's first 3,000 pages, says how many it has, and shows them all
+        let long = try OneNASClient.decoder.decode(PdfPages.self, from: Data(#"{"id": 8, "pages": [[960, 540], [960, 540]], "total": 5}"#.utf8)).sizes
+        XCTAssertEqual(long, [CGSize(width: 960, height: 540), CGSize(width: 960, height: 540), nil, nil, nil])
+        XCTAssertEqual(try OneNASClient.decoder.decode(PdfPages.self, from: Data(#"{"id": 8, "pages": [[960, 540]], "total": 1}"#.utf8)).sizes.count, 1)
         let paper = CGSize(width: 600, height: 840), slide = CGSize(width: 960, height: 540), strip = CGSize(width: 800, height: 12000)
         let upright = CGSize(width: 400, height: 700), onItsSide = CGSize(width: 750, height: 330)
         XCTAssertEqual(Reading.fitted(paper, in: upright), CGSize(width: 400, height: 560))

@@ -21,6 +21,24 @@ final class PdfFixTests: XCTestCase {
         XCTAssertFalse(cut.canReplace)
         // The NAS splits the file it has, all of it
         XCTAssertTrue(cut.canSplit)
+        XCTAssertEqual(cut.files[0].cutNote(alone: true),
+                       "Only the first \(3000.formatted()) pages of a PDF can be shown here. If Archive.pdf has more, they won't be in what you save, so it can't replace the original.")
+    }
+
+    /// A newer NAS says how many there are.
+    func testAPDFWithMorePagesThanTheNASLists() throws {
+        func info(_ total: Int) throws -> PdfTools.Info {
+            try decode(#"{"id": 7, "name": "Archive.pdf", "path": "Archive.pdf", "pdf": true, "pages": [[612, 792], [612, 792]], "total": \#(total), "state": "17-a"}"#)
+        }
+        let whole = try info(2), cut = try info(3412)
+        XCTAssertFalse(whole.isCut)
+        XCTAssertTrue(PdfTools.Stack([whole], read: 1).canReplace)
+        XCTAssertTrue(cut.isCut)
+        XCTAssertFalse(PdfTools.Stack([cut], read: 1).canReplace)
+        XCTAssertEqual(cut.cutNote(alone: true), "Only the first 2 of its \(3412.formatted()) pages are shown here. The rest won't be in what you save, so it can't replace the original.")
+        XCTAssertEqual(cut.cutNote(alone: false), "Only the first 2 of Archive.pdf's \(3412.formatted()) pages are shown here. The rest won't be in what you save.")
+        XCTAssertEqual(cut.asRead, "17-a")
+        XCTAssertEqual(try pdf(pages: 1).asRead, "")
     }
 
     func testHowManyPagesEachFileOfASplitGets() {

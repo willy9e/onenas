@@ -36,10 +36,14 @@ struct EpubMark: Codable, Sendable, Hashable {
 /// A PDF's pages, each with the size it shows at.
 struct PdfPages: Decodable, Sendable {
     var pages: [[Double]]
+    /// How many pages it really has: the NAS gives the sizes of the first 3,000 only, and shows them all.
+    /// An older one doesn't say.
+    var total: Int?
 
-    /// The same as sizes; nil for a page that has none.
+    /// The same as sizes, one for every page; nil for a page that has none, and for those past the NAS's list.
     var sizes: [CGSize?] {
-        pages.map { $0.count == 2 && $0[0] > 0 && $0[1] > 0 ? CGSize(width: $0[0], height: $0[1]) : nil }
+        let known = pages.map { $0.count == 2 && $0[0] > 0 && $0[1] > 0 ? CGSize(width: $0[0], height: $0[1]) : nil }
+        return known + Array(repeating: nil, count: max(0, (total ?? 0) - known.count))
     }
 }
 

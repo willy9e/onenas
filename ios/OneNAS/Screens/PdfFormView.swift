@@ -498,7 +498,7 @@ struct PdfFormView: View {
             problem = await session.attempt { client in
                 // A signature goes on a page by its number: on the one it was put on here, or on none
                 guard try await client.pdfState(form.id) == form.state else { throw PdfTools.Changed(name: form.name) }
-                saved = try await client.pdfFill(form.id, values: filled.values, stamps: filled.stamps, lock: locked, name: name)
+                saved = try await client.pdfFill(form.id, asRead: form.asRead, values: filled.values, stamps: filled.stamps, lock: locked, name: name)
             }
             if let saved {
                 PdfTools.Drafts.shared[key] = PdfTools.Answers()
