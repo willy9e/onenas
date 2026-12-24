@@ -212,3 +212,37 @@ def test_a_second_request_waits_for_the_first_to_be_taken(apps_dir, monkeypatch)
         assert c.post("/api/apps/tailscale/restart").status_code == 409
     assert not req.exists()
     assert c.post("/api/apps/tailscale/restart").status_code == 200
+
+
+# ---------------------------------------------------------------- settings
+@pytest.fixture()
+def cl():
+    reset_db()
+    return client(addons=())
+
+
+def test_a_refused_settings_page_saves_nothing(cl, monkeypatch):
+    """A page's fields go in one request, in the page's order. One wrong field was answered with an error,
+    but the fields above it were saved already and the ones below it weren't."""
+    from onenas import config
+    for attr in ("ABOUT", "TRASH_DAYS", "BACKUP_WARN_DAYS", "SMTP_PASSWORD"):       # as they were, for the tests after this one
+        monkeypatch.setattr(config, attr, getattr(config, attr))
+    before = cl.get("/api/settings").json()["values"]
+    assert before["about"] != "changed" and before["trash_days"] != 7
+    r = cl.put("/api/settings", json={"about": "changed", "notify_email": "not an address", "trash_days": 7})
+    assert r.status_code == 400 and r.json()["detail"] == "bad value for notify_email"
+    assert cl.get("/api/settings").json()["values"] == before
+    r = cl.put("/api/settings", json={"about": "changed", "trash_days": 7, "nope": 1})
+    assert r.status_code == 400 and r.json()["detail"] == "unknown setting nope"
+    assert cl.get("/api/settings").json()["values"] == before
+    assert not [a for a in cl.get("/api/activity").json()["rows"] if a["kind"] == "settings"]
+    # a page that's right all through is saved whole and written down once; an empty password box keeps the password
+    assert cl.put("/api/settings", json={"smtp_password": "hunter2"}).status_code == 200
+    r = cl.put("/api/settings", json={"about": "changed", "smtp_password": "", "trash_days": 7, "backup_warn_days": 9})
+    assert r.status_code == 200, r.text
+    v = r.json()["values"]
+    assert (v["about"], v["trash_days"], v["backup_warn_days"], v["smtp_password"]) == ("changed", 7, 9, {"set": True})
+    assert config.SMTP_PASSWORD == "hunter2"
+    said = [a["detail"] for a in cl.get("/api/activity").json()["rows"] if a["kind"] == "settings"]
+    assert said == ["Changed about, backup_warn_days, smtp_password, trash_days", "Changed smtp_password"]
+    assert cl.put("/api/settings", json={"smtp_password": "__clear__"}).json()["values"]["smtp_password"] == {"set": False}

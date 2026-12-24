@@ -199,20 +199,27 @@ def get_settings():
 
 @router.put("/api/settings")
 def put_settings(request: Request, body: dict = Body(...)):
+    # Every field is checked before any is saved, and then they're saved together. A page sends its
+    # fields in one request, and when one of them was refused the ones before it were saved already
+    # (and in force) while the page showed an error, and the ones after it weren't.
+    changes = []
+    for key, value in body.items():
+        if key not in config.SETTINGS:
+            raise HTTPException(400, f"unknown setting {key}")
+        attr, conv, secret = config.SETTINGS[key]
+        if secret and value in (None, ""):
+            continue                      # blank secret = keep the current one
+        if secret and value == "__clear__":
+            value = ""
+        try:
+            conv(value)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"bad value for {key}")
+        changes.append((key, value))
     with db.connect() as c:
-        for key, value in body.items():
-            if key not in config.SETTINGS:
-                raise HTTPException(400, f"unknown setting {key}")
-            attr, conv, secret = config.SETTINGS[key]
-            if secret and value in (None, ""):
-                continue                      # blank secret = keep the current one
-            if secret and value == "__clear__":
-                value = ""
-            try:
-                conv(value)
-            except (TypeError, ValueError):
-                raise HTTPException(400, f"bad value for {key}")
-            _save(c, key, value)
+        with c.transaction():
+            for key, value in changes:
+                _save(c, key, value)
         _reload(c)
         activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
     return get_settings()
