@@ -50,7 +50,7 @@ struct SecurityView: View {
                 SettingsIntro(text: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.")
                 Section {
                     PageLink { PasswordView() } label: {
-                        SettingsLabel(title: "Password", icon: "key", detail: "A password protects OneNAS. Changing it signs out every other browser.")
+                        SettingsLabel(title: "Password", icon: "key", detail: Self.passwordLine(s))
                     }
                     PageLink { SettingsForm(part: .reset) } label: {
                         SettingsLabel(title: "Password reset by email", icon: "envelope", detail: "“Forgot password?” on the sign-in page emails a one-time code. This is the account that sends it.")
@@ -101,7 +101,7 @@ struct SecurityView: View {
                         .confirmationDialog("Sign out every other browser and phone?", isPresented: $endingOthers, titleVisibility: .visible) {
                             Button("Sign out everywhere else", role: .destructive) { signOutOthers() }
                         } message: {
-                            Text("They'll need the password again.")
+                            Text(Self.endingOthersMeans(s))
                         }
                     }
                 } header: {
@@ -149,6 +149,15 @@ struct SecurityView: View {
         var id: String { setup.secret }
     }
 
+    /// What changing the password does besides, and what signing out everywhere else means, in the web app's
+    /// words. Both sign out the family's phones as well, which nobody would guess.
+    nonisolated static func passwordLine(_ s: Security) -> String {
+        "A password protects OneNAS. Changing it signs out every other browser\(s.hasOthers ? ", the other accounts' too" : "")."
+    }
+    nonisolated static func endingOthersMeans(_ s: Security) -> String {
+        (s.hasOthers ? "That signs out the other accounts too. " : "") + "They'll need the password again."
+    }
+
     /// What two-step sign-in is doing or would do, in the web app's words.
     nonisolated static func twoStep(_ s: Security) -> String {
         s.twofa
@@ -176,9 +185,9 @@ struct SecurityView: View {
         return "globe"
     }
 
-    /// "192.168.1.20 · signed in Dec 3 · last used 2 hours ago"
+    /// "192.168.1.20 · signed in Dec 3 · last used 2 hours ago", with the account's name first when it isn't the owner's.
     nonisolated static func detail(_ row: Security.Row) -> String {
-        [row.ip, row.created.map { "signed in " + AccountWords.day($0) },
+        [row.who, row.ip, row.created.map { "signed in " + AccountWords.day($0) },
          row.lastSeen.map { "last used " + $0.formatted(.relative(presentation: .named)) }]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }

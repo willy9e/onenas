@@ -1774,6 +1774,8 @@ struct PasswordSections: View {
     @State private var again = ""
     @State private var problem: String?
     @State private var working = false
+    /// Somebody with an account of their own is signed in right now.
+    @State private var hasOthers = false
 
     private var owner: Bool { session.config?.me.owner == true }
 
@@ -1803,9 +1805,12 @@ struct PasswordSections: View {
             }
             .filledRow(enabled: !working && !current.isEmpty && !new.isEmpty && new == again)
             .problem($problem)
+            .task(id: owner) {
+                if owner, let client = session.client { hasOthers = (try? await client.security())?.hasOthers == true }
+            }
         } footer: {
             Text(owner
-                 ? "A password protects OneNAS. Changing it signs out every other device and browser. This iPhone stays signed in."
+                 ? "A password protects OneNAS. Changing it signs out every other device and browser\(hasOthers ? ", the other accounts' too" : ""). This iPhone stays signed in."
                  : "Changing it signs you out everywhere else.")
         }
     }

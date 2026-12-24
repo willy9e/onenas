@@ -432,6 +432,28 @@ final class SettingsFixTests: XCTestCase {
         XCTAssertEqual(SecurityView.stillIn(SignedOut(ended: 0, left: 2, why: "OneNAS had a problem (500).")), "OneNAS had a problem (500).")
     }
 
+    func testWhoseSignInsTheseAreAndWhoElseGoesOut() throws {
+        // The owner's own have no name, as in the activity log
+        let family: Security = try OneNASClient.decode(Data(#"""
+            {"twofa": false, "recovery_left": 0, "sessions": [
+              {"id": "aaaaaaaaaaaaaaaa", "created": null, "last_seen": null, "ip": "192.168.1.20", "agent": "OneNAS-iOS/1.0", "current": true, "who": ""},
+              {"id": "bbbbbbbbbbbbbbbb", "created": null, "last_seen": null, "ip": "192.168.1.31", "agent": "Mozilla/5.0 (Windows NT 10.0)", "current": false, "who": "Robin"}]}
+            """#.utf8))
+        XCTAssertEqual(family.sessions.map(SecurityView.detail), ["192.168.1.20", "Robin · 192.168.1.31"])
+        XCTAssertTrue(family.hasOthers)
+        XCTAssertEqual(SecurityView.passwordLine(family), "A password protects OneNAS. Changing it signs out every other browser, the other accounts' too.")
+        XCTAssertEqual(SecurityView.endingOthersMeans(family), "That signs out the other accounts too. They'll need the password again.")
+
+        // Only the owner's, or a NAS that doesn't say whose they are
+        var alone = family
+        alone.sessions.removeLast()
+        XCTAssertFalse(alone.hasOthers)
+        XCTAssertEqual(SecurityView.passwordLine(alone), "A password protects OneNAS. Changing it signs out every other browser.")
+        XCTAssertEqual(SecurityView.endingOthersMeans(alone), "They'll need the password again.")
+        let older: Security = try OneNASClient.decode(Data(Self.signedIn.utf8))
+        XCTAssertFalse(older.hasOthers)
+    }
+
     // ---------------------------------------------------------------- counts
 
     func testCountsOnLinksAreWrittenAsEverywhereElse() {

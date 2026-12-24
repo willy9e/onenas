@@ -188,10 +188,15 @@ struct Security: Decodable, Sendable {
         var ip: String?
         var agent: String?
         var current: Bool
+        /// Whose sign-in it is: "" for the owner's own. Nil from an older NAS, which lists everybody's without saying.
+        var who: String?
     }
     var twofa: Bool
     var recoveryLeft: Int
     var sessions: [Row]
+
+    /// Somebody else is signed in with an account of their own: what signs everyone out signs them out too.
+    var hasOthers: Bool { sessions.contains { $0.who?.isEmpty == false } }
 }
 
 /// How signing out everywhere else went.
