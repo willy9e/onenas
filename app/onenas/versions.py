@@ -187,6 +187,7 @@ def restore_version(conn, item_id: int, vid: int) -> str:
             kept = False
         if not kept:
             raise HTTPException(409, "The file as it is now couldn't be kept as a version, so it wasn't changed")
+    from . import intake
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-restore-")
     with os.fdopen(fd, "wb") as out, open(src, "rb") as s:
         shutil.copyfileobj(s, out, 1024 * 1024)

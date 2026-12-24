@@ -129,6 +129,43 @@ def test_putting_a_version_back_keeps_what_the_file_holds_now(cl, monkeypatch):
     assert kept() == [b"first draft", b"second draft, an afternoon's work", b"third draft"]
 
 
+def test_a_file_put_back_or_uploaded_keeps_the_rights_of_what_is_around_it(cl, monkeypatch, tmp_path):
+    import stat
+    from onenas import db, intake, versions
+    mode = lambda rel: stat.S_IMODE(os.stat(_full(rel)).st_mode)
+    doc = _real_file("S4a/Shared/minutes.txt", b"first draft")
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+    first = cl.get(f"/api/items/{doc}/versions").json()[0]["id"]
+    put_back = lambda: cl.post(f"/api/items/{doc}/versions/{first}/restore").json()["ok"]
+    # the family's share lets the group write; what's put back is still theirs to open and change
+    open(_full("S4a/Shared/minutes.txt"), "wb").write(b"second draft")
+    os.chmod(_full("S4a/Shared/minutes.txt"), 0o664)
+    assert put_back() and mode("S4a/Shared/minutes.txt") == 0o664           # not the 0600 a temporary file is made with
+    # a file that's gone comes back with its folder's rights (but not the ones only a folder has)
+    os.unlink(_full("S4a/Shared/minutes.txt"))
+    os.chmod(_full("S4a/Shared"), 0o750)
+    try:
+        assert put_back() and mode("S4a/Shared/minutes.txt") == 0o640
+        # and so does an upload
+        os.chmod(_full("S4a/Shared"), 0o775)
+        r = cl.post("/api/fs/upload?path=S4a/Shared&name=scan.txt", content=b"a page")
+        assert r.status_code == 200 and mode(r.json()["path"]) == 0o664
+    finally:
+        os.chmod(_full("S4a/Shared"), 0o755)
+
+    # OneNAS not running as root can't give a file to somebody else: it still gets the rights
+    def refused(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(intake.os, "chown", refused)
+    new = tmp_path / "new.txt"
+    new.write_bytes(b"x")
+    os.chmod(new, 0o600)
+    os.chmod(tmp_path, 0o770)
+    intake.match_owner(str(new), str(tmp_path))
+    assert stat.S_IMODE(os.stat(new).st_mode) == 0o660
+
+
 # ---------------------------------------------------------------- similar photos
 def _signin(name):
     from fastapi.testclient import TestClient
