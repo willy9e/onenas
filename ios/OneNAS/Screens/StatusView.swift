@@ -1,11 +1,17 @@
 import SwiftUI
 
 /// How the NAS is doing, as a dashboard: how full it is and what OneNAS has read, then a card each
-/// for the bit-rot check, the drives, OneNAS's own backups, what takes the space, the system
-/// check, the apps on the NAS and OneNAS itself. The facts and words are the web app's Status,
-/// with its System check, Apps and Updates pages folded in.
+/// for how files come in, the bit-rot check, the pools and drives, OneNAS's own backups, what the AI
+/// has read, what takes the space, the system check, the apps on the NAS and OneNAS itself. The
+/// facts and words are the web app's Status, with its System check, Apps and Updates pages folded
+/// in. Its cards can be left out, and it can look again by itself, as this account's options say.
 struct StatusView: View {
     @Environment(Session.self) private var session
+    /// The way on to the rest of the page's options.
+    @Environment(Router.self) private var router: Router?
+    @AccountOption("status.hidden") private var hidden: [String]
+    /// Every how many seconds it looks again by itself; 0 is never.
+    @AccountOption("status.refresh") private var refresh: Int
     @State private var status: Loaded<Status> = .waiting
     @State private var round = Round()
     @State private var problem: String?
@@ -24,8 +30,10 @@ struct StatusView: View {
 
     struct Status {
         var side: Sidebar?
-        var stats: Stats?
+        var numbers: Insight.Counts?
+        var intake: Insight.Intake?
         var backups: Backups?
+        var storage: Insight.Storage?
         var drives: DriveHealth?
         var integrity: Integrity?
         var apps: NasApps?
@@ -33,6 +41,8 @@ struct StatusView: View {
         var updates: Updates?
         /// The parts that couldn't be read this time: what the page shows of them is from before.
         var unread: [String] = []
+
+        var stats: Stats? { numbers?.stats }
     }
 
     /// The system check as it runs, for this sign-in.
@@ -42,24 +52,28 @@ struct StatusView: View {
         LoadedView(state: status, retry: load) { s in
             Upkeep.Scroll {
                 if let words = Self.unread(s.unread) { quiet(words).padding(.horizontal, 4) }
-                if let disk = s.side?.disk, disk.total > 0 { storage(disk) }
-                if let stats = s.stats { figures(stats) }
+                if shows("stats") {
+                    if let disk = s.side?.disk, disk.total > 0 { storage(disk) }
+                    if let stats = s.stats { figures(stats) }
+                }
                 if let one = said["scan"] { quiet(one.words).padding(.horizontal, 4) }
                 // A card to each thing, side by side on a wide screen as Home's are
                 CardColumns(spacing: 14) {
-                    if let immich = s.stats?.immich {
+                    if shows("connections"), let immich = s.stats?.immich {
                         TitledCard(title: "Connections") {
                             Upkeep.Fact(label: "Immich", value: immich ? "connected" : "not configured")
                         }
                     }
-                    if let g = s.integrity { bitRot(g) }
-                    if let d = s.drives { drives(d) }
-                    TitledCard(title: "Storage pools", to: Page.pools.route) {
-                        quiet("The RAID arrays, the volumes on them, and what to do when a drive goes missing.")
-                    }
-                    if let b = s.backups { backups(b, s.side?.backup) }
-                    if let stats = s.stats, !stats.kinds.isEmpty { kinds(stats) }
-                    if let stats = s.stats, !stats.errors.isEmpty { errors(stats) }
+                    if shows("inbox"), let intake = s.intake { inbox(intake) }
+                    if shows("integrity"), let g = s.integrity { bitRot(g) }
+                    if shows("pools") { StatusPoolsCard(storage: s.storage) }
+                    if shows("drives"), let d = s.drives { drives(d) }
+                    if shows("backups"), let b = s.backups { backups(b, s.side?.backup) }
+                    if shows("details"), let numbers = s.numbers { details(numbers) }
+                    if shows("kinds"), let stats = s.stats, !stats.kinds.isEmpty { kinds(stats) }
+                    if shows("categories"), let all = s.numbers?.categories, !all.isEmpty { StatusCategoriesCard(categories: all) }
+                    if shows("errors"), let stats = s.stats, !stats.errors.isEmpty { errors(stats) }
+                    // The web app has a page of its own for each of these, so they aren't among its cards to leave out
                     if let c = s.checks { checks(c) }
                     if let a = s.apps { apps(a) }
                     about(s)
@@ -76,6 +90,7 @@ struct StatusView: View {
                 .disabled(asking.contains("scan") || said["scan"] != nil)
                 .accessibilityIdentifier("statusScan")
             }
+            ToolbarItem(placement: .topBarTrailing) { cardsMenu }
         }
         .problem($problem)
         // The check goes on without this page, so it may have something to say from before it opened
@@ -86,6 +101,29 @@ struct StatusView: View {
         }
         .task { await load() }
         .task(id: asks) { await lookAgain() }
+        // As often as this account wants it, and never more than the web app does
+        .keepsCurrent(every: Double(max(15, refresh)), while: refresh > 0, load)
+    }
+
+    private func shows(_ card: String) -> Bool { !hidden.contains(card) }
+
+    /// The web app's "Cards" to hide, said the other way round: a tick is a card that shows.
+    private var cardsMenu: some View {
+        Menu {
+            Section("Show") {
+                ForEach(Options.list(.statusCards, config: session.config)) { card in
+                    Toggle(card.words, isOn: Binding(get: { shows(card.value) }, set: { on in hidden = hidden.filter { $0 != card.value } + (on ? [] : [card.value]) }))
+                }
+            }
+            // Several can be ticked without opening the menu again for each
+            .menuActionDismissBehavior(.disabled)
+            Section {
+                Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("status")) }
+            }
+        } label: {
+            Label("What this page shows", systemImage: "slider.horizontal.3")
+        }
+        .accessibilityIdentifier("statusCards")
     }
 
     // ---------------------------------------------------------------- at a glance
@@ -118,7 +156,16 @@ struct StatusView: View {
             .buttonStyle(.plain)
             if let notes = stats.state {
                 let down = notes.aiOk == "0"
-                Upkeep.Figure(label: "Reading files", value: down ? "Offline" : "OK", note: Self.lastScan(notes), warns: down)
+                // It's the AI that reads them, which has a page of its own where it's an add-on that's on
+                if session.config?.has(addon: "ai") == true {
+                    NavigationLink(value: Route.web(route: "ai", title: "AI")) {
+                        Upkeep.Figure(label: "AI", value: down ? "Offline" : "OK", note: Self.lastScan(notes), warns: down, way: "Open AI")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("statusAI")
+                } else {
+                    Upkeep.Figure(label: "Reading files", value: down ? "Offline" : "OK", note: Self.lastScan(notes), warns: down)
+                }
             }
         }
     }
@@ -145,6 +192,27 @@ struct StatusView: View {
 
     private func trouble(_ words: String) -> some View {
         Text(words).font(.footnote).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
+    }
+
+    // ---------------------------------------------------------------- what comes in, and what's read
+
+    private func inbox(_ intake: Insight.Intake) -> some View {
+        StatusInboxCard(intake: intake, mailWords: said["mail"]?.words, scanWords: said["scans"]?.words,
+                        isAsking: (asking.contains("mail"), asking.contains("scans"))) {
+            slow("mail", "Checking email…", after: 8) { try await $0.act("/api/mail/check") }
+        } checkScans: {
+            slow("scans", after: 20) { "\(Upkeep.count(try await $0.queue(.scans), "PDF", "PDFs")) queued." }
+        }
+    }
+
+    private func details(_ numbers: Insight.Counts) -> some View {
+        StatusDetailsCard(numbers: numbers, detailWords: said["details"]?.words, errorWords: said["errors"]?.words,
+                          isAsking: (asking.contains("details"), asking.contains("errors"))) {
+            slow("details", after: 12) { StatusDetailsCard.queued(try await $0.queue(.keyDetails)) }
+        } retry: {
+            // The NAS counts its files again every 20 seconds, and would still have as many errors before that
+            slow("errors", after: 22) { StatusDetailsCard.queued(try await $0.queue(.errors)) }
+        }
     }
 
     // ---------------------------------------------------------------- the bit-rot check
@@ -681,12 +749,20 @@ struct StatusView: View {
     /// Asks for something the NAS takes a while over. The web app says so in a toast and looks
     /// again later; here the words stand on the card until that second look.
     private func slow(_ key: String, _ words: String, after seconds: Double, _ work: @escaping (OneNASClient) async throws -> Void) {
+        slow(key, after: seconds) {
+            try await work($0)
+            return words
+        }
+    }
+
+    /// The same for what has its words from the NAS's answer: how many files are in line now.
+    private func slow(_ key: String, after seconds: Double, _ work: @escaping (OneNASClient) async throws -> String) {
         asking.insert(key)
         Task {
-            let failed = await session.attempt(work)
-            problem = failed
+            var words: String?
+            problem = await session.attempt { words = try await work($0) }
             asking.remove(key)
-            if failed == nil {
+            if let words {
                 said[key] = (words, .now.addingTimeInterval(seconds))
                 asks += 1
             }
@@ -732,18 +808,20 @@ struct StatusView: View {
     private func load() async {
         await session.load($status, round: $round) { c in
             async let side = Self.answer { try await c.sidebar() }
-            async let stats = Self.answer { try await c.stats() }
+            async let numbers = Self.answer { try await c.statusNumbers() }
+            async let intake = Self.answer { try await c.howFilesComeIn() }
             async let backups = Self.answer { try await c.backups() }
+            async let storage = Self.answer { try await c.storageLayout() }
             async let drives = Self.answer { try await c.drives() }
             async let integrity = Self.answer { try await c.integrity() }
             async let apps = Self.answer { try await c.nasApps() }
             async let checks = Self.answer { try await c.selfCheck() }
             async let updates = Self.answer { try await c.updates() }
             // With neither of these there's no page to speak of
-            if case .failure(let why) = await side, case .failure = await stats { throw why }
-            let was = status.value
+            if case .failure(let why) = await side, case .failure = await numbers { throw why }
+            let was = status.value, leftOut = hidden
             var now = Status()
-            func put<Part>(_ answer: Result<Part, any Error>, at part: WritableKeyPath<Status, Part?>, _ name: String) throws {
+            func put<Part>(_ answer: Result<Part, any Error>, at part: WritableKeyPath<Status, Part?>, _ name: String, on card: String? = nil) throws {
                 switch answer {
                 case .success(let new): now[keyPath: part] = new
                 case .failure(APIError.notSignedIn): throw APIError.notSignedIn
@@ -752,14 +830,18 @@ struct StatusView: View {
                 case .failure:
                     // A card doesn't go for that, least of all one with a warning on it
                     now[keyPath: part] = was?[keyPath: part]
+                    // One that's left out isn't missed
+                    if let card, leftOut.contains(card) { break }
                     now.unread.append(name)
                 }
             }
             try put(await side, at: \.side, "how full the NAS is")
-            try put(await stats, at: \.stats, "the numbers")
-            try put(await integrity, at: \.integrity, "the bit-rot check")
-            try put(await drives, at: \.drives, "the drives")
-            try put(await backups, at: \.backups, "the backups")
+            try put(await numbers, at: \.numbers, "the numbers")
+            try put(await intake, at: \.intake, "the inbox", on: "inbox")
+            try put(await integrity, at: \.integrity, "the bit-rot check", on: "integrity")
+            try put(await storage, at: \.storage, "the storage pools", on: "pools")
+            try put(await drives, at: \.drives, "the drives", on: "drives")
+            try put(await backups, at: \.backups, "the backups", on: "backups")
             try put(await checks, at: \.checks, "the system check")
             try put(await apps, at: \.apps, "the apps")
             try put(await updates, at: \.updates, "OneNAS's version")

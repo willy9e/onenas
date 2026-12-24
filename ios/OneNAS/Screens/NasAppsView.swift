@@ -14,6 +14,10 @@ struct NasAppsView: View {
     @AccountOption("apps.hide_onenas") private var hidesOneNAS: Bool
     @AccountOption("apps.group") private var groups: Bool
     @AccountOption("apps.pins") private var pins: [String]
+    /// The owner is told of a newer image wherever the NAS sends its alerts, and not only here.
+    @AccountOption("apps.alerts") private var alerts: Bool
+    /// The NAS has somewhere to send them. Nil until it has said.
+    @State private var canSend: Bool?
     @Environment(Router.self) private var router: Router?
 
     var body: some View {
@@ -38,6 +42,7 @@ struct NasAppsView: View {
                     }
                 }
                 Text(Self.footnote(a)).font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
+                news
             }
             .refreshable { await load() }
         }
@@ -65,6 +70,7 @@ struct NasAppsView: View {
             }
             self.asked = nil
         }
+        .task(id: alerts) { await askWhetherAlertsGo() }
     }
 
     /// The web app's choices for this page (Customize, Apps).
@@ -78,8 +84,14 @@ struct NasAppsView: View {
                 Section {
                     Toggle("Group by compose project", isOn: $groups)
                 }
+                Section("When a newer image is published") {
+                    Toggle("Send an alert", isOn: $alerts)
+                }
             }
             .menuActionDismissBehavior(.disabled)
+            Section {
+                Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("apps")) }
+            }
         } label: {
             Label("What this page shows", systemImage: "slider.horizontal.3")
         }
@@ -120,6 +132,25 @@ struct NasAppsView: View {
         (Upkeep.dayTime(Upkeep.moment(a.checked), inLine: true).map { "Read \($0). " } ?? "")
             + (Upkeep.day(Upkeep.moment(a.updatesChecked)).map { "Image updates checked \($0). " } ?? "")
             + "Refreshed every minute; newer images are looked up once a day. Images built on this NAS (like OneNAS's) aren't checked."
+    }
+
+    /// Whether an alert is sent about a newer image, and the way to what's missing for it.
+    private var news: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Self.news(alerts: alerts, canSend: canSend)).font(.footnote).foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("appsAlerts")
+            if alerts, canSend == false {
+                TextLink("Set up alerts", to: .setting("alerts"), small: true).accessibilityIdentifier("appsAlertsSetUp")
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    nonisolated static func news(alerts: Bool, canSend: Bool?) -> String {
+        guard alerts else { return "A newer image only shows here. To get an alert as well, turn it on in the menu at the top." }
+        return canSend == false ? "A newer image only shows here: alerts aren't set up yet."
+                                : "An alert is sent when a newer image is published."
     }
 
     // ---------------------------------------------------------------- one app's row
@@ -172,6 +203,17 @@ struct NasAppsView: View {
 
     private func load() async {
         await session.load($apps) { try await $0.appsInFull() }
+    }
+
+    /// Only of interest once there are alerts to send. Without an answer the page says nothing of it.
+    private func askWhetherAlertsGo() async {
+        guard alerts, let client = session.client else { return }
+        do {
+            let can = try await client.canSendAlerts()
+            if session.client === client { canSend = can }
+        } catch APIError.notSignedIn {
+            session.ended(for: client)
+        } catch {}
     }
 }
 

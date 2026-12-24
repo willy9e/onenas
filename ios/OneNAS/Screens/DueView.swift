@@ -12,11 +12,15 @@ struct DueView: View {
     // What's chosen at the top of the page is for this visit, as on the web
     @State private var daysChoice: Int?
     @State private var viewChoice: Showing?
+    /// A number of days that isn't among the choices is being asked for.
+    @State private var asksDays = false
+    /// Another period may be asked for before the last one's list is here.
+    @State private var round = Round()
     /// The calendar: a moment in the month it shows, and the day that was tapped. Kept by the page,
     /// so turning the iPhone or putting the calendar first leaves it where it was.
     @State private var month = Date.now
     @State private var picked: Date?
-    /// On the way to the calendar's private link, among the NAS's settings.
+    /// The way on from the page's menu.
     @Environment(Router.self) private var router: Router?
 
     static let ranges = [30, 60, 120, 365]
@@ -116,8 +120,10 @@ struct DueView: View {
     private var choices: some View {
         Flow(spacing: 10, lineSpacing: 10) {
             Upkeep.Choice(name: "Range", value: Binding(get: { period }, set: { daysChoice = $0 }),
-                          options: Set(Self.ranges + [period]).sorted().map { (value: $0, label: Self.range($0)) })
+                          options: Set(Self.ranges + [period]).sorted().map { (value: $0, label: Self.range($0)) },
+                          other: ("Other number of days…", { asksDays = true }))
                 .accessibilityIdentifier("dueRange")
+                .modifier(DaysAsked(isAsking: $asksDays) { daysChoice = $0 })
             Picker("Show as", selection: Binding(get: { showing }, set: { viewChoice = $0 })) {
                 ForEach(Showing.allCases) { Text($0.title).tag($0) }
             }
@@ -128,7 +134,7 @@ struct DueView: View {
     }
 
     nonisolated static func range(_ days: Int) -> String {
-        days == 365 ? "Next year" : "Next \(days) days"
+        days == 365 ? "Next year" : days == 1 ? "Next day" : "Next \(days.formatted()) days"
     }
 
     /// The page's other options, as the web has them behind its gear: what to leave out, and the
@@ -136,7 +142,7 @@ struct DueView: View {
     private var options: some View {
         Menu {
             if owner {
-                Button("Add to my calendar", systemImage: "calendar.badge.plus") { router?.push(.setting("connect")) }
+                Button("Add to my calendar", systemImage: "calendar.badge.plus") { router?.push(Pushed { DueCalendarView() }) }
             }
             Menu("Leave out", systemImage: "eye.slash") {
                 ForEach(DuePieces.sources, id: \.key) { source in
@@ -163,8 +169,18 @@ struct DueView: View {
     @ViewBuilder
     private func list(_ rows: [DueEntry], emptied: Bool) -> some View {
         if rows.isEmpty {
-            CardEmpty(icon: "calendar", text: emptied ? "Everything in this range is of a kind you leave out. Options, at the top, says which."
-                                                      : "Nothing in this range yet. Dates appear as the AI reads your documents.").card()
+            VStack(alignment: .leading, spacing: 8) {
+                CardEmpty(icon: "calendar", text: emptied ? "Everything in this range is of a kind you leave out. Options, at the top, says which."
+                                                          : "Nothing in this range yet. Dates appear as the AI reads your documents.")
+                // Documents from before there were key details are read again from there. It's the owner's page.
+                if owner, !emptied {
+                    Text("On the Status page you can queue older documents for key details.")
+                        .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    TextLink("Open Status", to: Page.status.route, small: true).accessibilityIdentifier("dueStatus")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
         } else {
             ForEach(Stretch.allCases) { stretch in
                 let group = rows.filter { Stretch.of(daysLeft: $0.left) == stretch }
@@ -241,16 +257,17 @@ struct DueView: View {
     // ---------------------------------------------------------------- loading
 
     /// Both at once, as the web app asks: the list for the period, and a year back to two years on
-    /// for the calendar, which can then go from month to month without asking again.
+    /// for the calendar, which can then go from month to month without asking again. Further on
+    /// when the list goes further: what it names is on the calendar too.
     private func load() async {
-        await session.load($due) { c in
+        await session.load($due, round: $round) { c in
             // The account's options say where the page starts. When the NAS never got to say them (it
             // wasn't answering as the app opened), they're asked for first. Not before this: in here
             // the NAS is known to answer, and one that's still quiet would hold the page up.
             if session.config == nil { await session.refreshConfig() }
             let days = period
             async let rows = c.dueEntries(days: days, past: DuePieces.past)
-            async let all = c.dueEntries(days: 730, past: 365)
+            async let all = c.dueEntries(days: max(730, days), past: 365)
             return try await Got(days: days, rows: rows, all: all)
         }
     }
@@ -261,6 +278,26 @@ struct DueView: View {
         // On its own, so it isn't called off with the pull
         Task { await session.refreshConfig() }
         await load()
+    }
+}
+
+/// Asks for a number of days to look ahead, for one that isn't among the choices.
+private struct DaysAsked: ViewModifier {
+    @Binding var isAsking: Bool
+    var choose: (Int) -> Void
+    @State private var typed = ""
+
+    func body(content: Content) -> some View {
+        let isDays = DuePieces.days(typed: typed) != nil
+        content
+            .alert("How many days ahead?", isPresented: $isAsking) {
+                TextField("Days", text: $typed).keyboardType(.numberPad)
+                Button("Cancel", role: .cancel) {}
+                Button("Show") { if let days = DuePieces.days(typed: typed) { choose(days) } }.disabled(!isDays)
+            } message: {
+                Text("Up to \(DuePieces.furthest.formatted()), for this visit. Options, at the top, has the number this page starts with.")
+            }
+            .onChange(of: isAsking) { _, asks in if asks { typed = "" } }
     }
 }
 

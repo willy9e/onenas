@@ -1,15 +1,25 @@
 import SwiftUI
 
 /// The front page, card for card the web app's Home: what's waiting in Review, what's coming up,
-/// how the NAS is doing and what's new. A phone adds its own: where you left off, your latest
-/// photos, and shortcuts to the sections that aren't tabs. Which cards show, their order and the
-/// greeting are chosen in Settings, Home.
+/// how the NAS is doing, what the add-ons have to say and what's new. A phone adds its own: where you
+/// left off, your latest photos, and shortcuts to the sections that aren't tabs. Which cards show,
+/// their order and the greeting are chosen in Settings, Home.
 struct HomeView: View {
     @Environment(Session.self) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var home: Loaded<Home> = .waiting
     @State private var adding: Adding?
     @State private var prefs = Prefs.shared
+    /// What each add-on last had to say. They're asked by themselves, beside the rest: one with a year of
+    /// receipts to add up keeps nobody waiting.
+    @State private var heard: [String: AddonCard] = [:]
+    /// Off-site copies and clean-ups are on hold.
+    @State private var hold: Changes.Hold?
+    @State private var carryingOn = false
+    /// Goes up when the add-ons and the hold are to be asked about again.
+    @State private var asks = 0
+    @State private var said: Said?
+    @State private var problem: String?
 
     struct Home {
         var due: [Due]
@@ -29,6 +39,7 @@ struct HomeView: View {
     /// How far ahead "Coming up" looks, and what it leaves out: the same choices as its own page's.
     @AccountOption("due.days") private var dueDays: Int
     @AccountOption("due.hidden_sources") private var leftOut: [String]
+    @AccountOption("addons.home_hidden") private var quietAddons: [String]
     /// The narrowest a shortcut may be: bigger type gets fewer across.
     @ScaledMetric(relativeTo: .subheadline) private var shortcutWidth: CGFloat = 150
     /// Room for the first letters of a file's name, whatever size the type is.
@@ -37,11 +48,12 @@ struct HomeView: View {
     private let gap: CGFloat = 14
 
     var body: some View {
-        LoadedView(state: home, retry: load) { home in
+        LoadedView(state: home, retry: loadAll) { home in
             let cards = prefs.shown.filter { has($0, home) }
             ScrollView {
                 VStack(alignment: .leading, spacing: gap) {
                     header.padding(.bottom, 6)
+                    if let hold { HoldNotice(hold: hold, busy: carryingOn, carryOn: carryOn) }
                     UpdatePieces.Out()
                     // As the web app lays it out: side by side once there's room (an iPhone on its
                     // side, a foldable's inner screen), with what's new running the full width.
@@ -64,7 +76,7 @@ struct HomeView: View {
             .refreshable {
                 // Who this is and what they chose first: which cards there are goes by it
                 await session.refreshConfig()
-                await load()
+                await loadAll()
             }
         }
         .background(Theme.bg.ignoresSafeArea())
@@ -94,7 +106,14 @@ struct HomeView: View {
             }
         }
         .addSheets($adding, folder: nil)
+        .said($said)
+        .problem($problem)
         .task(id: dueDays) { await load() }
+        .task(id: Beside(addons: addons, isOwners: me?.owner == true, asks: asks)) {
+            async let held: Void = askAboutHold()
+            await askAddons()
+            await held
+        }
     }
 
     // ---------------------------------------------------------------- the heading
@@ -127,7 +146,8 @@ struct HomeView: View {
 
     // ---------------------------------------------------------------- the cards
 
-    /// The web's cards say so when they're empty. The phone's own just step aside.
+    /// The web's cards say so when they're empty. The phone's own just step aside, and the add-ons' do in
+    /// both: they're the last case, under the web app's name for them.
     private func has(_ card: HomeCard, _ home: Home) -> Bool {
         switch card {
         case .review: Page.review.isOpen(to: me)
@@ -136,9 +156,22 @@ struct HomeView: View {
         case .photos: !photos(in: home).isEmpty
         case .shortcuts: !shortcuts.isEmpty
         case .recent: prefs.recent > 0
-        case .storage: home.sidebar != nil
+        case .storage where home.sidebar != nil: true
+        default: card == Self.addonsPlace && !addonCards.isEmpty
         }
     }
+
+    /// The place the add-ons' cards have among Home's: one, which holds all of them, so they're moved and
+    /// hidden together. Each by itself is left out in the account's options.
+    private static let addonsPlace = HomeCard(rawValue: "addons")
+
+    /// The add-ons to ask for a card. None while their place is hidden.
+    private var addons: [String] {
+        guard let place = Self.addonsPlace, !prefs.hidden.contains(place) else { return [] }
+        return AddonCard.wanted(on: session.config, hiding: quietAddons)
+    }
+
+    private var addonCards: [AddonCard] { addons.compactMap { heard[$0] } }
 
     /// The pages chosen as shortcuts, less the tabs and the ones that already have a card here.
     private var shortcuts: [Page] { prefs.chosen.filter { ShortcutsView.aside($0, prefs, session.config) == nil } }
@@ -152,10 +185,13 @@ struct HomeView: View {
         case .photos: photosCard(photos(in: home))
         case .shortcuts: shortcutsCard
         case .recent: recentCard(Array(home.recent.filter { !mode.leavesOut($0.sensitive) }.prefix(prefs.recent)))
-        case .storage:
+        case .storage where home.sidebar != nil:
             if let side = home.sidebar {
                 StorageCard(side: side, drives: home.drives, integrity: home.integrity, leads: Page.status.isOpen(to: me))
             }
+        default:
+            // Each is a card of its own, and takes its own column where there are several
+            ForEach(addonCards) { AddonHomeCard(card: $0, me: me) }
         }
     }
 
@@ -304,6 +340,75 @@ struct HomeView: View {
     }
 
     // ---------------------------------------------------------------- loading
+
+    /// The cards, and with them what stands beside them. That isn't waited for.
+    private func loadAll() async {
+        asks += 1
+        await load()
+    }
+
+    /// What decides which add-ons are asked, whether the hold is, and that both are asked again.
+    private struct Beside: Equatable {
+        var addons: [String]
+        var isOwners: Bool
+        var asks: Int
+    }
+
+    /// Asks the add-ons, all at once, and shows each one's card as it comes. One that doesn't answer keeps
+    /// the card it had.
+    private func askAddons() async {
+        let wanted = addons
+        guard !wanted.isEmpty, await session.isBack(), let client = session.client else { return }
+        await withTaskGroup(of: (id: String, answer: Result<AddonCard?, any Error>).self) { group in
+            for id in wanted {
+                group.addTask {
+                    do { return (id, .success(try await client.homeCard(of: id))) } catch { return (id, .failure(error)) }
+                }
+            }
+            for await one in group {
+                // Asked again since, or somebody else's by now
+                guard !Task.isCancelled, session.client === client else { return }
+                switch one.answer {
+                case .success(let card): heard[one.id] = card
+                case .failure(APIError.notSignedIn): session.ended(for: client)
+                case .failure: break
+                }
+            }
+        }
+    }
+
+    /// Asks whether off-site copies and clean-ups are on hold. The NAS tells only the owner to begin with.
+    private func askAboutHold() async {
+        guard me?.owner == true, await session.isBack(), let client = session.client else { return }
+        let mine = asks
+        do {
+            let now = try await client.holdOnChanges()
+            guard !Task.isCancelled, mine == asks, session.client === client else { return }
+            hold = now
+        } catch APIError.notSignedIn {
+            session.ended(for: client)
+        } catch {
+            // It isn't known to be over, so what's said about it stays
+        }
+    }
+
+    private func carryOn() {
+        carryingOn = true
+        Task {
+            var isOff = false
+            problem = await session.attempt {
+                try await $0.holdChanges(false)
+                isOff = true
+            }
+            if isOff {
+                hold = nil
+                said = Said("Carrying on")
+            }
+            carryingOn = false
+            // Also after a no: it may have been taken off hold somewhere else
+            asks += 1
+        }
+    }
 
     /// As the web app loads its Home: the cards ask separately, and one that gets no answer shows
     /// its empty state. Only the newest files have to come back, which every account may ask for:

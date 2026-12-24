@@ -171,4 +171,7 @@ extension OneNASClient {
         let reply: DueLeads = try await ask("/api/prefs", method: "PUT", ["due.leads": .o(leads.mapValues(J.i))])
         return reply.leads
     }
+
+    /// Puts a new key in the calendar's private link. Whatever asks at the old link gets nothing from then on.
+    func renewCalendarLink() async throws { try await act("/api/connections/rotate", ["which": .s("calendar")]) }
 }

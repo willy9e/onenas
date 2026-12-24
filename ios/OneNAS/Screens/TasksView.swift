@@ -62,11 +62,18 @@ struct TasksView: View {
     private func notices(_ t: Tasks) -> some View {
         if !t.workerOk {
             Upkeep.Notice(icon: "exclamationmark.triangle",
-                          text: "The background worker hasn't reported in for a while. It may be restarting; if this stays, look at Apps on the NAS in Status.",
-                          warn: true)
+                          text: "The background worker hasn't reported in for a while. It may be restarting; if this stays, check it on Apps.",
+                          warn: true) {
+                TextLink("Open Apps", to: Page.apps.route, small: true).accessibilityIdentifier("tasksApps")
+            }
         }
         if !t.aiOk {
-            Upkeep.Notice(icon: "sparkles", text: "The AI isn't answering, so reading new files is waiting. Everything else carries on.")
+            Upkeep.Notice(icon: "sparkles", text: "The AI isn't answering, so reading new files is waiting. Everything else carries on.") {
+                // Its page is the AI add-on's
+                if session.config?.has(addon: "ai") == true {
+                    TextLink("Open AI", to: .web(route: "ai", title: "AI"), small: true).accessibilityIdentifier("tasksAI")
+                }
+            }
         }
     }
 

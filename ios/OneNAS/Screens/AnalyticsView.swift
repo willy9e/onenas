@@ -64,6 +64,9 @@ struct AnalyticsView: View {
                 }
             }
             .menuActionDismissBehavior(.disabled)
+            Section {
+                Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("analytics")) }
+            }
         } label: {
             Label("What this page shows", systemImage: "slider.horizontal.3")
         }
@@ -217,7 +220,14 @@ struct AnalyticsView: View {
         let found = a.volume?.backups
         return Upkeep.Figures {
             Upkeep.Figure(label: "Indexed files", value: a.index.totals.count.formatted(), note: Words.size(a.index.totals.size) ?? "")
-            Upkeep.Figure(label: "Duplicates", value: Words.size(copies?.size ?? 0) ?? "", note: Upkeep.count(copies?.count ?? 0, "extra copy", "extra copies"))
+            let extra = copies?.count ?? 0
+            let duplicates = Upkeep.Figure(label: "Duplicates", value: Words.size(copies?.size ?? 0) ?? "", note: Upkeep.count(extra, "extra copy", "extra copies"),
+                                           leads: extra > 0)
+            if extra > 0 {
+                NavigationLink(value: Page.dupes.route) { duplicates }.buttonStyle(.plain).accessibilityIdentifier("analyticsDuplicates")
+            } else {
+                duplicates
+            }
             Upkeep.Figure(label: "Recycle bin", value: Words.size(a.volume?.recycle?.whole) ?? "–", note: "deleted, not yet emptied")
             Upkeep.Figure(label: "Backups", value: found.map { $0.count.formatted() } ?? "–",
                           note: found?.isEmpty == false ? Words.size(found?.reduce(0) { $0 + ($1.bytes?.whole ?? 0) }) ?? "" : "none found")

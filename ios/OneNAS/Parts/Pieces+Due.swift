@@ -29,6 +29,12 @@ enum DuePieces {
     /// How far back the list goes: two months, as the web app's does.
     static let past = 60
 
+    /// The most days ahead the list can go: the NAS looks no further.
+    static let furthest = 3650
+
+    /// The number of days that was typed, or nil when it's none to look ahead by, or not yet.
+    static func days(typed: String) -> Int? { UnsavedSettings.number(typed, in: 1...furthest) }
+
     /// The part of the calendar's entries that a list for `days` would hold.
     static func listed(_ rows: [DueEntry], days: Int, now: Date = .now, calendar: Calendar = .current) -> [DueEntry] {
         rows.filter { (-past...max(0, days)).contains(Words.daysUntil($0.expires, from: now, calendar: calendar)) }
@@ -150,6 +156,23 @@ enum DuePieces {
         case .soon: (Tone.soon.ink, Tone.soon.back)
         case .quiet: (Theme.shared.accent, Theme.shared.soft)
         }
+    }
+
+    // ---------------------------------------------------------------- the calendar's link
+
+    /// Google Calendar's page for adding a calendar by its link, as the web app opens it.
+    static func google(_ link: String?) -> URL? {
+        // All of the link is one value among Google's own, so nothing in it may read as part of the address
+        let plain = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+        guard let link = SettingsForm.subscription(link)?.absoluteString.addingPercentEncoding(withAllowedCharacters: plain) else { return nil }
+        return URL(string: "https://calendar.google.com/calendar/r?cid=" + link)
+    }
+
+    /// Whether only the home network, or a private one like Tailscale, gets to the link: nothing
+    /// that fetches the calendar from the internet does.
+    static func isPrivate(_ link: String?) -> Bool {
+        guard let host = link.flatMap({ URLComponents(string: $0) })?.host?.lowercased() else { return false }
+        return Session.isPrivate(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
     }
 
     // ---------------------------------------------------------------- reminder times

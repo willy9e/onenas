@@ -380,7 +380,8 @@ private struct KeepsCurrent: ViewModifier {
 
     func body(content: Content) -> some View {
         let isSeen = scenePhase == .active
-        content.task(id: waiting && isSeen) {
+        // How often is part of it: one that's chosen while the page is up holds from then on
+        content.task(id: waiting && isSeen ? seconds : 0) {
             guard waiting, isSeen else {
                 wasLeft = waiting
                 return
@@ -409,6 +410,8 @@ extension Upkeep {
         var warns = false
         /// The tile leads somewhere, and its note says where: the note is drawn in the accent.
         var leads = false
+        /// Where the tile leads, on a line of its own, when the note has something else to say.
+        var way = ""
 
         var body: some View {
             let alone = typeSize.isAccessibilitySize
@@ -419,6 +422,9 @@ extension Upkeep {
                 if !note.isEmpty {
                     Text(note).font(.footnote).foregroundStyle(leads ? Theme.shared.accent : Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if !way.isEmpty {
+                    Text(way).font(.footnote).foregroundStyle(Theme.shared.accent).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -500,6 +506,8 @@ extension Upkeep {
         @Binding var value: Value
         var options: [(value: Value, label: String)]
         var bare = false
+        /// Last in the menu: the way to something that isn't among the options ("Other number of days…").
+        var other: (label: String, ask: () -> Void)?
 
         var body: some View {
             let chosen = options.first { $0.value == value }?.label ?? name
@@ -507,6 +515,7 @@ extension Upkeep {
                 Picker(name, selection: $value) {
                     ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
                 }
+                if let other { Section { Button(other.label, action: other.ask) } }
             } label: {
                 if bare {
                     HStack(spacing: 4) {
