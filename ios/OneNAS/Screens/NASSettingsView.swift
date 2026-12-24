@@ -182,7 +182,7 @@ struct SettingGroup: Identifiable {
                      note: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
                      parts: [.backups, .offsite, .offfiles, .safety],
                      web: [WebOnly(title: "Move to a new NAS", icon: "shippingbox", detail: "Take everything OneNAS knows to new hardware, or put a backup back.", page: "settings/move"),
-                           WebOnly(title: "Settings file", icon: "doc.badge.gearshape", detail: "One file with your settings, filing rules, saved searches and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS.", page: "settings/cfgfile")]),
+                           WebOnly(title: "Settings file", icon: "doc.badge.gearshape", detail: "One file with your settings, filing rules, saved searches and playlists: to keep somewhere safe, or to load into a new or rebuilt OneNAS.", page: "settings/cfgfile")]),
     ]
 }
 

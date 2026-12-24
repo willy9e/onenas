@@ -290,6 +290,9 @@ extension View {
                 case .web("settings/ai", _): SmartFeaturesView()
                 case .web("settings/drives", _): IndexedVolumesView()
                 case .web("settings/cloud", _): CloudDrivesView()
+                case .web("settings/offsite", _): OffsiteBackupView()
+                case .web("settings/offfiles", _): OffsiteFilesView()
+                case .web("settings/cfgfile", _): SettingsFileView()
                 case .web(let route, let title): WebPageView(route: route, title: title)
                 }
             }
