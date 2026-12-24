@@ -300,11 +300,23 @@ def _update_freq(v):
     return "off" if v in ("false", "0", "no", "never") else "daily"
 
 
+HOME_NAMES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
+
+
 def _url(v):
-    return str(v or "").strip().rstrip("/")
+    """The address of another computer. Typed without http://, as people do ("192.168.1.20:11434", "nas-ai"), it gets
+    it: nothing can be asked at an address that has none. A name out on the internet (api.openai.com/v1, say) gets
+    https://, so that a key for it isn't open to read on its way there."""
+    v = str(v or "").strip().rstrip("/")
+    if not v or "://" in v or v.lower().startswith(("http:", "https:", "/")):         # a slip like http:/nas isn't guessed at
+        return v
+    host = v.split("/")[0].lower()
+    far = re.search(r"(\.[a-z][a-z0-9-]+|:443)$", host) and not host.endswith(HOME_NAMES)      # not a number, a name at home, or a port of its own
+    return ("https://" if far else "http://") + v
 
 
 UPDATE_CHECK = _update_freq(UPDATE_CHECK)
+OLLAMA_URL, IMMICH_URL, IMMICH_PUBLIC_URL, ONENAS_URL, TRANSCRIBE_URL = map(_url, (OLLAMA_URL, IMMICH_URL, IMMICH_PUBLIC_URL, ONENAS_URL, TRANSCRIBE_URL))
 
 def _bad():
     raise ValueError("not allowed")

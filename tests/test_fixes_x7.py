@@ -237,3 +237,60 @@ def test_ask_ends_its_reply_when_it_finds_nothing_too(cl):
     assert _ask(cl, "Where are the zebras?") == [{"sources": []}, {"t": "I couldn't find any indexed files about that yet."}, {"done": True}]
     lines = _ask(cl, "Where are the zebras?", folder="Bills")
     assert lines[1:] == [{"t": "I couldn't find any indexed files about that in Bills yet."}, {"done": True}]
+
+
+# ---------------------------------------------------------------- addresses of other computers
+@pytest.mark.parametrize("typed, kept", [
+    ("192.168.1.20:11434", "http://192.168.1.20:11434"), (" nas-ai ", "http://nas-ai"), ("localhost:11434/", "http://localhost:11434"),
+    ("192.168.1.20", "http://192.168.1.20"), ("[fd00::20]:11434", "http://[fd00::20]:11434"), ("mac.local", "http://mac.local"),
+    ("Mac.lan/v1/", "http://Mac.lan/v1"), ("nas.home.arpa", "http://nas.home.arpa"), ("ai.example.com:11434", "http://ai.example.com:11434"),
+    # out on the internet: a key goes there too, and shouldn't be open to read on the way
+    ("api.openai.com/v1", "https://api.openai.com/v1"), ("photos.example.com", "https://photos.example.com"), ("ai.example.com:443/v1", "https://ai.example.com:443/v1"),
+    # typed whole, or nothing: as it is. A slip or half an address too: that's for the page to say
+    ("http://photos.example.com/", "http://photos.example.com"), ("HTTPS://nas:8443", "HTTPS://nas:8443"), ("ftp://nas", "ftp://nas"),
+    ("http:/192.168.1.20", "http:/192.168.1.20"), ("/v1", "/v1"), ("", ""), ("  ", ""), (None, "")])
+def test_what_an_address_is_kept_as(typed, kept):
+    from onenas import config
+    assert config._url(typed) == kept
+
+
+def test_an_address_typed_without_http_works(cl, monkeypatch):
+    """It was saved as it was typed, by the AI page and by Settings (the iPhone app's too), and nothing asked there had an answer."""
+    from onenas import config, db, setup, targets
+    ai, photos = config.OLLAMA_URL, config.IMMICH_URL
+    for attr in ("OLLAMA_URL", "IMMICH_URL", "IMMICH_PUBLIC_URL", "TRANSCRIBE_URL", "ONENAS_URL"):       # as they were, for the tests after this one
+        monkeypatch.setattr(config, attr, getattr(config, attr))
+    bare = ai.removeprefix("http://")
+    assert _ok(cl.post("/api/ai/test", json={"url": bare}))["ok"] is True
+    assert _ok(cl.put("/api/ai", json={"ollama_url": bare}))["values"]["ollama_url"] == ai == config.OLLAMA_URL
+    assert _ok(cl.put("/api/ai", json={"ollama_url": ""}))["values"]["ollama_url"] == ""
+    # Settings, which the iPhone app uses for the AI's address as well
+    v = _ok(cl.put("/api/settings", json={"ollama_url": bare, "immich_url": photos.removeprefix("http://"), "immich_public_url": "photos.example.com",
+                                          "onenas_url": "nas.local:8484", "transcribe_url": "192.168.1.20:8000/v1"}))["values"]
+    assert (v["ollama_url"], v["immich_url"], v["immich_public_url"], v["onenas_url"], v["transcribe_url"]) == (
+        ai, photos, "https://photos.example.com", "http://nas.local:8484", "http://192.168.1.20:8000/v1")
+    assert cl.get("/api/ai").json()["values"]["ollama_url"] == ai
+    # one saved before this
+    with db.connect() as c:
+        c.execute("""UPDATE settings SET value = '"10.0.0.5:11434"' WHERE key = 'ollama_url'""")
+        setup._reload(c)
+    assert config.OLLAMA_URL == "http://10.0.0.5:11434"
+    # the addresses OneNAS never asks are known without http:// too
+    monkeypatch.setattr(targets.socket, "getaddrinfo", lambda host, *a: [(0, 0, 0, "", (host, 0))])
+    for no in ("169.254.169.254:80", "169.254.169.254/latest"):
+        r = cl.put("/api/ai", json={"ollama_url": no})
+        assert r.status_code == 400 and r.json()["detail"] == "That address isn't allowed", no
+        for url, body in (("/api/ai/test", {"url": no}), ("/api/ai/test-embed", {"url": no}), ("/api/setup/test", {"service": "immich", "url": no, "token": "k"}), ("/api/transcribe/test", {"url": no})):
+            assert _ok(cl.post(url, json=body)) == {"ok": False, "message": "That address isn't allowed"}, (url, no)
+    assert config.OLLAMA_URL == "http://10.0.0.5:11434"
+
+
+def test_an_address_in_env_gets_its_http_too():
+    import subprocess
+    import sys
+    from onenas import config
+    env = {**os.environ, "OLLAMA_URL": "192.168.1.20:11434/", "IMMICH_URL": "192.168.1.30:2283", "ONENAS_URL": "nas.local:8484", "TRANSCRIBE_URL": "api.openai.com/v1"}
+    env.pop("IMMICH_PUBLIC_URL", None)
+    said = subprocess.run([sys.executable, "-c", "from onenas import config as c; print(c.OLLAMA_URL, c.IMMICH_URL, c.IMMICH_PUBLIC_URL, c.ONENAS_URL, c.TRANSCRIBE_URL)"],
+                          env=env, cwd=os.path.dirname(os.path.dirname(config.__file__)), capture_output=True, text=True, check=True).stdout.split()
+    assert said == ["http://192.168.1.20:11434", "http://192.168.1.30:2283", "http://192.168.1.30:2283", "http://nas.local:8484", "https://api.openai.com/v1"]
