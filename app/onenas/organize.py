@@ -164,6 +164,9 @@ def _move(src_rel, dst_rel):
     return os.path.relpath(dst, root)
 
 
+# What a disk answers when something can't be moved in one step: the new place is on another drive, or this one can't
+# do it at all. After any other no (it's full, it doesn't take that name, no rights) a copy wouldn't get further.
+COPY_INSTEAD = (errno.EXDEV, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL)
 # What a disk answers when it doesn't let a file go: it can only be read, it isn't ours to delete from, or the
 # file is in use. After any other error (a network drive that stopped answering) it may be gone all the same.
 REFUSED = (errno.EROFS, errno.EACCES, errno.EPERM, errno.EBUSY, errno.ETXTBSY)
@@ -179,8 +182,8 @@ def _carry(src, dst):
     try:
         os.rename(src, dst)
         return
-    except OSError as e:                        # another drive
-        if e.errno == errno.ENAMETOOLONG:       # a copy can't have that name either
+    except OSError as e:
+        if e.errno not in COPY_INSTEAD:
             raise
     folder = os.path.isdir(src) and not os.path.islink(src)
     if folder and (os.path.realpath(dst) + os.sep).startswith(os.path.realpath(src) + os.sep):

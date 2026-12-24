@@ -273,15 +273,17 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
     assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
     assert _names("S2a/Other") == ["Box", "Box/Sub", *(f"Box/{n}" for n in inside)] and _names("S2a/Here") == []
     assert [cl.get(f"/api/items/{i}").json()["path"] for i in ids] == [f"S2a/Other/Box/{n}" for n in inside]
-    # a name that disk doesn't take isn't tried with a copy, which would need the same one
-    with monkeypatch.context() as m:
-        m.setattr(os, "rename", lambda src, dst, **kw: (_ for _ in ()).throw(OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), src)))
-        try:
-            organize._carry(f"{_root()}/S2a/Other/Box/a.txt", f"{_root()}/S2a/Here/b.txt")
-            assert False, "the disk said no, so this must say so"
-        except OSError as e:
-            assert e.errno == errno.ENAMETOOLONG
-    assert _names("S2a/Here") == [] and "Box/a.txt" in _names("S2a/Other")
+    # What the disk itself refuses isn't tried with a copy, which wouldn't get further: a name it doesn't take, a full
+    # disk, one that can only be read, no rights. A drive that can't move things in one step at all does get a copy.
+    for code, copied in ((errno.ENAMETOOLONG, False), (errno.ENOSPC, False), (errno.EROFS, False), (errno.EACCES, False), (errno.ENOSYS, True)):
+        with monkeypatch.context() as m:
+            m.setattr(os, "rename", lambda src, dst, **kw: (_ for _ in ()).throw(OSError(code, os.strerror(code), src)))
+            try:
+                organize._carry(f"{_root()}/S2a/Other/Box/a.txt", f"{_root()}/S2a/Here/a.txt")
+                assert copied, "the disk said no, so this must say so"
+            except OSError as e:
+                assert e.errno == code and not copied
+        assert _names("S2a/Here") == ["a.txt"] * copied and ("Box/a.txt" in _names("S2a/Other")) == (not copied)
     # a folder that has the other drive inside it isn't copied into itself, over and over
     try:
         organize._carry(f"{_root()}/S2a", f"{_root()}/S2a/Other/S2a")
