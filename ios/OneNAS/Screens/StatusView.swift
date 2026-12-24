@@ -7,16 +7,16 @@ import SwiftUI
 struct StatusView: View {
     @Environment(Session.self) private var session
     @State private var status: Loaded<Status> = .waiting
+    @State private var round = Round()
     @State private var problem: String?
-    @State private var checking: Set<String> = []
-    /// Every check is being run, one after another: the card counts along.
-    @State private var sweep = false
-    /// That run was told to stop after the check it's on.
-    @State private var stopping = false
-    /// What was just asked for that takes the NAS a while ("backup", "drives"), in the web app's words.
-    @State private var said: [String: String] = [:]
-    /// When to read everything again after such a thing.
-    @State private var nudge: Nudge?
+    /// What's on its way to the NAS ("backup", "updates"): its button waits until that has answered.
+    @State private var asking: Set<String> = []
+    /// What the NAS was just asked for that takes it a while ("backup", "drives"): the web app's
+    /// words for it, which stand on its card until there's something to see, and when that is.
+    @State private var said: [String: (words: String, due: Date)] = [:]
+    /// Goes up with each of those: the wait for the one that's due first starts over.
+    @State private var asks = 0
+    @State private var allIssues = false
     @State private var allChecks = false
     @State private var allKinds = false
     @State private var allApps = false
@@ -31,20 +31,20 @@ struct StatusView: View {
         var apps: NasApps?
         var checks: SelfCheck?
         var updates: Updates?
+        /// The parts that couldn't be read this time: what the page shows of them is from before.
+        var unread: [String] = []
     }
 
-    /// A second look at everything, some seconds after asking for something slow.
-    private struct Nudge: Equatable {
-        var at: Date
-        var seconds: Double
-    }
+    /// The system check as it runs, for this sign-in.
+    private var run: Upkeep.Checkup.Run { Upkeep.Checkup.shared.run(of: session.client) }
 
     var body: some View {
         LoadedView(state: status, retry: load) { s in
             Upkeep.Scroll {
+                if let words = Self.unread(s.unread) { quiet(words).padding(.horizontal, 4) }
                 if let disk = s.side?.disk, disk.total > 0 { storage(disk) }
                 if let stats = s.stats { figures(stats) }
-                if let words = said["scan"] { quiet(words).padding(.horizontal, 4) }
+                if let one = said["scan"] { quiet(one.words).padding(.horizontal, 4) }
                 // A card to each thing, side by side on a wide screen as Home's are
                 CardColumns(spacing: 14) {
                     if let immich = s.stats?.immich {
@@ -73,20 +73,19 @@ struct StatusView: View {
                 Button("Scan now") {
                     slow("scan", "Scan queued; the worker picks it up within a minute.", after: 30) { try await $0.scanNow() }
                 }
-                .disabled(said["scan"] != nil)
+                .disabled(asking.contains("scan") || said["scan"] != nil)
                 .accessibilityIdentifier("statusScan")
             }
         }
         .problem($problem)
-        .task { await load() }
-        .task(id: nudge) {
-            guard let nudge else { return }
-            try? await Task.sleep(for: .seconds(nudge.seconds))
-            guard !Task.isCancelled else { return }
-            said = [:]
-            await load()
-            self.nudge = nil
+        // The check goes on without this page, so it may have something to say from before it opened
+        .onChange(of: run.trouble, initial: true) {
+            guard let words = run.trouble else { return }
+            problem = words
+            Upkeep.Checkup.shared.wasHeard()
         }
+        .task { await load() }
+        .task(id: asks) { await lookAgain() }
     }
 
     // ---------------------------------------------------------------- at a glance
@@ -189,8 +188,9 @@ struct StatusView: View {
                     quiet("Each file is re-read every \(g.days) days, slowly, and compared with how it was when OneNAS first read it. A file that changed while its size and date didn't was damaged, not edited.")
                 } else {
                     Upkeep.Lines(leading: true) {
-                        ForEach(g.issues) { issue in damaged(issue) }
+                        ForEach(allIssues ? g.issues : Array(g.issues.prefix(8))) { issue in damaged(issue) }
                     }
+                    if g.issues.count > 8 { Upkeep.More(total: g.issues.count, open: $allIssues) }
                     quiet("A file that changed while its size and date didn't was damaged, not edited. More than one or two of these, or new ones every month, usually means a disk or memory is failing: check Drives on this page, and the NAS's own disk health.")
                 }
             } else {
@@ -220,7 +220,7 @@ struct StatusView: View {
             quiet([issue.foundAt.flatMap { Words.day($0) }.map { "Found \($0)" }, Words.size(issue.size),
                    issue.hasGoodCopy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"]
                 .compactMap { $0 }.joined(separator: " · "))
-            Upkeep.Flow(spacing: 18) {
+            Filing.Buttons {
                 if issue.hasGoodCopy {
                     AskingButton("Put back the good copy", question: "Put back the good copy OneNAS kept? The damaged file is replaced.",
                                  yes: "Put back the good copy") { change { try await $0.restoreGoodCopy(issue.id) } }
@@ -230,9 +230,6 @@ struct StatusView: View {
                              yes: "It's fine") { change { try await $0.acceptChange(issue.id) } }
                     .accessibilityHint("You changed it with something that kept its date")
             }
-            .font(.subheadline)
-            .buttonStyle(.borderless)
-            .tint(Theme.shared.accent)
         }
     }
 
@@ -285,14 +282,14 @@ struct StatusView: View {
                 }
                 if let note = d.note, !note.isEmpty { quiet(note) }
             }
-            if let words = said["drives"] {
-                quiet(words)
+            if let one = said["drives"] {
+                quiet(one.words)
             } else if d.online {
                 Button("Check now") {
                     slow("drives", "Reading the drives. This takes up to a minute.", after: 45) { try await $0.act("/api/drives/check") }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .disabled(asking.contains("drives"))
             }
             quiet((Upkeep.dayTime(Upkeep.moment(d.checked), inLine: true).map { "Checked \($0). " } ?? "")
                   + "Read once an hour. A drive that needs attention or is failing sends an alert if “Disk” alerts are on.")
@@ -354,8 +351,8 @@ struct StatusView: View {
                 quiet("No backups yet.")
             }
             if b.online {
-                if let words = said["backup"] {
-                    quiet(words)
+                if let one = said["backup"] {
+                    quiet(one.words)
                 } else {
                     Upkeep.Flow {
                         Button("Back up now") {
@@ -368,7 +365,7 @@ struct StatusView: View {
                         }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .disabled(asking.contains("backup"))
                 }
             }
             quiet(Self.backupRule(b))
@@ -465,10 +462,19 @@ struct StatusView: View {
     }
 
     /// Where to go about a check that isn't well, or isn't set up. None for what's on this page.
-    static func way(from check: CheckRow) -> Route? {
-        guard let state = check.state, state != "ok", let link = check.link,
-              let to = Route.link(link, title: check.name), to != Page.status.route else { return nil }
-        return to
+    nonisolated static func way(from check: CheckRow) -> Route? {
+        guard let state = check.state, state != "ok", let link = check.link else { return nil }
+        switch link {
+        // Where this app's own page of that name hasn't got what the check says to do
+        case "#/settings/updates": return .web(route: "settings/updates", title: "Updates")
+        case "#/photos": return .web(route: "settings/ai", title: "Smart features")
+        case "#/settings/drives": return Page.pools.route
+        // Back up now and Test a restore now are on this page, on the card for the backups
+        case "#/settings/backups": return nil
+        default:
+            guard let to = Route.link(link, title: check.name), to != Page.status.route else { return nil }
+            return to
+        }
     }
 
     /// The web app's word for how a check came out.
@@ -499,11 +505,21 @@ struct StatusView: View {
         return (title, "\(n("ok")) working" + (off > 0 ? ", \(off) not set up" : "") + (last.map { " · last checked \($0)" } ?? ""))
     }
 
+    /// The checks as the NAS listed them, each as this run found it. The list may be the newer of
+    /// the two: the check was made again since, from here or in a browser.
+    nonisolated static func latest(_ listed: [CheckRow], found: [String: CheckRow]) -> [CheckRow] {
+        listed.map { row in
+            guard let new = found[row.key], (new.at ?? "") >= (row.at ?? "") else { return row }
+            return new
+        }
+    }
+
     private func checks(_ c: SelfCheck) -> some View {
-        let head = Self.summary(c.checks, running: sweep ? checking.first : nil, stopping: stopping)
+        let run = run, all = Self.latest(c.checks, found: run.found)
+        let head = Self.summary(all, running: run.isRound ? run.at : nil, stopping: run.stopping)
         // What needs a look is always out; the ones that work are a tap away
-        let shown = allChecks ? c.checks : c.checks.filter { $0.state == "fail" || $0.state == "warn" || checking.contains($0.key) }
-        return TitledCard(title: "System check", warn: c.checks.contains { $0.state == "fail" }) {
+        let shown = allChecks ? all : all.filter { $0.state == "fail" || $0.state == "warn" || $0.key == run.at }
+        return TitledCard(title: "System check", warn: all.contains { $0.state == "fail" }) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(head.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                 quiet(head.note)
@@ -515,24 +531,23 @@ struct StatusView: View {
                 }
             }
             Upkeep.Flow(spacing: 16) {
-                if sweep {
-                    Button("Stop") { stopping = true }
+                if run.isRound {
+                    Button("Stop") { Upkeep.Checkup.shared.stopSoon() }
                         .buttonStyle(.bordered)
-                        .disabled(stopping)
+                        .disabled(run.stopping)
                 } else {
-                    Button("Check everything") { Task { await runChecks(c.checks) } }
+                    Button("Check everything") { Upkeep.Checkup.shared.start(c.checks, in: session) }
                         .buttonStyle(.bordered)
-                        .disabled(!checking.isEmpty)
+                        .disabled(run.at != nil)
                         .accessibilityIdentifier("statusCheckEverything")
                 }
                 Upkeep.More(total: c.checks.count, open: $allChecks)
             }
-            .controlSize(.small)
         }
     }
 
     private func checkRow(_ check: CheckRow) -> some View {
-        let busy = checking.contains(check.key)
+        let busy = run.at == check.key
         return HStack(alignment: .top, spacing: 10) {
             if busy {
                 ProgressView().iconColumn(24)
@@ -549,12 +564,11 @@ struct StatusView: View {
                                             : [check.name, verdict, check.said, check.fix.isEmpty ? "" : "\(lead) \(check.fix)"]
                                                 .filter { !$0.isEmpty }.joined(separator: ", "))
                     Spacer(minLength: 6)
-                    Button(check.state == nil ? "Check" : "Again") { Task { await runChecks([check]) } }
-                        .font(.footnote.weight(.medium))
-                        .buttonStyle(.borderless)
-                        .tint(Theme.shared.accent)
-                        .disabled(!checking.isEmpty)
-                        .accessibilityLabel("\(check.state == nil ? "Check" : "Check again"): \(check.name)")
+                    Insight.TextButton(check.state == nil ? "Check" : "Again", font: .footnote.weight(.medium)) {
+                        Upkeep.Checkup.shared.start([check], in: session)
+                    }
+                    .disabled(run.at != nil)
+                    .accessibilityLabel("\(check.state == nil ? "Check" : "Check again"): \(check.name)")
                 }
                 Group {
                     quiet(verdict)
@@ -570,38 +584,6 @@ struct StatusView: View {
                 }
             }
         }
-    }
-
-    /// Tries each part for real, one after another, as the web app does. A check that couldn't be
-    /// asked for at all is one that doesn't work.
-    private func runChecks(_ checks: [CheckRow]) async {
-        guard let c = session.client else { return }
-        stopping = false
-        sweep = checks.count > 1
-        for check in checks {
-            if stopping { break }
-            checking.insert(check.key)
-            var row = check
-            do {
-                row = try await c.runCheck(check.key)
-            } catch APIError.notSignedIn {
-                checking.remove(check.key)
-                session.ended()
-                break
-            } catch {
-                row.state = "fail"
-                row.said = "The check couldn't finish: \(error.localizedDescription)"
-                row.fix = ""
-                row.link = nil
-            }
-            if var now = status.value, let i = now.checks?.checks.firstIndex(where: { $0.key == row.key }) {
-                now.checks?.checks[i] = row
-                status = .here(now)
-            }
-            checking.remove(check.key)
-        }
-        sweep = false
-        stopping = false
     }
 
     // ---------------------------------------------------------------- the apps, and OneNAS
@@ -685,9 +667,9 @@ struct StatusView: View {
                     quiet(Upkeep.dayTime(Upkeep.moment(u.checked), inLine: true).map { "Checked \($0)" } ?? "Not checked yet")
                     if !u.error.isEmpty { trouble(u.error) }
                 }
-                Button("Check for updates") { change { try await $0.checkForUpdates() } }
+                Button(asking.contains("updates") ? "Checking…" : "Check for updates") { lookForUpdates() }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .disabled(asking.contains("updates"))
             }
         }
     }
@@ -697,14 +679,29 @@ struct StatusView: View {
     /// Asks for something the NAS takes a while over. The web app says so in a toast and looks
     /// again later; here the words stand on the card until that second look.
     private func slow(_ key: String, _ words: String, after seconds: Double, _ work: @escaping (OneNASClient) async throws -> Void) {
+        asking.insert(key)
         Task {
             let failed = await session.attempt(work)
             problem = failed
+            asking.remove(key)
             if failed == nil {
-                said[key] = words
-                nudge = Nudge(at: .now, seconds: seconds)
+                said[key] = (words, .now.addingTimeInterval(seconds))
+                asks += 1
             }
             await load()
+        }
+    }
+
+    /// The second look at what was asked for, each thing in its own time: everything is read again,
+    /// and its words make way for what there is to see.
+    private func lookAgain() async {
+        while let (key, one) = said.min(by: { $0.value.due < $1.value.due }) {
+            try? await Task.sleep(for: .seconds(max(0, one.due.timeIntervalSinceNow)))
+            if Task.isCancelled { return }
+            await load()
+            // Called off half way: the look that takes its place finds this one due
+            if Task.isCancelled { return }
+            said[key] = nil
         }
     }
 
@@ -715,19 +712,61 @@ struct StatusView: View {
         }
     }
 
-    private func load() async {
-        await session.load($status) { c in
-            async let side = try? c.sidebar()
-            async let stats = try? c.stats()
-            async let backups = try? c.backups()
-            async let drives = try? c.drives()
-            async let integrity = try? c.integrity()
-            async let apps = try? c.nasApps()
-            async let checks = try? c.selfCheck()
-            async let updates = try? c.updates()
-            let s = await Status(side: side, stats: stats, backups: backups, drives: drives, integrity: integrity, apps: apps, checks: checks, updates: updates)
-            if s.side == nil && s.stats == nil { _ = try await c.sidebar() }      // say why, when nothing came back
-            return s
+    /// Has the NAS ask GitHub for a new version, which can take it a minute.
+    private func lookForUpdates() {
+        asking.insert("updates")
+        Task {
+            problem = await session.attempt { try await $0.checkForUpdates() }
+            await load()
+            asking.remove("updates")
         }
+    }
+
+    /// The line that names what couldn't be read. Nil when everything was.
+    nonisolated static func unread(_ parts: [String]) -> String? {
+        parts.isEmpty ? nil : "Couldn't be read just now: \(parts.joined(separator: ", ")). Pull down to try again."
+    }
+
+    private func load() async {
+        await session.load($status, round: $round) { c in
+            async let side = Self.answer { try await c.sidebar() }
+            async let stats = Self.answer { try await c.stats() }
+            async let backups = Self.answer { try await c.backups() }
+            async let drives = Self.answer { try await c.drives() }
+            async let integrity = Self.answer { try await c.integrity() }
+            async let apps = Self.answer { try await c.nasApps() }
+            async let checks = Self.answer { try await c.selfCheck() }
+            async let updates = Self.answer { try await c.updates() }
+            // With neither of these there's no page to speak of
+            if case .failure(let why) = await side, case .failure = await stats { throw why }
+            let was = status.value
+            var now = Status()
+            func put<Part>(_ answer: Result<Part, any Error>, at part: WritableKeyPath<Status, Part?>, _ name: String) throws {
+                switch answer {
+                case .success(let new): now[keyPath: part] = new
+                case .failure(APIError.notSignedIn): throw APIError.notSignedIn
+                // Not on this NAS, or not for this account
+                case .failure(APIError.notFound), .failure(APIError.notAllowed): break
+                case .failure:
+                    // A card doesn't go for that, least of all one with a warning on it
+                    now[keyPath: part] = was?[keyPath: part]
+                    now.unread.append(name)
+                }
+            }
+            try put(await side, at: \.side, "how full the NAS is")
+            try put(await stats, at: \.stats, "the numbers")
+            try put(await integrity, at: \.integrity, "the bit-rot check")
+            try put(await drives, at: \.drives, "the drives")
+            try put(await backups, at: \.backups, "the backups")
+            try put(await checks, at: \.checks, "the system check")
+            try put(await apps, at: \.apps, "the apps")
+            try put(await updates, at: \.updates, "OneNAS's version")
+            return now
+        }
+    }
+
+    /// What came of one of the page's questions: the NAS's answer, or why there's none.
+    private nonisolated static func answer<Part: Sendable>(_ ask: @Sendable () async throws -> Part) async -> Result<Part, any Error> {
+        do { return .success(try await ask()) } catch { return .failure(error) }
     }
 }

@@ -663,16 +663,18 @@ extension Insight {
     /// them. A line of small type is too little to hit, so a finger may land above or below it.
     struct TextButton: View {
         var title: String
+        var font: Font
         var action: () -> Void
 
-        init(_ title: String, action: @escaping () -> Void) {
+        init(_ title: String, font: Font = .subheadline.weight(.medium), action: @escaping () -> Void) {
             self.title = title
+            self.font = font
             self.action = action
         }
 
         var body: some View {
             Button(action: action) {
-                Text(title).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                Text(title).font(font).multilineTextAlignment(.leading)
                     .padding(.vertical, 12).contentShape(Rectangle())
             }
             .buttonStyle(.borderless)

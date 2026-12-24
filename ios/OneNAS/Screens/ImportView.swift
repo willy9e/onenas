@@ -7,6 +7,8 @@ import SwiftUI
 struct ImportView: View {
     @Environment(Session.self) private var session
     @State private var state: Loaded<Insight.ImportState> = .waiting
+    /// The exports the last import was given, or the one that's running.
+    @State private var sources: [String] = []
     @State private var problem: String?
     /// The exports that were unticked. One that's found later comes ticked, as they all do.
     @State private var unticked: Set<String> = []
@@ -22,6 +24,12 @@ struct ImportView: View {
     @FocusState private var typing: Bool
 
     private var running: Bool { state.value?.status?.state == "running" }
+
+    /// The exports that have gone in full rounds, when there are more on the list after them.
+    private var gone: Set<String> {
+        guard let now = state.value, now.status?.state == "done" else { return [] }
+        return Self.gone(from: now.candidates.map(\.path), last: sources)
+    }
 
     var body: some View {
         LoadedView(state: state, retry: load) { s in
@@ -42,6 +50,8 @@ struct ImportView: View {
         .sheet(isPresented: $picking) {
             FolderPicker(title: "An unpacked export") { path = $0 }
         }
+        // With a round done, the ticks are on what's left: here, and when the page is opened again
+        .onChange(of: gone, initial: true) { _, gone in unticked.formUnion(gone) }
         .task { await load() }
         .task(id: started) {
             guard let started else { return }
@@ -163,6 +173,27 @@ struct ImportView: View {
 
     // ---------------------------------------------------------------- the exports to import
 
+    /// How many exports the NAS takes at a time. It leaves out the rest without saying so (start()
+    /// in app/onenas/importer.py), so a longer list goes in rounds.
+    nonisolated static let most = 50
+
+    /// The words on the button: how much of the list goes.
+    nonisolated static func starting(_ ticked: Int, of all: Int) -> String {
+        if ticked > most { return "Import the first \(most) of \(ticked.formatted())" }
+        if ticked < 2 { return "Import" }
+        return ticked == all ? "Import all \(ticked.formatted())" : "Import the \(ticked.formatted()) ticked"
+    }
+
+    /// The exports that needn't go again: `round`, what the last import was given, when that was as
+    /// many as go at a time and the list goes on after them; and what comes before them, which went
+    /// in the rounds before that one. None once everything has gone: then the list starts over.
+    nonisolated static func gone(from all: [String], last round: [String]) -> Set<String> {
+        let went = Set(round)
+        guard round.count >= most, let first = all.firstIndex(where: went.contains) else { return [] }
+        let gone = went.intersection(all).union(all[..<first])
+        return gone.count == all.count ? [] : gone
+    }
+
     private func exports(_ s: Insight.ImportState) -> some View {
         let ticked = s.candidates.map(\.path).filter { !unticked.contains($0) }
         return TitledCard(title: "Exports on the NAS") {
@@ -175,12 +206,18 @@ struct ImportView: View {
                 Button {
                     start(ticked)
                 } label: {
-                    Text(ticked.count == s.candidates.count && ticked.count > 1 ? "Import all \(ticked.count.formatted())" : ticked.count > 1 ? "Import the \(ticked.count.formatted()) ticked" : "Import").frame(maxWidth: .infinity)
+                    Text(Self.starting(ticked.count, of: s.candidates.count)).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.primary)
                 .disabled(ticked.isEmpty || sending || started != nil)
                 .padding(.top, 6)
                 .accessibilityIdentifier("importStart")
+                if ticked.count > Self.most {
+                    Insight.Note("OneNAS imports \(Self.most) at a time. When these are done, start the other \((ticked.count - Self.most).formatted()) here.")
+                } else if !gone.isEmpty {
+                    // Said before anybody deletes the lot, going by "Last import" alone
+                    Insight.Note("\(Upkeep.count(s.candidates.count - gone.count, "export hasn't", "exports haven't")) been imported yet.")
+                }
             }
             CardDivider()
             byPath
@@ -318,7 +355,7 @@ struct ImportView: View {
     // ---------------------------------------------------------------- asking and loading
 
     private func start(_ paths: [String]) {
-        let paths = paths.filter { !$0.isEmpty }
+        let paths = Array(paths.filter { !$0.isEmpty }.prefix(Self.most))
         guard !paths.isEmpty else { return }
         typing = false
         sending = true
@@ -343,6 +380,24 @@ struct ImportView: View {
     }
 
     private func load() async {
-        await session.load($state) { try await $0.importState() }
+        await session.load($state) { c in
+            let answer: Answer = try await c.get("/api/import")
+            sources = answer.sources
+            return answer.state
+        }
+    }
+
+    /// What the NAS says about imports, and with it which exports the last one was given.
+    struct Answer: Decodable, Sendable {
+        var state: Insight.ImportState
+        var sources: [String]
+
+        private struct Status: Decodable { var sources: [String]? }
+        private enum Keys: String, CodingKey { case status }
+
+        init(from decoder: Decoder) throws {
+            state = try Insight.ImportState(from: decoder)
+            sources = (try? decoder.container(keyedBy: Keys.self).decodeIfPresent(Status.self, forKey: .status))?.sources ?? []
+        }
     }
 }

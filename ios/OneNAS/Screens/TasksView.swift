@@ -6,6 +6,9 @@ import SwiftUI
 struct TasksView: View {
     @Environment(Session.self) private var session
     @State private var tasks: Loaded<Tasks> = .waiting
+    @State private var round = Round()
+    /// Changes on their way to the NAS.
+    @State private var changing = 0
     @State private var problem: String?
     /// The jobs asked for by hand a moment ago ("scan", "backup") and when: their rows say so
     /// until the NAS has had time to start them.
@@ -146,9 +149,7 @@ struct TasksView: View {
                     Button("Until morning") { control(["pause": "morning"]) { $0.paused = true; $0.pausedUntil = nil } }
                     Button("Until I say") { control(["pause": "on"]) { $0.paused = true; $0.pausedUntil = nil } }
                 }
-                .font(.footnote.weight(.medium))
                 .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             Upkeep.Lines(leading: true) {
                 rule("Runs") {
@@ -168,10 +169,11 @@ struct TasksView: View {
                 }
                 // The scan has a row of its own with this on it; without that row, it's here
                 if !t.tasks.contains(where: { $0.key == "scan" && $0.state != "off" }) {
-                    Button("Look for new files now") { start("scan") { try await $0.scanNow() } }
-                        .font(.subheadline)
-                        .buttonStyle(.borderless)
-                        .tint(Theme.shared.accent)
+                    if let words = note("scan") {
+                        Text(words).font(.subheadline).foregroundStyle(Theme.muted)
+                    } else {
+                        Insight.TextButton("Look for new files now", font: .subheadline) { start("scan") { try await $0.scanNow() } }
+                    }
                 }
             }
         }
@@ -231,10 +233,12 @@ struct TasksView: View {
     }
 
     private func start(_ key: String, _ work: @escaping (OneNASClient) async throws -> Void) {
+        // From the tap on, in the button's place: a NAS that's slow to answer isn't asked twice
+        asked[key] = .now
         Task {
             let failed = await session.attempt(work)
             problem = failed
-            if failed == nil { asked[key] = .now }
+            if failed != nil { asked[key] = nil }
             await load()
         }
     }
@@ -258,14 +262,20 @@ struct TasksView: View {
     }
 
     private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
+        // An answer that's still on its way tells of how things were, and would undo what the page shows
+        _ = round.ask()
+        changing += 1
         Task {
             problem = await session.attempt(work)
+            changing -= 1
             await load()
         }
     }
 
     private func load() async {
-        await session.load($tasks) { try await $0.tasks() }
+        // Until a change has got there, the NAS tells of how things were. It's read back after that.
+        guard changing == 0 else { return }
+        await session.load($tasks, round: $round) { try await $0.tasks() }
     }
 }
 
@@ -328,15 +338,15 @@ private struct TaskLine: View {
                 }
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Theme.shared.accent)
+                // As the bare Choice: more room for a finger than the words take
+                .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
+            .padding(.vertical, -12)
             .accessibilityLabel("When \(task.name) runs")
             .accessibilityValue(Self.modeWord(mode))
         } else if let start, asked == nil, task.state != "running" {
-            Button(start.name, action: start.action)
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.borderless)
-                .tint(Theme.shared.accent)
+            Insight.TextButton(start.name, font: .footnote.weight(.medium), action: start.action)
         }
     }
 

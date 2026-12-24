@@ -288,12 +288,15 @@ extension Upkeep {
     }
 
     /// Figures side by side, as many as fit: two across on a phone held upright, all of them in
-    /// one row on a wide screen.
+    /// one row on a wide screen. With the largest text sizes they go one under another: half a
+    /// phone's width holds no more than a few letters then.
     struct Figures<Content: View>: View {
+        @Environment(\.dynamicTypeSize) private var typeSize
         @ViewBuilder var content: Content
 
         var body: some View {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], spacing: 10) { content }
+            let column = GridItem(typeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 150), spacing: 10, alignment: .top)
+            LazyVGrid(columns: [column], spacing: 10) { content }
         }
     }
 }
@@ -303,8 +306,10 @@ extension Upkeep {
 extension Upkeep {
     /// A number that reads at a glance, as the web app's stat tiles: what it counts, the number,
     /// and a line under it. The line always has room for two rows of words, so tiles side by side
-    /// are the same height.
+    /// are the same height. With the largest text sizes a tile has the width to itself, and its
+    /// words take the rows they need.
     struct Figure: View {
+        @Environment(\.dynamicTypeSize) private var typeSize
         var label: String
         var value: String
         var note = ""
@@ -314,14 +319,23 @@ extension Upkeep {
         var leads = false
 
         var body: some View {
+            let alone = typeSize.isAccessibilitySize
             VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(label).font(.footnote).foregroundStyle(Theme.muted).lineLimit(alone ? nil : 1)
                 Text(value).font(.title2.weight(.semibold)).foregroundStyle(warns ? Theme.warn : Theme.ink)
                     .lineLimit(1).minimumScaleFactor(0.6)
-                // Words that are empty would keep no room for the two rows
-                Text(note.isEmpty ? " " : note).font(.footnote).foregroundStyle(leads ? Theme.shared.accent : Theme.muted)
-                    .lineLimit(2, reservesSpace: true)
+                Group {
+                    if !alone {
+                        // Words that are empty would keep no room for the two rows
+                        Text(note.isEmpty ? " " : note).lineLimit(2, reservesSpace: true)
+                    } else if !note.isEmpty {
+                        Text(note)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(leads ? Theme.shared.accent : Theme.muted)
             }
+            .multilineTextAlignment(.leading)
             .card(padding: 14)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
@@ -422,6 +436,8 @@ extension Upkeep {
                     }
                     .font(.subheadline)
                     .foregroundStyle(Theme.shared.accent)
+                    // One line of type is too little to hit: a finger may land above or below it
+                    .padding(.vertical, 12)
                     .contentShape(Rectangle())
                 } else {
                     HStack(spacing: 5) {
@@ -437,6 +453,7 @@ extension Upkeep {
                     .contentShape(Capsule())
                 }
             }
+            .padding(.vertical, bare ? -12 : 0)
             .accessibilityLabel(name)
             .accessibilityValue(chosen)
         }
@@ -448,15 +465,15 @@ extension Upkeep {
         @Binding var open: Bool
 
         var body: some View {
-            Button(open ? "Show fewer" : "Show all \(total.formatted())") { withAnimation(.snappy) { open.toggle() } }
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.borderless)
-                .tint(Theme.shared.accent)
+            Insight.TextButton(open ? "Show fewer" : "Show all \(total.formatted())", font: .footnote.weight(.medium)) {
+                withAnimation(.snappy) { open.toggle() }
+            }
         }
     }
 
     /// A part of a page that couldn't be had, with a way to ask again: for a page whose parts
-    /// load on their own, where one failing mustn't hide the way to the others.
+    /// load on their own, where one failing mustn't hide the way to the others. It asks again by
+    /// itself when a NAS that wasn't answering is back.
     struct Failed: View {
         var words: String
         var retry: () async -> Void
@@ -469,6 +486,7 @@ extension Upkeep {
             } actions: {
                 Button("Try again") { Task { await retry() } }
             }
+            .whenBack { Task { await retry() } }
         }
     }
 }
@@ -477,5 +495,100 @@ extension Upkeep.Notice where Actions == EmptyView {
     /// A notice with nothing to do about it.
     init(icon: String, title: String = "", text: String, warn: Bool = false) {
         self.init(icon: icon, title: title, text: text, warn: warn) { EmptyView() }
+    }
+}
+
+// MARK: - The system check, while it runs
+
+extension Upkeep {
+    /// Has the NAS try its parts for real, one after another, as the web app's System check does.
+    /// All of them can take minutes, so the run isn't Status's own: it goes on while other pages are
+    /// looked at, and Status, however often it's left and opened again, finds it where it is.
+    @MainActor @Observable
+    final class Checkup {
+        static let shared = Checkup()
+
+        struct Run {
+            /// The check it's on, by its key. Nil when nothing is being checked.
+            var at: String?
+            /// Every check was asked for, not one of them: Status counts along, and can stop it.
+            var isRound = false
+            /// It was told to stop after the check it's on.
+            var stopping = false
+            /// How each check came out.
+            var found: [String: CheckRow] = [:]
+            /// The NAS wasn't heard about one of them: what to say, once.
+            var trouble: String?
+        }
+
+        private var run = Run()
+        /// The sign-in it's run with. Watched as `run` is: to a page that has seen no run of its own
+        /// yet, this changing is the only sign that one has begun.
+        private var client: OneNASClient?
+        @ObservationIgnored private var task: Task<Void, Never>?
+
+        /// The run as far as `asking` is concerned: what another sign-in's found is none of its business.
+        func run(of asking: OneNASClient?) -> Run { client != nil && client === asking ? run : Run() }
+
+        /// One run at a time: a second beside it would have the NAS do everything twice, and send
+        /// two test alerts.
+        func start(_ checks: [CheckRow], in session: Session) {
+            guard let asked = session.client, let first = checks.first else { return }
+            if client !== asked { stop() }
+            guard run.at == nil else { return }
+            client = asked
+            run.at = first.key
+            run.isRound = checks.count > 1
+            run.trouble = nil
+            task = Task { await go(through: checks, for: asked, in: session) }
+        }
+
+        /// No more after the one it's on, which the NAS finishes whatever happens here.
+        func stopSoon() { run.stopping = true }
+
+        /// What there was to say has been said.
+        func wasHeard() { run.trouble = nil }
+
+        /// Signed out: nothing more is asked, and whoever signs in next doesn't see what was found.
+        func stop() {
+            task?.cancel()
+            task = nil
+            client = nil
+            run = Run()
+        }
+
+        private func go(through checks: [CheckRow], for asked: OneNASClient, in session: Session) async {
+            for check in checks {
+                if Task.isCancelled { return }
+                if run.stopping { break }
+                run.at = check.key
+                var row = check
+                let failed = await session.attempt { row = try await $0.runCheck(check.key) }
+                // Not having heard says nothing about the part itself, so what the NAS said of it last
+                // stays. It may have been the iPhone that slept: a NAS that's there gets the rest.
+                let unheard = failed != nil && session.away
+                let isThere = await unheard ? session.isBack() : true
+                // Stopped meanwhile: what's in `run` now is nobody's, or the next one's
+                if Task.isCancelled { return }
+                guard session.client === asked else { return stop() }
+                if let failed, unheard {
+                    run.trouble = "\(check.name) couldn't be checked. \(failed)"
+                    if !isThere { break }
+                } else {
+                    // A check the NAS couldn't do at all is one that doesn't work, as on the web
+                    if let failed {
+                        row.state = "fail"
+                        row.said = "The check couldn't finish: \(failed)"
+                        row.fix = ""
+                        row.link = nil
+                    }
+                    run.found[check.key] = row
+                }
+            }
+            run.at = nil
+            run.isRound = false
+            run.stopping = false
+            task = nil
+        }
     }
 }

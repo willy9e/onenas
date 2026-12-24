@@ -179,15 +179,25 @@ struct NasAppsView: View {
 struct AppDetailView: View {
     @Environment(Session.self) private var session
     @State private var app: Loaded<Insight.App>
+    /// When the NAS last said how the app is doing. How long it has been up is as of then.
+    @State private var read = Date.now
     @State private var problem: String?
     @State private var confirming = false
+    /// A restart is on its way to the NAS.
+    @State private var sending = false
     /// When a restart was asked for, until the app has been seen to come back.
     @State private var restarted: Date?
+    /// When the last one was asked for, if the page gave up on seeing it.
+    @State private var missed: Date?
     @State private var log: LogState = .closed
     /// When the log was asked for, until it's here.
     @State private var logAsked: Date?
     @State private var options = Insight.Options.shared
     private let name: String
+
+    /// One thing at a time: the NAS has room for a single request to the updater, and one for the
+    /// log would take the place of a restart that hasn't been picked up.
+    private var restarting: Bool { sending || restarted != nil }
 
     private enum LogState: Equatable {
         case closed, asking, late
@@ -324,6 +334,7 @@ struct AppDetailView: View {
             case .closed:
                 Insight.Note("The last 300 lines it wrote.")
                 Insight.TextButton("Show the log") { logAsked = .now }
+                    .disabled(restarting)
                     .accessibilityIdentifier("appDetailLogs")
             case .asking:
                 HStack(spacing: 10) {
@@ -334,6 +345,7 @@ struct AppDetailView: View {
             case .late:
                 Insight.Note("The log didn't arrive. Is the updater service running?")
                 Insight.TextButton("Try again") { logAsked = .now }
+                    .disabled(restarting)
             case .here(let text, let at):
                 if let read = Upkeep.dayTime(at, inLine: true) { Insight.Note("As it was \(read), the newest lines last.") }
                 Insight.LogText(text: text)
@@ -343,6 +355,8 @@ struct AppDetailView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 Filing.Buttons {
                     Button("Ask again") { logAsked = .now }
+                        .disabled(restarting)
+                        .opacity(restarting ? 0.45 : 1)
                     NavigationLink("Full page") { AppDetailLogView(title: one.title, text: text) }
                         .accessibilityIdentifier("appDetailLogPage")
                     ShareLink("Share", item: text)
@@ -388,9 +402,12 @@ struct AppDetailView: View {
     private func restart(_ one: Insight.App) -> some View {
         TitledCard(title: "Restart") {
             if one.canRestart {
-                Insight.Note(restarted == nil ? "It stops for a few seconds and starts again." : "Restarting \(one.app.name)…")
+                Insight.Note(restarting ? "Restarting \(one.app.name)…" : "It stops for a few seconds and starts again.")
+                if !restarting, let missed, !Self.hasRestarted(one.app, read: read, since: missed) {
+                    Text(Self.notYet(one.app)).font(.footnote).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
+                }
                 Insight.TextButton("Restart") { confirming = true }
-                    .disabled(restarted != nil)
+                    .disabled(restarting || logAsked != nil)
                     .accessibilityIdentifier("appDetailRestart")
                     .confirmationDialog("Restart \(one.app.name)? It stops for a few seconds.", isPresented: $confirming, titleVisibility: .visible) {
                         Button("Restart") { restartNow() }
@@ -402,35 +419,65 @@ struct AppDetailView: View {
     }
 
     private func restartNow() {
+        guard !restarting, logAsked == nil else { return }
         let name = name
+        sending = true
+        missed = nil
         Task {
+            // Before it's sent: an answer that takes its time can come when the app is up again already
+            let asked = Date.now
             let failed = await session.attempt { try await $0.restartApp(name) }
             problem = failed
-            if failed == nil { restarted = .now }
+            if failed == nil { restarted = asked }
+            sending = false
         }
     }
 
-    /// Looks until the app says it has been up for less time than has gone by since it was asked
-    /// to restart. One that never says so (it doesn't start again) is left as the NAS last read it.
+    /// Whether the app has started since a restart was `asked` for: when it was read, it had been up
+    /// for less time than had gone by.
+    nonisolated static func hasRestarted(_ app: NasApp, read: Date, since asked: Date) -> Bool {
+        guard let up = app.upSeconds else { return false }
+        return Double(up) < read.timeIntervalSince(asked)
+    }
+
+    /// What to say of a restart that nothing has been seen of. The updater may be busy, and get to it later.
+    nonisolated static func notYet(_ app: NasApp) -> String {
+        "It hasn't \(app.state == "running" ? "restarted" : "started again") yet, as far as the NAS can tell. Pull down to look again."
+    }
+
+    /// Looks until the app is seen to have started again, for most of a minute.
     private func watchRestart() async {
         guard let asked = restarted else { return }
+        var seen = false
         for _ in 0..<10 {
             try? await Task.sleep(for: .seconds(5))
             if Task.isCancelled { return }
             await load()
-            if let up = app.value?.app.upSeconds, Double(up) < Date.now.timeIntervalSince(asked) { break }
+            // An app that has gone from the NAS isn't coming back either: the page says so
+            guard let one = app.value else { break }
+            seen = Self.hasRestarted(one.app, read: read, since: asked)
+            if seen { break }
         }
+        if Task.isCancelled { return }
+        if !seen { missed = asked }
         restarted = nil
     }
 
     private func load() async {
         let name = name
+        let words = "That app isn't on the NAS any more."
+        var gone = false
         await session.load($app) { c in
             guard let one = try await c.appsInFull().apps.first(where: { $0.app.name == name }) else {
-                throw APIError.notFound("That app isn't on the NAS any more.")
+                gone = true
+                throw APIError.notFound(words)
             }
+            read = .now
             return one
         }
+        // A page that has something to show isn't told what went wrong with a later look. This is
+        // no trouble with looking: the NAS answered, and has no such app.
+        if gone { app = .failed(words) }
     }
 }
 

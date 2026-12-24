@@ -210,6 +210,11 @@ struct ActivityView: View {
     @AppStorage("activity.pane") private var pane = Pane.changes
     @State private var changes: Loaded<Changes> = .waiting
     @State private var activity: Loaded<Activity> = .waiting
+    /// What each of the two lists was asked for.
+    @State private var changesAsked: Query?
+    @State private var activityAsked: Query?
+    @State private var changesRound = Round()
+    @State private var activityRound = Round()
     @State private var problem: String?
     /// What changed: the period in days, the kind ("" is every kind) and the folder it's kept to.
     @State private var days = 7
@@ -224,16 +229,28 @@ struct ActivityView: View {
     @State private var fetching = false
     /// The last ask for older rows brought none that weren't here already: there are no older ones.
     @State private var noOlder = false
+    /// What goes for the page whatever is chosen, as the NAS last said, so that it stays while
+    /// another choice loads: the failed sign-ins of the last 7 days, and whether the off-site copy
+    /// and clean-ups can be put on hold (they aren't already).
+    @State private var failedSignIns = 0
+    @State private var canHold = false
 
     private enum Pane: String {
         case changes, log
     }
 
-    /// Everything that decides what's asked of the NAS: when any of it changes, the page asks again.
-    private struct Query: Equatable {
-        var pane: Pane
-        var days: Int
-        var kind, folder, show, words: String
+    /// Everything that decides what's asked of the NAS for the list on the page: when any of it
+    /// changes, the page asks again.
+    private enum Query: Equatable {
+        case changes(days: Int, kind: String, folder: String)
+        case log(show: String, words: String)
+    }
+
+    private var query: Query {
+        switch pane {
+        case .changes: .changes(days: days, kind: kind, folder: folder)
+        case .log: .log(show: show, words: words)
+        }
     }
 
     /// A change with its place in the list, which is all that tells two alike apart.
@@ -260,9 +277,14 @@ struct ActivityView: View {
             .pickerStyle(.segmented)
             .frame(maxWidth: 420)
             .accessibilityIdentifier("activityPane")
+            // The choices stay where they are while a list loads, and when it couldn't be had
             switch pane {
-            case .changes: part(changes) { changed($0) }
-            case .log: part(activity) { logged($0) }
+            case .changes:
+                changeChoices
+                part(changes) { changed($0) }
+            case .log:
+                logChoices
+                part(activity) { logged($0) }
             }
         }
         .scrollDismissesKeyboard(.immediately)
@@ -270,7 +292,7 @@ struct ActivityView: View {
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Activity")
         .toolbar {
-            if pane == .changes, owner, let shown = changes.value, shown.hold == nil {
+            if pane == .changes, owner, canHold {
                 Menu {
                     Section("Stops the off-site copy and clean-ups until you say") {
                         Button("Put on hold", systemImage: "pause.circle") { hold(true) }
@@ -281,7 +303,7 @@ struct ActivityView: View {
             }
         }
         .problem($problem)
-        .task(id: Query(pane: pane, days: days, kind: kind, folder: folder, show: show, words: words)) { await load() }
+        .task(id: query) { await load() }
     }
 
     /// One of the two lists: waiting for it, why it couldn't be had, or the list. The way to the
@@ -297,14 +319,17 @@ struct ActivityView: View {
 
     // ---------------------------------------------------------------- what changed
 
-    @ViewBuilder
-    private func changed(_ d: Changes) -> some View {
+    private var changeChoices: some View {
         Upkeep.Flow {
             Upkeep.Choice(name: "Period", value: $days, options: [1, 7, 30, 90].map { ($0, $0 == 1 ? "Today" : "Last \($0) days") })
             Upkeep.Choice(name: "Kind", value: $kind,
                           options: [("", "Everything"), ("added", "Added"), ("changed", "Changed"), ("deleted", "Gone"), ("moved", "Moved")])
             if !folder.isEmpty { folderChip }
         }
+    }
+
+    @ViewBuilder
+    private func changed(_ d: Changes) -> some View {
         if let hold = d.hold {
             held(hold)
         } else if let alert = d.alert, !alert.isEmpty {
@@ -400,10 +425,7 @@ struct ActivityView: View {
                                  yes: "Carry on") { self.hold(false) }
                         .buttonStyle(.primary)
                     if days != 1 {
-                        Button("See what changed") { days = 1 }
-                            .font(.subheadline)
-                            .buttonStyle(.borderless)
-                            .tint(Theme.shared.accent)
+                        Insight.TextButton("See what changed", font: .subheadline) { days = 1 }
                     }
                 }
             }
@@ -451,23 +473,25 @@ struct ActivityView: View {
 
     // ---------------------------------------------------------------- the log
 
-    @ViewBuilder
-    private func logged(_ a: Activity) -> some View {
-        if let failed = a.failed7D, failed > 0 {
-            Upkeep.Notice(icon: "exclamationmark.triangle", text: "\(Upkeep.count(failed, "failed sign-in", "failed sign-ins")) in the last 7 days.", warn: true) {
+    @ViewBuilder private var logChoices: some View {
+        if failedSignIns > 0 {
+            Upkeep.Notice(icon: "exclamationmark.triangle", text: "\(Upkeep.count(failedSignIns, "failed sign-in", "failed sign-ins")) in the last 7 days.", warn: true) {
                 if show != "signin_failed" {
-                    Button("Show them") { show = "signin_failed" }
-                        .font(.subheadline)
-                        .buttonStyle(.borderless)
-                        .tint(Theme.shared.accent)
+                    Insight.TextButton("Show them", font: .subheadline) { show = "signin_failed" }
                 }
             }
         }
         Upkeep.Flow(spacing: 12) {
             Upkeep.Choice(name: "Show", value: $show, options: Self.shows)
-            Text("\(Upkeep.count(a.total, "event", "events")) · kept for a year").font(.footnote).foregroundStyle(Theme.muted)
+            if let total = activity.value?.total {
+                Text("\(Upkeep.count(total, "event", "events")) · kept for a year").font(.footnote).foregroundStyle(Theme.muted)
+            }
         }
         filterField
+    }
+
+    @ViewBuilder
+    private func logged(_ a: Activity) -> some View {
         if a.rows.isEmpty {
             CardEmpty(icon: "clock", text: "Nothing yet.").card()
         } else {
@@ -584,11 +608,13 @@ struct ActivityView: View {
     private func older() async {
         guard let now = activity.value else { return }
         fetching = true
-        let asked = (show: show, words: words)
+        let show = show, words = words
+        let mine = activityRound.ask()
         var next: Activity?
-        problem = await session.attempt { next = try await $0.activity(kind: asked.show, q: asked.words, offset: now.rows.count) }
-        // Asked for something else meanwhile: these aren't rows of the list that's showing now
-        if let next, asked.show == show, asked.words == words {
+        problem = await session.attempt { next = try await $0.activity(kind: show, q: words, offset: now.rows.count) }
+        if next == nil { activityRound.takeBack(mine) }
+        // Asked for something else meanwhile, or read afresh: these don't go under what's showing now
+        if let next, activityRound.isLast(mine) {
             let have = Set(now.rows.map(\.id))
             let more = next.rows.filter { !have.contains($0.id) }
             // New things at the top push the count past what's listed: nothing more down here is the end
@@ -598,15 +624,22 @@ struct ActivityView: View {
         fetching = false
     }
 
+    /// Asks for the list that's on the page. The rows of another choice aren't what was asked for
+    /// now, so they go first: if no answer comes, they'd stand under the new choice for good.
     private func load() async {
-        switch pane {
-        case .changes:
-            let asked = (days: days, kind: kind, folder: folder)
-            await session.load($changes) { try await $0.changes(days: asked.days, kind: asked.kind, folder: asked.folder) }
-        case .log:
-            let asked = (show: show, words: words)
+        let asked = query
+        switch asked {
+        case .changes(let days, let kind, let folder):
+            if changesAsked != asked { changes = .waiting }
+            changesAsked = asked
+            await session.load($changes, round: $changesRound) { try await $0.changes(days: days, kind: kind, folder: folder) }
+            if let now = changes.value { canHold = now.hold == nil }
+        case .log(let show, let words):
+            if activityAsked != asked { activity = .waiting }
+            activityAsked = asked
             noOlder = false
-            await session.load($activity) { try await $0.activity(kind: asked.show, q: asked.words) }
+            await session.load($activity, round: $activityRound) { try await $0.activity(kind: show, q: words) }
+            if let now = activity.value { failedSignIns = now.failed7D ?? 0 }
         }
     }
 }
