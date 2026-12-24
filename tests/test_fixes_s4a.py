@@ -422,6 +422,31 @@ def test_cleanup_moves_a_copy_only_while_what_stays_is_on_the_disk(cl):
     assert trash(others[0]["id"])["trashed"] == 1 and os.path.isfile(_full(others[1]["path"]))
 
 
+def test_cleanup_a_photo_like_it_doesnt_make_up_for_the_copy_that_stays(cl):
+    from onenas import db, similar
+    kept, like = _photo("S4a/Shoot/a.jpg", 1), _photo("S4a/Shoot/b.jpg", 1, shift=3)
+    body, st = open(_full("S4a/Shoot/a.jpg"), "rb").read(), os.stat(_full("S4a/Shoot/a.jpg"))
+    copy = _real_file("S4a/Shoot/copies/a.jpg", body)
+    with db.connect() as c:
+        similar.compute_batch(c)
+        assert [{p["id"] for p in g["photos"]} for g in similar.groups(c)[0]] == [{kept, like, copy}]
+    trash = lambda *ids: cl.post("/api/cleanup/trash", json={"ids": list(ids)}).json()
+    # Extra copies: "one copy of each is kept". That one was deleted over the share; the next shot of the burst wasn't
+    plan = {g["key"]: [i["id"] for i in g["items"]] for g in cl.get("/api/cleanup").json()["groups"]}
+    assert plan["duplicates"] == [copy]
+    os.unlink(_full("S4a/Shoot/a.jpg"))
+    r = trash(copy)
+    assert r["trashed"] == 0 and [e.split(":")[0] for e in r["errors"]] == ["S4a/Shoot/copies/a.jpg"]
+    assert open(_full("S4a/Shoot/copies/a.jpg"), "rb").read() == body and _trashed("S4a/Shoot/copies") == []
+    # every copy of it ticked, as Similar photos does with all but the best: they go while the photo like them that stays is there
+    open(_full("S4a/Shoot/a.jpg"), "wb").write(body)
+    os.utime(_full("S4a/Shoot/a.jpg"), ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.rename(_full("S4a/Shoot/b.jpg"), _full("S4a/Shoot/moved over the share.jpg"))
+    assert trash(kept, copy)["trashed"] == 0
+    os.rename(_full("S4a/Shoot/moved over the share.jpg"), _full("S4a/Shoot/b.jpg"))
+    assert trash(kept, copy)["trashed"] == 2 and os.path.isfile(_full("S4a/Shoot/b.jpg"))
+
+
 def test_two_folders_with_the_same_files_leave_each_others_empty_files_alone(cl):
     # a phone's photos, imported twice. Each folder has an empty file of its own, and every empty file has the one checksum
     for folder in ("S4a/Phone", "S4a/Backup/Phone"):

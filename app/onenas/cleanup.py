@@ -67,10 +67,11 @@ def get_plan():
 
 def _last_ones(conn, ids: list[int]) -> set[int]:
     """Of these files that are to go, the ones that would leave nothing in their place: files with
-    other copies (the same checksum) or, for a photo, others alike (its group of similar photos), when
-    none of those that stay is on the disk as OneNAS last saw it. The plan is made from the index,
-    which still lists a file deleted since the last scan or on a drive that's unplugged. A file that's
-    one of a kind (an old installer), or whose copies are all to go as well, isn't one of these."""
+    other copies (the same checksum) or, for a photo without any, others alike (its group of similar
+    photos), when none of those that stay is on the disk as OneNAS last saw it. The plan is made from
+    the index, which still lists a file deleted since the last scan or on a drive that's unplugged. A
+    file that's one of a kind (an old installer), or whose copies are all to go as well, isn't one of
+    these."""
     from .routes.duplicates import on_disk
     if not ids:
         return set()
@@ -97,7 +98,7 @@ def _last_ones(conn, ids: list[int]) -> set[int]:
         for go, stay in alike:
             ok = any(on_disk(rows[i]) for i in stay if i in rows)
             for i in go:
-                there[i] = there.get(i, False) or ok
+                there.setdefault(i, ok)       # one with a copy that stays goes by that: a photo like it isn't that picture
     return {i for i, ok in there.items() if not ok}
 
 
