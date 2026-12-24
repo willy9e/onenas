@@ -194,7 +194,9 @@ def rename(request: Request, body: dict = Body(...)):
             try:
                 with _disk():
                     final = organize._move(rel, dst)
-            except organize.MoveError:
+            except organize.MoveError as e:
+                if e.__cause__:             # it's there, but OneNAS isn't allowed to move it (organize._rename)
+                    raise HTTPException(500, f"The NAS couldn't write there ({e}).") from None
                 raise HTTPException(404, "That file isn't there any more") from None
             c.execute(f"UPDATE items SET path = %s, name = %s, {organize.NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
                       (final, os.path.basename(final), organize.ending(final), organize.ending(final), it["id"]))
