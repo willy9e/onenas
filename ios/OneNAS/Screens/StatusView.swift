@@ -539,6 +539,8 @@ struct StatusView: View {
         case "#/settings/drives": return Page.pools.route
         // Back up now and Test a restore now are on this page, on the card for the backups
         case "#/settings/backups": return nil
+        // Put right by a button beside the check, on the check's own page
+        case _ where link.hasPrefix("act:"): return .web(route: "check", title: "System check")
         default:
             guard let to = Route.link(link, title: check.name), to != Page.status.route else { return nil }
             return to

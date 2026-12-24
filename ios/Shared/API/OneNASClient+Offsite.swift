@@ -205,8 +205,7 @@ extension OneNASClient {
 
     /// The name a reply wants its file kept under (`attachment; filename="onenas-settings-2026-12-24.json"`),
     /// without what a file's name can't have. A reply that names none gets the web app's name for it.
-    static func fileName(in disposition: String?) -> String {
-        let unnamed = "onenas-settings.json"
+    static func fileName(in disposition: String?, orElse unnamed: String = "onenas-settings.json") -> String {
         guard let disposition, let start = disposition.range(of: "filename=\""),
               let end = disposition[start.upperBound...].firstIndex(of: "\"") else { return unnamed }
         let given = disposition[start.upperBound..<end].trimmingCharacters(in: .whitespaces)
