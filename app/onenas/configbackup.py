@@ -127,8 +127,10 @@ def export(request: Request, body: dict = Body(default={})):
     """The file itself. Including passwords and keys needs the OneNAS password and a passphrase."""
     phrase = body.get("passphrase") or None
     if phrase is not None:
-        if not isinstance(phrase, str) or len(phrase) < 8 or len(phrase) > 256:
+        if not isinstance(phrase, str) or len(phrase) < 8:
             raise HTTPException(400, "Use a passphrase of at least 8 characters")
+        if len(phrase) > 256:
+            raise HTTPException(400, "Use a passphrase of at most 256 characters")
         _need_password(request, body.get("password"))
     with db.connect() as c:
         out = build(c, phrase, body.get("browser"))

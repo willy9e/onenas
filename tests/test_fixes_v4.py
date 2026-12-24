@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import psycopg
 import pytest
 
-from conftest import client, reset_db
+from conftest import TEST_PASSWORD, client, reset_db
 
 NAS = "/tmp/nas2"
 DUMP = "onenas-2026-12-20_0300.dump"
@@ -476,3 +476,13 @@ def test_a_copy_can_start_while_the_alert_of_the_last_one_goes(cl, monkeypatch):
     assert alerts == [("Off-site backup failed", "Couldn't reach the storage", False, False),
                       ("Off-site copy problem", "Off-site copy of your files failed: Couldn't reach the storage", False, False),
                       ("Off-site copy problem", "Off-site copy of your files didn't read back the same", False, False)]
+
+
+# ---------------------------------------------------------------- the settings file
+def test_a_passphrase_thats_too_long_is_said_to_be_too_long(cl):
+    def says(phrase):
+        r = cl.post("/api/config-backup/export", json={"passphrase": phrase, "password": TEST_PASSWORD})
+        return r.status_code, r.json().get("detail")
+    assert says("x" * 257) == (400, "Use a passphrase of at most 256 characters")
+    assert says("x" * 7) == (400, "Use a passphrase of at least 8 characters")
+    assert says("x" * 256) == (200, None)
