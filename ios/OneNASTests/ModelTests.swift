@@ -735,4 +735,11 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(LibraryOneView.seasonNote(count: 3, left: 0), "3 episodes · watched")
         XCTAssertEqual(LibraryOneView.seasonNote(count: 1, left: 1), "1 episode")
     }
+
+    func testHowFarTheNASIsWithAFileIsSaidInPlainWords() {
+        XCTAssertEqual(FormatFacts.status("extracted"), "Read, waiting for its tags")
+        XCTAssertEqual(FormatFacts.status("done", byVision: true), "Fully processed · text read by AI vision")
+        XCTAssertEqual(FormatFacts.status(nil), "")
+        XCTAssertEqual(FormatFacts.status("paused"), "paused")   // A word a newer NAS may send
+    }
 }

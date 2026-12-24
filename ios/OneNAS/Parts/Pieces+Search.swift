@@ -498,6 +498,20 @@ enum FormatFacts {
         "Messages", "Publisher", "Published", "Language", "Rating", "Label", "Keywords", "Caption",
     ]
 
+    /// How far the NAS is with reading a file. The web app shows the NAS's own word for it
+    /// ("extracted"), which says nothing to a person; these are the words of its Status page.
+    static func status(_ word: String?, byVision: Bool = false) -> String {
+        let said: String? = switch word ?? "" {
+        case "": nil
+        case "new": "Waiting to be read"
+        case "extracted": "Read, waiting for its tags"
+        case "done": "Fully processed"
+        case "error": "Couldn't be read"
+        case let other: other
+        }
+        return [said, byVision ? "text read by AI vision" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
     static func details(_ meta: [String: String]) -> [FileFact] {
         keys.compactMap { key in
             guard var value = meta[key], !value.isEmpty else { return nil }

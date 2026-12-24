@@ -1383,11 +1383,9 @@ struct PasswordSections: View {
                     Text("Change password")
                 }
                 .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.primary)
-            .disabled(working || current.isEmpty || new.isEmpty || new != again)
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .filledRow(enabled: !working && !current.isEmpty && !new.isEmpty && new == again)
             .problem($problem)
         } footer: {
             Text(owner

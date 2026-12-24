@@ -656,8 +656,7 @@ struct ItemView: View {
         for (label, value) in [("Artist", it.artist ?? item.artist), ("Album", it.album ?? item.album)] {
             if let value, !value.isEmpty, !all.contains(where: { $0.label == label }) { all.append(FileFact(label, value)) }
         }
-        let status = [it.status, extras.ocrSource == "vision" ? "text read by AI vision" : nil].compactMap { $0 }
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let status = FormatFacts.status(it.status, byVision: extras.ocrSource == "vision")
         let error = extras.error?.isEmpty == false ? extras.error : nil
         if !status.isEmpty || error != nil { all.append(FileFact("Status", status, trouble: error)) }
         return all

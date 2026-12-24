@@ -282,6 +282,18 @@ extension ButtonStyle where Self == PrimaryButton {
     static var primary: PrimaryButton { PrimaryButton() }
 }
 
+extension View {
+    /// The filled button as a row of a list. The row itself is filled: a list cuts what stands in a row
+    /// to the row's own round ends, and with it the corners of a button drawn inside.
+    func filledRow(enabled: Bool) -> some View {
+        buttonStyle(.plain)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Theme.shared.accentInk)
+            .listRowBackground(Theme.shared.accent.opacity(enabled ? 1 : 0.45))
+            .disabled(!enabled)
+    }
+}
+
 /// The plain button beside the filled one: the web's default button, a hairline edge on a card's color.
 struct QuietButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled

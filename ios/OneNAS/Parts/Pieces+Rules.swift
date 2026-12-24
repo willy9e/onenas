@@ -154,7 +154,7 @@ extension Filing {
     /// What trying an automation found, with the web form's word that those files stay as they are.
     static func matching(automation matched: Int) -> [Phrase] {
         [Phrase(matched.formatted(), strong: true),
-         Phrase(" file\(matched == 1 ? "" : "s") already here match\(matched == 1 ? "es" : ""). They stay as they are; this is for ones that arrive from now on.")]
+         Phrase(" file\(matched == 1 ? "" : "s") already here match\(matched == 1 ? "es" : ""). \(matched == 1 ? "It stays as it is" : "They stay as they are"); this is for ones that arrive from now on.")]
     }
 
     /// The web app's words once a rule has been applied to the files already here.
