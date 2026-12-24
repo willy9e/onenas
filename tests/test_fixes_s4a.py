@@ -116,6 +116,18 @@ def test_putting_a_version_back_keeps_what_the_file_holds_now(cl, monkeypatch):
         os.chmod(_full("S4a/plan.txt"), 0o644)
     assert now() == b"fourth draft" and len(kept()) == 3
 
+    # nor does the disk's not answering at all count as the file being gone
+    real_stat = os.stat
+
+    def no_answer(path, *a, **k):
+        if path == _full("S4a/plan.txt"):
+            raise OSError(5, "Input/output error")
+        return real_stat(path, *a, **k)
+    monkeypatch.setattr(os, "stat", no_answer)
+    assert put_back().status_code == 409
+    monkeypatch.undo()
+    assert now() == b"fourth draft" and len(kept()) == 3
+
     # a file that's gone has nothing to keep: the version comes back in its place
     os.unlink(_full("S4a/plan.txt"))
     assert put_back().json()["ok"] and now() == b"first draft" and len(kept()) == 3
@@ -127,6 +139,51 @@ def test_putting_a_version_back_keeps_what_the_file_holds_now(cl, monkeypatch):
     issue = cl.get("/api/integrity").json()["issues"][0]["id"]
     assert cl.post(f"/api/integrity/{issue}/restore").json()["ok"] and now() == b"first draft"
     assert kept() == [b"first draft", b"second draft, an afternoon's work", b"third draft"]
+
+
+def test_the_good_copy_goes_over_a_damaged_file_the_disk_cant_read_any_more(cl, monkeypatch):
+    from onenas import db, extract, integrity, versions
+    full = _full("S4a/tax.txt")
+    doc = _real_file("S4a/tax.txt", b"tax return 2025")
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+        _rot("S4a/tax.txt", b"tax reXXXn 2025")
+        assert integrity.check_one(c, c.execute("SELECT * FROM items WHERE id = %s", (doc,)).fetchone()) == "bad"
+    issue = cl.get("/api/integrity").json()["issues"][0]
+    assert issue["item_id"] == doc and issue["has_good_copy"]
+    st, real = os.stat(full), extract.file_hash
+
+    def failing_disk(path, size):
+        if path == full:
+            raise OSError(5, "Input/output error")
+        return real(path, size)
+    restore = lambda: cl.post(f"/api/integrity/{issue['id']}/restore")
+    # saved again since the check found it damaged, and that can't be read: it may be somebody's work, so it stays
+    monkeypatch.setattr(extract, "file_hash", failing_disk)
+    os.utime(full, (st.st_atime, st.st_mtime + 60))
+    r = restore()
+    assert r.status_code == 409 and "wasn't changed" in r.json()["detail"] and open(full, "rb").read() == b"tax reXXXn 2025"
+    # the damaged file itself: there's nothing in it to keep, and the good copy is what the page offers
+    os.utime(full, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert restore().json() == {"ok": True} and open(full, "rb").read() == b"tax return 2025"
+    monkeypatch.undo()
+    assert cl.get("/api/integrity").json()["issues"] == [] and len(cl.get(f"/api/items/{doc}/versions").json()) == 1
+
+
+def test_the_document_editor_keeps_what_was_written_since_too(cl, monkeypatch, tmp_path):
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    ed = client(addons=("docedit",))
+    from addon_docedit import docedit
+    from onenas import db, versions
+    doc = _real_file("S4a/Docs/plan.txt", b"first draft")
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+        # open in the editor here, and written over the share since OneNAS last read it: the index has the first draft
+        open(_full("S4a/Docs/plan.txt"), "wb").write(b"second draft, written over the share")
+        docedit.save_bytes(c, doc, b"third draft, from the editor")
+    assert open(_full("S4a/Docs/plan.txt"), "rb").read() == b"third draft, from the editor"
+    kept = sorted(ed.get(f"/api/items/{doc}/versions/{v['id']}/file").content for v in ed.get(f"/api/items/{doc}/versions").json())
+    assert kept == [b"first draft", b"second draft, written over the share"]
 
 
 def test_a_file_put_back_or_uploaded_keeps_the_rights_of_what_is_around_it(cl, monkeypatch, tmp_path):

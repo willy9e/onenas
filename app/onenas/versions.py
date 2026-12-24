@@ -174,19 +174,13 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     if not os.path.isfile(src):
         raise HTTPException(410, "That version's copy is missing from .onenas-versions")
     full = os.path.join(config.DATA_ROOT, it["path"])
-    if os.path.exists(full):                     # one that's gone has nothing to keep
-        try:
-            st = os.stat(full)
-            now = extract.file_hash(full, st.st_size)
-            damaged = conn.execute("SELECT 1 FROM integrity_issues WHERE item_id = %s AND resolved IS NULL AND found = %s",
-                                   (item_id, now)).fetchone()
-            kept = bool(damaged) or save_current(conn, {**it, "hash": now, "size": st.st_size,
-                                                        "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc)})
-        except OSError as e:
-            log.info("couldn't keep %s as it is now: %s", it["path"], e)
-            kept = False
-        if not kept:
-            raise HTTPException(409, "The file as it is now couldn't be kept as a version, so it wasn't changed")
+    try:
+        kept = _keep_now(conn, it)
+    except OSError as e:
+        log.info("couldn't keep %s as it is now: %s", it["path"], e)
+        kept = False
+    if not kept:
+        raise HTTPException(409, "The file as it is now couldn't be kept as a version, so it wasn't changed")
     from . import intake
     tmp = ""
     try:
@@ -210,13 +204,26 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     return it["path"]
 
 
-def _keep_now(conn, it):
-    """Keep the file if it's still what the index has. The document editor's save uses this (addons/docedit)."""
+def _keep_now(conn, it) -> bool:
+    """Keep what the file holds now as a version, also what was written since OneNAS last read it. True
+    when it's kept, or holds nothing worth keeping: it's gone, or it's what the bit-rot check found
+    damaged. The document editor's save uses this too (addons/docedit)."""
+    from .integrity import _same_stat
     full = os.path.join(config.DATA_ROOT, it["path"])
-    if os.path.isfile(full) and extract.file_hash(full, os.path.getsize(full)) == it["hash"]:
-        if _save_object(full, it["hash"], it["ext"]):
-            conn.execute("""INSERT INTO file_versions (item_id, hash, size, mtime) VALUES (%s, %s, %s, %s)
-                            ON CONFLICT (item_id, hash) DO NOTHING""", (it["id"], it["hash"], it["size"], it["mtime"]))
+    try:
+        st = os.stat(full)
+    except FileNotFoundError:
+        return True
+    bad = conn.execute("SELECT expected, found FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (it["id"],)).fetchone()
+    try:
+        now = extract.file_hash(full, st.st_size)
+    except OSError:
+        if bad and bad["expected"] == it["hash"] and _same_stat(it, st):
+            return True             # not saved again since it was found damaged, and the disk doesn't even give that back now
+        raise
+    if bad and bad["found"] == now:
+        return True
+    return save_current(conn, {**it, "hash": now, "size": st.st_size, "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc)})
 
 
 def space(conn) -> dict[str, Any]:
