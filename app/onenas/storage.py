@@ -371,6 +371,22 @@ def configured(conn) -> list[dict[str, str]]:
         return []
 
 
+def removed(conn) -> list[str]:
+    """Volumes taken off the list which OneNAS may still have mounted: until the pages have started again without
+    them (tidy_removed). A scan leaves them out: read in once more, their files would count as deleted after that."""
+    try:
+        v = json.loads(db.get_state(conn, "drives_removed") or "[]")
+    except ValueError:
+        return []
+    on = {d["name"] for d in configured(conn)}
+    return [n for n in v if isinstance(n, str) and n not in on] if isinstance(v, list) else []
+
+
+def forget(conn, name: str) -> None:
+    """The files of a volume that's off the list leave the index, and not as deletions."""
+    db.delete_many(conn, "items", "path = %s OR path LIKE %s", (name, name.replace("%", r"\%").replace("_", r"\_") + "/%"))
+
+
 def applied() -> str | None:
     try:
         with open(os.path.join(STATE_DIR, "drives-applied")) as f:
@@ -530,12 +546,14 @@ def set_drives(request: Request, body: dict = Body(...)):
             from . import setup
             setup._save(c, "exclude_folders", sorted(set(config.EXCLUDE_FOLDERS) | twice))
             setup._reload(c)
-        gone = before - {d["name"] for d in want}
-        for name in gone:                  # its files leave the index now, not as deletions on the next scan
-            like = name.replace("%", r"\%").replace("_", r"\_") + "/%"
-            db.delete_many(c, "items", "path = %s OR path LIKE %s", (name, like))
-        db.set_state(c, "drives", json.dumps(want))
-        db.set_state(c, "drives_removed", json.dumps(sorted(gone | set(json.loads(db.get_state(c, "drives_removed") or "[]")) - {d["name"] for d in want})))
+        on = {d["name"] for d in want}
+        gone = before - on
+        off = sorted((gone | set(removed(c))) - on)
+        with c.transaction():              # before its files go, which can take a while: a scan that's under way goes by it
+            db.set_state(c, "drives", json.dumps(want))
+            db.set_state(c, "drives_removed", json.dumps(off))
+        for name in gone:                  # they leave the index now, not as deletions on the next scan
+            forget(c, name)
     request_apply(want)
     activity.log("settings", "Indexed volumes: " + (", ".join(f"{d['name']} ({d['path']})" for d in want) or "only the main folder"), request)
     return {"ok": True, "pending": True}
@@ -543,12 +561,8 @@ def set_drives(request: Request, body: dict = Body(...)):
 
 def tidy_removed(conn) -> None:
     """At start: the empty folders left where a removed volume used to be mounted."""
-    try:
-        names = json.loads(db.get_state(conn, "drives_removed") or "[]")
-    except ValueError:
-        return
     left = []
-    for n in names:
+    for n in removed(conn):
         full = os.path.join(config.DATA_ROOT, n)
         if os.path.ismount(full):
             left.append(n)
@@ -559,6 +573,7 @@ def tidy_removed(conn) -> None:
             pass
         except OSError:
             continue                     # not empty: someone put files there; leave it
+        forget(conn, n)                  # what a scan had put back when it was stopped for the restart
     db.set_state(conn, "drives_removed", json.dumps(left))
 
 

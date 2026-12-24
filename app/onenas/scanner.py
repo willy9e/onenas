@@ -239,13 +239,15 @@ def scan(conn, sub=None):
     began = row["t"] if isinstance(row, dict) else row[0]
     root = config.DATA_ROOT
     top = os.path.join(root, sub) if sub else root
-    batch, count = [], 0
+    batch: list[tuple[str, str, str | None, int, datetime]] = []
+    count = 0
     from . import changes, locked, storage
     away = storage.offline(conn)
+    vols = {d["name"] for d in storage.configured(conn)}
     left_out = set(config.EXCLUDE_FOLDERS)
     forget_excluded(conn)
     forget_system(conn)
-    skip = set(locked.folders(conn)) | left_out | set(away)
+    skip = set(locked.folders(conn)) | left_out | set(away) | set(storage.removed(conn))
     if sub and (locked.is_locked(conn, sub, skip) or any(sub == p or sub.startswith(p + "/") for p in left_out | set(away))):
         return 0
     with conn.cursor() as cur:
@@ -257,7 +259,12 @@ def scan(conn, sub=None):
         except Exception as e:
             log.info("couldn't ask where the main folder is among the volumes: %s", e)
         skip |= twice
-        for full, st in walk(top, skip, {d["name"] for d in storage.configured(conn)}, twice):
+
+        def put() -> None:          # a volume can be taken off the list meanwhile: its files just left the index, and stay out
+            off = vols - {d["name"] for d in storage.configured(conn)}
+            _write(cur, start, [b for b in batch if b[0].split(os.sep)[0] not in off])
+            batch.clear()
+        for full, st in walk(top, skip, vols, twice):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -265,12 +272,13 @@ def scan(conn, sub=None):
             batch.append((rel, name, ext, st.st_size, mtime))
             count += 1
             if len(batch) >= 2000:
-                _write(cur, start, batch)
-                batch.clear()
+                put()
         if batch:
-            _write(cur, start, batch)
+            put()
         cur.execute("ANALYZE scan_seen")
         forget_twice(conn, twice, bool(sub))
+        for name in storage.removed(conn):          # and what got in all the same goes, without counting as deleted
+            storage.forget(conn, name)
         # Anything not seen this pass is gone from disk. Unless it was touched since the pass began: a file
         # renamed or moved in Browse, filed from Review or added by an upload after the walk had passed its
         # folder is at a path the walk never met. Forgetting it would lose its tags, albums, people and earlier

@@ -265,6 +265,132 @@ def test_an_updater_that_stopped_isnt_taken_for_one_thats_there(nas):
         assert there() is runs, ago
 
 
+# ---------------------------------------------------------------- a volume that's taken off the list
+class _Drive:
+    """T7, on the list and mounted in OneNAS's containers, with three files on it that OneNAS has read in. A volume that's
+    taken off the list stays mounted until the updater has started OneNAS again."""
+
+    def __init__(self, cl, monkeypatch):
+        from onenas import config
+        self.cl, self.top = cl, os.path.join(config.DATA_ROOT, "T7")
+        self.mounted, real = True, os.path.ismount
+        monkeypatch.setattr(os.path, "ismount", lambda p: self.mounted if str(p) == self.top else real(p))
+        _mounted(T7)
+        assert _choose(cl, (T7, "T7")).status_code == 200
+        os.makedirs(os.path.join(self.top, "more"))
+        for rel in ("keep.txt", "T7/a.txt", "T7/b.txt", "T7/more/c.txt"):
+            with open(os.path.join(config.DATA_ROOT, rel), "w") as f:
+                f.write("x")
+        assert self.scan() == 4 and self.known() == ["T7/a.txt", "T7/b.txt", "T7/more/c.txt", "keep.txt"]
+
+    def scan(self, sub=None):
+        from onenas import db, scanner
+        with db.connect() as c:
+            return scanner.scan(c, sub)
+
+    def known(self):
+        return sorted(_indexed(), key=lambda p: (p == "keep.txt", p))
+
+    def unmounted(self):
+        """OneNAS has started again without it: the empty folder it was mounted on is what's left."""
+        import shutil
+        shutil.rmtree(self.top)
+        os.mkdir(self.top)
+        self.mounted = False
+
+    def web_starts(self):
+        from onenas import db, storage
+        with db.connect() as c:
+            storage.tidy_removed(c)
+
+    def told(self):
+        """What's in What changed about it: a few hundred deletions there are the alarm for ransomware."""
+        from onenas import db
+        with db.connect() as c:
+            return [(r["kind"], r["path"]) for r in c.execute("SELECT kind, path FROM file_events WHERE path LIKE 'T7%' ORDER BY id")]
+
+
+@pytest.fixture()
+def drive(nas, monkeypatch):
+    return _Drive(nas, monkeypatch)
+
+
+def test_a_volume_taken_off_the_list_isnt_read_in_again_while_its_still_mounted(nas, drive):
+    assert _choose(nas).status_code == 200
+    assert drive.scan() == 1 and drive.known() == ["keep.txt"]          # for as long as the updater takes, or isn't there
+    assert drive.scan("T7/more") == 0 and drive.known() == ["keep.txt"]
+    drive.web_starts()                                                  # a restart that left it mounted changes nothing
+    assert drive.scan() == 1 and drive.known() == ["keep.txt"]
+    drive.unmounted()
+    drive.web_starts()
+    assert drive.scan() == 1 and drive.known() == ["keep.txt"] and drive.told() == []
+    assert not os.path.exists(drive.top)
+    # and it can come back
+    drive.mounted = True
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    with open(os.path.join(drive.top, "a.txt"), "w") as f:
+        f.write("x")
+    assert drive.scan() == 2 and drive.known() == ["T7/a.txt", "keep.txt"]
+
+
+@pytest.mark.parametrize("tidied", [False, True])
+def test_a_volume_taken_off_the_list_during_a_scan_isnt_put_back(nas, drive, monkeypatch, tidied):
+    """Save on the page asks for a scan and takes the volume off in one go: a scan is under way then as a rule."""
+    from onenas import db, scanner
+    real = scanner.walk
+
+    def walk(*a, **k):
+        for n, found in enumerate(real(*a, **k)):
+            if n == 1:
+                assert _choose(nas).status_code == 200
+                if tidied:                                              # the pages are up again before the old worker is stopped
+                    with db.connect() as c:
+                        db.set_state(c, "drives_removed", "[]")
+            yield found
+    monkeypatch.setattr(scanner, "walk", walk)
+    drive.scan()
+    assert drive.known() == ["keep.txt"] and drive.told() == []
+
+
+@pytest.mark.parametrize("first", ["the pages", "the worker"])
+def test_what_a_stopped_scan_put_back_isnt_counted_as_deleted(nas, drive, first):
+    assert _choose(nas).status_code == 200
+    _index("T7/a.txt", "T7/more/c.txt")                                 # by the scan that was under way when the updater stopped it
+    drive.unmounted()
+    if first == "the pages":
+        drive.web_starts()
+        assert drive.known() == ["keep.txt"]
+    drive.scan()
+    drive.web_starts()
+    drive.scan()
+    assert drive.known() == ["keep.txt"] and drive.told() == [] and not os.path.exists(drive.top)
+
+
+def test_files_put_where_a_volume_was_are_files_like_any_other(nas, drive):
+    assert _choose(nas).status_code == 200
+    drive.unmounted()
+    with open(os.path.join(drive.top, "mine.txt"), "w") as f:
+        f.write("x")
+    drive.scan()
+    drive.web_starts()
+    drive.scan()
+    assert drive.known() == ["T7/mine.txt", "keep.txt"] and os.path.exists(os.path.join(drive.top, "mine.txt"))
+
+
+def test_a_volume_on_the_list_never_counts_as_taken_off(nas, drive):
+    """Whatever else is written down about it: what OneNAS knows about its files is at stake."""
+    from onenas import db
+    with db.connect() as c:
+        db.set_state(c, "drives_removed", '["T7"]')
+    drive.scan()
+    assert drive.known() == ["T7/a.txt", "T7/b.txt", "T7/more/c.txt", "keep.txt"]
+    for said in ("{", "3", "null", '{"T7": 1}'):
+        with db.connect() as c:
+            db.set_state(c, "drives_removed", said)
+        assert drive.scan() == 4
+        drive.web_starts()
+
+
 # ---------------------------------------------------------------- cloud drives
 def _add(cl, name, token, **more):
     r = cl.post("/api/cloud", json={"name": name, "type": "drive", "token": json.dumps({"access_token": token, "refresh_token": "r"}), **more})
