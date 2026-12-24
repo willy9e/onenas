@@ -129,15 +129,24 @@ def test_a_drive_pulled_out_while_it_was_mounted_can_stay_too(nas, monkeypatch):
     _mounted(T7)
     assert _choose(nas, (T7, "T7")).status_code == 200
     _mounted("/mnt/@usb/sde1")
-    dead, real = os.path.join(config.DATA_ROOT, "T7"), os.makedirs
+    dead, real = {os.path.join(config.DATA_ROOT, n) for n in ("T7", "New")}, os.makedirs
 
     def makedirs(path, *a, **k):
-        if path == dead:
+        if path in dead:
             raise FileExistsError(17, "File exists", path)       # there, but it can't be looked at: not a folder, says makedirs
         return real(path, *a, **k)
     monkeypatch.setattr(os, "makedirs", makedirs)
     assert _choose(nas, (T7, "T7"), ("/mnt/@usb/sde1", "Films")).status_code == 200
     assert _on_the_list(nas) == [(T7, "T7"), ("/mnt/@usb/sde1", "Films")]
+    # plugged in again, the NAS has it back, and OneNAS only once it has restarted: any new choice makes it do that
+    _mounted(T7, "/mnt/@usb/sde1", "/mnt/@usb/sdf1")
+    assert _choose(nas, (T7, "T7"), ("/mnt/@usb/sde1", "Films"), ("/mnt/@usb/sdf1", "Music")).status_code == 200
+    assert _on_the_list(nas) == [(T7, "T7"), ("/mnt/@usb/sde1", "Films"), ("/mnt/@usb/sdf1", "Music")]
+    # another drive can have its place too, but one that's new to the list needs a folder that's there
+    assert _choose(nas, ("/mnt/@usb/sde1", "T7")).status_code == 200
+    with pytest.raises(FileExistsError):
+        _choose(nas, ("/mnt/@usb/sde1", "T7"), ("/mnt/@usb/sdf1", "New"))
+    assert _on_the_list(nas) == [("/mnt/@usb/sde1", "T7")]
 
 
 def test_more_volumes_than_onenas_takes_are_refused_not_cut_off(nas):

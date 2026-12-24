@@ -538,7 +538,9 @@ def set_drives(request: Request, body: dict = Body(...)):
             try:
                 os.makedirs(os.path.join(config.DATA_ROOT, d["name"]), exist_ok=True)
             except OSError:
-                if d["path"] not in away:  # a drive that was pulled out can leave a mount there that only gives errors
+                # A drive that was pulled out can leave a mount there that only gives errors, until OneNAS has
+                # restarted: also when it's plugged in again, or another one is to take its place
+                if d["name"] not in before:
                     raise
         # the main folder, where it's inside a volume being added: left out there, so nothing is indexed twice
         twice = {f"{d['name']}/{can[d['path']]['main_inside']}" for d in want if d["path"] in can and can[d["path"]].get("main_inside")}
