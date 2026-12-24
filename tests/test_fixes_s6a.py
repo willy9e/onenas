@@ -527,7 +527,12 @@ def test_parts_with_two_numbers_in_their_name_are_one_export(imp):
                   _pack("takeout-20261001T081500Z-2-001.zip", {f"{year}/{_record_name('IMG_0001.PNG')}": _record(datetime(2019, 7, 4, 12))}),
                   _pack("takeout-20261002T081500Z-1-001.zip", {f"{year}/IMG_0001.PNG": _jpeg((1, 2, 3))})])          # another export, asked for the day after
     assert st["state"] == "done" and not st["errors"], st
-    assert _tree(["Photos"]) == ["Photos/Imported/Google/2019/07/IMG_0001.PNG", f"Photos/Imported/Google/{datetime.now():%Y/%m}/IMG_0001.PNG"]
+    now = f"Photos/Imported/Google/{datetime.now():%Y/%m}"
+    assert _tree(["Photos"]) == ["Photos/Imported/Google/2019/07/IMG_0001.PNG", f"{now}/IMG_0001.PNG"]
+    # two people's exports, numbered by hand: that number isn't Google's, and one's record isn't the other's photo's
+    st = _run(c, [_pack("takeout-1-001.zip", {f"{year}/IMG_0002.PNG": _jpeg((4, 5, 6))}),
+                  _pack("takeout-2-001.zip", {f"{year}/{_record_name('IMG_0002.PNG')}": _record(datetime(2019, 7, 4, 12))})])
+    assert st["state"] == "done" and f"{now}/IMG_0002.PNG" in _tree(["Photos"]), st
 
 
 def test_two_iphone_photos_of_one_name_each_go_by_their_own_date(imp):
@@ -598,7 +603,7 @@ def test_every_unpacked_part_is_offered_and_every_failure_counted(imp):
     unpacked only 20 were on the page, any 20; and with more than 50 files that failed, the page said 50 had."""
     from onenas import db
     c = imp
-    folders = [f"S6a/takeout-20261201T000000Z-{n:03d}/Takeout" for n in range(1, 52)]
+    folders = [*(f"S6a/takeout-20261201T000000Z-{n:03d}/Takeout" for n in range(1, 52)), "Takeout"]        # and one at the very top of the NAS
     with db.connect() as conn:
         for path in reversed(folders):
             conn.execute("INSERT INTO items (path, name, size, status) VALUES (%s, 'a.txt', 1, 'done')", (f"{path}/Drive/a.txt",))

@@ -463,8 +463,8 @@ def candidates(conn) -> list[dict[str, Any]]:
     # All of them: a big export has dozens of parts, and one that's unpacked but isn't on the page looks imported.
     # But not the folder the archives themselves are kept in, when that's called Takeout: everything on the
     # page is ticked at first, and importing that folder brought a second copy of every archive.
-    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*/Takeout(?: [0-9]+)?)/') AS p FROM items
-                            WHERE path ~ '/Takeout( [0-9]+)?/' AND NOT {archive}{sc} ORDER BY p""", sp).fetchall()
+    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^((?:.*/)?Takeout(?: [0-9]+)?)/') AS p FROM items
+                            WHERE path ~ '(^|/)Takeout( [0-9]+)?/' AND NOT {archive}{sc} ORDER BY p""", sp).fetchall()
     for d in dirs:
         if d["p"] and not d["p"].startswith(("Imports/", "_to_delete/")):
             out.append({"path": d["p"], "size": None, "folder": True})
