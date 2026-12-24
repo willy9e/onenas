@@ -106,6 +106,7 @@ def add(conn, body):
     with _changing(conn) as items:
         _not_taken(items, name)
         items.append(r)
+        _note(conn, name, None)          # one that was removed can have had this name
     return r
 
 
@@ -117,6 +118,15 @@ def _not_taken(items, name):
 def remove(conn, name):
     with _changing(conn) as items:
         items[:] = [r for r in items if r["name"] != name]
+
+
+def _note(conn, name, st):
+    """How a drive's last copy went (None: there hasn't been one)."""
+    status = json.loads(db.get_state(conn, "cloud_status") or "{}")
+    status.pop(name, None)
+    if st:
+        status[name] = st
+    db.set_state(conn, "cloud_status", json.dumps(status))
 
 
 def _rid(name):
@@ -187,7 +197,6 @@ def sync_all(conn):
     names = [r["name"] for r in remotes(conn)]
     if not names:
         return 0
-    status = json.loads(db.get_state(conn, "cloud_status") or "{}")
     db.set_state(conn, "cloud_running", "1")
     try:
         for name in names:
@@ -212,8 +221,8 @@ def sync_all(conn):
                 except subprocess.TimeoutExpired:
                     st = {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": "took longer than 6 hours"}
                 _keep_refreshed(conn, conf, r)
-            status[r["name"]] = st
-            db.set_state(conn, "cloud_status", json.dumps(status))
+            if any(public(x) == public(r) for x in remotes(conn)):      # still there, and not another one of that name
+                _note(conn, r["name"], st)
             log.info("cloud %s: %s", r["name"], st)
     finally:
         db.set_state(conn, "cloud_running", "0")

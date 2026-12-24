@@ -540,6 +540,25 @@ def test_a_copy_cut_off_by_a_restart_isnt_shown_as_running(nas, monkeypatch):
     assert nas.get("/api/connections").json()["cloud_running"] is False
 
 
+def test_a_cloud_drive_starts_without_the_last_copy_of_one_that_had_its_name(nas, rclone):
+    def last():
+        return {d["name"]: d["status"] and d["status"]["ok"] for d in nas.get("/api/connections").json()["cloud"]}
+    _add(nas, "Photos", "p")
+    _add(nas, "Work", "w")
+    _copy()
+    assert last() == {"Photos": True, "Work": True}
+    assert nas.delete("/api/cloud/Photos").status_code == 200
+    _add(nas, "Photos", "another account's")
+    assert last() == {"Photos": None, "Work": True}                     # it was never copied; what's known of the other stays
+    nas.delete("/api/cloud/Work")
+    # nor is a copy that was under way when its drive was removed the first one of the next of that name
+    rclone.during = [lambda: nas.delete("/api/cloud/Photos"), lambda: _add(nas, "Photos", "p", folder="Plans")]
+    _copy()
+    assert last() == {"Photos": None}
+    _copy()
+    assert last() == {"Photos": True}
+
+
 # ---------------------------------------------------------------- the speech-to-text test beside them
 def test_a_speech_test_that_cant_make_its_sound_says_why(nas, tmp_path, monkeypatch):
     import subprocess
