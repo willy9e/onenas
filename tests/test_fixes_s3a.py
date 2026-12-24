@@ -366,7 +366,11 @@ def test_a_folder_that_isnt_on_the_nas_finds_nothing(cl):
     assert ask("search", folder="S3a/Nope")["total"] == 0
 
     # the same for what was saved with one: a smart album, and a saved search with the bell on, which told of every new file
-    aid = cl.post("/api/albums", json={"name": "S3a nowhere", "smart": {"folder": "../Photos"}}).json()["id"]
+    # (one that was saved before: an album with nothing else to look for may be refused when it's made)
+    aid = cl.post("/api/albums", json={"name": "S3a nowhere", "smart": {"folder": "S3a/P"}}).json()["id"]
+    assert cl.get(f"/api/albums/{aid}").json()["total"] == 1
+    with db.connect() as c:
+        c.execute("UPDATE albums SET smart = %s WHERE id = %s", (json.dumps({"folder": "../Photos"}), aid))
     assert cl.get(f"/api/albums/{aid}").json()["total"] == 0
     for name, folder in (("nowhere", "../Photos"), ("there", "S3a/P")):
         sid = cl.post("/api/saved", json={"name": name, "params": {"folder": folder}}).json()["id"]
