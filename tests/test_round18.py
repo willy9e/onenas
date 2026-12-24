@@ -340,7 +340,7 @@ def test_docedit_signs_and_saves(de, tmp_path, monkeypatch):
     monkeypatch.setattr(docedit, "_fetch_edited", lambda u: b"PK new version")
     from onenas import versions
     kept = []
-    monkeypatch.setattr(versions, "_keep_now", lambda conn, it: kept.append(it["path"]))
+    monkeypatch.setattr(versions, "_keep_now", lambda conn, it: kept.append(it["path"]) or True)
     cb = c["editorConfig"]["callbackUrl"].replace(docedit.SELF, "")
     payload = {"key": c["document"]["key"], "status": 2, "url": "http://x/office/cache/files/out.docx", "users": ["owner"]}
     bad = de.post(cb, json={**payload, "token": docedit.jwt_sign(payload)[:-3] + "abc"})

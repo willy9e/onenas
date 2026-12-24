@@ -14,6 +14,7 @@ can be undone.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -227,24 +228,32 @@ def _fetch_edited(url: str) -> bytes:
 
 
 def save_bytes(conn, item_id: int, data: bytes, who: str = "") -> str:
-    """Write the edited file over the original, keeping the original as an earlier version."""
+    """Write the edited file over the original, keeping what that holds now as an earlier version, also when OneNAS
+    hasn't read it since it changed. One that can't be kept isn't written over. When the save doesn't work out it's
+    an OSError, the file is as it was, and the activity log says so: nobody may be looking at the editor any more."""
     it = conn.execute("SELECT id, path, ext, hash, size, mtime FROM items WHERE id = %s", (item_id,)).fetchone()
     if not it:
         raise HTTPException(404, "not found")
     full = os.path.join(config.DATA_ROOT, it["path"])
-    if it["hash"]:
-        try:
-            versions._keep_now(conn, it)
-        except OSError as e:
-            log.warning("couldn't keep the earlier version of %s: %s", it["path"], e)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-edit-")
-    with os.fdopen(fd, "wb") as out:
-        out.write(data)
+    tmp = ""
     try:
-        os.chmod(tmp, os.stat(full).st_mode & 0o777)
-    except OSError:
-        pass
-    os.replace(tmp, full)
+        if not versions._keep_now(conn, it):
+            raise OSError("it couldn't be kept as an earlier version first")
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-edit-")
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+        try:
+            os.chmod(tmp, os.stat(full).st_mode & 0o777)
+        except OSError:
+            pass
+        os.replace(tmp, full)
+    except OSError as e:
+        if tmp:                         # under its hidden name nobody would see it there, or clear it
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        log.warning("couldn't save the edited %s: %s", it["path"], e)
+        activity.log("edit", f"Couldn't save {it['path']} from the document editor: {e.strerror or e}. The file is as it was", conn=conn)
+        raise
     st = os.stat(full)
     h = extract.file_hash(full, st.st_size)
     conn.execute("UPDATE items SET hash = %s, size = %s, mtime = %s, status = 'new', updated_at = now() WHERE id = %s",
@@ -278,7 +287,10 @@ async def callback(item_id: int, request: Request, k: str = "", u: int = 0, s: s
             return JSONResponse({"error": 1})
         users = ", ".join(str(x) for x in (data.get("users") or []))
         with db.connect() as c:
-            save_bytes(c, item_id, content, who=users)
+            try:
+                save_bytes(c, item_id, content, who=users)
+            except OSError:
+                return JSONResponse({"error": 1})            # the editor tells whoever has it open
     return {"error": 0}
 
 
