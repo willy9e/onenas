@@ -1,0 +1,78 @@
+"""Fixes to the web app's Drives & folders, cloud drives, Smart features and settings file pages, and to its
+password hints. The web app has no tests of its own, so what only a browser runs is pinned here by reading its
+source (as test_lighter.py does), and whatever it leans on at the NAS is run for real."""
+import os
+import re
+
+import pytest
+
+from conftest import ROOT, client, reset_db
+
+T7 = "/mnt/@usb/sdc1"
+
+
+def _src(name):
+    with open(os.path.join(ROOT, "app", "web", "src", name)) as f:
+        return f.read()
+
+
+def _part(src, start, end):
+    """The text of one function: from where it starts to where the next thing starts."""
+    a = src.index(start)
+    return src[a:src.index(end, a + len(start))]
+
+
+@pytest.fixture()
+def nas(tmp_path, monkeypatch):
+    """Signed in as the owner of a NAS with folders of its own. Its main folder is on /volume1."""
+    reset_db()
+    from onenas import config, storage
+    (tmp_path / "files").mkdir()
+    (tmp_path / "state" / "storage").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path / "files"))
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", [])
+    monkeypatch.setattr(storage, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("NAS_ROOT", "/volume1/homes/me")
+    (tmp_path / "state" / "storage" / "checked").write_text("2026-12-24T09:00:00Z")
+    _mounted()
+    return client(addons=())
+
+
+def _mounted(*paths):
+    """What the NAS has mounted right now besides /volume1, as health.sh writes it down: a drive at each of these."""
+    from onenas import storage
+    lines = ["22 1 179:1 / / rw,relatime - ext4 /dev/mmcblk0p1 rw", "40 22 0:37 / /volume1 rw,relatime - btrfs /dev/mapper/vg1-volume_1 rw"]
+    lines += [f"{50 + n} 22 8:{33 + 16 * n} / {p} rw,relatime - exfat /dev/disk/by-id/usb-{n} rw" for n, p in enumerate(paths)]
+    with open(os.path.join(storage.STATE_DIR, "storage", "mountinfo"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+# ---------------------------------------------------------------- Drives & folders
+def test_save_leaves_a_drive_thats_unplugged_on_the_list(nas):
+    """Save sends the list of volumes it reads from the table's rows. A drive that was unplugged had none, so saving
+    anything on the page took it off the list, and OneNAS forgot its files with their tags, without a word."""
+    _mounted(T7)
+    assert nas.post("/api/storage/drives", json={"drives": [{"path": T7, "name": "T7"}]}).status_code == 200
+    _mounted()
+    d = nas.get("/api/storage").json()          # still on the NAS's list, and none of its volumes: what the row is made from
+    assert d["drives"] == [{"path": T7, "name": "T7"}] and [v["path"] for v in d["volumes"]] == ["/volume1"]
+
+    html = _part(_src("storage.ts"), "export function drivesHTML()", "\n}\n")
+    away = re.search(r"st\.drives\.filter\(d => !st\.volumes\.some\(v => v\.path === d\.path\)\)\.map\(d => `(<tr>.*?</tr>)`\)", html, re.S)
+    assert away, "no row for a drive that's on the list and not among the volumes"
+    box, name = re.search(r'<input type="checkbox"[^>]*>', away[1])[0], re.search(r"<input data-drvname=[^>]*>", away[1])[0]
+    assert 'data-drv="${esc(d.path)}"' in box and " checked" in box                           # read as the other rows are
+    # under the name it has: the NAS takes no other for a drive that isn't there. Not `disabled`, which the tick beside it switches
+    assert 'data-drvname="${esc(d.path)}"' in name and 'value="${esc(d.name)}"' in name and " readonly" in name and "disabled" not in name
+    assert "not connected" in away[1]
+    assert re.search(r"<tbody>\$\{rows \+ away \|\|", html)                                     # and it's in the table
+
+
+def test_save_leaves_the_folders_to_leave_out_when_the_drives_cant_be_read(nas):
+    """Like the drive above: when the NAS couldn't say which drives it has, the box was drawn empty, and Save emptied
+    the list on the NAS with it. The settings the page has loaded anyway say what's on it."""
+    assert nas.put("/api/settings", json={"exclude_folders": ["Backups/Old laptop"]}).status_code == 200
+    assert nas.get("/api/settings").json()["values"]["exclude_folders"] == nas.get("/api/storage").json()["exclude_folders"] == ["Backups/Old laptop"]
+    html = _part(_src("storage.ts"), "export function drivesHTML()", "\n}\n")
+    assert "st?.exclude_folders ?? S.st?.values.exclude_folders ?? []" in html
+    assert html.count("st?.exclude_folders") == 1                                             # the box and the folders to tap go by the same list
