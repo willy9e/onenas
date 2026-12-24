@@ -1,110 +1,54 @@
 import SwiftUI
 
-/// Search everything on the NAS: suggestions as you type, then results that can be narrowed by kind.
+/// Search everything on the NAS, as the web app's search page does: suggestions while you type,
+/// then how many files matched, how they're sorted, the filters with their counts, and the files.
 struct SearchView: View {
     @Environment(Session.self) private var session
     var start: SearchQuery?
     @State private var text = ""
     @State private var query: SearchQuery?
     @State private var results: Loaded<SearchResult> = .waiting
-    @State private var kinds: [FacetRow] = []
+    /// The search whose files are on screen.
+    @State private var shown: SearchQuery?
+    /// A search on its way while the one before it is still on screen.
+    @State private var fetching: SearchQuery?
+    /// What the NAS counted for each filter, for the search that's showing.
+    @State private var facets: Facets?
     @State private var offered: Suggestions?
-    @State private var loadingMore = false
+    @State private var recent = RecentSearches.kept()
+    /// How many files of each kind the NAS has, for the page before a search.
+    @State private var everything: [FacetRow] = []
+    @State private var counted: Date?
+    @State private var prefs = Prefs.shared
+    /// The search field has the keyboard.
+    @FocusState private var typing: Bool
+    private let edge: CGFloat = 16
+    private let gap: CGFloat = 14
 
     var body: some View {
         Group {
             if let query {
                 LoadedView(state: results, retry: { await run(query) }) { found in
-                    CardList {
-                        if !kinds.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack {
-                                    ForEach(kinds, id: \.v) { row in
-                                        let on = query.kind == row.v
-                                        Button {
-                                            var q = query
-                                            q.kind = on ? "" : row.v
-                                            q.offset = 0
-                                            self.query = q
-                                        } label: {
-                                            Text("\(Kind.name(row.v)) \(row.n.formatted())")
-                                                .font(.subheadline)
-                                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                                .background(on ? Theme.shared.accent : Theme.field, in: Capsule())
-                                                .foregroundStyle(on ? Theme.shared.accentInk : Theme.ink)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityAddTraits(on ? .isSelected : [])
-                                    }
-                                }
-                                .padding(.horizontal)
-                            }
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
-                        }
-                        Section {
-                            ForEach(found.results) { item in
-                                NavigationLink(value: Route.item(item)) { ItemRow(item: item, showsFolder: true) }
-                            }
-                            if found.results.count < found.total {
-                                HStack { Spacer(); ProgressView(); Spacer() }
-                                    .task { await more() }
-                            }
-                        } header: {
-                            if let fixed = found.corrected, !fixed.isEmpty {
-                                Text("Showing results for “\(fixed)”")
-                            } else {
-                                Text(found.total == 1 ? "1 file" : "\(found.total.formatted()) files")
-                            }
-                        }
-                    }
-                    .overlay {
-                        if found.results.isEmpty {
-                            ContentUnavailableView.search(text: query.text)
-                        }
-                    }
+                    page { matches(found, for: query) }
+                        .refreshable { await run(query) }
                 }
+            } else if start != nil {
+                // A list that was asked for by name: its search starts as it appears
+                Color.clear
             } else if let offered, !text.isEmpty {
-                CardList {
-                    if !offered.files.isEmpty {
-                        Section("Files") {
-                            ForEach(offered.files) { item in
-                                NavigationLink(value: Route.item(item)) { ItemRow(item: item, showsFolder: true) }
-                            }
-                        }
-                    }
-                    if !offered.folders.isEmpty {
-                        Section("Folders") {
-                            ForEach(offered.folders, id: \.path) { folder in
-                                NavigationLink(value: Route.folder(folder.path)) {
-                                    Label(folder.path, systemImage: "folder")
-                                }
-                            }
-                        }
-                    }
-                    if !offered.categories.isEmpty {
-                        Section("Categories") {
-                            ForEach(offered.categories, id: \.self) { name in
-                                NavigationLink(value: Route.search(SearchQuery(category: name, sort: .newest))) {
-                                    Label(name, systemImage: "tag")
-                                }
-                            }
-                        }
-                    }
-                }
+                page { suggestions(offered) }
             } else {
-                ContentUnavailableView("Search your NAS", systemImage: "magnifyingglass",
-                                       description: Text("Words in a document, a name, a sender, or what a file is about."))
+                page { landing }
+                    .task { await prepare() }
             }
         }
+        .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(start == nil ? .large : .inline)
         .searchable(text: $text, prompt: "Files, words, senders")
+        .searchFocused($typing)
         .autocorrectionDisabled()
-        .onSubmit(of: .search) {
-            let t = text.trimmingCharacters(in: .whitespaces)
-            if !t.isEmpty { query = SearchQuery(text: t) }
-        }
+        .onSubmit(of: .search) { search(for: text) }
         .onChange(of: text) { _, now in
             if now.isEmpty, start == nil { query = nil }
             if let q = query, q.text != now.trimmingCharacters(in: .whitespaces), start == nil { query = nil }
@@ -118,7 +62,9 @@ struct SearchView: View {
             if let s = try? await c.suggest(t, limit: 6), !Task.isCancelled { offered = s }
         }
         .task(id: query) {
-            if let query { await run(query) }
+            guard let query else { return }
+            // Coming back from a file finds the list as it was left, and reads it again quietly
+            if shown == query, results.value != nil { await renew(query) } else { await run(query) }
         }
         .onAppear {
             if query == nil, let start {
@@ -128,30 +74,450 @@ struct SearchView: View {
         }
     }
 
+    /// A list that was asked for by name is called what it lists, and goes on saying so as its
+    /// filters change. The Search tab is Search.
     private var title: String {
         guard let start else { return "Search" }
-        return [start.category, start.tag, start.correspondent, start.text].first { !$0.isEmpty } ?? "Search"
+        let q = query ?? start
+        if let named = [SearchFilter.category.name(q.category), q.tag, q.correspondent, q.text].first(where: { !$0.isEmpty }) { return named }
+        if !q.docType.isEmpty { return q.docType.capitalized }
+        if let last = q.folder.split(separator: "/").last { return String(last) }
+        if !q.kind.isEmpty { return SearchWords.kind(q.kind) }
+        return q.sort == .newest ? "Recently added" : "Search"
     }
 
+    /// Every state of this screen is one column that scrolls, kept to a width that reads well.
+    private func page(@ViewBuilder _ content: () -> some View) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: gap) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, edge)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func heading(_ words: String) -> some View {
+        Text(words)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.muted)
+            .padding(.horizontal, 4)
+            .padding(.top, 6)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    // ---------------------------------------------------------------- before a search
+
+    @ViewBuilder
+    private var landing: some View {
+        SearchEmpty(icon: "magnifyingglass", title: "Search your NAS",
+                    text: "Words in a document, a name, a sender, or what a file is about.")
+            // With nothing to come under it (no search made yet, by an account that isn't given
+            // the counts), it sits further down the page, where the eye lands
+            .padding(.top, recent.isEmpty && session.config?.me.isLimited == true ? 56 : 0)
+        if !recent.isEmpty { recentCard }
+        if !everything.isEmpty { kindsCard }
+    }
+
+    /// The web's "Recent" line: the last searches as chips, and a way to forget them.
+    private var recentCard: some View {
+        TitledCard(title: "Recent searches") {
+            ChipFlow(spacing: 8, lineSpacing: 8) {
+                ForEach(recent, id: \.self) { words in
+                    Button { search(for: words) } label: { SearchChip(text: words) }
+                        .buttonStyle(.plain)
+                }
+                Button { forget() } label: {
+                    Text("Clear")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.shared.accent)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear recent searches")
+            }
+        }
+    }
+
+    /// The web's File type list, for the whole NAS: each kind leads to its files, newest first.
+    private var kindsCard: some View {
+        TitledCard(title: "File type") {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10, alignment: .top)], spacing: 10) {
+                ForEach(everything, id: \.v) { row in
+                    NavigationLink(value: Route.search(SearchQuery(kind: row.v, sort: .newest))) {
+                        HStack(spacing: 10) {
+                            Image(systemName: SearchWords.icon(row.v))
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(Theme.shared.accent)
+                                .frame(width: 24)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(SearchWords.kind(row.v)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
+                                    .lineLimit(1).minimumScaleFactor(0.8)
+                                Text(row.n.formatted()).font(.caption).monospacedDigit().foregroundStyle(Theme.muted)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 52)
+                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    /// What the page before a search shows: the searches made lately, and how much there is of
+    /// each kind of file.
+    private func prepare() async {
+        recent = RecentSearches.kept()
+        if let counted, counted.timeIntervalSinceNow > -60 { return }
+        // An account kept to some folders isn't told the counts, so it isn't asked for them
+        guard session.config?.me.isLimited != true, let c = session.client else { return }
+        if let all = try? await c.facets(SearchQuery()) {
+            everything = all.kind.filter { $0.n > 0 }
+            counted = .now
+        }
+    }
+
+    /// Starts a search for these words, as typing them and pressing Search does.
+    private func search(for words: String) {
+        let t = words.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        if text.trimmingCharacters(in: .whitespaces) != t { text = t }
+        query = SearchQuery(text: t)
+        // A search started with a tap puts the keyboard away, as one started from the keyboard does
+        typing = false
+        recent = RecentSearches.keep(t)
+    }
+
+    private func forget() {
+        recent = []
+        RecentSearches.forget()
+    }
+
+    // ---------------------------------------------------------------- while typing
+
+    /// A place the words typed so far could lead, besides a file: a folder, a category, a sender.
+    private struct Lead: Identifiable {
+        var id: String
+        var icon: String
+        var words: String
+        var note: String?
+        var route: Route
+    }
+
+    @ViewBuilder
+    private func suggestions(_ offered: Suggestions) -> some View {
+        let typed = text.trimmingCharacters(in: .whitespaces)
+        let elsewhere = leads(in: offered)
+        if !offered.files.isEmpty {
+            heading("Files")
+            SearchCard {
+                ForEach(offered.files) { item in
+                    NavigationLink(value: Route.item(item)) {
+                        ItemRow(item: item, showsFolder: true).cardRow(chevron: true, tight: prefs.compact)
+                    }
+                    .buttonStyle(.plain)
+                    if item.id != offered.files.last?.id { CardDivider(inset: prefs.compact ? 64 : 74) }
+                }
+            }
+        }
+        if !elsewhere.isEmpty {
+            heading("Folders and more")
+            SearchCard {
+                ForEach(elsewhere) { lead in
+                    NavigationLink(value: lead.route) { line(lead.icon, lead.words, note: lead.note) }
+                        .buttonStyle(.plain)
+                    if lead.id != elsewhere.last?.id { CardDivider(inset: 48) }
+                }
+            }
+        }
+        if offered.files.isEmpty && elsewhere.isEmpty {
+            SearchEmpty(icon: "magnifyingglass", title: "Nothing matches yet",
+                        text: "Press Search on the keyboard to search everything.")
+        }
+        SearchCard {
+            Button { search(for: typed) } label: { line("magnifyingglass", "All results for “\(typed)”", note: nil) }
+                .buttonStyle(.plain)
+        }
+    }
+
+    /// The web's "Folders and more", in its order: folders with how many files matched in each,
+    /// then categories, then who files are from.
+    private func leads(in offered: Suggestions) -> [Lead] {
+        offered.folders.map { Lead(id: "folder \($0.path)", icon: "folder", words: $0.path, note: $0.n.formatted(), route: .folder($0.path)) }
+            + offered.categories.map {
+                Lead(id: "category \($0)", icon: "tag", words: "Category: \($0)", route: .search(SearchQuery(category: $0, sort: .newest)))
+            }
+            + (offered.senders ?? []).map {
+                Lead(id: "from \($0)", icon: "person.2", words: "From \($0)", route: .search(SearchQuery(correspondent: $0, sort: .newest)))
+            }
+    }
+
+    private func line(_ icon: String, _ words: String, note: String?) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(Theme.shared.accent).frame(width: 22).accessibilityHidden(true)
+            Text(words).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
+            Spacer(minLength: 6)
+            if let note { Text(note).font(.footnote).monospacedDigit().foregroundStyle(Theme.muted) }
+        }
+        .cardRow(chevron: true)
+    }
+
+    // ---------------------------------------------------------------- what a search found
+
+    @ViewBuilder
+    private func matches(_ found: SearchResult, for query: SearchQuery) -> some View {
+        header(found, query)
+        if showsStrip(query) { strip(query) }
+        if let fixed = found.corrected, !fixed.isEmpty {
+            SoftNote(icon: "text.magnifyingglass") {
+                Text("Nothing matched \(Text(found.original ?? query.text).fontWeight(.semibold)), so these are results for \(Text(fixed).fontWeight(.semibold)).")
+            }
+        }
+        if let note = found.note, !note.isEmpty {
+            SoftNote(icon: "info.circle") { Text(note) }
+        }
+        if found.results.isEmpty {
+            SearchEmpty(icon: "magnifyingglass", title: "No matches", text: "Try fewer filters or different words.")
+        } else {
+            files(found, query)
+        }
+    }
+
+    /// How many files there are, large, and how they're sorted: the web page's toolbar.
+    private func header(_ found: SearchResult, _ query: SearchQuery) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(found.total.formatted()).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text(found.total == 1 ? "file" : "files").font(.subheadline).foregroundStyle(Theme.muted).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            if fetching != nil { ProgressView().controlSize(.small) }
+            Spacer(minLength: 8)
+            sortMenu(query)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func sortMenu(_ query: SearchQuery) -> some View {
+        Menu {
+            Picker("Sort by", selection: Binding(get: { query.sort }, set: { sort in change { $0.sort = sort } })) {
+                ForEach(Self.sorts(for: query), id: \.self) { Text(SearchWords.sort($0)).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(SearchWords.sort(query.sort))
+                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Theme.shared.accent)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Sort by")
+        .accessibilityValue(SearchWords.sort(query.sort))
+    }
+
+    /// The web's choices, in its order. "Best match" needs words to match.
+    nonisolated static func sorts(for query: SearchQuery) -> [SearchQuery.Sort] {
+        let all: [SearchQuery.Sort] = [.relevance, .newest, .oldest, .largest, .name]
+        return all.filter { $0 != .relevance || !query.text.isEmpty || query.sort == .relevance }
+    }
+
+    /// The kinds to offer, most files first. The one in force is always among them, so it can be
+    /// taken off again even when it left nothing.
+    private func kinds(for query: SearchQuery) -> [FacetRow] {
+        let rows = (facets?.kind ?? []).filter { $0.n > 0 }
+        guard !query.kind.isEmpty, !rows.contains(where: { $0.v == query.kind }) else { return rows }
+        return [FacetRow(v: query.kind, n: 0)] + rows
+    }
+
+    private func filters(on query: SearchQuery) -> [SearchFilter] {
+        SearchFilter.allCases.filter { !$0.value(in: query).isEmpty }
+    }
+
+    /// The NAS counted something to narrow by besides the kind of file.
+    private var offersFilters: Bool {
+        guard let facets else { return false }
+        return SearchFilter.allCases.contains { !$0.rows(in: facets).isEmpty }
+    }
+
+    private func showsStrip(_ query: SearchQuery) -> Bool {
+        offersFilters || !filters(on: query).isEmpty || !kinds(for: query).isEmpty
+    }
+
+    /// The web's filters on one line that scrolls sideways: the rest of them behind a menu, the
+    /// ones in force as filled chips a tap takes off, then the kinds of file with their counts.
+    private func strip(_ query: SearchQuery) -> some View {
+        Strip(bleed: edge) {
+            if let facets, offersFilters { filtersMenu(facets, query) }
+            ForEach(filters(on: query), id: \.self) { filter in
+                let words = filter.chip(filter.value(in: query))
+                Button { change { filter.set("", in: &$0) } } label: { SearchChip(text: words, on: true, removes: true) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(words)
+                    .accessibilityHint("Takes this filter off")
+            }
+            ForEach(kinds(for: query), id: \.v) { row in
+                let on = query.kind == row.v
+                Button { change { $0.kind = on ? "" : row.v } } label: {
+                    SearchChip(text: SearchWords.kind(row.v), count: row.n, on: on)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(SearchWords.kind(row.v)), \(row.n.formatted())")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+    }
+
+    /// Document type, From, Category and Tags, each with the web's counts. One value of each at a time.
+    private func filtersMenu(_ facets: Facets, _ query: SearchQuery) -> some View {
+        let active = filters(on: query).count + (query.kind.isEmpty ? 0 : 1)
+        return Menu {
+            ForEach(SearchFilter.allCases, id: \.self) { filter in
+                let rows = filter.rows(in: facets), now = filter.value(in: query)
+                if !rows.isEmpty {
+                    Picker(filter.title, selection: Binding(get: { now }, set: { picked in change { filter.set(picked, in: &$0) } })) {
+                        Text("Any").tag("")
+                        ForEach(rows, id: \.v) { row in
+                            Text("\(filter.name(row.v)) (\(row.n.formatted()))").tag(row.v)
+                        }
+                        // What's in force stays in the list when the NAS's own list is cut short of it
+                        if !now.isEmpty, !rows.contains(where: { $0.v == now }) { Text(filter.name(now)).tag(now) }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+            if active > 1 {
+                Button("Clear all", systemImage: "xmark") {
+                    change { q in
+                        q.kind = ""
+                        for filter in SearchFilter.allCases { filter.set("", in: &q) }
+                    }
+                }
+            }
+        } label: {
+            SearchChip(text: "Filters", icon: "line.3.horizontal.decrease")
+        }
+        .accessibilityLabel("Filters")
+    }
+
+    /// Narrows or re-sorts the search that's showing, from its first page.
+    private func change(_ edit: (inout SearchQuery) -> Void) {
+        guard var q = query else { return }
+        edit(&q)
+        q.offset = 0
+        query = q
+    }
+
+    /// What the end of the list waits on: more of this search, once nothing else is being fetched.
+    private struct Paging: Hashable {
+        var query: SearchQuery
+        var have: Int
+        var busy: Bool
+    }
+
+    private func files(_ found: SearchResult, _ query: SearchQuery) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return LazyVStack(spacing: 0) {
+            ForEach(found.results) { item in
+                NavigationLink(value: Route.item(item)) {
+                    ResultRow(item: item).cardRow(chevron: true, tight: prefs.compact)
+                }
+                .buttonStyle(.plain)
+                if item.id != found.results.last?.id { CardDivider(inset: prefs.compact ? 64 : 74) }
+            }
+            if found.results.count < found.total {
+                CardDivider()
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .task(id: Paging(query: query, have: found.results.count, busy: fetching != nil)) { await more() }
+            }
+        }
+        .background(Theme.card, in: shape)
+        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+        .opacity(fetching == nil ? 1 : 0.45)
+    }
+
+    // ---------------------------------------------------------------- asking the NAS
+
     private func run(_ q: SearchQuery) async {
-        if results.value == nil || q.offset == 0 { results = .waiting }
-        await session.load($results) { try await $0.search(q) }
-        var all = q
-        all.kind = ""
-        if let f = try? await session.client?.facets(all) { kinds = f.kind.filter { $0.n > 0 } }
+        guard let c = session.client else { return }
+        // Narrowing or re-sorting keeps the page up, dimmed, until its files arrive. Other words
+        // start from a clean page, without the last search's filters on it.
+        if results.value != nil, shown?.text == q.text {
+            fetching = q
+        } else {
+            results = .waiting
+            facets = nil
+        }
+        defer { if fetching == q { fetching = nil } }
+        // The counts are asked for alongside the files. Each filter's counts leave that filter out,
+        // so one request serves the kinds and the rest. An account kept to some folders isn't given
+        // them: it searches without the filters.
+        let limited = session.config?.me.isLimited == true
+        async let counted: Facets? = limited ? nil : (try? await c.facets(q))
+        do {
+            let found = try await c.search(q)
+            // A search that was overtaken while it was out (pulled down, then narrowed) isn't shown
+            guard q == query else { return }
+            results = .here(found)
+            shown = q
+        } catch is CancellationError {
+            return
+        } catch APIError.notSignedIn {
+            return session.ended()
+        } catch {
+            // Files already showing for this very search stay (it was pulled down, or come back
+            // to). A different search that couldn't be had says so, in place of files that aren't its own.
+            if q == query, shown != q || results.value == nil { results = .failed(error.localizedDescription) }
+            return
+        }
+        if let now = await counted, q == query { facets = now }
+    }
+
+    /// Reads again what's on screen, as far as it was loaded, so a file that was renamed or
+    /// trashed from its own page is right in the list without the list starting over.
+    private func renew(_ q: SearchQuery) async {
+        // The NAS gives at most 300 at a time; a longer list waits to be pulled down
+        guard let c = session.client, let have = results.value?.results.count, have <= 300 else { return }
+        var again = q
+        again.limit = max(q.limit, have)
+        // Only if nothing else changed the list meanwhile: another search, or more of this one
+        guard let fresh = try? await c.search(again), q == query, shown == q, results.value?.results.count == have else { return }
+        results = .here(fresh)
     }
 
     private func more() async {
-        guard !loadingMore, var q = query, case .here(var found) = results, let c = session.client else { return }
-        loadingMore = true
-        defer { loadingMore = false }
-        q.offset = found.results.count
-        guard let next = try? await c.search(q), !next.results.isEmpty, q.text == query?.text, q.kind == query?.kind else {
-            found.total = found.results.count
-            return results = .here(found)
-        }
-        let have = Set(found.results.map(\.id))
-        found.results += next.results.filter { !have.contains($0.id) }
+        guard fetching == nil, let asked = query, let have = results.value?.results.count, let c = session.client else { return }
+        var q = asked
+        q.offset = have
+        var next: [Item] = []
+        do {
+            next = try await c.search(q).results
+        } catch is CancellationError {
+            return      // the end of the list scrolled away: it asks again when it's back
+        } catch {}
+        // Only if the list is still the one that was asked about, and no longer
+        guard asked == query, case .here(var found) = results, found.results.count == have else { return }
+        let known = Set(found.results.map(\.id))
+        let fresh = next.filter { !known.contains($0.id) }
+        // Nothing more came: the list ends here, and stops asking
+        if fresh.isEmpty { found.total = found.results.count } else { found.results += fresh }
         results = .here(found)
     }
 }

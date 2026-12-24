@@ -1,13 +1,19 @@
 import QuickLook
 import SwiftUI
 
-/// One file: what it is, what OneNAS knows about it, and opening it.
+/// One file, laid out as the web app's preview panel lays it out: the picture first, then its
+/// name and where it is, what OneNAS read in it, the facts, and the text. What can be done to
+/// the file is in the menu at the top.
 struct ItemView: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     /// What the list that led here knew. The rest is fetched.
     var item: Item
     @State private var full: Item?
+    /// What only this page is told: copies, a move waiting in Review, what the file's format says.
+    @State private var extras = ItemExtras()
+    /// The NAS has been asked about the file, and answered or couldn't.
+    @State private var asked = false
     @State private var opening = false
     @State private var progress: Double?
     @State private var preview: URL?
@@ -21,113 +27,40 @@ struct ItemView: View {
     @State private var trashing = false
     @State private var choosingAlbum = false
     @State private var editing = false
+    /// How tall the page is, so the picture leaves room under it on a short screen.
+    @State private var height: CGFloat = 0
+    @State private var showsAllText = false
+    /// How tall the text is as shown, and how tall all of it would be: more means some is cut.
+    @State private var textHeight: CGFloat = 0
+    @State private var wholeTextHeight: CGFloat = 0
+    private let edge: CGFloat = 16
+    private let gap: CGFloat = 14
 
     struct Shared: Identifiable { var url: URL; var id: URL { url } }
 
     private var it: Item { full ?? item }
+    private var me: Me? { session.config?.me }
 
     var body: some View {
-        CardList {
-            Section {
-                VStack(spacing: 12) {
-                    RemoteImage(url: bigThumb, fill: false, oneAtATime: Kind.isDrawn(it.kind)) {
-                        Image(systemName: Kind.icon(it.kind, type: it.type))
-                            .font(.system(size: 56))
-                            .foregroundStyle(Kind.color(it.kind))
-                            .frame(maxWidth: .infinity, minHeight: 140)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .accessibilityHidden(true)
-
-                    Text(it.displayName).font(.headline).multilineTextAlignment(.center)
-                    if let s = it.summary, !s.isEmpty {
-                        Text(s).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .listRowBackground(Color.clear)
-            }
-
-            Section {
-                if it.kind == "video" {
-                    Button { playing = .file(it) } label: { Label("Play", systemImage: "play.fill") }
-                        .accessibilityIdentifier("play")
-                }
-                if it.kind == "audio" {
-                    Button {
-                        if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
-                    } label: {
-                        Label("Play", systemImage: "play.fill")
-                    }
-                    .accessibilityIdentifier("play")
-                }
-                Button {
-                    Task { await open() }
-                } label: {
-                    HStack {
-                        Label(it.kind == "video" || it.kind == "audio" ? "Download and open" : "Open", systemImage: "eye")
-                        Spacer()
-                        if opening {
-                            if let progress { ProgressView(value: progress).frame(width: 80) } else { ProgressView() }
-                        }
-                    }
-                }
-                .disabled(opening)
-                .accessibilityIdentifier("open")
-                Toggle(isOn: Binding(get: { offline.has(it.id) }, set: { on in
-                    if on {
-                        Task {
-                            guard let c = session.client else { return }
-                            do { try await offline.keep(it, from: c) } catch { problem = error.localizedDescription }
-                        }
-                    } else {
-                        offline.remove(it)
-                    }
-                })) {
-                    HStack {
-                        Label("Keep on this iPhone", systemImage: "arrow.down.circle")
-                        if offline.fetching.contains(it.id) { ProgressView() }
-                    }
-                }
-                .disabled(offline.fetching.contains(it.id))
-            }
-
-            Section("About") {
-                if it.title?.isEmpty == false { LabeledContent("File name", value: it.name) }
-                NavigationLink(value: Route.folder(it.folder)) {
-                    LabeledContent("Folder", value: it.folder.isEmpty ? "Top folder" : it.folder)
-                }
-                if let v = Words.size(it.size) { LabeledContent("Size", value: v) }
-                if let d = it.mtime { LabeledContent("Changed", value: d.formatted(date: .abbreviated, time: .shortened)) }
-                if let v = it.correspondent, !v.isEmpty { LabeledContent("From", value: v) }
-                if let v = it.docType, !v.isEmpty { LabeledContent("Type", value: v.capitalized) }
-                if let v = Words.money(it.amount) { LabeledContent("Amount", value: v) }
-                if let d = it.docDate { LabeledContent("Dated", value: d.formatted(date: .abbreviated, time: .omitted)) }
-                if let d = it.expires { LabeledContent("Due or ends", value: d.formatted(date: .abbreviated, time: .omitted)) }
-                if let v = it.category, !v.isEmpty { LabeledContent("Category", value: v) }
-                if it.locked == true { Label("Details edited by you; OneNAS won't change them", systemImage: "pencil.line").font(.footnote).foregroundStyle(.secondary) }
-                if let v = it.artist, !v.isEmpty { LabeledContent("Artist", value: v) }
-                if let v = it.album, !v.isEmpty { LabeledContent("Album", value: v) }
-            }
-
-            if let tags = it.tags, !tags.isEmpty {
-                Section("Tags") {
-                    ForEach(tags, id: \.self) { tag in
-                        NavigationLink(value: Route.search(SearchQuery(tag: tag, sort: .newest))) {
-                            Label(tag, systemImage: "tag")
-                        }
-                    }
+        ScrollView {
+            // The same cards in one column or side by side: turning the iPhone, or opening one
+            // that folds, moves them and nothing on the page starts over.
+            CardColumns(spacing: gap) {
+                lead
+                details
+                about
+                if let text = it.textPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    words(text).spansColumns()
                 }
             }
-
-            if let text = it.textPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                Section("What it says") {
-                    Text(text).font(.footnote).lineLimit(12)
-                }
-            }
+            .padding(.horizontal, edge)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 1180)
+            .frame(maxWidth: .infinity)
         }
+        .background(Theme.bg.ignoresSafeArea())
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .navigationTitle(it.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -187,8 +120,11 @@ struct ItemView: View {
         }
         .task {
             guard let c = session.client else { return }
+            defer { asked = true }
             do {
-                full = try await c.item(item.id)
+                let page = try await c.itemPage(item.id)
+                full = page.item
+                extras = page.extras
             } catch APIError.notSignedIn {
                 session.ended()
             } catch APIError.notFound {
@@ -197,8 +133,396 @@ struct ItemView: View {
         }
     }
 
+    // ---------------------------------------------------------------- the picture, the name, and opening it
+
+    /// The picture, the name and where the file is, then what's done with a file most: playing
+    /// it, opening it, keeping it on the iPhone.
+    private var lead: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            picture
+            CardDivider()
+            VStack(alignment: .leading, spacing: 14) {
+                name
+                actions
+                CardDivider()
+                keeping
+            }
+            .padding(16)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+    }
+
+    /// The big preview, as tall as half the page at most. A tap on a picture does what the file
+    /// is for: plays a film or a song, opens anything else.
+    private var picture: some View {
+        let streams = it.kind == "video" || it.kind == "audio"
+        return Button {
+            guard !opening else { return }
+            switch it.kind {
+            case "video": playing = .file(it)
+            case "audio": if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
+            default: Task { await open() }
+            }
+        } label: {
+            FilePreview(item: it, url: bigThumb, most: height > 0 ? min(320, max(132, height * 0.5)) : 260)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // A file with no picture has a button for opening it: a stray tap shouldn't fetch all of it
+        .allowsHitTesting(streams || bigThumb != nil)
+        .accessibilityHidden(true)
+    }
+
+    private var name: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(it.displayName).font(.title3.weight(.semibold)).foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            // A title stands in for the file's name, which is still worth knowing
+            if it.title?.isEmpty == false {
+                Text(it.name).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("File name: \(it.name)")
+            }
+            NavigationLink(value: Route.folder(it.folder)) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "folder").accessibilityHidden(true)
+                    Text(it.folder.isEmpty ? "Top folder" : it.folder).multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(Theme.shared.accent)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Folder: \(it.folder.isEmpty ? "Top folder" : it.folder)")
+        }
+    }
+
+    /// One filled button, for what the file is for. A film or a song plays, and fetching the
+    /// whole file to open it is the quieter choice under that.
+    private var actions: some View {
+        VStack(spacing: 10) {
+            if it.kind == "video" {
+                Button { playing = .file(it) } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                    .buttonStyle(.primary)
+                    .accessibilityIdentifier("play")
+            }
+            if it.kind == "audio" {
+                Button {
+                    if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
+                } label: {
+                    Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.primary)
+                .accessibilityIdentifier("play")
+            }
+            if it.kind == "video" || it.kind == "audio" {
+                Button {
+                    Task { await open() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Label("Download and open", systemImage: "eye")
+                        if opening { ProgressView().controlSize(.small) }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.shared.accent)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(opening)
+                .accessibilityIdentifier("open")
+            } else {
+                Button {
+                    Task { await open() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Label("Open", systemImage: "eye")
+                        if opening { ProgressView().controlSize(.small).tint(Theme.shared.accentInk) }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.primary)
+                .disabled(opening)
+                .accessibilityIdentifier("open")
+            }
+            // How far a file that's being fetched has come, once the NAS has said how big it is
+            if opening, let progress {
+                ProgressView(value: progress).tint(Theme.shared.accent).accessibilityLabel("Fetching the file")
+            }
+        }
+    }
+
+    private var keeping: some View {
+        Toggle(isOn: Binding(get: { offline.has(it.id) }, set: { on in
+            if on {
+                Task {
+                    guard let c = session.client else { return }
+                    do { try await offline.keep(it, from: c) } catch { problem = error.localizedDescription }
+                }
+            } else {
+                offline.remove(it)
+            }
+        })) {
+            HStack(spacing: 10) {
+                Label {
+                    Text("Keep on this iPhone").foregroundStyle(Theme.ink)
+                } icon: {
+                    Image(systemName: "arrow.down.circle").foregroundStyle(Theme.shared.accent)
+                }
+                if offline.fetching.contains(it.id) { ProgressView().controlSize(.small) }
+            }
+        }
+        .disabled(offline.fetching.contains(it.id))
+    }
+
+    // ---------------------------------------------------------------- what OneNAS read in it
+
+    /// What OneNAS read in the file, under the web form's names and in its order. Changing any
+    /// of it is Edit details, in the menu.
+    private var details: some View {
+        TitledCard(title: "Details") {
+            VStack(alignment: .leading, spacing: 12) {
+                if let summary = it.summary, !summary.isEmpty {
+                    Text(summary).font(.subheadline).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
+                } else if asked {
+                    // Not said before the NAS has answered: a list may not have known the summary
+                    Text("No summary yet").font(.subheadline).foregroundStyle(Theme.muted)
+                }
+                if hasRead {
+                    VStack(alignment: .leading, spacing: 9) { read }
+                }
+                if let tags = it.tags, !tags.isEmpty { chips(tags) }
+                if it.locked == true {
+                    Label("You've edited this file, so the AI won't overwrite its tags or category.", systemImage: "lock")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let to = extras.suggestedMove, !to.isEmpty { suggestion(to) }
+            }
+        }
+    }
+
+    private var hasRead: Bool {
+        it.docType?.isEmpty == false || it.correspondent?.isEmpty == false || it.amount != nil || it.docDate != nil
+            || it.expires != nil || it.category?.isEmpty == false
+    }
+
+    @ViewBuilder
+    private var read: some View {
+        if let v = it.docType, !v.isEmpty {
+            FileFactRow(label: "Document type") { others(v.capitalized, SearchQuery(docType: v, sort: .newest)) }
+        }
+        if let v = it.correspondent, !v.isEmpty {
+            FileFactRow(label: "From") { others(v, SearchQuery(correspondent: v, sort: .newest)) }
+        }
+        if let v = Words.money(it.amount) {
+            FileFactRow(label: "Amount") { Text(v).monospacedDigit() }.accessibilityElement(children: .combine)
+        }
+        if let d = it.docDate {
+            FileFactRow(label: "Document date") { Text(d.formatted(date: .abbreviated, time: .omitted)) }
+                .accessibilityElement(children: .combine)
+        }
+        if let d = it.expires {
+            FileFactRow(label: "Ends / due") {
+                // The date, and how soon that is, as the web's form says beside its own
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { due(d) }
+                    VStack(alignment: .leading, spacing: 4) { due(d) }
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+        if let v = it.category, !v.isEmpty {
+            FileFactRow(label: "Category") { others(v, SearchQuery(category: v, sort: .newest)) }
+        }
+    }
+
+    @ViewBuilder
+    private func due(_ date: Date) -> some View {
+        Text(date.formatted(date: .abbreviated, time: .omitted))
+        DueChip(expires: date, daysLeft: Words.daysUntil(date))
+    }
+
+    /// A value that leads to the other files with the same one.
+    private func others(_ words: String, _ query: SearchQuery) -> some View {
+        NavigationLink(value: Route.search(query)) {
+            Text(words)
+                .foregroundStyle(Theme.shared.accent)
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -6)
+        .accessibilityHint("Shows the other files like it")
+    }
+
+    /// Tags as the web's chips. Each leads to the files that carry it.
+    private func chips(_ tags: [String]) -> some View {
+        ChipFlow(spacing: 6, lineSpacing: 0) {
+            ForEach(tags, id: \.self) { tag in
+                NavigationLink(value: Route.search(SearchQuery(tag: tag, sort: .newest))) {
+                    Chip(text: tag).padding(.vertical, 5).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Tag: \(tag)")
+            }
+        }
+        .padding(.vertical, -5)
+    }
+
+    /// The web's note on a file that Review has a move waiting for. It leads there for an account
+    /// that has Review.
+    @ViewBuilder
+    private func suggestion(_ to: String) -> some View {
+        let leads = Page.review.isOpen(to: me)
+        let note = SoftNote(icon: "tray.full", leads: leads) {
+            Text("Suggested move to \(Text(to).fontWeight(.semibold)), waiting in Review.")
+        }
+        if leads {
+            NavigationLink(value: Page.review.route) { note }.buttonStyle(.plain)
+        } else {
+            note
+        }
+    }
+
+    // ---------------------------------------------------------------- the facts
+
+    private var about: some View {
+        TitledCard(title: "About") {
+            VStack(alignment: .leading, spacing: 12) {
+                FileFactList(facts: facts)
+                if extras.damaged { damaged }
+                if extras.ocrState == "queued" {
+                    SoftNote(icon: "text.viewfinder") { Text("Making this a searchable PDF… (a minute or two)") }
+                }
+                if extras.ocrState == "failed" {
+                    SoftNote(icon: "text.viewfinder", warn: true) { Text("Couldn't make it searchable: \(extras.ocrError ?? "")") }
+                }
+                if let original = extras.original, !original.isEmpty {
+                    SoftNote(icon: "text.viewfinder") { Text("Searchable PDF made by OneNAS. The original is kept in \(original).") }
+                }
+                if !extras.copies.isEmpty { copies }
+            }
+        }
+    }
+
+    /// The web's facts, in its order: where the file is, what it is, then what its own format
+    /// says (a photo's camera, a song's album), and how reading it went.
+    private var facts: [FileFact] {
+        var all = [FileFact("Location", it.path)]
+        let type = [it.kind.map(SearchWords.kind), it.ext?.lowercased()].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        if !type.isEmpty { all.append(FileFact("Type", type)) }
+        if let size = Words.size(it.size) { all.append(FileFact("Size", size)) }
+        if let changed = it.mtime { all.append(FileFact("Modified", changed.formatted(date: .abbreviated, time: .shortened))) }
+        all += FormatFacts.camera(extras.meta) + FormatFacts.details(extras.meta)
+        // A list of songs knows these before the file's own page has answered, and after it
+        for (label, value) in [("Artist", it.artist ?? item.artist), ("Album", it.album ?? item.album)] {
+            if let value, !value.isEmpty, !all.contains(where: { $0.label == label }) { all.append(FileFact(label, value)) }
+        }
+        let status = [it.status, extras.ocrSource == "vision" ? "text read by AI vision" : nil].compactMap { $0 }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let error = extras.error?.isEmpty == false ? extras.error : nil
+        if !status.isEmpty || error != nil { all.append(FileFact("Status", status, trouble: error)) }
+        if extras.versions > 1 { all.append(FileFact("Earlier versions", (extras.versions - 1).formatted())) }
+        return all
+    }
+
+    /// The web's warning on a file the check for damage found. Status, where the rest is, is the owner's page.
+    @ViewBuilder
+    private var damaged: some View {
+        let leads = Page.status.isOpen(to: me)
+        let note = SoftNote(icon: "exclamationmark.shield", warn: true, leads: leads) {
+            Text("The bit-rot check found this file changed without being saved, a sign of damage.\(leads ? " See Status." : "")")
+        }
+        if leads {
+            NavigationLink(value: Page.status.route) { note }.buttonStyle(.plain)
+        } else {
+            note
+        }
+    }
+
+    /// Other files with the very same contents. Each leads to its own page.
+    private var copies: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Identical copies (\(extras.copies.count))").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                .padding(.bottom, 2)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(extras.copies) { copy in
+                NavigationLink(value: Route.item(Self.item(for: copy))) {
+                    Text(copy.path)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.shared.accent)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// Enough of a copy to open its page, which fetches the rest.
+    nonisolated static func item(for copy: ItemExtras.Copy) -> Item {
+        let name = (copy.path as NSString).lastPathComponent
+        let ending = (name as NSString).pathExtension.lowercased()
+        return Item(id: copy.id, path: copy.path, name: name, ext: ending.isEmpty ? nil : ".\(ending)")
+    }
+
+    // ---------------------------------------------------------------- the text
+
+    /// The words OneNAS read from the file: the first of them, and the rest for the asking.
+    private func words(_ text: String) -> some View {
+        // The NAS sends the first 8,000 characters, and says when there were more
+        let whole = (extras.textLen ?? 0) > 8000 ? text + "\n…" : text
+        return TitledCard(title: "Extracted text") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(whole)
+                    .lineLimit(showsAllText ? nil : 12)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+                    .background(alignment: .top) {
+                        // All of it, unseen, at the same width: taller than what shows means some is cut
+                        Text(whole)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeTextHeight = $0 }
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.ink)
+                    .padding(12)
+                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if showsAllText || wholeTextHeight > textHeight + 1 {
+                    Button { showsAllText.toggle() } label: {
+                        Text(showsAllText ? "Show less" : "Show all of it")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.shared.accent)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, -6)
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- doing things
+
+    /// The NAS's large picture of the file, when it has or can make one.
     private var bigThumb: URL? {
-        guard it.locked != true, let ext = it.ext?.lowercased(), let c = session.client,
+        guard let ext = it.ext?.lowercased(), let c = session.client,
               it.hasThumb == true || session.config?.thumbExts.contains(ext) == true else { return nil }
         return c.thumbURL(it.id, large: true)
     }
@@ -207,7 +531,10 @@ struct ItemView: View {
     private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
         Task {
             problem = await session.attempt(work)
-            if let c = session.client, let now = try? await c.item(item.id) { full = now }
+            if let c = session.client, let now = try? await c.itemPage(item.id) {
+                full = now.item
+                extras = now.extras
+            }
         }
     }
 
@@ -215,6 +542,7 @@ struct ItemView: View {
         if let here = offline.file(for: it) { return sharing = Shared(url: here) }
         guard let c = session.client else { return }
         opening = true
+        progress = nil
         defer { opening = false }
         do {
             sharing = Shared(url: try await Opened.shared.file(for: it, from: c) { progress = $0 })
@@ -239,6 +567,96 @@ struct ItemView: View {
         } catch is CancellationError {
         } catch {
             problem = error.localizedDescription
+        }
+    }
+}
+
+/// The big picture at the top of a file's page: a real picture shown whole, a document's first
+/// page as a sheet of paper, or the file's kind where the NAS has no picture of it.
+private struct FilePreview: View {
+    @Environment(Session.self) private var session
+    var item: Item
+    var url: URL?
+    /// The tallest it may be: less on a short screen, so what's under it still shows.
+    var most: CGFloat
+    @State private var picture: UIImage?
+    /// The NAS has answered, with a picture or without.
+    @State private var settled = false
+
+    var body: some View {
+        let drawn = Kind.isDrawn(item.kind)
+        let shown = picture ?? url.flatMap { Pictures.shared.cached($0) }
+        let coming = shown == nil && url != nil && !settled
+        PictureBox(shape: shown.map { $0.size.width / max(1, $0.size.height) } ?? (coming ? guess : nil),
+                   least: min(most, 150), most: most) {
+            ZStack {
+                Theme.field
+                if let shown {
+                    if drawn { sheet(shown) } else { Image(uiImage: shown).resizable().aspectRatio(contentMode: .fit) }
+                    // A film's poster says it plays, as the app's thumbnails of films do
+                    if item.kind == "video" {
+                        Image(systemName: "play.fill").font(.title3).foregroundStyle(.white).padding(14)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                } else if !coming {
+                    // As the web app marks a file it has no picture of: its kind, and its ending
+                    VStack(spacing: 8) {
+                        Image(systemName: Kind.icon(item.kind, type: item.type)).font(.system(size: 40, weight: .light))
+                        Text(ItemThumb.badge(for: item)).font(.caption.weight(.bold)).tracking(0.5)
+                    }
+                    .foregroundStyle(Theme.shared.accent)
+                }
+            }
+        }
+        .clipped()
+        .task(id: url) {
+            settled = false
+            guard let url, let client = session.client else { return picture = nil }
+            picture = Pictures.shared.cached(url)
+            // A page OneNAS draws is asked for one at a time, as lists ask for theirs
+            if picture == nil { picture = await Pictures.shared.image(url, from: client, oneAtATime: drawn) }
+            if !Task.isCancelled { settled = true }
+        }
+    }
+
+    /// The shape to hold while a picture is on its way, so the page moves little when it lands.
+    private var guess: CGFloat {
+        switch item.kind {
+        case "image": 4.0 / 3
+        case "video": 16.0 / 9
+        case "audio": 1
+        default: 0.75
+        }
+    }
+
+    /// A page OneNAS drew, shown whole: a sheet of paper lying on the tile.
+    private func sheet(_ page: UIImage) -> some View {
+        let edge = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        return Image(uiImage: page).resizable().aspectRatio(contentMode: .fit)
+            .clipShape(edge)
+            .overlay(edge.strokeBorder(Theme.line))
+            .padding(14)
+    }
+}
+
+/// A box for a picture: as wide as there's room for, and as tall as the picture's shape asks at
+/// that width, between a least and a most. So a wide photo isn't left with empty bands above and
+/// below it, and a tall one doesn't push the rest of the page off the screen.
+private struct PictureBox: Layout {
+    /// Width over height. Nil when there's no picture: the box is as short as it may be.
+    var shape: CGFloat?
+    var least: CGFloat
+    var most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 320
+        guard let shape, shape > 0 else { return CGSize(width: width, height: least) }
+        return CGSize(width: width, height: min(most, max(least, width / shape)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews {
+            view.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
         }
     }
 }
@@ -288,14 +706,19 @@ struct AlbumChooser: View {
     var body: some View {
         NavigationStack {
             LoadedView(state: albums, retry: load) { albums in
+                // A smart album fills itself from a search: nothing is added to it by hand
+                let byHand = albums.filter { !$0.smart }
                 CardList {
                     Section {
-                        ForEach(albums.filter { !$0.smart }) { album in
-                            Button(album.name) { add { try await $0.addToAlbum(album.id, items: [item]) } }
+                        if byHand.isEmpty {
+                            CardEmpty(icon: "rectangle.stack", text: "No albums yet. Name one below and this file starts it.")
+                        }
+                        ForEach(byHand) { album in
+                            Button { add { try await $0.addToAlbum(album.id, items: [item]) } } label: { row(album) }
                         }
                     }
                     Section("New album") {
-                        TextField("Name", text: $name)
+                        TextField("New album's name", text: $name)
                         Button("Create and add") { add { try await $0.newAlbum(name.trimmingCharacters(in: .whitespaces), items: [item]) } }
                             .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
@@ -307,6 +730,30 @@ struct AlbumChooser: View {
             .problem($problem)
             .task { await load() }
         }
+    }
+
+    /// An album as Albums lists it: its cover, its name, and how much is in it.
+    private func row(_ album: FileAlbum) -> some View {
+        HStack(spacing: 12) {
+            RemoteImage(url: album.cover.flatMap { session.client?.thumbURL($0) }) {
+                ZStack {
+                    Theme.field
+                    Image(systemName: "rectangle.stack").foregroundStyle(Theme.muted)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(album.name).foregroundStyle(Theme.ink)
+                Text([album.files == 1 ? "1 file" : "\(album.files.formatted()) files", album.sharedBy.map { "Shared by \($0)" }]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
     }
 
     private func add(_ work: @escaping (OneNASClient) async throws -> Void) {
