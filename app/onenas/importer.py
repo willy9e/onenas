@@ -561,7 +561,6 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         elif names:
             st["message"] += (f". {len(names)} exports can't be read, so nothing in them was imported: {', '.join(names[:5])}"
                               + (f" and {len(names) - 5:,} more" if len(names) > 5 else ""))
-        db.set_state(conn, "scan_requested", "1")
         return st
     except Exception as ex:
         st["state"] = "failed"
@@ -569,6 +568,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         return st
     finally:
         st["folders"] = sorted(folders)
+        if st["state"] == "done" or st["imported"]:       # what came before a Stop or a failure too: it was found with the hourly scan
+            db.set_state(conn, "scan_requested", "1")
         _save(conn, st)
 
 
@@ -608,6 +609,7 @@ def get_import():
                 if st and st.get("state") == "running":
                     st["state"] = "failed"
                     st["message"] = "Stopped when OneNAS restarted. Import again to go on: what's already here is skipped."
+                    db.set_state(c, "scan_requested", "1")       # how much that is wasn't written down any more
                     _save(c, st)
             finally:
                 _lock.release()

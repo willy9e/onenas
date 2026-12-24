@@ -371,6 +371,53 @@ def test_a_live_photos_two_halves_find_each_other_again(imp):
     assert _whose(JULY) == {**want, "IMG_7 (3).HEIC": 3, "IMG_7 (3).MP4": 4}, _whose(JULY)
 
 
+def test_what_was_imported_before_a_stop_or_a_failure_is_found_at_once_too(imp, monkeypatch):
+    """Only an import that ended well asked for a scan. After Stop, or on a full NAS, what had been imported was on
+    the disk, and in OneNAS up to an hour later."""
+    from types import SimpleNamespace
+    from onenas import db, importer
+    c, save = imp, importer._save
+
+    def looks():
+        """Has a scan been asked for (since the last time this was)?"""
+        with db.connect() as conn:
+            was = db.get_state(conn, "scan_requested")
+            db.set_state(conn, "scan_requested", "0")
+        return was == "1"
+    looks()
+    one, two = (_pack(f"takeout-2026120{n}T000000Z-001.zip", {f"Takeout/Drive/{n}-{i}.txt": f"{n} {i}" for i in range(60)}) for n in (1, 2))
+
+    # Stop after fifty files, and before the first one
+    def stop_once(some):
+        def f(conn, st):
+            if st["state"] == "running" and st["imported"] >= some:
+                db.set_state(conn, "import_cancel", "1")
+            save(conn, st)
+        monkeypatch.setattr(importer, "_save", f)
+    stop_once(1)
+    st = _run(c, [one])
+    assert (st["state"], st["imported"]) == ("cancelled", 50) and looks(), st
+    st = _run(c, [one])                                            # to its end: those fifty are here, so it has imported nothing yet when it looks for a Stop
+    assert (st["state"], st["imported"], st["duplicates"]) == ("done", 10, 50) and looks(), st
+    stop_once(0)
+    st = _run(c, [two])
+    assert (st["state"], st["imported"]) == ("cancelled", 0) and not looks(), st          # nothing new to be found
+    monkeypatch.setattr(importer, "_save", save)
+
+    # no room for the second export
+    three = _pack("takeout-20261203T000000Z-001.zip", {"Takeout/Drive/3.txt": "3"})
+    left = [10 << 30, 0]
+    monkeypatch.setattr(importer.shutil, "disk_usage", lambda p: SimpleNamespace(free=left.pop(0)))
+    st = _run(c, [three, two])
+    assert (st["state"], st["imported"]) == ("failed", 1) and "GB free" in st["message"] and looks(), st
+
+    # cut short by a restart of the web app alone: the part that scans has gone on, and knows nothing of it
+    with db.connect() as conn:
+        save(conn, {**importer._begun([one]), "imported": 0, "done": 0, "total": 60})
+    assert c.get("/api/import").json()["status"]["state"] == "failed" and looks()
+    assert c.get("/api/import").json()["status"]["state"] == "failed" and not looks()      # once
+
+
 # ---------------------------------------------------------------- a drive's self-test
 def test_a_second_drives_self_test_waits_for_the_first_to_be_taken(drives, monkeypatch):  # noqa: F811
     """The health container takes one request file now and then, an older one every thirty seconds. A test asked for on
