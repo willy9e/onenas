@@ -273,6 +273,8 @@ extension PdfTools {
     struct ToolLook: ButtonStyle {
         var on = false
         @Environment(\.isEnabled) private var enabled
+        /// The same height for all of them: some icons are taller than the words beside them.
+        @ScaledMetric(relativeTo: .subheadline) private var height = 37.0
 
         func makeBody(configuration: Configuration) -> some View {
             let theme = Theme.shared
@@ -280,7 +282,8 @@ extension PdfTools {
             configuration.label
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.vertical, 7)
+                .frame(minHeight: height)
                 .foregroundStyle(on ? theme.accentInk : Theme.ink)
                 .background(on ? theme.accent : Theme.card, in: shape)
                 .overlay(shape.strokeBorder(on ? theme.accent : Theme.line))
@@ -1130,6 +1133,8 @@ private struct PdfLeaveGuard: ViewModifier {
                 if unsaved {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { asking = true } label: { Label("Back", systemImage: "chevron.backward") }
+                            // As the system's own arrow, which it stands in for
+                            .tint(Theme.ink)
                             .accessibilityIdentifier("pdfLeave")
                             .confirmationDialog("Leave without saving?", isPresented: $asking, titleVisibility: .visible) {
                                 Button("Leave", role: .destructive) {
