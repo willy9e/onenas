@@ -1,5 +1,6 @@
 """Fixes to doing things by asking, to Ask's answers when the AI gives none, and to the owner's
 locks on another account's options."""
+import json
 import os
 import shutil
 
@@ -234,3 +235,100 @@ def test_the_ask_card_keeps_undo_for_what_could_not_go_back():
     s = _web("ask.ts")
     assert "m.undone = !stuck.length" in s and "Undo the rest" in s and "put back. The other" in s
     assert "m.undone = true" not in s
+
+
+# ---------------------------------------------------------------- Ask, when the AI gives no answer
+def _ask(c, q="When is the Duke Energy bill due?"):
+    r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}]})
+    assert r.status_code == 200, r.text
+    lines = [json.loads(x) for x in r.text.strip().split("\n")]
+    return lines, [x["error"] for x in lines if "error" in x], "".join(x.get("t", "") for x in lines)
+
+
+def _ai_at(monkeypatch, url):
+    """The AI's address for the rest of a test: also when a request reads the settings again."""
+    from onenas import config
+    monkeypatch.setattr(config, "OLLAMA_URL", url)
+    monkeypatch.setitem(config.SETTINGS, "ollama_url", ("OLLAMA_URL", lambda v: url, False))
+
+
+class _Reply:
+    """What the AI sends back to a question, for a test to make up."""
+    def __init__(self, lines=(), status=200, said=None):
+        self.lines, self.status_code, self.said = list(lines), status, said
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def json(self):
+        if self.said is None:
+            raise ValueError("not JSON")
+        return self.said
+
+    def raise_for_status(self):
+        import requests
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Error")
+
+    def iter_lines(self):
+        return iter(x if isinstance(x, bytes) else json.dumps(x).encode() for x in self.lines)
+
+
+def _ai_says(monkeypatch, reply):
+    """The AI's answer to a question is `reply`; whatever else is asked of it goes to the stand-in. Returns what the question was sent with."""
+    from addon_ai import ask
+    real, sent = ask.requests.post, {}
+
+    def post(url, **kw):
+        if not (url.endswith("/api/chat") and kw.get("stream")):
+            return real(url, **kw)
+        sent.update(kw)
+        return reply
+    monkeypatch.setattr(ask.requests, "post", post)
+    return sent
+
+
+def test_ask_says_in_words_why_the_ai_gave_no_answer(cl, monkeypatch):
+    """"The AI stopped answering: MissingSchema" before an AI was chosen, "ConnectionError" with its computer off."""
+    _file("W1/In/duke.pdf", title="Duke Energy bill", text_content="Duke Energy bill, due March 3")
+    assert cl.post("/api/accounts", json={"name": "Bob", "password": OTHER, "role": "viewer"}).status_code == 200
+    bob = _signin("Bob")
+    lines, errors, text = _ask(cl)                                   # the stand-in AI answers: nothing to say
+    assert errors == [] and text and lines[-1] == {"done": True}
+    # no AI chosen yet: said so, with where to choose one, under the files that were found
+    _ai_at(monkeypatch, "")
+    lines, errors, text = _ask(cl)
+    assert lines[0]["sources"][0]["path"] == "W1/In/duke.pdf" and text == "" and lines[-1] == {"done": True}
+    assert errors == ["No AI is set up yet. Choose one on the AI page."]
+    lines, errors, text = _ask(bob)
+    assert errors == ["No AI is set up yet. The owner of this NAS can choose one."] and lines[-1] == {"done": True}
+    lines, errors, text = _ask(cl, "Where are the zebras?")          # nothing found either: it's still the AI that's missing
+    assert lines[0] == {"sources": []} and errors == ["No AI is set up yet. Choose one on the AI page."] and lines[-1] == {"done": True}
+    # an address that isn't one
+    for bad in ("127.0.0.1:9", "nas-ai"):
+        _ai_at(monkeypatch, bad)
+        lines, errors, text = _ask(cl)
+        assert errors == ["The AI's address isn't one OneNAS can use: it should look like http://192.168.1.20:11434. Change it on the AI page."], bad
+        assert _ask(bob)[1] == ["The AI's address isn't one OneNAS can use: it should look like http://192.168.1.20:11434. The owner of this NAS can change it."]
+        assert lines[0]["sources"] and lines[-1] == {"done": True}
+    # its computer is off (nothing listens there)
+    _ai_at(monkeypatch, "http://127.0.0.1:9")
+    lines, errors, text = _ask(cl)
+    assert errors == ["The AI isn't answering right now."] and text == "" and lines[0]["sources"] and lines[-1] == {"done": True}
+
+
+def test_ask_gives_the_ai_ten_seconds_to_be_there_and_passes_on_why_it_refused(cl, monkeypatch):
+    _file("W1/In/duke.pdf", title="Duke Energy bill", text_content="Duke Energy bill, due March 3")
+    sent = _ai_says(monkeypatch, _Reply(status=404, said={"error": "model 'gemma9' not found"}))
+    lines, errors, text = _ask(cl)
+    assert sent["timeout"] == (10, 600)                              # to connect, and for the answer: one number was both
+    assert errors == ["The AI couldn't answer: model 'gemma9' not found"] and text == "" and lines[-1] == {"done": True}
+    _ai_says(monkeypatch, _Reply(status=500, said={"error": "x" * 500}))
+    assert _ask(cl)[1] == ["The AI couldn't answer: " + "x" * 200]
+    for said in (None, {}, ["no"], {"error": ""}):                   # it doesn't say why
+        _ai_says(monkeypatch, _Reply(status=502, said=said))
+        lines, errors, text = _ask(cl)
+        assert errors == ["The AI couldn't answer."] and lines[-1] == {"done": True}, said

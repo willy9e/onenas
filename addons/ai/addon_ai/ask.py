@@ -138,6 +138,16 @@ def _fmt(i, r, q):
             f"Text:\n\"\"\"\n{excerpt(r['text'], q)}\n\"\"\"")
 
 
+def _why(r) -> str:
+    """What the AI said when it refused a question (": model 'x' not found"), or "." when it gave no words."""
+    try:
+        said = r.json()
+    except ValueError:
+        said = None
+    words = str(said.get("error") or "").strip() if isinstance(said, dict) else ""
+    return f": {words[:200]}" if words else "."
+
+
 @router.post("/api/ask")
 def ask(body: dict = Body(...)):
     msgs = [m for m in (body.get("messages") or []) if m.get("role") in ("user", "assistant")][-8:]
@@ -147,6 +157,7 @@ def ask(body: dict = Body(...)):
     folder = organize.safe_rel(str(body.get("folder") or "").strip("/")) or None
     # Use the conversation so follow-ups ("and the year before?") still retrieve well
     search_q = " ".join(str(m["content"]) for m in msgs if m["role"] == "user")[-600:]
+    owner = accounts.is_owner()         # who is told where to set the AI up (asked here: gen() runs after this has returned)
 
     def gen():
         try:
@@ -175,6 +186,10 @@ def ask(body: dict = Body(...)):
                 "capped": tot.get("capped", False),
                 "items": [{"id": r["id"], "title": r["title"] or r["name"], "amount": r["amount"], "date": r["d"], "n": num.get(r["id"])}
                           for r in tot["rows"][:40]]}}, default=str) + "\n"
+        if not (config.OLLAMA_URL or "").strip():       # no AI chosen yet: the files found (and a total) still show
+            yield json.dumps({"error": "No AI is set up yet. " + ("Choose one on the AI page." if owner else "The owner of this NAS can choose one.")}) + "\n"
+            yield json.dumps({"done": True}) + "\n"
+            return
         if not src:
             yield json.dumps({"t": f"I couldn't find any indexed files about that{' in ' + folder if folder else ''} yet."}) + "\n"
             return
@@ -198,20 +213,29 @@ def ask(body: dict = Body(...)):
                    "options": {"temperature": 0.2, "num_ctx": 16384, "num_predict": 4000, **ollama._threads()},
                    "messages": [{"role": "system", "content": system}, *history,
                                 {"role": "user", "content": f"Sources:\n{context}\n\nQuestion: {q}"}]}
+        begun = False                                   # some of the answer has come
         try:
-            with requests.post(f"{config.OLLAMA_URL}/api/chat", json=payload, stream=True, timeout=600) as r:
-                r.raise_for_status()
+            # ten seconds to connect (a computer that's off is found out at once), ten minutes for the answer
+            with requests.post(f"{config.OLLAMA_URL}/api/chat", json=payload, stream=True, timeout=(10, 600)) as r:
+                if r.status_code >= 400:                # Ollama says why in words: which model isn't downloaded, the memory it lacks
+                    yield json.dumps({"error": "The AI couldn't answer" + _why(r)}) + "\n"
+                    yield json.dumps({"done": True}) + "\n"
+                    return
                 for line in r.iter_lines():
                     if not line:
                         continue
                     d = json.loads(line)
                     t = (d.get("message") or {}).get("content")
                     if t:
+                        begun = True
                         yield json.dumps({"t": t}) + "\n"
                     if d.get("done"):
                         break
-        except requests.RequestException as e:
-            yield json.dumps({"error": f"The AI stopped answering: {type(e).__name__}"}) + "\n"
+        except (requests.exceptions.MissingSchema, requests.exceptions.InvalidSchema, requests.exceptions.InvalidURL):
+            yield json.dumps({"error": "The AI's address isn't one OneNAS can use: it should look like http://192.168.1.20:11434. "
+                              + ("Change it on the AI page." if owner else "The owner of this NAS can change it.")}) + "\n"
+        except requests.RequestException:               # in words, not by the name its program has for what went wrong
+            yield json.dumps({"error": "The AI stopped answering." if begun else "The AI isn't answering right now."}) + "\n"
         yield json.dumps({"done": True}) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
