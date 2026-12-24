@@ -8,7 +8,16 @@ import { S } from "./state";
 const POOL_STATE: Record<string, [string, string]> = { healthy: ["Healthy", ""], checking: ["Checking", "due soon"], rebuilding: ["Rebuilding", "due soon"],
   degraded: ["Degraded", "due over"], inactive: ["Not running", "due over"], failed: ["Failed", "due over"] };
 
-export async function loadStorage() { S.stor = await api<Storage>("/api/storage").catch(() => null); }
+// Looking for OneNAS to be back with a new choice of drives: one wait at a time. After one that ran out, only another
+// choice or a fresh page starts the next.
+let wait: ReturnType<typeof setInterval> | undefined, ranOut = false;
+
+/** What the page shows. A choice of drives that's still being applied is waited for, whoever made it and when. */
+export async function loadStorage() {
+  S.stor = await api<Storage>("/api/storage").catch(() => null);
+  if (S.stor && !S.stor.pending) ranOut = false;
+  if (S.stor?.pending && !S.stor.error && S.stor.updater && !wait && !ranOut) waitForRestart();
+}
 
 function poolRow(p: StoragePool) {
   const [label, cls] = POOL_STATE[p.state] ?? [p.state, "due soon"];
@@ -37,6 +46,10 @@ const chosen = (): DriveChoice[] => $$<HTMLInputElement>("#drvtable input[data-d
   path: c.dataset.drv ?? "", name: ($maybe<HTMLInputElement>(`#drvtable input[data-drvname="${CSS.escape(c.dataset.drv ?? "")}"]`)?.value ?? "").trim() }));
 
 const same = (a: DriveChoice[], b: DriveChoice[]) => JSON.stringify([...a].sort((x, y) => x.path.localeCompare(y.path))) === JSON.stringify([...b].sort((x, y) => x.path.localeCompare(y.path)));
+
+/** What becomes of a choice that's being applied, on the note about it */
+const whatNext = (st: Storage) => !st.updater ? "This needs OneNAS's updater service, which isn't running: run install.sh on the NAS once."
+  : wait ? "This page reloads by itself." : "It's taking longer than it should. Reload this page to look again, or press “Index the ticked volumes” to ask once more.";
 
 /** Settings → Drives & folders, and the wizard's step */
 export function drivesHTML() {
@@ -80,7 +93,7 @@ export function drivesHTML() {
     ${st.pending && st.error ? `<div class="small warn-note" style="margin-bottom:12px">OneNAS couldn't restart with your choice of drives. This is what went wrong:
       <div class="upd-log"><pre>${esc(st.error)}</pre></div>
       <div style="margin-top:8px">Press “Index the ticked volumes” to try again. The end of the update log has more: Settings → Updates → Details, or <code>state/update.log</code> in OneNAS's folder on the NAS.</div></div>`
-      : st.pending ? `<p class="small warn-note">Applying your choice of drives: OneNAS restarts once to mount them. ${st.updater ? "This page reloads by itself." : "This needs OneNAS's updater service, which isn't running: run install.sh on the NAS once."}</p>` : ""}
+      : st.pending ? `<p class="small warn-note">Applying your choice of drives: OneNAS restarts once to mount them. <span id="drvwait">${whatNext(st)}</span></p>` : ""}
     <table id="drvtable" class="drvtable"><thead><tr><th>Index</th><th>Volume</th><th>Space</th><th>Folder name</th></tr></thead><tbody>${rows + away || `<tr><td colspan="4" class="muted small">No volumes found.</td></tr>`}</tbody></table>
     <div class="row wrap" style="margin:8px 0 14px"><button class="sm primary" data-act="drvApply">Index the ticked volumes</button><button class="sm" data-act="drvRefresh">Look again</button><button class="sm" data-act="drvDetails" title="For a bug report when a volume is missing or looks wrong: mount points, device names and sizes. No file names.">Copy details</button>
       <span class="small muted">${st.checked ? `Checked ${fmtDateTime(st.checked)}` : ""}</span></div>
@@ -129,13 +142,24 @@ async function applyDrives(want: DriveChoice[]) {
 }
 
 function waitForRestart() {
+  clearInterval(wait); ranOut = false;
   let n = 0;
-  const t = setInterval(async () => {
-    n++;
+  const mine = wait = setInterval(async () => {
+    const last = ++n > 60;
     const st = await api<Storage>("/api/storage").catch(() => null);
-    if ((st && (!st.pending || st.error)) || n > 60) { clearInterval(t); if (st) { S.stor = st; toast(st.error ? "OneNAS couldn't restart with the drives. Settings → Drives & folders says why." : st.pending ? "Still waiting for the drives. Check again in a minute." : "Drives are ready. They'll be scanned now."); }
-      if (st && !st.pending) await api("/api/scan", { method: "POST" }).catch(() => null);
-      if ($maybe("#drvtable")) location.reload(); }
+    if (wait !== mine || (!last && (!st || (st.pending && !st.error)))) return;          // not yet, or a look that was quicker has seen to it
+    clearInterval(mine); wait = undefined;
+    if (st) S.stor = st;
+    if (st && !st.pending) {
+      toast("Drives are ready. They'll be scanned now.");
+      await api("/api/scan", { method: "POST" }).catch(() => null);
+      if ($maybe("#exclf")) location.reload();                            // this page is open, even if it couldn't list the drives
+      return;
+    }
+    if (st?.error) { toast("OneNAS couldn't restart with the drives. Settings → Drives & folders says why."); redraw(); return; }
+    ranOut = true;
+    toast("Still waiting for the drives. Check again in a minute.");
+    const note = $maybe("#drvwait"); if (note && S.stor) note.textContent = whatNext(S.stor);
   }, 5000);
 }
 

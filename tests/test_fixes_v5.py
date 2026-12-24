@@ -104,3 +104,22 @@ def test_the_page_asks_before_onenas_forgets_a_volumes_files(nas):
     send = _part(s, "async function applyDrives(", "\n}\n")
     assert re.search(r"const (\w+) = forgets\(want\);\s+if \(\1 && !confirm\(\1\)\) return;", send)
     assert send.index("forgets(want)") < send.index('api("/api/storage/drives"')      # before anything is sent
+
+
+def test_a_page_opened_while_the_drives_are_being_applied_waits_for_them(nas):
+    """"This page reloads by itself", said the note. Only the tab that pressed the button did: one opened or reloaded
+    meanwhile never looked again, and the one that did reloaded after five minutes with nothing changed."""
+    _mounted(T7)
+    assert nas.post("/api/storage/drives", json={"drives": [{"path": T7, "name": "T7"}]}).status_code == 200
+    assert nas.get("/api/storage").json()["pending"] is True      # what a page that's opened now is told, whoever made the choice
+
+    s = _src("storage.ts")
+    load = _part(s, "export async function loadStorage()", "\n}\n")          # every way onto the page goes through this
+    assert re.search(r"if \(S\.stor\?\.pending && S\.stor\.updater && !wait && !ranOut\) waitForRestart\(\);", load)
+    look = _part(s, "function waitForRestart()", "\n}\n")
+    assert "clearInterval(wait);" in look and "wait !== mine" in look          # one wait at a time, and it ends once
+    # it reloads when the drives are ready, and only then: a page that reloaded after a wait that ran out would begin another, for ever
+    done, ran_out = look.split("ranOut = true;")
+    assert s.count("location.reload()") == 1 and "location.reload()" in done and "!st.pending" in done
+    assert '$maybe("#drvwait")' in ran_out                                    # the note says it's taking long, where it is
+    assert 'id="drvwait"' in _part(s, "export function drivesHTML()", "\n}\n") and "It's taking longer than it should." in s
