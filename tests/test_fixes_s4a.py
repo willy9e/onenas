@@ -166,6 +166,39 @@ def test_a_file_put_back_or_uploaded_keeps_the_rights_of_what_is_around_it(cl, m
     assert stat.S_IMODE(os.stat(new).st_mode) == 0o660
 
 
+def test_a_version_that_cant_be_put_back_says_why_and_the_file_is_as_it_was(cl, monkeypatch):
+    from onenas import db, versions
+    doc = _real_file("S4a/Papers/lease.txt", b"the first lease")
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+    first = cl.get(f"/api/items/{doc}/versions").json()[0]["id"]
+    put_back = lambda: cl.post(f"/api/items/{doc}/versions/{first}/restore")
+    open(_full("S4a/Papers/lease.txt"), "wb").write(b"the lease as it is now")
+    real_replace, real_copy = os.replace, shutil.copyfileobj
+
+    def no_room(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    def replace(src, dst, **k):         # the copy that's moved over the file, not the version that's kept first
+        return no_room() if os.path.basename(src).startswith(".onenas-restore-") else real_replace(src, dst, **k)
+
+    def copy(src, out, *a):             # the disk fills up half way through writing that copy
+        if ".onenas-versions" in src.name:
+            out.write(src.read(5))
+            no_room()
+        return real_copy(src, out, *a)
+    for name, stand_in in (("replace", replace), ("copyfileobj", copy)):
+        monkeypatch.setattr(os, "replace", stand_in) if name == "replace" else monkeypatch.setattr(shutil, "copyfileobj", stand_in)
+        r = put_back()
+        # an answer in words for both apps to show, not a bare server error
+        assert r.status_code == 500 and r.json()["detail"] == "Couldn't put that version back: No space left on device. The file is as it was."
+        assert open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the lease as it is now"
+        monkeypatch.undo()
+    # with room again it goes back, and what the file held is kept as a version
+    assert put_back().json()["ok"] and open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the first lease"
+    assert len(cl.get(f"/api/items/{doc}/versions").json()) == 2
+
+
 # ---------------------------------------------------------------- similar photos
 def _signin(name):
     from fastapi.testclient import TestClient

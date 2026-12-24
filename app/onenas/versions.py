@@ -188,12 +188,21 @@ def restore_version(conn, item_id: int, vid: int) -> str:
         if not kept:
             raise HTTPException(409, "The file as it is now couldn't be kept as a version, so it wasn't changed")
     from . import intake
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-restore-")
-    with os.fdopen(fd, "wb") as out, open(src, "rb") as s:
-        shutil.copyfileobj(s, out, 1024 * 1024)
-    from . import intake
-    intake.match_owner(tmp, full if os.path.exists(full) else os.path.dirname(full))    # the owner and permissions the file had
-    os.replace(tmp, full)
+    tmp = ""
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-restore-")
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as s:
+            shutil.copyfileobj(s, out, 1024 * 1024)
+        # A temporary file is made for OneNAS alone to read. What's put back belongs to who the file belonged to,
+        # with the rights it had (its folder's, when it's gone), so it still opens over the share and in other apps.
+        intake.match_owner(tmp, full if os.path.exists(full) else os.path.dirname(full))
+        os.replace(tmp, full)
+    except OSError as e:
+        # No room on the disk, no rights in the folder, a drive that went away. The file itself is as it was: the
+        # copy is written beside it and takes its place in one step. Said in words, which both apps show.
+        log.warning("couldn't put a version of %s back: %s (what was written of the copy: %s)", it["path"], e,
+                    os.path.basename(tmp) if tmp and os.path.exists(tmp) else "nothing")
+        raise HTTPException(500, f"Couldn't put that version back: {e.strerror or e}. The file is as it was.") from e
     st = os.stat(full)
     conn.execute("UPDATE items SET hash = %s, size = %s, mtime = %s, status = 'new' WHERE id = %s",
                  (v["hash"], st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item_id))
