@@ -18,7 +18,8 @@ function withDefaults(p: Params): Params {
   const out: Params = { ...p };
   if (!out.sort) { const d = pref("search.sort"); if (d !== "relevance" || p.q) out.sort = d === "relevance" ? "" : d; }
   if (pref("search.mode") === "exact" && p.q && !p.mode) { out.mode = "keyword"; out.exact = "1"; }
-  if (!p.kind && pref("search.exclude_kinds").length) out.not_kind = pref("search.exclude_kinds").join(",");
+  // an ending says the kind as well: whoever asks for .dmg files wants to see them, archives left out or not
+  if (!p.kind && !p.ext && pref("search.exclude_kinds").length) out.not_kind = pref("search.exclude_kinds").join(",");
   if (!p.category && pref("search.exclude_categories").length) out.not_category = pref("search.exclude_categories").join(",");
   for (const k of Object.keys(out)) if (out[k] === "") delete out[k];
   return out;

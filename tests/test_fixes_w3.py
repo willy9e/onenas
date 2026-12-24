@@ -129,6 +129,13 @@ def test_show_them_lists_the_installers_the_card_counts(cl):
     assert [x["name"] for x in r["results"]][:2] == ["setup7.rpm", "setup6.deb"]            # the biggest first: they're there to be cleared
 
 
+def test_a_search_for_certain_endings_finds_them_whatever_kinds_are_left_out():
+    """Search's option "Never show these kinds (unless you filter for them)": an ending is a filter for its kind.
+    With archives left out, the link to the installers showed neither the .dmg files nor the .iso ones."""
+    rule = re.search(r"if \((.*)\) out\.not_kind = ", _page("search.ts"))[1]
+    assert "!p.kind &&" in rule and "!p.ext &&" in rule
+
+
 def test_show_them_lists_only_the_large_videos_largest_first(cl):
     for name, size in (("clip.mp4", 5 * MB), ("film.mkv", 3 * GB), ("long.mp4", 7 * GB), ("disk.iso", 9 * GB)):
         _file(f"W3/{name}", size=size)
