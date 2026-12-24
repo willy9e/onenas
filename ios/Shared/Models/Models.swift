@@ -39,6 +39,15 @@ struct ServerConfig: Codable, Sendable {
     var thumbExts: [String]
     var docTypes: [String]?
     var setupDone: Bool?
+    /// This account's interface options (prefs.py), under the web's names for them:
+    /// "photos.sensitive", "photos.group"… An older NAS sends none.
+    var ui: [String: PrefValue]?
+    /// The ones the owner chose for this account, which it can't change.
+    var uiLocked: [String: PrefValue]?
+    /// The NAS can search its own pictures by what's in them.
+    var pictures: Bool?
+    /// How the owner has photos and videos shown: "separate" (a tab each) or "together" (one tab with both).
+    var mediaTabs: String?
 }
 
 struct Item: Codable, Sendable, Identifiable, Hashable {
@@ -237,6 +246,14 @@ struct Photo: Codable, Sendable, Identifiable, Hashable {
     var bytes: Int64?
     var people: [String]?
     var caption: String?
+    /// A Live Photo: Immich's id for its short clip.
+    var live: String?
+    /// Its page in Immich, for a browser.
+    var url: String?
+    /// The same for two copies of one picture.
+    var checksum: String?
+    /// The NAS found nudity or sex in it, or someone marked it so.
+    var sensitive: Bool?
 
     var isVideo: Bool { type == "VIDEO" }
 }
@@ -262,6 +279,8 @@ struct NasPhoto: Codable, Sendable, Identifiable, Hashable {
     var path: String
     var size: Int64?
     var taken: Date?
+    /// The NAS found nudity or sex in it, or someone marked it so.
+    var sensitive: Bool?
 }
 
 struct NasPhotos: Codable, Sendable {
