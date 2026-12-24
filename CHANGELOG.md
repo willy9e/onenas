@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.12 - 2026-12-24
+
 ### Faster
 - **The AI looks only at pictures that could be papers.** Outside your photo folders every photo was sent to
   it as a possible scan, two questions each. With Photo search on, OneNAS already knows a beach from a
