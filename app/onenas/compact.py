@@ -17,6 +17,7 @@ log = logging.getLogger("onenas.compact")
 router = APIRouter()
 TABLES = ("items", "file_events")
 WORTH = 500 * 1024 * 1024         # say so on System check from half a gigabyte of empty room that's also half the table
+SOME = 100 * 1024 * 1024          # from here the button is there, without a warning
 
 
 def look(conn) -> dict[str, Any]:

@@ -391,7 +391,15 @@ def test_compact_database(cl, monkeypatch):
     r = cl.post("/api/selfcheck/database").json()
     assert r["state"] == "warn" and "4.1 GB" in r["said"] and r["link"] == "act:dbCompact"
     assert selfcheck.database()["link"] == "act:dbCompact"
+    # less than that isn't worth a warning, but the button is there; a few megabytes don't get one
+    monkeypatch.setattr(compact, "look", lambda conn: {"size": 5_170_000_000, "tables": [], "free": 1_342_000_000, "worth": False, "running": False, "last": None})
+    r = cl.post("/api/selfcheck/database").json()
+    assert r["state"] == "ok" and "1.3 GB" in r["said"] and r["link"] == "act:dbCompact"
+    monkeypatch.setattr(compact, "look", lambda conn: {"size": 5_170_000_000, "tables": [], "free": 20_000_000, "worth": False, "running": False, "last": None})
+    r = cl.post("/api/selfcheck/database").json()
+    assert r["state"] == "ok" and "empty room" not in r["said"] and not r["link"]
     js = open(os.path.join(ROOT, "app", "web", "src", "check.ts")).read()
+    assert 'c.state !== "ok" || c.link.startsWith("act:")' in js
     assert 'dbCompact: "Compact"' in js and "/api/database/compact" in js
     w = open(os.path.join(ROOT, "app", "onenas", "worker.py")).read()
     assert "compact.run(conn)" in w and 'if ai_ok is None and db.get_state(conn, "ai_ok") == "0":' in w
