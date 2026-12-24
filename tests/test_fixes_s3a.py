@@ -257,3 +257,24 @@ def test_smart_only_shows_matches_by_words_when_meaning_cant_be_searched(cl, mon
     r = smart()
     assert [x["id"] for x in r["results"]] == [near] and r["note"] is None
     assert smart(offset=60)["results"] == []                           # past its end: nothing, not the matches by words
+
+
+# ---------------------------------------------------------------- a sender or tag with a comma in its name
+def test_a_sender_or_tag_with_a_comma_can_be_a_filter(cl):
+    _file("S3a/C/c1.pdf", correspondent="Acme, Inc.", tags=["smith, john", "2026"])
+    _file("S3a/C/c2.pdf", correspondent="Duke Energy", tags=["2026"])
+    _file("S3a/C/c3.jpg")
+    found = lambda **p: sorted(r["name"] for r in cl.get("/api/search", params={"folder": "S3a/C", **p}).json()["results"])
+    assert found(correspondent="Acme, Inc.") == ["c1.pdf"]             # it was looked up as "Acme" and " Inc.", and found nothing
+    assert found(correspondent="Acme, Inc.,Duke Energy") == ["c1.pdf", "c2.pdf"]      # a bare comma still parts two
+    assert found(correspondent="Duke Energy,Acme, Inc.") == ["c1.pdf", "c2.pdf"]
+    assert found(tag="smith, john") == ["c1.pdf"]
+    assert found(tag="2026,smith, john") == ["c1.pdf"] and found(tag="2026") == ["c1.pdf", "c2.pdf"]   # a file has to carry every tag
+    assert found(kind="pdf, image") == ["c1.pdf", "c2.pdf", "c3.jpg"]                  # and a space after a comma is no part of a kind
+    # every value the filters offer finds as many files as its number says
+    lists = cl.get("/api/facets", params={"folder": "S3a/C"}).json()
+    assert {"Acme, Inc.", "Duke Energy"} == {r["v"] for r in lists["correspondent"]} and "smith, john" in {r["v"] for r in lists["tag"]}
+    for key in ("correspondent", "tag"):
+        for row in lists[key]:
+            assert len(found(**{key: row["v"]})) == row["n"], row
+    assert cl.get("/api/facets", params={"folder": "S3a/C", "correspondent": "Acme, Inc."}).json()["kind"] == [{"v": "pdf", "n": 1}]

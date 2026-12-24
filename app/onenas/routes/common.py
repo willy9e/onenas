@@ -1,6 +1,7 @@
 """Helpers the API's route files share: a database connection, item columns, and search filters."""
 import logging
 import os
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
@@ -33,8 +34,11 @@ SORTS = {
 }
 
 
-def _csv(v):
-    return [x for x in (v or "").split(",") if x.strip()]
+def _csv(v, names=False):
+    """The values of a list filter, which arrive with commas between them. A sender or a tag can hold a
+    comma of its own ("Acme, Inc."), so in a list of those (`names`) a comma with a space after it is
+    part of the name and only a bare comma parts two: the way the apps join them and read them back."""
+    return [x.strip() for x in re.split(r",(?! )" if names else ",", v or "") if x.strip()]
 
 
 def _like_prefix(p):
@@ -54,11 +58,11 @@ def build_where(f, skip=()):
             sql.append("category = ANY(%s)")
         params.append([c for c in cats if c != "__none__"])
     if f.get("tag") and "tag" not in skip:
-        sql.append("tags @> %s::text[]"); params.append(_csv(f["tag"]))
+        sql.append("tags @> %s::text[]"); params.append(_csv(f["tag"], names=True))
     if f.get("doc_type") and "doc_type" not in skip:
         sql.append("doc_type = ANY(%s)"); params.append(_csv(f["doc_type"]))
     if f.get("correspondent") and "correspondent" not in skip:
-        sql.append("correspondent = ANY(%s)"); params.append(_csv(f["correspondent"]))
+        sql.append("correspondent = ANY(%s)"); params.append(_csv(f["correspondent"], names=True))
     if f.get("folder"):
         folder = organize.safe_rel(f["folder"])
         if folder:

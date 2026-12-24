@@ -9,6 +9,9 @@ import { S, view } from "./state";
 export const FILTER_KEYS = ["kind", "doc_type", "correspondent", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max"];
 
 export const CSV_KEYS = ["kind", "category", "tag", "doc_type", "correspondent"];
+/** The values of one of those, which go with commas between them. A sender or tag can have a comma of its own
+ *  ("Acme, Inc."): one with a space after it is part of the name, and only a bare comma parts two, as the NAS reads them */
+const csvValues = (v: string | undefined) => (v || "").split(/,(?! )/).filter(Boolean);
 
 /** The search's own parameters plus this account's defaults (Search's options) */
 function withDefaults(p: Params): Params {
@@ -104,7 +107,7 @@ export function renderActiveFilters() {
   const p = S.params, out = [];
   for (const k of FILTER_KEYS) {
     if (!p[k]) continue;
-    const vals = CSV_KEYS.includes(k) ? p[k].split(",") : [p[k]];
+    const vals = CSV_KEYS.includes(k) ? csvValues(p[k]) : [p[k]];
     for (const v of vals) {
       let label = v;
       if (k === "kind") label = KIND_LABEL[v] || v;
@@ -135,7 +138,7 @@ export async function loadFacets() {
   // Counted for the search as it's run: with this account's defaults, and within one person's photos
   const p = Object.fromEntries(Object.entries(withDefaults(S.params)).filter(([k]) => ["q", "exact", "not_kind", "not_category", "person", "sensitive"].includes(k) || FILTER_KEYS.includes(k)));
   const f = await api<Facets>("/api/facets?" + qs(p));
-  const P = S.params, has = (k: string, v: string) => (P[k] || "").split(",").includes(v);
+  const P = S.params, has = (k: string, v: string) => csvValues(P[k]).includes(v);
   const list = (key: string, rows: FacetRow[], label: string) => rows.length ? `<div class="facet"><h5>${label}</h5>${rows.map(r =>
     `<div class="fv ${has(key, String(r.v)) ? "on" : ""}" data-act="facet" data-k="${key}" data-v="${esc(r.v)}">${esc(key === "kind" ? (KIND_LABEL[r.v] || r.v) : key === "category" && r.v === "__none__" ? "Uncategorized" : r.v)}<span class="n">${r.n.toLocaleString()}</span></div>`).join("")}</div>` : "";
   const years = f.year.length ? `<div class="facet"><h5>Year</h5>${f.year.slice(0, 12).map(r => {
@@ -176,7 +179,7 @@ export async function ensureFolderList() {
 }
 
 export function toggleCsv(key: string, v: string) {
-  const set = new Set((S.params[key] || "").split(",").filter(Boolean));
+  const set = new Set(csvValues(S.params[key]));
   set.has(v) ? set.delete(v) : set.add(v);
   setParams({ [key]: [...set].join(",") });
 }
