@@ -8,7 +8,7 @@ import pytest
 
 from conftest import client, reset_db
 from test_round18 import _fake_faces, _jpeg, _vec
-from test_round20 import NAS, _pdf, _put, _texts
+from test_round20 import NAS, _one, _pdf, _put, _texts
 from test_round21 import ANSWERS, _form
 
 OTHER = "Another-Strong-Pass-88"
@@ -262,3 +262,42 @@ def test_a_watched_search_for_one_person_alerts_only_about_their_photos(cl, monk
     with db.connect() as c:
         out = notify.watch_alerts(c)
     assert [m[:2] for m in out] == [("1 new in “Papers”", "lease.txt")] and "not_category=Drafts" in out[0][2]
+
+
+# ---------------------------------------------------------------- automations
+def test_changing_an_automation_leaves_the_files_already_here_alone(cl):
+    """After "Run on files already here", saving a change sent the automation over every file on the NAS again."""
+    from onenas import automations, db
+    path = lambda i: _one("SELECT path FROM items WHERE id = %s", i)["path"]
+    old = _put("S5b/old water bill.pdf", text_content="A water bill")
+    body = {"name": "Papers", "match": {"field": "text", "match_type": "contains", "pattern": "lease agreement"}, "actions": {"folder": "S5b/Filed"}}
+    aid = cl.post("/api/automations", json=body).json()["id"]
+    assert cl.post(f"/api/automations/{aid}/existing").json() == {"ok": True}
+    with db.connect() as c:
+        assert automations.next_batch(c) == 0                       # looked at: not a lease
+    body["match"]["pattern"] = "water bill"
+    assert cl.put(f"/api/automations/{aid}", json=body).status_code == 200
+    with db.connect() as c:
+        assert automations.next_batch(c) == 0
+    assert path(old) == "S5b/old water bill.pdf"                    # "They stay as they are; this is for ones that arrive from now on"
+    new = _put("S5b/new water bill.pdf", text_content="A water bill")
+    with db.connect() as c:
+        assert automations.next_batch(c) == 1 and automations.next_batch(c) == 0
+    assert path(new) == "S5b/Filed/new water bill.pdf" and path(old) == "S5b/old water bill.pdf"
+    # only the button reaches the older one
+    assert cl.post(f"/api/automations/{aid}/existing").json() == {"ok": True}
+    with db.connect() as c:
+        assert automations.next_batch(c) == 1
+    assert path(old) == "S5b/Filed/old water bill.pdf"
+
+    # One that never went over the files already here: a change still gives what arrived since it was made a second look
+    notes = {"name": "Notes", "match": {"field": "text", "match_type": "contains", "pattern": "meeting notes"}, "actions": {"add_tags": ["notes"]}}
+    nid = cl.post("/api/automations", json=notes).json()["id"]
+    memo = _put("S5b/memo.txt", text_content="minutes of the meeting")
+    with db.connect() as c:
+        assert automations.next_batch(c) == 0
+    notes["match"]["pattern"] = "minutes"
+    assert cl.put(f"/api/automations/{nid}", json=notes).status_code == 200
+    with db.connect() as c:
+        assert automations.next_batch(c) == 1
+    assert _one("SELECT tags FROM items WHERE id = %s", memo)["tags"] == ["notes"]

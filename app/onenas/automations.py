@@ -276,12 +276,15 @@ def change(aid: int, request: Request, body: dict = Body(...)):
     _owner()
     name, on, match, act = _clean(body)
     with db.connect() as c:
+        # "Run on files already here" put `since` back to the year 2000 (run_existing). It stops counting
+        # with the next change: otherwise the changed automation would go over every file on the NAS,
+        # and the form says they stay as they are. Only that button reaches the older files.
         r = c.execute("""UPDATE automations SET name = %s, enabled = %s, match = %s, actions = %s,
-                         since = CASE WHEN %s AND NOT enabled THEN now() ELSE since END WHERE id = %s RETURNING id""",
-                      (name, on, Jsonb(match), Jsonb(act), on, aid)).fetchone()
+                         since = CASE WHEN (%s AND NOT enabled) OR since <= %s THEN now() ELSE since END WHERE id = %s RETURNING id""",
+                      (name, on, Jsonb(match), Jsonb(act), on, EPOCH, aid)).fetchone()
         if not r:
             raise HTTPException(404)
-        # files it looked at and passed over may match now, but only ones from here on
+        # files it looked at and passed over may match now, but only ones that arrived after `since`
         c.execute("DELETE FROM automation_runs WHERE automation_id = %s AND NOT matched AND at > now() - interval '1 day'", (aid,))
     activity.log("settings", f"Changed the automation “{name}”", request)
     return r
