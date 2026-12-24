@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import secrets
+import string
 import struct
 import time
 import unicodedata
@@ -77,8 +78,10 @@ def new_recovery_codes(n=10):
 
 def use_recovery(conn, code, save):
     """True if `code` is an unused recovery code (it's then used up)."""
-    # What it was typed on doesn't matter here either: a wide ａ is an a, and an Arabic 3 is a 3
-    h = _hash("".join(digits(ch) or ch for ch in unicodedata.normalize("NFKC", str(code or ""))))
+    # What it was typed on doesn't matter here either: a wide ａ is an a, and an Arabic 3 is a 3. The rest goes: a dash can
+    # be any of a dozen, and what was copied may have marks in it that nobody sees.
+    plain = "".join(digits(ch) or ch for ch in unicodedata.normalize("NFKC", str(code or "")))
+    h = _hash("".join(ch for ch in plain if ch in string.hexdigits))
     left = list(config.AUTH.get("recovery") or [])
     for i, x in enumerate(left):
         if hmac.compare_digest(x, h):

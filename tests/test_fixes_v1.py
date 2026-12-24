@@ -164,6 +164,23 @@ def test_a_recovery_code_typed_on_another_keyboard_is_the_code_it_is(env):
     assert [enter(typed).status_code for typed in (recovery[0], wide, recovery[1], "\uff13\uff46\uff19\uff41")] == [401] * 4       # each works once
 
 
+def test_a_recovery_codes_dashes_may_be_any_that_was_typed(env):
+    """A dash has many look-alikes, and which one a wide "-" is differs from keyboard to keyboard. A code copied out of
+    a document can bring marks along that nobody sees. With anything but the "-" it was given out with, a right code was
+    called wrong."""
+    cl, _ = env
+    _, _, recovery = _two_step(cl)
+    enter = lambda typed: _tc().post("/api/login", json={"password": GOOD, "code": typed}).status_code
+    wide = "".join(chr(ord(ch) + 0xFEE0) for ch in recovery[0]).replace("\uff0d", "\u2212")     # with a minus sign for its dashes
+    assert enter(wide) == 200, wide
+    between = ("\u2212", "\u30fc", "\u2013", "\u2011", ".", "\n", "-\u200f")     # a minus, a long vowel's mark, a longer dash, one that doesn't break...
+    for code, dash in zip(recovery[1:], between):
+        first, *rest = code.split("-")
+        assert enter(dash.join(["g" + first[1:], *rest])) == 401, ascii(dash)            # what isn't in any code doesn't make a wrong one right
+        assert enter(dash.join([first, *rest])) == 200, ascii(dash)
+    assert cl.get("/api/security").json()["recovery_left"] == 10 - 1 - len(between)
+
+
 # ---------------------------------------------------------------- a phone's key: the folder it sends into
 @pytest.fixture()
 def cl():
