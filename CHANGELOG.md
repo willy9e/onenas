@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.9 - 2026-12-23
+
 ### Fixed
 - **Two PDF thumbnails asked for at the same moment could take the whole server down** (a crash inside
   PDFium, the PDF engine, which can't be used by two requests at once). A folder of PDFs opened for the
