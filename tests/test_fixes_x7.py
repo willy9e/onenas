@@ -377,3 +377,40 @@ def test_a_number_that_isnt_a_year_is_a_word_to_look_for(cl):
     _file("Oak/c.pdf", title="Deed, Oak Street, 1975", text_content="Oak Street", amount=3, doc_date="1975-03-01")
     with db.connect() as c:
         assert [ask.totals(c, f"how much did I pay for {what}?")["sum"] for what in ("1450 Oak Street", "Oak Street", "Oak Street in 1975", "Oak Street in 2026")] == [100, 123, 3, 120]
+
+
+# ---------------------------------------------------------------- what's said of a change
+def _log():
+    """The lines the activity log got from Ask."""
+    return [r["detail"] for r in _rows("SELECT detail FROM activity WHERE detail LIKE '%%Ask%%' ORDER BY id")]
+
+
+def test_ask_counts_files_in_words(cl):
+    """ "Moved 3 file(s) into Taxes", and a line in the activity log for a change that changed nothing."""
+    _dirs("Taxes")
+    a = _file("In/a.pdf", title="State Farm")
+    texts = {"tag": "tag everything from State Farm as insurance", "category": "set the category of everything from State Farm to Insurance",
+             "move": "move everything from State Farm into Taxes"}
+    one = {"tag": "Tagged 1 file “insurance”", "category": "Set 1 file to the category Insurance", "move": "Moved 1 file into Taxes"}
+    done = {k: _apply(cl, text, [a]) for k, text in texts.items()}
+    assert {k: (r["done"], r["message"]) for k, r in done.items()} == {k: (1, said) for k, said in one.items()}
+    assert _log() == [f"Ask: {said}" for said in one.values()]
+    # asked for once more (the iPhone app does that when the answer got lost): nothing is left to do, and nothing is written down
+    for text in texts.values():
+        r = _apply(cl, text, [a])
+        assert (r["done"], r["errors"], r["failed"], r["action_id"], r["message"]) == (0, [], 0, None, "Nothing was left to do: the files are as you asked")
+    assert len(_log()) == 3
+    for k in ("move", "category", "tag"):
+        assert _ok(cl.post(f"/api/ask/actions/{done[k]['action_id']}/undo"))["undone"] == 1
+    assert _log()[3:] == ["Undid an Ask change (1 file)"] * 3
+    # more of them
+    ids = [a] + [_file(f"In/{i}.pdf", title="State Farm") for i in range(2)]
+    r = _apply(cl, texts["move"], ids)
+    assert r["message"] == "Moved 3 files into Taxes" and _log()[6:] == ["Ask: Moved 3 files into Taxes"]
+    _file("In/a.pdf", title="Somebody else's")                    # its old place is taken by now
+    assert _ok(cl.post(f"/api/ask/actions/{r['action_id']}/undo"))["undone"] == 2
+    assert _log()[7:] == ["Undid an Ask change (2 of 3 files)"]
+    # none of them could be changed: that's said, and isn't a line in the log
+    os.remove(_full("In/0.pdf"))
+    r = _apply(cl, texts["move"], [ids[1]])
+    assert (r["done"], r["failed"], r["message"]) == (0, 1, "Moved 0 files into Taxes") and len(_log()) == 8

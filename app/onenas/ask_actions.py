@@ -184,6 +184,10 @@ def _preview(kind: str, target: str, rows) -> list[dict[str, Any]]:
     return out
 
 
+def _files(n: int) -> str:
+    return f"{n:,} file{'' if n == 1 else 's'}"
+
+
 def _allowed() -> None:
     """Ask's options can turn off changing files by asking (prefs.py: ask.changes)."""
     from . import prefs
@@ -260,9 +264,12 @@ def apply(request: Request, body: dict = Body(...)):
         if done:
             aid = c.execute("INSERT INTO ask_actions (request, kind, target, items, batch) VALUES (%s, %s, %s, %s, %s) RETURNING id",
                             (str(body.get("text"))[:500], p["kind"], target, Jsonb(before), batch)).fetchone()["id"]
-    verb = {"move": f"Moved {done} file(s) into {target}", "tag": f"Tagged {done} file(s) “{target}”",
-            "category": f"Set {done} file(s) to the category {target}"}[p["kind"]]
-    activity.log("move" if p["kind"] == "move" else "settings", f"Ask: {verb}", request)
+    verb = {"move": f"Moved {_files(done)} into {target}", "tag": f"Tagged {_files(done)} “{target}”",
+            "category": f"Set {_files(done)} to the category {target}"}[p["kind"]]
+    if done:
+        activity.log("move" if p["kind"] == "move" else "settings", f"Ask: {verb}", request)
+    elif not errors:
+        verb = "Nothing was left to do: the files are as you asked"
     return {"done": done, "errors": errors[:20], "failed": len(errors), "action_id": aid, "batch": batch, "message": verb}
 
 
@@ -332,5 +339,5 @@ def undo(aid: int, request: Request):
         if not left:
             c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
     activity.log("move" if a["kind"] == "move" else "settings",
-                 f"Undid an Ask change ({n} of {n + len(skipped)} file(s))" if skipped else f"Undid an Ask change ({n} file(s))", request)
+                 f"Undid an Ask change ({n:,} of {_files(n + len(skipped))})" if skipped else f"Undid an Ask change ({_files(n)})", request)
     return {"undone": n, "skipped": skipped}
