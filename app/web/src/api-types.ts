@@ -862,6 +862,7 @@ export interface NasPhoto {
   size: number | null;
   sensitive: boolean | null;
   taken: string | null;
+  live_id?: number;
 }
 
 export interface NasPhotos {
@@ -1425,6 +1426,7 @@ export interface PictureHit {
   ext: string | null;
   sensitive: boolean | null;
   score: number;
+  live_id?: number;
 }
 
 export interface PictureHits {

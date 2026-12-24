@@ -153,15 +153,30 @@ LIVE_MOTION = (".mov", ".MOV", ".mp4", ".MP4")
 def _live_pairs(c, rows):
     """Mark photos that are Live Photos on the NAS: a still with a short video of the same name
     next to it (IMG_0068.HEIC + IMG_0068.MOV, the way iPhones export them)."""
-    stills = [r for r in rows if (r.get("ext") or "").lower() in LIVE_STILL and r.get("path")]
-    if not stills:
+    want: dict[str, list[dict]] = {}          # one video can be the half of two: the HEIC, and a JPEG made of it
+    for r in rows:
+        stem, ext = os.path.splitext(r.get("path") or "")
+        if ext.lower() in LIVE_STILL:
+            for e in LIVE_MOTION:
+                want.setdefault(stem + e, []).append(r)
+    if not want:
         return rows
-    want = {}
-    for r in stills:
-        stem = os.path.splitext(r["path"])[0]
-        for e in LIVE_MOTION:
-            want[stem + e] = r
-    for m in c.execute("SELECT id, path FROM items WHERE path = ANY(%s) AND (size IS NULL OR size < 50000000)",
-                       (list(want),)):
-        want[m["path"]].setdefault("live_id", m["id"])
+    # It runs for some three seconds. One that's known to go on for ten or more isn't a photo's half: it's a film
+    # beside its poster. Of two that would do, the phone's own .mov is taken, and everywhere the same one
+    for m in c.execute("SELECT id, path, sensitive FROM items WHERE path = ANY(%s) AND (size IS NULL OR size < 50000000) "
+                       "AND coalesce(meta->>'Length', '0:00') LIKE '0:0%%' ORDER BY lower(path), path", (list(want),)):
+        for r in want[m["path"]]:
+            if r.get("sensitive") or not m["sensitive"]:      # a video marked sensitive doesn't play from a photo that isn't
+                r.setdefault("live_id", m["id"])
     return rows
+
+
+def _live_halves(c, rows):
+    """Which of these files are such a video, by their ids: the ones a photo next to them plays. The photo is
+    looked for on the NAS and not among the rows: dated by the camera, it can be a long way from its video."""
+    stems = {stem for stem, ext in (os.path.splitext(r["path"]) for r in rows) if ext in LIVE_MOTION}
+    if not stems:
+        return set()
+    stills = c.execute("SELECT path, sensitive FROM items WHERE path = ANY(%s)",
+                       ([s + e for s in stems for low in LIVE_STILL for e in (low, low.upper())],)).fetchall()
+    return {r["live_id"] for r in _live_pairs(c, stills) if "live_id" in r}

@@ -843,6 +843,7 @@ class NasPhoto(TypedDict):
     size: int | None
     sensitive: bool | None
     taken: str | None
+    live_id: NotRequired[int]       # for a Live Photo: the id of its video half, which isn't listed itself
 
 
 class NasPhotos(TypedDict):
@@ -1403,6 +1404,7 @@ class PictureHit(TypedDict):
     ext: str | None
     sensitive: bool | None
     score: float
+    live_id: NotRequired[int]       # for a Live Photo: the id of its video half
 
 
 class PictureHits(TypedDict):

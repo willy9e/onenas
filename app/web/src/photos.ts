@@ -85,8 +85,9 @@ const blurred = (sens: boolean | null | undefined) => !!sens && pref("photos.sen
 
 /** Photos without Immich: the NAS's own photo and video files, newest first */
 /** A photo or video on the NAS, in a grid */
-export const nasTile = (a: { id: number; name: string; kind: string | null; sensitive?: boolean | null }) => `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${blurred(a.sensitive) ? " sens" : ""}" aria-label="${esc(a.name)}">
-        <img loading="lazy" decoding="async" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`;
+export const nasTile = (a: { id: number; name: string; kind: string | null; sensitive?: boolean | null; live_id?: number }) => { const live = a.live_id && pref("photos.live") ? a.live_id : null;
+  return `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${live ? " islive" : ""}${blurred(a.sensitive) ? " sens" : ""}" ${live ? `data-live-src="/api/file/${live}"` : ""} aria-label="${esc(a.name)}">
+        <img loading="lazy" decoding="async" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}${live ? `<span class="livebadge">LIVE</span>` : ""}</a>`; };
 
 /** Turning on search by what's in the picture, and how far it's got */
 async function pictureNote() {
@@ -101,7 +102,7 @@ async function pictureNote() {
 
 async function nasTimeline(kind: string, what: string) {
   let page = 1, last = "", loading = false, done = false, grid: HTMLElement | null = null;
-  const body = $("#pbody");
+  const body = $("#pbody"), end = $("#psent");
   const qp = `&kind=${kind}&screenshots=${pref("photos.screenshots") ? 1 : 0}&exclude=${encodeURIComponent(pref("photos.exclude").join(","))}`;
   const load = async () => {
     if (loading || done) return; loading = true;
@@ -111,13 +112,21 @@ async function nasTimeline(kind: string, what: string) {
       if (m !== last || !grid) { body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`); grid = body.lastElementChild as HTMLElement; last = m; }
       grid.insertAdjacentHTML("beforeend", nasTile(a));
     }
-    if (page === 1 && !r.items.length) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
     if (r.next) page = r.next; else done = true;
+    if (done && !grid) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
     loading = false;
   };
   await load();
-  const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && load(), { rootMargin: "800px" });
-  io.observe($("#psent"));
+  if (!end.isConnected) return;                  // another page was opened meanwhile
+  // The videos of Live Photos are left out, so a page can be short, or empty, and the marker at the end still be in
+  // view after it. It's watched anew each time: that says where it is, and not only when that changes.
+  const io = new IntersectionObserver(async es => {
+    if (!es.some(e => e.isIntersecting)) return;
+    io.unobserve(end);
+    await load();
+    if (!done && end.isConnected) io.observe(end);
+  }, { rootMargin: "800px" });
+  io.observe(end);
   S.cleanup = () => io.disconnect();
 }
 
@@ -265,7 +274,8 @@ export function livePlay(el: HTMLElement | null, sound: boolean) {
   const v = Object.assign(document.createElement("video"), { className: "livevid", muted: !sound, playsInline: true, src });
   v.setAttribute("playsinline", ""); v.onerror = () => liveStop(el);
   if (el.classList.contains("hoverplay")) v.loop = true; else v.onended = () => liveStop(el);
-  el.appendChild(v); el.classList.add("liveon");
+  // In a file list the picture is blurred, not its whole tile: the motion goes in with it
+  (el.querySelector(".sens") ?? el).appendChild(v); el.classList.add("liveon");
   v.play().catch(() => { v.muted = true; v.play().catch(() => liveStop(el)); });
 }
 

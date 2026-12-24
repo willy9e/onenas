@@ -1,4 +1,5 @@
 """Fixes to search, its filters, Browse and the folder list behind "Move to…"."""
+import json
 import os
 import shutil
 
@@ -338,3 +339,133 @@ def test_a_folder_that_isnt_on_the_nas_finds_nothing(cl):
     _file("S3a/P/c.txt")
     with db.connect() as c:
         assert [title for title, *_ in notify.watch_alerts(c)] == ["1 new in “there”"]
+
+
+# ---------------------------------------------------------------- Live Photos kept on the NAS
+COPIED = "2026-12-01T09:00:00+00:00"         # the date of every file here: the day it was copied to the NAS
+
+
+def _shot(rel, taken=None, length=None, **cols):
+    """A photo or a video as OneNAS knows it once it has read it: when it was taken, and how long a video runs."""
+    meta = {k: v for k, v in (("DateTimeOriginal", taken), ("Length", length)) if v}
+    return _file(f"S3a/Live/{rel}", mtime=COPIED, meta=json.dumps(meta), **cols)
+
+
+def _timeline(cl, **p):
+    """The NAS's own Photos read to its end the way both apps do, by following `next`: the pages."""
+    pages, page = [], 1
+    while page:
+        r = cl.get("/api/photos/nas", params={**p, "page": page}).json()
+        assert r["next"] is None or r["next"] > page, (page, r["next"])          # the iPhone app takes anything else for the end
+        pages.append(r["items"])
+        page = r["next"]
+    return pages
+
+
+def test_live_photos_are_marked_in_browse_and_in_the_nas_timeline(cl):
+    """IMG_0068.HEIC with IMG_0068.MOV beside it, as an iPhone exports a Live Photo. Search said so; Browse and Photos
+    didn't, and Photos showed the short video as a tile of its own."""
+    still = _shot("IMG_0068.HEIC", "2025-06-01T10:00:00")
+    half = _shot("IMG_0068.MOV", length="0:03")                       # not dated by the camera: a long way from its photo
+    plain = _shot("IMG_0070.JPG", "2025-06-02T10:00:00")
+    alone = _shot("clip.MOV", "2025-06-03T10:00:00", "0:04")
+    rows = {r["name"]: r for r in cl.get("/api/browse?path=S3a/Live").json()["files"]}
+    assert set(rows) == {"IMG_0068.HEIC", "IMG_0068.MOV", "IMG_0070.JPG", "clip.MOV"}          # it's what's in the folder: all of it
+    assert {n: r["live_id"] for n, r in rows.items() if "live_id" in r} == {"IMG_0068.HEIC": half}
+
+    r = cl.get("/api/photos/nas").json()
+    assert [p["id"] for p in r["items"]] == [alone, plain, still] and r["next"] is None
+    keys = {"id", "name", "kind", "path", "size", "sensitive", "taken"}
+    assert [set(p) - keys for p in r["items"]] == [set(), set(), {"live_id"}] and r["items"][2]["live_id"] == half
+    assert [p["id"] for p in cl.get("/api/photos/nas?kind=videos").json()["items"]] == [alone]
+    assert [p.get("live_id") for p in cl.get("/api/photos/nas?kind=photos").json()["items"]] == [None, half]
+    # without its photo it's a video like any other, and is shown again
+    from onenas import db
+    with db.connect() as c:
+        c.execute("UPDATE items SET path = '_to_delete/' || path WHERE id = %s", (still,))
+    assert [p["id"] for p in cl.get("/api/photos/nas").json()["items"]] == [half, alone, plain]
+
+
+def test_a_video_is_left_out_of_photos_only_when_a_photo_plays_it(cl):
+    """A film beside its poster has the poster's name too: it isn't a photo's three seconds, and must not vanish from Photos."""
+    from onenas import db
+    names = lambda **p: {r["name"]: r.get("live_id") for r in cl.get("/api/photos/nas", params=p).json()["items"]}
+    poster = _shot("party.jpg", "2025-06-01T10:00:00")
+    _shot("party.mp4", "2025-06-01T10:00:00", "2:05")
+    _shot("film.jpg", "2025-05-01T10:00:00")
+    film = _shot("film.mp4", "2025-05-01T10:00:00")                   # not read yet, but too big to be one
+    with db.connect() as c:
+        c.execute("UPDATE items SET size = 60000000 WHERE id = %s", (film,))
+    assert names() == {"party.jpg": None, "party.mp4": None, "film.jpg": None, "film.mp4": None}
+    assert not [r for r in cl.get("/api/browse?path=S3a/Live").json()["files"] if "live_id" in r]
+    assert "live_id" not in cl.get(f"/api/items/{poster}").json()     # opened, the poster said it was a Live Photo
+
+    # the photo kept twice, in two formats: each one plays the video
+    a, b = _shot("IMG_1.HEIC", "2025-04-01T10:00:00"), _shot("IMG_1.jpg", "2025-04-01T10:00:00")
+    half = _shot("IMG_1.MOV", "2025-04-01T10:00:00", "0:02")
+    got = names()
+    assert got["IMG_1.HEIC"] == got["IMG_1.jpg"] == half and "IMG_1.MOV" not in got and a != b
+    # the video kept twice: the photo plays the phone's own, and the copy, which nothing plays, keeps its tile
+    _shot("IMG_1.mp4", "2025-04-01T10:00:00", "0:02")
+    got = names()
+    assert got["IMG_1.HEIC"] == half and "IMG_1.mp4" in got and "IMG_1.MOV" not in got
+    assert set(names(kind="videos")) == {"party.mp4", "film.mp4", "IMG_1.mp4"}
+
+
+@pytest.mark.parametrize("n", [300, 2600])
+def test_the_nas_timeline_reads_on_past_the_videos_of_live_photos(cl, n):
+    """A phone's photos just copied: they're dated by the camera, and their videos, not read yet, by the copying. The
+    newest pages are then nothing but those videos, and what comes after them has to be reached."""
+    from onenas import db
+    with db.connect() as c:
+        c.execute("""INSERT INTO items (path, name, ext, status, size, mtime, meta)
+                     SELECT 'S3a/Live/IMG_' || g || e.up, 'IMG_' || g || e.up, lower(e.up), 'done', 3000000, %s,
+                            CASE WHEN e.up = '.HEIC' THEN jsonb_build_object('DateTimeOriginal', to_char(timestamp '2024-01-01' + g * interval '1 minute', 'YYYY-MM-DD"T"HH24:MI:SS')) END
+                     FROM generate_series(1, %s) g, (VALUES ('.HEIC'), ('.MOV')) e(up)""", (COPIED, n))
+    films = [_shot(f"film{i}.mp4", f"2023-0{i}-01T10:00:00", "1:30") for i in (3, 2, 1)]
+    pages = _timeline(cl)
+    seen = [p for page in pages for p in page]
+    assert [p["name"] for p in seen] == [f"IMG_{g}.HEIC" for g in range(n, 0, -1)] + ["film3.mp4", "film2.mp4", "film1.mp4"]     # each once, newest first
+    assert all(p.get("live_id") for p in seen[:-3])
+    if n == 300:                        # the first page is what the iPhone app's Home shows: photos, when there are any near
+        assert len(pages[0]) >= 120
+    videos = _timeline(cl, kind="videos")
+    assert [p["id"] for page in videos for p in page] == films
+    assert len(videos) <= 1 + n // 1000                               # not a request for every 120 of them
+
+
+def test_a_sensitive_live_photo_is_hidden_with_its_video(cl):
+    """For an account that hides sensitive pictures the photo is gone. Its video, which nobody marked, showed the same
+    picture on a tile of its own. And where only the video is marked, the photo doesn't play it: it would show, sharp,
+    what's blurred or hidden everywhere else."""
+    marked = _shot("IMG_5.HEIC", "2025-06-01T10:00:00", sensitive=True)
+    half = _shot("IMG_5.MOV", "2025-06-01T10:00:00", "0:03")
+    still = _shot("IMG_6.HEIC", "2025-05-01T10:00:00")
+    other = _shot("IMG_6.MOV", "2025-05-01T10:00:00", "0:03", sensitive=True)
+    got = lambda who: [(p["id"], p.get("live_id")) for p in who.get("/api/photos/nas").json()["items"]]
+    assert got(cl) == [(marked, half), (other, None), (still, None)]
+    assert "live_id" not in cl.get(f"/api/items/{still}").json()
+    assert cl.post("/api/accounts", json={"name": "Kid", "password": OTHER, "role": "viewer"}).status_code == 200
+    kid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Kid")
+    assert cl.put(f"/api/accounts/{kid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    assert got(_signin("Kid")) == [(still, None)]
+    assert [(r["id"], r.get("live_id")) for r in _signin("Kid").get("/api/browse?path=S3a/Live").json()["files"]] == [(half, None), (still, None)]
+
+
+def test_photo_search_by_whats_in_them_shows_a_live_photo_once(cl, monkeypatch):
+    """The Photos page's search finds a Live Photo twice, since its video looks the same: one tile there too, marked."""
+    from onenas import config, db, pictures
+    vec = lambda dog, rest: str([dog, rest] + [0.0] * 510)
+    monkeypatch.setattr(config, "PICTURE_SEARCH", True)
+    monkeypatch.setattr(pictures, "ready", lambda: True)
+    monkeypatch.setattr(pictures, "text_vector", lambda q: [1.0] + [0.0] * 511)
+    still, half = _shot("IMG_7.HEIC"), _shot("IMG_7.MOV", length="0:03")
+    alone = _shot("clip.MOV", length="0:04")
+    lost, only = _shot("IMG_8.HEIC"), _shot("IMG_8.MOV", length="0:03")          # this photo isn't one of those found
+    with db.connect() as c:
+        for i, v in ((still, vec(1, 0)), (half, vec(1, 0.01)), (alone, vec(1, 0.02)), (lost, vec(0, 1)), (only, vec(1, 0.03))):
+            c.execute("INSERT INTO image_vectors (item_id, embedding) VALUES (%s, %s::vector)", (i, v))
+    got = lambda **p: [(r["id"], r.get("live_id")) for r in cl.get("/api/pictures/search", params={"q": "dog", **p}).json()["items"]]
+    assert got() == [(still, half), (alone, None), (only, None)]
+    assert got(kind="photos") == [(still, half)]
+    assert got(kind="videos") == [(half, None), (alone, None), (only, None)]     # asked for videos, it's the match

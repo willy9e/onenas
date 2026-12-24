@@ -278,6 +278,7 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
                 WHERE {PARENT} = %s{sensitive.sql()}
                 ORDER BY {order} LIMIT %s""",
             (folder, BROWSE_MAX + 1)).fetchall()          # one more than it lists, to know whether there are more
+        _live_pairs(c, files)
         lockd = locked.folders(c)
     if folder and not accounts.is_owner() and locked.is_locked(None, folder, lockd):
         # To other accounts a locked folder isn't there: the answer a folder that never was gets, word for word

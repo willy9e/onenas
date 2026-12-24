@@ -542,5 +542,9 @@ def search(conn, q: str, limit: int = 60, kind: str = "") -> list[dict[str, Any]
 def find(q: str = Query(..., min_length=1, max_length=300), limit: int = Query(60, ge=1, le=300), kind: str = Query("", pattern="^(|photos|videos)$")):
     if not config.PICTURE_SEARCH or not ready():
         return {"on": False, "items": []}
+    from .routes.common import _live_pairs
     with db.connect() as c:
-        return {"on": True, "items": search(c, q, limit, kind)}
+        # A Live Photo's short video looks like the photo, so both are found: one tile, as in the timeline
+        items = _live_pairs(c, search(c, q, limit, kind))
+        halves = {r.get("live_id") for r in items}
+        return {"on": True, "items": [r for r in items if r["id"] not in halves]}
