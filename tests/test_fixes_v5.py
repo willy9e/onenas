@@ -101,12 +101,36 @@ def test_the_page_asks_before_onenas_forgets_a_volumes_files(nas):
 
     s = _src("storage.ts")
     asks = _part(s, "function forgets(", "\n}\n")
-    assert "want.some(w => w.path === d.path || w.name === d.name)" in asks            # off the list: no question for the stick above
+    assert "want.some(w => w.path === d.path || w.name === d.name)" in asks            # off the list
     assert "now.name !== d.name" in asks                                              # still on it, under another name
     assert "OneNAS forgets the files on " in asks and "are read in again as " in asks  # and it says what that means
     send = _part(s, "async function applyDrives(", "\n}\n")
     assert re.search(r"const (\w+) = forgets\(want\);\s+if \(\1 && !confirm\(\1\)\) return;", send)
     assert send.index("forgets(want)") < send.index('api("/api/storage/drives"')      # before anything is sent
+
+
+def test_a_stick_thats_mounted_somewhere_else_can_have_its_folder_back(nas):
+    """A stick is often mounted somewhere else when it's plugged in again. Its old place is a row of the table too now, so
+    ticking the new one sent the folder's name twice, and the NAS refused the list till the old one was unticked. The
+    page leaves the old one off by itself. It asks first: another drive with the same label looks just like that."""
+    from onenas import db
+    old, new = {"path": T7, "name": "T7"}, {"path": "/mnt/@usb/sdd1", "name": "T7"}
+    _mounted(T7)
+    assert nas.post("/api/storage/drives", json={"drives": [old]}).status_code == 200
+    with db.connect() as c:
+        c.execute("INSERT INTO items (path, name, size, status, tags) VALUES ('T7/a.jpg', 'a.jpg', 1, 'done', '{family}')")
+    _mounted(new["path"])
+    assert nas.post("/api/storage/drives", json={"drives": [new, old]}).status_code == 400      # the table with both of them ticked
+    assert nas.post("/api/storage/drives", json={"drives": [new]}).status_code == 200
+    with db.connect() as c:
+        assert [r["tags"] for r in c.execute("SELECT tags FROM items WHERE path = 'T7/a.jpg'")] == [["family"]]
+
+    s = _src("storage.ts")
+    ticked = _part(s, "function chosen()", "\n}\n")
+    assert "away: !!n?.readOnly" in ticked                                    # as drivesHTML draws the ones that aren't connected, and no other
+    assert s.count(" readonly ") == 1
+    assert "all.filter(d => !d.away || !all.some(o => !o.away && o.name === d.name))" in ticked
+    assert "Is ${m.to} the drive that was at ${m.path}?" in _part(s, "function forgets(", "\n}\n")
 
 
 def test_a_page_opened_while_the_drives_are_being_applied_waits_for_them(nas):

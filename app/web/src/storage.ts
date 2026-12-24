@@ -42,8 +42,18 @@ export function poolsCard(st: Storage | null) {
     <div class="muted small" style="margin-top:6px">Read from the NAS every few minutes. OneNAS only watches pools; create, grow and repair them in your NAS's own storage manager. A degraded pool sends an alert if "Disk" alerts are on.</div></div>`;
 }
 
-const chosen = (): DriveChoice[] => $$<HTMLInputElement>("#drvtable input[data-drv]").filter(c => c.checked).map(c => ({
-  path: c.dataset.drv ?? "", name: ($maybe<HTMLInputElement>(`#drvtable input[data-drvname="${CSS.escape(c.dataset.drv ?? "")}"]`)?.value ?? "").trim() }));
+/** A volume's name box in the table */
+const nameBox = (path = "") => $maybe<HTMLInputElement>(`#drvtable input[data-drvname="${CSS.escape(path)}"]`);
+
+/** The list as the table has it. A drive that isn't connected gives its folder up to a volume that's ticked under the same name: a stick
+ *  is often mounted somewhere else when it's plugged in again, and the NAS, which goes by the names, takes each of them once. */
+function chosen(): DriveChoice[] {
+  const all = $$<HTMLInputElement>("#drvtable input[data-drv]").filter(c => c.checked).map(c => {
+    const n = nameBox(c.dataset.drv);
+    return { path: c.dataset.drv ?? "", name: (n?.value ?? "").trim(), away: !!n?.readOnly };
+  });
+  return all.filter(d => !d.away || !all.some(o => !o.away && o.name === d.name)).map(({ path, name }) => ({ path, name }));
+}
 
 const same = (a: DriveChoice[], b: DriveChoice[]) => JSON.stringify([...a].sort((x, y) => x.path.localeCompare(y.path))) === JSON.stringify([...b].sort((x, y) => x.path.localeCompare(y.path)));
 
@@ -129,17 +139,20 @@ export async function saveDrivesIfChanged() {
 const listed = (names: string[]) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
 /** The question before a list that makes OneNAS forget files, or "" when it wouldn't. It goes by the folders' names: what it
- *  knows under one that's no longer on the list is gone at once. A stick that's mounted somewhere else since it was plugged
- *  in again keeps its files when it's added there under its old name, so nothing is asked then. The iPhone app asks the same. */
+ *  knows under one that's no longer on the list is gone at once (the iPhone app asks the same). A stick that's mounted somewhere
+ *  else since it was plugged in again keeps its files when it's added there under its old name. But two drives can have the same
+ *  label, and only the person knows whether it's that one: the next scan forgets the files that aren't on it. */
 function forgets(want: DriveChoice[]) {
   const had = S.stor?.drives ?? [];
   const off = had.filter(d => !want.some(w => w.path === d.path || w.name === d.name)).map(d => d.name);
   const renamed = had.flatMap(d => want.filter(now => now.path === d.path && now.name !== d.name).map(now => ({ from: d.name, to: now.name })));
-  if (!off.length && !renamed.length) return "";
+  const moved = had.filter(d => !want.some(w => w.path === d.path)).flatMap(d => want.filter(now => now.name === d.name).map(now => ({ ...d, to: now.path })));
+  if (!off.length && !renamed.length && !moved.length) return "";
   const one = off.length === 1;
-  return [off.length ? `Stop indexing ${listed(off)}?` : renamed.length === 1 ? `Rename ${renamed[0].from} to ${renamed[0].to}?` : `Rename ${renamed.length} folders?`,
+  return [off.length ? `Stop indexing ${listed(off)}?` : renamed.length === 1 ? `Rename ${renamed[0].from} to ${renamed[0].to}?` : renamed.length ? `Rename ${renamed.length} folders?` : "",
     off.length ? `OneNAS forgets the files on ${one ? "it" : "them"} at once: they leave search and Browse, with their tags and what else OneNAS knows about them. Nothing on the ${one ? "drive itself" : "drives themselves"} changes.` : "",
-    ...renamed.map(r => `The files on ${r.from} are read in again as ${r.to}, and their tags and what else OneNAS knew about them under the old name are lost.`)].filter(Boolean).join("\n\n");
+    ...renamed.map(r => `The files on ${r.from} are read in again as ${r.to}, and their tags and what else OneNAS knew about them under the old name are lost.`),
+    ...moved.map(m => `Is ${m.to} the drive that was at ${m.path}? Then it goes on as ${m.name}, and its files keep their tags.\n\nIf it's another one, press Cancel and give its folder another name: OneNAS would forget the files it knows as ${m.name}, with their tags.`)].filter(Boolean).join("\n\n");
 }
 
 async function applyDrives(want: DriveChoice[]) {
@@ -189,5 +202,5 @@ export const actions: Actions = {
 // Ticking a volume turns on its name box
 document.addEventListener("change", e => {
   const c = e.target as HTMLInputElement;
-  if (c.matches?.("#drvtable input[data-drv]")) { const n = $maybe<HTMLInputElement>(`#drvtable input[data-drvname="${CSS.escape(c.dataset.drv ?? "")}"]`); if (n) n.disabled = !c.checked; }
+  if (c.matches?.("#drvtable input[data-drv]")) { const n = nameBox(c.dataset.drv); if (n) n.disabled = !c.checked; }
 });
