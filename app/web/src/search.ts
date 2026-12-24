@@ -10,8 +10,8 @@ export const FILTER_KEYS = ["kind", "doc_type", "correspondent", "category", "ta
 
 export const CSV_KEYS = ["kind", "category", "tag", "doc_type", "correspondent"];
 /** The values of one of those, which go with commas between them. A sender or tag can have a comma of its own
- *  ("Acme, Inc."): one with a space after it is part of the name, and only a bare comma parts two, as the NAS reads them */
-const csvValues = (v: string | undefined) => (v || "").split(/,(?! )/).filter(Boolean);
+ *  ("Acme, Inc."): one with a space after it, or nothing, is part of the name, and only a bare comma parts two, as the NAS reads them */
+const csvValues = (v: string | undefined) => (v || "").split(/,(?![ ,]|$)/).filter(Boolean);
 
 /** The search's own parameters plus this account's defaults (Search's options) */
 function withDefaults(p: Params): Params {

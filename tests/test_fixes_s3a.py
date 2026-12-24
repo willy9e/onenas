@@ -281,6 +281,23 @@ def test_a_sender_or_tag_with_a_comma_can_be_a_filter(cl):
     assert cl.get("/api/facets", params={"folder": "S3a/C", "correspondent": "Acme, Inc."}).json()["kind"] == [{"v": "pdf", "n": 1}]
 
 
+def test_a_long_sender_or_tag_that_was_cut_can_be_a_filter(cl):
+    """A long sender is kept up to its 160th letter and a tag up to its 40th, so what's kept can end in a space or a comma."""
+    irs, law = "internal revenue service, department of the treasury", "the law offices of smith, jones & brown, llp"
+    sender = "Trustees of the " + "Very " * 28 + "Old Fund of Ohio"
+    one, two = _file("S3a/C/c1.pdf"), _file("S3a/C/c2.pdf", tags=["2026"])
+    got = cl.patch(f"/api/items/{one}", json={"tags": [irs, law, "2026"], "correspondent": sender}).json()
+    irs, law, who = irs[:40], law[:40], got["correspondent"]
+    assert irs.endswith("of ") and law.endswith("brown,") and who.endswith("Old ") and {irs, law, "2026"} == set(got["tags"])
+    ids = lambda **p: sorted(r["id"] for r in cl.get("/api/search", params={"folder": "S3a/C", **p}).json()["results"])
+    lists = cl.get("/api/facets", params={"folder": "S3a/C"}).json()
+    assert {irs: 1, law: 1, "2026": 2} == {r["v"]: r["n"] for r in lists["tag"]} and lists["correspondent"] == [{"v": who, "n": 1}]    # what's offered
+    assert ids(tag=irs) == [one] and ids(tag=law) == [one] and ids(correspondent=who) == [one]
+    for tags in ((irs, law), (law, irs), ("2026", irs, law), (law, "2026"), (irs, "2026")):          # and beside others, in any order
+        assert ids(tag=",".join(tags)) == [one], tags
+    assert ids(tag="2026") == [one, two] and ids(correspondent=f"{who},Duke Energy") == [one] == ids(correspondent=f"Duke Energy,{who}")
+
+
 # ---------------------------------------------------------------- a size or a date in a search that can't be read
 def test_a_size_or_date_that_cant_be_read_is_named(cl):
     """Each of these was "Internal Server Error", with nothing to say which value was wrong."""
