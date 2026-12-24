@@ -111,14 +111,16 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
 def facets(q: str = "", kind: str = "", category: str = "", tag: str = "",
            doc_type: str = "", correspondent: str = "",
            folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
-           size_min: str = "", size_max: str = "", exact: str = ""):
+           size_min: str = "", size_max: str = "", exact: str = "",
+           not_kind: str = "", not_category: str = "", sensitive: str = "", person: str = ""):
     q = q.strip()
     if q and not exact:
         with conn() as c:
             q = _spellfix(c, q) or q
     f = _filters(q=q, kind=kind, category=category, tag=tag, folder=folder,
                  ext=ext, date_from=date_from, date_to=date_to, size_min=size_min, size_max=size_max,
-                 doc_type=doc_type, correspondent=correspondent)
+                 doc_type=doc_type, correspondent=correspondent, not_kind=not_kind, not_category=not_category,
+                 sensitive=sensitive, person=person)
     # The words are matched once (m below), and each filter's counts come from those matches,
     # all in one query: the slow part, the text match, isn't repeated six times.
     src, pre, pre_p = "items", "", []
@@ -135,8 +137,10 @@ def facets(q: str = "", kind: str = "", category: str = "", tag: str = "",
         parts.append(f"SELECT '{facet}' AS f, ({col})::text AS v, count(*) AS n FROM {src}{frm} WHERE {cond} {w} GROUP BY 2")
         params.extend(p)
 
-    add("kind", "kind", ("kind",))
-    add("category", "coalesce(category, '__none__')", ("category",))
+    # Picking a kind or a category lifts the search's "never show these" for it (both apps stop sending it then),
+    # so these two lists count without theirs: every kind stays on offer, with the number a click on it gives.
+    add("kind", "kind", ("kind", "not_kind"))
+    add("category", "coalesce(category, '__none__')", ("category", "not_category"))
     add("doc_type", "doc_type", ("doc_type",), "doc_type IS NOT NULL")
     add("correspondent", "correspondent", ("correspondent",), "correspondent IS NOT NULL")
     add("tag", "t", (), frm=", unnest(tags) t")

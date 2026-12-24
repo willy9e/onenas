@@ -132,7 +132,8 @@ export async function loadResults(reset: boolean) {
 }
 
 export async function loadFacets() {
-  const p = Object.fromEntries(Object.entries(S.params).filter(([k]) => k === "q" || k === "exact" || FILTER_KEYS.includes(k)));
+  // Counted for the search as it's run: with this account's defaults, and within one person's photos
+  const p = Object.fromEntries(Object.entries(withDefaults(S.params)).filter(([k]) => ["q", "exact", "not_kind", "not_category", "person", "sensitive"].includes(k) || FILTER_KEYS.includes(k)));
   const f = await api<Facets>("/api/facets?" + qs(p));
   const P = S.params, has = (k: string, v: string) => (P[k] || "").split(",").includes(v);
   const list = (key: string, rows: FacetRow[], label: string) => rows.length ? `<div class="facet"><h5>${label}</h5>${rows.map(r =>

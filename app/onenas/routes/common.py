@@ -75,9 +75,9 @@ def build_where(f, skip=()):
         sql.append("size >= %s"); params.append(int(float(f["size_min"]) * 1024 * 1024))
     if f.get("size_max"):
         sql.append("size <= %s"); params.append(int(float(f["size_max"]) * 1024 * 1024))
-    if f.get("not_kind"):
+    if f.get("not_kind") and "not_kind" not in skip:
         sql.append("NOT (kind = ANY(%s))"); params.append(_csv(f["not_kind"]))
-    if f.get("not_category"):
+    if f.get("not_category") and "not_category" not in skip:
         sql.append("NOT (coalesce(category, '') = ANY(%s))"); params.append(_csv(f["not_category"]))
     if f.get("person"):          # photos with these people in them (faces.py)
         sql.append("id IN (SELECT item_id FROM faces WHERE person_id = ANY(%s) AND NOT rejected)")

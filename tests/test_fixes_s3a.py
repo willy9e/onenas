@@ -166,3 +166,57 @@ def test_browse_doesnt_tell_other_accounts_that_a_locked_folder_is_there(cl):
     assert "missing" not in ed.get("/api/browse?path=S3a/Open").json()
     mine = cl.get("/api/browse?path=S3a/Vault").json()                 # the owner is shown it's there (and opens it with the password)
     assert "missing" not in mine and [f["name"] for f in mine["folders"]] == ["Inner"]
+
+
+# ---------------------------------------------------------------- the numbers beside the search filters
+def _person(name, item_ids):
+    """Somebody on the People page who is in these photos."""
+    from onenas import db
+    with db.connect() as c:
+        pid = c.execute("INSERT INTO people (name) VALUES (%s) RETURNING id", (name,)).fetchone()["id"]
+        for i in item_ids:
+            c.execute("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, %s, 0.9, %s::vector, %s)",
+                      (i, [0.2, 0.2, 0.3, 0.3], str([0.1] * 128), pid))
+    return pid
+
+
+def _counts(rows):
+    return {r["v"]: r["n"] for r in rows}
+
+
+def test_filter_counts_are_for_the_one_person_searched(cl):
+    hers = [_file(f"S3a/Photos/{n}.jpg", tags=["trip"]) for n in ("beach one", "beach two", "garden")]
+    _file("S3a/Photos/beach three.jpg", tags=["trip"])
+    _file("S3a/Docs/beach house lease.pdf", category="Home")
+    anna = _person("Anna", hers)
+    assert cl.get(f"/api/search?person={anna}").json()["total"] == 3
+    f = cl.get(f"/api/facets?person={anna}").json()
+    assert _counts(f["kind"]) == {"image": 3}                          # it was every file: 4 pictures and a PDF
+    assert _counts(f["tag"]) == {"trip": 3} and f["category"] == [{"v": "__none__", "n": 3}]
+    # with words as well, where the counts are taken from the matches
+    assert cl.get(f"/api/search?person={anna}&q=beach&exact=1&mode=keyword").json()["total"] == 2
+    f = cl.get(f"/api/facets?person={anna}&q=beach&exact=1").json()
+    assert _counts(f["kind"]) == {"image": 2} and _counts(f["tag"]) == {"trip": 2}
+    assert _counts(cl.get("/api/facets?q=beach&exact=1").json()["kind"]) == {"image": 3, "pdf": 1}     # nobody picked: as it was
+
+
+def test_filter_counts_leave_out_what_the_search_leaves_out(cl):
+    """Search's options "Never show these kinds" and "Never show these categories" (and sensitive pictures only)."""
+    _file("S3a/F/a.pdf", category="Work")
+    _file("S3a/F/b.jpg", category="Personal")
+    never_pictures = cl.get("/api/facets?folder=S3a/F&not_kind=image").json()
+    assert _counts(never_pictures["category"]) == {"Work": 1}          # it promised Personal 1, and the search then showed none
+    # picking a kind lifts "never show these kinds" (both apps drop it then), so the kinds are all still offered,
+    # each with the number of files a click on it gives
+    assert _counts(never_pictures["kind"]) == {"pdf": 1, "image": 1}
+    assert [r["name"] for r in cl.get("/api/search?folder=S3a/F&not_kind=image").json()["results"]] == ["a.pdf"]
+    assert [r["name"] for r in cl.get("/api/search?folder=S3a/F&kind=image").json()["results"]] == ["b.jpg"]
+    never_work = cl.get("/api/facets?folder=S3a/F&not_category=Work").json()
+    assert _counts(never_work["kind"]) == {"image": 1} and _counts(never_work["category"]) == {"Work": 1, "Personal": 1}
+    both = cl.get("/api/facets?folder=S3a/F&not_category=Work&not_kind=image").json()
+    assert both["doc_type"] == [] and both["tag"] == [] and both["year"] == []
+    assert _counts(both["kind"]) == {"image": 1} and _counts(both["category"]) == {"Work": 1}
+    _file("S3a/F/c.jpg", sensitive=True, category="Personal")
+    only = cl.get("/api/facets?folder=S3a/F&sensitive=only").json()
+    assert _counts(only["kind"]) == {"image": 1} and _counts(only["category"]) == {"Personal": 1}
+    assert cl.get("/api/search?folder=S3a/F&sensitive=only").json()["total"] == 1
