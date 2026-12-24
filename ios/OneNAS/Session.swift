@@ -52,6 +52,9 @@ final class Session {
         }
         let c = OneNASClient(base: url, token: keychain.get(Self.tokenKey))
         client = c
+        // The files kept on this iPhone are known before the NAS answers, so the screen for a NAS
+        // that doesn't can offer them by name
+        if c.token != nil { Offline.shared.use(shelf: nasID(for: url), oldName: url.host ?? "") }
         guard c.token != nil else {
             phase = .signIn
             auth = try? await c.authState()

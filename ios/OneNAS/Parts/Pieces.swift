@@ -292,7 +292,9 @@ struct Flow: Layout {
         for view in subviews {
             var size = view.sizeThatFits(.unspecified)
             if size.width > width { size = view.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-            if lines.isEmpty || used + spacing + size.width > width {
+            // With a little to spare: the width this is placed in is the one it measured, and the
+            // same sum added up in another order can come out a hair over it
+            if lines.isEmpty || used + spacing + size.width > width + 0.5 {
                 lines.append(Line())
                 used = size.width
             } else {

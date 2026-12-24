@@ -206,6 +206,8 @@ struct GoingRow: View {
                 if let share = going.share { Meter(share: share, warns: false).padding(.top, 2) }
                 if let left = going.timeLeft { Text(left).font(.caption).foregroundStyle(Theme.muted) }
             }
+            // A book has no bar to stretch the row: the words take the room, so every row's button lines up
+            .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: going.kind == "book" || going.kind == "comic" ? "book.fill" : "play.fill")
                 .font(.subheadline)
                 .foregroundStyle(Theme.shared.accentInk)

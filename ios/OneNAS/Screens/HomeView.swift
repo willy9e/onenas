@@ -296,6 +296,8 @@ struct HomeView: View {
         let immich = session.config?.immich == true
         let me = me
         let days = dueDays
+        // A card that's switched off isn't asked for
+        let hidden = prefs.hidden
         await session.load($home) { c in
             async let recent = c.recent(limit: 30)
             async let due = Self.unless(!Page.due.isOpen(to: me)) { try await c.deadlines(days: days, past: 0) }
@@ -303,8 +305,8 @@ struct HomeView: View {
             async let side = Self.unless(me?.isLimited == true) { try await c.sidebar() }
             async let drives = Self.unless(me?.owner == false) { try await c.drives() }
             async let integrity = Self.unless(me?.owner == false) { try await c.integrity() }
-            async let library = try? c.library()
-            async let photos = Self.unless(!Page.photos.isOpen(to: me)) { await Self.photos(from: c, immich: immich) }
+            async let library = Self.unless(hidden.contains(.going)) { try await c.library() }
+            async let photos = Self.unless(!Page.photos.isOpen(to: me) || hidden.contains(.photos)) { await Self.photos(from: c, immich: immich) }
             let home = try await Home(due: due ?? [], recent: recent, sidebar: side, review: groups ?? SuggestionGroups(total: 0, groups: []),
                                       drives: drives, integrity: integrity, going: library?.going ?? [], photos: photos ?? [])
             // Left part-way (another tab, a card tapped): the cards that hadn't answered would

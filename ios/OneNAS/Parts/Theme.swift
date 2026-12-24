@@ -215,12 +215,22 @@ private struct Themed: ViewModifier {
             .onChange(of: theme.mode) { paintWindows() }
     }
 
-    /// Alerts, menus and sheets take their colors from the window, not from SwiftUI's tint.
+    /// Alerts, menus and sheets take their colors from the window, not from SwiftUI's tint. The
+    /// window is told light or dark as well: going back to "System" by handing SwiftUI no
+    /// preference has left apps in the old look until they were opened again.
     private func paintWindows() {
         let accent = UIColor(theme.accent)
+        let style: UIUserInterfaceStyle = switch theme.mode {
+        case .dark: .dark
+        case .light: .light
+        case .system: .unspecified
+        }
         for scene in UIApplication.shared.connectedScenes {
             guard let scene = scene as? UIWindowScene else { continue }
-            for window in scene.windows { window.tintColor = accent }
+            for window in scene.windows {
+                window.tintColor = accent
+                window.overrideUserInterfaceStyle = style
+            }
         }
     }
 }
