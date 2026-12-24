@@ -318,10 +318,11 @@ def scan(conn, sub=None):
         gone = cur.fetchall()
         removed = len(gone)
         cur.execute("TRUNCATE scan_seen")
-        changes.record_scan(conn, start, gone)
+        changes.record_scan(conn, start, gone, storage.swapped(conn))
     took = time.time() - start.timestamp()
     log.info("scan done: %d files, %d removed, %.0f s", count, removed, took)
     if not sub:
+        storage.read_in(conn, away)
         note_scan(conn, count, removed, took)
     return count
 

@@ -386,6 +386,30 @@ def removed(conn) -> list[str]:
     return [n for n in v if isinstance(n, str) and n not in on] if isinstance(v, list) else []
 
 
+def swapped(conn) -> list[str]:
+    """Volumes on the list that another one has taken the place of, under the same folder name, until a scan has read
+    what's there now (read_in). What it doesn't find of the one before went away with that one: nobody deleted it, and a
+    few hundred deletions are the alarm for ransomware. The files can't be forgotten as soon as it's chosen: it may be the
+    same stick, mounted somewhere else today, and then they're all there, and keep their tags."""
+    try:
+        v = json.loads(db.get_state(conn, "drives_swapped") or "[]")
+    except ValueError:
+        return []
+    on = {d["name"] for d in configured(conn)}
+    return [n for n in v if isinstance(n, str) and n in on] if isinstance(v, list) else []
+
+
+def read_in(conn, away: list[str]) -> None:
+    """A full scan is done, with all volumes but `away` there: what's gone from them after this was deleted by somebody.
+    Not before OneNAS has started again with the last choice, though: until then the scan read what was there before."""
+    if not swapped(conn):
+        return
+    with conn.transaction():
+        conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")          # a choice made this moment waits for this
+        if applied() == _digest(configured(conn)):
+            db.set_state(conn, "drives_swapped", json.dumps([n for n in swapped(conn) if n in away]))
+
+
 def forget(conn, name: str) -> None:
     """The files of a volume that's off the list leave the index, and not as deletions."""
     db.delete_many(conn, "items", "path = %s OR path LIKE %s", (name, name.replace("%", r"\%").replace("_", r"\_") + "/%"))
@@ -579,9 +603,12 @@ def set_drives(request: Request, body: dict = Body(...)):
             setup._save(c, "exclude_folders", sorted(set(config.EXCLUDE_FOLDERS) | twice))
             setup._reload(c)
         off = sorted((before | set(removed(c))) - {d["name"] for d in want})
+        was, other = {d["name"]: d["path"] for d in configured(c)}, set(swapped(c))
+        other |= {d["name"] for d in want if was.get(d["name"], d["path"]) != d["path"]}
         with c.transaction():              # before its files go, which can take a while: a scan that's under way goes by it
             db.set_state(c, "drives", json.dumps(want))
             db.set_state(c, "drives_removed", json.dumps(off))
+            db.set_state(c, "drives_swapped", json.dumps([d["name"] for d in want if d["name"] in other]))
         try:
             for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left
                 forget(c, name)

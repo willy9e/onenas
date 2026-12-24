@@ -29,8 +29,9 @@ RANSOM = re.compile(r"\.(locked|encrypted|enc|crypt|crypted|crypto|locky|cerber|
 ODD_NAMES = "files got names ransomware uses"        # in what's said of such a hold, by which waits() knows it
 
 
-def record_scan(conn, start, gone) -> None:
-    """After a scan: what it added, changed and found gone."""
+def record_scan(conn, start, gone, swapped=()) -> None:
+    """After a scan: what it added, changed and found gone. `swapped`: volumes that are another one than before under the
+    same name (storage.swapped), where what's gone or different isn't anybody's doing."""
     first = not db.get_state(conn, "changes_since")
     if first:              # the very first scan (or the first since this came in) "adds" everything: not news
         db.set_state(conn, "changes_since", start.isoformat())
@@ -39,7 +40,8 @@ def record_scan(conn, start, gone) -> None:
                         SELECT 'added', path, size, coalesce(added_at, now()) FROM items WHERE seen_at = %s AND added_at >= %s""", (start, start))
     conn.execute("""INSERT INTO file_events (kind, path, size, at)
                     SELECT 'changed', path, size, changed_at FROM items WHERE seen_at = %s AND changed_at >= %s
-                      AND (added_at IS NULL OR added_at < %s)""", (start, start, start))
+                      AND (added_at IS NULL OR added_at < %s) AND split_part(path, '/', 1) <> ALL(%s)""", (start, start, start, list(swapped)))
+    gone = [g for g in gone if g["path"].split("/")[0] not in swapped]
     if gone and not first:
         with conn.cursor() as cur:
             cur.executemany("INSERT INTO file_events (kind, path, size) VALUES ('deleted', %s, %s)", [(g["path"], g["size"]) for g in gone])
