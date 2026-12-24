@@ -399,7 +399,7 @@ struct StoragePoolsView: View {
     private func copyDetails() {
         Task {
             var text: String?
-            problem = await session.attempt { text = try await $0.storageDetails() }
+            problem = await session.attempt { text = try await $0.volumesDetails() }      // says so when the NAS is too old for it
             guard let text else { return }
             UIPasteboard.general.string = text
             tell("Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong.")
