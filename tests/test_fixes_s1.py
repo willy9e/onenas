@@ -490,3 +490,64 @@ def test_a_folder_moved_to_where_it_is_keeps_its_name(cl):
     _trash(cl, doc)
     _write("X/a.b.txt")
     assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/X/a.b.txt"]}).json()["paths"] == ["X/a.b (2).txt"]
+
+
+def test_a_file_renamed_to_another_ending_becomes_that_kind_of_file(cl):
+    """Rename gave a file its new path and name and left its ending in the index as it was: report.txt renamed
+    to report.html stayed a document for good, in filters and previews and in what was kept of it."""
+    from onenas import db, versions
+
+    def row(i):
+        with db.connect() as c:
+            r = c.execute("SELECT ext, kind, status FROM items WHERE id = %s", (i,)).fetchone()
+        return r["ext"], r["kind"], r["status"]
+
+    def read(i):                        # the worker has read it
+        with db.connect() as c:
+            c.execute("UPDATE items SET status = 'done' WHERE id = %s", (i,))
+
+    def last_move(i):
+        with db.connect() as c:
+            return c.execute("SELECT id FROM moves WHERE item_id = %s ORDER BY id DESC LIMIT 1", (i,)).fetchone()["id"]
+    a = _file("K/a.txt", b"<b>x</b>")
+    assert row(a) == (".txt", "document", "done")
+    assert cl.post("/api/fs/rename", json={"item_id": a, "name": "a.HTML"}).json()["path"] == "K/a.HTML"
+    assert row(a) == (".html", "code", "new")                   # and it's read again, as what it is now
+    assert cl.get(f"/api/items/{a}").json()["kind"] == "code"
+    read(a)
+    assert cl.post("/api/fs/rename", json={"item_id": a, "name": "b.html"}).status_code == 200
+    assert row(a) == (".html", "code", "done")                  # another name of the same kind: nothing to read again
+    assert cl.post("/api/fs/rename", json={"item_id": a, "name": "notes"}).status_code == 200
+    assert row(a) == (None, "other", "new")
+    # Undo in History gives it back its old name, and what it was with it
+    read(a)
+    assert cl.post(f"/api/moves/{last_move(a)}/undo").json() == {"path": "K/b.html"}
+    assert row(a) == (".html", "code", "new")
+
+    # A suggestion approved under another name does the same. Only a file without an ending can get one that way.
+    bare = _file("K/letter")
+    with db.connect() as c:
+        sid = c.execute("""INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence)
+                           VALUES (%s, 'K/letter', 'K/Filed/letter', 'test', 0.9) RETURNING id""", (bare,)).fetchone()["id"]
+    assert cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "K/Filed/letter.md"}).json() == {"to_path": "K/Filed/letter.md"}
+    assert row(bare) == (".md", "document", "new")
+    read(bare)
+    assert cl.post(f"/api/moves/{last_move(bare)}/undo").json() == {"path": "K/letter"}
+    assert row(bare) == (None, "other", "new")
+
+    # What was kept of a document before it got another ending can still be opened and put back
+    doc = _doc("K/n.txt", b"version one")
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+    assert _doc("K/n.txt", b"version two, and longer") == doc
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+    assert cl.post("/api/fs/rename", json={"item_id": doc, "name": "n.md"}).status_code == 200
+    kept = cl.get(f"/api/items/{doc}/versions").json()
+    assert [v["current"] for v in kept] == [True, False]
+    old = cl.get(f"/api/items/{doc}/versions/{kept[1]['id']}/file")
+    assert old.status_code == 200 and old.content == b"version one"
+    assert cl.post(f"/api/items/{doc}/versions/{kept[1]['id']}/restore").json()["ok"]
+    with open(os.path.join(_root(), "K/n.md"), "rb") as f:
+        assert f.read() == b"version one"
+    assert [v["current"] for v in cl.get(f"/api/items/{doc}/versions").json()] == [True, False]

@@ -37,6 +37,20 @@ def obj_path(h: str, ext: str | None) -> str:
     return os.path.join(_store(), h[:2], h + (ext or ""))
 
 
+def _kept(h: str, ext: str | None) -> str:
+    """Where the kept copy with this checksum is. Copies are named with the ending the file had when they
+    were kept, and it can have been renamed to another since (notes.txt to notes.md): then it's the copy
+    with this checksum under whichever ending."""
+    src = obj_path(h, ext)
+    if os.path.isfile(src):
+        return src
+    d = os.path.dirname(src)
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+        if os.path.splitext(f)[0] == h and os.path.isfile(os.path.join(d, f)):
+            return os.path.join(d, f)
+    return src
+
+
 def _save_object(full: str, h: str, ext: str | None) -> bool:
     """Copy the file into the store unless that content is there already. False if the file changed
     while it was copied (it's saved next time round)."""
@@ -153,7 +167,7 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     v = conn.execute("SELECT * FROM file_versions WHERE id = %s AND item_id = %s", (vid, item_id)).fetchone()
     if not it or not v:
         raise HTTPException(404, "no such version")
-    src = obj_path(v["hash"], it["ext"])
+    src = _kept(v["hash"], it["ext"])
     if not os.path.isfile(src):
         raise HTTPException(410, "That version's copy is missing from .onenas-versions")
     full = os.path.join(config.DATA_ROOT, it["path"])
@@ -219,7 +233,8 @@ def open_version(item_id: int, vid: int, request: Request):
         v = c.execute("SELECT hash, saved_at FROM file_versions WHERE id = %s AND item_id = %s", (vid, item_id)).fetchone()
     if not v:
         raise HTTPException(404, "no such version")
-    src = obj_path(v["hash"], it["ext"])
+    src = _kept(v["hash"], it["ext"])
+    it["ext"] = os.path.splitext(src)[1] or None      # what kind of file this version is: as it was kept, not as the file is called now
     if not os.path.isfile(src):
         raise HTTPException(410, "That version's copy is missing")
     stem, ext = os.path.splitext(it["name"])

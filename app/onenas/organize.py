@@ -73,6 +73,16 @@ def propose(conn, item, result):
     return row["id"]
 
 
+def ending(path):
+    """The ending the index keeps for a file of this name, as a scan works it out: ".pdf", or None."""
+    return os.path.splitext(os.path.basename(path))[1].lower() or None
+
+
+# For an UPDATE of items that gives a file another name: its ending goes with the name, since what kind of file
+# it is comes from that, and one that got another ending is read again. Takes the ending twice.
+NEW_ENDING = "ext = %s, status = CASE WHEN ext IS DISTINCT FROM %s THEN 'new' ELSE status END"
+
+
 def _unique(dst_full, folder=False):
     """This path, or with (2), (3)… when it's taken. A file gets the number before its ending; a folder has
     no ending, so `folder` puts it at the end: "v1.2 (2)", not "v1 (2).2"."""
@@ -120,8 +130,8 @@ def approve(conn, suggestion_id, to_path=None):
                      (str(e)[:500], suggestion_id))
         raise
     conn.execute(
-        "UPDATE items SET path=%s, name=%s, seen_at=now(), updated_at=now() WHERE id=%s",
-        (final, os.path.basename(final), s["item_id"]),
+        f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() WHERE id=%s",
+        (final, os.path.basename(final), ending(final), ending(final), s["item_id"]),
     )
     conn.execute("UPDATE suggestions SET status='approved', to_path=%s, decided_at=now() WHERE id=%s",
                  (final, suggestion_id))
@@ -147,9 +157,9 @@ def undo(conn, move_id):
         raise MoveError("something already exists at the original location")
     final = _move(m["to_path"], m["from_path"])
     conn.execute(
-        "UPDATE items SET path=%s, name=%s, seen_at=now(), updated_at=now() "
+        f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() "
         "WHERE path=%s",
-        (final, os.path.basename(final), m["to_path"]),
+        (final, os.path.basename(final), ending(final), ending(final), m["to_path"]),
     )
     conn.execute("UPDATE moves SET undone_at=now() WHERE id=%s", (move_id,))
     return final

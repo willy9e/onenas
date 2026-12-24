@@ -177,7 +177,8 @@ def rename(request: Request, body: dict = Body(...)):
                 raise HTTPException(409, "There's already something with that name here")
             with _disk():
                 final = organize._move(rel, dst)
-            c.execute("UPDATE items SET path = %s, name = %s, seen_at = now(), updated_at = now() WHERE id = %s", (final, os.path.basename(final), it["id"]))
+            c.execute(f"UPDATE items SET path = %s, name = %s, {organize.NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
+                      (final, os.path.basename(final), organize.ending(final), organize.ending(final), it["id"]))
             c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (it["id"], rel, final))
         else:
             rel, full = _abs(body.get("path"))
