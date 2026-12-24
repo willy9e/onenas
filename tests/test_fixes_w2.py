@@ -429,8 +429,10 @@ def test_signing_in_opens_the_page_the_link_was_for(cl):
     assert 'location.href = creating ? "/#/setup" : "/" + back;' in login                   # the first password still starts the set-up
     # a request turned away in the middle of work takes its page along to the sign-in page
     assert 'location.href = "/login" + (location.hash.startsWith("#/") ? location.hash : "");' in _part(_src("signed-out.ts"), "export async function toSignIn(", "\n}")
-    # Sign out doesn't: the next person to sign in there starts on their own start page
-    assert 'await signedOut(); location.href = "/login"; }' in _src("security.ts")
+    # Sign out doesn't: the next person to sign in there starts on their own start page. Nor does something this page
+    # asked for just then, which is turned away and goes to the sign-in page as well: the page's address is gone by then
+    press = _part(_src("security.ts"), "  signOut: () => guard(async () => {", "\n  }),")
+    assert press.index('await api("/api/logout"') < press.index('history.replaceState(null, "", "/");') < press.index("await signedOut();") < press.index('location.href = "/login";')
 
 
 def test_a_scan_named_by_date_gets_todays_date_where_you_are():

@@ -258,7 +258,13 @@ export const actions = {
   }),
   wzLater: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); go("home"); }),
   wzFinish: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); toast("Scanning started"); go("status"); }),
-  signOut: () => guard(async () => { await api("/api/logout", { method: "POST" }); await signedOut(); location.href = "/login"; }),
+  signOut: () => guard(async () => {
+    await api("/api/logout", { method: "POST" });
+    // The page this was pressed on isn't for whoever signs in next. Anything this page still asks the NAS is turned away
+    // from now on, and would take its address along to the sign-in page (toSignIn).
+    history.replaceState(null, "", "/");
+    await signedOut(); location.href = "/login";
+  }),
   pwChange: () => guard(async () => {
     const p0 = $<HTMLInputElement>("#pw0").value, p1 = $<HTMLInputElement>("#pw1").value, p2 = $<HTMLInputElement>("#pw2").value;
     if (!p0) throw new Error("Enter your current password");
