@@ -410,6 +410,9 @@ def test_a_phone_tab_this_nas_doesnt_have_is_kept_when_another_is_changed(cl):
     pick = _part(form, "  } else if (el.dataset.menutab !== undefined) {", "\n  } else if")
     assert 'saved = cur("menu.tabs")' in pick and "const other = tabs.indexOf(el.value);" in pick
     assert "if (other >= 0) tabs[other] = tabs[at];" in pick and "tabs[at] = el.value;" in pick and "await redraw();" in pick
+    # The next choice starts from the four that are saved, so it waits until these are (over a VPN that takes a while);
+    # drawn again either way, so the boxes always end up showing what is saved
+    assert pick.index("s.disabled = true;") < pick.index('await setPrefs({ "menu.tabs": tabs });') < pick.index("} finally { await redraw(); }")
 
 
 # ---------------------------------------------------------------- signing in, and coming back to where one was

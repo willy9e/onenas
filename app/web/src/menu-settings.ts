@@ -162,7 +162,9 @@ document.addEventListener("change", e => {
     const other = tabs.indexOf(el.value);
     if (other >= 0) tabs[other] = tabs[at];
     tabs[at] = el.value;
-    guard(async () => { await setPrefs({ "menu.tabs": tabs }); toast("Saved", 1200); await redraw(); });
+    // The boxes wait until these four are saved: a choice made before that would start from the old four, and take this one back
+    $$<HTMLSelectElement>("select[data-menutab]").forEach(s => { s.disabled = true; });
+    guard(async () => { try { await setPrefs({ "menu.tabs": tabs }); toast("Saved", 1200); } finally { await redraw(); } });
   } else if (el.dataset.menulock && S.prefTarget) {
     const t = S.prefTarget, page = el.dataset.menulock, on = el.checked;       // read now: the row is drawn again before the save is through
     lockSave(async () => {
