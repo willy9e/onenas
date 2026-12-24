@@ -180,15 +180,24 @@ def convert_item(conn, item):
 
 
 def restore(conn, conv_id):
-    """Put the original back; the searchable copy goes to _to_delete/ (nothing is deleted)."""
+    """Put the original back in place of its searchable copy, which goes to _to_delete/ (nothing is deleted)."""
+    from . import locked, storage
     c = conn.execute("SELECT * FROM conversions WHERE id=%s", (conv_id,)).fetchone()
     if not c or c["restored_at"]:
         raise organize.MoveError("nothing to restore")
     if not os.path.isfile(_full(c["original"])):
         raise organize.MoveError("the original is no longer in _originals")
-    back = posixpath.join(posixpath.dirname(c["path"]), posixpath.basename(c["original"]))
-    if os.path.exists(_full(c["path"])):
-        organize.set_aside(conn, c["path"])
+    # The copy may have been filed or renamed since it was made, and another file can have its first name by now: it's
+    # where the index has it. One that isn't listed any more isn't looked for, and the original goes where it came from.
+    it = conn.execute("SELECT path FROM items WHERE id=%s", (c["item_id"],)).fetchone()
+    at, name = it["path"] if it else c["path"], posixpath.basename(c["original"])
+    if posixpath.basename(at) != posixpath.basename(c["path"]):         # it was given another name, which the original gets now
+        name = os.path.splitext(posixpath.basename(at))[0] + os.path.splitext(name)[1]
+    back = posixpath.join(posixpath.dirname(at), name)
+    if locked.is_locked(conn, back, storage.offline(conn)):
+        raise organize.MoveError("The drive it's on isn't connected right now")
+    if it and os.path.exists(_full(at)):
+        organize.set_aside(conn, at)
     final = organize._move(c["original"], back)
     st = os.stat(_full(final))
     ext = os.path.splitext(final)[1].lower() or None

@@ -299,3 +299,67 @@ def test_a_link_that_leads_nowhere_keeps_its_name(cl):
     r = _anon().post("/api/send", params={"name": "a.txt"}, content=b"from the phone", headers=_phone(cl))
     assert r.json()["name"] == "a (3).txt"
     assert os.path.islink(_full("In/a.txt")) and _read("In/a (2).txt") == b"mine" and _read("In/a (3).txt") == b"from the phone"
+
+
+# ---------------------------------------------------------------- a scan's original, put back
+def _searchable(rel, original, body=b"%PDF-1.7 with text"):
+    """A scan that OneNAS made searchable: the copy at `rel`, its original kept. The file's id and the conversion's."""
+    from onenas import db
+    i = _file(rel, body)
+    _write(f"_originals/{original}", JPEG)
+    with db.connect() as c:
+        return i, c.execute("INSERT INTO conversions (item_id, path, original) VALUES (%s, %s, %s) RETURNING id", (i, rel, f"_originals/{original}")).fetchone()["id"]
+
+
+def _moved_rows():
+    from onenas import db
+    with db.connect() as c:
+        return [(r["from_path"], r["to_path"]) for r in c.execute("SELECT from_path, to_path FROM moves ORDER BY id")]
+
+
+def test_the_original_of_a_scan_goes_where_its_searchable_copy_is_now(cl):
+    """A scan was made searchable in the inbox and filed, and the next one has its old name by now. "Put the original
+    back" put it into the inbox, sent the next scan to the Trash, and left the copy it was pressed on where it was."""
+    doc, conv = _searchable("Inbox/scan.pdf", "Inbox/scan.jpg")
+    os.makedirs(_full("Receipts"))
+    assert cl.post("/api/fs/move", json={"item_ids": [doc], "to": "Receipts"}).json()["moved"] == 1
+    another = _file("Inbox/scan.pdf", b"%PDF-1.7 the next scan")
+    assert cl.get(f"/api/items/{doc}").json()["conversion"]["id"] == conv           # where the page has its button
+    assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": "Receipts/scan.jpg"}
+    assert _read("Inbox/scan.pdf") == b"%PDF-1.7 the next scan" and cl.get(f"/api/items/{another}").json()["path"] == "Inbox/scan.pdf"
+    assert _names("Receipts") == ["scan.jpg"] and _read("Receipts/scan.jpg") == JPEG and _read("_to_delete/Receipts/scan.pdf") == b"%PDF-1.7 with text"
+    it = cl.get(f"/api/items/{doc}").json()
+    assert (it["path"], it["ext"], it["conversion"]) == ("Receipts/scan.jpg", ".jpg", None)
+    assert _moved_rows()[1:] == [("Receipts/scan.pdf", "_to_delete/Receipts/scan.pdf")]         # the copy can be had back from History
+
+
+def test_the_original_of_a_scan_that_was_renamed_gets_its_name(cl):
+    """Filed under a better name, as Review does it: the original takes the copy's place under that, with its own ending."""
+    doc, conv = _searchable("Inbox/scan0001.pdf", "Inbox/scan0001.jpg")
+    assert cl.post("/api/fs/rename", json={"item_id": doc, "name": "Home Depot v1.2.pdf"}).status_code == 200
+    assert cl.post(f"/api/conversions/{conv}/restore").json()["path"] == "Inbox/Home Depot v1.2.jpg"
+    assert _names("Inbox") == ["Home Depot v1.2.jpg"] and _names("_to_delete/Inbox") == ["Home Depot v1.2.pdf"]
+    # one that is where it was is put back as it was, under the name the original has
+    doc, conv = _searchable("Inbox/bill (2).pdf", "Inbox/bill.jpg")
+    assert cl.post(f"/api/conversions/{conv}/restore").json()["path"] == "Inbox/bill.jpg"
+    assert cl.get(f"/api/items/{doc}").json()["path"] == "Inbox/bill.jpg" and _names("_to_delete/Inbox") == ["Home Depot v1.2.pdf", "bill (2).pdf"]
+
+
+def test_the_original_of_a_scan_whose_copy_is_gone_sends_nobody_elses_file_to_the_trash(cl, monkeypatch):
+    from onenas import db, storage
+    # the copy went to the Trash, and the next scan has its name
+    doc, conv = _searchable("Inbox/scan.pdf", "Inbox/scan.pdf")
+    assert cl.post("/api/fs/trash", json={"item_ids": [doc]}).json()["trashed"] == 1
+    _file("Inbox/scan.pdf", b"%PDF-1.7 the next scan")
+    assert cl.post(f"/api/conversions/{conv}/restore").json()["path"] == "Inbox/scan (2).pdf"
+    assert _read("Inbox/scan.pdf") == b"%PDF-1.7 the next scan" and _read("Inbox/scan (2).pdf") == JPEG
+    assert _names("_to_delete/Inbox") == ["scan.pdf"] and len(_moved_rows()) == 1
+    # filed on a drive that isn't there now: what's put into its empty folder is out of sight as soon as it's back
+    doc, conv = _searchable("Inbox/lease.pdf", "Inbox/lease.jpg")
+    with db.connect() as c:
+        c.execute("UPDATE items SET path = 'USB/Papers/lease.pdf' WHERE id = %s", (doc,))
+    os.makedirs(_full("USB"))
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"path": "/mnt/usb", "name": "USB"}])
+    r = cl.post(f"/api/conversions/{conv}/restore")
+    assert (r.status_code, r.json()["detail"]) == (409, "The drive it's on isn't connected right now")
+    assert _names("USB") == [] and _read("_originals/Inbox/lease.jpg") == JPEG and _read("Inbox/lease.pdf") == b"%PDF-1.7 with text"
