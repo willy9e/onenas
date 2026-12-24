@@ -187,12 +187,15 @@ def test_a_page_opened_while_the_drives_are_being_applied_waits_for_them(nas):
 
 def test_the_drives_page_is_drawn_again_without_losing_whats_typed():
     """After "Index the ticked volumes" the page stayed as it was: no word that OneNAS restarts, and "Not indexed" on the
-    volume just added. And wherever it was drawn again, or reloaded when the drives were ready, folders to leave out that
-    were typed and not saved yet were gone. "Look again" drew it six seconds later, over whatever page was open by then."""
+    volume just added. And wherever it was drawn again, or reloaded when the drives were ready, whatever was ticked or typed
+    and not saved yet was gone. "Look again" drew it six seconds later, over whatever page was open by then."""
     s = _src("storage.ts")
     again = _part(s, "function redraw()", "\n}\n")
     assert 'const was = $maybe<HTMLTextAreaElement>("#exclf")' in again and "if (!was || !box) return;" in again     # only this page has that box
     assert "drivesHTML()" in again and "replaceWith(was)" in again
+    # ticks and folder names go into the new table, but no other name for a drive that isn't connected any more
+    assert re.search(r"mine = touched\(\).*drivesHTML\(\).*now\.checked = i\.checked; nameGoesWith\(now\);.*!now\.readOnly\) now\.value = i\.value;", again, re.S)
+    assert "touched().length > 0" in _part(s, "const typed = ", "\n")          # so the wait's end below doesn't reload over them
     assert s.count(".innerHTML = drivesHTML()") == 1                          # and nothing else draws it
     assert _part(s, "async function applyDrives(", "\n}\n").rstrip().endswith("redraw();")
     for act in ("drvSys", "drvRefresh"):

@@ -45,8 +45,10 @@ export function poolsCard(st: Storage | null) {
     <div class="muted small" style="margin-top:6px">Read from the NAS every few minutes. OneNAS only watches pools; create, grow and repair them in your NAS's own storage manager. A degraded pool sends an alert if "Disk" alerts are on.</div></div>`;
 }
 
-/** A volume's name box in the table */
+/** A volume's boxes in the table: its tick, and its folder's name, which can be typed while it's ticked */
+const tickBox = (path = "") => $maybe<HTMLInputElement>(`#drvtable input[data-drv="${CSS.escape(path)}"]`);
 const nameBox = (path = "") => $maybe<HTMLInputElement>(`#drvtable input[data-drvname="${CSS.escape(path)}"]`);
+const nameGoesWith = (tick: HTMLInputElement) => { const n = nameBox(tick.dataset.drv); if (n) n.disabled = !tick.checked; };
 
 /** The list as the table has it. A drive that isn't connected gives its folder up to a volume that's ticked under the same name: a stick
  *  is often mounted somewhere else when it's plugged in again, and the NAS, which goes by the names, takes each of them once. */
@@ -120,17 +122,27 @@ export function drivesHTML() {
     <p class="small muted">OneNAS reads how the drives are set up; it doesn't create or change RAID. Do that in your NAS's own storage manager.</p>`;
 }
 
-/** Whether the folders to leave out were changed and not saved yet */
-const typed = () => { const t = $maybe<HTMLTextAreaElement>("#exclf"); return !!t && t.value !== t.defaultValue; };
+/** The boxes in the table that were changed and aren't on the NAS yet */
+const touched = () => $$<HTMLInputElement>("#drvtable input").filter(i => i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value.trim() !== i.defaultValue);
 
-/** The page drawn again where it is, if it's still the one that's open. Folders to leave out that aren't saved yet stay in their box. */
+/** Whether anything on the page was changed and isn't on the NAS yet: the folders to leave out, or the table */
+const typed = () => { const t = $maybe<HTMLTextAreaElement>("#exclf"); return !!t && (t.value !== t.defaultValue || touched().length > 0); };
+
+/** The page drawn again where it is, if it's still the one that's open. What was changed on it and isn't on the NAS yet stays as it was put. */
 function redraw() {
   const was = $maybe<HTMLTextAreaElement>("#exclf"), box = was?.closest("#ws-drives, #wz");
   if (!was || !box) return;
-  const keep = typed(), here = document.activeElement === was;
+  const keep = was.value !== was.defaultValue, mine = touched(), here = document.activeElement;
+  const twin = (i: HTMLInputElement) => i.dataset.drv ? tickBox(i.dataset.drv) : nameBox(i.dataset.drvname);      // the same box, if its row is still there
   box.innerHTML = drivesHTML();
   if (keep) $("#exclf").replaceWith(was);
-  if (here) $("#exclf").focus();
+  for (const i of mine) {
+    const now = twin(i);
+    if (now?.type === "checkbox") { now.checked = i.checked; nameGoesWith(now); }
+    else if (now && !now.readOnly) now.value = i.value;
+  }
+  if (here === was) $("#exclf").focus();
+  else if (here instanceof HTMLInputElement) twin(here)?.focus();
 }
 
 /** Saving the page also applies a changed choice of volumes */
@@ -215,5 +227,5 @@ export const actions: Actions = {
 // Ticking a volume turns on its name box
 document.addEventListener("change", e => {
   const c = e.target as HTMLInputElement;
-  if (c.matches?.("#drvtable input[data-drv]")) { const n = nameBox(c.dataset.drv); if (n) n.disabled = !c.checked; }
+  if (c.matches?.("#drvtable input[data-drv]")) nameGoesWith(c);
 });
