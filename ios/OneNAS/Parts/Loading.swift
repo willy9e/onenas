@@ -12,24 +12,43 @@ enum Loaded<Value> {
     }
 }
 
+/// Which of a screen's questions to the NAS was the last. A screen may ask again before it has been
+/// answered, for another filter or after a change, and the answers can come in any order: what
+/// comes to an earlier question is old news, and isn't shown over what the last one brings.
+struct Round: Equatable {
+    private var last = 0
+
+    mutating func ask() -> Int {
+        last += 1
+        return last
+    }
+    /// A question that was called off: the one before it, if that's still on its way, counts again.
+    mutating func takeBack(_ mine: Int) { if mine == last { last -= 1 } }
+    func isLast(_ mine: Int) -> Bool { mine == last }
+}
+
 extension Session {
     /// Runs a request for a screen. A session that ended sends the app back to sign-in; a cancelled
-    /// request (the screen went away, or was pulled to refresh again) changes nothing.
-    func load<T>(_ into: Binding<Loaded<T>>, _ work: (OneNASClient) async throws -> T) async {
+    /// request (the screen went away, or was pulled to refresh again) changes nothing. `round`, a
+    /// state of the screen's own, is for one that can ask again before it has been answered.
+    func load<T>(_ into: Binding<Loaded<T>>, round: Binding<Round>? = nil, _ work: (OneNASClient) async throws -> T) async {
         guard let client else { return }
+        let mine = round?.wrappedValue.ask() ?? 0
+        func isLast() -> Bool { round?.wrappedValue.isLast(mine) ?? true }
         do {
             try await findNAS()
             let value = try await work(client)
             // A screen may ask for its optional parts with `try?`, which turns a cancelled request
             // into "nothing there": what a cancelled load put together isn't shown over a whole one
             try Task.checkCancellation()
-            into.wrappedValue = .here(value)
+            if isLast() { into.wrappedValue = .here(value) }
         } catch is CancellationError {
+            round?.wrappedValue.takeBack(mine)
         } catch APIError.notSignedIn {
-            if self.client === client { ended() }       // not for a session that has been replaced since
+            ended(for: client)
         } catch {
             if case APIError.unreachable = error, self.client === client { wentQuiet() }
-            if into.wrappedValue.value == nil { into.wrappedValue = .failed(error.localizedDescription) }
+            if isLast(), into.wrappedValue.value == nil { into.wrappedValue = .failed(error.localizedDescription) }
         }
     }
 
@@ -49,7 +68,7 @@ extension Session {
             try await work(client)
             return nil
         } catch APIError.notSignedIn {
-            if self.client === client { ended() }
+            ended(for: client)
             return nil
         } catch is CancellationError {
             return nil

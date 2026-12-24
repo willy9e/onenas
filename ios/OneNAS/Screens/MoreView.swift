@@ -174,16 +174,26 @@ struct PageView: View {
     }
 }
 
-/// A list that changes things on the NAS: shows what went wrong in an alert.
+/// A list that changes things on the NAS: shows what went wrong in an alert. The words stay until
+/// they've been read: a second change that goes well meanwhile sets `text` back to nil, which would
+/// take the alert about the first one off the screen.
 struct Problem: ViewModifier {
     @Binding var text: String?
+    @State private var words = ""
+    @State private var isUp = false
 
     func body(content: Content) -> some View {
-        content.alert("That didn't work", isPresented: Binding(get: { text != nil }, set: { if !$0 { text = nil } })) {
-            Button("OK") {}
-        } message: {
-            Text(text ?? "")
-        }
+        content
+            .onChange(of: text, initial: true) {
+                guard let text else { return }
+                words = text
+                isUp = true
+            }
+            .alert("That didn't work", isPresented: $isUp) {
+                Button("OK") { text = nil }
+            } message: {
+                Text(words)
+            }
     }
 }
 

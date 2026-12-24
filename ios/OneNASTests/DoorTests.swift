@@ -117,4 +117,19 @@ final class DoorTests: XCTestCase {
             XCTAssertTrue(Session.isExposed(try XCTUnwrap(OneNASClient.address(from: open), open)), open)
         }
     }
+
+    /// A screen that asks twice shows what the last question brings, whichever is answered first.
+    func testOnlyTheLastQuestionCounts() {
+        var round = Round()
+        let first = round.ask(), second = round.ask()
+        XCTAssertFalse(round.isLast(first))
+        XCTAssertTrue(round.isLast(second))
+        // The last one called off: the one before it is the last again
+        round.takeBack(second)
+        XCTAssertTrue(round.isLast(first))
+        // One called off after another was asked changes nothing
+        let third = round.ask(), fourth = round.ask()
+        round.takeBack(third)
+        XCTAssertTrue(round.isLast(fourth))
+    }
 }
