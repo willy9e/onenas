@@ -698,3 +698,67 @@ def test_what_isnt_there_for_being_a_copy_is_listed_from_those_folders_too(cl, k
     _options(cl, exclude=["T2/Backups"])
     assert _listed(cl) == {"installers": ["T2/Backups/setup.exe"]}
     assert _clear(cl, old)["trashed"] == 1 and _trashed() == ["T2/Backups/setup.exe"]
+
+
+# ---------------------------------------------------------------- the clean-up: what's listed for what it is goes as asked
+OLD, LIKE_IT = "T2/Downloads/setup.iso", "T2/Downloads/Old ones/setup.iso"
+
+
+@pytest.mark.parametrize("like_it", ("gone since", "damaged", "there, and the old one is damaged", "a second name for it", "big, and different in the middle"))
+def test_an_old_installer_goes_whatever_the_one_like_it_is(cl, small_is_big, monkeypatch, like_it):
+    from onenas.routes import duplicates
+    old = _real_file(OLD, CARD, days_old=200)
+    if like_it == "a second name for it":
+        os.makedirs(os.path.dirname(_full(LIKE_IT)))
+        os.link(_full(OLD), _full(LIKE_IT))
+    _real_file(LIKE_IT, LATER if like_it.startswith("big") else CARD, days_old=200)
+    if like_it == "gone since":
+        os.unlink(_full(LIKE_IT))
+    elif "damaged" in like_it:
+        _rot(LIKE_IT if like_it == "damaged" else OLD)
+    # it's on the list for its age alone: the other one is the extra copy, if either is
+    assert OLD in _listed(cl)["installers"] and OLD not in _listed(cl).get("duplicates", [])
+    read, real = [], duplicates.hashlib.file_digest
+    monkeypatch.setattr(duplicates.hashlib, "file_digest", lambda f, how: read.append(f.name) or real(f, how))
+    r = _clear(cl, old)
+    assert r == {"trashed": 1, "bytes": len(CARD), "errors": []} and _trashed() == [OLD] and not _there(OLD)
+    assert read == []                                       # nor is a film of 5 GB read from start to end for that
+    assert _there(LIKE_IT) or like_it == "gone since"
+
+
+def test_leftover_files_go_as_asked_though_most_are_the_same(cl, monkeypatch):
+    from onenas.routes import duplicates
+    # a Mac leaves one in every folder it looks into: each is a leftover file, and all but one are extra copies as well
+    rels = [f"T2/{d}.DS_Store" for d in ("", "Photos/", "Photos/Trip/", "Photos/Trip/Day 1/")]
+    ids = [_real_file(r, b"\0\0\0\1Bud1") for r in rels]
+    assert _listed(cl) == {"junk": sorted(rels), "duplicates": rels[1:]}
+    os.unlink(_full(rels[0]))                               # the one that isn't ticked is gone since
+    looked = []
+    monkeypatch.setattr(duplicates, "_opens", lambda k: looked.append(k["path"]) or True)
+    r = _clear(cl, *ids[1:])
+    assert r["trashed"] == 3 and r["errors"] == [] and _trashed() == sorted(rels[1:])
+    assert looked == []                                     # there can be tens of thousands: not each is held against all the others
+
+
+@pytest.mark.parametrize("told_by", ("its numbers", "a file beside it", "the look after the move"))
+def test_an_old_file_reached_in_two_ways_goes_when_both_are_ticked(cl, monkeypatch, told_by):
+    from onenas.routes import duplicates
+    pool, disk = "T2/pool/setup.iso", "T2/disk1/setup.iso"
+    ids = _twice("setup.iso")
+    for r in ids:
+        _real_file(r, b"an old disk image, there once", days_old=200)
+    if told_by != "its numbers":
+        _pooled(monkeypatch)
+    if told_by == "the look after the move":
+        monkeypatch.setattr(duplicates, "_one_file", lambda r, kept: False)
+    # two old files on the list, and one is ticked. It would be gone from the other place as well, and nobody asked for that
+    assert _listed(cl) == {"installers": sorted([pool, disk]), "duplicates": [disk]}
+    for never in ([], ["T2/disk1"], ["T2/pool"]):           # nor when one of the two is in a folder that never counts
+        _options(cl, exclude=never)
+        for one in (pool, disk):
+            r = _clear(cl, ids[one])
+            assert _there(pool, disk) == [pool, disk] and _trashed() == [], "the only one there is went to the Trash"
+            assert r["trashed"] == 0 and "one file" in r["errors"][0] if told_by == "the look after the move" else "the very same file" in r["errors"][0]
+    # both are: then it's what was asked for
+    r = _clear(cl, *ids.values())
+    assert r["trashed"] == 1 and _there(pool, disk) == [] and len(_trashed()) == 1 and "no longer exists" in r["errors"][0]

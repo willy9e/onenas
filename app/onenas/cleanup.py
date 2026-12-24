@@ -107,11 +107,11 @@ def get_plan():
         return memo.get(c, ("cleanup-plan", sensitive.hiding(), how), lambda: plan(c, how))
 
 
-def _alone(conn, ids: list[int]) -> set[int]:
-    """Which of these files are on the list for what they are."""
-    which = " OR ".join(x.which for x in ALONE)
+def _alone(conn, ids: list[int], sections: tuple[Section, ...] = ALONE) -> set[int]:
+    """Which of these files are on the list for what they are (in one of these sections)."""
+    which = " OR ".join(x.which for x in sections)
     return {r["id"] for r in conn.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND ({which}) AND {_not_trash()}",
-                                          (ids, *(a for x in ALONE for a in x.args)))}
+                                          (ids, *(a for x in sections for a in x.args)))}
 
 
 def _like(conn, asked: list[Any], how: How) -> tuple[dict[int, list[Any]], set[int]]:
@@ -156,7 +156,7 @@ def trash(request: Request, body: dict = Body(...)):
     """{"ids": [...]}: those files to the Trash. An old video, an installer or a leftover file goes as asked. One
     that's on the list because another like it stays goes only while one does, whatever was ticked with it: when all
     of them were, or the list is older than what's on the disk, one stays and is named in `errors`."""
-    from .routes.duplicates import Aside, as_known, as_listed
+    from .routes.duplicates import Aside, as_known
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
     ids = [int(i) for i in (body.get("ids") or [])][:5000]
@@ -165,22 +165,30 @@ def trash(request: Request, body: dict = Body(...)):
         asked = {r["id"]: r for r in c.execute("SELECT id, path, size, mtime, hash, kind, phash FROM items WHERE id = ANY(%s)", (ids,))
                  if not config.in_library(r["path"])}
         how = _how(c)
-        alone = _alone(c, list(asked))
-        extra = {r["id"] for r in _extra_copies(c, sorted({r["hash"] for r in asked.values() if r["hash"]}), how[1], damaged=True)}
-        like, best = _like(c, list(asked.values()), how)
+        alone, leftover = _alone(c, list(asked)), _alone(c, list(asked), tuple(x for x in ALONE if x.key == "junk"))
+        hashes = sorted({r["hash"] for i, r in asked.items() if r["hash"] and i not in leftover})
+        extra = {r["id"] for r in _extra_copies(c, hashes, how[1], damaged=True)}
+        # One that's on the list only for what it is goes as asked: whether another like it is there still, and a good copy,
+        # says nothing then. Listed as an extra copy as well, it may have been ticked for that. (Not so a leftover file:
+        # there can be tens of thousands that are all the same, and holding each against all the others takes minutes.)
+        simply = leftover | (alone - {r["id"] for r in _extra_copies(c, hashes, how[1])})
+        same: dict[str, list[Any]] = {}
+        for k in c.execute(f"SELECT id, path, size, mtime, hash FROM items WHERE hash = ANY(%s) AND {_not_trash()}",
+                           ([asked[i]["hash"] for i in alone - leftover],)):
+            same.setdefault(k["hash"], []).append(k)
+        like, best = _like(c, [r for i, r in asked.items() if i not in simply], how)
         aside = Aside(c)
         going = set(asked)              # until one turns out to be the last of its kind
         # The one the plan would keep comes first: when all of its kind were ticked that one stays, and the rest can go
         for i, r in sorted(asked.items(), key=lambda x: (x[0] not in best, len(x[1]["path"]), x[0])):
-            stay = [k for k in like[i] if k["id"] not in (asked if i in alone else going)]
+            stay = [k for k in like.get(i, []) if k["id"] not in (asked if i in alone else going)]
             if i in extra:              # listed as exactly the same as another: one that only looks like it will do when that one goes too
                 stay = [k for k in stay if k["hash"] == r["hash"]] or stay
             try:
                 if stay:
                     aside.move(r, stay)
                 elif i in alone:
-                    as_listed(r)
-                    organize.quarantine(c, i)
+                    aside.move_alone(r, [k for k in same.get(r["hash"], []) if k["id"] not in asked])
                 else:
                     as_known(c, r)      # or it isn't one that can stay for the others
                     going.discard(i)

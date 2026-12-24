@@ -150,6 +150,21 @@ class Aside:
             why = why or no
         raise organize.MoveError(why)
 
+    def move_alone(self, r, others) -> str:
+        """Move the file `r` to the Trash for what it is (an old installer), whatever else is like it. `others` are the
+        files with its checksum that nobody asked for. Only when one of them is this very file, reached in another
+        way, it stays: it would be gone from there too. Where it is now, or MoveError, as in move."""
+        as_listed(r)
+        there = [k for k in others if _opens(k)]
+        if not there:
+            return organize.quarantine(self.c, r["id"])
+        if self._stop:
+            raise organize.MoveError(self._stop)
+        # When it's a second name for a file (a hard link) the other name does stay, which the look after the move sees
+        if os.stat(os.path.join(config.DATA_ROOT, r["path"])).st_nlink < 2 and (k := next((k for k in there if _one_file(r, [k])), None)):
+            raise organize.MoveError(f"it's the very same file as {k['path']}, reached in another way, and that one wasn't ticked, so it stays. Tick both to clear it")
+        return self._go(r, there[0])
+
     def _go(self, r, k) -> str:
         """Moves the file `r`, and sees that `k` is still there. When it went too, the two were one file and nothing
         told so beforehand: then it goes straight back, as if nothing had happened, and the rest of the request,
