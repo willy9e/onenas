@@ -14,7 +14,7 @@ struct ConnectView: View {
                 DoorField(label: "Your OneNAS's address",
                           hint: "The address you open OneNAS at in a browser, at home or over Tailscale.",
                           focused: typing, focus: { typing = true }) {
-                    TextField("192.168.1.10:8484", text: $address)
+                    TextField("Address", text: $address, prompt: .standIn("192.168.1.10:8484"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)

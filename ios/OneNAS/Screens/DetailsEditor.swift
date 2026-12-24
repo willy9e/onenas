@@ -38,15 +38,15 @@ struct DetailsEditor: View {
         NavigationStack {
             CardForm {
                 Section("Title") {
-                    TextField("Title", text: $title, prompt: Text(item.name))
+                    TextField("Title", text: $title, prompt: .standIn(item.name)).accessibilityLabel("Title")
                 }
                 Section {
                     Picker("Document type", selection: $docType) {
                         Text("(none)").tag("")
                         ForEach(options(session.config?.docTypes ?? [], docType), id: \.self) { Text($0.capitalized).tag($0) }
                     }
-                    LabeledContent("From") { TextField("From", text: $from, prompt: Text("Company or person")).multilineTextAlignment(.trailing) }
-                    LabeledContent("Amount") { TextField("Amount", text: $amount, prompt: Text("0.00")).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+                    LabeledContent("From") { TextField("From", text: $from, prompt: .standIn("Company or person")).multilineTextAlignment(.trailing) }
+                    LabeledContent("Amount") { TextField("Amount", text: $amount, prompt: .standIn("0.00")).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
                 }
                 Section {
                     day("Document date", $dated)
@@ -55,7 +55,8 @@ struct DetailsEditor: View {
                     Text("A file with a due date shows under Coming up on Home.")
                 }
                 Section {
-                    WordsEditor(name: "Summary", text: $summary, hint: "No summary yet")
+                    // Its words start where the other rows' do
+                    WordsEditor(name: "Summary", text: $summary, hint: "No summary yet").padding(.horizontal, -5)
                 } header: {
                     Text(item.locked == true ? "Summary · edited" : "Summary")
                 }

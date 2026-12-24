@@ -252,7 +252,7 @@ struct ImportView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Insight.Note("Or name another: a .zip, .tgz or .tar file, or a folder one was unpacked into, by its path from the top of the NAS.")
             HStack(spacing: 8) {
-                TextField("Downloads/takeout-001.zip", text: $path)
+                TextField("Path", text: $path, prompt: .standIn("Downloads/takeout-001.zip"))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)

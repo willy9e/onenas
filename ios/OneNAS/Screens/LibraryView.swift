@@ -19,6 +19,8 @@ struct LibraryView: View {
     var body: some View {
         LoadedView(state: library, retry: load) { shelves in
             let lib = shelves.library
+            // The owner can hide Music, and an account kept to some folders doesn't have it.
+            let albums = Page.music.isOffered(by: session.config) ? shelves.albums : []
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if !lib.going.isEmpty {
@@ -38,10 +40,10 @@ struct LibraryView: View {
                             .accessibilityIdentifier("shelf-\(tab.0)")
                         }
                     }
-                    if !shelves.albums.isEmpty {
+                    if !albums.isEmpty {
                         TitledCard(title: "Music", to: Page.music.route) {
                             Strip(bleed: 16) {
-                                ForEach(shelves.albums, id: \.self) { album in
+                                ForEach(albums, id: \.self) { album in
                                     NavigationLink(value: album) { AlbumCard(album: album).lineLimit(1).frame(width: min(albumWidth, LibPoster.widest)) }
                                         .buttonStyle(.plain)
                                 }
@@ -49,7 +51,7 @@ struct LibraryView: View {
                         }
                         .accessibilityIdentifier("shelf-music")
                     }
-                    if lib.counts.movies + lib.counts.shows + lib.counts.books + lib.counts.audiobooks == 0, shelves.albums.isEmpty {
+                    if lib.counts.movies + lib.counts.shows + lib.counts.books + lib.counts.audiobooks == 0, albums.isEmpty {
                         EmptyNote(icon: "books.vertical", title: "Nothing in the Library yet",
                                   text: "Movies, shows, books, audiobooks and music on your NAS show up here once OneNAS has looked at them.")
                             .padding(.top, 32)

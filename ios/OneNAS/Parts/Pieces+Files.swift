@@ -721,7 +721,8 @@ extension FilesExtra {
                             }
                         }
                         Section("Note for them (optional)") {
-                            TextField("Receipts for the driveway job", text: $terms.note)
+                            TextField("Note", text: $terms.note, prompt: .standIn("Receipts for the driveway job"))
+                                .accessibilityLabel("Note for them")
                                 .atMost(200, $terms.note)
                                 .accessibilityIdentifier("sharedLinkNote")
                         }
@@ -791,13 +792,15 @@ extension FilesExtra {
                         SharedLinkRows(made: made, heading: "Send them this")
                     } else {
                         Section("What it's for (they see this)") {
-                            TextField("Move-in photos for 12 Oak St", text: $terms.title)
+                            TextField("Title", text: $terms.title, prompt: .standIn("Move-in photos for 12 Oak St"))
+                                .accessibilityLabel("What it's for")
                                 .atMost(120, $terms.title)
                                 .accessibilityIdentifier("sharedDropTitle")
                         }
                         Section("A note for them (optional)") {
                             TextField("Note", text: $terms.note)
                                 .atMost(500, $terms.note)
+                                .accessibilityLabel("A note for them")
                         }
                         Section {
                             Picker("Works for", selection: $terms.days) {

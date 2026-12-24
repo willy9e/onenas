@@ -136,7 +136,7 @@ struct HomeView: View {
         switch card {
         case .review: Page.review.isOpen(to: me)
         case .due: Page.due.isOpen(to: me)
-        case .going: !home.going.isEmpty
+        case .going: !home.going.isEmpty && Page.library.isOffered(by: session.config)
         case .photos: !photos(in: home).isEmpty
         case .shortcuts: !shortcuts.isEmpty
         case .recent: prefs.recent > 0

@@ -87,6 +87,7 @@ struct RenameView: View {
                 .submitLabel(.done)
                 .typingWell(on: typing, height: 48) { typing = true }
                 .disabled(working)
+                .accessibilityLabel("New name")
                 .accessibilityIdentifier("renamePattern")
             Text("Files stay in their folders and keep their extension. Tap to add:")
                 .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)

@@ -300,7 +300,7 @@ struct TwoStepSetupView: View {
                     .padding(.vertical, 2)
                 } header: { Text("1. Add OneNAS to your authenticator") }
                 Section {
-                    TextField("123456", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                    TextField("Code", text: $code, prompt: .standIn("123456")).keyboardType(.numberPad).textContentType(.oneTimeCode)
                         .font(.title3.monospacedDigit())
                         .foregroundStyle(Theme.ink)
                         .accessibilityLabel("The 6-digit code")
@@ -663,8 +663,10 @@ struct AccountEditor: View {
                      : "They can only search, browse and open files inside these, besides their own home folder. Swipe one to take it away.")
             }
             Section {
-                SecureField(account == nil ? "Password" : "New password (leave empty to keep it)", text: $password).textContentType(.newPassword)
+                SecureField("Password", text: $password, prompt: .standIn(account == nil ? "Password" : "New password (leave empty to keep it)"))
+                    .textContentType(.newPassword)
                     .foregroundStyle(Theme.ink)
+                    .accessibilityLabel(account == nil ? "Password" : "New password, leave empty to keep it")
             } header: {
                 Text("Password")
             } footer: {

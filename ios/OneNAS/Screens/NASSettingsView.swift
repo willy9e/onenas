@@ -1156,7 +1156,8 @@ struct SettingsForm: View {
             }
         case .text(let hint):
             under(f) {
-                TextField(hint.isEmpty ? "Not set" : example(hint), text: Binding(get: { now.text }, set: { set(f.key, .s($0), s) }))
+                TextField(f.label, text: Binding(get: { now.text }, set: { set(f.key, .s($0), s) }),
+                          prompt: .standIn(hint.isEmpty ? "Not set" : example(hint)))
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .foregroundStyle(Theme.ink)
                     .accessibilityLabel(f.label)
@@ -1167,8 +1168,8 @@ struct SettingsForm: View {
             }
         case .secret:
             under(f) {
-                SecureField(now.isSet || s.values[f.key]?.isSet == true ? "Saved. Leave blank to keep it" : "Paste it here",
-                            text: Binding(get: { unsaved.edits[f.key]?.text ?? "" }, set: { set(f.key, $0.isEmpty ? nil : .s($0), s) }))
+                SecureField(f.label, text: Binding(get: { unsaved.edits[f.key]?.text ?? "" }, set: { set(f.key, $0.isEmpty ? nil : .s($0), s) }),
+                            prompt: .standIn(now.isSet || s.values[f.key]?.isSet == true ? "Saved. Leave blank to keep it" : "Paste it here"))
                     .textContentType(.password)
                     .foregroundStyle(Theme.ink)
                     .accessibilityLabel(f.label)
@@ -1176,12 +1177,12 @@ struct SettingsForm: View {
         case .number(let range):
             let span = "\(range.lowerBound) to \(range.upperBound)"
             under(f) {
-                TextField(span, text: Binding(get: { typed(f, s) }, set: { text in
+                TextField(f.label, text: Binding(get: { typed(f, s) }, set: { text in
                     // A field gives what it holds again when it's tapped or left: nothing was typed
                     guard text != typed(f, s) else { return }
                     saved = false
                     unsaved.type(text, for: f.key, in: range, from: s.values[f.key])
-                }))
+                }), prompt: .standIn(span))
                 .keyboardType(.numberPad)
                 .foregroundStyle(Theme.ink)
                 .accessibilityLabel(f.label)

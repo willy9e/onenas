@@ -115,7 +115,7 @@ struct AddressEditor: View {
                     DoorField(label: "Your OneNAS's address",
                               hint: "If it's the same OneNAS at a new address, you stay signed in and the files kept on this iPhone come along. A different OneNAS asks for its password.",
                               focused: typing, focus: { typing = true }) {
-                        TextField("192.168.1.10:8484", text: $address)
+                        TextField("Address", text: $address, prompt: .standIn("192.168.1.10:8484"))
                             .keyboardType(.URL)
                             .textContentType(.URL)
                             .textInputAutocapitalization(.never)

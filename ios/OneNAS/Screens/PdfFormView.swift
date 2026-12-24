@@ -746,7 +746,7 @@ extension PdfTools {
                             Button(option.last ?? "") { value = option.last ?? "" }
                         }
                     } label: {
-                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.shared.accent)
                             .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .padding(.trailing, -12)
@@ -780,7 +780,7 @@ extension PdfTools {
                         .foregroundStyle(value.isEmpty ? Theme.muted : Theme.ink)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.shared.accent)
                 }
                 .padding(.vertical, 10)
                 .typingWell(on: false)

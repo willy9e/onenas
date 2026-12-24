@@ -643,7 +643,7 @@ extension Filing {
         }
 
         private var field: some View {
-            TextField(prompt, text: $text)
+            TextField(label, text: $text, prompt: .standIn(prompt))
                 .foregroundStyle(Theme.ink)
                 .keyboardType(number ? .numberPad : .default)
                 .textInputAutocapitalization(number || asTyped ? .never : .sentences)
@@ -673,7 +673,7 @@ extension Filing {
                     HStack(spacing: 8) {
                         Text(chosen).foregroundStyle(Theme.ink).multilineTextAlignment(.leading)
                         Spacer(minLength: 8)
-                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.shared.accent)
                     }
                 }
                 .padding(.vertical, 2)
@@ -706,7 +706,7 @@ extension Filing {
             VStack(alignment: .leading, spacing: 4) {
                 FieldName(text: label)
                 layout {
-                    TextField(prompt, text: $text)
+                    TextField(label, text: $text, prompt: .standIn(prompt))
                         .foregroundStyle(Theme.ink)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

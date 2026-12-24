@@ -715,6 +715,13 @@ extension View {
     }
 }
 
+extension Text {
+    /// What stands in an empty field, as easy to read as the field's name: iOS's own is fainter, and an
+    /// example often says what's saved or what may be typed. With a prompt of its own a field no longer
+    /// says its title to VoiceOver: outside a `LabeledContent` it needs an `accessibilityLabel` as well.
+    @MainActor static func standIn(_ words: String) -> Text { Text(verbatim: words).foregroundStyle(Theme.muted) }
+}
+
 /// Room for more than a line of words, as tall as what's in it from the start. A text editor by itself
 /// finds that out with the first change, and then moves the rest of the page while somebody is typing.
 struct WordsEditor: View {

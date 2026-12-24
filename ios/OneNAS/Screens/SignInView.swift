@@ -49,7 +49,7 @@ struct SignInView: View {
                     DoorField(label: "Code from your authenticator app",
                               hint: "Lost your phone? Type one of your recovery codes instead.",
                               focused: focus == .code, focus: { focus = .code }) {
-                        TextField("123456", text: $code)
+                        TextField("Code", text: $code, prompt: .standIn("123456"))
                             .textContentType(.oneTimeCode)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

@@ -368,7 +368,7 @@ struct DueLeadsView: View {
                             Text(kind.name).foregroundStyle(Theme.ink).accessibilityHidden(true)
                         } amount: {
                             HStack(spacing: 6) {
-                                TextField("usual", text: days(kind.key, times))
+                                TextField("Days", text: days(kind.key, times), prompt: .standIn("usual"))
                                     .keyboardType(.numberPad)
                                     .multilineTextAlignment(.trailing)
                                     .foregroundStyle(Theme.ink)
