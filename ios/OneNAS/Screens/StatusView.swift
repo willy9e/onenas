@@ -17,7 +17,6 @@ struct StatusView: View {
     @State private var said: [String: String] = [:]
     /// When to read everything again after such a thing.
     @State private var nudge: Nudge?
-    @State private var asking: Ask?
     @State private var allChecks = false
     @State private var allKinds = false
     @State private var allApps = false
@@ -38,12 +37,6 @@ struct StatusView: View {
     private struct Nudge: Equatable {
         var at: Date
         var seconds: Double
-    }
-
-    /// Something that changes a file the bit-rot check found, waiting for a yes.
-    private enum Ask: Hashable {
-        case putBack(IntegrityIssue)
-        case accept(IntegrityIssue)
     }
 
     var body: some View {
@@ -79,15 +72,6 @@ struct StatusView: View {
                 }
                 .disabled(said["scan"] != nil)
                 .accessibilityIdentifier("statusScan")
-            }
-        }
-        .confirmationDialog(asking.map { Self.question($0) } ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-                            titleVisibility: .visible, presenting: asking) { ask in
-            switch ask {
-            case .putBack(let issue):
-                Button("Put back the good copy") { change { try await $0.restoreGoodCopy(issue.id) } }
-            case .accept(let issue):
-                Button("It's fine") { change { try await $0.acceptChange(issue.id) } }
             }
         }
         .problem($problem)
@@ -235,23 +219,17 @@ struct StatusView: View {
                 .compactMap { $0 }.joined(separator: " · "))
             Upkeep.Flow(spacing: 18) {
                 if issue.hasGoodCopy {
-                    Button("Put back the good copy") { asking = .putBack(issue) }
+                    AskingButton("Put back the good copy", question: "Put back the good copy OneNAS kept? The damaged file is replaced.",
+                                 yes: "Put back the good copy") { change { try await $0.restoreGoodCopy(issue.id) } }
                         .fontWeight(.semibold)
                 }
-                Button("It's fine") { asking = .accept(issue) }
+                AskingButton("It's fine", question: "Mark this file as changed on purpose? Its contents now become the ones it's checked against.",
+                             yes: "It's fine") { change { try await $0.acceptChange(issue.id) } }
                     .accessibilityHint("You changed it with something that kept its date")
             }
             .font(.subheadline)
             .buttonStyle(.borderless)
             .tint(Theme.shared.accent)
-        }
-    }
-
-    /// The web app's questions before a file is changed.
-    private nonisolated static func question(_ ask: Ask) -> String {
-        switch ask {
-        case .putBack: "Put back the good copy OneNAS kept? The damaged file is replaced."
-        case .accept: "Mark this file as changed on purpose? Its contents now become the ones it's checked against."
         }
     }
 

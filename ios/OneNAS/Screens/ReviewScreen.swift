@@ -12,7 +12,6 @@ struct ReviewScreen: View {
     @State private var review: Loaded<Review> = .waiting
     @State private var problem: String?
     @State private var elsewhere: QueueRow?
-    @State private var asking: Ask?
     /// Suggestions whose answer is on its way to the NAS: their buttons wait.
     @State private var busy: Set<Int> = []
     /// A whole folder's worth is being decided.
@@ -67,15 +66,6 @@ struct ReviewScreen: View {
                     .accessibilityIdentifier("reviewHistory")
             }
         }
-        .confirmationDialog(asking.map { question($0) } ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-                            titleVisibility: .visible, presenting: asking) { ask in
-            switch ask {
-            case .everything(let n):
-                Button("Approve all \(n.formatted())") { answer(ask) }
-            case .folder(_, let n, let approve):
-                Button(approve ? "Approve \(n.formatted())" : "Reject \(n.formatted())") { answer(ask) }
-            }
-        }
         .sheet(item: $elsewhere) { row in
             FolderPicker(title: "Move to", action: "Move here") { folder in
                 decide(row) { try await $0.approve(row.id, to: folder + "/" + (row.toPath as NSString).lastPathComponent) }
@@ -109,7 +99,7 @@ struct ReviewScreen: View {
             Text("Nothing moves until you approve it, and every move can be undone in History.")
                 .font(.footnote).foregroundStyle(Theme.muted)
             if session.canEdit, total > 1 {
-                Button("Approve all \(total.formatted())") { asking = .everything(total) }
+                button("Approve all \(total.formatted())", asks: .everything(total))
                     .buttonStyle(.bordered)
                     .disabled(working)
                     .accessibilityIdentifier("reviewApproveAll")
@@ -133,9 +123,9 @@ struct ReviewScreen: View {
             .accessibilityAddTraits(.isHeader)
             if session.canEdit {
                 Upkeep.Flow(spacing: 18) {
-                    Button("Approve \(n.formatted())") { asking = .folder(key, n: n, approve: true) }
+                    button("Approve \(n.formatted())", asks: .folder(key, n: n, approve: true))
                         .buttonStyle(.primary)
-                    Button("Reject") { asking = .folder(key, n: n, approve: false) }
+                    button("Reject", asks: .folder(key, n: n, approve: false))
                         .buttonStyle(.borderless)
                         .tint(Theme.shared.accent)
                 }
@@ -203,9 +193,9 @@ struct ReviewScreen: View {
             .buttonStyle(.plain)
             if session.canEdit {
                 Upkeep.Flow(spacing: 16) {
-                    Button("Approve \(one.n.formatted())") { asking = .folder(key, n: one.n, approve: true) }
+                    button("Approve \(one.n.formatted())", asks: .folder(key, n: one.n, approve: true))
                         .buttonStyle(.bordered)
-                    Button("Reject") { asking = .folder(key, n: one.n, approve: false) }
+                    button("Reject", asks: .folder(key, n: one.n, approve: false))
                         .buttonStyle(.borderless)
                         .tint(Theme.shared.accent)
                 }
@@ -217,6 +207,15 @@ struct ReviewScreen: View {
     }
 
     // ---------------------------------------------------------------- deciding
+
+    /// A button that decides many files at once, once its question is answered.
+    private func button(_ title: String, asks ask: Ask) -> some View {
+        let yes = switch ask {
+        case .everything(let n): "Approve all \(n.formatted())"
+        case .folder(_, let n, let approve): approve ? "Approve \(n.formatted())" : "Reject \(n.formatted())"
+        }
+        return AskingButton(title, question: question(ask), yes: yes) { answer(ask) }
+    }
 
     /// The web app's questions, word for word but for the quotes.
     private func question(_ ask: Ask) -> String {
@@ -390,7 +389,6 @@ private struct ReviewHistoryView: View {
     /// "approved", "rejected" or "failed"; "" shows every decision.
     @State private var status = ""
     @State private var problem: String?
-    @State private var undoing: ReviewDecision?
     @State private var busy: Set<Int> = []
     /// The last hundred came back full: there may be older ones.
     @State private var more = false
@@ -406,10 +404,7 @@ private struct ReviewHistoryView: View {
                     CardEmpty(icon: "clock.arrow.circlepath", text: status.isEmpty ? "No decisions yet." : "Nothing matches.").card()
                 } else {
                     Upkeep.Rows(items: shown.rows, inset: 70) { row in
-                        DecisionRow(row: row, canEdit: session.canEdit, busy: busy.contains(row.id)) {
-                            // Only a move is asked about first, as on the web
-                            if row.status == "approved", row.undoneAt == nil { undoing = row } else { undo(row) }
-                        }
+                        DecisionRow(row: row, canEdit: session.canEdit, busy: busy.contains(row.id)) { undo(row) }
                     }
                     if more {
                         Button("Show more") { Task { await older() } }
@@ -423,11 +418,6 @@ private struct ReviewHistoryView: View {
         }
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Move this file back where it was and put the suggestion back in Review?",
-                            isPresented: Binding(get: { undoing != nil }, set: { if !$0 { undoing = nil } }),
-                            titleVisibility: .visible, presenting: undoing) { row in
-            Button("Undo move") { undo(row) }
-        }
         .problem($problem)
         .task(id: status) { await load() }
     }
@@ -509,7 +499,15 @@ private struct DecisionRow: View {
                     Text(error).font(.footnote).foregroundStyle(Theme.warn)
                 }
                 if row.canUndo == true, canEdit {
-                    Button(moved ? "Undo move" : "Back to Review", action: undo)
+                    Group {
+                        // Only a move is asked about first, as on the web
+                        if moved {
+                            AskingButton("Undo move", question: "Move this file back where it was and put the suggestion back in Review?",
+                                         yes: "Undo move", action: undo)
+                        } else {
+                            Button("Back to Review", action: undo)
+                        }
+                    }
                         .font(.subheadline.weight(.medium))
                         .buttonStyle(.borderless)
                         .tint(Theme.shared.accent)

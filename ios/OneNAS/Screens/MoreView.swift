@@ -128,7 +128,6 @@ struct ActivityView: View {
     @State private var folder = ""
     @State private var allDays = false
     @State private var allFolders = false
-    @State private var carryingOn = false
     /// The log: the kinds shown ("" is every kind), what's typed to filter it, and what was sent.
     @State private var show = ""
     @State private var typed = ""
@@ -191,10 +190,6 @@ struct ActivityView: View {
                     Label("More", systemImage: "ellipsis.circle")
                 }
             }
-        }
-        .confirmationDialog("Let the off-site copy and clean-ups carry on? Files changed or deleted here will change there too.",
-                            isPresented: $carryingOn, titleVisibility: .visible) {
-            Button("Carry on") { hold(false) }
         }
         .problem($problem)
         .task(id: Query(pane: pane, days: days, kind: kind, folder: folder, show: show, words: words)) { await load() }
@@ -306,7 +301,9 @@ struct ActivityView: View {
                              text: [hold.text, next].compactMap { $0 }.joined(separator: " "), warn: true) {
             if !moving, owner {
                 Upkeep.Flow(spacing: 16) {
-                    Button("These changes were mine: carry on") { carryingOn = true }
+                    AskingButton("These changes were mine: carry on",
+                                 question: "Let the off-site copy and clean-ups carry on? Files changed or deleted here will change there too.",
+                                 yes: "Carry on") { self.hold(false) }
                         .buttonStyle(.primary)
                     if days != 1 {
                         Button("See what changed") { days = 1 }

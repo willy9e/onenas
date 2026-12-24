@@ -96,6 +96,14 @@ struct ItemView: View {
                         Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true }
                     }
                 }
+                .confirmationDialog("Move \(it.name) to the Trash?", isPresented: $trashing, titleVisibility: .visible) {
+                    Button("Move to Trash", role: .destructive) {
+                        Task {
+                            problem = await session.attempt { try await $0.trash(items: [it.id]).checked() }
+                            if problem == nil { dismiss() }
+                        }
+                    }
+                }
             }
         }
         .sheet(item: $sharing) { ShareSheet(file: $0.url) }
@@ -112,14 +120,6 @@ struct ItemView: View {
             Button("Rename") {
                 let name = newName.trimmingCharacters(in: .whitespaces)
                 if !name.isEmpty, name != it.name { change { _ = try await $0.rename(item: it.id, to: name) } }
-            }
-        }
-        .confirmationDialog("Move \(it.name) to the Trash?", isPresented: $trashing, titleVisibility: .visible) {
-            Button("Move to Trash", role: .destructive) {
-                Task {
-                    problem = await session.attempt { try await $0.trash(items: [it.id]).checked() }
-                    if problem == nil { dismiss() }
-                }
             }
         }
         .quickLookPreview($preview)

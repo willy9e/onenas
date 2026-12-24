@@ -411,3 +411,42 @@ extension View {
     /// In `CardColumns`: this card runs the full width.
     func spansColumns(_ spans: Bool = true) -> some View { layoutValue(key: CardColumns.Spans.self, value: spans) }
 }
+
+// ---------------------------------------------------------------- questions
+
+/// A button that asks before it does anything. The system draws a question beside the view it hangs
+/// on: hung on a whole page, it floats at the foot of the screen, far from what it's about.
+struct AskingButton<Label: View>: View {
+    var question: String
+    /// What happens after a yes, when the question doesn't say it all.
+    var detail: String?
+    var yes: String
+    var role: ButtonRole?
+    var action: () -> Void
+    @ViewBuilder var label: Label
+    @State private var asking = false
+
+    var body: some View {
+        Button(role: role) { asking = true } label: { label }
+            .confirmationDialog(question, isPresented: $asking, titleVisibility: .visible) {
+                Button(yes, role: role, action: action)
+            } message: {
+                if let detail { Text(detail) }
+            }
+    }
+}
+
+extension AskingButton where Label == Text {
+    init(_ title: String, question: String, detail: String? = nil, yes: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
+        self.init(question: question, detail: detail, yes: yes, role: role, action: action) { Text(title) }
+    }
+}
+
+extension Binding {
+    /// Whether `one` is what's being asked about. For a question asked by swiping or holding a row:
+    /// each row has its own, and this opens the one on the row that asked.
+    func isAbout<Thing: Identifiable & Sendable>(_ one: Thing) -> Binding<Bool> where Value == Thing?, Thing.ID: Sendable {
+        let id = one.id
+        return Binding<Bool>(get: { wrappedValue?.id == id }, set: { if !$0 { wrappedValue = nil } })
+    }
+}

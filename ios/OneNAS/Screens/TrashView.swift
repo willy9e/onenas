@@ -7,7 +7,6 @@ struct TrashView: View {
     @Environment(Session.self) private var session
     @State private var trash: Loaded<TrashList> = .waiting
     @State private var problem: String?
-    @State private var emptying = false
     @State private var deleting: TrashEntry?
 
     /// Deleting for good is the owner's: the NAS refuses anyone else. Until it has said who this
@@ -34,7 +33,8 @@ struct TrashView: View {
                                 }
                                 .swipeActions(edge: .trailing) {
                                     if owner {
-                                        Button("Delete", systemImage: "trash", role: .destructive) { deleting = entry }
+                                        // Not the destructive role: the list would take the row away before the answer
+                                        Button("Delete", systemImage: "trash") { deleting = entry }.tint(Theme.critical)
                                     }
                                 }
                                 .contextMenu {
@@ -44,6 +44,10 @@ struct TrashView: View {
                                     if owner {
                                         Button("Delete for good", systemImage: "trash", role: .destructive) { deleting = entry }
                                     }
+                                }
+                                .confirmationDialog("Delete “\(Upkeep.name(entry.from))” for good? This can't be undone.",
+                                                    isPresented: $deleting.isAbout(entry), titleVisibility: .visible) {
+                                    Button("Delete for good", role: .destructive) { change { try await $0.deleteForever([entry.path]) } }
                                 }
                         }
                     } header: {
@@ -61,21 +65,14 @@ struct TrashView: View {
             .refreshable { await load() }
             .toolbar {
                 if owner, !trash.items.isEmpty {
-                    Button("Empty Trash", role: .destructive) { emptying = true }
+                    AskingButton("Empty Trash",
+                                 question: "Empty the Trash? Everything in it (\(Upkeep.count(trash.items.count, "item", "items"))) is deleted for good. This can't be undone.",
+                                 yes: "Empty the Trash", role: .destructive) { change { try await $0.emptyTrash() } }
                         .accessibilityIdentifier("emptyTrash")
                 }
             }
         }
         .navigationTitle("Trash")
-        .confirmationDialog("Empty the Trash? Everything in it (\(Upkeep.count(trash.value?.items.count ?? 0, "item", "items"))) is deleted for good. This can't be undone.",
-                            isPresented: $emptying, titleVisibility: .visible) {
-            Button("Empty the Trash", role: .destructive) { change { try await $0.emptyTrash() } }
-        }
-        .confirmationDialog(deleting.map { "Delete “\(Upkeep.name($0.from))” for good? This can't be undone." } ?? "",
-                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            titleVisibility: .visible, presenting: deleting) { entry in
-            Button("Delete for good", role: .destructive) { change { try await $0.deleteForever([entry.path]) } }
-        }
         .problem($problem)
         .task { await load() }
     }
@@ -125,13 +122,14 @@ struct TrashView: View {
         return Text("\(name)\(held)")
     }
 
-    /// "was in Documents/Tax · 1.2 MB · Dec 3 · deleted Jan 2"
+    /// "was in Documents/Tax · 1.2 MB · Dec 3 · stays until Jan 2". The web says "deleted Jan 2", which
+    /// beside the day it came in reads as though it had gone already.
     nonisolated static func detail(_ entry: TrashEntry) -> String {
         let folder = Upkeep.folder(entry.from)
         return ["was in \(folder.isEmpty ? "the top folder" : folder)",
                 Words.size(entry.bytes),
                 Upkeep.day(entry.at),
-                Upkeep.day(entry.empties).map { "deleted \($0)" }]
+                Upkeep.day(entry.empties).map { "stays until \($0)" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
 

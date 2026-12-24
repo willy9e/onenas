@@ -6,7 +6,6 @@ struct SettingsView: View {
     @Environment(Session.self) private var session
     @State private var backup = PhotoBackup.shared
     @State private var choosing = false
-    @State private var asking = false
     @State private var readdressing = false
 
     private var me: Me? { session.config?.me }
@@ -25,7 +24,9 @@ struct SettingsView: View {
                 if session.warnsAboutHTTP {
                     SettingsWarning(text: "This address isn't encrypted and isn't on your home network. Use Tailscale or https away from home.")
                 }
-                Button(role: .destructive) { asking = true } label: {
+                AskingButton(question: "Sign out of OneNAS on this iPhone?", yes: "Sign out", role: .destructive) {
+                    Task { await session.signOut() }
+                } label: {
                     Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                 }
             }
@@ -118,9 +119,6 @@ struct SettingsView: View {
         .sheet(isPresented: $readdressing) { AddressEditor() }
         .sheet(isPresented: $choosing) {
             FolderPicker(title: "Where photos go") { backup.folder = $0 }
-        }
-        .confirmationDialog("Sign out of OneNAS on this iPhone?", isPresented: $asking, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { Task { await session.signOut() } }
         }
     }
 

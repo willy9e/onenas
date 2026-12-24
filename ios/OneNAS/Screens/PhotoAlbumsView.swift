@@ -80,11 +80,6 @@ struct PhotoAlbumsView: View {
                 if !new.isEmpty, new != album.name { change { try await $0.renameAlbum(album.id, to: new) } }
             }
         }
-        .confirmationDialog("Delete this album? The files in it stay where they are.",
-                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            titleVisibility: .visible, presenting: deleting) { album in
-            Button("Delete album", role: .destructive) { change { try await $0.deleteAlbum(album.id) } }
-        }
         .problem($problem)
         .task { await load() }
     }
@@ -117,6 +112,9 @@ struct PhotoAlbumsView: View {
                 Button("Rename", systemImage: "pencil") { name = album.name; renaming = album }
                 Button("Delete album", systemImage: "trash", role: .destructive) { deleting = album }
             }
+        }
+        .confirmationDialog("Delete this album? The files in it stay where they are.", isPresented: $deleting.isAbout(album), titleVisibility: .visible) {
+            Button("Delete album", role: .destructive) { change { try await $0.deleteAlbum(album.id) } }
         }
     }
 
@@ -258,6 +256,9 @@ struct PhotoAlbumView: View {
                         Label("Album", systemImage: "ellipsis.circle")
                     }
                     .accessibilityIdentifier("albumActions")
+                    .confirmationDialog("Delete this album? The files in it stay where they are.", isPresented: $deleting, titleVisibility: .visible) {
+                        Button("Delete album", role: .destructive) { Task { await delete() } }
+                    }
                 }
             }
         }
@@ -265,9 +266,6 @@ struct PhotoAlbumView: View {
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
             Button("Rename") { Task { await rename() } }
-        }
-        .confirmationDialog("Delete this album? The files in it stay where they are.", isPresented: $deleting, titleVisibility: .visible) {
-            Button("Delete album", role: .destructive) { Task { await delete() } }
         }
         .fullScreenCover(item: $viewing) { v in
             if let now = page.value {

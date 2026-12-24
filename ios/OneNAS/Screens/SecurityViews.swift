@@ -410,7 +410,18 @@ struct AccountsView: View {
                                     if account.disabled == true { ToneChip(text: "off") }
                                 }
                             }
-                            .swipeActions { Button("Delete", role: .destructive) { removing = account } }
+                            // Not the destructive role: the list would take the row away before the answer
+                            .swipeActions { Button("Delete") { removing = account }.tint(Theme.critical) }
+                            .confirmationDialog("Delete \(account.name)? Their files stay on the NAS.", isPresented: $removing.isAbout(account), titleVisibility: .visible) {
+                                Button("Delete the account", role: .destructive) {
+                                    Task {
+                                        problem = await session.attempt { try await $0.deleteAccount(account.id) }
+                                        await load()
+                                    }
+                                }
+                            } message: {
+                                Text("They're signed out everywhere. Their share links keep working until they end.")
+                            }
                         }
                     }
                 }
@@ -425,17 +436,6 @@ struct AccountsView: View {
         .toolbar { Button("Add", systemImage: "plus") { adding = true } }
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
             NavigationStack { AccountEditor(account: nil) { await load() } }
-        }
-        .confirmationDialog("Delete \(removing?.name ?? "this account")? Their files stay on the NAS.", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Delete the account", role: .destructive) {
-                guard let r = removing else { return }
-                Task {
-                    problem = await session.attempt { try await $0.deleteAccount(r.id) }
-                    await load()
-                }
-            }
-        } message: {
-            Text("They're signed out everywhere. Their share links keep working until they end.")
         }
         .problem($problem)
         .task { await load() }
@@ -652,7 +652,13 @@ struct LinksView: View {
                             } accessory: {
                                 SendLink(url: link.url)
                             }
-                            .swipeActions { Button("Turn off", role: .destructive) { ending = link } }
+                            .swipeActions { Button("Turn off") { ending = link }.tint(Theme.critical) }
+                            // The web app asks first too: whoever has the link loses it at once.
+                            .confirmationDialog("Turn off this link?", isPresented: $ending.isAbout(link), titleVisibility: .visible) {
+                                Button("Turn off", role: .destructive) { change { try await $0.endShare(link.id) } }
+                            } message: {
+                                Text("The link to \(Self.file(link)) stops working right away.")
+                            }
                         }
                     } footer: {
                         Text("Share a file from its page (Actions, then Share a link). Swipe a link to turn it off: it stops working right away.")
@@ -674,15 +680,6 @@ struct LinksView: View {
         }
         .navigationTitle("Share links")
         .navigationBarTitleDisplayMode(.inline)
-        // The web app asks first too: whoever has the link loses it at once.
-        .confirmationDialog("Turn off this link?", isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), titleVisibility: .visible) {
-            Button("Turn off", role: .destructive) {
-                guard let link = ending else { return }
-                change { try await $0.endShare(link.id) }
-            }
-        } message: {
-            Text(ending.map { "The link to \(Self.file($0)) stops working right away." } ?? "It stops working right away.")
-        }
         .problem($problem)
         .task { await load() }
     }
@@ -834,8 +831,18 @@ struct PhonesView: View {
                             .swipeActions {
                                 // This iPhone's own key is the app's to look after: signing out here turns it off.
                                 if phone.id != mine {
-                                    Button("Turn off", role: .destructive) { removing = phone }
+                                    Button("Turn off") { removing = phone }.tint(Theme.critical)
                                 }
+                            }
+                            .confirmationDialog("Turn off sending from \(phone.name)?", isPresented: $removing.isAbout(phone), titleVisibility: .visible) {
+                                Button("Turn off", role: .destructive) {
+                                    Task {
+                                        problem = await session.attempt { try await $0.removeDeviceKey(phone.id) }
+                                        await load()
+                                    }
+                                }
+                            } message: {
+                                Text("Its shortcut stops working.")
                             }
                         }
                     } footer: {
@@ -850,17 +857,6 @@ struct PhonesView: View {
         }
         .navigationTitle("Send from your phone")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Turn off sending from \(removing?.name ?? "this phone")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Turn off", role: .destructive) {
-                guard let phone = removing else { return }
-                Task {
-                    problem = await session.attempt { try await $0.removeDeviceKey(phone.id) }
-                    await load()
-                }
-            }
-        } message: {
-            Text("Its shortcut stops working.")
-        }
         .problem($problem)
         .task { await load() }
     }
@@ -919,6 +915,12 @@ struct AddonsView: View {
                             HStack(spacing: 10) { ProgressView(); Text("Working…").foregroundStyle(Theme.muted) }
                         } else if addon.installed {
                             Button("Remove", role: .destructive) { removing = addon }
+                                .confirmationDialog("Remove \(addon.name)?", isPresented: $removing.isAbout(addon), titleVisibility: .visible) {
+                                    Button("Remove, and keep what you entered") { change(addon.id) { try await $0.removeAddon(addon.id, deleteData: false) } }
+                                    Button("Remove and delete what you entered", role: .destructive) { change(addon.id) { try await $0.removeAddon(addon.id, deleteData: true) } }
+                                } message: {
+                                    Text("Its pages go away. What you entered stays, in case you add it back, unless you delete it here, which can't be undone. Your files on the NAS aren't touched either way.")
+                                }
                         } else {
                             Button { change(addon.id) { try await $0.addAddon(addon.id) } } label: { SettingsLabel(title: "Add", icon: "plus") }
                         }
@@ -929,12 +931,6 @@ struct AddonsView: View {
         }
         .navigationTitle("Add-ons")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Remove, and keep what you entered") { if let r = removing { change(r.id) { try await $0.removeAddon(r.id, deleteData: false) } } }
-            Button("Remove and delete what you entered", role: .destructive) { if let r = removing { change(r.id) { try await $0.removeAddon(r.id, deleteData: true) } } }
-        } message: {
-            Text("Its pages go away. What you entered stays, in case you add it back, unless you delete it here, which can't be undone. Your files on the NAS aren't touched either way.")
-        }
         .problem($problem)
         .task { await load() }
     }
