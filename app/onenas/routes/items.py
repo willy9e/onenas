@@ -73,6 +73,12 @@ def edit_item(item_id: int, body: dict = Body(...)):
     if not sets:
         raise HTTPException(400, "nothing to change")
     with conn() as c:
+        # The checks come before the change: each statement is saved as it runs, so a refusal after it undoes nothing
+        row = c.execute("SELECT path FROM items WHERE id=%s", (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404)
+        accounts.check_path(row["path"])
+        sensitive.check_item(c, item_id)
         c.execute(f"UPDATE items SET {', '.join(sets)}, locked=true, updated_at=now() WHERE id=%s",
                   [*params, item_id])
     return item(item_id)
@@ -85,15 +91,18 @@ def bulk_edit(body: dict = Body(...)):
         raise HTTPException(400, "no ids")
     add = [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()]
     remove = [str(t).strip().lower() for t in body.get("remove_tags") or [] if str(t).strip()]
+    cat = body.get("category") or None
+    if cat and cat not in config.CATEGORIES:
+        raise HTTPException(400, "unknown category")          # before the tags are saved, not after
     with conn() as c:
+        # only the files this account can see: a number is easily guessed
+        rows = c.execute(f"SELECT id, path FROM items WHERE id = ANY(%s){sensitive.sql()}", (ids,)).fetchall()
+        ids = [r["id"] for r in accounts.visible(rows)]
         if add or remove:
             c.execute("UPDATE items SET tags = (SELECT coalesce(array_agg(DISTINCT t ORDER BY t), '{}') "
                       "FROM unnest(tags || %s::text[]) t WHERE NOT t = ANY(%s::text[])), "
                       "locked=true, updated_at=now() WHERE id = ANY(%s)", (add, remove, ids))
         if "category" in body:
-            cat = body["category"] or None
-            if cat and cat not in config.CATEGORIES:
-                raise HTTPException(400, "unknown category")
             c.execute("UPDATE items SET category=%s, locked=true, updated_at=now() WHERE id = ANY(%s)",
                       (cat, ids))
     return {"updated": len(ids)}
