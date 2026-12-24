@@ -136,7 +136,7 @@ final class DoorTests: XCTestCase {
     // ---------------------------------------------------------------- work that takes its time
 
     /// A NAS that needs a moment for its work and says meanwhile that it's there, until it's gone.
-    private final class Working: URLProtocol, @unchecked Sendable {
+    private final class Working: URLProtocol {
         static let gone = Locked(false)
         static let knocks = Locked(0)
 
@@ -148,12 +148,13 @@ final class DoorTests: XCTestCase {
             let knock = request.url?.path == "/api/health"
             if knock { Self.knocks.value += 1 }
             guard !Self.gone.value else { return }              // never answered
-            DispatchQueue.global().asyncAfter(deadline: .now() + (knock ? 0 : 0.5)) { [self] in
-                guard let url = request.url,
+            nonisolated(unsafe) let me = self                   // nothing else touches it once it's loading
+            DispatchQueue.global().asyncAfter(deadline: .now() + (knock ? 0 : 0.5)) {
+                guard let url = me.request.url,
                       let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil) else { return }
-                client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: Data("{}".utf8))
-                client?.urlProtocolDidFinishLoading(self)
+                me.client?.urlProtocol(me, didReceive: http, cacheStoragePolicy: .notAllowed)
+                me.client?.urlProtocol(me, didLoad: Data("{}".utf8))
+                me.client?.urlProtocolDidFinishLoading(me)
             }
         }
     }

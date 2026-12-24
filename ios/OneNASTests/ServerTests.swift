@@ -180,14 +180,14 @@ final class ServerTests: XCTestCase {
     }
 
     /// Takes what a test made out of the Trash for good, so a run leaves the NAS as it found it.
-    private static func forget(_ tag: String, on c: OneNASClient) async {
+    static func forget(_ tag: String, on c: OneNASClient) async {
         guard let trash = try? await c.trashList() else { return }
         let mine = trash.items.filter { $0.from.contains(tag) || $0.path.contains(tag) }.map(\.path)
         if !mine.isEmpty { try? await c.deleteForever(mine) }
     }
 
     /// The same for a file still in its folder: into the Trash once the NAS has listed it, then out of that.
-    private static func remove(_ tag: String, from folder: String, on c: OneNASClient) async {
+    static func remove(_ tag: String, from folder: String, on c: OneNASClient) async {
         for _ in 0..<20 {
             if let files = try? await c.browse(folder).files.filter({ $0.name.contains(tag) }), !files.isEmpty {
                 _ = try? await c.trash(items: files.map(\.id))
