@@ -393,6 +393,7 @@ def watch_saved(sid: int, body: dict = Body(...)):
     with conn() as c:
         r = c.execute("UPDATE saved_searches SET watch = %s, watch_last_id = (SELECT coalesce(max(id), 0) FROM items) "
                       "WHERE id = %s RETURNING *", (on, sid)).fetchone()
+        c.execute("DELETE FROM watch_told WHERE search_id = %s", (sid,))          # what it told of was before that
     if not r:
         raise HTTPException(404)
     return r

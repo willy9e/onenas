@@ -247,45 +247,48 @@ WATCH_KEYS = ("q", "kind", "category", "tag", "doc_type", "correspondent", "fold
               "not_kind", "not_category", "sensitive", "person")
 
 
-def _faces_known(conn, last: int, top: int) -> int:
-    """How far a watch for somebody's photos can look this time. Faces are looked for a while after a
-    photo came in (faces.py): in the worker's next turn, or only at night. One the watch had passed by
-    then would never be told of, so it stops just before the first new photo that is still waiting."""
-    from . import faces
-    if not config.FACES or not faces.available():
-        return top
-    first = conn.execute("SELECT min(id) AS m FROM items WHERE kind = 'image' AND NOT faces_checked AND id > %s", (last,)).fetchone()["m"]
-    return top if first is None else min(top, first - 1)
+# How long a new file has to match. Most do when they come in, many only a while later: once their text is read, the AI
+# has given them a category, tags or a sender, or their faces are known. One that's tagged after half a year isn't news.
+WATCH_DAYS = 30
 
 
 def watch_alerts(conn):
-    """Saved searches with the bell on: anything new that matches since the last look."""
+    """Saved searches with the bell on: the files that came in since it was switched on, match now and weren't told of
+    yet (watch_told). watch_last_id is where the bell was switched on, and later the last file whose time is up."""
     out: list[Any] = []
+    conn.execute("UPDATE saved_searches SET watch_last_id = (SELECT coalesce(max(id), 0) FROM items) WHERE watch AND watch_last_id IS NULL")
     watched = conn.execute("SELECT id, name, params, watch_last_id FROM saved_searches WHERE watch").fetchall()
     if not watched:
         return out
-    from .routes import search as search_routes
-    top = conn.execute("SELECT coalesce(max(id), 0) AS m FROM items").fetchone()["m"]
+    from .routes import common
     for s in watched:
         last = s["watch_last_id"]
-        if last is None or last >= top:
-            conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (top, s["id"]))
+        first = conn.execute("SELECT min(id) AS m FROM items WHERE id > %s AND added_at > now() - make_interval(days => %s)",
+                             (last, WATCH_DAYS)).fetchone()["m"]
+        old = conn.execute("SELECT max(id) AS m FROM items WHERE id > %s" + (" AND id < %s" if first else ""),
+                           (last, first) if first else (last,)).fetchone()["m"]
+        if old:                                       # their time is up: the next look begins after them
+            last = old
+            conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (last, s["id"]))
+            conn.execute("DELETE FROM watch_told WHERE search_id = %s AND item_id <= %s", (s["id"], last))
+        if not first:
             continue
         p: dict[str, Any] = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}   # its filters, as text
-        upto = _faces_known(conn, last, top) if p.get("person") else top
-        if upto <= last:
-            continue
         try:
-            res = search_routes._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
+            where, params = common.build_where(common._filters(**{**p, "q": p.get("q", "").strip(), "_kw_filter": True}))
+            new = conn.execute(f"""WITH told AS (INSERT INTO watch_told (search_id, item_id)
+                                                 SELECT %s, id FROM items WHERE id > %s AND added_at > now() - make_interval(days => %s) {where}
+                                                 ON CONFLICT DO NOTHING RETURNING item_id)
+                                   SELECT coalesce(nullif(title, ''), name) AS name, count(*) OVER () AS n
+                                   FROM items JOIN told ON item_id = id ORDER BY id DESC LIMIT 3""", (s["id"], last, WATCH_DAYS, *params)).fetchall()
         except Exception as e:
             log.info("watched search %s failed: %s", s["id"], e)
             continue
-        new = [r for r in res if last < r["id"] <= upto]
-        conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (upto, s["id"]))
         if new:
-            names = ", ".join((r.get("title") or r["name"]) for r in new[:3]) + (f" and {len(new) - 3} more" if len(new) > 3 else "")
+            n = new[0]["n"]
+            names = ", ".join(r["name"] for r in new) + (f" and {n - 3} more" if n > 3 else "")
             q = "&".join(f"{k}={requests.utils.quote(v)}" for k, v in p.items())
-            out.append((f"{len(new)} new in “{s['name']}”", names[:300], f"#/search?{q}", "watch", "default"))
+            out.append((f"{n} new in “{s['name']}”", names[:300], f"#/search?{q}", "watch", "default"))
     return out
 
 

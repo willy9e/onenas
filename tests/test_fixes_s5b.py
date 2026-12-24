@@ -318,7 +318,7 @@ def test_a_watched_search_for_one_person_alerts_only_about_their_photos(cl, monk
 def test_a_watch_for_a_persons_photos_waits_until_faces_are_looked_for(cl, monkeypatch):
     """The bell looks every five minutes and faces are looked for after that, at night if the owner says so. A photo
     it had passed before its faces were known never rang it."""
-    from onenas import config, db, faces, notify
+    from onenas import db, faces, notify
     _fake_faces(monkeypatch, {"a1.jpg": [_vec(1)], "a2.jpg": [_vec(1, 0.1)], "a3.jpg": [_vec(1, 0.15)], "a4.jpg": [_vec(1, 0.12)], "a5.jpg": [_vec(1, 0.11)]})
     for n in ("a1.jpg", "a2.jpg", "a3.jpg"):
         _file(f"S5b/Photos/{n}", _jpeg())
@@ -335,16 +335,10 @@ def test_a_watch_for_a_persons_photos_waits_until_faces_are_looked_for(cl, monke
         assert [m[:2] for m in notify.watch_alerts(c)] == [("1 new in “Papers”", "lease.txt")]       # the others don't wait for faces
         _file("S5b/Photos/a5.jpg", _jpeg())
         assert faces.next_batch(c, n=1) == 1                        # the newest first: a4 still has to be looked at
-        assert notify.watch_alerts(c) == []
+        assert [m[:2] for m in notify.watch_alerts(c)] == [("1 new in “Anna”", "a5.jpg")]
         assert faces.next_batch(c, n=50) == 1
-        assert [m[:2] for m in notify.watch_alerts(c)] == [("2 new in “Anna”", "a5.jpg, a4.jpg")]
+        assert [m[:2] for m in notify.watch_alerts(c)] == [("1 new in “Anna”", "a4.jpg")]
         assert notify.watch_alerts(c) == []                         # and only once
-    # with Find faces off no photo is ever looked at, so there is nothing to wait for
-    monkeypatch.setattr(config, "FACES", False)
-    last = _file("S5b/Photos/a6.jpg", _jpeg())
-    with db.connect() as c:
-        assert notify.watch_alerts(c) == []
-    assert _one("SELECT watch_last_id FROM saved_searches WHERE id = %s", ids["Anna"])["watch_last_id"] == last
 
 
 # ---------------------------------------------------------------- automations

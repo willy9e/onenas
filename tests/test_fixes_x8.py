@@ -29,6 +29,12 @@ def rentals():
     return client(addons=("rentals",))
 
 
+def _rows(sql, *params):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute(sql, params).fetchall()
+
+
 def _src(name):
     with open(os.path.join(WEB, name), encoding="utf-8") as f:
         return f.read()
@@ -237,3 +243,90 @@ def test_a_settings_file_carries_the_owners_places(cl):
     assert [_place(w, book) for w in (cl, ann, bob)] == [60, 1200, 0]
     _stop(cl, book, 90)                                 # further on by now: the file doesn't take that away
     assert _load(cl, f, replace=True)["done"]["play_positions"] == 0 and _place(cl, book) == 90
+
+
+# ---------------------------------------------------------------- alerts from watched searches
+def _watch(cl, name, **params):
+    sid = cl.post("/api/saved", json={"name": name, "params": params}).json()["id"]
+    assert cl.put(f"/api/saved/{sid}/watch", json={"on": True}).json()["watch"] is True
+    return sid
+
+
+def _set(item, **cols):
+    """What the reader, the AI or a person fills in later."""
+    from onenas import db
+    with db.connect() as c:
+        c.execute(f"UPDATE items SET {', '.join(f'{k} = %s' for k in cols)} WHERE id = %s", [*cols.values(), item])
+
+
+def _look():
+    """One look, as the worker takes every five minutes: what it tells, by title and names."""
+    from onenas import db, notify
+    with db.connect() as c:
+        return [m[:2] for m in notify.watch_alerts(c)]
+
+
+def test_a_watched_search_tells_of_a_file_that_only_matches_later(cl):
+    """Each look went on from the newest file there was. One whose text wasn't read by then, or that only got its
+    category, tags and sender from the AI after it, never rang the bell."""
+    old = _file("X8/old.pdf")
+    for name, params in (("Bills", {"category": "Bills"}), ("Leases", {"q": " lease "}), ("Taxes", {"tag": "taxes"}), ("Acme", {"correspondent": "Acme, Inc."})):
+        _watch(cl, name, **params)
+    scan = _file("X8/scan.pdf")
+    assert _look() == []
+    _set(scan, text_content="the lease")
+    assert _look() == [("1 new in “Leases”", "scan.pdf")]
+    _set(scan, category="Bills", tags=["taxes"], correspondent="Acme, Inc.", title="Acme bill")
+    assert sorted(_look()) == [("1 new in “Acme”", "Acme bill"), ("1 new in “Bills”", "Acme bill"), ("1 new in “Taxes”", "Acme bill")]
+    assert _look() == []
+    # never twice, not even when it stops matching for a while; and one that comes in meanwhile is told of by itself
+    _set(scan, category="Home")
+    assert _look() == []
+    _set(scan, category="Bills")
+    _file("X8/next.pdf", category="Bills")
+    assert _look() == [("1 new in “Bills”", "next.pdf")] and _look() == []
+    # what was there before the bell isn't new, whatever is filled in about it now
+    _set(old, category="Bills", tags=["taxes"], text_content="an old lease")
+    assert _look() == []
+
+
+def test_a_watched_search_gives_a_file_thirty_days_to_match(cl):
+    """Tagging the papers of last spring today isn't news. What was told of is only remembered for as long, too."""
+    from onenas import db
+    sid = _watch(cl, "Bills", category="Bills")
+    told = lambda: [r["item_id"] for r in _rows("SELECT item_id FROM watch_told WHERE search_id = %s ORDER BY 1", sid)]
+    mark = lambda: _rows("SELECT watch_last_id AS m FROM saved_searches WHERE id = %s", sid)[0]["m"]
+    a, b, d = (_file(f"X8/{n}.pdf") for n in "abd")
+    age = lambda item, days: _rows("UPDATE items SET added_at = now() - make_interval(days => %s) WHERE id = %s RETURNING id", days, item)
+    age(a, 31), age(b, 29)
+    for i in (a, b, d):
+        _set(i, category="Bills")
+    assert _look() == [("2 new in “Bills”", "d.pdf, b.pdf")]
+    assert (mark(), told()) == (a, [b, d])
+    age(b, 31)
+    assert _look() == [] and (mark(), told()) == (b, [d])
+    with db.connect() as c:
+        c.execute("DELETE FROM items WHERE id = %s", (d,))          # a file that goes takes its line with it
+    assert _look() == [] and told() == []
+
+
+def test_the_bell_starts_afresh_when_its_switched_on_again(cl):
+    sid = _watch(cl, "Bills", category="Bills")
+    first = _file("X8/first.pdf", category="Bills")
+    assert _look() == [("1 new in “Bills”", "first.pdf")]
+    assert cl.put(f"/api/saved/{sid}/watch", json={"on": False}).json()["watch"] is False
+    away = _file("X8/away.pdf", category="Bills")
+    assert _look() == []
+    assert cl.put(f"/api/saved/{sid}/watch", json={"on": True}).status_code == 200
+    assert _look() == [] and _rows("SELECT * FROM watch_told") == []          # not what came while it was off
+    _set(away, category="Home")
+    _set(away, category="Bills")
+    _set(first, title="First")
+    assert _look() == []
+    _rows("UPDATE saved_searches SET watch_last_id = NULL WHERE id = %s RETURNING id", sid)          # one that doesn't know since when
+    assert _look() == []
+    # a big copy is counted in full
+    _rows("""INSERT INTO items (path, name, ext, status, category) SELECT 'X8/Big/' || n || '.pdf', n || '.pdf', '.pdf', 'done', 'Bills'
+             FROM generate_series(1, 400) n RETURNING id""")
+    assert _look() == [("400 new in “Bills”", "400.pdf, 399.pdf, 398.pdf and 397 more")] and _look() == []
+    assert cl.delete(f"/api/saved/{sid}").status_code == 200 and _rows("SELECT * FROM watch_told") == []

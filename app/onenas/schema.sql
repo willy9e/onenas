@@ -709,3 +709,11 @@ DO $$ BEGIN
     INSERT INTO state (key, value) VALUES ('migrated_listen_progress', '1');
   END IF;
 END $$;
+
+-- ---- which files a watched search has told of (notify.watch_alerts), so that none is told of twice ----
+-- Kept for as long as a file has to match. The file comes first in the key: a folder of thousands that goes looks for each.
+CREATE TABLE IF NOT EXISTS watch_told (
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    search_id   BIGINT NOT NULL REFERENCES saved_searches(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, search_id)
+);
