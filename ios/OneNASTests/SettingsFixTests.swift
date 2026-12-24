@@ -199,6 +199,9 @@ final class SettingsFixTests: XCTestCase {
         XCTAssertEqual(mail.body, ["service": "mail", "host": "imap.example.com", "port": 993, "user": "me@example.com", "token": " app password ", "folder": ""])
         XCTAssertEqual(ConnectionTest.mail(host: "h", port: 143, user: "u", password: "", folder: "Bills").body,
                        ["service": "mail", "host": "h", "port": 143, "user": "u", "token": "", "folder": "Bills"])
+        // The NAS tries each of a mail server's addresses for half a minute before it says why it couldn't:
+        // the iPhone doesn't give up before the answer is there
+        XCTAssertGreaterThanOrEqual(mail.patience ?? 0, 300)
 
         let speech = ConnectionTest.speech(url: "http://192.168.1.20:8000/v1", model: "whisper-1", key: "")
         XCTAssertEqual(speech.path, "/api/transcribe/test")

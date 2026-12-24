@@ -324,13 +324,13 @@ enum ConnectionTest: Equatable, Sendable {
         }
     }
 
-    /// How long the NAS may take over it. It gives a mail server half a minute itself, and a speech server may
-    /// have to load its model before it answers the first time.
+    /// How long the NAS may take over it. It gives a mail server half a minute for each address its name has and
+    /// again for each step after that, and says why only once it has given up; a speech server may have to load
+    /// its model before it answers the first time. A NAS that's gone is given up on within the minute all the same.
     var patience: TimeInterval? {
         switch self {
         case .immich: nil
-        case .mail: 60
-        case .speech: 300
+        case .mail, .speech: 300
         }
     }
 
