@@ -190,3 +190,53 @@ def test_a_folder_of_ones_own_isnt_copied_but_the_page_says_where_its_files_are(
     assert sorted(st["sources"]) == ["X13/Downloads", archive] and _tree("Photos", "Imports") == ["Imports/Google Drive/d.txt"], st
     st = _run(c, ["X13/iCloud Photos"])                            # one that Apple's download makes
     assert st["message"] == "Imported 1 files; 0 were already on the NAS", st
+
+
+def _cut(name, keep=0.5):
+    """An archive of which only a part arrived."""
+    full = os.path.join(NAS, "X13", name)
+    with open(full, "rb") as f:
+        body = f.read()
+    with open(full, "wb") as f:
+        f.write(body[:int(len(body) * keep)])
+    return f"X13/{name}"
+
+
+def test_an_archive_that_cant_be_read_doesnt_stop_the_others(imp):
+    """One part of thirty that was only half downloaded ended the import with "File is not a zip file": not which
+    file, and the parts after it weren't tried."""
+    import io, tarfile
+    c, parts = imp, [_pack(f"takeout-20261201T000000Z-00{n}.zip", {f"Takeout/Drive/{n}.txt": f"part {n}" * 50}) for n in (1, 2, 3)]
+    _cut("takeout-20261201T000000Z-002.zip")
+    st = _run(c, parts)
+    assert _tree("Imports") == ["Imports/Google Drive/1.txt", "Imports/Google Drive/3.txt"], st
+    # not "Last import", which sounds as if everything were here
+    assert (st["state"], st["imported"], st["done"], st["total"]) == ("failed", 2, 2, 2), st
+    why = "it's damaged, or not all of it was downloaded or copied. Get it again, and import that one"
+    assert st["message"] == f"Imported 2 files; 0 were already on the NAS. Nothing in {parts[1]} was imported, because it can't be read: {why}"
+    assert st["errors"] == [f"{parts[1]}: can't be read: {why}"]
+    # got again: that's all it takes
+    _pack("takeout-20261201T000000Z-002.zip", {"Takeout/Drive/2.txt": "part 2" * 50})
+    st = _run(c, parts)
+    assert (st["state"], st["imported"], st["duplicates"], st["errors"]) == ("done", 1, 2, []), st
+    # whatever is wrong with them, and with several each is named
+    with open(os.path.join(NAS, "X13", "takeout-20261202T000000Z-001.zip"), "w") as f:
+        f.write("<html>Sign in to download this</html>")
+    with tarfile.open(os.path.join(NAS, "X13", "takeout-20261202T000000Z-002.tgz"), "w:gz") as t:
+        info = tarfile.TarInfo("Takeout/Drive/big.bin")
+        info.size = 100_000
+        t.addfile(info, io.BytesIO(os.urandom(100_000)))
+    bad = ["X13/takeout-20261202T000000Z-001.zip", _cut("takeout-20261202T000000Z-002.tgz")]
+    st = _run(c, [*bad, _pack("takeout-20261202T000000Z-003.zip", {"Takeout/Drive/4.txt": "4"})])
+    assert (st["state"], st["imported"]) == ("failed", 1), st
+    assert st["message"] == f"Imported 1 files; 0 were already on the NAS. 2 exports can't be read, so nothing in them was imported: {bad[0]}, {bad[1]}"
+    assert sorted(st["errors"]) == [f"{b}: can't be read: {why}" for b in bad]
+
+
+def test_an_export_that_may_not_be_read_is_named_too(imp):
+    if os.geteuid() == 0:
+        pytest.skip("the system's own account may read everything")
+    c, export = imp, _pack("takeout-20261201T000000Z-001.zip", {"Takeout/Drive/1.txt": "1"})
+    os.chmod(os.path.join(NAS, export), 0)
+    st = _run(c, [export])
+    assert st["state"] == "failed" and st["message"].endswith(f"Nothing in {export} was imported, because it can't be read: Permission denied"), st

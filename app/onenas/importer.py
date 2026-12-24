@@ -132,6 +132,15 @@ def _open(full: str):
     return _tar(full)
 
 
+def _why(ex: Exception) -> str:
+    """Why an export can't be read, in words. ("File is not a zip file" is what a half-downloaded one gives.)"""
+    if isinstance(ex, FileNotFoundError):
+        return "it isn't there any more"
+    if isinstance(ex, OSError) and ex.strerror:
+        return ex.strerror
+    return "it's damaged, or not all of it was downloaded or copied. Get it again, and import that one"
+
+
 # ---------------------------------------------------------------- where each file goes, and its date
 def kind_of(paths: list[str]) -> str:
     joined = "\n".join(paths[:2000]).lower()
@@ -364,6 +373,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     have = _present(conn, unpacked)
     folders: set[str] = set()
     failed = left_out = stay = 0
+    unread: dict[str, str] = {}         # the exports that can't be read, and why
 
     def stopped() -> bool:
         if not db.get_state(conn, "import_cancel"):
@@ -400,11 +410,20 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     for name, at in own[src].items():
                         if all_parts.setdefault(name, at) != at:
                             all_parts[name] = 0.0        # two photos of that name: neither's date, for a photo in a third part
-                except Exception as ex:          # one that can't be read fails the import when its turn comes, as before
+                except Exception as ex:          # one that can't be read: that's said when its turn comes
                     log.info("couldn't read the dates in %s: %s", src, ex)
         for src in sources:
             full = os.path.join(root, src)
-            entries, close = _open(full)
+            try:
+                entries, close = _open(full)
+            except Exception as ex:
+                # A part that was only half downloaded, say. It used to end the import, with no word about which one
+                # it was. The others are imported all the same.
+                log.info("couldn't read %s: %s", src, ex)
+                unread[src] = _why(ex)
+                failed += 1
+                st["errors"].insert(0, f"{src}: can't be read: {unread[src]}"[:300])
+                continue
             try:
                 kind = kind_of([e.path for e in entries])
                 dates = own.get(src)
@@ -490,7 +509,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     st["done"] += 1
             finally:
                 close()
-        st["state"] = "done"
+        st["state"] = "failed" if unread else "done"      # "Didn't finish" on the page. "Last import" sounds as if everything were here
         st["folders"] = sorted(folders)
         st["message"] = f"Imported {st['imported']:,} files; {st['duplicates']:,} were already on the NAS"
         if stay:
@@ -499,6 +518,12 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
             st["message"] += f"; {left_out:,} of Google's own records (of the photos, the albums and the export) were left out"
         if failed > len(st["errors"]):       # the page counts the ones that are listed, and "50" was all it ever said
             st["message"] += f"; {failed:,} couldn't be imported (the first {len(st['errors'])} are listed)"
+        names = list(unread)
+        if len(names) == 1:
+            st["message"] += f". Nothing in {names[0]} was imported, because it can't be read: {unread[names[0]]}"
+        elif names:
+            st["message"] += (f". {len(names)} exports can't be read, so nothing in them was imported: {', '.join(names[:5])}"
+                              + (f" and {len(names) - 5:,} more" if len(names) > 5 else ""))
         db.set_state(conn, "scan_requested", "1")
         return st
     except Exception as ex:
