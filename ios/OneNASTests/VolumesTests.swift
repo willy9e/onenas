@@ -766,6 +766,27 @@ final class VolumesTests: XCTestCase {
         XCTAssertEqual(asked.count, 3, "Stopped before it looked again")
     }
 
+    /// The updater couldn't start OneNAS with the choice: that's said at once, and not after five minutes.
+    func testAChoiceOneNASCantStartWithEndsTheWait() async throws {
+        let failed = #"{"available": true, "pending": true, "updater": true, "error": "Error response from daemon: invalid mount path\nCouldn't start"}"#
+        let session = try signedIn(["GET /api/storage": [Reply(#"{"available": true, "pending": true, "error": null}"#), Reply(failed)]])
+        let wait = VolumesWait(pace: 0.002, looks: 20)
+        wait.start(in: session)
+        await until("it has given up") { wait.end(for: session.client) != nil }
+        XCTAssertEqual(wait.end(for: session.client), .failed)
+        XCTAssertEqual(VolumesWait.End.failed.words, "OneNAS couldn't restart with the drives.")
+        XCTAssertFalse(wait.isOn(for: session.client))
+        XCTAssertTrue(wait.gaveUp(for: session.client))
+        XCTAssertEqual(asked, ["GET /api/storage", "GET /api/storage"], "and no scan")
+
+        let layout: Volumes.Layout = try OneNASClient.decode(Data(failed.utf8))
+        XCTAssertEqual(layout.error, "Error response from daemon: invalid mount path\nCouldn't start")
+        let storage: Insight.Storage = try OneNASClient.decode(Data(failed.utf8))
+        XCTAssertEqual(storage.error, layout.error)
+        let quiet: Volumes.Layout = try OneNASClient.decode(Data(#"{"pending": true, "error": ""}"#.utf8))
+        XCTAssertNil(quiet.error)
+    }
+
     // ---------------------------------------------------------------- Cloud drives: what the page reads
 
     func testThePageOfCloudDrivesForEachAnswer() async throws {

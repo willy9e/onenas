@@ -24,6 +24,9 @@ enum Volumes {
         var drives: [Choice]
         /// A new choice is waiting for OneNAS to restart.
         var pending: Bool
+        /// Why OneNAS couldn't be started with it: the last lines of the updater's log. Nil while that hasn't
+        /// been tried, and from an older NAS.
+        var error: String?
         /// Added volumes that aren't there right now, by their folder's name.
         var offline: [String]
         /// The folders OneNAS leaves out, from the top of the main folder.
@@ -39,13 +42,14 @@ enum Volumes {
             main = try c.decodeIfPresent(String.self, forKey: .main) ?? ""
             drives = try c.decodeIfPresent([Choice].self, forKey: .drives) ?? []
             pending = try c.decodeIfPresent(Bool.self, forKey: .pending) ?? false
+            error = try c.decodeIfPresent(String.self, forKey: .error).flatMap { $0.isEmpty ? nil : $0 }
             offline = try c.decodeIfPresent([String].self, forKey: .offline) ?? []
             excludeFolders = try c.decodeIfPresent([String].self, forKey: .excludeFolders) ?? []
             updater = try c.decodeIfPresent(Bool.self, forKey: .updater) ?? true
         }
 
         private enum Keys: String, CodingKey {
-            case checked, available, volumes, main, drives, pending, offline, excludeFolders, updater
+            case checked, available, volumes, main, drives, pending, error, offline, excludeFolders, updater
         }
     }
 

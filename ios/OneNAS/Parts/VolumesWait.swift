@@ -15,12 +15,15 @@ final class VolumesWait {
         case ready
         /// OneNAS hasn't restarted with them in all that time.
         case stillWaiting
+        /// It couldn't be started with them. The list says why.
+        case failed
 
         /// The web app's words for it.
         var words: String {
             switch self {
             case .ready: "Drives are ready. They'll be scanned now."
             case .stillWaiting: "Still waiting for the drives. Check again in a minute."
+            case .failed: "OneNAS couldn't restart with the drives."
             }
         }
     }
@@ -30,7 +33,7 @@ final class VolumesWait {
     private var waiting = false
     private var end: End?
     private var endedAt = Date.distantPast
-    /// The last wait ran out, and the page doesn't begin another by itself.
+    /// The last wait came to nothing, and the page doesn't begin another by itself.
     private var ranOut = false
     /// Goes up when the NAS has answered: the page reads its list again.
     private(set) var news = 0
@@ -93,9 +96,9 @@ final class VolumesWait {
     }
 
     private func go(for asked: OneNASClient, in session: Session) async {
-        var ready = false
+        var ready = false, failed = false
         var looked = 0
-        while !ready, looked < looks {
+        while !ready, !failed, looked < looks {
             looked += 1
             try? await Task.sleep(for: .seconds(5 * pace))
             // Stopped, or begun again meanwhile: what's kept here now is the next wait's
@@ -105,6 +108,7 @@ final class VolumesWait {
                 let now = try await Session.within(8) { try await asked.volumesLayout() }
                 if Task.isCancelled { return }
                 ready = !now.pending
+                failed = now.pending && now.error != nil
                 news += 1
             } catch APIError.notSignedIn {
                 if Task.isCancelled { return }
@@ -121,8 +125,28 @@ final class VolumesWait {
         if Task.isCancelled { return }
         guard session.client === asked else { return stop() }
         (waiting, ranOut) = (false, !ready)
-        (end, endedAt) = (ready ? .ready : .stillWaiting, .now)
+        (end, endedAt) = (ready ? .ready : failed ? .failed : .stillWaiting, .now)
         news += 1
         task = nil
     }
+}
+
+extension Volumes {
+    /// OneNAS couldn't be started with another choice of drives: that, and the end of the updater's log, as the
+    /// web app has it. What can be done about it comes under it.
+    struct CouldntStart<Actions: View>: View {
+        var error: String
+        @ViewBuilder var actions: Actions
+
+        var body: some View {
+            Upkeep.Notice(icon: "exclamationmark.triangle", title: "OneNAS couldn't restart with your choice of drives",
+                          text: "This is what went wrong:", warn: true) {
+                Text(error).font(.caption.monospaced()).foregroundStyle(Theme.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                actions
+            }
+        }
+    }
+
+    static let moreInTheLog = "The end of state/update.log, in OneNAS's folder on the NAS, has more."
 }

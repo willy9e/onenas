@@ -53,10 +53,10 @@ struct StoragePoolsView: View {
             self.asked = nil
             tell("The NAS hasn't looked at its drives yet. It does by itself every few minutes, as long as OneNAS's drive health service is running.")
         }
-        .task(id: storage.value?.pending == true) {
+        .task(id: storage.value.map { $0.pending && $0.error == nil }) {
             // OneNAS is restarting to mount another choice of drives: look until it has, for as
             // long as the web app does
-            guard storage.value?.pending == true else { return }
+            guard let storage = storage.value, storage.pending, storage.error == nil else { return }
             for _ in 0..<60 {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { return }
@@ -110,7 +110,11 @@ struct StoragePoolsView: View {
 
     @ViewBuilder
     private func notices(_ s: Insight.Storage) -> some View {
-        if s.pending {
+        if s.pending, let error = s.error {
+            Volumes.CouldntStart(error: error) {
+                TextLink("Drives and volumes", to: .web(route: "settings/drives", title: "Drives and volumes"), small: true)
+            }
+        } else if s.pending {
             Upkeep.Notice(icon: "arrow.triangle.2.circlepath", title: "Applying your choice of drives",
                           text: "OneNAS restarts once to mount them. "
                             + (s.updater ? "This page looks again by itself." : "This needs OneNAS's updater service, which isn't running: run install.sh on the NAS once."),

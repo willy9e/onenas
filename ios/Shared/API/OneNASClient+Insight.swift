@@ -471,6 +471,8 @@ extension Insight {
         var main: String
         /// A new choice of drives is waiting for OneNAS to restart.
         var pending: Bool
+        /// Why it couldn't be started with it: see `Volumes.Layout.error`.
+        var error: String?
         /// Added drives that aren't connected, by their folder's name.
         var offline: [String]
         /// OneNAS's updater, which does that restart, is there.
@@ -485,12 +487,13 @@ extension Insight {
             pools = try c.insightList(.pools)
             main = try c.decodeIfPresent(String.self, forKey: .main) ?? ""
             pending = try c.decodeIfPresent(Bool.self, forKey: .pending) ?? false
+            error = try c.decodeIfPresent(String.self, forKey: .error).flatMap { $0.isEmpty ? nil : $0 }
             offline = try c.insightList(.offline)
             updater = try c.decodeIfPresent(Bool.self, forKey: .updater) ?? true
         }
 
         private enum Keys: String, CodingKey {
-            case checked, available, disks, volumes, pools, main, pending, offline, updater
+            case checked, available, disks, volumes, pools, main, pending, error, offline, updater
         }
     }
 }

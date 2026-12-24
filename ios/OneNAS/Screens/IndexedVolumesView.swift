@@ -144,7 +144,12 @@ struct IndexedVolumesView: View {
     }
 
     @ViewBuilder private func notices(_ s: Volumes.Layout) -> some View {
-        if s.pending {
+        if s.pending, let error = s.error {
+            Volumes.CouldntStart(error: error) {
+                Text("Press “Index the ticked volumes” to try again. \(Volumes.moreInTheLog)")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+            }
+        } else if s.pending {
             Upkeep.Notice(icon: "arrow.triangle.2.circlepath", title: "Applying your choice of drives",
                           text: Self.applying(updater: s.updater, looking: wait.isOn(for: session.client)), warn: !s.updater)
         }
@@ -700,6 +705,6 @@ struct IndexedVolumesView: View {
         guard owner else { return }
         await session.load($answer, round: $round) { try await Self.read(from: $0) }
         // A choice that's still being applied is waited for, whoever made it and when
-        if let layout { wait.follow(pending: layout.pending && layout.updater, in: session) }
+        if let layout { wait.follow(pending: layout.pending && layout.updater && layout.error == nil, in: session) }
     }
 }
