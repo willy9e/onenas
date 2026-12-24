@@ -3,7 +3,7 @@ import SwiftUI
 /// A card on Home. Review, Coming up, Storage & backups and Recently added are the web app's own
 /// Home cards, under the names it gives them; the rest are the phone's.
 enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
-    case review, due, going, photos, storage, shortcuts, recent
+    case review, due, going, photos, storage, addons, shortcuts, recent
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
         case .shortcuts: "Shortcuts"
         case .recent: "Recently added"
         case .storage: "Storage & backups"
+        case .addons: "Add-on cards"
         }
     }
 
@@ -28,6 +29,7 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
         case .shortcuts: "bolt"
         case .recent: "clock"
         case .storage: "internaldrive"
+        case .addons: "puzzlepiece.extension"
         }
     }
 }

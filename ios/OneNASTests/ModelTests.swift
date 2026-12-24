@@ -341,7 +341,7 @@ final class ModelTests: XCTestCase {
         XCTAssertTrue(again.compact)
         XCTAssertEqual(again.tabs, [.files, .library, .music])
         XCTAssertEqual(again.cards.first, .storage)
-        XCTAssertEqual(again.shown, [.storage, .review, .due, .going, .shortcuts, .recent])
+        XCTAssertEqual(again.shown, [.storage, .addons, .review, .due, .going, .shortcuts, .recent])
         XCTAssertFalse(again.greeting)
         XCTAssertEqual(again.recent, 6)
         XCTAssertTrue(again.grid)

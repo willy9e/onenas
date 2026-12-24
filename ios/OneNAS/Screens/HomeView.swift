@@ -147,7 +147,7 @@ struct HomeView: View {
     // ---------------------------------------------------------------- the cards
 
     /// The web's cards say so when they're empty. The phone's own just step aside, and the add-ons' do in
-    /// both: they're the last case, under the web app's name for them.
+    /// both.
     private func has(_ card: HomeCard, _ home: Home) -> Bool {
         switch card {
         case .review: Page.review.isOpen(to: me)
@@ -156,19 +156,15 @@ struct HomeView: View {
         case .photos: !photos(in: home).isEmpty
         case .shortcuts: !shortcuts.isEmpty
         case .recent: prefs.recent > 0
-        case .storage where home.sidebar != nil: true
-        default: card == Self.addonsPlace && !addonCards.isEmpty
+        case .storage: home.sidebar != nil
+        case .addons: !addonCards.isEmpty
         }
     }
 
-    /// The place the add-ons' cards have among Home's: one, which holds all of them, so they're moved and
-    /// hidden together. Each by itself is left out in the account's options.
-    private static let addonsPlace = HomeCard(rawValue: "addons")
-
-    /// The add-ons to ask for a card. None while their place is hidden.
+    /// The add-ons to ask for a card. They share one place among Home's cards, so they're moved and hidden
+    /// together; each by itself is left out in the account's options. None are asked while it's hidden.
     private var addons: [String] {
-        guard let place = Self.addonsPlace, !prefs.hidden.contains(place) else { return [] }
-        return AddonCard.wanted(on: session.config, hiding: quietAddons)
+        prefs.hidden.contains(.addons) ? [] : AddonCard.wanted(on: session.config, hiding: quietAddons)
     }
 
     private var addonCards: [AddonCard] { addons.compactMap { heard[$0] } }
@@ -185,11 +181,11 @@ struct HomeView: View {
         case .photos: photosCard(photos(in: home))
         case .shortcuts: shortcutsCard
         case .recent: recentCard(Array(home.recent.filter { !mode.leavesOut($0.sensitive) }.prefix(prefs.recent)))
-        case .storage where home.sidebar != nil:
+        case .storage:
             if let side = home.sidebar {
                 StorageCard(side: side, drives: home.drives, integrity: home.integrity, leads: Page.status.isOpen(to: me))
             }
-        default:
+        case .addons:
             // Each is a card of its own, and takes its own column where there are several
             ForEach(addonCards) { AddonHomeCard(card: $0, me: me) }
         }
