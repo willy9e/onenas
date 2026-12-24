@@ -598,6 +598,25 @@ def test_archives_in_a_folder_called_takeout_are_imported_once(imp):
     assert [x["path"] for x in c.get("/api/import").json()["candidates"]] == [f"S6a/Takeout/{archive}.zip", f"S6a/Takeout/{archive}/Takeout"]
 
 
+def test_the_folder_the_archives_are_in_can_be_chosen_too(imp):
+    """A folder can be typed in, or picked on the iPhone, and nobody types thirty archives one by one. It
+    was taken for an unpacked export: the archives were copied to Imports as files, the page said
+    "Imported 2 files", and nothing that's in them was."""
+    c, year = imp, "Takeout/Google Photos/Photos from 2019"
+    os.makedirs(os.path.join(NAS, "S6a", "exports", "takeout-old.zip"))                  # only looks like one
+    archives = [_pack("exports/takeout-20261201T000000Z-001.zip", {f"{year}/IMG_0001.PNG": _jpeg()}),
+                _pack("exports/takeout-20261201T000000Z-002.zip", {f"{year}/{_record_name('IMG_0001.PNG')}": _record(datetime(2019, 7, 4, 12)),
+                                                                  "Takeout/Drive/old/takeout-2019.zip": b"a file kept in Drive"})]
+    with open(os.path.join(NAS, "S6a", "exports", "notes.txt"), "wb") as f:
+        f.write(b"beside them")
+    want = ["Imports/Google Drive/old/takeout-2019.zip", "Imports/exports/notes.txt", "Photos/Imported/Google/2019/07/IMG_0001.PNG"]
+    st = _run(c, ["S6a/exports"])
+    assert st["state"] == "done" and not st["errors"] and sorted(st["sources"]) == ["S6a/exports", *archives], st
+    assert _tree(["Photos", "Imports"]) == want
+    st = _run(c, [archives[1], "S6a/exports"])                                           # one of them named as well: nothing is there twice
+    assert len(st["sources"]) == 3 and st["imported"] == 0 and _tree(["Photos", "Imports"]) == want, st
+
+
 def test_every_unpacked_part_is_offered_and_every_failure_counted(imp):
     """What wasn't imported has to be said, in two more places. Of the parts of an export that had been
     unpacked only 20 were on the page, any 20; and with more than 50 files that failed, the page said 50 had."""

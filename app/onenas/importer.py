@@ -42,6 +42,7 @@ MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".t
 SKIP = re.compile(r"(^|/)(archive_browser\.html|print-subscriptions\.json|shared_album_comments\.json|user-generated-memory-titles\.json|"
                   r"metadata(\(\d+\))?\.json|\.DS_Store|Thumbs\.db)$|\.json$", re.I)
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
+EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google and Apple call an export's archives, in lower case (for Postgres too)
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
          re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
          re.compile(r"^(.*icloud[^/]* )\d+( [^/\d]+ \d+\.zip)$", re.I))                   # iCloud Photos Part 1 of 3.zip
@@ -89,10 +90,23 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
     for dp, dirs, names in os.walk(full):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for n in names:
+            if dp == full and re.match(EXPORT, n.lower()):
+                continue                # an export of its own, and no file of this one: see _archives
             p = os.path.join(dp, n)
             st = os.stat(p)
             out.append(Entry(os.path.join(top, os.path.relpath(p, full)), st.st_size, st.st_mtime, opener(p)))
     return out, lambda: None
+
+
+def _archives(rel: str) -> list[str]:
+    """The exports' archives in a folder that was chosen for the import, by typing its path or on the phone.
+    They were taken for files of an unpacked export and copied to Imports as they are, and the page said
+    so many files were imported when nothing in them was."""
+    full = os.path.join(config.DATA_ROOT, rel)
+    try:
+        return sorted(f"{rel}/{n}" for n in os.listdir(full) if re.match(EXPORT, n.lower()) and os.path.isfile(os.path.join(full, n)))
+    except OSError:                     # not a folder, or one that can't be read
+        return []
 
 
 def _open(full: str):
@@ -456,7 +470,7 @@ def candidates(conn) -> list[dict[str, Any]]:
     """Exports OneNAS can see: archives named like Takeout's or iCloud's, and folders called Takeout (or
     "Takeout 2" and so on: see _folder)."""
     sc, sp = accounts.scope_sql()
-    archive = "lower(name) ~ '^(takeout|icloud)[^/]*\\.(zip|tgz|tar\\.gz|tar)$'"
+    archive = f"lower(name) ~ '{EXPORT}'"
     rows = conn.execute(f"""SELECT path, size FROM items WHERE {archive}
                             AND path NOT LIKE '\\_to\\_delete/%%'{sc} ORDER BY path""", sp).fetchall()
     out = [{"path": r["path"], "size": r["size"], "folder": False} for r in rows]
@@ -508,7 +522,7 @@ def start(request: Request, body: dict = Body(...)):
         full = os.path.join(config.DATA_ROOT, rel or "")
         if not rel or not (os.path.isdir(full) or (os.path.isfile(full) and ARCHIVE.search(rel))):
             raise HTTPException(400, f"Not an export OneNAS can read: {p}")
-        srcs.append(rel)
+        srcs += [*_archives(rel), rel]
     srcs = list(dict.fromkeys(srcs))      # one named twice would only be unpacked twice
     if not srcs:
         raise HTTPException(400, "Choose an export")
