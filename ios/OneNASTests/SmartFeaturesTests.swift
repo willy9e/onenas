@@ -185,11 +185,14 @@ final class SmartFeaturesTests: XCTestCase {
             switch path {
             case "/api/meaning": (200, Self.reply(on: true, ready: false))
             case "/api/pictures": (200, Self.reply(on: true, ready: true, left: 0, bytes: Self.picturesBytes))
+            case "/api/pictures/chip": Self.notFound
             default: nil
             }
         }
         let page = try await both(of: client)
-        XCTAssertEqual(Told.asked.value.sorted(), ["GET /api/meaning", "GET /api/pictures"])
+        // Photo search works, so it's asked about the graphics chip too. This NAS hasn't got that yet
+        XCTAssertEqual(Told.asked.value.sorted(), ["GET /api/meaning", "GET /api/pictures", "GET /api/pictures/chip"])
+        XCTAssertNil(page.chip)
         XCTAssertEqual(page.meaning, .said(state(on: true, ready: false)))
         XCTAssertEqual(page.pictures, .said(state(on: true, ready: true, left: 0, bytes: Self.picturesBytes)))
         XCTAssertEqual(page.behind, [])

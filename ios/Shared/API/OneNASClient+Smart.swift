@@ -27,6 +27,39 @@ enum SmartFeature: String, CaseIterable, Identifiable, Sendable {
 /// both are read the same way. For search by meaning, `left` counts files.
 typealias SmartState = PictureSearchState
 
+/// Photo search on an Intel graphics chip: the owner's to try where the NAS has such a chip. OneNAS
+/// rebuilds its worker for it, measures the chip against the processor, and uses it only when it's
+/// clearly faster. A OneNAS from before 0.23.7 knows nothing of it.
+struct PictureChip: Decodable, Equatable, Sendable {
+    /// How the chip did against the processor.
+    struct Test: Decodable, Equatable, Sendable {
+        /// The chip is used: it was clearly faster, and gave the same answers.
+        var use: Bool
+        /// What eight photos took on the processor and on the chip, in thousandths of a second.
+        var cpuMs: Double?
+        var chipMs: Double?
+        /// Why it isn't used, or how far the model that the chip needs has been downloaded.
+        var why: String?
+        /// It can't be measured yet.
+        var waiting: Bool?
+    }
+
+    /// OneNAS sees an Intel graphics chip on the NAS.
+    var there: Bool
+    var on: Bool
+    /// The worker is being rebuilt, for the chip or without it.
+    var building: Bool
+    /// The worker couldn't be built for it.
+    var failed: Bool
+    /// Nil until the chip has been measured.
+    var test: Test?
+
+    /// Whether there's anything to say of it on this NAS, by the web's rule.
+    var isOffered: Bool { there || on || building }
+    /// Something is still to come of it by itself.
+    var isMoving: Bool { building || (on && (test == nil || test?.waiting == true)) }
+}
+
 extension OneNASClient {
     /// How one of them stands: whether it's on, whether its model is on the NAS or on its way, and
     /// how many files or photos are still to go through. Search by meaning is the owner's to ask about.
@@ -52,4 +85,10 @@ extension OneNASClient {
     func turnOff(_ feature: SmartFeature) async throws {
         try await act("/api/settings", method: "PUT", .o([feature.setting: false]))
     }
+
+    /// How photo search on the graphics chip stands. The owner's to ask about.
+    func pictureChip() async throws -> PictureChip { try await get("/api/pictures/chip") }
+    /// Has the worker rebuilt to try the chip, or rebuilt without it. The NAS says no while an update
+    /// runs, and when there's nobody on it who can rebuild the worker.
+    func usePictureChip(_ on: Bool) async throws { try await act("/api/pictures/chip", ["on": .b(on)]) }
 }

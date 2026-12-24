@@ -12,6 +12,8 @@ struct SmartFeaturesView: View {
     @State private var round = Round()
     /// The ones being turned on or off, until the NAS has said how they stand now.
     @State private var changing: Set<SmartFeature> = []
+    /// The NAS is being told to try the graphics chip, or to do without it.
+    @State private var changingChip = false
     /// The ones seen downloading from this page: when one is through, the page says how it ended.
     @State private var watched: Set<SmartFeature> = []
     /// Whether photo search was on when the rest of the app was last told to ask about it.
@@ -53,6 +55,10 @@ struct SmartFeaturesView: View {
             // An update is the owner's to install
             if heard == .missing, owner { TextLink("Updates", to: .setting("updates"), small: true) }
             if both.behind.contains(feature) { quiet(Self.behindWords) }
+            if feature == .pictures, owner, let chip = both.chip {
+                CardDivider()
+                self.chip(chip)
+            }
         }
         .card(padding: 16)
         .accessibilityElement(children: .contain)
@@ -120,6 +126,43 @@ struct SmartFeaturesView: View {
         }
     }
 
+    /// Under photo search once that works, on a NAS with an Intel graphics chip: trying it, how it
+    /// measured, and doing without it.
+    private func chip(_ chip: PictureChip) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Upkeep.NameAndChips {
+                    Text("Photo search on the graphics chip").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                } chips: {
+                    Chip(text: "Intel, optional")
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if chip.isMoving { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                    Text(Self.words(for: chip)).font(.footnote).foregroundStyle(Self.isTrouble(chip) ? Theme.warn : Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if Self.isTrouble(chip) { TextLink("Updates", to: .setting("updates"), small: true) }
+            if !chip.building {
+                HStack(spacing: 10) {
+                    AskingButton(chip.on ? "Turn off" : "Try it", question: chip.on ? Self.chipOffQuestion : Self.chipQuestion,
+                                 detail: chip.on ? Self.chipOffWords : Self.chipTryWords, yes: chip.on ? "Turn off" : "Try it") { useChip(!chip.on) }
+                        .buttonStyle(.quiet)
+                        .controlSize(.small)
+                        .disabled(changingChip)
+                        .accessibilityLabel(chip.on ? "Turn off photo search on the graphics chip" : "Try photo search on the graphics chip")
+                        .accessibilityIdentifier("smartChip")
+                    if changingChip { ProgressView().accessibilityLabel("Working…") }
+                }
+            }
+        }
+        .wordsColumn()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// The web page's note at its foot: what the AI add-on does on top of this, and the way to it.
     @ViewBuilder private var aboutAI: some View {
         let added = session.has(addon: "ai")
@@ -165,6 +208,8 @@ struct SmartFeaturesView: View {
         var pictures = Heard.unread
         /// The ones the NAS didn't answer for this time: what the page has of them is from before.
         var behind: Set<SmartFeature> = []
+        /// Photo search on the graphics chip, where the NAS has one and photo search works.
+        var chip: PictureChip?
 
         subscript(feature: SmartFeature) -> Heard {
             get { feature == .meaning ? meaning : pictures }
@@ -175,15 +220,21 @@ struct SmartFeaturesView: View {
     /// What came of asking about one of them: how it stands, or why that couldn't be had.
     typealias Answer = Result<SmartState, any Error>
 
+    /// The same of the graphics chip. Nil when it wasn't asked about.
+    typealias ChipAnswer = Result<PictureChip, any Error>
+
     /// Asks the NAS about both at once: the page waits as long as the slower of the two takes, and
-    /// not for one after the other. What went wrong with either comes back with it.
-    nonisolated static func ask(_ client: OneNASClient) async -> (meaning: Answer, pictures: Answer) {
+    /// not for one after the other. What went wrong with either comes back with it. Once photo search
+    /// works, it's asked about the graphics chip as well, as on the web.
+    nonisolated static func ask(_ client: OneNASClient) async -> (meaning: Answer, pictures: Answer, chip: ChipAnswer?) {
         async let meaning = answer { try await client.state(of: .meaning) }
-        async let pictures = answer { try await client.state(of: .pictures) }
-        return await (meaning, pictures)
+        let pictures = await answer { try await client.state(of: .pictures) }
+        var chip: ChipAnswer?
+        if case .success(let state) = pictures, state.works { chip = await answer { try await client.pictureChip() } }
+        return (await meaning, pictures, chip)
     }
 
-    private nonisolated static func answer(_ ask: @Sendable () async throws -> SmartState) async -> Answer {
+    private nonisolated static func answer<T: Sendable>(_ ask: @Sendable () async throws -> T) async -> Result<T, any Error> {
         do { return .success(try await ask()) } catch { return .failure(error) }
     }
 
@@ -191,7 +242,7 @@ struct SmartFeaturesView: View {
     /// answer; here each says why it isn't there: an older OneNAS hasn't got it (404), or it isn't for
     /// this account (403). One that couldn't be read this time stays as it was `before`. With no word
     /// of either there's no page to show, and when the NAS isn't answering at all, that is what's said.
-    nonisolated static func take(meaning: Answer, pictures: Answer, over before: Both?) throws -> Both {
+    nonisolated static func take(meaning: Answer, pictures: Answer, chip: ChipAnswer? = nil, over before: Both?) throws -> Both {
         var now = Both()
         var failed: [any Error] = []
         for (feature, answer) in [(SmartFeature.meaning, meaning), (.pictures, pictures)] {
@@ -214,12 +265,29 @@ struct SmartFeaturesView: View {
             if let gone = failed.first(where: { if case APIError.unreachable = $0 { true } else { false } }) { throw gone }
             if now.behind.isEmpty { throw failed[0] }
         }
+        now.chip = try take(chip, over: before?.chip, behind: now.behind.contains(.pictures))
         return now
+    }
+
+    /// What the page has of the graphics chip. Nothing where there's none to try, nor on a OneNAS that
+    /// doesn't know of it (404). One that couldn't be read this time stays as it was `before`.
+    private nonisolated static func take(_ chip: ChipAnswer?, over before: PictureChip?, behind: Bool) throws -> PictureChip? {
+        switch chip {
+        case .success(let now)?: return now.isOffered ? now : nil
+        case .failure(APIError.notSignedIn)?: throw APIError.notSignedIn
+        case .failure(APIError.notFound)?, .failure(APIError.notAllowed)?: return nil
+        case .failure(let error)?:
+            if error is CancellationError { throw error }
+            return before
+        // Not asked, for photo search itself couldn't be read, or is off
+        case nil: return behind ? before : nil
+        }
     }
 
     /// How often the page asks again, in seconds. Nil when there's nothing to wait for.
     ///
-    /// While a model is on its way: every other second, about as the web does. While the NAS goes
+    /// While a model is on its way: every other second, about as the web does. While the graphics chip
+    /// is made ready or measured: every five seconds, also as the web does. While the NAS goes
     /// through the files or photos: twice a minute. It does that only "while nobody's using OneNAS",
     /// and whatever this page asks counts as somebody using it for the next 20 seconds
     /// (app/onenas/background.py). Asked every few seconds, it would get through one batch a minute,
@@ -227,6 +295,7 @@ struct SmartFeaturesView: View {
     nonisolated static func pace(_ both: Both) -> Double? {
         let states = SmartFeature.allCases.compactMap { both[$0].state }
         if states.contains(where: \.downloading) { return 2 }
+        if both.chip?.isMoving == true { return 5 }
         if states.contains(where: { $0.works && ($0.left ?? 0) > 0 }) { return 30 }
         return nil
     }
@@ -345,6 +414,37 @@ struct SmartFeaturesView: View {
               : "OneNAS reads common bills, receipts and statements by rules. For summaries, messy scans, better filing and Ask (questions answered from your files), add the AI add-on: it runs on this NAS or on another computer."
     }
 
+    nonisolated static let chipQuestion = "Try photo search on the graphics chip?"
+    nonisolated static let chipTryWords = "OneNAS rebuilds its worker (a few minutes; background work pauses meanwhile), then measures the chip against the processor and only uses it if it's faster. You can turn it off again here."
+    nonisolated static let chipOffQuestion = "Turn off photo search on the graphics chip?"
+    nonisolated static let chipOffWords = "OneNAS rebuilds its worker without it, which takes a few minutes. Photos are searched all the same, on the processor."
+
+    /// The worker couldn't be built for the chip.
+    nonisolated static func isTrouble(_ chip: PictureChip) -> Bool { chip.failed && !chip.building }
+
+    /// How it stands with the graphics chip, in the web's words.
+    nonisolated static func words(for chip: PictureChip) -> String {
+        if chip.building { return "Rebuilding the worker for it. This takes a few minutes; photo search carries on afterwards." }
+        if isTrouble(chip) { return "The worker couldn't be built for it, so nothing changed. The end of the update log, under Updates, says why." }
+        if !chip.on {
+            return "Makes photos searchable faster on a big library. OneNAS rebuilds its worker for it (a few minutes, about 750 MB more on the drive with the model the chip uses, more memory while it runs), measures the chip against the processor on this NAS, and only uses it if it's clearly faster."
+        }
+        guard let test = chip.test else { return "On. Measuring it against the processor…" }
+        // The NAS ends some of its reasons with a stop, and some not
+        let why = (test.why ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        if test.waiting == true { return "On. \(why.isEmpty ? "" : why + ". ")Photos are learned on the processor meanwhile." }
+        var times = ""
+        if let slow = test.cpuMs, let fast = test.chipMs {
+            times = " (8 photos: \(thousandths(slow)) on the processor, \(thousandths(fast)) on the chip)"
+        }
+        guard test.use else { return "Built, but not used\(why.isEmpty ? "" : ". " + why)\(times)." }
+        guard let slow = test.cpuMs, let fast = test.chipMs else { return "In use." }
+        return "In use: about \((slow / max(1, fast)).formatted(.number.precision(.fractionLength(1))))× as fast as the processor here\(times)."
+    }
+
+    /// "812.4 ms"
+    private nonisolated static func thousandths(_ ms: Double) -> String { "\(ms.formatted(.number.precision(.fractionLength(0...1)))) ms" }
+
     /// "smartOnMeaning": what a test finds a card or its button by.
     nonisolated static func id(_ what: String, _ feature: SmartFeature) -> String { what + feature.rawValue.capitalized }
 
@@ -361,7 +461,7 @@ struct SmartFeaturesView: View {
             let heard = await Self.ask(client)
             // The app went to another NAS meanwhile: these are the old one's answers
             guard session.client === client else { throw CancellationError() }
-            let now = try Self.take(meaning: heard.meaning, pictures: heard.pictures, over: both.value)
+            let now = try Self.take(meaning: heard.meaning, pictures: heard.pictures, chip: heard.chip, over: both.value)
             brought = now
             return now
         }
@@ -389,6 +489,17 @@ struct SmartFeaturesView: View {
         if pictures.on != (session.config?.pictures == true), toldOthers != pictures.on {
             toldOthers = pictures.on
             Task { await session.refreshConfig() }
+        }
+    }
+
+    /// Has the NAS try the graphics chip, or do without it. The NAS says why when it can't.
+    private func useChip(_ on: Bool) {
+        guard !changingChip else { return }
+        changingChip = true
+        Task {
+            problem = await session.attempt { try await $0.usePictureChip(on) }
+            await load()
+            changingChip = false
         }
     }
 
