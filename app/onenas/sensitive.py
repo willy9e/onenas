@@ -165,14 +165,27 @@ def mark_immich(conn, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------- API
+def _may_unmark(conn, marked: bool) -> None:
+    """An account the owner made hide these can't say one isn't sensitive after all, and so see it
+    again: for that account it isn't there. One that hides them by its own choice may: it could as
+    well change its option."""
+    from . import prefs
+    if marked and prefs.locks_for(conn, accounts.current()).get("photos.sensitive") == "hide":
+        raise HTTPException(404, "not found")
+
+
 @router.post("/api/items/{item_id}/sensitive")
 def mark(item_id: int, request: Request, body: dict = Body(...)):
     on = bool(body.get("on"))
     with db.connect() as c:
-        r = c.execute("UPDATE items SET sensitive = %s, sensitive_by = 'you' WHERE id = %s RETURNING path", (on, item_id)).fetchone()
+        # Every check comes before the change: each statement is saved as it runs, so a refusal after it undoes nothing
+        r = c.execute("SELECT path, sensitive FROM items WHERE id = %s", (item_id,)).fetchone()
         if not r:
             raise HTTPException(404, "No such file")
         accounts.check_path(r["path"])
+        if not on:
+            _may_unmark(c, bool(r["sensitive"]))
+        c.execute("UPDATE items SET sensitive = %s, sensitive_by = 'you' WHERE id = %s", (on, item_id))
     activity.log("settings", f"Marked {r['path']} as {'sensitive' if on else 'not sensitive'}", request)
     return {"ok": True, "sensitive": on}
 
@@ -183,6 +196,8 @@ def mark_asset(asset_id: str, body: dict = Body(...)):
     if not immich.valid_id(asset_id):
         raise HTTPException(404)
     with db.connect() as c:
+        if not body.get("on"):
+            _may_unmark(c, bool(immich_flags(c, [asset_id])))
         c.execute("""INSERT INTO immich_sensitive (asset_id, sensitive, by) VALUES (%s, %s, 'you')
                      ON CONFLICT (asset_id) DO UPDATE SET sensitive = EXCLUDED.sensitive, by = 'you', at = now()""", (asset_id, bool(body.get("on"))))
     return {"ok": True, "sensitive": bool(body.get("on"))}

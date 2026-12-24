@@ -159,3 +159,55 @@ def test_the_map_and_a_persons_page_say_which_pictures_are_sensitive(cl, nas, mo
     assert PIC not in im and roof not in fs and yard in fs
     assert [ph["id"] for ph in cl.get(f"/api/people/{anna}").json()["photos"]] == [yard]
     assert cl.get(f"/api/immich/asset/{PIC}").status_code == 404
+
+
+# ---------------------------------------------------------------- marking a file as sensitive
+def _mark_of(item_id):
+    from onenas import db
+    with db.connect() as c:
+        r = c.execute("SELECT sensitive, sensitive_by FROM items WHERE id = %s", (item_id,)).fetchone()
+    return r["sensitive"], r["sensitive_by"]
+
+
+def test_marking_a_file_the_account_may_not_see_changes_nothing(cl, nas):
+    from onenas import config, db
+    _account(cl, "Ed", role="editor"); _account(cl, "Ann")
+    hers = _file(f"{config.HOMES_FOLDER}/Ann/private.jpg", _jpeg("blue"))
+    shot = _file("S4b/Shots/beach.jpg", _jpeg())
+    ed = _signin("Ed")
+    assert ed.get(f"/api/items/{hers}").status_code == 404                  # Ann's home folder is hers
+    assert ed.post(f"/api/items/{hers}/sensitive", json={"on": True}).status_code == 404
+    assert _mark_of(hers) == (None, None)                                   # refused, and nothing was changed
+    with db.connect() as c:
+        c.execute("UPDATE items SET sensitive = true, sensitive_by = 'ai' WHERE id = %s", (hers,))
+    assert ed.post(f"/api/items/{hers}/sensitive", json={"on": False}).status_code == 404
+    assert _mark_of(hers) == (True, "ai")
+    # what the account may see is marked as before, and a number that is no file says so
+    assert ed.post(f"/api/items/{shot}/sensitive", json={"on": True}).json() == {"ok": True, "sensitive": True}
+    assert _mark_of(shot) == (True, "you")
+    r = ed.post("/api/items/987654321/sensitive", json={"on": True})
+    assert r.status_code == 404 and r.json()["detail"] == "No such file"
+    assert cl.post(f"/api/items/{hers}/sensitive", json={"on": False}).json() == {"ok": True, "sensitive": False}     # the owner sees everything
+    assert _mark_of(hers) == (False, "you")
+
+
+def test_an_account_made_to_hide_sensitive_pictures_cannot_unmark_them(cl, nas):
+    kid_id = _account(cl, "Kid", role="editor")
+    assert cl.put(f"/api/accounts/{kid_id}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    night = _file("S4b/Shots/night.jpg", _jpeg(), sensitive=True, sensitive_by="ai")
+    day = _file("S4b/Shots/day.jpg", _jpeg("blue"))
+    assert cl.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": True}).status_code == 200
+    kid = _signin("Kid")
+    assert kid.get(f"/api/thumb/{night}").status_code == 404
+    # saying "not sensitive" by the file's number would bring it back for the account: refused, like the file itself
+    assert kid.post(f"/api/items/{night}/sensitive", json={"on": False}).status_code == 404
+    assert _mark_of(night) == (True, "ai") and kid.get(f"/api/thumb/{night}").status_code == 404
+    assert kid.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": False}).status_code == 404
+    assert cl.get(f"/api/immich/asset/{PIC}").json()["sensitive"] is True
+    # marking is still theirs to do
+    assert kid.post(f"/api/items/{day}/sensitive", json={"on": True}).json() == {"ok": True, "sensitive": True}
+    assert kid.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": True}).json() == {"ok": True, "sensitive": True}
+    # an account that hides them by its own choice can take a mark back: it could as well change its option
+    assert cl.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert cl.post(f"/api/items/{night}/sensitive", json={"on": False}).json() == {"ok": True, "sensitive": False}
+    assert cl.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": False}).json() == {"ok": True, "sensitive": False}
