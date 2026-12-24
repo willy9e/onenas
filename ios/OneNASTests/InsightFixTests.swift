@@ -11,7 +11,7 @@ final class InsightFixTests: XCTestCase {
     // ---------------------------------------------------------------- Status
 
     func testACheckLeadsToWhereItsAdviceCanBeFollowed() {
-        XCTAssertEqual(StatusView.way(from: check("warn", link: "#/settings/updates")), .web(route: "settings/updates", title: "Updates"))
+        XCTAssertEqual(StatusView.way(from: check("warn", link: "#/settings/updates")), .setting("updates"))
         XCTAssertEqual(StatusView.way(from: check("off", link: "#/photos")), .web(route: "settings/ai", title: "Smart features"))
         XCTAssertEqual(StatusView.way(from: check("fail", link: "#/settings/drives")), Page.pools.route)
         XCTAssertEqual(StatusView.way(from: check("fail", link: "#/cleanup")), Page.cleanup.route)

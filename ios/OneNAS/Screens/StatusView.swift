@@ -143,11 +143,11 @@ struct StatusView: View {
     }
 
     private func quiet(_ words: String) -> some View {
-        Text(words).font(.footnote).foregroundStyle(Theme.muted)
+        Text(words).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
     }
 
     private func trouble(_ words: String) -> some View {
-        Text(words).font(.footnote).foregroundStyle(Theme.warn)
+        Text(words).font(.footnote).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
     }
 
     // ---------------------------------------------------------------- the bit-rot check
@@ -466,7 +466,6 @@ struct StatusView: View {
         guard let state = check.state, state != "ok", let link = check.link else { return nil }
         switch link {
         // Where this app's own page of that name hasn't got what the check says to do
-        case "#/settings/updates": return .web(route: "settings/updates", title: "Updates")
         case "#/photos": return .web(route: "settings/ai", title: "Smart features")
         case "#/settings/drives": return Page.pools.route
         // Back up now and Test a restore now are on this page, on the card for the backups
@@ -577,6 +576,8 @@ struct StatusView: View {
                         Text("\(Text(lead).fontWeight(.semibold)) \(check.fix)").font(.footnote).foregroundStyle(Theme.ink)
                     }
                 }
+                // The link below reaches past its own words, and without this a line above gives way to it
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityHidden(true)
                 if !busy, let to = Self.way(from: check) {
                     Insight.PageLink(title: check.state == "off" ? "Set it up" : "Open", to: to)
@@ -646,7 +647,7 @@ struct StatusView: View {
     /// OneNAS itself: the version it's on, and whether a newer one is out.
     private func about(_ s: Status) -> some View {
         let version = s.updates?.current ?? s.side?.version ?? ""
-        return TitledCard(title: "OneNAS") {
+        return TitledCard(title: "OneNAS", to: Route.setting("updates")) {
             VStack(alignment: .leading, spacing: 8) {
                 Upkeep.Fact(label: "Installed", value: version.isEmpty ? "–" : "v\(version)")
                 if let u = s.updates { Upkeep.Fact(label: "Latest on GitHub", value: u.latest.isEmpty ? "–" : u.latest) }
@@ -656,7 +657,8 @@ struct StatusView: View {
                     if u.available {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: "arrow.down.circle").foregroundStyle(Theme.shared.accent).accessibilityHidden(true)
-                            Text("Version \(u.latest) is ready. Update from OneNAS in a browser.").font(.subheadline).foregroundStyle(Theme.ink)
+                            Text("\(u.latest) is out.").font(.subheadline).foregroundStyle(Theme.ink)
+                            Insight.PageLink(title: "What's new, and update", to: .setting("updates"))
                         }
                     } else if !u.latest.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {

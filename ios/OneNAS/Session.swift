@@ -410,6 +410,7 @@ final class Session {
         Pictures.shared.clear()
         Tidy.Shrunk.shared.clear()
         Asking.Talk.shared.startOver()
+        Upkeep.Checkup.shared.stop()
         Task { await Opened.shared.clear() }
         config = nil
         // Another client, not the same one without its token: that's how an answer that's still on
