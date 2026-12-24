@@ -1,0 +1,335 @@
+import XCTest
+@testable import OneNAS
+
+/// Pictures picked many at once and what can be done with them, what a smart album goes by, Live Photos
+/// from the NAS's own folders, and copies handed to other apps. No server needed: the replies are made here.
+final class PhotosMoreTests: XCTestCase {
+    /// Answers each request as it's told to, and keeps what was asked and what was sent with it.
+    private final class Told: URLProtocol {
+        static let answer = Locked<@Sendable (URLRequest) -> (status: Int, body: String)>({ _ in (404, "") })
+        static let asked = Locked<[String]>([])
+        static let sent = Locked<[String]>([])
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            guard let url = request.url else { return }
+            Self.asked.value.append((request.httpMethod ?? "") + " " + [url.path, url.query].compactMap { $0 }.joined(separator: "?"))
+            if let body = Self.body(of: request) { Self.sent.value.append(body) }
+            let reply = Self.answer.value(request)
+            guard let http = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else { return }
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        private static func body(of request: URLRequest) -> String? {
+            guard let stream = request.httpBodyStream else { return request.httpBody.map { String(decoding: $0, as: UTF8.self) } }
+            stream.open()
+            defer { stream.close() }
+            var all = Data(), some = [UInt8](repeating: 0, count: 4096)
+            while case let n = stream.read(&some, maxLength: some.count), n > 0 { all.append(contentsOf: some[..<n]) }
+            return String(decoding: all, as: UTF8.self)
+        }
+    }
+
+    private func nas(_ answer: @escaping @Sendable (URLRequest) -> (status: Int, body: String) = { _ in (200, #"{"ok": true}"#) }) -> OneNASClient {
+        Told.answer.value = answer
+        Told.asked.value = []
+        Told.sent.value = []
+        let setup = OneNASClient.configuration()
+        setup.protocolClasses = [Told.self]
+        return OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
+    }
+
+    /// What was sent, read back: in whatever order its parts were written.
+    private func sent(_ i: Int = 0) throws -> NSDictionary {
+        let body = try XCTUnwrap(Told.sent.value.indices.contains(i) ? Told.sent.value[i] : nil)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? NSDictionary)
+    }
+
+    private let url = URL(string: "http://nas:8484/x")!
+
+    /// A photo that Immich holds.
+    private func immich(_ id: String, name: String = "", video: Bool = false) -> Shot {
+        Shot(id: "i\(id)", home: .immich(id), name: name, isVideo: video, thumb: url, big: url)
+    }
+
+    /// A file on the NAS.
+    private func file(_ id: Int, _ path: String = "Pictures/a.jpg", kind: String? = "image") -> Shot {
+        let item = Item(id: id, path: path, name: (path as NSString).lastPathComponent, kind: kind)
+        var shot = Shot(id: "n\(id)", home: .nas(id), name: item.name, isVideo: kind == "video", thumb: url, big: url)
+        shot.file = item
+        return shot
+    }
+
+    // ---------------------------------------------------------------- picking
+
+    func testAHeadingPicksAllOfItsPicturesOrNone() {
+        var picks = Picks()
+        XCTAssertFalse(picks.on)
+        picks.start(with: "a")
+        XCTAssertTrue(picks.on)
+        XCTAssertEqual(picks.ids, ["a"])
+        let month = ["a", "b", "c"]
+        XCTAssertEqual(picks.mark(month), .some)
+        picks.tap(month)                                    // some were picked: now all are
+        XCTAssertEqual(picks.mark(month), .yes)
+        picks.tap("d")
+        picks.tap(month)                                    // and then none of them, but what was picked elsewhere
+        XCTAssertEqual(picks.mark(month), .no)
+        XCTAssertEqual(picks.ids, ["d"])
+        picks.tap("d")
+        XCTAssertTrue(picks.on)                             // nothing picked is still picking
+        picks.stop()
+        XCTAssertFalse(picks.on)
+    }
+
+    func testWhatHasGoneIsPickedNoMore() {
+        var picks = Picks()
+        picks.keep(only: ["a"])
+        XCTAssertFalse(picks.on)
+        picks.start()
+        picks.tap(["a", "b", "c"])
+        picks.keep(only: ["b", "c", "z"])
+        XCTAssertEqual(picks.ids, ["b", "c"])
+        picks.letGo(["b"])                                  // picked since the NAS was asked: it stays
+        XCTAssertEqual(picks.ids, ["c"])
+        XCTAssertTrue(picks.on)
+        picks.letGo(["c"])
+        XCTAssertFalse(picks.on)                            // done with the last of them, it's over
+    }
+
+    func testWhatCanBeDoneIsUpToWhoseTheyAre() {
+        let all = ShotPowers([file(1), file(2)], canEdit: true)
+        XCTAssertTrue(all.files && all.changes && all.marks)
+        XCTAssertFalse(all.takesOut)
+        let looks = ShotPowers([file(1)], canEdit: false)   // an account that only looks: albums are every account's
+        XCTAssertTrue(looks.files)
+        XCTAssertFalse(looks.changes || looks.marks)
+        let mixed = ShotPowers([file(1), immich("a")], canEdit: true)
+        XCTAssertTrue(mixed.marks)
+        XCTAssertFalse(mixed.files || mixed.changes)        // Immich's own aren't files of the NAS's
+        let none = ShotPowers([], canEdit: true)
+        XCTAssertFalse(none.files || none.changes || none.marks || none.takesOut)
+        XCTAssertFalse(ShotPowers([file(1, "a.pdf", kind: "pdf")], canEdit: true).marks)
+        // A page offers what can be done with any one on it
+        let page = ShotPowers.anywhere(in: [immich("a"), file(1)], canEdit: true)
+        XCTAssertTrue(page.files && page.changes && page.marks)
+    }
+
+    func testInSomebodyElsesAlbumOnlyTheAlbumCounts() {
+        var shot = file(1)
+        shot.inAlbum = AlbumFile(album: 7, item: shot.file!)
+        let shut = AlbumPage.Info(id: 7, name: "Trip", mine: false), open = AlbumPage.Info(id: 7, name: "Trip", mine: false, othersAdd: true)
+        let looks = ShotPowers([shot], canEdit: true, album: shut)
+        XCTAssertFalse(looks.files || looks.changes || looks.marks || looks.takesOut)
+        XCTAssertTrue(ShotPowers([shot], canEdit: false, album: open).takesOut)
+        XCTAssertFalse(ShotPowers([file(1)], canEdit: true, album: AlbumPage.Info(id: 8, name: "Receipts", mine: true, smart: ["q": "receipt"])).takesOut)
+        XCTAssertTrue(ShotPowers([file(1)], canEdit: true, album: AlbumPage.Info(id: 9, name: "Mine", mine: true)).takesOut)
+    }
+
+    // ---------------------------------------------------------------- what became of them
+
+    func testMarkedMeansGoneOnlyWhereTheyreHidden() {
+        let marked = ShotDeeds.News(what: .marked(true), ids: ["n1"]), back = ShotDeeds.News(what: .marked(false), ids: ["n1"])
+        XCTAssertTrue(marked.isGone(.hide))
+        XCTAssertFalse(marked.isGone(.blur))
+        XCTAssertFalse(back.isGone(.hide))
+        XCTAssertTrue(ShotDeeds.News(what: .gone, ids: ["n1"]).isGone(.show))
+        XCTAssertFalse(ShotDeeds.News(what: .moved("Trips"), ids: ["n1"]).isGone(.hide))
+        XCTAssertEqual(ShotDeeds.words(marked: 1, true, mode: .blur), "Marked as sensitive: it's blurred now")
+        XCTAssertEqual(ShotDeeds.words(marked: 3, true, mode: .hide), "Marked 3 as sensitive: they're hidden now")
+        XCTAssertEqual(ShotDeeds.words(marked: 3, false, mode: .hide), "Marked 3 as not sensitive")
+    }
+
+    func testAMovedPictureIsInItsNewFolder() {
+        var shots = [file(1), file(2, "Pictures/b.jpg")]
+        shots.change(["n2"]) { $0.move(to: "Trips/2026") }
+        XCTAssertEqual(shots.compactMap(\.file?.path), ["Pictures/a.jpg", "Trips/2026/b.jpg"])
+        shots.change(["n2"]) { $0.move(to: "") }
+        XCTAssertEqual(shots[1].file?.path, "b.jpg")
+        var video = file(3, "Pictures/c.mov", kind: "video")
+        video.play = .file(video.file!)
+        video.move(to: "Films")
+        guard case .file(let item)? = video.play else { return XCTFail("It plays from where it was") }
+        XCTAssertEqual(item.path, "Films/c.mov")
+    }
+
+    func testTheMapKeepsUpWithWhatWasDoneAtAPlace() {
+        let pins = [MapPin(home: .file(1), lat: 1, lon: 1, name: "a.jpg", folder: "Pictures", kind: "image"), MapPin(home: .immich("x"), lat: 1, lon: 1)]
+        XCTAssertEqual(pins.after(.init(what: .gone, ids: ["n1"]), .blur).map(\.id), ["ix"])
+        XCTAssertEqual(pins.after(.init(what: .moved("Trips"), ids: ["n1"]), .blur).map(\.folder), ["Trips", ""])
+        XCTAssertEqual(pins.after(.init(what: .marked(true), ids: ["ix"]), .blur).map(\.sensitive), [false, true])
+        XCTAssertEqual(pins.after(.init(what: .marked(true), ids: ["ix"]), .hide).map(\.id), ["n1"])
+        XCTAssertEqual(pins.after(.init(what: .changed, ids: ["n1"]), .hide), pins)
+    }
+
+    /// As many as went move up from the pages after, which come 120 at a time.
+    func testNoPictureIsSkippedOnceOthersAreGone() {
+        XCTAssertEqual(PhotosView.next(4, without: 0), 4)
+        XCTAssertEqual(PhotosView.next(4, without: 1), 3)
+        XCTAssertEqual(PhotosView.next(4, without: 120), 3)
+        XCTAssertEqual(PhotosView.next(4, without: 121), 2)
+        XCTAssertEqual(PhotosView.next(2, without: 900), 1)
+    }
+
+    // ---------------------------------------------------------------- what a smart album goes by
+
+    func testASmartAlbumsRuleIsReadAndSentAsTheNASHasIt() {
+        // The app reads "date_from" as "dateFrom"
+        let rule = AlbumRule(["q": "beach", "kind": "image, video", "tag": "trip,2026", "dateFrom": "2026-06-01", "dateTo": "2026-08-31",
+                              "docType": "invoice", "person": "3,5", "sort": "oldest", "ext": ".jpg", "folder": "Pictures/Trips"])
+        XCTAssertEqual(rule.kinds, ["image", "video"])
+        XCTAssertEqual(rule.people, [3, 5])
+        XCTAssertEqual(rule.order, .oldest)
+        XCTAssertEqual(rule.sent, ["q": "beach", "kind": "image,video", "tag": "trip,2026", "date_from": "2026-06-01", "date_to": "2026-08-31",
+                                   "doc_type": "invoice", "person": "3,5", "sort": "oldest", "ext": ".jpg", "folder": "Pictures/Trips"])
+        XCTAssertEqual(AlbumRule(rule.sent), rule)
+        XCTAssertEqual(AlbumRule([:]).order, .newest)       // the NAS's own, for an album that doesn't say
+    }
+
+    func testARuleIsTakenOnlyWhenItLooksForSomething() {
+        var rule = AlbumRule()
+        rule.order = .largest
+        XCTAssertTrue(rule.isEmpty)                         // an order alone would hold every file
+        rule.words = "  "
+        XCTAssertTrue(rule.isEmpty)
+        rule.words = "receipt"
+        XCTAssertTrue(rule.isFit)
+        rule.tags = (0..<60).map { "tag\($0)" }             // the NAS would cut the list off in the middle of a tag
+        XCTAssertTrue(rule.isTooLong)
+        XCTAssertFalse(rule.isFit)
+        rule.tags = []
+        rule.from = Dates.day("2026-05-02")
+        rule.to = Dates.day("2026-05-02")
+        XCTAssertTrue(rule.isFit)                           // one day
+        rule.to = Dates.day("2026-05-01")
+        XCTAssertTrue(rule.isBackwards)
+        XCTAssertFalse(rule.isFit)
+    }
+
+    func testASearchBecomesAnAlbum() {
+        let rule = AlbumRule(SearchQuery(text: "beach", kind: "image", tag: "trip,2026", person: 3))
+        XCTAssertEqual(rule.sent, ["q": "beach", "kind": "image", "tag": "trip,2026", "person": "3", "sort": "newest"])
+        XCTAssertEqual(AlbumRule(SearchQuery(text: "beach", sort: .largest)).order, .largest)
+        XCTAssertTrue(AlbumRule(SearchQuery()).isEmpty)
+    }
+
+    func testARuleIsSaidInWords() {
+        let rule = ["person": "3,9", "category": "Bills,__none__", "sort": "name", "q": "beach, sand"]
+        XCTAssertEqual(PhotoAlbumView.rules(rule, people: [3: "Anna"]), ["words: beach, sand", "category: Bills, uncategorized", "person: Anna, someone", "order: name"])
+        XCTAssertEqual(PhotoAlbumView.rules(["q": "beach", "sort": "newest"]), ["words: beach"])
+    }
+
+    func testThereIsMoreToChooseThanWhatTheNASHasCounted() {
+        let counted = [FacetRow(v: "Bills", n: 12), FacetRow(v: "A, B", n: 3), FacetRow(v: "__none__", n: 2)]
+        let all = AlbumRuleLists.choices(counted: counted, all: ["Bills", "Travel", "__none__"]) { $0 == "__none__" ? "Uncategorized" : $0 }
+        // One with a comma in it would reach the NAS as two
+        XCTAssertEqual(all.map(\.value), ["Bills", "__none__", "Travel"])
+        XCTAssertEqual(all.map(\.words), ["Bills", "Uncategorized", "Travel"])
+        XCTAssertEqual(all.map(\.count), [12, 2, nil])
+        XCTAssertEqual(AlbumRuleLists.choices(counted: nil, all: ["Travel"]) { $0 }.map(\.value), ["Travel"])
+    }
+
+    func testAnAlbumIsMadeChangedAndSharedAsTheNASTakesIt() async throws {
+        let c = nas { request in request.httpMethod == "POST" ? (200, #"{"ok": true, "id": 12}"#) : (200, #"{"ok": true, "added": 0}"#) }
+        var rule = AlbumRule()
+        rule.words = "receipt"
+        let made = try await c.makeAlbum("Receipts", rule: rule)
+        XCTAssertEqual(made, 12)
+        XCTAssertEqual(try sent(0), ["name": "Receipts", "smart": ["q": "receipt", "sort": "newest"]])
+        try await c.shareAlbum(12, with: [3, 4])
+        XCTAssertEqual(try sent(1), ["users": [3, 4]])
+        try await c.letOthersAdd(true, to: 12)
+        XCTAssertEqual(try sent(2), ["others_add": true])
+        // The picture on its front goes from there with it, and any other one doesn't
+        try await c.takeOut([5, 6], of: 12, cover: 6)
+        XCTAssertEqual(try sent(3), ["remove": [5, 6], "cover": NSNull()])
+        try await c.takeOut([5], of: 12, cover: 6)
+        XCTAssertEqual(try sent(4), ["remove": [5]])
+        try await c.setCover(of: 12, to: nil)
+        XCTAssertEqual(try sent(5), ["cover": NSNull()])
+        XCTAssertEqual(Told.asked.value, ["POST /api/albums", "PUT /api/albums/12/share", "PUT /api/albums/12", "PUT /api/albums/12", "PUT /api/albums/12", "PUT /api/albums/12"])
+    }
+
+    func testARuleIsTriedAsTheAlbumWouldAsk() async throws {
+        let c = nas { _ in (200, #"{"results": [{"id": 4, "path": "Pictures/a.jpg", "name": "a.jpg"}], "total": 31, "note": null}"#) }
+        var rule = AlbumRule()
+        rule.kinds = ["image", "video"]
+        let found = try await c.matches(rule)
+        XCTAssertEqual(found, Filing.Matches(matched: 31, sample: [.init(id: 4, path: "Pictures/a.jpg")]))
+        let asked = try XCTUnwrap(Told.asked.value.first)
+        XCTAssertTrue(asked.hasPrefix("GET /api/search?"))
+        XCTAssertTrue(asked.contains("mode=keyword"))       // by words, not by meaning
+        XCTAssertTrue(asked.contains("sort=newest"))
+    }
+
+    // ---------------------------------------------------------------- Live Photos and copies
+
+    func testALivePhotoOnTheNASIsKnownByTheClipBesideIt() throws {
+        let live: PhotoFacts = try OneNASClient.decode(Data(#"{"id": 4, "sensitive": false, "meta": {}, "live_id": 9}"#.utf8))
+        XCTAssertEqual(live.liveId, 9)
+        let still: PhotoFacts = try OneNASClient.decode(Data(#"{"id": 4, "meta": null}"#.utf8))
+        XCTAssertNil(still.liveId)
+        XCTAssertEqual(PhotoDetails.facts(for: file(4), extra: live).first?.detail, "Live Photo")
+        XCTAssertTrue(LivePlayer.canMove(file(4, "Pictures/IMG_1.HEIC")))
+        XCTAssertFalse(LivePlayer.canMove(file(4, "Pictures/scan.png")))
+        XCTAssertFalse(LivePlayer.canMove(file(4, "Pictures/IMG_1.jpg", kind: "video")))
+    }
+
+    func testAHeldVideoIsPlayedFromWhereItCanBeHad() {
+        let c = nas()
+        XCTAssertEqual(LivePlayer.video(immich("a1", video: true), on: c).path, "/api/immich/video/a1")
+        var shot = file(3, "Pictures/c.mov", kind: "video")
+        XCTAssertEqual(LivePlayer.video(shot, on: c).path, "/api/file/3")
+        shot.inAlbum = AlbumFile(album: 7, item: shot.file!)        // the file itself may not be this account's
+        XCTAssertEqual(LivePlayer.video(shot, on: c).path, "/api/albums/7/file/3")
+    }
+
+    /// SwiftUI may count a finger lifted off a picture as a tap, before the app has heard of it or just after.
+    @MainActor func testTheEndOfAHoldIsNoTap() {
+        let live = LivePlayer()
+        XCTAssertFalse(live.isEndOfHold())
+        live.finger(true)
+        XCTAssertTrue(live.isEndOfHold())
+        XCTAssertFalse(live.isEndOfHold())                  // it was never heard to be lifted: one tap is lost, and no more
+        live.finger(true)
+        live.finger(false)
+        XCTAssertTrue(live.isEndOfHold())
+    }
+
+    func testACopyFromImmichIsNamedForWhatCame() {
+        XCTAssertEqual(ShotCopy.name(immich("a", name: "IMG_0068.HEIC"), ending: "jpg"), "IMG_0068.jpg")
+        XCTAssertEqual(ShotCopy.name(immich("a"), ending: "webp"), "Photo.webp")
+        XCTAssertEqual(ShotCopy.name(immich("a", video: true), ending: "mov"), "Video.mov")
+        XCTAssertEqual(ShotCopy.ending(of: Data([0xFF, 0xD8, 0xFF, 0xE0])), "jpg")
+        XCTAssertEqual(ShotCopy.ending(of: Data("RIFF....WEBPVP8 ".utf8)), "webp")
+        XCTAssertEqual(ShotCopy.ending(of: Data([0, 0, 0, 0x14]) + Data("ftypqt  ".utf8)), "mov")
+        XCTAssertEqual(ShotCopy.ending(of: Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8)), "heic")
+        XCTAssertEqual(ShotCopy.ending(of: Data([0, 0, 0, 0x18]) + Data("ftypisom".utf8)), "mp4")
+        XCTAssertNil(ShotCopy.ending(of: Data("<html>".utf8)))
+        XCTAssertNil(ShotCopy.ending(of: Data()))
+    }
+
+    // ---------------------------------------------------------------- searching by what's in them
+
+    func testTheOwnerIsToldHowPictureSearchStands() {
+        func state(on: Bool = true, ready: Bool = true, downloading: Bool = false, percent: Int? = nil, left: Int? = nil) -> PictureSearchState {
+            PictureSearchState(on: on, ready: ready, downloading: downloading, percent: percent, error: nil, left: left, bytes: 300_000_000)
+        }
+        XCTAssertNil(PictureSearchNote.words(for: state(left: 0), notNow: false))
+        XCTAssertEqual(PictureSearchNote.words(for: state(left: 1), notNow: true), "Learning what's in your photos: 1 to go. Search finds the ones done so far.")
+        XCTAssertNotNil(PictureSearchNote.words(for: state(on: false, ready: false), notNow: false))
+        XCTAssertNil(PictureSearchNote.words(for: state(on: false, ready: false), notNow: true))
+        // It was turned on: "Not now" was about before
+        XCTAssertEqual(PictureSearchNote.words(for: state(ready: false, downloading: true, percent: 40), notNow: true), "Downloading the part that recognizes pictures… 40%")
+    }
+
+    func testAnAlbumSaysWhatThoseItIsSharedWithSee() {
+        XCTAssertTrue(AlbumShareSheet.words(smart: false).hasSuffix("even ones outside their own folders."))
+        XCTAssertTrue(AlbumShareSheet.words(smart: true).hasSuffix("only what they can open themselves."))
+    }
+}

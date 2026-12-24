@@ -13,6 +13,10 @@ struct PhotoAlbumsView: View {
     @State private var name = ""
     @State private var renaming: FileAlbum?
     @State private var deleting: FileAlbum?
+    @State private var sheet: AlbumSheet?
+    /// An album that has just been made: its page opens, as on the web.
+    @State private var made: FileAlbum?
+    @State private var said: Said?
     @State private var problem: String?
     /// How many times the list has been read: see `AlbumCover`.
     @State private var round = 0
@@ -33,11 +37,14 @@ struct PhotoAlbumsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if albums.isEmpty {
                         EmptyNote(icon: "rectangle.stack", title: "No albums yet",
-                                  text: "Make one here, then add photos and files to it from a file's page.")
-                            .padding(.top, 32)
+                                  text: "Make one, then pick photos and files for it in Photos or Files. Or make a smart album: a search that keeps itself up to date.") {
+                            Button("New album") { name = ""; naming = true }.buttonStyle(.quiet)
+                            Button("New smart album") { sheet = .new() }.buttonStyle(.quiet)
+                        }
+                        .padding(.top, 32)
                     } else {
-                        // The web's line under its heading, saying what's true on the iPhone
-                        Text("Add photos and files to an album from a file's page. Smart albums (searches that keep themselves up to date) and sharing an album with the other accounts on this NAS are set up in OneNAS in a browser.")
+                        // The web's line under its heading, with the iPhone's words for the ways there
+                        Text("Pick photos and files for an album in Photos or Files (Select, then Album), or make a smart album: a search that keeps itself up to date (“receipts this year”, “Anna at the beach”). Hold an album to share it with the other accounts on this NAS.")
                             .font(.footnote)
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -68,11 +75,19 @@ struct PhotoAlbumsView: View {
         }
         .navigationTitle("Albums")
         // Every account may make albums of its own, as on the web: the NAS keeps them apart
-        .toolbar { Button("New album", systemImage: "plus") { name = ""; naming = true } }
+        .toolbar {
+            Menu {
+                Button("New album", systemImage: "rectangle.stack.badge.plus") { name = ""; naming = true }
+                Button("New smart album", systemImage: "sparkle.magnifyingglass") { sheet = .new() }
+            } label: {
+                Label("New album", systemImage: "plus")
+            }
+            .accessibilityIdentifier("albumNew")
+        }
         .alert("New album", isPresented: $naming) {
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
-            Button("Create") { change { try await $0.newAlbum(name.trimmingCharacters(in: .whitespaces)) } }
+            Button("Create") { make() }
         }
         .alert("Rename album", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { album in
             TextField("Name", text: $name)
@@ -82,6 +97,15 @@ struct PhotoAlbumsView: View {
                 if !new.isEmpty, new != album.name { change { try await $0.renameAlbum(album.id, to: new) } }
             }
         }
+        .sheet(item: $sheet) { sheet in
+            AlbumSheets(sheet: sheet) { album, words in
+                said = words.map { Said($0) }
+                if case .new = sheet { made = album }
+                Task { await load() }
+            }
+        }
+        .opens($made) { $0 }
+        .said($said)
         .problem($problem)
         .task { await load() }
     }
@@ -113,8 +137,12 @@ struct PhotoAlbumsView: View {
         .buttonStyle(.plain)
         .contextMenu {
             if album.mine {
-                Button("Rename", systemImage: "pencil") { name = album.name; renaming = album }
-                Button("Delete album", systemImage: "trash", role: .destructive) { deleting = album }.tint(.red)
+                Section {
+                    Button("Share…", systemImage: "person.2") { sheet = .share(album) }
+                    if album.smart { Button("Edit smart album…", systemImage: "slider.horizontal.3") { sheet = .rule(album) } }
+                    Button("Rename", systemImage: "pencil") { name = album.name; renaming = album }
+                }
+                Section { Button("Delete album", systemImage: "trash", role: .destructive) { deleting = album }.tint(.red) }
             }
         }
         .confirmationDialog("Delete this album? The files in it stay where they are.", isPresented: $deleting.isAbout(album), titleVisibility: .visible) {
@@ -128,6 +156,18 @@ struct PhotoAlbumsView: View {
         if let by = album.sharedBy, !by.isEmpty { return "\(size) · from \(by)" }
         if let with = album.sharedWith, !with.isEmpty { return "\(size) · shared with \(with.joined(separator: ", "))" }
         return size
+    }
+
+    private func make() {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        Task {
+            // Asked for once more without a look, there could be two of it
+            problem = await session.attempt(inDoubt: SmartAlbumForm.doubt) {
+                made = FileAlbum(id: try await $0.makeAlbum(name), name: name, smart: false, files: 0, mine: true)
+            }
+            await load()
+        }
     }
 
     private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
@@ -170,6 +210,11 @@ struct PhotoAlbumView: View {
     @State private var renaming = false
     @State private var name = ""
     @State private var deleting = false
+    @State private var sheet: AlbumSheet?
+    @State private var picks = Picks()
+    @State private var deeds = ShotDeeds()
+    /// The names of the people a smart album looks for, which it has only the numbers of.
+    @State private var people: [Int: String] = [:]
     /// The size chosen in Photos: the two grids are the same tiles.
     @AppStorage(PhotoTile.Size.key) private var tileChoice = 0
 
@@ -181,12 +226,20 @@ struct PhotoAlbumView: View {
     private var mode: SensitiveMode { session.config?.sensitiveMode ?? .blur }
     private var title: String { page.value?.album.name ?? album.name }
     private var isMine: Bool { page.value?.album.mine ?? album.mine }
+    /// The album as it's known now, for the sheets that ask about it.
+    private var now: FileAlbum {
+        var now = album
+        if let page = page.value { (now.name, now.smart, now.cover) = (page.album.name, page.album.smart != nil, page.album.cover) }
+        return now
+    }
+
+    /// What's on the page. The NAS leaves out itself what this account hides: this is for a picture marked
+    /// just now, and for an account that has only just come to hide them.
+    private var items: [Item] { (page.value?.items ?? []).filter { !mode.leavesOut($0.sensitive) } }
 
     var body: some View {
         LoadedView(state: page, retry: load) { page in
-            // The NAS leaves these out itself for an account that hides them. This is for one marked
-            // just now, and for an account that has only just come to hide them.
-            let items = page.items.filter { !mode.leavesOut($0.sensitive) }
+            let items = items
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     head(page)
@@ -215,23 +268,14 @@ struct PhotoAlbumView: View {
                 shown = []
             }
         }
-        .navigationTitle(title)
+        .shotDesk(deeds, $picks, of: picks.on ? shots : [], in: page.value?.album, heard)
+        .navigationTitle(picks.on ? picks.title("files") : title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            // An album is its maker's to rename and delete, whatever else the account may do
-            if isMine {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Rename", systemImage: "pencil") { name = title; renaming = true }
-                        Button("Delete album", systemImage: "trash", role: .destructive) { deleting = true }.tint(.red)
-                    } label: {
-                        Label("Album", systemImage: "ellipsis.circle")
-                    }
-                    .accessibilityIdentifier("albumActions")
-                    .confirmationDialog("Delete this album? The files in it stay where they are.", isPresented: $deleting, titleVisibility: .visible) {
-                        Button("Delete album", role: .destructive) { Task { await delete() } }
-                    }
-                }
+            if picks.on {
+                PicksTools(picks: $picks, all: items.map(Self.key))
+            } else {
+                ToolbarItem(placement: .topBarTrailing) { actions }
             }
         }
         .alert("Rename album", isPresented: $renaming) {
@@ -239,12 +283,17 @@ struct PhotoAlbumView: View {
             Button("Cancel", role: .cancel) {}
             Button("Rename") { Task { await rename() } }
         }
-        .fullScreenCover(item: $viewing, onDismiss: showWhatCame) { v in
-            if let now = page.value {
-                PhotoViewer(shots: shots(in: now), start: v.id, mode: mode, shown: $shown,
-                            onMark: session.canEdit ? { await mark($0, sensitive: $1) } : nil,
-                            onFile: { leave(for: $0) })
+        .sheet(item: $sheet) { sheet in
+            AlbumSheets(sheet: sheet) { _, words in
+                deeds.said = words.map { Said($0) }
+                Task { await load() }
             }
+        }
+        .fullScreenCover(item: $viewing, onDismiss: showWhatCame) { v in
+            PhotoViewer(shots: shots.filter(\.isPicture), start: v.id, mode: mode, shown: $shown, showsLive: session.config?.showsLivePhotos ?? true,
+                        onMark: session.canEdit ? { await mark($0, sensitive: $1) } : nil,
+                        onFile: { leave(for: $0) },
+                        album: page.value?.album, onNews: heardInViewer)
         }
         .fullScreenCover(item: $song, onDismiss: showWhatCame) { AlbumPlayer(file: $0) }
         .quickLookPreview($preview)
@@ -265,9 +314,36 @@ struct PhotoAlbumView: View {
         }
         // Back from a file, the album is read again: the file may have been renamed or trashed
         .task { await load() }
+        .task(id: page.value?.album.smart?["person"]) { await findNames() }
     }
 
     // ---------------------------------------------------------------- the page
+
+    /// What can be done with the album itself. It's its maker's to share, rename and delete, whatever else
+    /// the account may do.
+    private var actions: some View {
+        Menu {
+            Section { Button("Select", systemImage: "checkmark.circle") { picks.start() }.disabled(items.isEmpty) }
+            if isMine {
+                Section {
+                    Button("Share…", systemImage: "person.2") { sheet = .share(now) }
+                    if now.smart { Button("Edit smart album…", systemImage: "slider.horizontal.3") { sheet = .rule(now) } }
+                    // Until one is chosen it's the file added last, and a smart album has none
+                    if let album = page.value?.album, album.cover != nil {
+                        Button("Back to the usual cover", systemImage: "photo.on.rectangle") { deeds.cover(nil, of: album, with: session, heard) }
+                    }
+                    Button("Rename", systemImage: "pencil") { name = title; renaming = true }
+                }
+                Section { Button("Delete album", systemImage: "trash", role: .destructive) { deleting = true }.tint(.red) }
+            }
+        } label: {
+            Label("Album", systemImage: "ellipsis.circle")
+        }
+        .accessibilityIdentifier("albumActions")
+        .confirmationDialog("Delete this album? The files in it stay where they are.", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete album", role: .destructive) { Task { await delete() } }
+        }
+    }
 
     /// Under the album's name, what the web says there: how much is in it and whose it is, what a
     /// smart album goes by, and who it's shared with.
@@ -279,7 +355,7 @@ struct PhotoAlbumView: View {
             if let smart = page.album.smart {
                 Flow(spacing: 6, lineSpacing: 6) {
                     Text("Smart album:").font(.footnote).foregroundStyle(Theme.muted)
-                    ForEach(Array(Self.rules(smart).enumerated()), id: \.offset) { Chip(text: $0.element) }
+                    ForEach(Array(Self.rules(smart, people: people).enumerated()), id: \.offset) { Chip(text: $0.element) }
                     if let query = Self.search(for: smart) {
                         NavigationLink(value: Route.search(query)) {
                             Text("Open as a search")
@@ -291,10 +367,27 @@ struct PhotoAlbumView: View {
                         .buttonStyle(.plain)
                         .padding(.vertical, -10)            // as tall as the chips it follows, with more to tap
                     }
+                    if page.album.mine {
+                        Button { sheet = .rule(now) } label: {
+                            Text("Edit")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Theme.shared.accent)
+                                .padding(.vertical, 13)
+                                .padding(.horizontal, 10)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, -10)
+                        .padding(.horizontal, -4)
+                        .accessibilityLabel("Edit what it looks for")
+                        .accessibilityIdentifier("albumRuleEdit")
+                    }
                 }
             }
             if page.album.mine, let with = page.sharedWith?.map(\.name) ?? album.sharedWith, !with.isEmpty {
-                Text("Shared with \(with.joined(separator: ", ")).").font(.footnote).foregroundStyle(Theme.muted)
+                Text("Shared with \(with.joined(separator: ", ")).\(page.album.takesFiles && page.album.othersAdd == true ? " They can add and take out files." : "")")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
             }
         }
     }
@@ -303,7 +396,8 @@ struct PhotoAlbumView: View {
         if page.album.smart != nil {
             EmptyNote(icon: "magnifyingglass", title: "Nothing matches this search yet").padding(.top, 22)
         } else {
-            EmptyNote(icon: "rectangle.stack", title: "Nothing in this album yet", text: "Open a file and choose Add to album.")
+            EmptyNote(icon: "rectangle.stack", title: "Nothing in this album yet",
+                      text: page.album.takesFiles ? "Select photos or files elsewhere and choose Album." : nil)
                 .padding(.top, 22)
         }
     }
@@ -318,13 +412,15 @@ struct PhotoAlbumView: View {
     }
 
     private func tile(_ item: Item, in page: AlbumPage) -> some View {
-        let key = "n\(item.id)", picture = Self.isPicture(item)
+        let key = Self.key(item), picture = Self.isPicture(item)
         let veiled = mode.veils(item.sensitive, tapped: shown.contains(key))
-        let coming = fetch.file?.id == item.id
+        let coming = fetch.file?.id == item.id && !picks.on, shot = shot(of: item, in: page.album)
         let face = PhotoTile(url: thumb(of: item, in: page.album), video: item.kind == "video", veiled: veiled, tapShows: picture,
                              icon: Kind.icon(item.kind, type: item.type), oneAtATime: Kind.isDrawn(item.kind))
         return Group {
-            if picture {
+            if picks.on {
+                Button { picks.tap(key) } label: { face }
+            } else if picture {
                 Button {
                     if veiled {
                         // As in Photos: the first tap shows a blurred picture, the next one opens it
@@ -344,23 +440,15 @@ struct PhotoAlbumView: View {
             }
         }
         .buttonStyle(.plain)
+        .pickable(picks, key, away: shot.map { ShotDeeds.isAway($0, on: session.client) } ?? false)
         .accessibilityLabel(picture ? PhotoTile.spoken(video: item.kind == "video", veiled: veiled, item.displayName) : item.displayName)
         .accessibilityValue(coming ? "Fetching the file" : "")
-        .accessibilityHint(picture && veiled ? "Shows it" : coming ? "Stops fetching it" : "")
-        .contextMenu {
-            // A picture's tap opens the viewer, so the way to its own page is here as well as there
-            if picture, page.album.mine {
-                Button("Go to the file", systemImage: "doc") { pushed = item }
-            }
-            // Its owner's to do, and anyone's it's shared with once the owner lets them add
-            if page.album.takesFiles {
-                Button("Take out of the album", systemImage: "minus.circle", role: .destructive) {
-                    Task { await takeOut(item) }
-                }
-                .tint(.red)
-            }
-        }
+        .accessibilityHint(picks.on ? "" : picture && veiled ? "Shows it" : coming ? "Stops fetching it" : "")
+        .heldForMenu(shot, veiled: veiled, $picks, deeds, session, in: page.album, open: { pushed = $0 }, tell: heard)
     }
+
+    /// The name the viewer and the picking know a file by.
+    nonisolated private static func key(_ item: Item) -> String { "n\(item.id)" }
 
     /// Over the tile of a file that's being fetched: how far it has come, and that a tap stops it.
     private var onItsWay: some View {
@@ -387,19 +475,24 @@ struct PhotoAlbumView: View {
         return album.mine ? client.thumbURL(item.id, changed: item.mtime) : client.albumThumbURL(album.id, item: item.id)
     }
 
-    /// The album's photos and videos, as the viewer takes them.
-    private func shots(in page: AlbumPage) -> [Shot] {
-        guard let client = session.client else { return [] }
-        return page.items.filter { Self.isPicture($0) && !mode.leavesOut($0.sensitive) }.map { item in
-            var shot = client.shot(item)
-            if !page.album.mine {
-                shot.thumb = client.albumThumbURL(page.album.id, item: item.id)
-                shot.big = client.albumThumbURL(page.album.id, item: item.id, large: true)
-                shot.play = nil
-                shot.inAlbum = AlbumFile(album: page.album.id, item: item)
-            }
-            return shot
+    /// A file of the album's, as the viewer and the bar for picking take it. In somebody else's album it's
+    /// had through the album.
+    private func shot(of item: Item, in album: AlbumPage.Info) -> Shot? {
+        guard let client = session.client else { return nil }
+        var shot = client.shot(item)
+        if !album.mine {
+            shot.thumb = client.albumThumbURL(album.id, item: item.id)
+            shot.big = client.albumThumbURL(album.id, item: item.id, large: true)
+            shot.play = nil
+            shot.inAlbum = AlbumFile(album: album.id, item: item)
         }
+        return shot
+    }
+
+    /// Everything on the page.
+    private var shots: [Shot] {
+        guard let album = page.value?.album else { return [] }
+        return items.compactMap { shot(of: $0, in: album) }
     }
 
     private func leave(for file: Item) {
@@ -435,7 +528,7 @@ struct PhotoAlbumView: View {
     }
 
     /// What a smart album goes by, in the web's words for each rule: "words: beach", "kind: image".
-    nonisolated static func rules(_ smart: [String: String]) -> [String] {
+    nonisolated static func rules(_ smart: [String: String], people: [Int: String] = [:]) -> [String] {
         // The app reads the NAS's names its own way ("date_from" arrives as "dateFrom"): both are known here
         let labels: [(keys: [String], label: String)] = [
             (["q"], "words"), (["kind"], "kind"), (["category"], "category"), (["tag"], "tag"), (["folder"], "folder"),
@@ -446,9 +539,13 @@ struct PhotoAlbumView: View {
         for (keys, label) in labels {
             known.formUnion(keys)
             guard let key = keys.first(where: { smart[$0] != nil }), let value = smart[key] else { continue }
-            // A person is a number to the NAS, which says nothing to anyone
-            out.append("\(label): \(key == "person" ? "someone" : value)")
+            // A person is a number to the NAS, which says nothing to anyone, and "no category" a word of its own
+            let words = key == "person" ? AlbumRule(["person": value]).people.map { people[$0] ?? "someone" }
+                : value.split(separator: ",").map { $0 == AlbumRule.uncategorized ? "uncategorized" : String($0) }
+            out.append("\(label): \(key == "q" || key == "folder" ? value : words.joined(separator: ", "))")
         }
+        let order = AlbumRule(smart).order
+        if order != .newest { out.append("order: \(order.title.lowercased())") }
         for key in smart.keys.sorted() where !known.contains(key) {
             out.append("\(key): \(smart[key] ?? "")")
         }
@@ -490,6 +587,12 @@ struct PhotoAlbumView: View {
             }
             return now
         }
+        picks.keep(only: items.map(Self.key))
+    }
+
+    private func findNames() async {
+        guard let smart = page.value?.album.smart, !AlbumRule(smart).people.isEmpty, let all = try? await session.client?.people(hidden: true, everyone: true) else { return }
+        people = Dictionary(all.people.compactMap { one in one.name.map { (one.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The next lot, as the web's "Show more".
@@ -514,14 +617,48 @@ struct PhotoAlbumView: View {
         return out
     }
 
-    private func takeOut(_ item: Item) async {
-        if let failed = await session.attempt({ try await $0.removeFromAlbum(album.id, items: [item.id]) }) {
-            problem = failed
-        } else if var now = page.value {
-            now.items.removeAll { $0.id == item.id }
-            now.total = max(0, now.total - 1)
-            page = .here(now)
+    /// Something was done with files of the album, and the page shows it at once.
+    private func heard(_ news: ShotDeeds.News) {
+        let ids = news.ids
+        change { now in
+            if news.isGone(mode) {
+                let before = now.items.count
+                now.items.removeAll { ids.contains(Self.key($0)) }
+                now.total = max(0, now.total - (before - now.items.count))
+            }
+            for i in now.items.indices where ids.contains(Self.key(now.items[i])) {
+                if case .marked(let on) = news.what { now.items[i].sensitive = on }
+                if case .moved(let folder) = news.what { now.items[i].path = Shot.path(now.items[i].name, in: folder) }
+            }
         }
+        if news.what == .gone, let cover = page.value?.album.cover, ids.contains("n\(cover)") {
+            // The NAS would keep a picture on the album's front that's in the Trash now
+            change { $0.album.cover = nil }
+            Task { try? await session.client?.setCover(of: album.id, to: nil) }
+        }
+        switch news.what {
+        case .cover(let item): change { $0.album.cover = item }
+        case .partly, .unsure: Task { await load() }
+        default:
+            if news.what == .marked(true) { shown.subtract(ids) }
+            // A smart album may not find them any more, or find others
+            if now.smart { Task { await load() } }
+        }
+    }
+
+    /// The same from the viewer, which closes with the picture that was open in it.
+    private func heardInViewer(_ news: ShotDeeds.News) {
+        if news.isGone(mode) {
+            viewing = nil
+            deeds.said = news.said
+        }
+        heard(news)
+    }
+
+    private func change(_ change: (inout AlbumPage) -> Void) {
+        guard var now = page.value else { return }
+        change(&now)
+        withAnimation(.easeOut(duration: 0.2)) { page = .here(now) }
     }
 
     private func rename() async {
@@ -546,15 +683,10 @@ struct PhotoAlbumView: View {
     /// Tells the NAS a picture is sensitive, or isn't, and has the album show it that way at once.
     /// Gives back what went wrong, if anything did.
     private func mark(_ shot: Shot, sensitive on: Bool) async -> String? {
-        guard case .nas(let id) = shot.home else { return nil }
-        if let failed = await session.attempt({ try await $0.markSensitive(item: id, on: on) }) { return failed }
+        if let failed = await session.attempt({ try await $0.mark(shot, sensitive: on) }) { return failed }
         // Hidden means gone, from in front of whoever just marked it too
         if mode.leavesOut(on) { viewing = nil }
-        if on { shown.remove(shot.id) }
-        if var now = page.value, let i = now.items.firstIndex(where: { $0.id == id }) {
-            now.items[i].sensitive = on
-            page = .here(now)
-        }
+        heard(ShotDeeds.News(what: .marked(on), ids: [shot.id]))
         return nil
     }
 }

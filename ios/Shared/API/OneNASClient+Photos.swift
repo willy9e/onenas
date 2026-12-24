@@ -157,11 +157,30 @@ struct PictureHits: Codable, Sendable {
     var items: [Item]
 }
 
+/// How far the NAS is with searching its own pictures by what's in them. Its owner turns that on, and
+/// the NAS first fetches what it needs for it.
+struct PictureSearchState: Decodable, Sendable, Equatable {
+    var on: Bool
+    var ready: Bool
+    var downloading: Bool
+    var percent: Int?
+    var error: String?
+    /// Pictures it hasn't looked at yet.
+    var left: Int?
+    /// How much there is to fetch.
+    var bytes: Int64?
+
+    /// Pictures can be searched by what's in them, as far as it has got.
+    var works: Bool { on && ready }
+}
+
 /// The part of a file's own page that Photos reads: whether it's marked sensitive, and what the
 /// camera wrote into it.
 struct PhotoFacts: Decodable, Sendable {
     var sensitive: Bool?
     var meta: [String: PrefValue]?
+    /// A Live Photo on the NAS: the number of the short video of the same name beside it.
+    var liveId: Int?
 
     /// The first of these the picture has, as the web's file panel looks them up.
     private func first(_ keys: String...) -> String {
@@ -231,6 +250,11 @@ extension OneNASClient {
     func pictureSearch(_ text: String, kind: String, limit: Int = 200) async throws -> PictureHits {
         try await get("/api/pictures/search", Self.asking(["q": text, "limit": String(limit)], kind: kind))
     }
+
+    func pictureSearchState() async throws -> PictureSearchState { try await get("/api/pictures") }
+
+    /// Turns that search on. The NAS answers at once and fetches what it needs for it afterwards.
+    func turnOnPictureSearch() async throws { try await act("/api/pictures/setup") }
 
     private static func asking(_ params: [String: String], kind: String) -> [String: String] {
         var out = params

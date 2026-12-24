@@ -4,6 +4,7 @@ import SwiftUI
 /// would lie on one another is one pin with a count on it, and a tap on a pin shows what's there.
 struct MapView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router: Router?
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.colorScheme) private var scheme
     /// A file to begin at: the way here from its own page.
@@ -21,8 +22,6 @@ struct MapView: View {
     @State private var pushed: Item?
     /// All that's at one place, on a page of its own.
     @State private var opened: [MapPin]?
-    // Kept on this iPhone under the web's names for them, as Photos keeps its own. Until one is chosen
-    // here, the account's choice on the NAS stands.
     @AccountOption("map.show") private var usualShow: Show
     @AccountOption("map.layer") private var look: MapLook
     @AccountOption("map.cluster") private var together: Bool
@@ -95,9 +94,9 @@ struct MapView: View {
                 ToolbarItem(placement: .topBarTrailing) { options }
             }
         }
-        .modifier(PlaceViewer(gallery: gallery, viewing: $viewing, mode: mode, onMark: marked, onFile: { pushed = $0 }))
+        .modifier(PlaceViewer(gallery: gallery, viewing: $viewing, mode: mode, tell: heard, onFile: { pushed = $0 }))
         .opens($pushed) { Route.item($0) }
-        .opens($opened) { pins in Pushed { PlaceView(pins: pins, onMark: marked) } }
+        .opens($opened) { pins in Pushed { PlaceView(pins: pins, tell: heard) } }
         .task { await load() }
         .onChange(of: show) {
             picked = []
@@ -123,6 +122,10 @@ struct MapView: View {
                 ForEach(MapLook.allCases.filter { $0 != .dark || $0 == look || scheme == .light }) { Text($0.title).tag($0) }
             }
             Toggle("Group nearby pins", isOn: $together)
+            // An older NAS has no such page to change
+            if config?.ui != nil {
+                Section { Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("map")) } }
+            }
         } label: {
             Label("View", systemImage: "ellipsis.circle")
         }
@@ -253,19 +256,32 @@ struct MapView: View {
         return Places(all + missing, trouble: points.immichError)
     }
 
-    /// Somebody marked a picture as sensitive, or as not: the map shows it that way at once.
-    private func marked(_ id: String, _ on: Bool) {
-        func now(_ pins: [MapPin]) -> [MapPin] {
-            pins.compactMap { pin in
-                guard pin.id == id else { return pin }
-                if mode.leavesOut(on) { return nil }
-                var pin = pin
-                pin.sensitive = on
-                return pin
-            }
+    /// Something was done with what's at a place, and the map shows it at once.
+    private func heard(_ news: ShotDeeds.News) {
+        switch news.what {
+        // Which of them went isn't known
+        case .partly, .unsure: Task { await load() }
+        // Nothing a map shows: it needn't be made again
+        case .changed, .cover: break
+        case .gone, .marked, .moved:
+            if let before = places.value { places = .here(Places(before.all.after(news, mode), trouble: before.trouble)) }
+            picked = picked.after(news, mode)
         }
-        if let before = places.value { places = .here(Places(now(before.all), trouble: before.trouble)) }
-        picked = now(picked)
+    }
+}
+
+extension [MapPin] {
+    /// What they are once something was done with some of them.
+    func after(_ news: ShotDeeds.News, _ mode: SensitiveMode) -> [MapPin] {
+        let gone = news.isGone(mode)
+        return compactMap { pin in
+            guard news.ids.contains(pin.id) else { return pin }
+            if gone { return nil }
+            var pin = pin
+            if case .marked(let on) = news.what { pin.sensitive = on }
+            if case .moved(let folder) = news.what { pin.folder = folder }
+            return pin
+        }
     }
 }
 
@@ -339,11 +355,10 @@ final class PlaceGallery {
 
     func fill(with pins: [MapPin], from client: OneNASClient) {
         asked = []
-        shots = pins.compactMap { Self.shot($0, from: client) }
+        shots = pins.filter(\.isPicture).compactMap { Self.shot($0, from: client) }
     }
 
     static func shot(_ pin: MapPin, from client: OneNASClient) -> Shot? {
-        guard pin.isPicture else { return nil }
         var shot: Shot
         switch pin.home {
         case .immich(let id): shot = client.shot(Photo(id: id, place: pin.place))
@@ -373,10 +388,14 @@ final class PlaceGallery {
         shots[i] = now
     }
 
-    func mark(_ id: String, _ on: Bool, gone: Bool) {
-        shown.remove(id)
-        guard let i = shots.firstIndex(where: { $0.id == id }) else { return }
-        if gone { shots.remove(at: i) } else { shots[i].sensitive = on }
+    /// Something was done with some of them.
+    func hear(_ news: ShotDeeds.News, _ mode: SensitiveMode) {
+        if case .marked(let on) = news.what {
+            shown.subtract(news.ids)
+            shots.change(news.ids) { $0.sensitive = on }
+        }
+        if case .moved(let folder) = news.what { shots.change(news.ids) { $0.move(to: folder) } }
+        if news.isGone(mode) { shots.removeAll { news.ids.contains($0.id) } }
     }
 }
 
@@ -386,11 +405,14 @@ private struct PlaceViewer: ViewModifier {
     @Bindable var gallery: PlaceGallery
     @Binding var viewing: PlaceGallery.Viewing?
     var mode: SensitiveMode
-    var onMark: (String, Bool) -> Void
+    /// The page behind keeps up with what's done with a picture here.
+    var tell: ShotDeeds.Teller
     var onFile: (Item) -> Void
+    /// What was done with the picture the viewer closed with.
+    @State private var said: Said?
 
     func body(content: Content) -> some View {
-        content.fullScreenCover(item: $viewing) { v in
+        content.said($said).fullScreenCover(item: $viewing) { v in
             PhotoViewer(shots: gallery.shots, start: v.id, mode: mode, shown: $gallery.shown,
                         showsLive: session.config?.showsLivePhotos ?? true,
                         onArrive: { shot in
@@ -401,23 +423,24 @@ private struct PlaceViewer: ViewModifier {
                         onFile: { file in
                             viewing = nil
                             onFile(file)
-                        })
+                        },
+                        onNews: heard)
         }
     }
 
     private func mark(_ shot: Shot, _ on: Bool) async -> String? {
-        let failed = await session.attempt { client in
-            switch shot.home {
-            case .immich(let id): try await client.markSensitive(asset: id, on: on)
-            case .nas(let id): try await client.markSensitive(item: id, on: on)
-            }
-        }
-        if let failed { return failed }
-        let gone = mode.leavesOut(on)
-        if gone { viewing = nil }
-        gallery.mark(shot.id, on, gone: gone)
-        onMark(shot.id, on)
+        if let failed = await session.attempt({ try await $0.mark(shot, sensitive: on) }) { return failed }
+        heard(ShotDeeds.News(what: .marked(on), ids: [shot.id]))
         return nil
+    }
+
+    private func heard(_ news: ShotDeeds.News) {
+        if news.isGone(mode) {
+            viewing = nil
+            said = news.said
+        }
+        gallery.hear(news, mode)
+        tell(news)
     }
 }
 
@@ -428,13 +451,17 @@ private struct PlaceTile: View {
     @Bindable var gallery: PlaceGallery
     var mode: SensitiveMode
     var corner: CGFloat = 6
+    /// Takes a tap while tiles are being picked.
+    var onPick: (() -> Void)?
     var onView: (MapPin) -> Void
     var onFile: (Item) -> Void
 
     var body: some View {
         let veiled = pin.isPicture && mode.veils(pin.sensitive, tapped: gallery.shown.contains(pin.id))
         Button {
-            if veiled {
+            if let onPick {
+                onPick()
+            } else if veiled {
                 withAnimation(.easeOut(duration: 0.2)) { _ = gallery.shown.insert(pin.id) }
             } else if pin.isPicture {
                 onView(pin)
@@ -442,13 +469,13 @@ private struct PlaceTile: View {
                 onFile(file)
             }
         } label: {
-            PhotoTile(url: url, video: pin.kind == "video", veiled: veiled,
+            PhotoTile(url: url, video: pin.kind == "video", veiled: veiled, tapShows: onPick == nil,
                       icon: pin.isPicture ? nil : Kind.icon(pin.kind, type: (pin.name as NSString).pathExtension.lowercased()), corner: corner,
                       oneAtATime: !pin.isPicture)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(veiled ? "Sensitive, blurred" : PlaceWords.spoken([pin]))
-        .accessibilityHint(veiled ? "Shows it" : "")
+        .accessibilityHint(veiled && onPick == nil ? "Shows it" : "")
     }
 
     private var url: URL? {
@@ -574,26 +601,20 @@ private struct PlaceCard: View {
 struct PlaceView: View {
     @Environment(Session.self) private var session
     var pins: [MapPin]
-    /// The map behind keeps up with what's marked here.
-    var onMark: (String, Bool) -> Void
+    /// The map behind keeps up with what's done here.
+    var tell: ShotDeeds.Teller
     @State private var gallery = PlaceGallery()
     @State private var viewing: PlaceGallery.Viewing?
     @State private var pushed: Item?
-    /// What was marked on this page, and how.
-    @State private var changed: [String: Bool] = [:]
+    /// The pins as they are since something was done with some of them here.
+    @State private var changed: [MapPin]?
+    @State private var picks = Picks()
+    @State private var deeds = ShotDeeds()
     @State private var width: CGFloat = 0
     @AppStorage(PhotoTile.Size.key) private var tileChoice = 0
 
     private var mode: SensitiveMode { session.config?.sensitiveMode ?? .blur }
-
-    private var all: [MapPin] {
-        guard !changed.isEmpty || mode == .hide else { return pins }
-        return pins.compactMap { pin in
-            var pin = pin
-            pin.sensitive = changed[pin.id] ?? pin.sensitive
-            return mode.leavesOut(pin.sensitive) ? nil : pin
-        }
-    }
+    private var all: [MapPin] { (changed ?? pins).filter { !mode.leavesOut($0.sensitive) } }
 
     var body: some View {
         let pins = all
@@ -601,9 +622,7 @@ struct PlaceView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(PlaceWords.count(pins)).font(.footnote).foregroundStyle(Theme.muted)
                 LazyVGrid(columns: PhotoTile.columns(.nearest(tileChoice), in: width), spacing: PhotoTile.gap) {
-                    ForEach(pins) { pin in
-                        PlaceTile(pin: pin, gallery: gallery, mode: mode, onView: view, onFile: { pushed = $0 })
-                    }
+                    ForEach(pins) { tile($0) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -614,15 +633,45 @@ struct PlaceView: View {
             .frame(maxWidth: 1180)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle(PlaceWords.title(pins))
+        .shotDesk(deeds, $picks, of: picks.on ? pins.compactMap(shot) : [], heard)
+        .navigationTitle(picks.on ? picks.title(pins.allSatisfy(\.isPicture) ? "photos" : "files") : PlaceWords.title(pins))
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(PlaceViewer(gallery: gallery, viewing: $viewing, mode: mode,
-                              onMark: { id, on in
-                                  changed[id] = on
-                                  onMark(id, on)
-                              },
-                              onFile: { pushed = $0 }))
+        .toolbar {
+            if picks.on {
+                PicksTools(picks: $picks, all: pins.map(\.id))
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Select") { picks.start() }.disabled(pins.isEmpty).accessibilityIdentifier("placeSelect")
+                }
+            }
+        }
+        .modifier(PlaceViewer(gallery: gallery, viewing: $viewing, mode: mode, tell: heard, onFile: { pushed = $0 }))
         .opens($pushed) { Route.item($0) }
+    }
+
+    private func tile(_ pin: MapPin) -> some View {
+        let shot = shot(pin), veiled = pin.isPicture && mode.veils(pin.sensitive, tapped: gallery.shown.contains(pin.id))
+        return PlaceTile(pin: pin, gallery: gallery, mode: mode, onPick: picks.on ? { picks.tap(pin.id) } : nil, onView: view, onFile: { pushed = $0 })
+            .pickable(picks, pin.id, away: shot.map { ShotDeeds.isAway($0, on: session.client) } ?? false)
+            .heldForMenu(shot, veiled: veiled, $picks, deeds, session, open: { pushed = $0 }, tell: heard)
+    }
+
+    private func shot(_ pin: MapPin) -> Shot? { session.client.flatMap { PlaceGallery.shot(pin, from: $0) } }
+
+    private func heard(_ news: ShotDeeds.News) {
+        withAnimation(.easeOut(duration: 0.2)) { changed = (changed ?? pins).after(news, mode) }
+        if case .marked = news.what { gallery.shown.subtract(news.ids) }
+        tell(news)
+        if news.what == .partly || news.what == .unsure { Task { await look() } }
+    }
+
+    /// Some of them went, and which isn't known: the NAS says what still has a place.
+    private func look() async {
+        var there: MapPoints?
+        _ = await session.attempt { there = try await $0.mapPoints() }
+        guard let there else { return }
+        let ids = Set(there.immich.map { MapPin(home: .immich($0.id), lat: 0, lon: 0).id } + there.files.map { MapPin(home: .file($0.id), lat: 0, lon: 0).id })
+        changed = (changed ?? pins).filter { ids.contains($0.id) }
     }
 
     private func view(_ pin: MapPin) {

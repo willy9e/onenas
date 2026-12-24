@@ -161,6 +161,13 @@ struct PhotosView: View {
     @State private var viewing: Viewing?
     /// The timeline was to be read again while a picture was open: it is once that's closed.
     @State private var owed = false
+    /// Something was done with pictures here, and what became of them isn't known: when the timeline is
+    /// next read, none of it is kept.
+    @State private var stale = false
+    @State private var picks = Picks()
+    @State private var deeds = ShotDeeds()
+    /// How often the page was pulled down to refresh.
+    @State private var pulls = 0
     /// What's picked at the top of the page: "photos", "videos", or "" for both. Nil until something is.
     @State private var picked: String?
     /// Sensitive pictures that were tapped to show. They stay shown until the page is refreshed.
@@ -247,6 +254,7 @@ struct PhotosView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 head
+                if nas, config?.me.owner == true { PictureSearchNote(pulls: pulls) }
                 if let found { results(found) } else { timeline }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -268,12 +276,20 @@ struct PhotosView: View {
             if wantsMore { Task { await more() } }
         }
         .background(Theme.bg.ignoresSafeArea())
-        .navigationTitle("Photos")
+        .shotDesk(deeds, $picks, of: onPage, heard)
+        .navigationTitle(picks.on ? picks.title(kind == "videos" ? "videos" : "photos") : "Photos")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { options }
+            if picks.on {
+                PicksTools(picks: $picks, all: onPage.map(\.id))
+            } else {
+                ToolbarItem(placement: .topBarTrailing) { options }
+            }
         }
         .modifier(PhotoSearchBox(on: canSearch, text: $text, prompt: nas ? "Dog on the beach, red car at night…" : "Beach, birthday, a person's name…"))
-        .onSubmit(of: .search) { Task { await search() } }
+        .onSubmit(of: .search) {
+            picks.stop()
+            Task { await search() }
+        }
         .onChange(of: text) { _, now in if now.isEmpty { endSearch() } }
         .onChange(of: feed) {
             // What this account hides from now on goes at once, not when the NAS has answered
@@ -299,7 +315,8 @@ struct PhotosView: View {
             PhotoViewer(shots: v.searching ? found ?? [] : shots, start: v.id, mode: mode, shown: $shown, showsLive: showsLive,
                         onNearEnd: { if !v.searching { Task { await more() } } },
                         onMark: session.canEdit ? { await mark($0, sensitive: $1) } : nil,
-                        onFile: { leave(for: $0) })
+                        onFile: { leave(for: $0) },
+                        onNews: heardInViewer)
         }
         .opens($pushed) { Route.item($0) }
     }
@@ -309,6 +326,10 @@ struct PhotosView: View {
     /// The page's choices, as the web's options for Photos: the account's, but for the tiles' size.
     private var options: some View {
         Menu {
+            Section {
+                Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                    .disabled(onPage.isEmpty)
+            }
             Picker("Group by", selection: $grouping) {
                 ForEach(Grouping.allCases) { Text($0.title).tag($0) }
             }
@@ -357,6 +378,7 @@ struct PhotosView: View {
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: together ? 520 : 440)          // as wide as the photos on a phone held upright
+            .disabled(picks.on)
             .accessibilityIdentifier("photoKind")
             if nas, !canSearch {
                 Text("Photos and videos in the NAS's folders").font(.footnote).foregroundStyle(Theme.muted)
@@ -372,7 +394,7 @@ struct PhotosView: View {
                     Section {
                         ForEach(group.shots) { cell($0) }
                     } header: {
-                        heading(group.title)
+                        heading(group)
                     }
                 }
             }
@@ -428,37 +450,63 @@ struct PhotosView: View {
     }
 
     /// A day, month or year over its pictures. It stays at the top while they scroll under it, so
-    /// it's as wide as the grid and the page's own color.
-    private func heading(_ title: String) -> some View {
-        Text(title)
+    /// it's as wide as the grid and the page's own color. While pictures are being picked it picks all
+    /// of its own at once.
+    @ViewBuilder private func heading(_ group: ShotGroup) -> some View {
+        let words = Text(group.title)
             .font(.headline)
             .foregroundStyle(Theme.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 14)
             .padding(.bottom, 7)
-            .background(Theme.bg)
-            .accessibilityAddTraits(.isHeader)
+        if picks.on {
+            let all = group.shots.map(\.id), mark = picks.mark(all)
+            Button { picks.tap(all) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    words
+                    PickMark(picked: mark).padding(.trailing, 6)
+                }
+                .background(Theme.bg)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(group.title)
+            .accessibilityValue(mark == .some ? "Some selected" : "")
+            .accessibilityHint("Selects everything under it")
+            .accessibilityAddTraits(mark == .yes ? [.isHeader, .isSelected] : .isHeader)
+        } else {
+            words
+                .background(Theme.bg)
+                .accessibilityAddTraits(.isHeader)
+        }
     }
 
     private func cell(_ shot: Shot, searching: Bool = false) -> some View {
-        let veiled = isVeiled(shot)
+        let veiled = isVeiled(shot), lives = shot.live != nil && showsLive
         return Button {
-            if veiled {
+            if picks.on {
+                picks.tap(shot.id)
+            } else if veiled {
                 // As on the web: the first tap shows a blurred picture, the next one opens it
                 withAnimation(.easeOut(duration: 0.2)) { _ = shown.insert(shot.id) }
             } else {
                 viewing = Viewing(id: shot.id, searching: searching)
             }
         } label: {
-            PhotoTile(url: shot.thumb, video: shot.isVideo, length: shot.length, live: shot.live != nil && showsLive, veiled: veiled)
+            // The mark that it's picked goes where the one for a Live Photo is
+            PhotoTile(url: shot.thumb, video: shot.isVideo, length: shot.length, live: lives && !picks.on, veiled: veiled, tapShows: !picks.on)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(PhotoTile.spoken(video: shot.isVideo, length: shot.length, live: shot.live != nil && showsLive, veiled: veiled,
-                                             shot.taken?.asMoment))
-        .accessibilityHint(veiled ? "Shows it" : "")
+        .pickable(picks, shot.id, away: ShotDeeds.isAway(shot, on: session.client))
+        .accessibilityLabel(PhotoTile.spoken(video: shot.isVideo, length: shot.length, live: lives, veiled: veiled, shot.taken?.asMoment))
+        .accessibilityHint(veiled && !picks.on ? "Shows it" : "")
+        .heldForMenu(shot, veiled: veiled, $picks, deeds, session, open: { pushed = $0 }, tell: heard)
     }
 
     private func isVeiled(_ shot: Shot) -> Bool { mode.veils(shot.sensitive, tapped: shown.contains(shot.id)) }
+
+    /// What can be picked: all that's loaded of the timeline, or what a search found.
+    private var onPage: [Shot] { found ?? shots }
 
     /// What the page says when there's nothing to show, in the web's words for each case.
     @ViewBuilder private var nothing: some View {
@@ -554,12 +602,13 @@ struct PhotosView: View {
         // Pictures aren't moved about under the one that's open
         guard viewing == nil else { return owed = true }
         owed = false
-        let mine = round
+        let mine = round, over = over || stale
         await session.load(.constant(.here(()))) { c in
             let got = try await c.shots(feed)
             try Task.checkCancellation()
             guard mine == round else { return }
             guard viewing == nil else { return owed = true }
+            if over { stale = false }
             let rest = over || got.next == nil ? [] : Self.rest(of: shots, under: got.shots)
             var had = Set<String>()
             let all = Self.fresh(got.shots + rest, seen: &had, mode: mode)
@@ -580,6 +629,7 @@ struct PhotosView: View {
             shots = all
             seen = had
             groups = Self.grouped(all, by: grouping)
+            if found == nil { picks.keep(only: all.lazy.map(\.id)) }
         }
     }
 
@@ -597,6 +647,8 @@ struct PhotosView: View {
     private func reload() {
         round += 1
         viewing = nil           // the picture that's open goes with the rest
+        picks.stop()
+        stale = false
         problem = nil
         shots = []
         groups = []
@@ -612,10 +664,12 @@ struct PhotosView: View {
     /// options again along with its pictures. One changed on the web, or by the owner, counts from here.
     private func refresh() async {
         shown = []
+        pulls += 1
         // Each asked on its own, so neither is called off with the pull if the page, which has
         // just changed, is drawn again before they answer
         Task { await session.refreshConfig() }
-        await Task { if found != nil { await search() } else { await renew(over: true) } }.value
+        // While pictures are being picked, those further down stay: they may be among them
+        await Task { if found != nil { await search() } else { await renew(over: !picks.on) } }.value
     }
 
     private func search() async {
@@ -648,6 +702,7 @@ struct PhotosView: View {
             guard mine == searchRound else { return }
             var had = Set<String>()
             found = Self.fresh(hits, seen: &had, mode: mode)
+            picks.keep(only: had)
             searchNote = note
         } catch APIError.notSignedIn {
             session.ended(for: c)
@@ -667,32 +722,72 @@ struct PhotosView: View {
         searchRound += 1
         searching = false
         searchNote = nil
+        // What's picked in the timeline stays when a word is only typed and taken back
+        if found != nil { picks.stop() }
         found = nil
     }
+
+    // ---------------------------------------------------------------- what's done with pictures
 
     /// Tells the NAS a picture is sensitive, or isn't, and has the page show it that way at once.
     /// Gives back what went wrong, if anything did.
     private func mark(_ shot: Shot, sensitive on: Bool) async -> String? {
-        let failed = await session.attempt { c in
-            switch shot.home {
-            case .immich(let id): try await c.markSensitive(asset: id, on: on)
-            case .nas(let id): try await c.markSensitive(item: id, on: on)
-            }
-        }
-        if let failed { return failed }
-        if mode.leavesOut(on) {
-            // Hidden means gone: from the timeline, and from in front of whoever just marked it
-            viewing = nil
-            shots.removeAll { $0.id == shot.id }
-            found?.removeAll { $0.id == shot.id }
-        } else {
-            if on { shown.remove(shot.id) }
-            if let i = shots.firstIndex(where: { $0.id == shot.id }) { shots[i].sensitive = on }
-            if let i = found?.firstIndex(where: { $0.id == shot.id }) { found?[i].sensitive = on }
-        }
-        groups = Self.grouped(shots, by: grouping)
+        if let failed = await session.attempt({ try await $0.mark(shot, sensitive: on) }) { return failed }
+        // Hidden means gone: from the timeline, and from in front of whoever just marked it
+        if mode.leavesOut(on) { viewing = nil }
+        heard(ShotDeeds.News(what: .marked(on), ids: [shot.id]))
         return nil
     }
+
+    /// Something was done with pictures, and the page shows it at once.
+    private func heard(_ news: ShotDeeds.News) {
+        if news.isGone(mode) { return drop(news.ids) }
+        switch news.what {
+        case .marked(let on):
+            if on { shown.subtract(news.ids) }
+            change(news.ids) { $0.sensitive = on }
+        case .moved(let folder): change(news.ids) { $0.move(to: folder) }
+        case .partly, .unsure:
+            stale = true
+            Task {
+                await renew()
+                // Not for a NAS that's gone quiet, nor under a picture that's open: there'd be nothing in its place
+                if found != nil, viewing == nil, !session.away { await search() }
+            }
+        case .gone, .changed, .cover: break
+        }
+    }
+
+    /// The same from the viewer. It closes with the picture that was open in it, and what was done with
+    /// that is then said here.
+    private func heardInViewer(_ news: ShotDeeds.News) {
+        if news.isGone(mode) {
+            viewing = nil
+            deeds.said = news.said
+        }
+        heard(news)
+    }
+
+    private func change(_ ids: Set<String>, _ change: (inout Shot) -> Void) {
+        shots.change(ids, change)
+        found?.change(ids, change)
+        groups = Self.grouped(shots, by: grouping)
+    }
+
+    private func drop(_ ids: Set<String>) {
+        let before = shots.count
+        withAnimation(.easeOut(duration: 0.2)) {
+            shots.removeAll { ids.contains($0.id) }
+            found?.removeAll { ids.contains($0.id) }
+            groups = Self.grouped(shots, by: grouping)
+        }
+        next = next.map { Self.next($0, without: before - shots.count) }
+    }
+
+    /// The page to ask for next, once so many of those that came are gone: as many have moved up onto the
+    /// pages before it, which the NAS sends 120 at a time, and would never be seen. What's here already
+    /// isn't put in twice.
+    nonisolated static func next(_ page: Int, without gone: Int) -> Int { max(1, page - (gone + 119) / 120) }
 
     /// From the viewer to a file's own page: the viewer closes, and the page is there under it.
     private func leave(for file: Item) {
@@ -711,6 +806,8 @@ private struct PhotoSearchBox: ViewModifier {
     func body(content: Content) -> some View {
         if on {
             content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+                // What a search found can be picked too: the way to that is in the bar over the box
+                .searchPresentationToolbarBehavior(.avoidHidingContent)
         } else {
             content
         }
@@ -733,8 +830,10 @@ private struct BackToTimeline: View {
 /// One photo at a time, swiping between them. Always on black, as the web's own viewer is,
 /// whichever of dark and light the app is in.
 struct PhotoViewer: View {
+    @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var vertical
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var shots: [Shot]
     var start: String
     /// What this account wants done with sensitive pictures.
@@ -750,6 +849,12 @@ struct PhotoViewer: View {
     var onMark: ((Shot, Bool) async -> String?)?
     /// Leaves for a file's own page.
     var onFile: ((Item) -> Void)?
+    /// The album these are in, which has things of its own to do with them.
+    var album: AlbumPage.Info?
+    /// Told what became of a picture that something was done with here. Without it nothing can be.
+    var onNews: ShotDeeds.Teller?
+    @State private var deeds = ShotDeeds()
+    @State private var live = LivePlayer()
     @State private var at: String?
     /// The picture last come to rest on: the one to stay with when the screen changes size.
     @State private var settled: String?
@@ -764,6 +869,8 @@ struct PhotoViewer: View {
     private var shot: Shot? { shots.first { $0.id == at } }
 
     private func isVeiled(_ shot: Shot) -> Bool { mode.veils(shot.sensitive, tapped: shown.contains(shot.id)) }
+    /// Where the clip of a Live Photo is, for an account that wants them to move.
+    private func liveClip(_ shot: Shot) -> URL? { showsLive && !isVeiled(shot) ? live.clip(of: shot, on: session.client) : nil }
 
     var body: some View {
         ZStack {
@@ -772,7 +879,8 @@ struct PhotoViewer: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(shots) { shot in
-                            ZoomablePhoto(shot: shot, veiled: isVeiled(shot),
+                            ZoomablePhoto(shot: shot, veiled: isVeiled(shot), live: live,
+                                          onHold: liveClip(shot) == nil ? nil : { held in if held { move(shot, aloud: true) } else { live.rest() } },
                                           onTap: { withAnimation { chrome.toggle() } },
                                           onPlay: { if let file = shot.inAlbum { clip = file } else { playing = shot.play } },
                                           onReveal: { withAnimation(.easeOut(duration: 0.2)) { _ = shown.insert(shot.id) } },
@@ -808,24 +916,26 @@ struct PhotoViewer: View {
         }
         .overlay(alignment: .top) {
             if chrome {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
-                    }
-                    .accessibilityLabel("Close")
-                    Spacer()
+                HStack(spacing: 8) {
+                    Button { dismiss() } label: { Self.mark("xmark") }
+                        .accessibilityLabel("Close")
+                        // Both ends as wide as each other, so the day stands in the middle
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if let d = shot?.taken {
                         VStack(spacing: 0) {
                             Text(d.asDay).font(.subheadline.weight(.semibold))
                             Text(d.asTime).font(.caption)
                         }
+                        .multilineTextAlignment(.center)
                         .padding(.horizontal, 14).padding(.vertical, 6).background(.ultraThinMaterial, in: Capsule())
+                        .layoutPriority(1)
                     }
-                    Spacer()
-                    Button { details = true } label: {
-                        Image(systemName: "info").font(.headline).frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
+                    HStack(spacing: 8) {
+                        if let shot, onNews != nil { menu(shot) }
+                        Button { details = true } label: { Self.mark("info") }
+                            .accessibilityLabel("Details")
                     }
-                    .accessibilityLabel("Details")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal)
@@ -834,10 +944,17 @@ struct PhotoViewer: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if chrome, let shot, !isVeiled(shot) { foot(shot) }
+            VStack(spacing: 0) {
+                if chrome, let shot, !isVeiled(shot) { foot(shot) }
+                // The way to stop it stays when the rest is tapped away
+                if deeds.work.busy { OneByOneStrip(work: deeds.work).transition(.opacity) }
+            }
+            .animation(.easeOut(duration: 0.2), value: deeds.work.busy)
         }
         // The pictures are on black whatever the app's look, so what's drawn over them is the dark kind
         .environment(\.colorScheme, .dark)
+        .shotAsks(deeds, heard)
+        .problem($live.problem)
         .statusBarHidden(!chrome)
         .onAppear {
             if at == nil {
@@ -846,10 +963,13 @@ struct PhotoViewer: View {
             }
         }
         .onChange(of: at) {
+            if live.on != at { live.leave() }
             guard let at, let i = shots.firstIndex(where: { $0.id == at }) else { return }
             onArrive(shots[i])
             if i >= shots.count - 6 { onNearEnd() }
         }
+        .task(id: landing) { await land() }
+        .onDisappear { live.rest() }
         .sheet(isPresented: $details) {
             if let shot { PhotoDetails(shot: shot, mode: mode, onMark: onMark, onFile: onFile) }
         }
@@ -857,17 +977,77 @@ struct PhotoViewer: View {
         .fullScreenCover(item: $clip) { AlbumPlayer(file: $0) }
     }
 
+    /// One of the round marks over the picture.
+    private static func mark(_ icon: String) -> some View {
+        Image(systemName: icon).font(.headline).foregroundStyle(.white).frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
+    }
+
+    /// What can be done with the picture that's open.
+    private func menu(_ shot: Shot) -> some View {
+        Menu {
+            ShotMenu(shot: shot, deeds: deeds, session: session, album: album, open: onFile, askTrash: { deeds.trashing = shot.id }, tell: heard)
+        } label: {
+            Self.mark("ellipsis")
+        }
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("photoMore")
+        .asksToTrash(shot, deeds, session, heard)
+    }
+
+    private func heard(_ news: ShotDeeds.News) {
+        // With its picture gone the viewer closes, and it's said on the page behind it
+        if news.isGone(mode) { deeds.said = nil }
+        onNews?(news)
+    }
+
+    /// The picture the pages have come to rest on. It's looked at again when it's tapped to show, and when
+    /// it has only now become known that it's a Live Photo.
+    private struct Landing: Equatable {
+        var on: String?
+        var live: String?
+        var veiled: Bool
+    }
+
+    private var landing: Landing {
+        let shot = shots.first { $0.id == settled }
+        return Landing(on: shot?.id, live: shot?.live, veiled: shot.map(isVeiled) ?? true)
+    }
+
+    /// A Live Photo that's come to moves once, quietly, as on the web: but not for someone who wants less of
+    /// that, nor while the iPhone is saving its battery.
+    private func land() async {
+        guard showsLive, let shot = shots.first(where: { $0.id == settled }), !isVeiled(shot), let client = session.client else { return }
+        async let known: Void = live.learn(shot, from: client)
+        // Swiping on from picture to picture fetches no clips
+        try? await Task.sleep(for: .milliseconds(350))
+        await known
+        guard !Task.isCancelled, session.client === client, at == shot.id, live.on != shot.id, !reduceMotion,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled, let clip = liveClip(shot) else { return }
+        live.play(clip, in: shot, aloud: false, wanted: false, from: client)
+    }
+
+    /// Somebody asks for it to move.
+    private func move(_ shot: Shot, aloud: Bool) {
+        guard let client = session.client, let clip = liveClip(shot) else { return }
+        live.play(clip, in: shot, aloud: aloud, wanted: true, from: client)
+    }
+
     /// Under the picture, as the web's viewer has it: what's in it, in the NAS's words, and for a
     /// Live Photo the way to see it move.
     private func foot(_ shot: Shot) -> some View {
         VStack(spacing: 10) {
-            if let live = shot.live, showsLive {
-                Button { playing = .immich(id: live, name: shot.name) } label: {
+            if liveClip(shot) != nil {
+                Button { move(shot, aloud: true) } label: {
                     Label("Play Live", systemImage: "livephoto")
                         .font(.subheadline.weight(.semibold))
+                        .opacity(live.isWaiting ? 0 : 1)
+                        .overlay { if live.isWaiting { ProgressView().tint(.white) } }
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
                 }
+                .padding(.vertical, -5)
                 .accessibilityLabel("Play Live Photo")
             }
             if let caption = shot.caption, !caption.isEmpty {
@@ -919,7 +1099,7 @@ struct PhotoDetails: View {
     nonisolated static func facts(for shot: Shot, extra: PhotoFacts? = nil, people: [String] = []) -> [Fact] {
         func pick(_ own: String?, _ read: String?) -> String { own?.isEmpty == false ? own! : read ?? "" }
         var out: [Fact] = []
-        let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.live != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
+        let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.live != nil || extra?.liveId != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
         out.append(Fact(icon: "calendar", text: shot.taken?.asLongMoment ?? "Undated", detail: kind, strong: true))
         let place = pick(shot.place, extra?.place)
         if !place.isEmpty { out.append(Fact(icon: "mappin.and.ellipse", text: place)) }
@@ -1077,6 +1257,10 @@ struct PhotoDetails: View {
 struct ZoomablePhoto: View {
     var shot: Shot
     var veiled = false
+    /// What plays the clip of a Live Photo, in the picture's place.
+    var live: LivePlayer?
+    /// A finger is held on a Live Photo, or is lifted again. Nil for any other picture.
+    var onHold: ((Bool) -> Void)?
     var onTap: () -> Void
     var onPlay: () -> Void
     var onReveal: () -> Void = {}
@@ -1096,6 +1280,15 @@ struct ZoomablePhoto: View {
         }
         .blur(radius: veiled ? 40 : 0)
         .saturation(veiled ? 0.6 : 1)
+        .overlay {
+            if let live, live.on == shot.id, !veiled {
+                LiveClip(player: live.player)
+                    .opacity(live.isShowing ? 1 : 0)
+                    .animation(.easeOut(duration: 0.18), value: live.isShowing)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .scaleEffect(scale)
         .offset(offset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1130,7 +1323,15 @@ struct ZoomablePhoto: View {
                 if scale > 1 { reset() } else { scale = 2.5; base = 2.5 }
             }
         }
-        .onTapGesture { if veiled { onReveal() } else { onTap() } }
+        .onTapGesture {
+            if live?.isEndOfHold() == true { return }
+            if veiled { onReveal() } else { onTap() }
+        }
+        // A finger resting on a zoomed picture is there to move it about
+        .gesture(HoldGesture(on: onHold != nil && !veiled && scale <= 1.01) { held in
+            live?.finger(held)
+            onHold?(held)
+        })
         .onChange(of: scale > 1.01) { _, big in onZoom(big) }
         // A page made again after being scrolled away starts unzoomed, whatever it was before
         .onAppear { onZoom(scale > 1.01) }
@@ -1150,8 +1351,11 @@ struct ZoomablePhoto: View {
                 .accessibilityLabel("Play video")
             }
         }
-        .accessibilityLabel(veiled ? "Sensitive \(shot.isVideo ? "video" : "photo"), blurred" : shot.isVideo ? "Video" : "Photo")
+        .accessibilityLabel(veiled ? "Sensitive \(shot.isVideo ? "video" : "photo"), blurred" : shot.isVideo ? "Video" : onHold != nil ? "Live Photo" : "Photo")
         .accessibilityHint(veiled ? "Shows it" : "")
+        .accessibilityActions {
+            if let onHold, !veiled { Button("Play Live Photo") { onHold(true) } }
+        }
     }
 
     /// The picture's own shape, once any of it has arrived.

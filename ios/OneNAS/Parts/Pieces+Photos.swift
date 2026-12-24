@@ -144,6 +144,94 @@ struct PhotoTile: View {
     }
 }
 
+/// For the NAS's owner, over the pictures in its own folders: that they can be searched by what's in them,
+/// with the way to turn that on, and then how far the NAS is with it.
+struct PictureSearchNote: View {
+    @Environment(Session.self) private var session
+    /// How often the page it's on was pulled down to refresh.
+    var pulls = 0
+    /// "Not now", on this iPhone: the web keeps it in each browser.
+    @AppStorage("picno") private var notNow = false
+    @State private var state: PictureSearchState?
+    /// Goes up when it has been turned on, to ask how that goes.
+    @State private var round = 0
+    @State private var turningOn = false
+    @State private var problem: String?
+
+    /// Asked again once it's turned on, when the page is refreshed and when the NAS is back.
+    private struct Asking: Equatable {
+        var round: Int
+        var pulls: Int
+        var returns: Int
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 0)
+            if let state, let words = Self.words(for: state, notNow: notNow) {
+                SoftNote(icon: "sparkle.magnifyingglass") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let error = state.error, !state.works, !state.downloading { Text(error).foregroundStyle(Theme.warn) }
+                        Text(words)
+                        if state.downloading {
+                            ProgressView(value: min(1, Double(state.percent ?? 0) / 100)).tint(Theme.shared.accent)
+                        } else if !state.works {
+                            offer(state)
+                        }
+                    }
+                }
+                .padding(.top, 10)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("pictureSearchNote")
+            }
+        }
+        .problem($problem)
+        .task(id: Asking(round: round, pulls: pulls, returns: session.returns)) { await follow() }
+    }
+
+    /// The web's words for how it stands. Nil when there's nothing to say: it works and has seen every
+    /// picture, or it's off and the owner said "Not now".
+    nonisolated static func words(for state: PictureSearchState, notNow: Bool) -> String? {
+        if state.downloading { return "Downloading the part that recognizes pictures… \(state.percent ?? 0)%" }
+        if !state.works {
+            return notNow ? nil : "Search your photos by what's in them, like “dog on the beach”. It runs on the NAS; no photo leaves it."
+        }
+        guard let left = state.left, left > 0 else { return nil }
+        return "Learning what's in your photos: \(left.formatted()) to go. Search finds the ones done so far."
+    }
+
+    private func offer(_ state: PictureSearchState) -> some View {
+        Flow {
+            Button { Task { await turnOn() } } label: {
+                Text("Turn on\(Words.size(state.bytes).map { " (\($0) download)" } ?? "")")
+                    .overlay { if turningOn { ProgressView().controlSize(.small) } }
+            }
+            .disabled(turningOn)
+            .accessibilityIdentifier("pictureSearchOn")
+            Button("Not now") { withAnimation { notNow = true } }
+        }
+        .buttonStyle(.quiet)
+        .controlSize(.small)
+    }
+
+    private func turnOn() async {
+        turningOn = true
+        problem = await session.attempt { try await $0.turnOnPictureSearch() }
+        turningOn = false
+        round += 1
+    }
+
+    /// Asks how it stands, and again every few seconds while the NAS fetches what it needs. With that there
+    /// the search box comes, once the app has heard of it.
+    private func follow() async {
+        while let client = session.client, let now = try? await client.pictureSearchState(), !Task.isCancelled, session.client === client {
+            withAnimation(state == nil ? nil : .default) { state = now }
+            if now.works, session.config?.pictures != true { return await session.refreshConfig() }
+            guard now.downloading, (try? await Task.sleep(for: .milliseconds(2500))) != nil else { return }
+        }
+    }
+}
+
 extension PhotoTile {
     /// What's drawn on a tile, for VoiceOver to say: that it's blurred, what it is and how long a
     /// video runs. `rest` is what else there is to tell it by: when it was taken, or its name.

@@ -192,7 +192,8 @@ struct PersonView: View {
     /// The name somebody else has already: whether they're the same person is asked.
     @State private var taken: String?
     @State private var choosing = false
-    @State private var said: Said?
+    @State private var picks = Picks()
+    @State private var deeds = ShotDeeds()
     @State private var problem: String?
     @AppStorage(PhotoTile.Size.key) private var tileChoice = 0
 
@@ -230,11 +231,14 @@ struct PersonView: View {
             }
             .refreshable { await load() }
         }
-        .navigationTitle(called ?? "Someone")
+        .shotDesk(deeds, $picks, of: picks.on ? shots : [], heard)
+        .navigationTitle(picks.on ? picks.title("photos") : called ?? "Someone")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if session.canEdit, let person = page.value?.person {
-                ToolbarItem(placement: .topBarTrailing) { options(person) }
+            if picks.on {
+                PicksTools(picks: $picks, all: (page.value?.photos ?? []).map(Self.key))
+            } else if let page = page.value {
+                ToolbarItem(placement: .topBarTrailing) { options(page) }
             }
         }
         .alert(called == nil ? "Who is this?" : "Their name", isPresented: $naming) {
@@ -254,15 +258,16 @@ struct PersonView: View {
             PersonChooser(except: who, called: called) { other in Task { await merge(into: other) } }
         }
         .fullScreenCover(item: $viewing) { v in
-            PhotoViewer(shots: shots, start: v.id, mode: mode, shown: $shown, onNearEnd: { Task { await fetchMore() } },
+            PhotoViewer(shots: shots, start: v.id, mode: mode, shown: $shown, showsLive: session.config?.showsLivePhotos ?? true,
+                        onNearEnd: { Task { await fetchMore() } },
                         onMark: session.canEdit ? { await mark($0, $1) } : nil,
                         onFile: { file in
                             viewing = nil
                             pushed = file
-                        })
+                        },
+                        onNews: heardInViewer)
         }
         .opens($pushed) { Route.item($0) }
-        .said($said)
         .problem($problem)
         .task {
             // Back from a photo they're read again: it may have been moved or trashed. Not once more than
@@ -310,16 +315,21 @@ struct PersonView: View {
                     Button("Same person as…") { choosing = true }.buttonStyle(.quiet)
                 }
             }
+            .disabled(picks.on)
         }
         .padding(.bottom, 2)
     }
 
-    private func options(_ person: Person) -> some View {
-        Menu {
-            Button(person.isNamed ? "Change the name" : "Name them", systemImage: "pencil") { ask() }
-            Button("Same person as…", systemImage: "person.2") { choosing = true }
-            Button(person.hidden ? "Show on People" : "Hide from People", systemImage: person.hidden ? "eye" : "eye.slash") {
-                Task { await hide(!person.hidden) }
+    private func options(_ page: PersonPage) -> some View {
+        let person = page.person
+        return Menu {
+            Section { Button("Select", systemImage: "checkmark.circle") { picks.start() }.disabled(page.photos.isEmpty) }
+            if session.canEdit {
+                Button(person.isNamed ? "Change the name" : "Name them", systemImage: "pencil") { ask() }
+                Button("Same person as…", systemImage: "person.2") { choosing = true }
+                Button(person.hidden ? "Show on People" : "Hide from People", systemImage: person.hidden ? "eye" : "eye.slash") {
+                    Task { await hide(!person.hidden) }
+                }
             }
         } label: {
             Label("Actions", systemImage: "ellipsis.circle")
@@ -328,44 +338,46 @@ struct PersonView: View {
     }
 
     private func tile(_ photo: PersonPage.Picture, of person: Person) -> some View {
-        let key = "n\(photo.id)", veiled = mode.veils(sensitive.contains(photo.id), tapped: shown.contains(key))
+        let key = Self.key(photo), veiled = mode.veils(sensitive.contains(photo.id), tapped: shown.contains(key)), shot = shot(of: photo)
         return Button {
-            if veiled {
+            if picks.on {
+                picks.tap(key)
+            } else if veiled {
                 // As in Photos: the first tap shows a blurred picture, the next one opens it
                 withAnimation(.easeOut(duration: 0.2)) { _ = shown.insert(key) }
             } else {
                 viewing = Viewing(id: key)
             }
         } label: {
-            PhotoTile(url: session.client?.thumbURL(photo.id, changed: photo.mtime), video: photo.kind == "video", veiled: veiled)
+            PhotoTile(url: session.client?.thumbURL(photo.id, changed: photo.mtime), video: photo.kind == "video", veiled: veiled, tapShows: !picks.on)
         }
         .buttonStyle(.plain)
+        .pickable(picks, key, away: shot.map { ShotDeeds.isAway($0, on: session.client) } ?? false)
         .accessibilityLabel(veiled ? "Sensitive, blurred" : photo.name)
-        .accessibilityHint(veiled ? "Shows it" : "")
-        .contextMenu {
-            Button("Go to the file", systemImage: "doc") { pushed = Self.file(photo) }
+        .accessibilityHint(veiled && !picks.on ? "Shows it" : "")
+        .heldForMenu(shot, veiled: veiled, $picks, deeds, session, open: { pushed = $0 }, tell: heard) {
             if session.canEdit {
-                Button("Use as their picture", systemImage: "person.crop.circle") { Task { await setCover(photo) } }
-                Button(person.name.map { "Not \($0)" } ?? "Not this person", systemImage: "person.crop.circle.badge.xmark", role: .destructive) {
-                    Task { await takeOut(photo) }
+                Section {
+                    Button("Use as their picture", systemImage: "person.crop.circle") { Task { await setCover(photo) } }
+                    Button(person.name.map { "Not \($0)" } ?? "Not this person", systemImage: "person.crop.circle.badge.xmark", role: .destructive) {
+                        Task { await takeOut(photo) }
+                    }
+                    .tint(.red)
                 }
-                .tint(.red)
             }
         }
     }
 
-    private static func file(_ photo: PersonPage.Picture) -> Item {
-        Item(id: photo.id, path: photo.path, name: photo.name, kind: photo.kind, mtime: photo.mtime)
+    /// The name the viewer and the picking know a photo by.
+    nonisolated private static func key(_ photo: PersonPage.Picture) -> String { "n\(photo.id)" }
+
+    private func shot(of photo: PersonPage.Picture) -> Shot? {
+        guard var shot = session.client?.shot(Item(id: photo.id, path: photo.path, name: photo.name, kind: photo.kind, mtime: photo.mtime)) else { return nil }
+        shot.sensitive = sensitive.contains(photo.id)
+        return shot
     }
 
-    private var shots: [Shot] {
-        guard let client = session.client else { return [] }
-        return (page.value?.photos ?? []).map { photo in
-            var shot = client.shot(Self.file(photo))
-            shot.sensitive = sensitive.contains(photo.id)
-            return shot
-        }
-    }
+    private var shots: [Shot] { (page.value?.photos ?? []).compactMap(shot) }
 
     // ---------------------------------------------------------------- what's done
 
@@ -381,6 +393,7 @@ struct PersonView: View {
             self.sensitive = marked
             return got
         }
+        picks.keep(only: (page.value?.photos ?? []).map(Self.key))
     }
 
     private func fetchMore() async {
@@ -420,9 +433,9 @@ struct PersonView: View {
         if clash { return taken = name }
         if let merged {
             become(merged, cover: nil)
-            said = Said("Merged")
+            deeds.said = Said("Merged")
         } else {
-            said = Said(name.isEmpty ? "Name cleared" : "Named \(name)")
+            deeds.said = Said(name.isEmpty ? "Name cleared" : "Named \(name)")
         }
         await load()
     }
@@ -435,7 +448,7 @@ struct PersonView: View {
         }
         if let failed { return problem = failed }
         if !stays { become(other.id, cover: other.cover) }
-        said = Said("Merged")
+        deeds.said = Said("Merged")
         await load()
     }
 
@@ -447,7 +460,7 @@ struct PersonView: View {
     private func hide(_ on: Bool) async {
         let who = who
         if let failed = await session.attempt({ try await $0.hide(person: who, on) }) { return problem = failed }
-        said = Said(on ? "Hidden from People" : "On People again")
+        deeds.said = Said(on ? "Hidden from People" : "On People again")
         await load()
     }
 
@@ -455,12 +468,12 @@ struct PersonView: View {
         let who = who
         if let failed = await session.attempt({ try await $0.setCover(person: who, face: photo.face) }) { return problem = failed }
         cover = photo.face
-        said = Said("This is their picture on People now")
+        deeds.said = Said("This is their picture on People now")
     }
 
     private func takeOut(_ photo: PersonPage.Picture) async {
         if let failed = await session.attempt({ try await $0.takeOut(face: photo.face) }) { return problem = failed }
-        said = Said(called.map { "Taken out of \($0)'s photos" } ?? "Taken out of that person")
+        deeds.said = Said(called.map { "Taken out of \($0)'s photos" } ?? "Taken out of that person")
         guard var now = page.value else { return }
         now.photos.removeAll { $0.id == photo.id }
         now.total = max(0, now.total - 1)
@@ -470,19 +483,43 @@ struct PersonView: View {
     }
 
     private func mark(_ shot: Shot, _ on: Bool) async -> String? {
-        guard case .nas(let item) = shot.home else { return nil }
-        if let failed = await session.attempt({ try await $0.markSensitive(item: item, on: on) }) { return failed }
-        shown.remove(shot.id)
-        if on { sensitive.insert(item) } else { sensitive.remove(item) }
-        if mode.leavesOut(on) {
-            viewing = nil
-            if var now = page.value {
-                now.photos.removeAll { $0.id == item }
-                now.total = max(0, now.total - 1)
-                page = .here(now)
+        if let failed = await session.attempt({ try await $0.mark(shot, sensitive: on) }) { return failed }
+        if mode.leavesOut(on) { viewing = nil }
+        heard(ShotDeeds.News(what: .marked(on), ids: [shot.id]))
+        return nil
+    }
+
+    /// Something was done with photos of theirs, and the page shows it at once.
+    private func heard(_ news: ShotDeeds.News) {
+        // Which of them went isn't known
+        if news.what == .partly || news.what == .unsure {
+            Task { await load() }
+            return
+        }
+        guard var now = page.value else { return }
+        let these = now.photos.filter { news.ids.contains(Self.key($0)) }.map(\.id)
+        if case .marked(let on) = news.what {
+            shown.subtract(news.ids)
+            if on { sensitive.formUnion(these) } else { sensitive.subtract(these) }
+        }
+        if news.isGone(mode) {
+            now.photos.removeAll { these.contains($0.id) }
+            now.total = max(0, now.total - these.count)
+        } else if case .moved(let folder) = news.what {
+            for i in now.photos.indices where these.contains(now.photos[i].id) {
+                now.photos[i].path = Shot.path(now.photos[i].name, in: folder)
             }
         }
-        return nil
+        withAnimation(.easeOut(duration: 0.2)) { page = .here(now) }
+    }
+
+    /// The same from the viewer, which closes with the photo that was open in it.
+    private func heardInViewer(_ news: ShotDeeds.News) {
+        if news.isGone(mode) {
+            viewing = nil
+            deeds.said = news.said
+        }
+        heard(news)
     }
 }
 
