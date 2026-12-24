@@ -60,6 +60,8 @@ struct AddPhoneView: View {
         // The way back would be the end of a key nobody has yet: Done asks. While the NAS is making one
         // there's none either: the key, or word that there may be one, would come to a page that has gone
         .navigationBarBackButtonHidden(made != nil || working)
+        // The tab's own icon, tapped again, is a way back too: it would take the page and its key away
+        .toolbar(made != nil || working ? .hidden : .automatic, for: .tabBar)
         .toolbar {
             if let made {
                 ToolbarItem(placement: .confirmationAction) { done(made) }
