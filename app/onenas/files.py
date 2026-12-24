@@ -35,7 +35,7 @@ def _mv(src: str, dst: str) -> None:
     except OSError as e:
         if e.errno != errno.EXDEV:
             raise
-        shutil.move(src, dst)
+        organize._carry(src, dst)
 
 
 def _not_drive(c, rel: str) -> None:

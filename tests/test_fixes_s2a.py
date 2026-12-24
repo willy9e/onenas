@@ -1,5 +1,6 @@
 """Filing and organizing (organize.py): approving, rejecting and undoing when two things happen at
 once, when a copy to another drive stops half way, and when what moved was a folder."""
+import errno
 import os
 import shutil
 
@@ -9,6 +10,33 @@ from conftest import reset_db, client
 def _root():
     from onenas import config
     return config.DATA_ROOT
+
+
+def _fresh():
+    """A signed-in client on an empty database, with no S2a folder (nor one in the Trash or among the originals)."""
+    reset_db()
+    from onenas import config, db
+    db.init(); config.invalidate()
+    for base in ("", "_to_delete", "_originals"):
+        shutil.rmtree(os.path.join(_root(), base, "S2a"), ignore_errors=True)
+    return client()
+
+
+def _file(rel, body=b"x"):
+    """A file on the disk and in the index. Returns its id."""
+    from onenas import db
+    full = os.path.join(_root(), rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(body)
+    with db.connect() as c:
+        return c.execute("INSERT INTO items (path, name, ext, status, size) VALUES (%s, %s, %s, 'done', %s) RETURNING id",
+                         (rel, os.path.basename(rel), os.path.splitext(rel)[1], len(body))).fetchone()["id"]
+
+
+def _names(rel):
+    """Every file and folder under a folder, by its path from there."""
+    top = os.path.join(_root(), rel)
+    return sorted(os.path.relpath(os.path.join(d, n), top) for d, ds, fs in os.walk(top) for n in ds + fs)
 
 
 def _setup():
@@ -135,3 +163,97 @@ def test_a_page_read_before_a_rule_cant_send_files_where_the_rule_points():
     # and once more: what goes there already keeps its number, whoever asks
     assert cl.post(f"/api/suggestions/{d}/rule", json={"folder": "S2a/Taxes/Letters"}).json()["retargeted"] == 2
     assert {s["id"] for s in _waiting(cl).values()} == {a, b, d, new_e["id"]}
+
+
+# ---------------------------------------------------------------- a copy to another drive that stops half way
+def _other_drive(monkeypatch):
+    """S2a/Other is another drive: a rename into it or out of it is refused, as a disk refuses it."""
+    real, other = os.rename, os.path.realpath(os.path.join(_root(), "S2a/Other")) + os.sep
+
+    def rename(src, dst, **kw):
+        if len({os.path.realpath(os.fspath(p)).startswith(other) for p in (src, dst)}) == 2:
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), os.fspath(src))
+        return real(src, dst, **kw)
+    monkeypatch.setattr(os, "rename", rename)
+
+
+def _fills_up(monkeypatch):
+    """The disk a file is copied to fills up when half of it is there."""
+    def copyfile(src, dst, *, follow_symlinks=True):
+        data = open(src, "rb").read()
+        with open(dst, "wb") as f:
+            f.write(data[:len(data) // 2])
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), os.fspath(dst))
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+
+
+def test_a_move_to_another_drive_that_stops_half_way_leaves_no_cut_off_file(monkeypatch):
+    from onenas import intake
+    cl = _fresh()
+    body = b"0123456789" * 1000
+    i = _file("S2a/Here/report.pdf", body)
+    _file("S2a/Here/Box/a.txt", b"a" * 4000); _file("S2a/Here/Box/Sub/b.txt", b"b" * 4000)
+    os.makedirs(f"{_root()}/S2a/Other")
+    _other_drive(monkeypatch)
+    with monkeypatch.context() as full:
+        _fills_up(full)
+        r = cl.post("/api/fs/move", json={"item_ids": [i], "to": "S2a/Other"}).json()
+        assert r["moved"] == 0 and "No space left" in r["errors"][0]
+        # nothing under the file's name where it was going, and nothing hidden left behind; the original is whole
+        assert _names("S2a/Other") == []
+        assert open(f"{_root()}/S2a/Here/report.pdf", "rb").read() == body
+        assert cl.get(f"/api/items/{i}").json()["path"] == "S2a/Here/report.pdf"
+        # a folder moved whole: no file of it is left cut off either
+        r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
+        assert r["moved"] == 0 and r["errors"]
+        assert not [n for n in _names("S2a/Other") if n.endswith(".txt") or ".onenas-" in n]
+        assert _names("S2a/Here/Box") == ["Sub", "Sub/b.txt", "a.txt"]
+        # the original of a scan that's kept on the main drive
+        _file("S2a/Other/scan.pdf", body)
+        try:
+            intake._keep_original("S2a/Other/scan.pdf")
+            assert False, "the copy failed, so this must say so"
+        except OSError as e:
+            assert e.errno == errno.ENOSPC
+        assert _names("_originals/S2a/Other") == [] and os.path.getsize(f"{_root()}/S2a/Other/scan.pdf") == len(body)
+    # with room again a second try brings the whole file, under its own name and not as "report (2).pdf"
+    assert cl.post("/api/fs/move", json={"item_ids": [i], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
+    assert open(f"{_root()}/S2a/Other/report.pdf", "rb").read() == body and not os.path.exists(f"{_root()}/S2a/Here/report.pdf")
+    assert not [n for n in _names("S2a/Other") if "(2)" in n or ".onenas-" in n]
+    assert cl.get(f"/api/items/{i}").json()["path"] == "S2a/Other/report.pdf"
+    assert intake._keep_original("S2a/Other/scan.pdf") == "_originals/S2a/Other/scan.pdf"
+    assert _names("_originals/S2a/Other") == ["scan.pdf"] and not os.path.exists(f"{_root()}/S2a/Other/scan.pdf")
+
+
+def test_a_file_copied_to_another_drive_never_lands_on_one_that_took_its_name(monkeypatch):
+    from onenas import organize
+    _fresh()
+    _file("S2a/Here/a.txt", b"mine")
+    os.makedirs(f"{_root()}/S2a/Other")
+    _other_drive(monkeypatch)
+    real = shutil.copyfile
+
+    def slow_copy(src, dst, **kw):
+        # while it's being copied, something else is saved under the name it was going to have
+        open(f"{_root()}/S2a/Other/a.txt", "w").write("theirs")
+        return real(src, dst, **kw)
+    for can_link in (True, False):
+        with monkeypatch.context() as m:
+            m.setattr(shutil, "copyfile", slow_copy)
+            if not can_link:                    # a drive where a file can't have a second name (exFAT)
+                m.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(OSError(errno.EPERM, os.strerror(errno.EPERM))))
+            try:
+                organize._move("S2a/Here/a.txt", "S2a/Other/a.txt")
+                assert False, "the name was taken meanwhile, so this must say so"
+            except FileExistsError:
+                pass
+        assert open(f"{_root()}/S2a/Other/a.txt").read() == "theirs" and open(f"{_root()}/S2a/Here/a.txt").read() == "mine"
+        assert _names("S2a/Other") == ["a.txt"]
+        os.remove(f"{_root()}/S2a/Other/a.txt")
+        # and with nothing in the way it arrives, whichever way the drive names files
+        with monkeypatch.context() as m:
+            if not can_link:
+                m.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(OSError(errno.EPERM, os.strerror(errno.EPERM))))
+            assert organize._move("S2a/Here/a.txt", "S2a/Other/a.txt") == "S2a/Other/a.txt"
+        assert _names("S2a/Other") == ["a.txt"] and _names("S2a/Here") == []
+        assert organize._move("S2a/Other/a.txt", "S2a/Here/a.txt") == "S2a/Here/a.txt"      # back, for the other way

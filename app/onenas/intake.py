@@ -11,7 +11,6 @@ It never deletes anything.
 import logging
 import os
 import posixpath
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -127,7 +126,7 @@ def _keep_original(rel):
     """Move the original to _originals/<same path>. Returns its new relative path."""
     dst = organize._unique(_full(posixpath.join(ORIGINALS, rel)))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.move(_full(rel), dst)
+    organize._carry(_full(rel), dst)
     return _rel(dst)
 
 

@@ -1,7 +1,9 @@
 """Filing suggestions, approval (the only place files move) and undo."""
+import errno
 import os
 import posixpath
 import shutil
+import tempfile
 from contextlib import contextmanager
 
 from . import config
@@ -106,8 +108,34 @@ def _move(src_rel, dst_rel):
     try:
         os.rename(src, dst)
     except OSError:
-        shutil.move(src, dst)
+        _carry(src, dst)
     return os.path.relpath(dst, root)
+
+
+def _carry(src, dst):
+    """Move a file or a folder, also to another drive, where it has to be copied. Each file is copied
+    under a hidden name beside its new place (one beginning .onenas-, which scans skip) and gets its
+    own name only when all of it is there: a copy that stops half way (the drive full or unplugged, a
+    read error) leaves no cut-off piece that looks like the file. The original goes only after that,
+    and stays as it was when anything fails."""
+    shutil.move(src, dst, copy_function=_copy_whole)
+
+
+def _copy_whole(src, dst):
+    # the hidden folder goes again when this is left, with whatever is still in it
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(dst), prefix=".onenas-move-", ignore_cleanup_errors=True) as tmp:
+        part = os.path.join(tmp, os.path.basename(dst))
+        shutil.copy2(src, part)
+        if os.path.getsize(part) != os.path.getsize(src):
+            raise OSError(f"{os.path.basename(src)} changed while it was being copied")
+        try:
+            os.link(part, dst)              # its own name too, and never over something that took it meanwhile
+        except OSError as e:
+            # anything but "that name is taken": a drive where a file can't have a second name
+            if isinstance(e, FileExistsError) or os.path.lexists(dst):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst) from None
+            os.rename(part, dst)
+    return dst
 
 
 # Each suggestion has a lock of its own in the database while it's being approved or rejected. It's the
