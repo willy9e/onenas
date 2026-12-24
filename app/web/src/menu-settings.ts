@@ -5,7 +5,7 @@ import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
 import { $, $$, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { GROUPS, MERGES, groupOf, mayOpen, meRole, navAll, parseHash } from "./router";
+import { GROUPS, MERGES, MERGE_TAB, NAV, groupOf, mayOpen, meRole, navAll, parseHash } from "./router";
 import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
 import { S } from "./state";
 
@@ -55,8 +55,11 @@ export function menuHTML() {
   const sets = MERGES.map(([k, label, , members]) => [k, label, own ? members.filter(has) : members] as const).filter(m => m[2].length > 1);
   // the start page that's saved stays a choice, so the box shows it and any other can be picked
   const start = cur("menu.start"), starts = navAll().filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0]) && (has(a[0]) || a[0] === start));
-  const routeOpts = all.map(([r, l]) => `<option value="${r}">${esc(l)}</option>`).join("");
-  const sel = (k: string, v: string) => `<select data-menutab="${k}" aria-label="Tab ${Number(k) + 1}">${routeOpts.replace(`value="${v}"`, `value="${v}" selected`)}</select>`;
+  // A tab's choices are the pages there are. A saved tab that isn't one of them (Ask, one of the usual four, without
+  // the AI add-on) is shown as what it is, so it is kept when another tab changes, and not as the list's first page.
+  const there = navAll();
+  const away = (r: string) => `${there.find(n => n[0] === r)?.[1] ?? NAV.find(n => n[0] === r)?.[1] ?? MERGE_TAB[r] ?? r.charAt(0).toUpperCase() + r.slice(1)} (${there.some(n => n[0] === r) ? "not for this account" : "not on this OneNAS"})`;
+  const sel = (i: number, v: string) => `<select data-menutab="${i}" aria-label="Tab ${i + 1}">${has(v) ? "" : `<option value="${esc(v)}" selected>${esc(away(v))}</option>`}${all.map(([r, l]) => `<option value="${r}" ${r === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
   const F = (f: Field) => fieldHTML(f);
   return `${whoBar()}
     <h3>Items</h3><p class="small muted">Untick to hide, use the arrows or drag to reorder.${t ? " “Lock off” hides it for them for good: they can't turn it back on." : ""}</p>
@@ -77,7 +80,8 @@ export function menuHTML() {
       `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? (m === "cleanup" ? "Free up space" : m))).join(" + ")}</label>`).join("")}</div></div>` : ""}
     <h3>Start page, phone and badges</h3>
     ${F({ k: "menu.start", label: "Open OneNAS on", opts: starts.map(a => [a[0], a[1]]) })}
-    <div class="field"><label>The phone's tab bar (4 tabs, then More)</label><div class="row wrap">${cur("menu.tabs").map((v, i) => sel(String(i), v)).join("")}</div></div>
+    <div class="field"><label>The phone's tab bar (4 tabs, then More)</label><div class="row wrap">${cur("menu.tabs").map((v, i) => sel(i, v)).join("")}</div>
+      <div class="small muted" style="margin-top:4px">A tab whose page is hidden above, or isn't there, leaves its place to the next page of the menu.</div></div>
     ${!own || has("review") ? F({ k: "menu.badge_review", label: "Review's count", opts: yes("Show it", "Hide it") }) : ""}
     ${!own || has("review") ? F({ k: "menu.badge_review_min", label: "Only show Review's count from", unit: "waiting (0: always)" }) : ""}
     ${!own || has("deadlines") ? F({ k: "menu.badge_due", label: "Coming up's count", opts: [["month", "Due in the next 30 days"], ["week", "Due in the next 7 days"], ["overdue", "Overdue only"], ["off", "No count"]] }) : ""}
@@ -138,8 +142,13 @@ document.addEventListener("change", e => {
     const g = { ...cur("menu.group_of"), [el.dataset.menugroup]: el.value };
     guard(async () => { await setPrefs({ "menu.group_of": g }); toast("Saved", 1200); });
   } else if (el.dataset.menutab !== undefined) {
-    const tabs = $$<HTMLSelectElement>("select[data-menutab]").map(s => s.value);
-    guard(async () => { await setPrefs({ "menu.tabs": tabs }); toast("Saved", 1200); });
+    // Only the place that was touched changes, starting from the four that are saved: reading all four boxes back
+    // saved whatever a box happened to show. A page that already has a place swaps with the one that was here.
+    const at = Number(el.dataset.menutab), saved = cur("menu.tabs"), tabs = [...(saved.length === 4 ? saved : PREF_DEFAULTS["menu.tabs"])];
+    const other = tabs.indexOf(el.value);
+    if (other >= 0) tabs[other] = tabs[at];
+    tabs[at] = el.value;
+    guard(async () => { await setPrefs({ "menu.tabs": tabs }); toast("Saved", 1200); await redraw(); });
   } else if (el.dataset.menulock && S.prefTarget) {
     const t = S.prefTarget, page = el.dataset.menulock, on = el.checked;       // read now: the row is drawn again before the save is through
     lockSave(async () => {

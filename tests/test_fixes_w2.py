@@ -313,3 +313,24 @@ def test_the_phones_tab_bar_shows_only_pages_the_account_can_open(cl):
     assert 'pref("menu.tabs").filter(r => all.has(r) && mayOpen(r) && !off.has(r))' in bar
     # and the free places go to the next pages of the account's own menu, up to four
     assert "for (const [r] of items) { if (mine.length >= 4) break; if (!mine.includes(r)) mine.push(r); }" in bar
+
+
+def test_a_phone_tab_this_nas_doesnt_have_is_kept_when_another_is_changed(cl):
+    """Settings → Menu showed a tab whose page isn't there (Ask, one of the usual four, without the AI add-on)
+    as "Home", and changing any other tab saved what all four boxes showed: Home in its place, or a refusal."""
+    assert cl.get("/api/prefs").json()["prefs"]["menu.tabs"] == ["search", "ask", "browse", "review"]      # no AI add-on here
+    # what the form sent after tab 4 was set to Photos, once Home was a tab, and with Home twice
+    assert cl.put("/api/prefs", json={"menu.tabs": ["search", "home", "browse", "photos"]}).status_code == 200
+    r = cl.put("/api/prefs", json={"menu.tabs": ["search", "home", "home", "photos"]})
+    assert r.status_code == 400 and r.json()["detail"] == "Choose 4 tabs for the phone's tab bar"
+    # what it sends now: the saved four with the one place changed (Ask is kept), or two places swapped
+    assert cl.put("/api/prefs", json={"menu.tabs": ["search", "ask", "browse", "photos"]}).json()["prefs"]["menu.tabs"] == ["search", "ask", "browse", "photos"]
+    assert cl.put("/api/prefs", json={"menu.tabs": ["browse", "ask", "search", "photos"]}).status_code == 200
+    form = _src("menu-settings.ts")
+    assert '$$<HTMLSelectElement>("select[data-menutab]").map(s => s.value)' not in form and "routeOpts" not in form
+    box = next(line for line in form.splitlines() if line.startswith("  const sel = "))
+    assert '${has(v) ? "" : `<option value="${esc(v)}" selected>${esc(away(v))}</option>`}' in box and '${r === v ? "selected" : ""}' in box
+    assert '"not on this OneNAS"' in form
+    pick = _part(form, "  } else if (el.dataset.menutab !== undefined) {", "\n  } else if")
+    assert 'saved = cur("menu.tabs")' in pick and "const other = tabs.indexOf(el.value);" in pick
+    assert "if (other >= 0) tabs[other] = tabs[at];" in pick and "tabs[at] = el.value;" in pick and "await redraw();" in pick
