@@ -65,17 +65,8 @@ struct ImportView: View {
             }
             self.started = nil
         }
-        .task(id: running) {
-            guard running else {
-                stopping = false
-                return
-            }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
-                if Task.isCancelled { return }
-                await load()
-            }
-        }
+        .onChange(of: running) { if !running { stopping = false } }
+        .keepsCurrent(every: 3, while: running, load)
     }
 
     // ---------------------------------------------------------------- how it's going, or went
@@ -124,9 +115,12 @@ struct ImportView: View {
                                 Spacer(minLength: 8)
                                 Chevron()
                             }
+                            // The room around a row is part of it: by itself, one line is little to hit
+                            .padding(.vertical, 12)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .padding(.vertical, -12)
                         .accessibilityLabel("Into \(folder)")
                     }
                 }
@@ -231,9 +225,7 @@ struct ImportView: View {
             if ticked { unticked.insert(one.path) } else { unticked.remove(one.path) }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).foregroundStyle(ticked ? Theme.shared.accent : Theme.muted)
-                    .accessibilityHidden(true)
+                PickMark(picked: ticked ? .yes : .no)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Upkeep.name(one.path)).font(.subheadline).foregroundStyle(Theme.ink).multilineTextAlignment(.leading)
                     let folder = Upkeep.folder(one.path)
@@ -245,10 +237,12 @@ struct ImportView: View {
                 Image(systemName: one.folder == true ? "folder" : "shippingbox").foregroundStyle(Theme.muted).accessibilityHidden(true)
             }
             .frame(minHeight: 34)
+            .padding(.vertical, 5)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
+        .padding(.vertical, -5)
         .accessibilityAddTraits(ticked ? .isSelected : [])
     }
 
@@ -266,20 +260,10 @@ struct ImportView: View {
                     .foregroundStyle(Theme.ink)
                     .accessibilityLabel("Path of an export")
                     .accessibilityIdentifier("importPath")
-                if !path.isEmpty {
-                    Button {
-                        path = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear the path")
-                }
+                if !path.isEmpty { Upkeep.Cross("Clear the path") { path = "" } }
             }
             .font(.subheadline)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .typingWell(on: typing) { typing = true }
             Flow(spacing: 18, lineSpacing: 10) {
                 Button("Import this one") { start([typed]) }
                     .buttonStyle(.quiet)
@@ -343,7 +327,7 @@ struct ImportView: View {
 
     private func place(_ icon: String, _ what: String, _ goes: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 24).padding(.top, 1).accessibilityHidden(true)
+            Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.muted).iconColumn(24).padding(.top, 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(what).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
                 Insight.Note(goes)

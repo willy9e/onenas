@@ -169,7 +169,7 @@ struct StoragePoolsView: View {
         guard let want = pool.want, let have = pool.have, have < want else { return nil }
         let short = want - have
         let next = (pool.level ?? "").hasPrefix("RAID 6") && short == 1 ? "would leave no spare copy" : "could lose it"
-        return "\(short.formatted()) \(short == 1 ? "drive is" : "drives are") missing. The data is still there, but another failure \(next). "
+        return "\(Upkeep.count(short, "drive is", "drives are")) missing. The data is still there, but another failure \(next). "
             + "Replace the drive and repair the pool in your NAS's own storage manager."
     }
 
@@ -192,7 +192,7 @@ struct StoragePoolsView: View {
             Upkeep.StandingMark(standing: state.standing)
             VStack(alignment: .leading, spacing: 6) {
                 Upkeep.NameAndChips {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Upkeep.SideBySide(spacing: 6) {
                         Text(pool.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                         if let level = pool.level, !level.isEmpty { Text(level).font(.footnote).foregroundStyle(Theme.muted) }
                     }
@@ -212,6 +212,7 @@ struct StoragePoolsView: View {
                 if let missing = Self.missing(pool) { trouble(missing) }
                 if let errors = pool.errors?.whole, errors > 0 { trouble("\(errors.formatted()) read or write errors recorded by btrfs.") }
             }
+            .wordsColumn()
         }
         .accessibilityElement(children: .combine)
     }
@@ -319,7 +320,7 @@ struct StoragePoolsView: View {
             IconTile(icon: volume.removable == true ? "externaldrive" : "cylinder", size: 32)
             VStack(alignment: .leading, spacing: 5) {
                 Upkeep.NameAndChips {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Upkeep.SideBySide(spacing: 6) {
                         Text(volume.path).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                         if let label = volume.label, !label.isEmpty { Text(label).font(.footnote).foregroundStyle(Theme.muted) }
                     }
@@ -334,6 +335,7 @@ struct StoragePoolsView: View {
                     Insight.Note("\(space.used) of \(space.total)").monospacedDigit()
                 }
             }
+            .wordsColumn()
         }
         .accessibilityElement(children: .combine)
     }

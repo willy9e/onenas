@@ -132,10 +132,11 @@ struct NasAppsView: View {
                         Insight.StateChips(app: app.app)
                     }
                     if !app.app.image.isEmpty {
-                        Text(Insight.image(app.app.image)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                        Text(Insight.image(app.app.image)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1, large: nil).truncationMode(.middle)
                     }
                     Insight.AppUse(app: app)
                 }
+                .wordsColumn()
                 Chevron().padding(.top, 5)
             }
             .contentShape(Rectangle())
@@ -312,8 +313,11 @@ struct AppDetailView: View {
                                 Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.7))
                                     .accessibilityHidden(true)
                             }
+                            // The room around a row is part of it: by itself, one line is little to hit
+                            .padding(.vertical, 12)
                             .contentShape(Rectangle())
                         }
+                        .padding(.vertical, -12)
                         .accessibilityLabel("Port \(place.number)")
                         .accessibilityHint("Opens it in a browser")
                     } else {
@@ -356,7 +360,7 @@ struct AppDetailView: View {
                     Button("Ask again") { logAsked = .now }
                         .disabled(restarting)
                         .opacity(restarting ? 0.45 : 1)
-                    NavigationLink("Full page") { AppDetailLogView(title: one.title, text: text) }
+                    PageLink { AppDetailLogView(title: one.title, text: text) } label: { Text("Full page") }
                         .accessibilityIdentifier("appDetailLogPage")
                     ShareLink("Share", item: text)
                     Button("Close") { log = .closed }

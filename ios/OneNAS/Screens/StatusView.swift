@@ -173,7 +173,7 @@ struct StatusView: View {
                 if g.issues.isEmpty {
                     standing(.good, "no problems", tone: nil)
                 } else {
-                    standing(.critical, g.issues.count == 1 ? "1 problem" : "\(g.issues.count) problems", tone: .over)
+                    standing(.critical, Upkeep.count(g.issues.count, "problem", "problems"), tone: .over)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Text(Self.reRead(g)).font(.subheadline).foregroundStyle(Theme.ink)
@@ -204,15 +204,18 @@ struct StatusView: View {
                 NavigationLink(value: Route.item(Item(id: id, path: issue.path, name: Upkeep.name(issue.path), ext: Upkeep.ending(issue.path), kind: nil, size: issue.size))) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(issue.path).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
-                            .lineLimit(3).truncationMode(.middle).multilineTextAlignment(.leading)
+                            .lineLimit(3, large: nil).truncationMode(.middle).multilineTextAlignment(.leading)
                         Spacer(minLength: 6)
                         Chevron()
                     }
+                    // A path is often one line, which is little to hit
+                    .padding(.vertical, 12)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -12)
             } else {
-                Text(issue.path).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(3).truncationMode(.middle)
+                Text(issue.path).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(3, large: nil).truncationMode(.middle)
             }
             quiet([issue.foundAt.flatMap { Words.day($0) }.map { "Found \($0)" }, Words.size(issue.size),
                    issue.hasGoodCopy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"]
@@ -268,6 +271,7 @@ struct StatusView: View {
                                     }
                                 }
                                 .multilineTextAlignment(.leading)
+                                .wordsColumn()
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 Chevron().padding(.top, 3)
                             }
@@ -407,11 +411,11 @@ struct StatusView: View {
             VStack(alignment: .leading, spacing: 11) {
                 ForEach(allKinds ? stats.kinds : Array(stats.kinds.prefix(8)), id: \.self) { kind in
                     VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(Upkeep.kind(kind.kind)).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(1)
-                            Spacer(minLength: 6)
+                        NameAndAmount(spacing: 22) {
+                            Text(Upkeep.kind(kind.kind)).font(.subheadline).foregroundStyle(Theme.ink)
+                        } amount: {
                             Text("\(kind.n.formatted()) · \(Words.size(kind.bytes) ?? "")")
-                                .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
+                                .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted).lineLimit(1, large: nil)
                         }
                         Meter(share: Double(kind.bytes) / top, warns: false)
                     }
@@ -495,8 +499,8 @@ struct StatusView: View {
             return ("Not run yet", "Takes about a minute. It sends one test alert, and changes nothing.")
         }
         let bad = n("fail"), meh = n("warn"), off = n("off")
-        let title = bad > 0 ? "\(bad) \(bad == 1 ? "thing doesn't" : "things don't") work"
-            : meh > 0 ? "Everything works, \(meh) \(meh == 1 ? "thing" : "things") to look at" : "Everything works"
+        let title = bad > 0 ? "\(Upkeep.count(bad, "thing doesn't", "things don't")) work"
+            : meh > 0 ? "Everything works, \(Upkeep.count(meh, "thing", "things")) to look at" : "Everything works"
         let last = Upkeep.dayTime(Upkeep.moment(checks.compactMap(\.at).max()), inLine: true)
         return (title, "\(n("ok")) working" + (off > 0 ? ", \(off) not set up" : "") + (last.map { " · last checked \($0)" } ?? ""))
     }
@@ -553,13 +557,13 @@ struct StatusView: View {
             VStack(alignment: .leading, spacing: 3) {
                 let verdict = busy ? "Checking…" : Self.verdict(check.state)
                 let lead = check.state == "off" ? "To use it:" : "What to do:"
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                NameAndAmount(spacing: 22) {
                     // VoiceOver reads the whole check at its name, and the button beside it by itself
                     Text(check.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                         .accessibilityLabel(busy ? "\(check.name), \(verdict)"
                                             : [check.name, verdict, check.said, check.fix.isEmpty ? "" : "\(lead) \(check.fix)"]
                                                 .filter { !$0.isEmpty }.joined(separator: ", "))
-                    Spacer(minLength: 6)
+                } amount: {
                     TextButton(check.state == nil ? "Check" : "Again", small: true) {
                         Upkeep.Checkup.shared.start([check], in: session)
                     }
@@ -573,14 +577,13 @@ struct StatusView: View {
                         Text("\(Text(lead).fontWeight(.semibold)) \(check.fix)").font(.footnote).foregroundStyle(Theme.ink)
                     }
                 }
-                // The link below reaches past its own words, and without this a line above gives way to it
-                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityHidden(true)
                 if !busy, let to = Self.way(from: check) {
                     TextLink(check.state == "off" ? "Set it up" : "Open", to: to, small: true)
                         .accessibilityLabel("\(check.state == "off" ? "Set up" : "Open where to fix"): \(check.name)")
                 }
             }
+            .wordsColumn()
         }
     }
 
@@ -617,9 +620,7 @@ struct StatusView: View {
                                 Text(app.service?.isEmpty == false ? app.service ?? app.name : app.name)
                                     .font(.subheadline).foregroundStyle(Theme.ink)
                             } chips: {
-                                let state = Self.state(app)
-                                if let tone = state.tone { ToneChip(text: state.words, tone: tone) } else { Chip(text: state.words) }
-                                if app.update == true { ToneChip(text: "Update", tone: .soon) }
+                                Insight.StateChips(app: app)
                             }
                             let more = Self.more(app)
                             if !more.isEmpty { quiet(more) }
@@ -652,9 +653,11 @@ struct StatusView: View {
             if let u = s.updates {
                 VStack(alignment: .leading, spacing: 6) {
                     if u.available {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: "arrow.down.circle").foregroundStyle(Theme.shared.accent).accessibilityHidden(true)
-                            Text("\(u.latest) is out.").font(.subheadline).foregroundStyle(Theme.ink)
+                        Upkeep.SideBySide {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: "arrow.down.circle").foregroundStyle(Theme.shared.accent).accessibilityHidden(true)
+                                Text("\(u.latest) is out.").font(.subheadline).foregroundStyle(Theme.ink)
+                            }
                             TextLink("What's new, and update", to: .setting("updates"), small: true)
                         }
                     } else if !u.latest.isEmpty {

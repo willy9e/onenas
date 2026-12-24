@@ -232,6 +232,7 @@ struct ActivityView: View {
     @State private var show = ""
     @State private var typed = ""
     @State private var words = ""
+    @FocusState private var filtering: Bool
     @State private var fetching = false
     /// The last ask for older rows brought none that weren't here already: there are no older ones.
     @State private var noOlder = false
@@ -360,9 +361,12 @@ struct ActivityView: View {
                             } else {
                                 Button { folder = place.folder } label: {
                                     tally(place.folder, added: place.added, changed: place.changed, deleted: place.deleted, moved: place.moved, leads: true)
+                                        // The room around a row is part of it: by itself, one line is little to hit
+                                        .padding(.vertical, 11)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .padding(.vertical, -11)
                                 .accessibilityHint("Shows only what changed in this folder")
                             }
                         }
@@ -390,19 +394,12 @@ struct ActivityView: View {
     /// The folder the lists are kept to, and the way back out of it.
     private var folderChip: some View {
         Button { folder = "" } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "folder").font(.caption2).foregroundStyle(Theme.muted)
-                Text(folder).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(Theme.muted)
-            }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(Theme.ink)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(Theme.shared.soft, in: Capsule())
-            .contentShape(Capsule())
+            SearchChip(text: folder, icon: "folder", removes: true).truncationMode(.middle)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.vertical, -5)
         .accessibilityLabel("Only \(folder)")
         .accessibilityHint("Shows every folder again")
     }
@@ -443,12 +440,13 @@ struct ActivityView: View {
 
     private func eventRow(_ event: Changes.Event) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Upkeep.SideBySide {
                 ToneChip(text: Self.word(event.kind), tone: event.kind == "deleted" ? .soon : .quiet)
-                Text(Upkeep.name(event.path)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                Text(Upkeep.name(event.path)).foregroundStyle(Theme.ink).lineLimit(1, large: nil).truncationMode(.middle)
             }
-            Text(Self.detail(event)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3).truncationMode(.middle)
+            Text(Self.detail(event)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3, large: nil).truncationMode(.middle)
         }
+        .wordsColumn()
         .cardRow()
         .accessibilityElement(children: .combine)
     }
@@ -509,31 +507,23 @@ struct ActivityView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .focused($filtering)
                 .foregroundStyle(Theme.ink)
                 .onSubmit { words = typed.trimmingCharacters(in: .whitespaces) }
-            if !typed.isEmpty {
-                Button {
-                    typed = ""
-                    words = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear the filter")
-            }
+                // Emptied, by the cross or by hand, it filters nothing any more
+                .onChange(of: typed) { if typed.isEmpty { words = "" } }
+            if !typed.isEmpty { Upkeep.Cross("Clear the filter") { typed = "" } }
         }
         .font(.subheadline)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .typingWell(on: filtering) { filtering = true }
         .frame(maxWidth: 420)
     }
 
     private func logRow(_ row: Activity.Row) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            NameAndAmount(spacing: 22) {
                 ToneChip(text: Self.label(row.kind), tone: row.kind == "signin_failed" ? .over : .quiet)
-                Spacer(minLength: 6)
+            } amount: {
                 if let at = row.at {
                     Text(at.formatted(date: .omitted, time: .shortened)).font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
                 }

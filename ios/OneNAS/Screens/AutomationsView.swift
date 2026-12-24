@@ -21,7 +21,7 @@ struct AutomationsView: View {
                     Text("When a file arrives, OneNAS does these by itself, once its text has been read. Unlike filing rules, they don't wait for the AI. Moves are in History, where you can undo them.")
                         .font(.footnote).foregroundStyle(Theme.muted)
                     // The web app's menu has History beside this page; here it's a step from it
-                    NavigationLink("Open History") { MovesView() }
+                    NavigationLink("Open History", value: Page.moves.route)
                         .buttonStyle(.doorLink)
                         .padding(.leading, -10)
                         .accessibilityIdentifier("automationsHistory")
@@ -197,11 +197,11 @@ private struct AutomationCard: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 13)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.vertical, -12)
+                .padding(.vertical, -13)
                 .accessibilityHint(open ? "Hides the files" : "Shows the last files")
                 .accessibilityIdentifier("automationsDone")
                 if open {
@@ -220,7 +220,7 @@ private struct AutomationCard: View {
         NavigationLink(value: Route.item(Filing.file(run.id, at: run.name))) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(run.name).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2).truncationMode(.middle)
+                    Text(run.name).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2, large: nil).truncationMode(.middle)
                     Text(run.said).font(.footnote).foregroundStyle(Theme.muted)
                 }
                 .multilineTextAlignment(.leading)

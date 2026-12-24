@@ -166,13 +166,16 @@ private struct MoveRecordRow: View {
                 if row.all != nil || (!isOver && undo != nil) {
                     Filing.Buttons(busy: busy) {
                         if let all = row.all {
-                            NavigationLink(all.count == 1 ? "Show it" : "Show \(row.isCut ? "the newest" : "all") \(all.count.formatted())") { MoveRecordsOfOneGo(row: row, forgotten: forgotten) }
-                                .accessibilityIdentifier("movesShowAll")
+                            PageLink { MoveRecordsOfOneGo(row: row, forgotten: forgotten) } label: {
+                                Text(all.count == 1 ? "Show it" : "Show \(row.isCut ? "the newest" : "all") \(all.count.formatted())")
+                            }
+                            .accessibilityIdentifier("movesShowAll")
                         }
                         if !isOver, let undo { button(undo) }
                     }
                 }
             }
+            .wordsColumn()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .cardRow()
@@ -201,7 +204,7 @@ private struct MoveRecordRow: View {
             line {
                 Text(row.all == nil ? Filing.told(move).name : Filing.title(row))
                     .foregroundStyle(isOver ? Theme.muted : Theme.ink)
-                    .lineLimit(3)
+                    .lineLimit(3, large: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(move.movedAt.formatted(date: .omitted, time: .shortened))
                     .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
@@ -221,14 +224,14 @@ private struct MoveRecordRow: View {
                 }
                 .font(.footnote)
             } else {
-                Text(Filing.example(row)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3)
+                Text(Filing.example(row)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3, large: nil)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
     private func place(_ words: String) -> some View {
-        Text(words).foregroundStyle(isOver ? Theme.muted : Theme.ink).lineLimit(4).truncationMode(.middle)
+        Text(words).foregroundStyle(isOver ? Theme.muted : Theme.ink).lineLimit(4, large: nil).truncationMode(.middle)
             // The grid keeps room for a second line, and without this may draw the path cut off on one
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

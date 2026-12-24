@@ -92,7 +92,7 @@ private struct AddonPagesCard: View {
                     link(to: entry) {
                         HStack(spacing: 12) {
                             Image(systemName: WebPages.symbol(entry.icon) ?? Page.addons.icon).font(.body).foregroundStyle(Theme.shared.accent)
-                                .frame(width: 40).accessibilityHidden(true)
+                                .frame(minWidth: 40).accessibilityHidden(true)
                             Text(entry.title).font(.body).foregroundStyle(Theme.ink)
                         }
                         .cardRow(chevron: true)

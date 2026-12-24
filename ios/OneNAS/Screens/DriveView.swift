@@ -5,6 +5,7 @@ import SwiftUI
 /// a drive on Status and on Storage pools. The owner's: the NAS tells no one else about a drive.
 struct DriveView: View {
     @Environment(Session.self) private var session
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The drive's name in the NAS's links to it: its serial number, tidied.
     var key: String
     @State private var detail: Loaded<Insight.DriveDetail> = .waiting
@@ -45,16 +46,11 @@ struct DriveView: View {
         .navigationBarTitleDisplayMode(.inline)
         .problem($problem)
         .task { await load() }
-        .task(id: detail.value?.testRunning == true) {
-            // A self-test takes a few minutes: look now and then for how it came out
-            guard detail.value?.testRunning == true else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                if Task.isCancelled { return }
-                await load()
-                // Over. How it came out is known once the NAS has read the drive again, which it does by itself
-                if detail.value?.testRunning == false { asked = Insight.Asked(before: detail.value?.checked) }
-            }
+        // A self-test takes a few minutes: look now and then for how it came out
+        .keepsCurrent(every: 20, while: detail.value?.testRunning == true) {
+            await load()
+            // Over. How it came out is known once the NAS has read the drive again, which it does by itself
+            if detail.value?.testRunning == false { asked = Insight.Asked(before: detail.value?.checked) }
         }
         .task(id: asked) {
             guard let asked else { return }
@@ -265,17 +261,17 @@ struct DriveView: View {
             } else {
                 Upkeep.Lines(leading: true) {
                     ForEach(Array(d.tests.enumerated()), id: \.offset) { _, test in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        NameAndAmount(spacing: 28) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(test.kind).font(.subheadline).foregroundStyle(Theme.ink)
                                 Text(test.result).font(.footnote).foregroundStyle(test.passed == false ? Theme.warn : Theme.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            Spacer(minLength: 8)
+                        } amount: {
                             // How long the drive had been on when it ran
                             if let hours = test.hours {
                                 Text("at \(Insight.poweredOn(hours.whole))").font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
-                                    .lineLimit(1).layoutPriority(1)
+                                    .lineLimit(1, large: nil)
                             }
                         }
                         .accessibilityElement(children: .combine)
@@ -335,12 +331,14 @@ struct DriveView: View {
     }
 
     private func attribute(_ a: Insight.DriveDetail.Attribute) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let large = typeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: 3) {
+            // As an Upkeep.Fact: a count can be long, and shares the line with its name
+            Upkeep.SideBySide {
                 Text(a.name).font(.subheadline).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 6)
+                if !large { Spacer(minLength: 6) }
                 Text(a.raw).font(.footnote).monospacedDigit().foregroundStyle(Theme.ink)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(large ? .leading : .trailing)
             }
             Flow(spacing: 8, lineSpacing: 4) {
                 Insight.Note(Self.scores(a))

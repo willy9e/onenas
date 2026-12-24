@@ -257,8 +257,8 @@ enum UpdatePieces {
                     }
                     .padding(.vertical, 4)
                     if news.count > some {
-                        Button(whole ? "Show less" : "Show everything that's new") { withAnimation(.snappy) { whole.toggle() } }
-                            .font(.subheadline)
+                        Button(whole ? "Show fewer" : "Show everything that's new") { withAnimation(.snappy) { whole.toggle() } }
+                            .font(.subheadline.weight(.medium))
                     }
                 }
             }
@@ -274,7 +274,7 @@ enum UpdatePieces {
             switch note.kind {
             case .version:
                 let (version, day) = Self.version(note.text)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Upkeep.SideBySide {
                     Text(version).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                     if let day { Text(day).font(.footnote).foregroundStyle(Theme.muted) }
                 }
@@ -319,10 +319,10 @@ enum UpdatePieces {
         var body: some View {
             let progress = now.progress(offline: updating.offline)
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                NameAndAmount(spacing: 28) {
                     Text(failed ? "Update failed" : done && progress.words.isEmpty ? "Updated" : progress.words)
                         .font(.headline).foregroundStyle(Theme.ink)
-                    Spacer(minLength: 8)
+                } amount: {
                     if !failed, !done { HowFar(percent: percent(progress), began: updating.began) }
                 }
                 if !done {

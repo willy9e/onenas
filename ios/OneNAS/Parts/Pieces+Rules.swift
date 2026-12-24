@@ -309,10 +309,7 @@ extension Filing {
     }
 
     /// The folder a path is in, by name.
-    private static func place(_ path: String) -> String {
-        let folder = Upkeep.folder(path)
-        return folder.isEmpty ? "Top folder" : folder
-    }
+    private static func place(_ path: String) -> String { Upkeep.place(Upkeep.folder(path)) }
 
     /// The folder the web app's Trash page shows, under the name it has on the disk.
     private static func isTrash(_ path: String) -> Bool { path.hasPrefix("_to_delete/") }
@@ -699,11 +696,16 @@ extension Filing {
         /// Opens the folder picker. The form holds that sheet, not this row: a list lets go of a
         /// row that scrolls away.
         var choose: () -> Void
+        @Environment(\.dynamicTypeSize) private var typeSize
 
         var body: some View {
+            // With the largest type the word goes under the field: beside it there'd be room for
+            // neither, and each folder would show a few letters
+            let large = typeSize.isAccessibilitySize
+            let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
             VStack(alignment: .leading, spacing: 4) {
                 FieldName(text: label)
-                HStack(spacing: 0) {
+                layout {
                     TextField(prompt, text: $text)
                         .foregroundStyle(Theme.ink)
                         .textInputAutocapitalization(.never)
@@ -713,8 +715,8 @@ extension Filing {
                     Button("Choose", action: choose)
                         .buttonStyle(.doorLink)
                         // A finger's room around the word, which the row doesn't grow by
-                        .padding(.vertical, -12)
-                        .padding(.trailing, -10)
+                        .padding(.vertical, large ? 0 : -12)
+                        .padding(large ? .leading : .trailing, -10)
                         .accessibilityLabel("Choose a folder")
                 }
                 if let help {
@@ -833,7 +835,7 @@ extension Filing {
                 if session.canEdit {
                     Button { remove(reminder) } label: {
                         Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                            .frame(width: 44, height: 44)
+                            .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)

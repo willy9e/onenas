@@ -331,6 +331,7 @@ extension Insight {
                         Text(note).font(.caption).monospacedDigit().foregroundStyle(Theme.muted)
                     }
                 }
+                .wordsColumn()
                 if leads { Chevron().opacity(row.to == nil ? 0 : 1) }
             }
             .padding(.vertical, 6)
@@ -467,8 +468,10 @@ extension Insight {
     }
 
     /// The line under a chart: what it comes to, or the one value under the finger. It keeps to
-    /// two lines' room, so touching the chart doesn't move what's below it.
+    /// two lines' room, so touching the chart doesn't move what's below it. With the largest type
+    /// it takes four to say the same.
     struct Reading: View {
+        @Environment(\.dynamicTypeSize) private var typeSize
         var words: String
         /// It's reading out what's being touched.
         var live = false
@@ -478,7 +481,7 @@ extension Insight {
                 .font(.footnote)
                 .monospacedDigit()
                 .foregroundStyle(live ? Theme.ink : Theme.muted)
-                .lineLimit(2, reservesSpace: true)
+                .lineLimit(typeSize.isAccessibilitySize ? 4 : 2, reservesSpace: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -600,23 +603,32 @@ extension Insight {
         var rows: [[String]]
         /// How many rows show before "Show all".
         var first = 12
+        @Environment(\.dynamicTypeSize) private var typeSize
         @State private var open = false
         @State private var all = false
 
         var body: some View {
             DisclosureGroup(isExpanded: $open) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                        GridRow {
-                            ForEach(Array(columns.enumerated()), id: \.offset) { at, name in
-                                cell(name, at: at).foregroundStyle(Theme.muted)
-                                    .gridColumnAlignment(at == 0 ? .leading : .trailing)
-                            }
-                        }
-                        ForEach(Array((all ? rows : Array(rows.prefix(first))).enumerated()), id: \.offset) { _, row in
-                            GridRow {
-                                ForEach(Array(row.enumerated()), id: \.offset) { at, words in
-                                    cell(words, at: at).foregroundStyle(Theme.ink)
+                    let shown = Array((all ? rows : Array(rows.prefix(first))).enumerated())
+                    Group {
+                        if typeSize.isAccessibilitySize {
+                            // No line has room for two columns now: each row is told by itself
+                            ForEach(shown, id: \.offset) { _, row in told(row) }
+                        } else {
+                            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                                GridRow {
+                                    ForEach(Array(columns.enumerated()), id: \.offset) { at, name in
+                                        cell(name, at: at).foregroundStyle(Theme.muted)
+                                            .gridColumnAlignment(at == 0 ? .leading : .trailing)
+                                    }
+                                }
+                                ForEach(shown, id: \.offset) { _, row in
+                                    GridRow {
+                                        ForEach(Array(row.enumerated()), id: \.offset) { at, words in
+                                            cell(words, at: at).foregroundStyle(Theme.ink)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -641,6 +653,21 @@ extension Insight {
             } else {
                 Text(words).lineLimit(1)
             }
+        }
+
+        /// A row by itself: what it is, and under it each figure after its column's name.
+        private func told(_ row: [String]) -> some View {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(zip(columns, row).enumerated()), id: \.offset) { at, cell in
+                    if at == 0 {
+                        Text(cell.1).fontWeight(.semibold)
+                    } else {
+                        Text("\(Text(cell.0).foregroundStyle(Theme.muted)) \(cell.1)")
+                    }
+                }
+            }
+            .foregroundStyle(Theme.ink)
+            .accessibilityElement(children: .combine)
         }
     }
 }

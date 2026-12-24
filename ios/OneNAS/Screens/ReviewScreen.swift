@@ -7,6 +7,7 @@ import SwiftUI
 struct ReviewScreen: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The folder the suggestions shown would go to ("" is the top folder). Nil is everything.
     var group: String? = nil
     @State private var review: Loaded<Review> = .waiting
@@ -70,7 +71,7 @@ struct ReviewScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { ProgressView() }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink("History") { ReviewHistoryView() }
+                PageLink { ReviewHistoryView() } label: { Text("History") }
                     .accessibilityIdentifier("reviewHistory")
             }
         }
@@ -133,7 +134,7 @@ struct ReviewScreen: View {
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Where they'd go").font(.footnote).foregroundStyle(Theme.muted)
-                Text(Self.label(key)).font(.title2.weight(.bold)).foregroundStyle(Theme.ink).lineLimit(3)
+                Text(Self.label(key)).font(.title2.weight(.bold)).foregroundStyle(Theme.ink).lineLimit(3, large: nil)
                 Text([Upkeep.count(n, "file", "files"), sure.map { "\(Int(($0 * 100).rounded()))% sure" }].compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(Theme.muted)
             }
@@ -185,23 +186,25 @@ struct ReviewScreen: View {
         return VStack(alignment: .leading, spacing: 8) {
             NavigationLink(value: Route.reviewGroup(key)) {
                 HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(Self.label(one.key)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                            .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
-                        if !one.examples.isEmpty {
-                            Text(one.examples.joined(separator: ", ")).font(.footnote).foregroundStyle(Theme.muted)
-                                .lineLimit(1).truncationMode(.middle)
+                    NameAndAmount(spacing: 26) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Self.label(one.key)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                                .lineLimit(2, large: nil).truncationMode(.middle)
+                            if !one.examples.isEmpty {
+                                Text(one.examples.joined(separator: ", ")).font(.footnote).foregroundStyle(Theme.muted)
+                                    .lineLimit(1, large: 3).truncationMode(.middle)
+                            }
                         }
-                    }
-                    Spacer(minLength: 6)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(Upkeep.count(one.n, "file", "files")).font(.subheadline).foregroundStyle(Theme.ink)
-                        if let sure = one.avgConf {
-                            Text("\(Int((sure * 100).rounded()))% sure").font(.footnote).foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.leading)
+                    } amount: {
+                        VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
+                            Text(Upkeep.count(one.n, "file", "files")).font(.subheadline).foregroundStyle(Theme.ink)
+                            if let sure = one.avgConf {
+                                Text("\(Int((sure * 100).rounded()))% sure").font(.footnote).foregroundStyle(Theme.muted)
+                            }
                         }
+                        .lineLimit(1)
                     }
-                    .lineLimit(1)
-                    .layoutPriority(1)
                     Chevron().padding(.top, 3)
                 }
                 .contentShape(Rectangle())
@@ -332,10 +335,11 @@ private struct SuggestionCard: View {
                 HStack(spacing: 12) {
                     ItemThumb(item: item, size: 48)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(Upkeep.name(row.fromPath)).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(Upkeep.name(row.fromPath)).foregroundStyle(Theme.ink).lineLimit(2, large: nil)
                         Text("From \(folder.isEmpty ? "the top folder" : folder)").font(.footnote).foregroundStyle(Theme.muted)
-                            .lineLimit(1).truncationMode(.middle)
+                            .lineLimit(1, large: nil).truncationMode(.middle)
                     }
+                    .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     // A big file can take the NAS minutes. The spinner stands in for the arrow, so nothing shifts.
                     Chevron().opacity(busy ? 0 : 1)
@@ -346,14 +350,14 @@ private struct SuggestionCard: View {
             }
             .buttonStyle(.plain)
             if let summary = row.summary, !summary.isEmpty {
-                Text(summary).font(.footnote).foregroundStyle(Theme.ink).lineLimit(3)
+                Text(summary).font(.footnote).foregroundStyle(Theme.ink).lineLimit(3, large: nil)
             }
             // Where it would go, set into the card as the web app's field is
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Upkeep.SideBySide {
                 Text("To").font(.footnote).foregroundStyle(Theme.muted)
-                Text(row.toPath).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2).truncationMode(.middle)
-                Spacer(minLength: 0)
+                Text(row.toPath).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2, large: nil).truncationMode(.middle)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -383,9 +387,12 @@ private struct SuggestionCard: View {
 
     @ViewBuilder private var why: some View {
         if leadsToRules {
-            NavigationLink(value: Page.rules.route) { reasons.frame(minHeight: 32).contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens the rules")
+            NavigationLink(value: Page.rules.route) {
+                reasons.frame(minHeight: 32).padding(.vertical, 6).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, -6)
+            .accessibilityHint("Opens the rules")
         } else {
             reasons
         }
@@ -393,19 +400,20 @@ private struct SuggestionCard: View {
 
     /// Why OneNAS thinks so, and how sure it is: under 70% is said in the warning color, as on the web.
     private var reasons: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            switch Self.source(row.reason) ?? "" {
-            case "Rule": Chip(text: "Rule")
-            case "Match": ToneChip(text: "Match")
-            default: EmptyView()
+        NameAndAmount(spacing: 22) {
+            Upkeep.SideBySide {
+                switch Self.source(row.reason) ?? "" {
+                case "Rule": Chip(text: "Rule")
+                case "Match": ToneChip(text: "Match")
+                default: EmptyView()
+                }
+                reason.font(.footnote).lineLimit(4, large: nil).multilineTextAlignment(.leading)
             }
-            reason.font(.footnote).lineLimit(4)
-            Spacer(minLength: 6)
+        } amount: {
             Text("\(Int((row.confidence * 100).rounded()))% sure")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(row.confidence < 0.7 ? Theme.warn : Theme.muted)
                 .lineLimit(1)
-                .layoutPriority(1)
         }
         .accessibilityElement(children: .combine)
     }
@@ -546,7 +554,7 @@ private struct DecisionRow: View {
                 IconTile(icon: "doc", size: 44, color: Theme.muted)
             }
             VStack(alignment: .leading, spacing: 5) {
-                Text(Upkeep.name(path)).foregroundStyle(Theme.ink).lineLimit(2)
+                Text(Upkeep.name(path)).foregroundStyle(Theme.ink).lineLimit(2, large: nil)
                 Flow(spacing: 6, lineSpacing: 4) {
                     ToneChip(text: Self.word(row.status), tone: row.status == "failed" ? .over : .quiet)
                     if let when = Upkeep.dayTime(row.decidedAt) {
@@ -557,7 +565,7 @@ private struct DecisionRow: View {
                     }
                 }
                 Text("\(row.fromPath) → \(row.toPath)").font(.footnote).foregroundStyle(Theme.muted)
-                    .lineLimit(3).truncationMode(.middle)
+                    .lineLimit(3, large: nil).truncationMode(.middle)
                 if let error = row.error, !error.isEmpty {
                     Text(error).font(.footnote).foregroundStyle(Theme.warn)
                 }
@@ -575,6 +583,7 @@ private struct DecisionRow: View {
                     Text("Has a newer suggestion").font(.footnote).foregroundStyle(Theme.muted)
                 }
             }
+            .wordsColumn()
         }
         .cardRow()
     }

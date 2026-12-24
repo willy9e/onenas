@@ -52,12 +52,8 @@ struct TasksView: View {
         }
         .navigationTitle("Tasks")
         .problem($problem)
-        .task {
-            while !Task.isCancelled {
-                await load()
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
+        .task { await load() }
+        .keepsCurrent(every: 5, load)
     }
 
     // ---------------------------------------------------------------- what OneNAS is using
@@ -97,11 +93,10 @@ struct TasksView: View {
             VStack(alignment: .leading, spacing: 11) {
                 ForEach(parts) { part in
                     VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(part.name).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(1)
-                            Spacer(minLength: 6)
-                            Text(Self.use(part))
-                                .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
+                        NameAndAmount(spacing: 22) {
+                            Text(part.name).font(.subheadline).foregroundStyle(Theme.ink)
+                        } amount: {
+                            Text(Self.use(part)).font(.footnote).monospacedDigit().foregroundStyle(Theme.muted).lineLimit(1, large: nil)
                         }
                         Meter(share: Double(part.mem ?? 0) / top, warns: false)
                     }
@@ -181,10 +176,10 @@ struct TasksView: View {
 
     /// A rule on the control card: its name, and the choice at the end of the row.
     private func rule(_ name: String, @ViewBuilder _ choice: () -> some View) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        NameAndAmount(spacing: 24) {
             Text(name).font(.subheadline).foregroundStyle(Theme.ink)
-            Spacer(minLength: 8)
-            choice()
+        } amount: {
+            Flow { choice() }
         }
     }
 
@@ -297,17 +292,17 @@ private struct TaskLine: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 let bits = Self.bits(task)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                NameAndAmount(spacing: 22) {
                     // VoiceOver reads the whole job at its name, and the control beside it by itself
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Upkeep.SideBySide {
                         Text(task.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                         if task.state == "failed" { ToneChip(text: "Failed", tone: .over).fixedSize() }
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel([task.name, task.state == "failed" ? "Failed" : nil, Self.words(task), bits, asked]
                         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
-                    Spacer(minLength: 6)
-                    when.fixedSize()
+                } amount: {
+                    when
                 }
                 Group {
                     Text(Self.words(task)).font(.footnote).foregroundStyle(Theme.muted)
@@ -319,6 +314,7 @@ private struct TaskLine: View {
                 }
                 .accessibilityHidden(true)
             }
+            .wordsColumn()
         }
     }
 
@@ -339,10 +335,11 @@ private struct TaskLine: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Theme.shared.accent)
                 // As the bare Choice: more room for a finger than the words take
-                .padding(.vertical, 12)
+                .padding(.vertical, 13)
                 .contentShape(Rectangle())
             }
-            .padding(.vertical, -12)
+            .fixedSize()
+            .padding(.vertical, -13)
             .accessibilityLabel("When \(task.name) runs")
             .accessibilityValue(Self.modeWord(mode))
         } else if let start, asked == nil, task.state != "running" {

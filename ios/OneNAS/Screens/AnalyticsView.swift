@@ -48,15 +48,8 @@ struct AnalyticsView: View {
         }
         .problem($problem)
         .task { await load() }
-        .task(id: analytics.value?.running == true) {
-            // While the NAS measures, look again every 15 seconds, as the web page does
-            guard analytics.value?.running == true else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
-                if Task.isCancelled { return }
-                await load()
-            }
-        }
+        // While the NAS measures, look again every 15 seconds, as the web page does
+        .keepsCurrent(every: 15, while: analytics.value?.running == true, load)
     }
 
     private func shows(_ part: Insight.AnalyticsPart) -> Bool { options.shows(part, session.config) }
@@ -202,10 +195,12 @@ struct AnalyticsView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Insight.color(part)).frame(width: 10, height: 10)
                             .accessibilityHidden(true)
-                        Text(part.name).font(.subheadline).foregroundStyle(Theme.ink)
-                        Spacer(minLength: 6)
-                        Text("\(Words.size(part.bytes) ?? "") · \(Upkeep.percent(Double(part.bytes) / Double(max(1, total)) * 100))")
-                            .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
+                        NameAndAmount(spacing: 22) {
+                            Text(part.name).font(.subheadline).foregroundStyle(Theme.ink)
+                        } amount: {
+                            Text("\(Words.size(part.bytes) ?? "") · \(Upkeep.percent(Double(part.bytes) / Double(max(1, total)) * 100))")
+                                .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted).lineLimit(1, large: nil)
+                        }
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -221,7 +216,7 @@ struct AnalyticsView: View {
         let found = a.volume?.backups
         return Upkeep.Figures {
             Upkeep.Figure(label: "Indexed files", value: a.index.totals.count.formatted(), note: Words.size(a.index.totals.size) ?? "")
-            Upkeep.Figure(label: "Duplicates", value: Words.size(copies?.size ?? 0) ?? "", note: "\((copies?.count ?? 0).formatted()) extra copies")
+            Upkeep.Figure(label: "Duplicates", value: Words.size(copies?.size ?? 0) ?? "", note: Upkeep.count(copies?.count ?? 0, "extra copy", "extra copies"))
             Upkeep.Figure(label: "Recycle bin", value: Words.size(a.volume?.recycle?.whole) ?? "–", note: "deleted, not yet emptied")
             Upkeep.Figure(label: "Backups", value: found.map { $0.count.formatted() } ?? "–",
                           note: found?.isEmpty == false ? Words.size(found?.reduce(0) { $0 + ($1.bytes?.whole ?? 0) }) ?? "" : "none found")
@@ -248,16 +243,16 @@ struct AnalyticsView: View {
         return HStack(alignment: .top, spacing: 12) {
             IconTile(icon: Self.icon(backup: kind), size: 36)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                NameAndAmount(spacing: 22) {
                     Text(backup.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                        .lineLimit(2).truncationMode(.middle)
-                    Spacer(minLength: 6)
+                        .lineLimit(2, large: nil).truncationMode(.middle)
+                } amount: {
                     Text(Words.size(backup.bytes?.whole ?? 0) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(Theme.ink).lineLimit(1).layoutPriority(1)
+                        .foregroundStyle(Theme.ink).lineLimit(1)
                 }
-                Insight.Note(kind + (backup.snapshots.map { $0 > 0 ? " · \($0.formatted()) backups kept" : "" } ?? ""))
+                Insight.Note(kind + (backup.snapshots.map { $0 > 0 ? " · \(Upkeep.count($0, "backup", "backups")) kept" : "" } ?? ""))
                 if let path = backup.path, !path.isEmpty {
-                    Text(path).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                    Text(path).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1, large: nil).truncationMode(.middle)
                 }
                 let state = Self.standing(backup)
                 if let standing = state.standing {
@@ -269,6 +264,7 @@ struct AnalyticsView: View {
                     Insight.Note(state.words)
                 }
             }
+            .wordsColumn()
         }
         .accessibilityElement(children: .combine)
     }
@@ -314,17 +310,17 @@ struct AnalyticsView: View {
     /// The web app's six ideas, less the ones that would free nothing, the biggest first.
     nonisolated static func ideas(_ a: Insight.Analytics) -> [Idea] {
         let c = a.index.cleanup
-        func files(_ sum: Insight.Analytics.Sum?) -> String { (sum?.count ?? 0).formatted() }
+        func count(_ sum: Insight.Analytics.Sum?, _ one: String, _ many: String) -> String { Upkeep.count(sum?.count ?? 0, one, many) }
         return [
-            Idea(bytes: c?.duplicates?.size ?? 0, title: "Duplicate files", note: "\(files(c?.duplicates)) extra copies of files you already have",
+            Idea(bytes: c?.duplicates?.size ?? 0, title: "Duplicate files", note: "\(count(c?.duplicates, "extra copy", "extra copies")) of files you already have",
                  page: ("Review duplicates", Page.dupes.route)),
             Idea(bytes: a.volume?.recycle?.whole ?? 0, title: "Recycle bin", note: "Files deleted over the network but still taking space"),
             // This app's search can't be kept to a file's ending yet, so the web app's shows these
-            Idea(bytes: c?.installers?.size ?? 0, title: "Installers and disk images", note: "\(files(c?.installers)) .dmg, .exe, .iso and similar files",
+            Idea(bytes: c?.installers?.size ?? 0, title: "Installers and disk images", note: count(c?.installers, ".dmg, .exe, .iso or similar file", ".dmg, .exe, .iso and similar files"),
                  page: ("Show them", .web(route: "search?ext=.dmg,.pkg,.exe,.msi,.iso", title: "Installers"))),
-            Idea(bytes: c?.bigVideos?.size ?? 0, title: "Large videos (over 1 GB)", note: "\(files(c?.bigVideos)) videos",
+            Idea(bytes: c?.bigVideos?.size ?? 0, title: "Large videos (over 1 GB)", note: count(c?.bigVideos, "video", "videos"),
                  search: SearchQuery(kind: "video", sort: .largest)),
-            Idea(bytes: c?.old?.size ?? 0, title: "Not changed in 5+ years", note: "\(files(c?.old)) files: good candidates for an archive drive"),
+            Idea(bytes: c?.old?.size ?? 0, title: "Not changed in 5+ years", note: "\(count(c?.old, "file: a good candidate", "files: good candidates")) for an archive drive"),
             Idea(bytes: a.volume?.thumbCache?.whole ?? 0, title: "Thumbnail caches", note: "Made by the NAS's own apps; safe, rebuilt if removed"),
         ]
         .filter { $0.bytes > 0 }
@@ -356,17 +352,21 @@ struct AnalyticsView: View {
     private func ideaRow(_ idea: Idea, leads: Bool) -> some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(idea.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                    Insight.Note(idea.note)
-                    if leads { Text("Show them").font(.footnote.weight(.medium)).foregroundStyle(Theme.shared.accent) }
+                NameAndAmount(spacing: 28) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(idea.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                        Insight.Note(idea.note)
+                        if leads { Text("Show them").font(.footnote.weight(.medium)).foregroundStyle(Theme.shared.accent) }
+                    }
+                    .multilineTextAlignment(.leading)
+                } amount: {
+                    Text(Words.size(idea.bytes) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.ink)
+                        .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
                 if let page = idea.page { TextLink(page.title, to: page.to, small: true) }
             }
-            Spacer(minLength: 8)
-            Text(Words.size(idea.bytes) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.ink)
-                .lineLimit(1).layoutPriority(1)
+            .wordsColumn()
             if leads { Chevron() }
         }
         .contentShape(Rectangle())
@@ -508,15 +508,18 @@ struct AnalyticsView: View {
                     ForEach(allLargest ? files : Array(files.prefix(10))) { file in
                         NavigationLink(value: Route.item(Self.whole(file))) {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(file.name).font(.subheadline).foregroundStyle(Theme.ink)
-                                        .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
-                                    Text(file.folder.isEmpty ? "/" : file.folder).font(.footnote).foregroundStyle(Theme.muted)
-                                        .lineLimit(1).truncationMode(.middle)
+                                NameAndAmount(spacing: 26) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(file.name).font(.subheadline).foregroundStyle(Theme.ink)
+                                            .lineLimit(2, large: nil).truncationMode(.middle)
+                                        Text(Upkeep.place(file.folder)).font(.footnote).foregroundStyle(Theme.muted)
+                                            .lineLimit(1, large: nil).truncationMode(.middle)
+                                    }
+                                    .multilineTextAlignment(.leading)
+                                } amount: {
+                                    Text(Words.size(file.size) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit()
+                                        .foregroundStyle(Theme.ink).lineLimit(1)
                                 }
-                                Spacer(minLength: 6)
-                                Text(Words.size(file.size) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit()
-                                    .foregroundStyle(Theme.ink).lineLimit(1).layoutPriority(1)
                                 Chevron()
                             }
                             .contentShape(Rectangle())

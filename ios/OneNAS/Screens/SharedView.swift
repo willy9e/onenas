@@ -89,7 +89,8 @@ struct SharedView: View {
                                         Text("Stop (\(share.userName ?? "account"))")
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(Theme.shared.accent)
-                                            .lineLimit(1)
+                                            .lineLimit(1, large: nil)
+                                            .multilineTextAlignment(.leading)
                                             .frame(minHeight: 44)
                                             .contentShape(Rectangle())
                                     }
@@ -115,9 +116,9 @@ struct SharedView: View {
         HStack(spacing: 12) {
             IconTile(icon: icon, size: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(Theme.ink).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                Text(title).foregroundStyle(Theme.ink).lineLimit(2, large: nil).truncationMode(.middle).multilineTextAlignment(.leading)
                 if !detail.isEmpty {
-                    Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2, large: nil).multilineTextAlignment(.leading)
                 }
             }
             Spacer(minLength: 8)

@@ -189,15 +189,13 @@ extension Upkeep {
         @ViewBuilder var row: (Item) -> Row
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
             LazyVStack(spacing: 0) {
                 ForEach(items) { item in
                     if item.id != items.first?.id { CardDivider(inset: inset) }
                     row(item)
                 }
             }
-            .background(Theme.card, in: shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+            .card(padding: 0)
         }
     }
 
@@ -213,7 +211,10 @@ extension Upkeep {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         if leading || row.id != rows.first?.id { CardDivider() }
+                        // As tall as its words take. A card that's given its height shares it out among
+                        // its rows, and one with much to say was cut short for another's sake
                         row.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 // The card's own spacing stands for the room above the first row and below the last
@@ -238,11 +239,44 @@ extension Upkeep {
                     Flow(spacing: 6, lineSpacing: 6) { chips }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    name.lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                    name.lineLimit(2, large: nil).truncationMode(.middle).multilineTextAlignment(.leading)
                     Flow(spacing: 6, lineSpacing: 6) { chips }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+
+    /// The cross at the end of a field that empties it again. It's drawn small, and a finger may
+    /// land beside it: over the words' last letter, or on the field's edge.
+    struct Cross: View {
+        var label: String
+        var action: () -> Void
+
+        init(_ label: String, action: @escaping () -> Void) { (self.label, self.action) = (label, action) }
+
+        var body: some View {
+            Button(action: action) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, -13)
+            .accessibilityLabel(label)
+        }
+    }
+
+    /// Short things side by side, one under the other with the largest type: a line has no room
+    /// for two of them then, and would break both in the middle of a word.
+    struct SideBySide<Content: View>: View {
+        @Environment(\.dynamicTypeSize) private var typeSize
+        var spacing: CGFloat = 8
+        @ViewBuilder var content: Content
+
+        var body: some View {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                                                      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: spacing))
+            layout { content }
         }
     }
 
@@ -298,6 +332,64 @@ extension Upkeep {
                                          proposal: .init(width: line.wide, height: line.tall))
                 }
                 y += line.tall + gap
+            }
+        }
+    }
+}
+
+extension View {
+    /// The most lines some words get, and the most with the largest type: nil is as many as they
+    /// take. A line holds a word or two then, so a limit that's right at the usual sizes would
+    /// leave out most of what the words say.
+    func lineLimit(_ usual: Int, large: Int?) -> some View { modifier(LineLimit(usual: usual, large: large)) }
+
+    /// The column of words beside an icon: as tall as the words take. A row hands each of its parts
+    /// the row's own height, and a stack that's given a height shares it out evenly. A name with its
+    /// chip and its amount under it, as the largest type has them, then lost its last line to the
+    /// longer words below, and the room for that line stayed empty.
+    func wordsColumn() -> some View { fixedSize(horizontal: false, vertical: true) }
+}
+
+private struct LineLimit: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var usual: Int
+    var large: Int?
+
+    func body(content: Content) -> some View { content.lineLimit(typeSize.isAccessibilitySize ? large : usual) }
+}
+
+// MARK: - A page that keeps itself current
+
+extension View {
+    /// Asks the NAS again every so many seconds, for as long as `waiting` says there's something to
+    /// come. Only while the page is looked at: music keeps the app going behind the lock screen, and
+    /// it would ask all the while for a page nobody sees. The web's timer rests in a hidden tab too.
+    /// Back in the app, it asks at once.
+    func keepsCurrent(every seconds: Double, while waiting: Bool = true, _ load: @escaping () async -> Void) -> some View {
+        modifier(KeepsCurrent(seconds: seconds, waiting: waiting, load: load))
+    }
+}
+
+private struct KeepsCurrent: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    /// The app was left while there was something to come.
+    @State private var wasLeft = false
+    var seconds: Double
+    var waiting: Bool
+    var load: () async -> Void
+
+    func body(content: Content) -> some View {
+        let isSeen = scenePhase == .active
+        content.task(id: waiting && isSeen) {
+            guard waiting, isSeen else {
+                wasLeft = waiting
+                return
+            }
+            // The page has only just loaded, unless it's the app that was come back to
+            if wasLeft { wasLeft = false } else { try? await Task.sleep(for: .seconds(seconds)) }
+            while !Task.isCancelled {
+                await load()
+                try? await Task.sleep(for: .seconds(seconds))
             }
         }
     }
@@ -359,6 +451,7 @@ extension Upkeep {
                     .accessibilityElement(children: .combine)
                     actions
                 }
+                .wordsColumn()
                 Spacer(minLength: 0)
             }
             .padding(14)
@@ -368,18 +461,23 @@ extension Upkeep {
         }
     }
 
-    /// A fact on a card: what it is on the left, quiet, and its value on the right.
+    /// A fact on a card: what it is on the left, quiet, and its value on the right, or under it
+    /// with the largest type. It isn't a NameAndAmount, where the amount takes what room it likes:
+    /// a value can be long, and shares the line with its label.
     struct Fact: View {
+        @Environment(\.dynamicTypeSize) private var typeSize
         var label: String
         var value: String
 
         var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            let large = typeSize.isAccessibilitySize
+            SideBySide(spacing: 12) {
                 Text(label).foregroundStyle(Theme.muted)
-                Spacer(minLength: 8)
-                Text(value).foregroundStyle(Theme.ink).multilineTextAlignment(.trailing)
+                if !large { Spacer(minLength: 8) }
+                Text(value).foregroundStyle(Theme.ink).multilineTextAlignment(large ? .leading : .trailing)
             }
             .font(.subheadline)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
         }
     }
@@ -412,7 +510,7 @@ extension Upkeep {
             } label: {
                 if bare {
                     HStack(spacing: 4) {
-                        Text(chosen).lineLimit(1)
+                        Text(chosen).lineLimit(1, large: nil).multilineTextAlignment(.leading)
                         Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
                     }
                     .font(.subheadline)
@@ -422,7 +520,7 @@ extension Upkeep {
                     .contentShape(Rectangle())
                 } else {
                     HStack(spacing: 5) {
-                        Text(chosen).lineLimit(1)
+                        Text(chosen).lineLimit(1, large: nil).multilineTextAlignment(.leading)
                         Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
                     }
                     .font(.footnote.weight(.medium))
@@ -431,10 +529,12 @@ extension Upkeep {
                     .padding(.vertical, 6)
                     .background(Theme.card, in: Capsule())
                     .overlay(Capsule().strokeBorder(Theme.line))
-                    .contentShape(Capsule())
+                    // The chip is drawn less than a finger high, and is hit just above and below it too
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
                 }
             }
-            .padding(.vertical, bare ? -12 : 0)
+            .padding(.vertical, bare ? -12 : -7)
             .accessibilityLabel(name)
             .accessibilityValue(chosen)
         }
