@@ -723,6 +723,7 @@ html.navcompact .side .nav a .badge{position:absolute;top:0;right:4px}
 .sens{position:relative;overflow:hidden;display:block}
 .sens::after{content:"Sensitive · tap to show";position:absolute;inset:auto 0 0 0;padding:4px 6px;font-size:11px;text-align:center;color:#fff;background:rgba(0,0,0,.45)}
 .tn .sens::after{content:"";padding:0}
+.pgrid img.blurred{filter:blur(22px) saturate(.6);transform:scale(1.08)}   /* in an album while choosing files: a tap ticks it, and doesn't show it */
 #qform{position:relative}
 .sugbox{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:70;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);max-height:min(70vh,560px);overflow:auto;padding:6px}
 .sughead{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:8px 10px 4px}

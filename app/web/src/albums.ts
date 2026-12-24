@@ -32,9 +32,12 @@ export async function viewAlbums(_p: unknown, rest?: string) {
 
 function tileFor(a: AlbumPage["album"], it: Item) {
   const src = a.mine ? `/api/thumb/${it.id}` : `/api/albums/${a.id}/thumb/${it.id}`;
-  return `<a href="javascript:void 0" data-act="albumOpen" data-id="${it.id}" class="${it.kind === "video" ? "isvid" : ""}" aria-label="${esc(it.name)}">
+  // A sensitive picture is blurred until tapped, for an account that blurs them, as in Photos. While choosing
+  // files a tap ticks it, so there it's blurred and nothing more.
+  const blur = !!it.sensitive && pref("photos.sensitive") === "blur";
+  return `<a href="javascript:void 0" data-act="albumOpen" data-id="${it.id}" class="${it.kind === "video" ? "isvid" : ""}${blur && !S.selecting ? " sens" : ""}" aria-label="${esc(it.name)}">
     ${S.selecting ? `<input type="checkbox" class="ck" data-act="albumPick" data-id="${it.id}" ${S.sel.has(it.id) ? "checked" : ""}>` : ""}
-    <img loading="lazy" decoding="async" src="${src}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${it.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`;
+    <img loading="lazy" decoding="async" src="${src}" alt=""${blur && S.selecting ? ' class="blurred"' : ""} onerror="this.parentNode.classList.add('nothumb');this.remove()">${it.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`;
 }
 
 async function viewAlbum(id: number, more = false) {

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+from datetime import date, timedelta
 
 import pytest
 
@@ -163,6 +164,37 @@ def test_the_map_and_a_persons_page_say_which_pictures_are_sensitive(cl, nas, mo
     assert PIC not in im and roof not in fs and yard in fs
     assert [ph["id"] for ph in cl.get(f"/api/people/{anna}").json()["photos"]] == [yard]
     assert cl.get(f"/api/immich/asset/{PIC}").status_code == 404
+
+
+def test_coming_up_and_an_albums_page_say_which_pictures_are_sensitive(cl, nas):
+    day = (date.today() + timedelta(days=20)).isoformat()
+    card = _file("S4b/Cards/passport.jpg", _jpeg(), expires=day)          # a picture with a date of its own
+    shot = _file("S4b/Cards/beach.jpg", _jpeg("blue"))                    # and one with a reminder
+    bill = _file("S4b/Cards/bill.pdf", b"%PDF", expires=day)
+    assert cl.post(f"/api/items/{shot}/reminders", json={"on_date": day, "text": "Print it"}).status_code == 200
+    aid = cl.post("/api/albums", json={"name": "Cards", "items": [card, shot, bill]}).json()["id"]
+
+    def due(who):
+        return {r["id"]: (r["label"], r["expires"], r.get("sensitive")) for r in who.get("/api/deadlines?days=60").json()}
+
+    def in_album(who):
+        return {i["id"]: i["sensitive"] for i in who.get(f"/api/albums/{aid}").json()["items"]}
+    # nothing marked: the rows are as they always were, with no word about it
+    was = due(cl)
+    assert set(was) == {card, shot, bill} and {s for *_, s in was.values()} == {None} and was[shot][:2] == ("Print it", day)
+    for i in (card, shot):
+        assert cl.post(f"/api/items/{i}/sensitive", json={"on": True}).status_code == 200
+    # marked, with the default option (blur until tapped): each page is told which ones to blur
+    assert due(cl) == {card: (*was[card][:2], True), shot: ("Print it", day, True), bill: was[bill]}
+    assert in_album(cl) == {card: True, shot: True, bill: None}
+    # another account sees the same marks; one that hides them isn't told of those files at all
+    vi_id = _account(cl, "Vi", role="viewer")
+    assert cl.put(f"/api/albums/{aid}/share", json={"users": [vi_id]}).status_code == 200
+    vi = _signin("Vi")
+    assert due(vi) == due(cl) and in_album(vi) == in_album(cl)
+    assert vi.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert due(vi) == {bill: was[bill]} and in_album(vi) == {bill: None}
+    assert set(due(cl)) == {card, shot, bill}                                            # its own choice, not the owner's
 
 
 # ---------------------------------------------------------------- marking a file as sensitive
