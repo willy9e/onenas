@@ -45,6 +45,9 @@ struct RemoteImage<Placeholder: View>: View {
     var oneAtATime = false
     /// A drawing of a document's page: shown whole, as a sheet of paper lying on a tile.
     var paper = false
+    /// Set when the NAS was asked and had no picture to give, so the placeholder can say more
+    /// than "on its way".
+    var missed: Binding<Bool>?
     @ViewBuilder var placeholder: () -> Placeholder
     @State private var image: UIImage?
 
@@ -63,9 +66,14 @@ struct RemoteImage<Placeholder: View>: View {
             }
         }
         .task(id: url) {
+            missed?.wrappedValue = false
             guard let url, let client = session.client else { return image = nil }
             image = Pictures.shared.cached(url)
-            if image == nil { image = await Pictures.shared.image(url, from: client, oneAtATime: oneAtATime) }
+            if image == nil {
+                image = await Pictures.shared.image(url, from: client, oneAtATime: oneAtATime)
+                // Scrolled away before it answered isn't "no picture": that row asks again
+                if image == nil, !Task.isCancelled { missed?.wrappedValue = true }
+            }
         }
     }
 }
@@ -76,6 +84,8 @@ struct ItemThumb: View {
     var item: Item
     /// The square's side. Nil takes the width it's given (grids).
     var size: CGFloat? = 44
+    /// The NAS was asked for a picture and had none: a song with no cover, a document it can't draw.
+    @State private var missed = false
 
     var body: some View {
         let drawn = Kind.isDrawn(item.kind)
@@ -83,10 +93,10 @@ struct ItemThumb: View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                RemoteImage(url: url, oneAtATime: drawn, paper: drawn) {
+                RemoteImage(url: url, oneAtATime: drawn, paper: drawn, missed: $missed) {
                     // As the web app marks a file it has no picture of: its ending, in the accent.
                     // A picture that's on its way gets the bare tile.
-                    Text(url == nil ? Self.badge(for: item) : "")
+                    Text(url == nil || missed ? Self.badge(for: item) : "")
                         .font(.system(size: max(9, (size ?? 78) * 0.23), weight: .bold))
                         .tracking(0.3)
                         .lineLimit(1)
@@ -192,7 +202,10 @@ enum Words {
             amount /= 1024
             unit += 1
         }
-        return (unit == 0 ? String(Int(amount)) : String(format: "%.1f", amount)) + " " + units[unit]
+        guard unit > 0 else { return "\(Int(amount)) B" }
+        // A half goes up, as the web's toFixed sends it: 1,280 bytes is "1.3 KB" in both
+        let tenths = Int((amount * 10).rounded())
+        return "\(tenths / 10).\(tenths % 10) " + units[unit]
     }
 
     static func day(_ date: Date?) -> String? {

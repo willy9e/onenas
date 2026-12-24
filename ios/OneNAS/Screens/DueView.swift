@@ -104,12 +104,15 @@ struct DueLink<Label: View>: View {
 
 /// One date: the day on a small calendar page, what it is, and how long is left.
 struct DueRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var due: Due
     /// The fuller row of the Coming up page: what kind of date, the amount, the reminder.
     var detailed = false
 
     var body: some View {
         let left = due.left
+        // At the largest type the chip goes under the words: beside them it would leave no room for the title
+        let under = typeSize.isAccessibilitySize
         let ink = left < 0 ? Theme.warn : left <= 30 ? Color(light: 0x6b4a06, dark: 0xf4d68a) : Theme.shared.accent
         HStack(spacing: 12) {
             VStack(spacing: 0) {
@@ -124,10 +127,11 @@ struct DueRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(due.title?.isEmpty == false ? due.title! : due.name).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2)
                 Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(detailed ? 2 : 1)
+                if under { DueChip(expires: due.expires, daysLeft: left).padding(.top, 2) }
             }
             Spacer(minLength: 6)
             // The chip keeps its words whole; a long title goes on to a second line instead
-            DueChip(expires: due.expires, daysLeft: left).fixedSize()
+            if !under { DueChip(expires: due.expires, daysLeft: left).fixedSize() }
         }
         .accessibilityElement(children: .combine)
     }

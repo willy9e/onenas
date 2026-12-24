@@ -254,6 +254,11 @@ final class ModelTests: XCTestCase {
 
     /// app/web/src/dom.ts, fmtBytes: the same file has to read the same size in both.
     func testSizesReadAsTheWebAppWritesThem() {
+        // A size that falls on a half goes up, as the web's toFixed sends it
+        XCTAssertEqual(Words.size(1280), "1.3 KB")
+        XCTAssertEqual(Words.size(68_419_584), "65.3 MB")
+        XCTAssertEqual(Words.size(1023), "1023 B")
+        XCTAssertEqual(Words.size(1_048_575), "1024.0 KB")
         XCTAssertNil(Words.size(nil))
         XCTAssertEqual(Words.size(0), "0 B")
         XCTAssertEqual(Words.size(119), "119 B")
@@ -272,6 +277,7 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(TileGrid.tile(in: 330, per: 2, spacing: 10), 160)
         XCTAssertEqual(TileGrid.tile(in: 330, per: 1, spacing: 10), 330)
         XCTAssertEqual(CardColumns.count(in: 330, least: 150, spacing: 10), 2)
+        XCTAssertEqual(CardColumns.count(in: .infinity, least: 150, spacing: 10), 1)
         XCTAssertEqual(CardColumns.count(in: 288, least: 158, spacing: 10), 1)      // a narrow screen: folders one to a row
         XCTAssertEqual(CardColumns.count(in: 370, least: 158, spacing: 10), 2)
         XCTAssertEqual(CardColumns.count(in: 370, least: 221, spacing: 10), 1)      // large type: one to a row

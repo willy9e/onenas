@@ -360,7 +360,9 @@ struct CardColumns: Layout {
     }
 
     nonisolated static func count(in width: CGFloat, least: CGFloat, spacing: CGFloat) -> Int {
-        max(1, Int((width + spacing) / (least + spacing)))
+        // A width with no end (inside something that scrolls sideways) has no count: one column
+        guard width.isFinite, least + spacing > 0 else { return 1 }
+        return max(1, Int((width + spacing) / (least + spacing)))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

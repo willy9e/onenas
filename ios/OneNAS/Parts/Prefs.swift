@@ -37,8 +37,10 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 /// How this iPhone's owner has arranged the app: the web app's Customize, for the parts a phone has.
-/// Kept on this iPhone. A choice the web app has too goes under the web's name for it, holding what
-/// the web would hold; the tab bar is this app's own, so its two keys are too.
+/// Kept on this iPhone. A choice the web app has too goes under the web's name for it (the layout
+/// of a folder, the spacing, the greeting, how many recent files); the tab bar is this app's own,
+/// so its two keys are too. Home's cards go under the web's names but hold the phone's own cards
+/// as well, so they aren't the web's list: nothing here is sent to the NAS.
 @MainActor @Observable
 final class Prefs {
     static let shared = Prefs()

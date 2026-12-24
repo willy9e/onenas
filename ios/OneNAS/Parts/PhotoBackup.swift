@@ -174,6 +174,10 @@ final class PhotoBackup {
             } catch APIError.unreachable(let words) {
                 pending?.insert(next, at: 0)
                 return status = .stopped(words)
+            } catch APIError.notAllowed {
+                // An account that may only look: one refusal is the answer for every photo
+                pending?.insert(next, at: 0)
+                return status = .stopped("This account can't add files to the NAS.")
             } catch {
                 skipped.insert(next)
                 failed += 1

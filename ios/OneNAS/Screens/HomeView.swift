@@ -305,8 +305,12 @@ struct HomeView: View {
             async let integrity = Self.unless(me?.owner == false) { try await c.integrity() }
             async let library = try? c.library()
             async let photos = Self.unless(!Page.photos.isOpen(to: me)) { await Self.photos(from: c, immich: immich) }
-            return try await Home(due: due ?? [], recent: recent, sidebar: side, review: groups ?? SuggestionGroups(total: 0, groups: []),
-                                  drives: drives, integrity: integrity, going: library?.going ?? [], photos: photos ?? [])
+            let home = try await Home(due: due ?? [], recent: recent, sidebar: side, review: groups ?? SuggestionGroups(total: 0, groups: []),
+                                      drives: drives, integrity: integrity, going: library?.going ?? [], photos: photos ?? [])
+            // Left part-way (another tab, a card tapped): the cards that hadn't answered would
+            // read as empty. A load that was cut short changes nothing.
+            try Task.checkCancellation()
+            return home
         }
         if let c = session.client { await Offline.shared.refresh(from: c) }
     }
@@ -317,8 +321,10 @@ struct HomeView: View {
     }
 
     /// The newest dozen: from Immich where the NAS uses it, else the pictures among its own files.
+    /// Immich gets a few seconds: with its machine off the NAS waits half a minute on it, and Home
+    /// shouldn't sit on its spinner for one card.
     private nonisolated static func photos(from c: OneNASClient, immich: Bool) async -> [Snap] {
-        if immich, let page = try? await c.photoTimeline(), page.enabled {
+        if immich, let page = try? await Session.within(4, { try await c.photoTimeline() }), page.enabled {
             return page.items.prefix(12).map { Snap(id: $0.id, url: c.immichThumbURL($0.id)) }
         }
         guard let page = try? await c.nasPhotos() else { return [] }
