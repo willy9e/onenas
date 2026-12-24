@@ -3,12 +3,12 @@ into), anywhere on the NAS.
 
 Each file is unpacked into place: photos and videos into Photos/Imported/<Google|iCloud>/<year>/<month>
 (by the date they were taken), Google Drive and iCloud Drive files into Imports/<…> as they were
-organized there, everything else into Imports/<source>/<product>. A file already on the NAS (the
-same contents anywhere) is skipped, so albums that repeat a photo, or a second export, add nothing
-twice. Photo dates come from the export's own records (Google's .json beside each photo, which can be
-in another part of an export that came in several; iCloud's "Photo Details.csv"), then the photo's
-EXIF, then the date in the archive, and are set as the file's date, which is what OneNAS and most
-photo apps sort by.
+organized there, everything else into Imports/Google <product> (Google Mail, Google Keep…) or
+Imports/iCloud. A file already on the NAS (the same contents anywhere) is skipped, so albums that
+repeat a photo, or a second export, add nothing twice. Photo dates come from the export's own
+records (Google's .json beside each photo, which can be in another part of an export that came in
+several; iCloud's "Photo Details.csv"), then the photo's EXIF, then the date in the archive, and
+are set as the file's date, which is what OneNAS and most photo apps sort by.
 
 The exports themselves are left where they are; delete them when you're happy with the result.
 Runs in the background; its progress is on the Import page.

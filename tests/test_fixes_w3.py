@@ -3,6 +3,7 @@ importing, automations, a file's details, Music, the Map and the PDF tools. Wher
 page itself (app/web/src, which has no tests of its own) the test reads the page's source."""
 import json
 import os
+import posixpath
 import re
 import shutil
 import time
@@ -286,3 +287,14 @@ def test_duplicates_page_says_the_copies_go_to_the_trash():
     # it's the Trash (the page that lists it, puts things back and says when each goes), not a folder to empty yourself
     assert "_to_delete" not in dup and 'href="#/trash"' in dup
     assert re.search(r"trash_days \? `[^`]*deleted for good \$\{[^`]*days?[^`]*` : \"Nothing is deleted until you empty the Trash", dup)
+
+
+# ---------------------------------------------------------------- Import: where Mail, Keep and Contacts go
+def test_import_page_names_the_folders_things_really_go_to():
+    from onenas import importer
+    js = _page("import.ts")
+    assert "Imports/Google/" not in js and "Imports/<source>/<product>" not in importer.__doc__      # no such folder
+    for product in ("Mail", "Keep", "Contacts"):
+        folder = posixpath.dirname(importer.target(f"Takeout/{product}/one.txt", "google", None))
+        assert folder == f"Imports/Google {product}" and f"<code>{folder}</code>" in js
+    assert importer.target("Apple export/Notes/one.txt", "icloud", None).startswith("Imports/iCloud/") and "<code>Imports/iCloud</code>" in js
