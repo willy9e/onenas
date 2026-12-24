@@ -4,6 +4,7 @@ import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, 
 import { b64u, unb64u } from "./b64";
 import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
+import { followOffsite } from "./offfiles";
 import { SET_SUB, STEP_LABEL, V, WZ, viewSettings, wzCollect } from "./settings";
 import { wireDrag } from "./menu-settings";
 import { signedOut } from "./signed-out";
@@ -186,12 +187,18 @@ export const accounts_owner = () => !S.cfg.me || S.cfg.me.owner;
 
 export const canShare = () => !S.cfg.me || S.cfg.me.owner || (S.cfg.me.role === "editor" && !S.cfg.me.folders.length);
 
+/** How the newest backup's copy stands. Drawn again by itself while it's on its way (followOffsite) */
+export function sendingHTML() {
+  const st = S.off?.status;
+  return `<div id="offst">${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${fmtDateTime(st.at)}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}</div>`;
+}
+
 export function offsiteHTML() {
-  const o: Partial<OffsiteState> = S.off || {}, k = V("offsite_kind") || "", st = o.status;
+  const o: Partial<OffsiteState> = S.off || {}, k = V("offsite_kind") || "";
   const sec = (key: "offsite_secret" | "offsite_passphrase", lbl: string, ph: string) => `<div class="field"><label>${lbl}</label><input type="password" data-k="${key}" autocomplete="off" placeholder="${V(key).set ? "Saved. Leave blank to keep it" : ph}"></div>`;
   const txt = (key: SettingKey, lbl: string, ph: string, extra = "") => `<div class="field"><label>${lbl}</label><input data-k="${key}" value="${esc(V(key) ?? "")}" placeholder="${ph}" ${extra}></div>`;
   return `<div id="offbox"><p class="small muted">Also send each night's backup somewhere that isn't this NAS, so a fire, theft or a failed array doesn't take the backups with it. Everything is encrypted with your passphrase before it leaves, so the storage company can't read it.</p>
-    ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${fmtDateTime(st.at)}${st.kept ? ` · ${st.kept} kept there` : ""}</div>` : ""}
+    ${sendingHTML()}
     <div class="field"><label>Send backups to</label><select data-k="offsite_kind" data-act="offKind"><option value="" ${!k ? "selected" : ""}>Nowhere (off)</option>
       <option value="s3" ${k === "s3" ? "selected" : ""}>${esc(o.kinds ? o.kinds.s3 : "S3")}</option><option value="sftp" ${k === "sftp" ? "selected" : ""}>${esc(o.kinds ? o.kinds.sftp : "SFTP")}</option></select></div>
     <div ${k === "s3" ? "" : "hidden"} id="offS3"><div class="grid2">${txt("offsite_endpoint", "Endpoint", "s3.us-west-004.backblazeb2.com")}${txt("offsite_region", "Region (if it asks)", "us-west-004")}</div>
@@ -337,7 +344,7 @@ export const actions = {
   acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere. Their share links keep working until they end.")) return;
     await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" }); acctReload(); }),
   offTest: () => guard(async () => { toast("Testing…", 1500); await api("/api/offsite/test", { method: "POST" }); toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted."); }),
-  offSend: () => guard(async () => { await api("/api/offsite/send", { method: "POST" }); toast("Sending. This page shows how it went when it's done.", 3500); }),
+  offSend: () => guard(async () => { await api("/api/offsite/send", { method: "POST" }).finally(() => followOffsite(true)); toast("Sending. This page shows how it went when it's done.", 3500); }),
   cfgExport: () => guard(async () => {
     const body: { browser: Record<string, string>; passphrase?: string; password?: string } = { browser: browserPrefs() };
     if ($<HTMLInputElement>("#cfgSecrets").checked) {

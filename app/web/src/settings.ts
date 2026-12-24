@@ -13,7 +13,7 @@ import { S, view } from "./state";
 import { addonsHTML, loadAddonsList } from "./addons-page";
 import { loadMove, moveHTML } from "./movein";
 import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
-import { offFilesHTML } from "./offfiles";
+import { followOffsite, offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
 import { pollUpdate, updatesHTML, watchSystem } from "./updates";
 import { drivesHTML, loadStorage } from "./storage";
@@ -152,6 +152,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("ai")) smartDraw();
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
     if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
+  if (parts.includes("offfiles")) followOffsite();
 }
 
 export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", kt: "immich_api_key", label: string, help: string, port: number) {

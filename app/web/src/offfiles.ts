@@ -1,6 +1,8 @@
 // Settings → Backups → Your files off-site: which folders, how long to keep earlier versions, and putting a folder back
+import type { OffsiteState } from "./state";
 import type { Actions, FilesOffsite } from "./types";
 import { $maybe, api, esc, fmtDate, fmtDateTime, guard, toast } from "./dom";
+import { sendingHTML } from "./security";
 import { V } from "./settings";
 import { S } from "./state";
 
@@ -33,22 +35,28 @@ export function offFilesHTML() {
 const redraw = () => { const b = document.getElementById("offfbox"); if (b) b.outerHTML = offFilesHTML(); };
 
 let timer: ReturnType<typeof setTimeout> | undefined;
-/** Asks how it goes for as long as a folder is being put back and the page is open. Only that is drawn: something may be typed below */
-async function follow() {
+/** Asks how it goes for as long as something is on its way there or back (the newest backup, your folders) and the page is open; `pressed`:
+ *  in a moment too, whatever the page knew. Only what's said of it is drawn: something may be typed below */
+export function followOffsite(pressed = false) {
   clearTimeout(timer);
-  S.offf = await api<FilesOffsite>("/api/offsite/files").catch(() => S.offf);
-  const st = $maybe("#offfst"); if (!st) return;
-  st.outerHTML = standing();
-  if (S.offf?.putting_back.length) timer = setTimeout(follow, 5000);
+  if (!pressed && ![S.off?.status, S.offf?.status].some(s => s?.state === "running") && !S.offf?.putting_back.length) return;
+  timer = setTimeout(async () => {
+    if (!$maybe("#offst")) return;
+    [S.off, S.offf] = await Promise.all([api<OffsiteState>("/api/offsite").catch(() => S.off), api<FilesOffsite>("/api/offsite/files").catch(() => S.offf)]);
+    const backup = $maybe("#offst"), files = $maybe("#offfst");
+    if (backup) backup.outerHTML = sendingHTML();
+    if (files) files.outerHTML = standing();
+    followOffsite();
+  }, pressed ? 1000 : 5000);
 }
 
 export const actions = {
-  offfRun: () => guard(async () => { await api("/api/offsite/files/run", { method: "POST" }); toast("Copying in the background. It's on this page when it's done.", 4000); }),
+  offfRun: () => guard(async () => { await api("/api/offsite/files/run", { method: "POST" }).finally(() => followOffsite(true)); toast("Copying in the background. It's on this page when it's done.", 4000); }),
   offfNights: () => guard(async () => { S.offNights = (await api<{ nights: string[] }>("/api/offsite/files/versions")).nights; redraw(); }),
   offfRestore: () => guard(async () => {
     const folder = (document.getElementById("offfFolder") as HTMLSelectElement).value, night = (document.getElementById("offfNight") as HTMLSelectElement).value;
     const r = await api<{ to: string }>("/api/offsite/files/restore", { method: "POST", body: { folder, night } });
     toast(`Putting it back into ${r.to}. Big folders take a while.`, 5000);
-    await follow();
+    followOffsite(true);
   }),
 } satisfies Actions;
