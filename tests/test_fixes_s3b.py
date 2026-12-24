@@ -744,3 +744,26 @@ def test_who_hides_them_by_choice_keeps_the_page_a_picture_is_marked_on(cl):
     assert dad.post(f"/api/items/{i}/sensitive", json={"on": False}).status_code == 200
     for door in picture:
         assert dad.get("/api/" + door % i).status_code == 200, door
+
+
+# ---------------------------------------------------------------- "Always file files like this in …"
+def _from_a_sender(name, to="S3b/Bills/Duke", sender="Duke Energy"):
+    """A file of this sender's in S3b/In that waits in Review, to go to `to`. Its suggestion's number."""
+    return _suggest(_file(f"S3b/In/{name}", correspondent=sender, text_content=f"{sender} statement"), f"{to}/{name}")
+
+
+def test_a_rule_with_no_folder_chosen_asks_for_one(cl):
+    """It quietly took the folder that was suggested, not the one somebody had just emptied the box of."""
+    s = _from_a_sender("a.pdf")
+    for none in ("", " ", "/", " / "):
+        r = cl.get(f"/api/suggestions/{s}/rule", params={"folder": none})
+        assert r.status_code == 400 and r.json()["detail"] == "Pick a folder for the rule first", (none, r.text)
+        r = cl.post(f"/api/suggestions/{s}/rule", json={"folder": none})
+        assert r.status_code == 400 and r.json()["detail"] == "Pick a folder for the rule first", (none, r.text)
+    assert cl.get("/api/rules").json() == []
+    # asked without one it's the folder that was suggested, as before
+    r = cl.get(f"/api/suggestions/{s}/rule")
+    assert r.status_code == 200 and r.json()["folder"] == "S3b/Bills/Duke"
+    for body in ({}, {"folder": None}):
+        assert cl.post(f"/api/suggestions/{s}/rule", json=body).json()["name"] == "Duke Energy → S3b/Bills/Duke"
+    assert cl.get(f"/api/suggestions/{s}/rule", params={"folder": "S3b/Other/"}).json()["folder"] == "S3b/Other"

@@ -189,8 +189,10 @@ CATCH_ALL = {"downloads", "download", "desktop", "inbox", "scans", "scan", "scan
 
 
 def _rule_from(c, sid, folder):
-    """A rule that files files like this suggestion's into `folder`, matched on the sender the AI
-    found or else the folder the file is in now. Returns (rule, description)."""
+    """A rule that files files like this suggestion's into `folder` (None: the one that's suggested), matched on
+    the sender the AI found or else the folder the file is in now. Returns (rule, description)."""
+    if folder is not None and not folder.strip(" /"):        # the box was emptied: that doesn't mean the suggested one
+        raise HTTPException(400, "Pick a folder for the rule first")
     s = c.execute("""SELECT s.*, i.correspondent, i.name FROM suggestions s JOIN items i ON i.id = s.item_id
                      WHERE s.id = %s""", (_number(c, sid),)).fetchone()
     if not s:
@@ -218,7 +220,7 @@ def _rule_from(c, sid, folder):
 
 
 @router.get("/api/suggestions/{sid}/rule")
-def rule_preview(sid: int, folder: str = Query("", max_length=500)):
+def rule_preview(sid: int, folder: str | None = Query(None, max_length=500)):
     with conn() as c:
         rule, describe = _rule_from(c, sid, folder)
         where, params = rules.sql_where(rule)
@@ -232,7 +234,8 @@ def rule_preview(sid: int, folder: str = Query("", max_length=500)):
 def rule_create(sid: int, body: dict = Body(default={})):
     """Make the rule, and point the other waiting suggestions it matches at its folder."""
     with conn() as c:
-        rule, _ = _rule_from(c, sid, str(body.get("folder") or ""))
+        folder = body.get("folder")
+        rule, _ = _rule_from(c, sid, None if folder is None else str(folder))
         rules.validate(rule)
         rid = c.execute("""INSERT INTO rules (name, field, match_type, pattern, target_folder, priority)
                            VALUES (%(name)s, %(field)s, %(match_type)s, %(pattern)s, %(target_folder)s, %(priority)s)
