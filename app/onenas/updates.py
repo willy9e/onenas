@@ -133,7 +133,7 @@ def info(conn):
         "available": bool(ver(latest) and ver(latest) > ver(__version__)),
         "notes": db.get_state(conn, "update_notes") or "", "checked": db.get_state(conn, "update_checked"),
         "error": db.get_state(conn, "update_error") or "",
-        # busy with the system tools, it doesn't say it's alive
+        # an older updater doesn't say it's alive while it's busy with the system tools
         "updater_online": bool(alive and alive.strip().isdigit() and time.time() - int(alive.strip()) < 120) or system_info()["state"] == "running",
         "status": status, "log": log,
         "repo": config.UPDATE_REPO, "branch": config.UPDATE_BRANCH, "auto_check": config.UPDATE_CHECK,
@@ -163,6 +163,18 @@ def system_info():
     waiting = os.path.exists(os.path.join(STATE_DIR, "system-refresh-now"))
     return {"auto": not os.path.exists(os.path.join(STATE_DIR, "system-refresh-off")), "done": _stamp("system-refreshed"),
             "state": "queued" if waiting else st.get("state"), "message": str(st.get("message") or ""), "at": st.get("at")}
+
+
+def busy() -> str:
+    """The long job of its own that the updater is at, or about to start ('' when there's none). Whatever else it's asked
+    for waits until that's through."""
+    try:
+        status = json.loads(_read("update-status.json") or "null")
+    except ValueError:
+        status = None
+    if isinstance(status, dict) and status.get("state") in ("queued", "running"):
+        return "an update of OneNAS"
+    return "the refresh of the system tools" if system_info()["state"] in ("queued", "running") else ""
 
 
 @router.post("/api/updates/system")

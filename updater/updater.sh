@@ -10,6 +10,8 @@ GIT_BASE=${GIT_BASE:-https://github.com}   # overridable for tests
 # for a version of this repo: anyone who could pick the repo could install their own code).
 ALLOWED_REPO=${UPDATE_REPO:-willy9e/onenas}
 ALLOWED_BRANCH=${UPDATE_BRANCH:-main}
+EVERY=${ALIVE_EVERY:-30}            # seconds between the times it says it's there while a long job runs
+case "$EVERY" in ''|*[!0-9]*|0*) EVERY=30 ;; esac
 mkdir -p "$ST"
 git config --global --add safe.directory "$APP"
 
@@ -244,6 +246,23 @@ system_refresh() {
   return 0
 }
 
+# When this script starts, no update and no refresh is under way. A "running" left behind is one that was cut short
+# (the NAS was turned off, say): say so, or the pages wait for it for ever, without a button to start it again.
+left_running() { [ "$(jq -r '.state // ""' "$ST/$1" 2>/dev/null)" = running ]; }
+if left_running update-status.json; then
+  TAG=$(jq -r '.tag // ""' "$ST/update-status.json"); log "the update to $TAG was interrupted"
+  status failed "The update was interrupted: the NAS or the updater restarted in the middle of it. Start it again."
+fi
+if left_running system-refresh.json; then sysstatus failed "It stopped partway. OneNAS kept what it had; try it again."; fi
+
+# Says the updater is there: the pages take it for gone once the time in this file is two minutes old. The time is
+# worked out first and then written by the shell itself: while `date` wrote it, the file was empty for a moment.
+alive() { t=$(date -u +%s) && echo "$t" > "$ST/updater-alive"; }
+# An update, the refresh or a slow look for newer images takes longer than that, and each runs inside one turn of the
+# loop below. So a helper says it too, for as long as this script is there.
+if [ -z "$ONCE" ]; then
+  ( while sleep "$EVERY" && kill -0 $$ 2>/dev/null; do alive; done ) &
+fi
 while true; do
   now=$(date -u +%s)
   if [ -S "${DOCKER_SOCK:-/var/run/docker.sock}" ]; then
@@ -258,7 +277,7 @@ while true; do
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
     [ -f "$ST/update-request.json" ] || { refresh_due && system_refresh; }
   fi
-  [ $((now - alive_at)) -ge 30 ] && { alive_at=$now; date -u +%s > "$ST/updater-alive"; }
+  [ $((now - alive_at)) -ge 30 ] && { alive_at=$now; alive; }
   if [ -f "$ST/update-request.json" ]; then
     REQ=$(cat "$ST/update-request.json"); rm -f "$ST/update-request.json"
     TAG=$(echo "$REQ" | jq -r '.tag // ""'); SHA=$(echo "$REQ" | jq -r '.sha // ""')

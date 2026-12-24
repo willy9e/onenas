@@ -4,9 +4,18 @@ folders, and PDFs of thousands of pages."""
 import json
 import os
 import shutil
+import signal
+import socket
+import subprocess
+import time
 
-from conftest import client, reset_db  # noqa: F401
-from test_fixes_v3 import T7, _choose, _indexed, _mounted, _on_the_list, _state, drive, nas, updater  # noqa: F401  (three of them fixtures)
+import pytest
+
+from conftest import ROOT
+from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture, like the last three below)
+from test_fixes_s6b import _until
+from test_fixes_v3 import T7, _choose, _indexed, _mounted, drive, nas, updater  # noqa: F401
+from test_updates import _run
 
 SDD = "/mnt/@usb/sdd1"
 
@@ -84,3 +93,143 @@ def test_the_same_stick_mounted_somewhere_else_keeps_what_onenas_knows(nas, upda
     updater()
     drive.scan()
     assert _indexed()["T7/a.txt"] == ["holiday"] and drive.known() == ["T7/a.txt", "T7/b.txt", "T7/more/c.txt", "keep.txt"]
+
+
+# ---------------------------------------------------------------- the updater
+class _Box:
+    """A NAS with the updater on it: OneNAS's folder and its state folder, GitHub (a folder too), and a pretend Docker that
+    writes down what it's asked and does what the test says. What's in OneNAS's folder when Docker is asked is in $PWD."""
+
+    def __init__(self, at):
+        self.at, self.st, self.app, self.work = at, at / "state", at / "app", at / "work"
+        for d in ("state", "app", "work", "bin", "gh/willy9e"):
+            (at / d).mkdir(parents=True)
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.bind(str(at / "sock"))
+        self.docker("")
+        self.on_github("v1")
+        _run(f"git clone -q --bare {self.work} {at}/gh/willy9e/onenas.git")
+
+    def on_github(self, version):
+        """Its number, for a request to install it."""
+        g = "git -c user.name=t -c user.email=t@t"
+        first = not (self.work / ".git").exists()
+        (self.work / "VERSION").write_text(version)
+        _run(f"{'git init -q -b main && ' if first else ''}{g} add . && {g} commit -qm {version}"
+             + ("" if first else f" && git push -q {self.at}/gh/willy9e/onenas.git main"), cwd=self.work)
+        return _run("git rev-parse HEAD", cwd=self.work)
+
+    def update_to(self, version):
+        self.leave("update-request.json", {"tag": version, "sha": self.on_github(version), "repo": "willy9e/onenas", "branch": "main"})
+
+    def leave(self, name, what=""):
+        (self.st / name).write_text(what if isinstance(what, str) else json.dumps(what))
+
+    def docker(self, does):
+        d = self.at / "bin" / "docker"
+        d.write_text(f'#!/bin/sh\necho "$*" >> "$ST/docker.log"\n{does}\n')
+        d.chmod(0o755)
+
+    def asked(self):
+        """What Docker was asked since the last look."""
+        log = self.st / "docker.log"
+        said = log.read_text().splitlines() if log.exists() else []
+        log.unlink(missing_ok=True)
+        return said
+
+    def _env(self, more):
+        return {**os.environ, "PATH": f"{self.at}/bin:{os.environ['PATH']}", "APP": str(self.app), "ST": str(self.st), "HOME": str(self.at), "GIT_BASE": str(self.at / "gh"),
+                "DOCKER_SOCK": str(self.at / "sock"), "REFRESH_HOUR": "none", "ONCE": "1", **more}
+
+    def turn(self, **more):
+        """The updater starts, and does what's been left for it."""
+        subprocess.run(["sh", os.path.join(ROOT, "updater", "updater.sh")], env=self._env(more), check=True, timeout=60)
+
+    def runs(self, **more):
+        """The updater as it runs on a NAS: it goes on until it's stopped."""
+        return subprocess.Popen(["sh", os.path.join(ROOT, "updater", "updater.sh")], env=self._env({"ONCE": "", **more}), start_new_session=True)
+
+    def status(self):
+        try:
+            return json.loads((self.st / "update-status.json").read_text())
+        except FileNotFoundError:
+            return {"state": None, "message": ""}
+
+    def log(self):
+        return (self.st / "update.log").read_text()
+
+
+@pytest.fixture()
+def box(tmp_path):
+    b = _Box(tmp_path / "box")
+    yield b
+    b.sock.close()
+
+
+def test_the_updater_says_its_there_all_through_an_update(box):
+    """It said so once in each turn of its loop, and an update is one turn: the pages took it for gone after two minutes."""
+    def said():
+        while True:
+            try:
+                return int((box.st / "updater-alive").read_text())
+            except (ValueError, FileNotFoundError):                     # caught just as it's written
+                time.sleep(0.05)
+    box.docker('case "$*" in *--build*) exec sleep 60 ;; esac')
+    box.update_to("v2")
+    p = box.runs(ALIVE_EVERY="1")
+    try:
+        _until(lambda: box.status()["message"].startswith("Rebuilding"))
+        began = said()
+        _until(lambda: said() > began, 6)
+        assert box.status()["state"] == "running" and p.poll() is None
+        os.kill(p.pid, signal.SIGKILL)                                  # and once it's gone, nothing goes on saying that it's there
+        p.wait()
+        time.sleep(2.5)
+        last = said()
+        time.sleep(2.5)
+        assert said() == last
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
+def test_an_update_cut_short_says_so_and_can_be_started_again(box, nas, monkeypatch):
+    """The NAS was turned off in the middle of it. "Running" stayed for good then, on a page without its Update button."""
+    from onenas import db, updates
+    monkeypatch.setattr(updates, "STATE_DIR", str(box.st))
+    box.leave("update-status.json", {"state": "running", "tag": "v2", "message": "Rebuilding OneNAS v2 (a few minutes)", "at": "2026-12-01T03:00:00Z"})
+    with db.connect() as c:
+        db.set_state(c, "update_latest", "v99.0.0")
+        db.set_state(c, "update_sha", "a" * 40)
+    box.turn()
+    now = nas.get("/api/updates").json()["status"]
+    assert now["state"] == "failed" and now["tag"] == "v2" and "interrupted" in now["message"] and "again" in now["message"], now
+    assert nas.post("/api/updates/apply").json() == {"ok": True, "tag": "v99.0.0"}
+    # one that's waiting for the updater isn't cut short, and one that ended is left as it is
+    box.update_to("v2")
+    box.leave("update-status.json", {"state": "queued", "tag": "v2", "message": "Waiting"})
+    box.turn()
+    was = box.status()
+    assert was["state"] == "done" and was["message"] == "Updated to v2"
+    box.turn()
+    assert box.status() == was
+
+
+def test_while_onenas_is_updated_no_app_is_restarted(apps_dir, monkeypatch):
+    """It would be, once the update is through: many minutes after somebody pressed Restart."""
+    from onenas import updates
+    c, tmp = apps_dir
+    monkeypatch.setattr(updates, "STATE_DIR", str(tmp))
+    ask = lambda what: c.post(f"/api/apps/tailscale/{what}")
+    for state in ("queued", "running"):
+        (tmp / "update-status.json").write_text(json.dumps({"state": state, "tag": "v2", "message": "x"}))
+        for what in ("restart", "logs"):
+            r = ask(what)
+            assert r.status_code == 409 and r.json()["detail"] == "The updater is busy with an update of OneNAS. Try again when it's done.", r.text
+    (tmp / "update-status.json").write_text(json.dumps({"state": "done", "tag": "v2", "message": "x"}))
+    (tmp / "system-refresh.json").write_text(json.dumps({"state": "running", "message": "x", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    r = ask("restart")
+    assert r.status_code == 409 and "busy with the refresh of the system tools" in r.json()["detail"], r.text
+    assert not (tmp / "apps-request.json").exists() and c.get("/api/apps").json()["online"] is True
+    (tmp / "system-refresh.json").write_text(json.dumps({"state": "done", "message": "x"}))
+    assert ask("restart").status_code == 200
