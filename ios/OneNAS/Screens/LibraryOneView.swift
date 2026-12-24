@@ -266,7 +266,7 @@ struct LibraryOneView: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(Theme.muted)
                             .rotationEffect(.degrees(open ? 90 : 0))
-                            .frame(width: 14)
+                            .iconColumn(14)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(season.number == 0 ? "Specials" : "Season \(season.number)").font(.headline).foregroundStyle(Theme.ink)
@@ -288,7 +288,8 @@ struct LibraryOneView: View {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.muted)
-                        .frame(width: 48, height: 48)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 48, minHeight: 48)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("More for this season")
@@ -565,7 +566,8 @@ private struct EpisodeRow: View {
                 Image(systemName: file.done ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
                     .foregroundStyle(file.done ? Theme.shared.accent : Theme.muted.opacity(0.7))
-                    .frame(width: 44, height: 44)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

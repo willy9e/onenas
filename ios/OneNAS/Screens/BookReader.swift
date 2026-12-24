@@ -242,6 +242,7 @@ struct EpubReader: View {
         @Bindable var pages = pages
         return WebPage(web: pages.web)
             .opacity(pages.settled && pages.problem == nil ? 1 : 0)
+            .accessibilityHidden(!pages.settled || pages.problem != nil)          // the chapter before is still in there
             .background(Color(hex: look.paper).ignoresSafeArea())
             .overlay {
                 if let problem = pages.problem {
@@ -732,6 +733,7 @@ struct PageReader: View {
         NavigationStack {
             LoadedView(state: sizes, retry: load, onItsOwn: true) { sizes in
                 Leaves(sizes: sizes, rightToLeft: rightToLeft && !isPDF, page: $page, picture: picture)
+                    .ignoresSafeArea(.container, edges: .bottom)        // a page that's zoomed into goes on under the home bar
                     .background(.black)
                     .navigationTitle("Page \(page + 1) of \(sizes.count)")
                     .onChange(of: page) { _, now in say(now, of: sizes.count) }
@@ -974,10 +976,11 @@ private final class Leaf: UIViewController, UIScrollViewDelegate {
         scroll.contentOffset = CGPoint(x: -scroll.contentInset.left, y: -scroll.contentInset.top)
     }
 
-    /// A page smaller than the room lies in the middle of it.
+    /// A page smaller than the room lies in the middle of it. The foot of a larger one can be moved
+    /// clear of the home bar.
     private func center() {
-        let side = max(0, (room.width - scroll.contentSize.width) / 2), above = max(0, (room.height - scroll.contentSize.height) / 2)
-        scroll.contentInset = UIEdgeInsets(top: above, left: side, bottom: above, right: side)
+        let side = max(0, (room.width - scroll.contentSize.width) / 2), above = (room.height - scroll.contentSize.height) / 2
+        scroll.contentInset = UIEdgeInsets(top: max(0, above), left: side, bottom: above < 0 ? view.safeAreaInsets.bottom : above, right: side)
     }
 
     /// Asks for the picture as wide as it's shown, and again when it's shown a good deal wider:
