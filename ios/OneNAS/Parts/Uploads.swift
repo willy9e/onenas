@@ -59,7 +59,7 @@ final class Uploads {
 
     var busy: Bool { work != nil }
     var summary: String? {
-        if busy { return waits ? Self.waiting(queue.count) : Self.sending(done + 1, of: total) }
+        if busy { return waits ? Self.waiting(queue.count, isKept: queue.allSatisfy { $0.scan != nil }) : Self.sending(done + 1, of: total) }
         if !failed.isEmpty { return Self.unsent(failed.map(\.job.name), failed.last?.why ?? "") }
         return saved
     }
@@ -68,8 +68,9 @@ final class Uploads {
         total == 1 ? "Sending 1 file…" : "Sending \(min(n, total).formatted()) of \(total.formatted())…"
     }
 
-    nonisolated static func waiting(_ n: Int) -> String {
-        "\(n.formatted()) \(n == 1 ? "file" : "files") will be sent when your OneNAS answers again."
+    /// Scans are kept until they're sent (`isKept`). What was picked is forgotten when the app is closed.
+    nonisolated static func waiting(_ n: Int, isKept: Bool) -> String {
+        "\(n.formatted()) \(n == 1 ? "file" : "files") will be sent when your OneNAS answers again." + (isKept ? "" : " Keep the app open until then.")
     }
 
     /// With the names, when there are few and each has its own.
@@ -197,6 +198,8 @@ final class Uploads {
             done += 1
         } catch {
             guard mine == round else { return }
+            // Whatever was said, it may have arrived: that's looked at before it's sent once more
+            if isOnItsWay { queue[0].again = true }
             switch error {
             case APIError.notSignedIn where session.client === client:
                 session.ended(for: client)
@@ -205,7 +208,6 @@ final class Uploads {
                 // again and again, with the NAS there each time, would go on for ever
                 if session.client === client { session.wentQuiet() }
                 guard isOnItsWay else { return }
-                queue[0].again = true
                 queue[0].cuts += 1
                 if queue[0].cuts == 3 { fail(error.localizedDescription) }
             default:
@@ -244,13 +246,18 @@ final class Uploads {
         case .file(let url): return (url, false)
         case .scan(let scan): return (scans.file(scan), false)
         case .photo(let item):
-            guard let file = try? await item.loadTransferable(type: PickedFile.self) else { throw NotFetched() }
+            guard let file = try? await item.loadTransferable(type: PickedFile.self) else { throw Trouble.notFetched }
             return (file.url, true)
         }
     }
 
-    private struct NotFetched: LocalizedError {
-        var errorDescription: String? { "This iPhone couldn't fetch it from your photos. If it's in iCloud, that needs an internet connection." }
+    /// What went wrong, where nobody else has the words for it.
+    private struct Trouble: LocalizedError {
+        var errorDescription: String?
+
+        static let notFetched = Trouble(errorDescription: "This iPhone couldn't fetch it from your photos. If it's in iCloud, that needs an internet connection.")
+        static let notAFile = Trouble(errorDescription: "OneNAS can't keep this kind of file.")
+        static let notWhole = Trouble(errorDescription: "It didn't arrive whole.")
     }
 
     /// Puts it on the NAS. Answers which folder it's in, and in the NAS's words when that's another one
@@ -258,38 +265,53 @@ final class Uploads {
     private func deliver(_ file: URL, for job: Job, _ client: OneNASClient, _ session: Session) async throws -> (folder: String, says: String?) {
         let scoped = file.startAccessingSecurityScopedResource()
         defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        // A file that has gone since it was picked is found out here: on its way that would look as if the
+        // NAS had gone
+        guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init) else { throw Trouble.notAFile }
         let name = file.lastPathComponent, place = job.folder ?? session.config?.inbox ?? "Scans"
         if job.again {
-            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init)
             for folder in [place, job.folder == nil ? SharedStore().sending?.folder : nil].compactMap(\.self) {
-                if let there = try? await client.browse(folder, sort: .newest), there.twin(of: name, size: size) != nil { return (folder, nil) }
+                if let twin = try? await client.browse(folder, sort: .newest).twin(of: name, size: size),
+                   (try? await Self.isSame(twin, as: file, on: client)) == true { return (folder, nil) }
             }
         }
+        let sent: PathReply
         do {
-            try await client.upload(file: file, name: name, to: place)
+            sent = try await client.upload(file: file, name: name, to: place)
         } catch APIError.server(status: 400, _) where job.folder != nil && !made.contains(place) {
             // Most likely the folder isn't there yet: make it and try once more
-            made.insert(place)
             try await client.ensureFolder(place)
-            try await client.upload(file: file, name: name, to: place)
+            made.insert(place)
+            sent = try await client.upload(file: file, name: name, to: place)
         } catch let refusal as APIError where job.folder == nil && refusal.isRefusal {
             guard let elsewhere = try await sendWithKey(file, client, session) else { throw refusal }
             return elsewhere
         }
+        guard sent.bytes ?? size == size else { throw Trouble.notWhole }
         return (place, nil)
+    }
+
+    /// Whether a file on the NAS is this one to the last byte. Another one can have its name and size, and a
+    /// scan is deleted here on the strength of this.
+    private nonisolated static func isSame(_ item: Item, as file: URL, on client: OneNASClient) async throws -> Bool {
+        let copy = try await client.download(client.fileURL(item.id), expecting: item.size)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        return FileManager.default.contentsEqual(atPath: copy.path, andPath: file.path)
     }
 
     /// The NAS names its inbox also when that's switched off, and then there's no such folder. With this
     /// iPhone's key it goes where the share sheet sends to: the NAS makes that folder, and says which it
-    /// is. Nil when there's no key to be had.
+    /// is. Nil when there's no key to be had for whoever is signed in: with another's it would be filed as
+    /// theirs.
     private func sendWithKey(_ file: URL, _ client: OneNASClient, _ session: Session) async throws -> (folder: String, says: String?)? {
         for _ in 0..<2 {
             await session.setUpSending()
-            guard let key = SharedStore().sending, key.address == client.base else { return nil }
+            guard let key = SharedStore().sending, key.address == client.base, let who = PhotoBackup.shared.who, key.whose == who else { return nil }
             do {
                 return (key.folder, try await client.send(file: file, name: file.lastPathComponent, key: key.key).message)
             } catch APIError.notSignedIn {
-                SharedStore().sending = nil         // the key was turned off on the NAS: once more, with a new one
+                // The key was turned off on the NAS: once more, with a new one
+                if SharedStore().sending?.key == key.key { SharedStore().sending = nil }
             }
         }
         return nil
@@ -402,17 +424,22 @@ private struct AddSheets: ViewModifier {
 struct UploadBar: View {
     @Environment(Session.self) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var asking = false
 
     var body: some View {
         VStack(spacing: 0) {
             if let words = Uploads.shared.summary { strip(words) }
         }
-        // The app was put away for a while, or the NAS: scans that were kept for later are tried again
-        .onChange(of: session.freshness) {
-            guard let who = PhotoBackup.shared.who, let token = session.client?.token else { return }
-            Uploads.shared.belong(to: who, by: token, with: session)
-        }
+        // The app is opened again, or the NAS is back
+        .onChange(of: scenePhase) { before, _ in if before == .background { sendKept() } }
+        .onChange(of: session.freshness) { sendKept() }
+    }
+
+    /// The scans that were kept for later are tried again.
+    private func sendKept() {
+        guard let who = PhotoBackup.shared.who, let token = session.client?.token else { return }
+        Uploads.shared.belong(to: who, by: token, with: session)
     }
 
     private func strip(_ words: String) -> some View {

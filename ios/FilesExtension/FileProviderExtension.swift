@@ -107,7 +107,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         nonisolated(unsafe) let completionHandler = completionHandler
         return run({ (r: Result<FilesItem?, Error>) in
             switch r {
-            case .success(let item): completionHandler(item, [], false, nil)
+            case .success(let item):
+                // The NAS may have made another file of it by now: it makes what's scanned searchable. Files
+                // is told to fetch that one then, or it would take its own for the same
+                let sent = try? new.file?.resourceValues(forKeys: [.fileSizeKey]).fileSize, there = item?.documentSize?.intValue
+                completionHandler(item, [], sent != nil && there != nil && sent != there, nil)
             case .failure(let e): completionHandler(nil, [], false, e)
             }
         }) { nas, progress in
@@ -187,6 +191,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             _ = try await FilesItem.find(new.parent, with: nas)
             throw refusal
         }
+        // Not all of it: iOS keeps its own then, and isn't told to send another and another
+        guard landed.bytes ?? size == size else { throw turnedDown("It didn't arrive whole.") }
         sent.keep(.init(path: landed.path, size: size, changed: new.changed), for: new.id)
         // Not there yet: iOS asks again after a while, and `sent` knows then that it needn't be sent
         guard let item = try await listed(landed.path, by: nas, progress) else { throw NSFileProviderError(.serverUnreachable) }
@@ -203,6 +209,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         }
         let (theirs, reply) = try await line.bytes(for: nas.client.authorized(nas.client.fileURL(item.id)))
         guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
+        if http.statusCode == 404 { return false }          // still on the NAS's list, but gone from its drive
         try OneNASClient.check(http, Data())
         let most = 1 << 16
         var piece = Data(capacity: most), done: Int64 = 0

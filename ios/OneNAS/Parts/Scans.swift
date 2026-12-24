@@ -11,7 +11,8 @@ struct Scans: Sendable {
         var folder: String?
         /// Whose it is (`PhotoBackup.who`), nil while the NAS hasn't said who is signed in.
         var who: String?
-        /// The sign-in it was made with (`Offline.mark`): by that it's known then.
+        /// The sign-in that account had last (`Offline.mark`): by that it's known while there's no name, and
+        /// when the owner has given the account another one.
         var signIn: String?
         var made = Date.now
     }
@@ -36,15 +37,16 @@ struct Scans: Sendable {
     /// The NAS has it, or whoever made it doesn't want it any more.
     func remove(_ scan: Scan) { try? FileManager.default.removeItem(at: place(scan.id)) }
 
-    /// What this account has made and the NAS doesn't have, the oldest first. What the same sign-in made
-    /// before the NAS had said whose it is belongs to it as well, from now on by name.
+    /// What this account has made and the NAS doesn't have, the oldest first. What has the same sign-in is
+    /// the account's as well, whatever its name was. Both are written down as they are now.
     func all(of who: String, signIn: String?) -> [Scan] {
         ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).compactMap(UUID.init).compactMap { id -> Scan? in
             guard var scan = (try? Data(contentsOf: note(id))).flatMap({ try? JSONDecoder().decode(Scan.self, from: $0) }),
-                  scan.who == who || (scan.who == nil && signIn != nil && scan.signIn == signIn),
+                  scan.who == who || (signIn != nil && scan.signIn == signIn),
                   FileManager.default.fileExists(atPath: file(scan).path) else { return nil }
-            if scan.who == nil {
-                scan.who = who
+            let latest = signIn ?? scan.signIn
+            if scan.who != who || scan.signIn != latest {
+                (scan.who, scan.signIn) = (who, latest)
                 try? write(scan)
             }
             return scan

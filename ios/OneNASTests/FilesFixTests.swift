@@ -33,6 +33,14 @@ final class FilesFixTests: XCTestCase {
         "/api/fs/upload": (200, #"{"path": "Documents/Scan.pdf", "bytes": 4}"#),
     ]
 
+    /// One with a "Scan.pdf" in Documents already, four bytes long. This is what's in it.
+    private static func thereWithScan(_ text: String) -> [String: (status: Int, text: String)] {
+        there.merging([
+            "/api/browse": (200, #"{"path": "Documents", "folders": [], "files": [{"id": 7, "path": "Documents/Scan.pdf", "name": "Scan.pdf", "size": 4}]}"#),
+            "/api/file/7": (200, text),
+        ]) { $1 }
+    }
+
     /// One at an address of its own, so that what's remembered of one isn't of the next.
     private func nas(_ says: [String: (status: Int, text: String)]) -> OneNASClient {
         Scripted.says.value = says
@@ -89,7 +97,7 @@ final class FilesFixTests: XCTestCase {
         let uploads = Uploads(scans: Scans(root: try folder())), session = Session(signedInTo: nas([:]))
         uploads.send(files: [try pdf("a.pdf")], to: "Documents", with: session)
         await until { uploads.waits }
-        XCTAssertEqual(uploads.summary, "1 file will be sent when your OneNAS answers again.")
+        XCTAssertEqual(uploads.summary, "1 file will be sent when your OneNAS answers again. Keep the app open until then.")
         XCTAssertTrue(uploads.failed.isEmpty)
 
         Scripted.says.value = Self.there
@@ -116,11 +124,40 @@ final class FilesFixTests: XCTestCase {
         let scans = Scans(root: try folder()), uploads = Uploads(scans: scans)
         let scan = Scans.Scan(name: "Scan.pdf", folder: "Documents", who: "nas owner")
         try scans.keep(try pdf(), as: scan)
-        var says = Self.there
-        says["/api/browse"] = (200, #"{"path": "Documents", "folders": [], "files": [{"id": 7, "path": "Documents/Scan.pdf", "name": "Scan.pdf", "size": 4}]}"#)
-        uploads.belong(to: "nas owner", by: "abc", with: Session(signedInTo: nas(says)))
+        uploads.belong(to: "nas owner", by: "abc", with: Session(signedInTo: nas(Self.thereWithScan("scan"))))
         await until { !uploads.busy }
         XCTAssertFalse(isThere(scans.file(scan)))
+        XCTAssertFalse(Scripted.asked.value.contains("/api/fs/upload"))
+    }
+
+    /// What's there has the scan's name and size, and isn't the scan: that would be gone for good.
+    func testAScanIsSentThoughAnotherFileLooksLikeIt() async throws {
+        let scans = Scans(root: try folder()), uploads = Uploads(scans: scans)
+        try scans.keep(try pdf(), as: .init(name: "Scan.pdf", folder: "Documents", who: "nas owner"))
+        uploads.belong(to: "nas owner", by: "abc", with: Session(signedInTo: nas(Self.thereWithScan("else"))))
+        await until { !uploads.busy }
+        XCTAssertNil(uploads.summary)
+        XCTAssertTrue(Scripted.asked.value.contains("/api/fs/upload"))
+    }
+
+    func testAScanThatDidNotArriveWholeIsKept() async throws {
+        let scans = Scans(root: try folder()), uploads = Uploads(scans: scans)
+        var says = Self.there
+        says["/api/fs/upload"] = (200, #"{"path": "Documents/Scan.pdf", "bytes": 3}"#)
+        uploads.send(scan: try pdf("Scan.pdf"), to: "Documents", with: Session(signedInTo: nas(says)))
+        await until { !uploads.busy }
+        XCTAssertEqual(uploads.summary, "Couldn't send Scan.pdf: It didn't arrive whole.")
+        XCTAssertTrue(isThere(scans.file(try XCTUnwrap(uploads.failed.first?.job.scan))))
+    }
+
+    /// Deleted between the picking and its turn: that's no reason to wait for the NAS.
+    func testAPickedFileThatHasGone() async throws {
+        let uploads = Uploads(scans: Scans(root: try folder())), session = Session(signedInTo: nas(Self.there)), file = try pdf("a.pdf")
+        try FileManager.default.removeItem(at: file)
+        uploads.send(files: [file], to: "Documents", with: session)
+        await until { !uploads.busy }
+        XCTAssertEqual(uploads.failed.map(\.job.name), ["a.pdf"])
+        XCTAssertFalse(session.away)
         XCTAssertFalse(Scripted.asked.value.contains("/api/fs/upload"))
     }
 
@@ -134,7 +171,10 @@ final class FilesFixTests: XCTestCase {
         XCTAssertEqual(scans.all(of: "nas owner", signIn: "mark").map(\.id), [mine.id, unsaid.id])
         // Once it's known whose it is, it stays theirs with any sign-in
         XCTAssertEqual(scans.all(of: "nas owner", signIn: nil).map(\.id), [mine.id, unsaid.id])
-        XCTAssertEqual(scans.all(of: "nas account Sam", signIn: "mark").map(\.id), [theirs.id])
+        XCTAssertEqual(scans.all(of: "nas account Sam", signIn: "theirs").map(\.id), [theirs.id])
+        // The owner has given the account another name: its sign-in is still the same
+        XCTAssertEqual(scans.all(of: "nas account Samuel", signIn: "theirs").map(\.id), [theirs.id])
+        XCTAssertEqual(scans.all(of: "nas account Sam", signIn: "another").map(\.id), [])
     }
 
     func testTwoScansInOneMinute() throws {
@@ -150,7 +190,8 @@ final class FilesFixTests: XCTestCase {
         let many = 1204.formatted()
         XCTAssertEqual(Uploads.sending(1, of: 1), "Sending 1 file…")
         XCTAssertEqual(Uploads.sending(1205, of: 1204), "Sending \(many) of \(many)…")
-        XCTAssertEqual(Uploads.waiting(1204), "\(many) files will be sent when your OneNAS answers again.")
+        XCTAssertEqual(Uploads.waiting(1204, isKept: true), "\(many) files will be sent when your OneNAS answers again.")
+        XCTAssertEqual(Uploads.waiting(1, isKept: false), "1 file will be sent when your OneNAS answers again. Keep the app open until then.")
         XCTAssertEqual(Uploads.unsent(["a.pdf", "a photo"], "No."), "Couldn't send a.pdf and a photo: No.")
         XCTAssertEqual(Uploads.unsent(["a photo", "a photo"], "No."), "Couldn't send 2 files: No.")
         XCTAssertEqual(Uploads.unsent(["a", "b", "c", "d"], "No."), "Couldn't send 4 files: No.")

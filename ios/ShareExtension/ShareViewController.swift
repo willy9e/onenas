@@ -59,8 +59,9 @@ final class ShareModel {
                 sent += 1
             } catch APIError.notSignedIn {
                 guard await Self.isThere(client, again: true) else { failures.append(Self.notThere); break }
-                // The key was removed on the NAS. The app makes a new one the next time it's opened.
-                SharedStore().sending = nil
+                // The key was removed on the NAS. The app makes a new one the next time it's opened, or has
+                // while this was on its way: somebody else may have signed in.
+                if SharedStore().sending?.key == sending.key { SharedStore().sending = nil }
                 return stage = .failed("This iPhone's key for sending was removed on the NAS. Open OneNAS to set it up again.")
             } catch {
                 failures.append(error.localizedDescription)

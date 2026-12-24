@@ -21,8 +21,9 @@ enum FilesApp {
     static func show(name: String, for who: String, with account: SharedStore.Account) {
         then {
             let defaults = UserDefaults.standard
-            // Somebody else's: what they left there to be sent isn't to go with this sign-in
-            if let was = defaults.string(forKey: whoKey), was != who {
+            // Somebody else's: what they left there to be sent isn't to go with this sign-in. If that's the
+            // same as before it's nobody else, but an account the owner has given another name
+            if let was = defaults.string(forKey: whoKey), was != who, SharedStore().account?.token != account.token {
                 guard await clear() else { return }
             }
             defaults.set(who, forKey: whoKey)
