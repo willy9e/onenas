@@ -282,3 +282,25 @@ def test_an_albums_cover_is_a_file_that_is_in_it(cl, nas):
     with db.connect() as c:
         c.execute("DELETE FROM items WHERE id = %s", (mine,))                # the index has forgotten the file
     assert _album_card(cl, smart)["cover"] is None and cl.get(f"/api/albums/{smart}").json()["album"]["cover"] is None
+
+
+def test_a_smart_album_needs_more_than_an_order(cl, nas):
+    _file("S4b/Trips/beach.jpg", _jpeg("blue")); _file("S4b/Trips/hike.jpg", _jpeg("green")); _file("S4b/Other/else.jpg", _jpeg())
+    nothing = "A smart album needs something to look for"
+    # an order alone, or with parts that say nothing, would hold every file the account can see
+    for rule in ({"sort": "newest"}, {"sort": "newest", "q": "", "tag": None}, {"sort": "oldest", "q": "   "}, {"q": " "}):
+        r = cl.post("/api/albums", json={"name": "All", "smart": rule})
+        assert r.status_code == 400 and r.json()["detail"] == nothing, (rule, r.text)
+    assert cl.get("/api/albums").json() == []
+    trips = cl.post("/api/albums", json={"name": "Trips", "smart": {"folder": "S4b/Trips"}}).json()["id"]
+    r = cl.put(f"/api/albums/{trips}", json={"name": "Everything", "smart": {"sort": "oldest"}})
+    assert r.status_code == 400 and r.json()["detail"] == nothing
+    assert _album_row(trips)["name"] == "Trips" and _album_row(trips)["smart"] == {"folder": "S4b/Trips"}       # refused whole: not renamed either
+    assert cl.get(f"/api/albums/{trips}").json()["total"] == 2
+    # a rename that sends an empty rule along is still a rename, and the album goes by what it did
+    assert cl.put(f"/api/albums/{trips}", json={"name": "Trips 2", "smart": {}}).status_code == 200
+    assert _album_row(trips)["name"] == "Trips 2" and _album_row(trips)["smart"] == {"folder": "S4b/Trips"}
+    # an order with something to look for is a rule
+    assert cl.put(f"/api/albums/{trips}", json={"smart": {"folder": "S4b/Trips", "sort": "oldest"}}).status_code == 200
+    assert _album_row(trips)["smart"] == {"folder": "S4b/Trips", "sort": "oldest"} and cl.get(f"/api/albums/{trips}").json()["total"] == 2
+    assert cl.post("/api/albums", json={"name": "Old first", "smart": {"kind": "image", "sort": "oldest"}}).status_code == 200

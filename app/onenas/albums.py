@@ -111,6 +111,17 @@ def _owner_names(c) -> dict[str, str]:
     return names
 
 
+def _rule(smart: dict[str, Any]) -> dict[str, str]:
+    """A smart album's search as a request gives it, down to the parts that say something."""
+    return {k: str(v)[:200] for k, v in smart.items() if k in SMART_KEYS and v is not None and str(v).strip()}
+
+
+def _looks_for(rule: dict[str, str]) -> bool:
+    """Whether a smart album's search names anything to find. An order alone doesn't: the album would
+    hold every file the account can see."""
+    return any(k != "sort" for k in rule)
+
+
 @router.post("/api/albums")
 def create_album(body: dict = Body(...)):
     name = (body.get("name") or "").strip()[:80]
@@ -120,8 +131,8 @@ def create_album(body: dict = Body(...)):
     if smart is not None:
         if not isinstance(smart, dict):
             raise HTTPException(400, "bad search")
-        smart = {k: str(v)[:200] for k, v in smart.items() if k in SMART_KEYS and v not in (None, "")}
-        if not smart:
+        smart = _rule(smart)
+        if not _looks_for(smart):
             raise HTTPException(400, "A smart album needs something to look for")
     ids = [int(i) for i in body.get("items") or []][:5000]
     with db.connect() as c:
@@ -189,17 +200,18 @@ def edit_album(aid: int, body: dict = Body(...)):
     with db.connect() as c:
         a = _album(c, aid, write=True)
         mine = a["owner"] == me() or accounts.is_owner()
-        # The cover is checked before anything is changed: each statement is saved as it runs, so a
-        # request refused after its new name was saved would leave the album half changed
+        # The rule and the cover are checked before anything is changed: each statement is saved as it runs,
+        # so a request refused after its new name was saved would leave the album half changed
+        smart = _rule(body["smart"]) if "smart" in body and mine and a["smart"] is not None and isinstance(body["smart"], dict) else {}
+        if smart and not _looks_for(smart):         # an empty one changes nothing, as when none is sent
+            raise HTTPException(400, "A smart album needs something to look for")
         cover = _cover(c, a, body["cover"]) if "cover" in body else None
         if "name" in body and mine:
             name = (body.get("name") or "").strip()[:80]
             if name:
                 c.execute("UPDATE albums SET name = %s WHERE id = %s", (name, aid))
-        if "smart" in body and mine and a["smart"] is not None and isinstance(body["smart"], dict):
-            smart = {k: str(v)[:200] for k, v in body["smart"].items() if k in SMART_KEYS and v not in (None, "")}
-            if smart:
-                c.execute("UPDATE albums SET smart = %s WHERE id = %s", (Jsonb(smart), aid))
+        if smart:
+            c.execute("UPDATE albums SET smart = %s WHERE id = %s", (Jsonb(smart), aid))
         if "cover" in body:
             c.execute("UPDATE albums SET cover = %s WHERE id = %s", (cover, aid))
         if "others_add" in body and mine:

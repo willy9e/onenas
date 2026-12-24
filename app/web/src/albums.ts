@@ -118,7 +118,8 @@ export async function addToAlbum(ids: number[]) {
 /** Turn the search on screen into a smart album */
 export async function saveSmart(params: Record<string, string>) {
   const keep = Object.fromEntries(Object.entries(params).filter(([k, v]) => v && k in SMART_LABEL));
-  if (!Object.keys(keep).length) { toast("Search for something first, then save it as a smart album"); return; }
+  // An order alone is nothing to look for: the album would hold every file, and the NAS says no to that
+  if (!Object.keys(keep).some(k => k !== "sort")) { toast("Search for something first, then save it as a smart album"); return; }
   const name = prompt("Name this smart album:", keep.q || ""); if (!name?.trim()) return;
   const r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim(), smart: keep } });
   toast(`Made the smart album ${name.trim()}`); location.hash = `#/albums/${r.id}`;
