@@ -34,7 +34,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 .app{display:grid;grid-template-columns:var(--side) 1fr;min-height:100vh}
 .side{position:sticky;top:0;height:100vh;overflow:auto;padding:18px 12px 12px;background:var(--bg);display:flex;flex-direction:column}
 .brand{font-weight:650;font-size:15.5px;letter-spacing:-.02em;padding:2px 10px 20px;display:flex;gap:8px;align-items:center}
-.brand .logo{width:26px;height:26px;flex:none}.brand .logo rect{fill:var(--accent)}.brand .logo path{fill:none;stroke:var(--accent-ink);stroke-width:4.2;stroke-linecap:round}.brand .logo circle{fill:var(--accent-ink)}
+.brand .logo{width:26px;height:26px;flex:none}.brand .logo rect{fill:var(--accent)}.brand .logo path{fill:none;stroke:var(--accent-ink);stroke-width:4.2;stroke-linecap:round}.brand .logo .body{fill:var(--accent-ink);stroke-width:1.4;stroke-linejoin:round}.brand .logo circle{fill:var(--accent)}
 .brand span:first-of-type{letter-spacing:-.01em}
 .nav a{display:flex;align-items:center;gap:11px;padding:7px 10px;border-radius:8px;color:var(--ink);font-weight:450}
 .nav a svg.i{width:17px;height:17px;color:var(--muted)}
