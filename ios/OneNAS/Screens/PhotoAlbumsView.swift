@@ -66,7 +66,7 @@ struct PhotoAlbumsView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable {
+            .pulledDown {
                 // As loading the page again in a browser: this account's options are read again too,
                 // and with them what's to be done with a sensitive picture on a cover
                 Task { await session.refreshConfig() }
@@ -260,7 +260,7 @@ struct PhotoAlbumView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable {
+            .pulledDown {
                 // As in Photos: this account's options are read again with the album, and a
                 // picture tapped to show goes back to blurred
                 Task { await session.refreshConfig() }

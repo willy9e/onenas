@@ -82,7 +82,7 @@ struct SimilarPhotosView: View {
                     nothing(found)
                 }
             }
-            .refreshable {
+            .pulledDown {
                 left = []
                 await load()
             }

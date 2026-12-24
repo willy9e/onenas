@@ -115,7 +115,7 @@ struct SecurityView: View {
                     }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Security")
         .navigationBarTitleDisplayMode(.inline)
@@ -593,7 +593,7 @@ struct AccountsView: View {
                     Button { adding = true } label: { SettingsLabel(title: "Add an account", icon: "person.badge.plus") }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Accounts")
         .navigationBarTitleDisplayMode(.inline)
@@ -846,7 +846,7 @@ struct LinksView: View {
                     }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Share links")
         .navigationBarTitleDisplayMode(.inline)
@@ -934,7 +934,7 @@ struct UploadLinksView: View {
                     }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Upload links")
         .navigationBarTitleDisplayMode(.inline)
@@ -1020,7 +1020,7 @@ struct PhonesView: View {
                     WebPageRow(title: "Add a phone", icon: "plus", detail: "Makes a key and a shortcut for a phone without this app.", page: "settings/phones")
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Send from your phone")
         .navigationBarTitleDisplayMode(.inline)
@@ -1100,7 +1100,7 @@ struct AddonsView: View {
                     }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Add-ons")
         .navigationBarTitleDisplayMode(.inline)

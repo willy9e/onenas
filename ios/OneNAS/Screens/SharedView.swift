@@ -23,7 +23,7 @@ struct SharedView: View {
                 withYou(shared)
                 byYou(shared.groups)
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .said($said)
         .background(Theme.bg.ignoresSafeArea())

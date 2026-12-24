@@ -72,7 +72,7 @@ struct MovesView: View {
                 if past.isFull { older(than: past) }
             }
             .scrollDismissesKeyboard(.immediately)
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

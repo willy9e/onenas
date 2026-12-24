@@ -43,7 +43,7 @@ struct RulesView: View {
                              apply: { apply(rule) }, delete: { delete(rule) })
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Filing rules")
         .navigationBarTitleDisplayMode(.inline)

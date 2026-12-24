@@ -23,7 +23,7 @@ struct AddonPagesView: View {
                     if isOwner { manage }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Add-ons")
         .navigationBarTitleDisplayMode(.inline)

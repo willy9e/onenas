@@ -44,7 +44,7 @@ struct DriveView: View {
                 }
                 footer(d)
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Drive")
         .navigationBarTitleDisplayMode(.inline)

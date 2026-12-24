@@ -58,7 +58,7 @@ struct MoveInView: View {
                         }
                     }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
             .keepsCurrent(every: 3, while: move.isBusy, load)
         }
         .navigationTitle(isNew ? "Moving from another NAS" : "Move to a new NAS")

@@ -42,7 +42,7 @@ struct ImportView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Import from Google or iCloud")
         .navigationBarTitleDisplayMode(.inline)

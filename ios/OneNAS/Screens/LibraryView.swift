@@ -115,7 +115,7 @@ struct LibraryView: View {
             .frame(maxWidth: 1180)
             .frame(maxWidth: .infinity)
         }
-        .refreshable { await load() }
+        .pulledDown { await load() }
         .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(shelf?.title ?? "Library")

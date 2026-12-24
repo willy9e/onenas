@@ -305,7 +305,7 @@ struct ActivityView: View {
             }
         }
         .scrollDismissesKeyboard(.immediately)
-        .refreshable { await load() }
+        .pulledDown { await load() }
         .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Activity")

@@ -145,7 +145,7 @@ struct SearchView: View {
         if let asked {
             LoadedView(state: results, retry: { await refresh(asked) }) { found in
                 page(widest: layout == .grid ? 1180 : 720) { matches(found, for: asked) }
-                    .refreshable { await pulled(asked) }
+                    .pulledDown { await pulled(asked) }
             }
         } else if start != nil {
             // A list that was asked for by name: its search starts as it appears

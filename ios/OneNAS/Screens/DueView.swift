@@ -94,7 +94,7 @@ struct DueView: View {
                     }
                     leadTimes
                 }
-                .refreshable { await refresh() }
+                .pulledDown { await refresh() }
                 .onChange(of: picked) { _, day in
                     // What falls on the day opens under the calendar, which can be below the edge
                     // of the screen: once it's laid out, the page moves as far as it takes to show it

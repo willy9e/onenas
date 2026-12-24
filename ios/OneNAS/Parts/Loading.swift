@@ -148,6 +148,14 @@ extension View {
     /// For what stands where something couldn't be had: while the NAS is quiet it's asked now and
     /// then whether it's back, and when it is, `work` gets what's missing without being tapped for.
     func whenBack(_ work: @escaping () -> Void) -> some View { modifier(WhenBack(work: work)) }
+
+    /// Pulled down, the page is read again, to the end. What SwiftUI's own `refreshable` is given is called
+    /// off as soon as the page is drawn anew, for which a small spinner beside a count is enough: the
+    /// answer was then thrown away and the page stayed as it was. So the work goes on by itself here, and
+    /// the pull waits for it.
+    func pulledDown(_ load: @escaping @MainActor () async -> Void) -> some View {
+        refreshable { await Task { await load() }.value }
+    }
 }
 
 private struct WhenBack: ViewModifier {

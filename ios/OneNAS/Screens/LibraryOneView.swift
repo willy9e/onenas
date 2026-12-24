@@ -52,7 +52,7 @@ struct LibraryOneView: View {
                 .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 56 } action: { _, under in
                 nameInBar = under
             }

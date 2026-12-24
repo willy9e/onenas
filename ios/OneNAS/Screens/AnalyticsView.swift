@@ -40,7 +40,7 @@ struct AnalyticsView: View {
                     CardEmpty(icon: "slider.horizontal.3", text: "Every part of this page is switched off. Choose what it shows from the menu at the top.").card()
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Analytics")
         .navigationBarTitleDisplayMode(.inline)

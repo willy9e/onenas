@@ -185,7 +185,7 @@ struct BrowseView: View {
                 // shows is the reader's choice in the View menu, never the size of the screen.
                 if prefs.grid { tiles(now.here) } else { list(now.here) }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .said($said)
         // Above the tab bar, and above the playing song's strip when there is one

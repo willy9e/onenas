@@ -55,7 +55,7 @@ struct MusicView: View {
             .frame(maxWidth: 1180)
             .frame(maxWidth: .infinity)
         }
-        .refreshable { await refresh() }
+        .pulledDown { await refresh() }
         .catchesUp(refresh)
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Music")
@@ -333,7 +333,7 @@ struct AlbumView: View {
             .frame(maxWidth: .infinity)
         }
         .titleOnceScrolled(name)
-        .refreshable { await load() }
+        .pulledDown { await load() }
         .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
         .task { await load() }
@@ -414,7 +414,7 @@ struct ArtistView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(artist)
@@ -473,7 +473,7 @@ struct PlaylistView: View {
             .frame(maxWidth: .infinity)
         }
         .titleOnceScrolled(name)
-        .refreshable { await load() }
+        .pulledDown { await load() }
         .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
         .toolbar {

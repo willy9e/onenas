@@ -32,7 +32,7 @@ struct StoragePoolsView: View {
                     notReported(s)
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Storage pools")
         .navigationBarTitleDisplayMode(.inline)

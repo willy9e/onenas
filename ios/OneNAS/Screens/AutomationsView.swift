@@ -34,7 +34,7 @@ struct AutomationsView: View {
                                    count: { await count(automation) }, run: { run(automation) }, delete: { delete(automation) })
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Automations")
         .navigationBarTitleDisplayMode(.inline)

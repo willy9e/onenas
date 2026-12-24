@@ -20,7 +20,7 @@ struct CheckView: View {
                 head(all)
                 Upkeep.Rows(items: all, inset: 50) { row($0) }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("System check")
         .toolbar {

@@ -72,7 +72,7 @@ struct ReviewHistoryView: View {
                 LoadedPart(state: listed, retry: load) { list($0) }
             }
             .scrollDismissesKeyboard(.immediately)
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

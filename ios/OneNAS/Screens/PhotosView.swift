@@ -306,7 +306,7 @@ struct PhotosView: View {
             reload()
         }
         .onChange(of: grouping) { groups = Self.grouped(shots, by: grouping) }
-        .refreshable { await refresh() }
+        .pulledDown { await refresh() }
         // Come back to, from another tab or a file's page, and when the app looks afresh. The first
         // time there's nothing here yet, and the end of it asks (above).
         .task { if first.value != nil { await renew() } }

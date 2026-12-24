@@ -44,7 +44,7 @@ struct CleanupView: View {
                 }
             }
             .scrollPosition($position)
-            .refreshable {
+            .pulledDown {
                 outcome = nil
                 await load()
             }

@@ -494,7 +494,7 @@ struct OfflineView: View {
             if !offline.others.isEmpty { others }
         }
         .navigationTitle("On this iPhone")
-        .refreshable { await offline.refresh(for: session).value }
+        .pulledDown { await offline.refresh(for: session).value }
     }
 
     private var others: some View {

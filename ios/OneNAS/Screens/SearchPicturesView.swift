@@ -171,7 +171,7 @@ struct SearchPicturesView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
             .modifier(LooksAtPhotos(shots: Binding(get: { found.value?.shots ?? [] }, set: { found = .here(FoundPhotos(shots: $0, note: found.value?.note)) }),
                                     viewing: $viewing, shown: $shown))
         }

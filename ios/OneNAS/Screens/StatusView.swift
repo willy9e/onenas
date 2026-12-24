@@ -79,7 +79,7 @@ struct StatusView: View {
                     about(s)
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Status")
         .toolbar {

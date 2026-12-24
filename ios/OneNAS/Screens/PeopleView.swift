@@ -29,7 +29,7 @@ struct PeopleView: View {
                               text: list.left > 0 ? "They'll appear as OneNAS looks through your photos." : "No faces were found in the photos.")
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("People")
         .navigationBarTitleDisplayMode(.inline)
@@ -229,7 +229,7 @@ struct PersonView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .shotDesk(deeds, $picks, of: picks.on ? shots : [], heard)
         .navigationTitle(picks.on ? picks.title("photos") : called ?? "Someone")

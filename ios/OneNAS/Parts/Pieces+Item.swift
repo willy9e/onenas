@@ -58,7 +58,7 @@ struct VersionsView: View {
                     }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Earlier versions")
         .navigationBarTitleDisplayMode(.inline)

@@ -278,7 +278,7 @@ struct AskView: View {
             }
             .padding(.bottom, 28)
         }
-        .refreshable { await look() }
+        .pulledDown { await look() }
     }
 
     private func empty(_ title: String, _ text: String) -> some View {

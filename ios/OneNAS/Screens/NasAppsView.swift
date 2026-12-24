@@ -44,7 +44,7 @@ struct NasAppsView: View {
                 Text(Self.footnote(a)).font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                 news
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Apps")
         .navigationBarTitleDisplayMode(.inline)
@@ -268,7 +268,7 @@ struct AppDetailView: View {
                     restart(one)
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("App")         // its name is the heading right under this
         .navigationBarTitleDisplayMode(.inline)

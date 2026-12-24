@@ -48,7 +48,7 @@ struct TasksView: View {
                         .font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
         }
         .navigationTitle("Tasks")
         .problem($problem)

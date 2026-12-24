@@ -84,7 +84,7 @@ struct TrashView: View {
                     }
                 }
             }
-            .refreshable { await load() }
+            .pulledDown { await load() }
             .toolbar {
                 if !picks.isOn, !trash.items.isEmpty { bars(trash) }
             }

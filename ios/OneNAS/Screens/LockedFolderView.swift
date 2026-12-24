@@ -118,7 +118,7 @@ struct LockedFolderView: View {
                 EmptyNote(icon: "folder", title: "Nothing here")
             }
         }
-        .refreshable { await load() }
+        .pulledDown { await load() }
     }
 
     /// A file: its ending on a tile, where a file OneNAS knows has its picture, then its name,

@@ -864,7 +864,7 @@ extension Filing {
                             }
                         }
                     }
-                    .refreshable { await load() }
+                    .pulledDown { await load() }
                 }
                 .navigationTitle("Reminders")
                 .navigationBarTitleDisplayMode(.inline)

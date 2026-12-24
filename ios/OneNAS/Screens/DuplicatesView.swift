@@ -111,7 +111,7 @@ struct DuplicatesView: View {
                     }
                 }
             }
-            .refreshable { await load(afresh: true) }
+            .pulledDown { await load(afresh: true) }
         }
         .navigationTitle("Duplicates")
         .navigationBarTitleDisplayMode(.inline)

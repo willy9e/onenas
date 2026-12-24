@@ -134,7 +134,7 @@ struct ReviewScreen: View {
                     LoadedPart(state: listed, retry: load) { list($0, of: total) }
                 }
                 .scrollDismissesKeyboard(.immediately)
-                .refreshable { await refresh() }
+                .pulledDown { await refresh() }
                 .onChange(of: picks.isOn) {
                     guard picks.isOn else { return }
                     // A rule that's only being thought about stands where a card to tick belongs
