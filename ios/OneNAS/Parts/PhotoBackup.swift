@@ -224,7 +224,12 @@ final class PhotoBackup {
             return nil
         }
         if !made.contains(to) {
-            try await client.ensureFolder(to)
+            do {
+                try await client.ensureFolder(to)
+            } catch {
+                try? FileManager.default.removeItem(at: file)       // nothing will send it: don't leave the copy behind
+                throw error
+            }
             made.insert(to)
         }
         var req = client.uploadRequest(name: name, to: to)

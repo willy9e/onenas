@@ -82,6 +82,8 @@ final class Router {
     var path = NavigationPath()
 
     func push(_ route: Route) { path.append(route) }
+    /// To a page that isn't one of the routes: a title in the Library.
+    func push<Place: Hashable>(_ place: Place) { path.append(place) }
 }
 
 /// A tab: its own stack of pages with the app's routes, and the player's strip above the tab bar.

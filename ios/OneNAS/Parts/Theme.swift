@@ -276,6 +276,27 @@ extension ButtonStyle where Self == PrimaryButton {
     static var primary: PrimaryButton { PrimaryButton() }
 }
 
+/// The plain button beside the filled one: the web's default button, a hairline edge on a card's color.
+struct QuietButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .foregroundStyle(Theme.ink)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
+            .contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+    }
+}
+
+extension ButtonStyle where Self == QuietButton {
+    static var quiet: QuietButton { QuietButton() }
+}
+
 /// A small label in the accent on its tint, the web's chip: tags, kinds, counts.
 struct Chip: View {
     var text: String

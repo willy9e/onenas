@@ -370,4 +370,96 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(FolderTile.icon(for: "Movies"), "film.fill")
         XCTAssertEqual(FolderTile.icon(for: "Something else"), "folder.fill")
     }
+
+    func testLengthsReadAsTheWebAppWritesThem() {
+        XCTAssertEqual(Words.length(6359), "1 h 45 min")            // cut to the minute, as the web cuts it, not rounded up to 46
+        XCTAssertEqual(Words.length(2820), "47 min")
+        XCTAssertEqual(Words.length(3600), "1 h 0 min")
+        XCTAssertEqual(Words.length(40), "1 min")                   // the one place it parts from the web, which says "0 min"
+        XCTAssertNil(Words.length(0))
+        XCTAssertNil(Words.length(nil))
+        XCTAssertNil(Words.length(.infinity))
+    }
+
+    func testALibraryShelfSaysWhatTheWebAppSays() {
+        let show = LibCard(id: 1, grp: "g", kind: "show", title: "S", year: 2022, author: nil, rating: nil, n: 5, seen: 1, duration: 100, cover: 1)
+        XCTAssertEqual(show.detail, "5 episodes")
+        XCTAssertEqual(show.left, 4)
+        XCTAssertFalse(show.isFinished)
+        let film = LibCard(id: 2, grp: "g", kind: "movie", title: "M", year: 2019, author: nil, rating: nil, n: 1, seen: 1, duration: 6359, cover: 2)
+        XCTAssertEqual(film.detail, "2019 · 1 h 45 min")
+        XCTAssertTrue(film.isFinished)
+        XCTAssertNil(film.left)
+        let heard = LibCard(id: 3, grp: "g", kind: "audiobook", title: "B", year: 2023, author: "Ada Marsh", rating: nil, n: 3, seen: 0, duration: 270, cover: 3)
+        XCTAssertEqual(heard.detail, "Ada Marsh")
+        XCTAssertTrue(heard.isSquare)
+        XCTAssertFalse(film.isSquare)
+
+        // What was left part-way: a book's place is a share already, a film's needs its length
+        let comic = LibGoing(id: 1, kind: "book", grp: "1", title: "Lantern Boy 01", series: "Lantern Boy", season: nil, episode: 1, author: nil, position: 0.334, duration: nil)
+        XCTAssertEqual(comic.timeLeft, "33% read")
+        XCTAssertEqual(comic.share ?? 0, 0.334, accuracy: 0.001)
+        let next = LibGoing(id: 2, kind: "episode", grp: "t", title: "Low Water", series: "Tidewater", season: 1, episode: 2, author: nil, position: 0, duration: 20)
+        XCTAssertEqual(next.timeLeft, "Next up")
+        XCTAssertEqual(next.detail, "S1 E2 · Low Water")
+        let begun = LibGoing(id: 3, kind: "movie", grp: "m", title: "Harbor Story", series: nil, season: nil, episode: nil, author: nil, position: 4740, duration: 6000)
+        XCTAssertEqual(begun.timeLeft, "21 min left")
+        XCTAssertEqual(begun.share ?? 0, 0.79, accuracy: 0.001)
+        XCTAssertNil(begun.detail)
+
+        XCTAssertEqual(LibraryListView.sorts(for: "books").map(\.key), ["title", "added", "year", "author"])
+        XCTAssertEqual(LibraryListView.sorts(for: "movies").map(\.key), ["title", "added", "year", "rating"])
+        XCTAssertEqual(LibraryListView.folder(for: "shows"), "TV Shows")
+    }
+
+    func testATitlesPageSaysWhatTheWebAppSays() {
+        func file(_ id: Int, season: Int? = nil, episode: Double? = nil, duration: Double? = nil, ext: String = ".mp4", position: Double = 0, done: Bool = false) -> LibFile {
+            LibFile(id: id, title: "T\(id)", season: season, episode: episode, duration: duration, overview: nil, name: "f\(id)\(ext)", path: "x/f\(id)\(ext)", ext: ext,
+                    size: 10, resolution: "1920×1080 (Full HD)", position: position, done: done)
+        }
+        func one(_ files: [LibFile], next: Int? = nil, year: Int? = 2021, rating: Double? = nil, n: Int? = nil, duration: Double? = nil) -> LibOne {
+            LibOne(id: 1, kind: "movie", title: "X", year: year, author: nil, cover: 1, genres: [], overview: nil, files: files, next: next, rating: rating, n: n, seen: nil, duration: duration)
+        }
+        // A film: play, then resume with what's left, and a way back to the start
+        let fresh = file(1, duration: 6000)
+        XCTAssertEqual(LibraryOneView.verb(for: fresh, in: one([fresh]), tab: "movies"), "Play")
+        XCTAssertNil(LibraryOneView.restart(in: one([fresh]), tab: "movies"))
+        let begun = file(1, duration: 6000, position: 4740)
+        XCTAssertEqual(LibraryOneView.verb(for: begun, in: one([begun]), tab: "movies"), "Resume · 21 min left")
+        XCTAssertEqual(LibraryOneView.restart(in: one([begun]), tab: "movies")?.id, 1)
+        // An episode: its season and number
+        let second = file(7, season: 1, episode: 2, position: 30)
+        XCTAssertEqual(LibraryOneView.verb(for: second, in: one([second]), tab: "shows"), "Resume S1 E2")
+        XCTAssertNil(LibraryOneView.restart(in: one([second]), tab: "shows"))
+        XCTAssertEqual(LibraryOneView.code(file(8, season: 0, episode: 3)), "Special 3")
+        XCTAssertNil(LibraryOneView.code(file(9)))
+        // An audiobook that's been begun, by this part or an earlier one
+        let heard = file(1, done: true), part = file(2)
+        XCTAssertEqual(LibraryOneView.verb(for: part, in: one([heard, part], next: 2), tab: "audiobooks"), "Carry on")
+        XCTAssertEqual(LibraryOneView.restart(in: one([heard, part], next: 2), tab: "audiobooks")?.id, 1)
+        XCTAssertEqual(LibraryOneView.verb(for: part, in: one([part]), tab: "audiobooks"), "Listen")
+        XCTAssertEqual(LibraryOneView.next(in: one([heard, part], next: 2))?.id, 2)
+        XCTAssertEqual(LibraryOneView.next(in: one([heard, part], next: 99))?.id, 1)
+        // A comic is read here; other books open on their file's page
+        let comic = file(3, ext: ".cbz", position: 0.34)
+        XCTAssertEqual(LibraryOneView.verb(for: comic, in: one([comic]), tab: "books"), "Carry on · 34%")
+        XCTAssertEqual(LibraryOneView.verb(for: file(4, ext: ".epub"), in: one([]), tab: "books"), "Open")
+        XCTAssertFalse(LibraryOneView.isComic(file(5, ext: ".cbr")))        // the NAS opens .cbz and nothing else
+        XCTAssertEqual(file(4, ext: ".EPUB").type, "epub")
+        // The facts under the name, in the web's order
+        XCTAssertEqual(LibraryOneView.facts(one([fresh], rating: 7.44, duration: 6359), tab: "movies"), ["2021", "1 h 45 min", "★ 7.4", "1920×1080 (Full HD)"])
+        XCTAssertEqual(LibraryOneView.facts(one([second, file(8, season: 1, episode: 3)], n: 2, duration: 100), tab: "shows"), ["2021", "2 episodes"])
+        XCTAssertEqual(LibraryOneView.facts(one([heard, part], year: nil, n: 2, duration: 7200), tab: "audiobooks"), ["2 parts", "2 h 0 min"])
+        XCTAssertEqual(LibraryOneView.spoken(["2021", "★ 7.4"]), "2021, rated 7.4 out of 10")
+        XCTAssertEqual(LibraryOneView.markWords(all: false, tab: "shows"), "Mark as watched")
+        XCTAssertEqual(LibraryOneView.markWords(all: false, tab: "books"), "Mark as finished")
+        XCTAssertEqual(LibraryOneView.markWords(all: true, tab: "movies"), "Mark as not finished")
+        // Seasons keep the NAS's order, specials and all
+        let seasons = LibraryOneView.seasons([file(1, season: 0, episode: 1), file(2, season: 1, episode: 1), file(3, season: 1, episode: 2), file(4, season: 2, episode: 1)])
+        XCTAssertEqual(seasons.map(\.number), [0, 1, 2])
+        XCTAssertEqual(seasons[1].files.map(\.id), [2, 3])
+        XCTAssertEqual(LibraryOneView.seasonNote(count: 3, left: 2), "3 episodes · 2 left")
+        XCTAssertEqual(LibraryOneView.seasonNote(count: 3, left: 0), "3 episodes · watched")
+        XCTAssertEqual(LibraryOneView.seasonNote(count: 1, left: 1), "1 episode")
+    }
 }

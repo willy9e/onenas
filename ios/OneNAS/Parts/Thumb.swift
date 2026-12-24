@@ -221,6 +221,15 @@ enum Words {
         calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
     }
 
+    /// "1 h 47 min", "47 min": how long a film or a book runs, cut to the minute as the web app
+    /// cuts it. Anything under a minute is a minute: "0 min" tells nobody anything.
+    static func length(_ seconds: Double?) -> String? {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+        let whole = Int(min(seconds, 8_640_000).rounded())
+        let hours = whole / 3600, minutes = whole / 60 % 60
+        return hours > 0 ? "\(hours) h \(minutes) min" : "\(max(1, minutes)) min"
+    }
+
     static func money(_ amount: Double?) -> String? {
         amount.map { $0.formatted(.number.precision(.fractionLength(2))) }
     }

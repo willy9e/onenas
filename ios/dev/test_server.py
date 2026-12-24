@@ -121,6 +121,101 @@ def make_files():
     vf = ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=40", "-f", "lavfi", "-i", "sine=frequency=330:duration=40", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]
     ff(*vf, "-movflags", "+faststart", f"{NAS}/Movies/Harbor Story (2021).mp4")
     ff(*vf, f"{NAS}/Movies/The Long Road (2019).mkv")               # needs the NAS to repackage it
+    make_library()
+
+
+# ---------------------------------------------------------------- the Library's shelves
+def epub(path, title, author, chapters, cover: Image.Image):
+    """A small e-book: a cover, a contents page and a file for each chapter."""
+    import zipfile
+    pic = io.BytesIO()
+    cover.save(pic, "JPEG", quality=85)
+    items = "".join(f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>' for i in range(len(chapters)))
+    spine = "".join(f'<itemref idref="c{i}"/>' for i in range(len(chapters)))
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                   '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        z.writestr("OEBPS/content.opf", f'<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+                   f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:{uuid.UUID(int=rnd.getrandbits(128))}</dc:identifier>'
+                   f'<dc:title>{title}</dc:title><dc:creator>{author}</dc:creator><dc:language>en</dc:language><dc:date>2023-04-02</dc:date><meta name="cover" content="cover"/></metadata>'
+                   f'<manifest><item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>'
+                   f'<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>{items}</manifest><spine>{spine}</spine></package>')
+        z.writestr("OEBPS/cover.jpg", pic.getvalue())
+        z.writestr("OEBPS/nav.xhtml", '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head>'
+                   '<body><nav epub:type="toc"><ol>' + "".join(f'<li><a href="c{i}.xhtml">{name}</a></li>' for i, (name, _) in enumerate(chapters)) + "</ol></nav></body></html>")
+        for i, (name, text) in enumerate(chapters):
+            z.writestr(f"OEBPS/c{i}.xhtml", f'<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>{name}</title></head><body><h1>{name}</h1>'
+                       + "".join(f"<p>{line}</p>" for line in text) + "</body></html>")
+
+
+def comic(path, n: int, pages: int):
+    """A comic: a zip of pages, three panels each."""
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        for p in range(pages):
+            sheet = Image.new("RGB", (900, 1350), "#f7f3e8")
+            d = ImageDraw.Draw(sheet)
+            for k in range(3):
+                top = 30 + k * 440
+                sheet.paste(scene(n * 40 + p * 3 + k, 840, 410), (30, top))
+                d.rectangle((30, top, 870, top + 410), outline="#1c1c1e", width=6)
+            d.text((440, 1325), str(p + 1), fill="#1c1c1e")
+            raw = io.BytesIO()
+            sheet.save(raw, "JPEG", quality=80)
+            z.writestr(f"page{p + 1:03d}.jpg", raw.getvalue())
+
+
+def make_library():
+    """A show, books and audiobooks for the Library, beside the two movies, and what Kodi or Jellyfin
+    would have written next to them: without it the NAS knows only what the names say."""
+    def nfo(path, kind, **tags):
+        with open(path, "w") as f:
+            f.write(f"<{kind}>" + "".join(f"<{k}>{x}</{k}>" for k, v in tags.items() for x in (v if isinstance(v, list) else [v])) + f"</{kind}>\n")
+
+    nfo(f"{NAS}/Movies/Harbor Story (2021).nfo", "movie", title="Harbor Story", year=2021, genre=["Drama", "Family"], rating=7.4,
+        plot="A boat builder's daughter has one summer to finish the skiff her father left half made, and a town full of people with opinions about how.")
+    show = f"{NAS}/TV Shows/Tidewater"
+    for season in (1, 2):
+        os.makedirs(f"{show}/Season {season}")
+    scene(300, 600, 900).save(f"{show}/poster.jpg", quality=86)
+    nfo(f"{show}/tvshow.nfo", "tvshow", title="Tidewater", year=2022, genre=["Drama", "Mystery"], rating=8.1,
+        plot="A ferry pilot comes back to the island she left twenty years ago, and finds that the tide keeps more than boats.")
+    episodes = {(1, 1): ("The Ferry", "Nora takes the last crossing of the season and doesn't take the first one back."),
+                (1, 2): ("Low Water", "With the harbor drained for repairs, something that was meant to stay under comes into view."),
+                (1, 3): ("The Lighthouse Keeper", "The keeper's logbook has an entry for a night nobody on the island will talk about."),
+                (2, 1): ("Return", "A year on, the ferry runs again, with a new name painted on its side."),
+                (2, 2): ("Night Crossing", "Fog, a full boat, and a passenger who isn't on the list.")}
+    for (season, n), (title, plot) in episodes.items():
+        stem = f"{show}/Season {season}/Tidewater S{season:02d}E{n:02d} {title}"
+        ff("-f", "lavfi", "-i", f"testsrc2=s=640x360:r=24:d=20,hue=h={(season * 3 + n) * 47}", "-f", "lavfi", "-i", f"sine=frequency={200 + n * 60}:duration=20",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", f"{stem}.mp4")
+        nfo(f"{stem}.nfo", "episodedetails", title=title, season=season, episode=n, plot=plot)
+
+    os.makedirs(f"{NAS}/Books/Comics/Lantern Boy")
+    epub(f"{NAS}/Books/Ada Marsh - The Quiet Shore.epub", "The Quiet Shore", "Ada Marsh", [
+        ("One. The Harbor", ["The harbor was the first thing anyone saw of the town, and for most people the last.",
+                             "Boats came in on the morning tide and left on the evening one, and in between the gulls ran the place."]),
+        ("Two. The Storm", ["It came in from the south-west, the way the old charts said it would.", "By midnight the breakwater light was the only thing still standing its ground."]),
+        ("Three. The Morning After", ["The sea gave back most of what it had borrowed.", "What it kept, people learned not to ask about."])], scene(310, 600, 900))
+    pdf(f"{NAS}/Books/Field Guide to Tides.pdf", "Field Guide to Tides", ["Spring tides and neap tides", "Reading a tide table", "Slack water, and why it never is"])
+    for n in (1, 2):
+        comic(f"{NAS}/Books/Comics/Lantern Boy/Lantern Boy {n:02d}.cbz", n, 6)
+
+    # an audiobook in parts, each a file, and one in a single file with chapters
+    book = f"{NAS}/Audiobooks/Ada Marsh/The Quiet Shore"
+    os.makedirs(book)
+    scene(310, 600, 600).save(f"{book}/cover.jpg", quality=86)
+    for t, title in enumerate(("The Harbor", "The Storm", "The Morning After"), 1):
+        ff("-f", "lavfi", "-i", f"sine=frequency={180 + t * 40}:duration=90", "-c:a", "libmp3lame", "-b:a", "64k", "-metadata", f"title={title}", "-metadata", "artist=Ada Marsh",
+           "-metadata", "album=The Quiet Shore", "-metadata", f"track={t}", "-metadata", "date=2023", f"{book}/{t:02d} - {title}.mp3")
+    scene(320, 600, 600).save(f"{WORK}/cover-book.jpg")
+    with open(f"{WORK}/chapters.txt", "w") as f:
+        f.write(";FFMETADATA1\ntitle=Small Hours at Sea\nartist=Jonah Reyes\nalbum=Small Hours at Sea\ndate=2021\n")
+        for i, name in enumerate(("Casting Off", "The Middle Watch", "Landfall")):
+            f.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 60000}\nEND={(i + 1) * 60000}\ntitle={name}\n")
+    ff("-f", "lavfi", "-i", "sine=frequency=260:duration=180", "-i", f"{WORK}/chapters.txt", "-i", f"{WORK}/cover-book.jpg", "-map", "0:a", "-map", "2:v", "-map_metadata", "1",
+       "-map_chapters", "1", "-c:a", "aac", "-b:a", "64k", "-c:v", "copy", "-disposition:v", "attached_pic", "-f", "ipod", f"{NAS}/Audiobooks/Small Hours at Sea.m4b")
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -242,6 +337,7 @@ def index():
                 db.set_state(w, "scan_requested", "0")
                 scanner.scan(w)
             extract.process_batch(w)
+            library.next_batch(w)               # and a film or a book that was sent takes its place in the Library
     threading.Thread(target=keep_up, daemon=True).start()
 
 

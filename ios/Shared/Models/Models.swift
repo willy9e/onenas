@@ -324,6 +324,14 @@ struct PlayInfo: Codable, Sendable {
     var audio: [PlayAudio]
     var subs: [PlaySub]
     var copyable: Bool
+    /// The marks inside one long file: an audiobook's chapters.
+    var chapters: [PlayChapter]?
+}
+
+struct PlayChapter: Codable, Sendable, Hashable {
+    /// Where it starts, in seconds.
+    var at: Double
+    var label: String
 }
 
 /// A video the NAS is repackaging or converting; `url` is its HLS playlist.

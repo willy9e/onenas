@@ -267,7 +267,9 @@ struct Flow: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
         var index = 0
-        for line in lines(of: subviews, in: bounds.width) {
+        // Wrapped at the width that was offered, as it was when measured: the size reported back is
+        // the chips' own sum, and the same sum added up in another order can land a hair over it
+        for line in lines(of: subviews, in: proposal.width ?? .infinity) {
             var x = bounds.minX
             for size in line.sizes {
                 // Chips of different heights sit on one middle line
@@ -292,9 +294,7 @@ struct Flow: Layout {
         for view in subviews {
             var size = view.sizeThatFits(.unspecified)
             if size.width > width { size = view.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-            // With a little to spare: the width this is placed in is the one it measured, and the
-            // same sum added up in another order can come out a hair over it
-            if lines.isEmpty || used + spacing + size.width > width + 0.5 {
+            if lines.isEmpty || used + spacing + size.width > width {
                 lines.append(Line())
                 used = size.width
             } else {

@@ -71,8 +71,8 @@ extension OneNASClient {
 
     // Library
     func library() async throws -> Library { try await get("/api/library") }
-    func libraryList(_ tab: String, q: String = "", sort: String = "title") async throws -> LibList {
-        try await get("/api/library/\(tab)/list", ["q": q, "sort": sort])
+    func libraryList(_ tab: String, q: String = "", sort: String = "title", genre: String = "") async throws -> LibList {
+        try await get("/api/library/\(tab)/list", ["q": q, "sort": sort, "genre": genre])
     }
     func libraryOne(_ tab: String, id: Int) async throws -> LibOne { try await get("/api/library/\(tab)/one", ["id": String(id)]) }
     func libraryCoverURL(_ id: Int) -> URL { url("/api/library/cover/\(id)") }
@@ -255,6 +255,13 @@ struct LibOne: Codable, Sendable {
     var overview: String?
     var files: [LibFile]
     var next: Int?
+    /// Out of ten.
+    var rating: Double?
+    /// How many files it has, and how many of them this person has finished.
+    var n: Int?
+    var seen: Int?
+    /// All of it, in seconds.
+    var duration: Double?
 }
 
 struct ComicBook: Codable, Sendable {

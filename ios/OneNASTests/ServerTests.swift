@@ -65,7 +65,8 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue(due.contains { $0.name.contains("Northwind") || ($0.title ?? "").contains("Northwind") }, "\(due)")
         XCTAssertEqual(due.map(\.daysLeft), due.map(\.daysLeft).sorted())
         let groups = try await c.suggestionGroups()
-        XCTAssertEqual(groups.total, 1)
+        // The dentist's scan, and the two audiobooks, which the NAS offers to file under Music by their tags
+        XCTAssertEqual(groups.total, 5)
         let recent = try await c.recent(limit: 5)
         XCTAssertEqual(recent.count, 5)
     }
@@ -169,8 +170,10 @@ final class ServerTests: XCTestCase {
     func testPhotos() async throws {
         let c = try await client()
         let nas = try await c.nasPhotos()
-        XCTAssertEqual(nas.items.filter { $0.kind == "image" }.count, 24)
-        XCTAssertEqual(nas.items.filter { $0.kind == "video" }.count, 2)
+        // 24 photographs, and a show's poster and an audiobook's cover, which are pictures too
+        XCTAssertEqual(nas.items.filter { $0.kind == "image" }.count, 26)
+        // Two films and five episodes
+        XCTAssertEqual(nas.items.filter { $0.kind == "video" }.count, 7)
         XCTAssertNotNil(nas.items[0].taken)
         guard try await c.config().immich else { return }
         let page = try await c.photoTimeline()
@@ -186,9 +189,10 @@ final class ServerTests: XCTestCase {
     func testMusic() async throws {
         let c = try await client()
         let all = try await c.albums()
-        XCTAssertEqual(all.albums.count, 2)
-        XCTAssertEqual(all.tracks, 8)
-        let album = all.albums[0]
+        // Two records of four songs, and the two audiobooks, which are audio with an artist and an album as well
+        XCTAssertEqual(all.albums.count, 4)
+        XCTAssertEqual(all.tracks, 12)
+        let album = try XCTUnwrap(all.albums.first { $0.artist == "Mira Vale" })
         let tracks = try await c.tracks(artist: album.artist, album: album.album)
         XCTAssertEqual(tracks.count, 4)
         XCTAssertNotNil(tracks[0].title)
@@ -279,6 +283,29 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(movies.items.count, 2)
         let one = try await c.libraryOne("movies", id: movies.items[0].id)
         XCTAssertEqual(one.files.count, 1)
+        XCTAssertEqual(one.n, 1)
+        XCTAssertEqual([lib.counts.shows, lib.counts.books, lib.counts.audiobooks], [1, 4, 2])
+        // A show: its seasons' episodes in order, and what the files beside it say about it
+        let shows = try await c.libraryList("shows", genre: "Mystery")
+        XCTAssertEqual(shows.genres, ["Drama", "Mystery"])
+        let show = try await c.libraryOne("shows", id: try XCTUnwrap(shows.items.first).id)
+        XCTAssertEqual(show.title, "Tidewater")
+        XCTAssertEqual(show.rating, 8.1)
+        XCTAssertEqual(show.n, 5)
+        XCTAssertEqual(LibraryOneView.seasons(show.files).map { $0.files.count }, [3, 2])
+        XCTAssertEqual(show.files.first?.overview?.isEmpty, false)
+        let none = try await c.libraryList("shows", genre: "Western")
+        XCTAssertTrue(none.items.isEmpty)
+        // An audiobook that's one long file has its chapters inside it
+        let heard = try await c.libraryList("audiobooks", sort: "author")
+        XCTAssertEqual(heard.items.map(\.n), [3, 1])
+        let chapters = try await c.playInfo(heard.items[1].id).chapters ?? []
+        XCTAssertEqual(chapters.map(\.label), ["Casting Off", "The Middle Watch", "Landfall"])
+        XCTAssertEqual(chapters.map(\.at), [0, 60, 120])
+        let books = try await c.libraryList("books")
+        XCTAssertEqual(Set(books.items.compactMap(\.title)), ["Field Guide to Tides", "Lantern Boy 01", "Lantern Boy 02", "The Quiet Shore"])
+        let comic = try await c.comic(try XCTUnwrap(books.items.first { $0.title == "Lantern Boy 02" }).id)
+        XCTAssertEqual(comic.pages, 6)
         let stats = try await c.stats()
         XCTAssertGreaterThan(stats.totals.n, 0)
         _ = try await c.backups()

@@ -94,6 +94,49 @@ struct LibraryView: View {
 struct LibTab: Hashable { var tab: String; var title: String }
 struct LibRef: Hashable { var tab: String; var id: Int; var title: String }
 
+extension LibCard {
+    /// An audiobook's cover is square, as a record's is; everything else is a poster.
+    var isSquare: Bool { kind == "audiobook" }
+
+    var icon: String {
+        switch kind {
+        case "book": "book"
+        case "audiobook": "headphones"
+        case "show": "tv"
+        default: "film"
+        }
+    }
+
+    /// The line under the name, as the web app writes it: a show's episodes, a film's year and
+    /// length, a book's author.
+    var detail: String {
+        switch kind {
+        case "show": n == 1 ? "1 episode" : "\(n) episodes"
+        case "movie": [year.map(String.init), Words.length(duration)].compactMap { $0 }.joined(separator: " · ")
+        default: author?.nilIfEmpty ?? year.map(String.init) ?? ""
+        }
+    }
+
+    /// All of it watched, read or heard.
+    var isFinished: Bool { n > 0 && seen >= n }
+
+    /// Episodes still to watch, for a show that's been started.
+    var left: Int? { kind == "show" && seen > 0 && seen < n ? n - seen : nil }
+}
+
+/// What a cover shows while its picture is on the way, and when there isn't one.
+struct CoverBlank: View {
+    var icon: String
+    var big = true
+
+    var body: some View {
+        ZStack {
+            Theme.field
+            Image(systemName: icon).font(big ? .title : .title3).foregroundStyle(Theme.muted)
+        }
+    }
+}
+
 struct LibPoster: View {
     @Environment(Session.self) private var session
     var card: LibCard
@@ -101,28 +144,46 @@ struct LibPoster: View {
     var width: CGFloat?
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             Color.clear
-                .aspectRatio(2 / 3, contentMode: .fit)
-                .overlay {
-                    RemoteImage(url: session.client?.libraryCoverURL(card.cover)) {
-                        ZStack {
-                            Theme.field
-                            Image(systemName: card.kind == "book" ? "book" : card.kind == "audiobook" ? "headphones" : "film").font(.title).foregroundStyle(Theme.muted)
-                        }
-                    }
-                }
-            .frame(width: width)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .contentShape(Rectangle())          // a filled picture is wider than its frame; a tap outside isn't this poster's
-            .accessibilityHidden(true)
+                .aspectRatio(card.isSquare ? 1 : 2 / 3, contentMode: .fit)
+                .overlay { RemoteImage(url: session.client?.libraryCoverURL(card.cover)) { CoverBlank(icon: card.icon) } }
+                .frame(width: width)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
+                .overlay(alignment: .topTrailing) { badge }
+                .contentShape(Rectangle())          // a filled picture is wider than its frame; a tap outside isn't this poster's
+                .accessibilityHidden(true)
             Text(card.title ?? "Untitled").font(.caption.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
-            Text([card.author, card.year.map(String.init), card.n > 1 ? "\(card.seen) of \(card.n)" : (card.seen > 0 ? "Seen" : nil)].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+            if !card.detail.isEmpty {
+                Text(card.detail).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+            }
         }
         .frame(width: width, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityValue(card.isFinished ? "Finished" : card.left.map { "\($0) left" } ?? "")
+    }
+
+    /// The web's corner marks: a tick once it's finished, the number left of a show that's under way.
+    @ViewBuilder private var badge: some View {
+        if card.isFinished {
+            Image(systemName: "checkmark")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(.black.opacity(0.6), in: Circle())
+                .padding(6)
+        } else if let left = card.left {
+            Text(left.formatted())
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(Theme.shared.accentInk)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 20, minHeight: 20)
+                .background(Theme.shared.accent, in: Capsule())
+                .padding(6)
+        }
     }
 }
 
@@ -153,47 +214,55 @@ extension LibGoing {
     var icon: String {
         switch kind {
         case "audiobook": "headphones"
-        case "book", "comic": "book"
+        case "book": "book"
         default: "film"
         }
     }
 
-    /// How far along, from 0 to 1, when its length is known.
+    /// How far along, from 0 to 1. A book's place is kept as that already; anything played needs its length.
     var share: Double? {
+        if kind == "book" { return min(1, max(0, position)) }
         guard let d = duration, d > 0 else { return nil }
         return min(1, max(0, position / d))
     }
 
-    /// "1 h 12 min left"
+    /// "1 h 12 min left", "34% read", or "Next up" for the episode after the one just finished.
     var timeLeft: String? {
+        if kind == "book" { return "\(Int((min(1, max(0, position)) * 100).rounded()))% read" }
+        if position <= 0 { return "Next up" }
         guard let d = duration, d > position else { return nil }
-        let minutes = Int(((d - position) / 60).rounded(.up))
-        return minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min left" : "\(minutes) min left"
+        return Words.length(d - position).map { "\($0) left" }
+    }
+
+    /// Under the name: which episode of the show, or who wrote the book.
+    var detail: String? {
+        if kind == "episode", series != nil {
+            let code = episode.map { e in (season ?? 0) > 0 ? "S\(season ?? 1) E\(e.formatted())" : "Special \(e.formatted())" }
+            return [code, title].compactMap { $0 }.joined(separator: " · ")
+        }
+        return series != nil ? title : author?.nilIfEmpty
     }
 }
 
 /// A film, episode or book that was left part-way: its cover, how far along, and what's left.
 struct GoingTile: View {
-    @Environment(Session.self) private var session
     var going: LibGoing
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             GoingCover(going: going, width: 104)
             Text(going.series ?? going.title).font(.caption.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
-            if let under { Text(under).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1) }
+            if let left = going.timeLeft {
+                Text(left).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+            }
         }
         .frame(width: 104, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
-
-    private var under: String? {
-        [going.series == nil ? nil : going.title, going.timeLeft].compactMap { $0 }.joined(separator: " · ").nilIfEmpty
-    }
 }
 
-/// The same, as a row: for when there's only one or two.
+/// The same, with room for its name beside it.
 struct GoingRow: View {
     var going: LibGoing
 
@@ -202,13 +271,13 @@ struct GoingRow: View {
             GoingCover(going: going, width: 60, bar: false)
             VStack(alignment: .leading, spacing: 4) {
                 Text(going.series ?? going.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
-                if going.series != nil { Text(going.title).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1) }
-                if let share = going.share { Meter(share: share, warns: false).padding(.top, 2) }
+                if let detail = going.detail { Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1) }
+                if let share = going.share, share > 0 { Meter(share: share, warns: false).padding(.top, 2) }
                 if let left = going.timeLeft { Text(left).font(.caption).foregroundStyle(Theme.muted) }
             }
             // A book has no bar to stretch the row: the words take the room, so every row's button lines up
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: going.kind == "book" || going.kind == "comic" ? "book.fill" : "play.fill")
+            Image(systemName: going.kind == "book" ? "book.fill" : "play.fill")
                 .font(.subheadline)
                 .foregroundStyle(Theme.shared.accentInk)
                 .frame(width: 38, height: 38)
@@ -228,26 +297,17 @@ private struct GoingCover: View {
     var bar = true
 
     var body: some View {
-        RemoteImage(url: session.client?.libraryCoverURL(going.id)) {
-            ZStack {
-                Theme.field
-                Image(systemName: going.icon).font(width > 80 ? .title : .title3).foregroundStyle(Theme.muted)
-            }
-        }
-        .frame(width: width, height: width * 1.5)
-        .overlay(alignment: .bottom) {
-            if bar, let share = going.share {
-                GeometryReader { box in
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(.black.opacity(0.5))
-                        Rectangle().fill(Theme.shared.accent).frame(width: box.size.width * share)
-                    }
+        let shape = RoundedRectangle(cornerRadius: width > 80 ? 10 : 8, style: .continuous)
+        RemoteImage(url: session.client?.libraryCoverURL(going.id)) { CoverBlank(icon: going.icon, big: width > 80) }
+            .frame(width: width, height: going.kind == "audiobook" ? width : width * 1.5)
+            .overlay(alignment: .bottom) {
+                if bar, let share = going.share, share > 0 {
+                    Meter(share: share, warns: false).padding(6)
                 }
-                .frame(height: 4)
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: width > 80 ? 10 : 8, style: .continuous))
-        .accessibilityHidden(true)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
+            .accessibilityHidden(true)
     }
 }
 
@@ -255,192 +315,117 @@ extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
+/// Every movie, show, book or audiobook: covers to look through, by name, genre or how new.
 struct LibraryListView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router
     var tab: LibTab
     @State private var list: Loaded<LibList> = .waiting
     @State private var text = ""
-    @State private var sort = "title"
+    @State private var genre = ""
+    /// One choice for every shelf, as the web app keeps one.
+    @AppStorage("library.sort") private var saved = "title"
+    /// Bigger type gets wider covers, so a name still has room under its own.
+    @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
 
     var body: some View {
         LoadedView(state: list, retry: load) { list in
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12, alignment: .top)], spacing: 16) {
-                    ForEach(list.items) { card in
-                        NavigationLink(value: LibRef(tab: tab.tab, id: card.id, title: card.title ?? "")) { LibPoster(card: card) }
-                            .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 16) {
+                    if !list.genres.isEmpty { genres(list.genres) }
+                    if list.items.isEmpty {
+                        empty.frame(maxWidth: .infinity).padding(.top, 40)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: coverWidth), spacing: 12, alignment: .top)], spacing: 18) {
+                            ForEach(list.items) { card in
+                                NavigationLink(value: LibRef(tab: tab.tab, id: card.id, title: card.title ?? "")) { LibPoster(card: card) }
+                                    .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
-                .padding()
-                if list.items.isEmpty { ContentUnavailableView.search(text: text) }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 1180)
+                .frame(maxWidth: .infinity)
             }
+            .refreshable { await load() }
         }
         .navigationTitle(tab.title)
         .searchable(text: $text, prompt: "Search \(tab.title.lowercased())")
         .toolbar {
-            Menu("Sort", systemImage: "arrow.up.arrow.down") {
-                Picker("Sort", selection: $sort) {
-                    Text("Title").tag("title")
-                    Text("Newest added").tag("added")
-                    Text("Year").tag("year")
-                    if tab.tab == "books" || tab.tab == "audiobooks" { Text("Author").tag("author") }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if tab.tab == "movies" || tab.tab == "shows" {
+                    Button("Surprise me", systemImage: "shuffle", action: surprise)
+                        .disabled(unseen.isEmpty)
+                }
+                Menu("Sort", systemImage: "arrow.up.arrow.down") {
+                    Picker("Sort by", selection: Binding(get: { sort }, set: { saved = $0 })) {
+                        ForEach(Self.sorts(for: tab.tab), id: \.key) { Text($0.name).tag($0.key) }
+                    }
                 }
             }
         }
-        .task(id: text + sort) {
+        .task(id: [text, sort, genre]) {
             try? await Task.sleep(for: .milliseconds(text.isEmpty ? 0 : 300))
             if !Task.isCancelled { await load() }
         }
     }
 
-    private func load() async {
-        await session.load($list) { try await $0.libraryList(tab.tab, q: text, sort: sort) }
+    /// The ways to order a shelf: the web app's, with an author for what's written and a rating for what's filmed.
+    nonisolated static func sorts(for tab: String) -> [(key: String, name: String)] {
+        [("title", "Title"), ("added", "Newest here"), ("year", "Year"),
+         tab == "books" || tab == "audiobooks" ? ("author", "Author") : ("rating", "Rating")]
     }
-}
 
-/// One movie, show, book or audiobook: what it is, and its files to play or read.
-struct LibraryOneView: View {
-    @Environment(Session.self) private var session
-    var ref: LibRef
-    @State private var one: Loaded<LibOne> = .waiting
-    @State private var playing: Playable?
-    @State private var reading: LibFile?
-    @State private var problem: String?
+    /// The saved order, when this shelf has it: "Author" means nothing to a shelf of films.
+    private var sort: String {
+        Self.sorts(for: tab.tab).contains { $0.key == saved } ? saved : "title"
+    }
 
-    var body: some View {
-        LoadedView(state: one, retry: load) { one in
-            CardList {
-                Section {
-                    HStack(alignment: .top, spacing: 14) {
-                        RemoteImage(url: session.client?.libraryCoverURL(one.cover)) { Color(.tertiarySystemFill) }
-                            .frame(width: 110, height: 165)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(one.title ?? ref.title).font(.title3.weight(.semibold))
-                            Text([one.author, one.year.map(String.init), one.genres.prefix(3).joined(separator: ", ")].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            if let next = one.files.first(where: { $0.id == one.next }) ?? one.files.first {
-                                Button { open(next, in: one) } label: {
-                                    Label(next.position > 0 ? "Carry on" : (ref.tab == "books" ? "Read" : "Play"), systemImage: ref.tab == "books" ? "book" : "play.fill")
-                                }
-                                .buttonStyle(.primary)
-                                .padding(.top, 4)
-                            }
-                        }
-                    }
-                    if let text = one.overview, !text.isEmpty { Text(text).font(.subheadline) }
+    private var unseen: [LibCard] { (list.value?.items ?? []).filter { $0.seen < $0.n } }
+
+    /// The web's "Surprise me": one that hasn't been watched yet, picked for you.
+    private func surprise() {
+        guard let card = unseen.randomElement() else { return }
+        router.push(LibRef(tab: tab.tab, id: card.id, title: card.title ?? ""))
+    }
+
+    private func genres(_ all: [String]) -> some View {
+        Strip(bleed: 16) {
+            ForEach([""] + all, id: \.self) { name in
+                Button { genre = name } label: {
+                    Chip(text: name.isEmpty ? "Every genre" : name, filled: genre == name)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                 }
-                .listRowSeparator(.hidden)
-
-                if one.files.count > 1 {
-                    Section(ref.tab == "shows" ? "Episodes" : "Parts") {
-                        ForEach(one.files) { file in
-                            Button { open(file, in: one) } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(label(file)).foregroundStyle(.primary)
-                                        if let d = file.duration, d > 0, file.position > 0, !file.done { ProgressView(value: min(file.position, d), total: d) }
-                                    }
-                                    Spacer()
-                                    if file.done { Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Finished") }
-                                }
-                            }
-                            .swipeActions {
-                                Button(file.done ? "Not finished" : "Finished") { mark([file.id], done: !file.done) }.tint(Theme.shared.accent)
-                            }
-                        }
-                    }
-                }
-
-                Section {
-                    let all = one.files.allSatisfy(\.done)
-                    Button(all ? "Mark as not finished" : "Mark as finished") { mark(one.files.map(\.id), done: !all) }
-                    if let f = one.files.first, one.files.count == 1 {
-                        NavigationLink(value: Route.item(f.item)) { Label("The file", systemImage: "doc") }
-                    }
-                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(genre == name ? .isSelected : [])
             }
         }
-        .navigationTitle(ref.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { VideoScreen(what: $0, startAt: resume, remembers: true) }
-        .fullScreenCover(item: $reading) { ComicReader(file: $0) }
-        .navigationDestination(item: $pushed) { ItemView(item: $0) }
-        .problem($problem)
-        .task { await load() }
     }
 
-    private func label(_ f: LibFile) -> String {
-        if let s = f.season, let e = f.episode { return "S\(s) E\(e.formatted()) · \(f.title)" }
-        return f.title
-    }
-
-    private func open(_ file: LibFile, in one: LibOne) {
-        guard let c = session.client else { return }
-        let type = (file.ext ?? "").lowercased()
-        switch ref.tab {
-        case "movies", "shows":
-            resume = file.done ? 0 : file.position
-            playing = .file(file.item)
-        case "audiobooks":
-            let items = one.files.map { f -> Item in var i = f.item; i.kind = "audio"; i.album = one.title; i.artist = one.author; return i }
-            MusicPlayer.shared.play(items, at: one.files.firstIndex(of: file) ?? 0, from: c)
-        default:
-            if [".cbz", ".cbr", ".cb7"].contains(type) { reading = file } else { pushed = file.item }
+    @ViewBuilder private var empty: some View {
+        if !text.isEmpty || !genre.isEmpty {
+            ContentUnavailableView("Nothing matches", systemImage: "magnifyingglass", description: Text("Try another name\(genre.isEmpty ? "" : " or another genre")."))
+        } else {
+            ContentUnavailableView("Nothing here yet", systemImage: LibraryView.tabs.first { $0.0 == tab.tab }?.2 ?? "books.vertical",
+                                   description: Text("Files in a folder named \(Self.folder(for: tab.tab)) show up here by themselves."))
         }
     }
 
-    @State private var pushed: Item?
-    @State private var resume = 0.0
-
-    private func mark(_ ids: [Int], done: Bool) {
-        Task {
-            problem = await session.attempt { try await $0.markSeen(ids, done: done) }
-            await load()
+    nonisolated static func folder(for tab: String) -> String {
+        switch tab {
+        case "movies": "Movies"
+        case "shows": "TV Shows"
+        case "books": "Books"
+        default: "Audiobooks"
         }
     }
 
     private func load() async {
-        await session.load($one) { try await $0.libraryOne(ref.tab, id: ref.id) }
-    }
-}
-
-/// A comic, a page at a time.
-struct ComicReader: View {
-    @Environment(Session.self) private var session
-    @Environment(\.dismiss) private var dismiss
-    var file: LibFile
-    @State private var book: Loaded<ComicBook> = .waiting
-    @State private var page = 0
-
-    var body: some View {
-        NavigationStack {
-            LoadedView(state: book, retry: load) { book in
-                TabView(selection: $page) {
-                    ForEach(0..<book.pages, id: \.self) { n in
-                        RemoteImage(url: session.client?.comicPageURL(file.id, page: n), fill: false) { ProgressView() }
-                            .tag(n)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .background(.black)
-                .navigationTitle("\(page + 1) of \(book.pages)")
-                .onChange(of: page) { _, now in
-                    Task { try? await session.client?.progress(file.id, position: Double(now + 1) / Double(max(book.pages, 1)), duration: nil) }
-                }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-        }
-        .task { await load() }
-    }
-
-    private func load() async {
-        await session.load($book) { c in
-            let b = try await c.comic(file.id)
-            await MainActor.run { page = min(Int(file.position * Double(b.pages)), max(b.pages - 1, 0)) }
-            return b
-        }
+        let (text, sort, genre) = (text, sort, genre)
+        await session.load($list) { try await $0.libraryList(tab.tab, q: text, sort: sort, genre: genre) }
     }
 }

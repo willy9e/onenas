@@ -326,7 +326,8 @@ struct HomeView: View {
     /// Immich gets a few seconds: with its machine off the NAS waits half a minute on it, and Home
     /// shouldn't sit on its spinner for one card.
     private nonisolated static func photos(from c: OneNASClient, immich: Bool) async -> [Snap] {
-        if immich, let page = try? await Session.within(4, { try await c.photoTimeline() }), page.enabled {
+        // The NAS answers at once, with an error, when Immich refuses it: that falls back as a slow one does
+        if immich, let page = try? await Session.within(4, { try await c.photoTimeline() }), page.enabled, page.error == nil {
             return page.items.prefix(12).map { Snap(id: $0.id, url: c.immichThumbURL($0.id)) }
         }
         guard let page = try? await c.nasPhotos() else { return [] }

@@ -18,7 +18,11 @@ extension Session {
     func load<T>(_ into: Binding<Loaded<T>>, _ work: (OneNASClient) async throws -> T) async {
         guard let client else { return }
         do {
-            into.wrappedValue = .here(try await work(client))
+            let value = try await work(client)
+            // A screen may ask for its optional parts with `try?`, which turns a cancelled request
+            // into "nothing there": what a cancelled load put together isn't shown over a whole one
+            try Task.checkCancellation()
+            into.wrappedValue = .here(value)
         } catch is CancellationError {
         } catch APIError.notSignedIn {
             ended()
