@@ -621,14 +621,58 @@ final class VolumesTests: XCTestCase {
         XCTAssertEqual(question.yes, "Index only the ticked volumes")
     }
 
-    func testADriveThatsUnpluggedGoesWithAnyChangeAndThatIsSaid() throws {
+    func testADriveThatsUnpluggedStaysOnTheList() throws {
+        let s = try layout(Self.storage), old = Volumes.Choice(path: "/mnt/gone", name: "Old")
+        // One more volume is ticked: the drive that isn't there goes along, and nothing is forgotten, so nothing is asked
+        XCTAssertEqual(IndexedVolumesView.staying(beside: [usb, films], from: s), [old])
+        var change = IndexedVolumesView.change(to: [usb, films], staying: [old], from: s)
+        XCTAssertEqual(change, IndexedVolumesView.Change(want: [usb, films], staying: [old], added: ["/mnt/films"]))
+        XCTAssertNil(IndexedVolumesView.question(for: change))
+
+        // The other one is unticked: only that one is asked about
+        change = IndexedVolumesView.change(to: [], staying: IndexedVolumesView.staying(beside: [], from: s), from: s)
+        XCTAssertEqual(change, IndexedVolumesView.Change(want: [], staying: [old], removed: ["USB"]))
+        XCTAssertEqual(IndexedVolumesView.question(for: change)?.title, "Stop indexing USB?")
+        XCTAssertEqual(IndexedVolumesView.question(for: change)?.detail, IndexedVolumesView.forgetting(1))
+
+        // It counts among the sixteen
+        let many = (1...16).map { Volumes.Choice(path: "/mnt/\($0)", name: "V\($0)") }
+        XCTAssertEqual(IndexedVolumesView.refusal(of: many + IndexedVolumesView.staying(beside: many, from: s)),
+                       "OneNAS indexes up to 16 volumes besides the main folder. Untick 1 volume.")
+
+        // Plugged in again somewhere else and ticked under its old name: two of that name can't go
+        XCTAssertEqual(IndexedVolumesView.staying(beside: [Volumes.Choice(path: "/mnt/films", name: "Old")], from: s), [])
+        XCTAssertEqual(IndexedVolumesView.staying(beside: [usb], from: try layout(Self.calm)), [], "Nothing is away")
+    }
+
+    func testAnOlderNASDoesntTakeADriveThatsUnplugged() async throws {
+        let old = Volumes.Choice(path: "/mnt/gone", name: "Old")
+        var client = nas(["POST /api/storage/drives": [Reply(#"{"ok": true, "pending": true}"#)]])
+        var took = try await client.index(volumes: [usb], keeping: [old])
+        XCTAssertTrue(took)
+        XCTAssertEqual(try sent("POST /api/storage/drives"), ["drives": [["path": "/mnt/usb", "name": "USB"], ["path": "/mnt/gone", "name": "Old"]]])
+
+        client = nas(["POST /api/storage/drives": [Reply(#"{"detail": "/mnt/gone isn't a volume OneNAS can add"}"#, status: 400)]])
+        took = try await client.index(volumes: [usb], keeping: [old])
+        XCTAssertFalse(took)
+
+        // Refused for another volume, or for another reason: that's for the person to read
+        for words in ["/mnt/usb isn't a volume OneNAS can add", "Two volumes are both called “USB”"] {
+            let other = nas(["POST /api/storage/drives": [Reply(#"{"detail": "\#(words)"}"#, status: 400)]])
+            await refused(words) { _ = try await other.index(volumes: [usb], keeping: [old]) } _: { XCTAssertEqual($0.localizedDescription, words) }
+        }
+        let plain = nas(["POST /api/storage/drives": [Reply(#"{"detail": "/mnt/gone isn't a volume OneNAS can add"}"#, status: 400)]])
+        await refused("with none away") { _ = try await plain.index(volumes: [old], keeping: []) } _: { _ in }
+    }
+
+    func testWithAnOlderNASItGoesWithAnyChangeAndThatIsSaid() throws {
         let s = try layout(Self.storage)
-        // Only one more volume is ticked: the NAS takes the new list whole, without the one it can't see
+        // Only one more volume is ticked: such a NAS takes the new list whole, without the one it can't see
         var change = IndexedVolumesView.change(to: [usb, films], from: s)
         XCTAssertEqual(change, IndexedVolumesView.Change(want: [usb, films], added: ["/mnt/films"], unplugged: ["Old"]))
         var question = try XCTUnwrap(IndexedVolumesView.question(for: change))
         XCTAssertEqual(question.title, "Stop indexing Old?")
-        XCTAssertEqual(question.detail, "Old isn't connected right now, and the NAS only takes a list of volumes it can see: with this change it goes off the list too. To keep it, connect it and look again first.\n\n" + IndexedVolumesView.forgetting(1))
+        XCTAssertEqual(question.detail, "Old isn't connected right now, and this version of OneNAS only takes a list of volumes it can see: with this change it goes off the list too. To keep it, connect it and look again first, or update OneNAS.\n\n" + IndexedVolumesView.forgetting(1))
         XCTAssertEqual(question.yes, "Index only the ticked volumes")
         XCTAssertTrue(question.forgets)
 

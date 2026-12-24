@@ -204,6 +204,18 @@ extension OneNASClient {
         try await ifThere { try await self.act("/api/storage/drives", ["drives": list], within: 120) }
     }
 
+    /// The same, with volumes that are on the NAS's list already and that it can't see right now (a drive
+    /// that's unplugged), so that they stay on it. False from a NAS too old for that: it refuses such a
+    /// list whole, before it changes anything, and has to be given one without them.
+    func index(volumes: [Volumes.Choice], keeping away: [Volumes.Choice]) async throws -> Bool {
+        do {
+            try await index(volumes: volumes + away)
+            return true
+        } catch APIError.server(status: 400, message: let words) where away.contains(where: { words == "\($0.path) isn't a volume OneNAS can add" }) {
+            return false
+        }
+    }
+
     /// What the NAS sees of its volumes and drives, as text for a bug report. A OneNAS can list its
     /// volumes and still be from before it wrote this: that's said in words, not as "Not Found".
     func volumesDetails() async throws -> String {

@@ -157,7 +157,7 @@ struct IndexedVolumesView: View {
                 // but to change something else
                 AskingButton("Stop indexing \(Self.listed(away))", question: "Stop indexing \(Self.listed(away))?",
                              detail: "\(Self.forgetting(away.count)) OneNAS restarts for a moment.", yes: "Stop indexing", role: .destructive) {
-                    send(Self.connected(s), keepsEdits: true)
+                    send(Change(want: Self.connected(s)), from: s, keepsEdits: true)
                 }
                 .buttonStyle(.quiet)
                 .controlSize(.small)
@@ -169,8 +169,8 @@ struct IndexedVolumesView: View {
 
     // ---------------------------------------------------------------- the volumes
 
-    /// How many volumes the NAS takes besides the main folder. It leaves out the rest without saying
-    /// so (set_drives in app/onenas/storage.py), and what it leaves out it stops indexing.
+    /// How many volumes the NAS takes besides the main folder (set_drives in app/onenas/storage.py). An
+    /// older one leaves out the rest without saying so, and what it leaves out it stops indexing.
     nonisolated static let most = 16
 
     /// Whether a volume is ticked: as it was changed here, or else as the NAS has it.
@@ -184,8 +184,16 @@ struct IndexedVolumesView: View {
             .map { Volumes.Choice(path: $0.path, name: (names[$0.path] ?? $0.name ?? "").trimmingCharacters(in: .whitespaces)) }
     }
 
-    /// Whether that's another list than the NAS has. What it can't see right now isn't counted: it
-    /// can't be on a list the NAS is given, and nobody unticked it.
+    /// The volumes that go along with them so that they stay on the NAS's list: the ones it can't see
+    /// right now, under the names they have. Not one whose folder is another volume's now: the NAS goes
+    /// by the names, so what's in it stays as it is.
+    nonisolated static func staying(beside want: [Volumes.Choice], from s: Volumes.Layout) -> [Volumes.Choice] {
+        let names = Set(want.map(\.name))
+        return unplugged(s).filter { !names.contains($0.name) }
+    }
+
+    /// Whether that's another list than the NAS has. What it can't see right now isn't counted: it has
+    /// no row here to untick, and stays as it is.
     nonisolated static func isChanged(_ want: [Volumes.Choice], from s: Volumes.Layout) -> Bool {
         Set(want) != Set(connected(s))
     }
@@ -336,7 +344,7 @@ struct IndexedVolumesView: View {
         .confirmationDialog(asking.flatMap { Self.question(for: $0) }?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                             titleVisibility: .visible, presenting: asking) { change in
             if let question = Self.question(for: change) {
-                Button(question.yes, role: question.forgets ? .destructive : nil) { send(change.want) }
+                Button(question.yes, role: question.forgets ? .destructive : nil) { send(change, from: s) }
             }
         } message: { change in
             Text(Self.question(for: change)?.detail ?? "")
@@ -409,6 +417,8 @@ struct IndexedVolumesView: View {
     /// file in it (set_drives in app/onenas/storage.py), whatever became of the volume.
     struct Change: Equatable, Sendable {
         var want: [Volumes.Choice]
+        /// The ones that go along with them because the NAS can't see them right now, and that stay as they are.
+        var staying: [Volumes.Choice] = []
         /// The volumes on it that aren't on the NAS's list yet, by where they're mounted.
         var added: [String] = []
         /// Those of them that look like the NAS's own system.
@@ -417,8 +427,8 @@ struct IndexedVolumesView: View {
         var removed: [String] = []
         /// The folders it forgets because their volume gets another name.
         var renamed: [Renamed] = []
-        /// The folders it forgets because it can't see their volume: it refuses a list with one of
-        /// them on it, so any other list is one without them.
+        /// The folders it forgets because it can't see their volume: an older NAS refuses a list with
+        /// one of them on it, so any other list is one without them.
         var unplugged: [String] = []
     }
 
@@ -436,10 +446,10 @@ struct IndexedVolumesView: View {
         var forgets: Bool
     }
 
-    nonisolated static func change(to want: [Volumes.Choice], from s: Volumes.Layout) -> Change {
+    nonisolated static func change(to want: [Volumes.Choice], staying: [Volumes.Choice] = [], from s: Volumes.Layout) -> Change {
         let rows = Dictionary(s.volumes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        let listed = Set(s.drives.map(\.path)), kept = Set(want.map(\.name))
-        var change = Change(want: want)
+        let listed = Set(s.drives.map(\.path)), kept = Set((want + staying).map(\.name))
+        var change = Change(want: want, staying: staying)
         change.added = want.map(\.path).filter { !listed.contains($0) }
         change.risky = change.added.filter { rows[$0]?.isSystem == true }
         for drive in s.drives where !kept.contains(drive.name) {
@@ -480,8 +490,8 @@ struct IndexedVolumesView: View {
         var parts: [String] = []
         if !change.unplugged.isEmpty {
             let one = change.unplugged.count == 1
-            parts.append("\(listed(change.unplugged)) \(one ? "isn't" : "aren't") connected right now, and the NAS only takes a list of volumes it can see: "
-                + "with this change \(one ? "it goes" : "they go") off the list too. To keep \(one ? "it" : "them"), connect \(one ? "it" : "them") and look again first.")
+            parts.append("\(listed(change.unplugged)) \(one ? "isn't" : "aren't") connected right now, and this version of OneNAS only takes a list of volumes it can see: "
+                + "with this change \(one ? "it goes" : "they go") off the list too. To keep \(one ? "it" : "them"), connect \(one ? "it" : "them") and look again first, or update OneNAS.")
         }
         if !leaving.isEmpty { parts.append(forgetting(leaving.count)) }
         for name in change.renamed {
@@ -522,25 +532,29 @@ struct IndexedVolumesView: View {
 
     private func ask(_ want: [Volumes.Choice], _ s: Volumes.Layout) {
         naming = nil
-        if let refusal = Self.refusal(of: want) { return problem = refusal }
-        let change = Self.change(to: want, from: s)
-        if Self.question(for: change) == nil { send(want) } else { asking = change }
+        let staying = Self.staying(beside: want, from: s)
+        if let refusal = Self.refusal(of: want + staying) { return problem = refusal }
+        let change = Self.change(to: want, staying: staying, from: s)
+        if Self.question(for: change) == nil { send(change, from: s) } else { asking = change }
     }
 
-    /// Gives the NAS its new list. `keepsEdits` is for a list that isn't the one ticked together here.
-    private func send(_ want: [Volumes.Choice], keepsEdits: Bool = false) {
+    /// Gives the NAS its new list. A NAS too old to keep a drive that's unplugged on it has changed
+    /// nothing then, and what the change means there is asked about first. `keepsEdits` is for a list
+    /// that isn't the one ticked together here.
+    private func send(_ change: Change, from s: Volumes.Layout, keepsEdits: Bool = false) {
         let asked = session.client
         sending = true
         Task {
-            var went = false
+            var went = false, tooOld = false
             let why = await session.attempt(inDoubt: Self.doubt) {
-                try await $0.index(volumes: want)
-                went = true
+                went = try await $0.index(volumes: change.want, keeping: change.staying)
+                tooOld = !went
             }
             sending = false
             // An answer for a NAS that's been left meanwhile is nobody's, and nothing is waited for there
             guard session.client === asked else { return }
             if let why { problem = why }
+            if tooOld { asking = Self.change(to: change.want, from: s) }
             if went {
                 if !keepsEdits { (ticks, names) = ([:], [:]) }
                 said = Said("Restarting OneNAS to mount the drives…")
