@@ -56,8 +56,10 @@ struct SettingsFileView: View {
     nonisolated static let unreadable = "This iPhone couldn't read that file. If it's in iCloud, that needs an internet connection."
     /// The NAS took the passphrase, and found nothing locked with it.
     nonisolated static let nothingLocked = "That passphrase opens it, but there are no passwords or keys in it."
-    nonisolated static let merges = "Add what's missing, keep what's here"
+    nonisolated static let merges = "Add the file's rules, searches, properties and playlists to the ones here"
     nonisolated static let replaces = "Replace rules, searches, properties and playlists with the file's"
+    /// The two ways are about the rest: each setting in the file goes over the one here with both.
+    nonisolated static let settingsGo = "Settings come from the file either way."
     /// The most a settings file can be, as the web and the NAS have it.
     nonisolated static let most = 5_000_000
     /// The longest passphrase the NAS takes.
@@ -297,6 +299,7 @@ struct SettingsFileView: View {
             way(Self.merges, replace: false, of: file)
             way(Self.replaces, replace: true, of: file)
         }
+        if (file.plan.settings?.inFile ?? 0) > 0 { Offsite.Small(Self.settingsGo) }
         if replanning { Offsite.Waiting("Asking again what would change…") }
         if let trouble { DoorNote(icon: "exclamationmark.triangle", text: trouble) }
         Flow {
@@ -387,11 +390,13 @@ struct SettingsFileView: View {
             if unused > 0 { note += ", \(unused.formatted()) not used here" }
             rows.append(Row(label: "Settings", inFile: settings.inFile.map { $0.formatted() } ?? "", note: note))
         }
-        let kinds: [(String, SettingsFilePlan.Count?)] = [
-            ("Filing rules", plan.rules), ("Saved searches", plan.savedSearches), ("Properties", plan.properties), ("Playlists", plan.playlists),
-            ("Review views", plan.reviewViews), ("Places in audiobooks and podcasts", plan.playPositions),
+        // Places in long audio are only ever added, whichever way it's loaded
+        let kinds: [(String, SettingsFilePlan.Count?, Bool)] = [
+            ("Filing rules", plan.rules, replace), ("Saved searches", plan.savedSearches, replace), ("Properties", plan.properties, replace),
+            ("Playlists", plan.playlists, replace), ("Review views", plan.reviewViews, replace),
+            ("Places in audiobooks and podcasts", plan.playPositions, false),
         ]
-        for (label, count) in kinds {
+        for (label, count, replace) in kinds {
             guard let count, let inFile = count.inFile, inFile > 0 else { continue }
             let note = if let add = count.add {
                 add > 0 ? "\(add.formatted()) \(replace ? "replace what's here" : "new")" : "already here"

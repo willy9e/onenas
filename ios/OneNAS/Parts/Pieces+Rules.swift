@@ -265,8 +265,8 @@ extension Filing {
         return days
     }
 
-    /// Files these moves put in the Trash. The NAS forgets such a file, and one that's put back is
-    /// a new file to it: there's no page left to open under the old number.
+    /// Files these moves put in the Trash. The NAS forgets such a file, and to an older one a file that's put
+    /// back is a new file: there may be no page to open under the old number.
     static func forgotten(in moves: [Move]) -> Set<Int> {
         Set(moves.filter { isTrash($0.toPath) }.compactMap(\.itemId))
     }

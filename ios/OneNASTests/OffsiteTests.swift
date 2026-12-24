@@ -726,7 +726,7 @@ final class OffsiteTests: XCTestCase {
         XCTAssertEqual(SettingsFileView.rows(of: plan, replace: true).map(\.note), [
             "3 will change, 1 not used here", "3 replace what's here", "already here", "2 replace what's here", "replace what's here", "a browser's: not loaded here",
         ])
-        XCTAssertEqual(SettingsFileView.merges, "Add what's missing, keep what's here")
+        XCTAssertEqual(SettingsFileView.merges, "Add the file's rules, searches, properties and playlists to the ones here")
         XCTAssertEqual(SettingsFileView.replaces, "Replace rules, searches, properties and playlists with the file's")
     }
 
