@@ -291,6 +291,36 @@ def test_an_import_that_ends_while_its_state_is_read_stays_done(imp, monkeypatch
         assert r.status_code == 409 and r.json()["detail"] == "An import is already running", r.text
 
 
+def test_an_import_is_on_the_page_once_its_started_and_can_be_stopped_at_once(imp, monkeypatch):
+    """The page asks how it's going as soon as the start is answered. "Running" was written by the job
+    itself, some time after that; until then the page was told how the last import had ended, showed that
+    and didn't look again. And a Stop pressed before the job had got going was forgotten."""
+    from onenas import importer
+    c, real, go = imp, importer.run, threading.Event()
+    assert _run(c, [_pack("takeout-1.zip", {"Takeout/Drive/1.txt": b"1"})])["state"] == "done"
+
+    def when_told(conn, sources):
+        assert go.wait(20)
+        return real(conn, sources)
+    monkeypatch.setattr(importer, "run", when_told)
+    second = _pack("takeout-2.zip", {"Takeout/Drive/2.txt": b"2"})
+    try:
+        assert c.post("/api/import", json={"paths": [second]}).status_code == 200
+        st = c.get("/api/import").json()["status"]
+        assert (st["state"], st["sources"], st["imported"]) == ("running", [second], 0), st
+        assert c.post("/api/import/cancel").status_code == 200
+    finally:
+        go.set()
+    for _ in range(300):
+        st = c.get("/api/import").json()["status"]
+        if st["state"] != "running":
+            break
+        time.sleep(0.1)
+    assert st["state"] == "cancelled" and _tree(["Imports"]) == ["Imports/Google Drive/1.txt"], st
+    monkeypatch.setattr(importer, "run", real)
+    assert _run(c, [second])["state"] == "done" and _tree(["Imports"]) == ["Imports/Google Drive/1.txt", "Imports/Google Drive/2.txt"]      # that Stop was for the last one
+
+
 def _exif(when):
     from PIL import Image
     ex = Image.Exif()

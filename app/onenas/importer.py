@@ -320,16 +320,18 @@ def _here(full: str, size: int, h: str) -> bool:
     return False
 
 
+def _begun(sources: list[str]) -> dict[str, Any]:
+    return {"state": "running", "sources": sources, "done": 0, "total": 0, "imported": 0, "duplicates": 0, "dated": 0,
+            "bytes": 0, "errors": [], "folders": [], "message": "Reading the exports"}
+
+
 def run(conn, sources: list[str]) -> dict[str, Any]:
     """Import each export (paths relative to the NAS). Returns the final status."""
     root = config.DATA_ROOT
-    st: dict[str, Any] = {"state": "running", "sources": sources, "done": 0, "total": 0, "imported": 0, "duplicates": 0, "dated": 0,
-                          "bytes": 0, "errors": [], "folders": [], "message": "Reading the exports"}
-    _save(conn, st)
+    st = _begun(sources)
     have = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL")}
     folders: set[str] = set()
     failed = 0
-    db.set_state(conn, "import_cancel", None)
 
     def stopped() -> bool:
         if not db.get_state(conn, "import_cancel"):
@@ -540,7 +542,16 @@ def start(request: Request, body: dict = Body(...)):
                 tasks.done("import", 1)
         finally:
             _lock.release()
-    threading.Thread(target=go, daemon=True).start()
+    try:
+        # Written here, and not by the job once it gets going: the page asks how it's going as soon as it has
+        # this answer. Until then it was told how the last import ended, and showed that and didn't look again.
+        with db.connect() as c:
+            db.set_state(c, "import_cancel", None)       # an old Stop. From here on one is for this import
+            _save(c, _begun(srcs))
+        threading.Thread(target=go, daemon=True).start()
+    except Exception:
+        _lock.release()
+        raise
     activity.log("system", f"Started importing {named}", request)
     return {"ok": True}
 
