@@ -51,11 +51,15 @@ LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db)$", re.I)      # what a Mac an
 DRIVE = re.compile(r"(^|/)(icloud ?)?drive(/|$)", re.I)           # in somebody's Google Drive or iCloud Drive
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
 EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google and Apple call an export's archives, in lower case (for Postgres too)
-UNPACKED = r"(^|/)Takeout( [0-9]+)?/"        # in a folder one was unpacked into (for Postgres)
+# The folder one was unpacked into, by the names Google and Apple give those: "Takeout 2", "iCloud Photos Part 1 of 3"
+# (in any language). Not one that's only called iCloud Photos or iCloud Drive: that's also what a computer calls the
+# folder it keeps in step with iCloud, and there's no telling them apart by the name. (Both are for Postgres.)
+FOLDER = r"(?:Takeout(?: [0-9]+)?|iCloud[^/]* [0-9]{1,3} [^/0-9]+ [0-9]{1,3})"
+UNPACKED = rf"(^|/){FOLDER}/"
 INTO = ("Imports/", "Photos/Imported/")      # the folders an import fills
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
          re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
-         re.compile(r"^(.*icloud[^/]* )\d+( [^/\d]+ \d+\.zip)$", re.I))                   # iCloud Photos Part 1 of 3.zip
+         re.compile(r"^((?:.*?/)??)([^/]*icloud[^/]* )\d+( [^/\d]+ \d+)(?:\.zip|/\2\d+\3)?$", re.I))      # iCloud Photos Part 1 of 3.zip, or its folder (from Windows in another of that name)
 ICLOUD_DRIVE = ("icloud drive", "iclouddrive")      # the folder with somebody's own files in an iCloud export
 RECORD = re.compile(r"^(.+?)(\(\d+\))?\.json$", re.I)
 STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")      # a Live Photo's two halves (routes/common.py pairs them)
@@ -593,8 +597,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- API
 def candidates(conn) -> list[dict[str, Any]]:
-    """Exports OneNAS can see: archives named like Takeout's or iCloud's, and folders called Takeout (or
-    "Takeout 2" and so on: see _folder)."""
+    """Exports OneNAS can see: archives named like Takeout's or iCloud's, the folders they were unpacked into
+    (FOLDER; for "Takeout 2" see _folder), and an iCloud folder with Apple's list of the photos' dates in it."""
     sc, sp = accounts.scope_sql()
     archive = f"lower(name) ~ '{EXPORT}'"
     rows = conn.execute(f"""SELECT path, size FROM items WHERE {archive}
@@ -603,10 +607,11 @@ def candidates(conn) -> list[dict[str, Any]]:
     # All of them: a big export has dozens of parts, and one that's unpacked but isn't on the page looks imported.
     # But not the folder the archives themselves are kept in, when that's called Takeout: everything on the
     # page is ticked at first, and importing that folder brought a second copy of every archive.
-    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^((?:.*/)?Takeout(?: [0-9]+)?)/') AS p FROM items
-                            WHERE path ~ '(^|/)Takeout( [0-9]+)?/' AND NOT {archive}{sc} ORDER BY p""", sp).fetchall()
+    dirs = conn.execute(f"""SELECT DISTINCT coalesce(substring(path from '^((?:.*/)?{FOLDER})/'),
+                                                     substring(path from '^((?:.*/)?iCloud[^/]*)/(?:[^/]+/)?Photo Details[^/]*\\.csv$')) AS p FROM items
+                            WHERE (path ~ '{UNPACKED}' OR name LIKE 'Photo Details%%.csv') AND NOT {archive}{sc} ORDER BY p""", sp).fetchall()
     for d in dirs:
-        if d["p"] and not d["p"].startswith(("Imports/", "_to_delete/")):
+        if d["p"] and not d["p"].startswith(("_to_delete/", *INTO)):
             out.append({"path": d["p"], "size": None, "folder": True})
     return out
 

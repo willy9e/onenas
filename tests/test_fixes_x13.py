@@ -473,6 +473,40 @@ def test_a_clip_finds_its_photo_in_another_part_by_the_date_in_it(imp, tmp_path)
     assert _whose("Photos/Imported/iCloud/2019/07") == {"IMG_7.JPG": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2}, st
 
 
+def test_unpacked_icloud_exports_are_offered_too(imp):
+    """Google's were on the page and Apple's weren't: their folders had to be typed in. And when they were, the parts
+    didn't share their list of dates, as the archives do."""
+    c, i, part = imp, "Photos/Imported/iCloud", lambda n: f"iCloud Photos Part {n} of 3"
+    listed = lambda *names: "imgName,fileChecksum,favorite,hidden,deleted,originalCreationDate,viewCount,importDate\n" + "".join(
+        f'{name},abc,no,no,no,"Thursday July 4,2019 9:15 AM GMT",1,\n' for name in names)
+    _unpack(part(1), {"Photos/IMG_1.PNG": _jpeg() + b"1"})                                 # as a Mac unpacks one
+    _unpack(f"{part(2)}/{part(2)}", {"Photos/IMG_2.PNG": _jpeg() + b"2", "Photos/Photo Details.csv": listed("IMG_1.PNG", "IMG_2.PNG", "IMG_3.PNG")})       # and Windows
+    third = _pack(f"{part(3)}.zip", {f"{part(3)}/Photos/IMG_3.PNG": _jpeg() + b"3"})       # still as it came
+    _unpack("old/iCloud-Fotos Teil 1 von 1", {"Fotos/IMG_4.PNG": _jpeg() + b"4"})
+    _unpack("old/iCloud Photos", {"Photos/Photo Details.csv": listed("IMG_5.PNG"), "Photos/IMG_5.PNG": _jpeg() + b"5"})     # no number: known by its list
+    # what may be a folder that's kept in step with iCloud, and one of somebody's own: everything on the page comes ticked
+    _unpack("PC/iCloud Photos", {"Photos/IMG_6.PNG": _jpeg() + b"6"})
+    _unpack("PC/iCloud Drive", {"letter.txt": "c"})
+    _unpack("iCloud backup 12 March 2024", {"b.txt": "b"})
+    _read()
+    offered = c.get("/api/import").json()["candidates"]
+    assert {x["path"]: x["folder"] for x in offered} == {third: False, f"X13/{part(1)}": True, f"X13/{part(2)}/{part(2)}": True,
+                                                         "X13/old/iCloud Photos": True, "X13/old/iCloud-Fotos Teil 1 von 1": True}
+    st = _run(c, [x["path"] for x in offered])
+    assert (st["state"], st["imported"], st["errors"]) == ("done", 7, []), st
+    now = datetime.now().strftime("%Y/%m")
+    assert _tree(i) == sorted([*(f"{i}/2019/07/IMG_{n}.PNG" for n in (1, 2, 3, 5)), f"{i}/{now}/IMG_4.PNG"])       # that one has no date anywhere
+    assert _run(c, [x["path"] for x in offered])["imported"] == 0
+    # what's been imported isn't an export, though the lists of dates are there
+    _read()
+    assert c.get("/api/import").json()["candidates"] == offered
+    # and an archive is imported when all that's here of it is what somebody unpacked by hand
+    _unpack("elsewhere/iCloud Drive Part 1 of 1", {"iCloud Drive/mine.txt": "mine"})
+    _read()
+    st = _run(c, [_pack("iCloud Drive Part 1 of 1.zip", {"iCloud Drive Part 1 of 1/iCloud Drive/mine.txt": "mine"})])
+    assert (st["imported"], st["duplicates"]) == (1, 0) and os.path.exists(os.path.join(NAS, "Imports/iCloud Drive/mine.txt")), st
+
+
 # ---------------------------------------------------------------- a drive's self-test
 def test_a_second_drives_self_test_waits_for_the_first_to_be_taken(drives, monkeypatch):  # noqa: F811
     """The health container takes one request file now and then, an older one every thirty seconds. A test asked for on
