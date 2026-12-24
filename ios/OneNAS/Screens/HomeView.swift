@@ -260,7 +260,7 @@ struct HomeView: View {
                 ForEach(shortcuts) { page in
                     NavigationLink(value: page.route) {
                         HStack(spacing: 10) {
-                            Image(systemName: page.icon).font(.body.weight(.medium)).foregroundStyle(Theme.shared.accent).frame(width: 24)
+                            Image(systemName: page.icon).font(.body.weight(.medium)).foregroundStyle(Theme.shared.accent).iconColumn(24)
                                 .accessibilityHidden(true)
                             Text(page.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
                                 .lineLimit(2).multilineTextAlignment(.leading)
@@ -411,7 +411,7 @@ private struct StorageCard: View {
 
     private func line(_ icon: String, @ViewBuilder _ words: () -> some View) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 22).accessibilityHidden(true)
+            Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.muted).iconColumn(22).accessibilityHidden(true)
             words()
         }
         .font(.footnote)

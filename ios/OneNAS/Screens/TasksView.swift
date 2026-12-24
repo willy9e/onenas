@@ -283,7 +283,7 @@ private struct TaskLine: View {
             Image(systemName: Upkeep.icon(task.icon))
                 .font(.body)
                 .foregroundStyle(task.state == "running" ? Theme.shared.accent : Theme.muted)
-                .frame(width: 24)
+                .iconColumn(24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 let bits = Self.bits(task)

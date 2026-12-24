@@ -73,6 +73,19 @@ struct Strip<Content: View>: View {
     }
 }
 
+/// The column a row's symbol sits in: as wide as it's told at the usual text size, and wider as the
+/// text grows, or a large symbol would run into the words beside it.
+private struct IconColumn: ViewModifier {
+    @ScaledMetric(relativeTo: .body) private var growth: CGFloat = 1
+    var width: CGFloat
+
+    func body(content: Content) -> some View { content.frame(width: width * max(1, growth)) }
+}
+
+extension View {
+    func iconColumn(_ width: CGFloat) -> some View { modifier(IconColumn(width: width)) }
+}
+
 /// What a card says when it has nothing to show: an icon and a line of words.
 struct CardEmpty: View {
     var icon: String
@@ -80,7 +93,7 @@ struct CardEmpty: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.body).foregroundStyle(Theme.muted).frame(width: 22).accessibilityHidden(true)
+            Image(systemName: icon).font(.body).foregroundStyle(Theme.muted).iconColumn(22).accessibilityHidden(true)
             Text(text).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)

@@ -354,7 +354,7 @@ extension Upkeep {
             let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(warn ? Theme.warn : Theme.muted)
-                    .frame(width: 24).accessibilityHidden(true)
+                    .iconColumn(24).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         if !title.isEmpty { Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink) }
@@ -393,7 +393,7 @@ extension Upkeep {
         var standing: Standing
 
         var body: some View {
-            Image(systemName: standing.icon).font(.body).foregroundStyle(standing.color).frame(width: 24)
+            Image(systemName: standing.icon).font(.body).foregroundStyle(standing.color).iconColumn(24)
                 .accessibilityHidden(true)
         }
     }

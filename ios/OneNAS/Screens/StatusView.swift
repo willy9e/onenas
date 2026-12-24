@@ -517,7 +517,7 @@ struct StatusView: View {
         let busy = checking.contains(check.key)
         return HStack(alignment: .top, spacing: 10) {
             if busy {
-                ProgressView().frame(width: 24)
+                ProgressView().iconColumn(24)
             } else {
                 Upkeep.StandingMark(standing: Self.standing(check: check.state))
             }

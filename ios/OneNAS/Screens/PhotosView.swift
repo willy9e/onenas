@@ -928,7 +928,7 @@ struct PhotoDetails: View {
             ForEach(Array(facts.enumerated()), id: \.element.id) { i, fact in
                 if i > 0 { CardDivider(inset: 48) }
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Image(systemName: fact.icon).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 22).accessibilityHidden(true)
+                    Image(systemName: fact.icon).font(.subheadline).foregroundStyle(Theme.muted).iconColumn(22).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(fact.text).font(fact.strong ? .body.weight(.semibold) : .body).foregroundStyle(Theme.ink)
                         if !fact.detail.isEmpty { Text(fact.detail).font(.footnote).foregroundStyle(Theme.muted) }
@@ -985,7 +985,7 @@ struct PhotoDetails: View {
     /// Something to do about it, its mark and its words under those of the lines above.
     private func action(_ words: String, icon: String, detail: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: icon).font(.subheadline).frame(width: 22).accessibilityHidden(true)
+            Image(systemName: icon).font(.subheadline).iconColumn(22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(words)
                 if let detail { Text(detail).font(.footnote).foregroundStyle(Theme.muted) }

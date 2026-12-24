@@ -247,6 +247,7 @@ struct SearchChip: View {
 /// A file among search results, as the web app's list shows one: its name, where it is, what
 /// OneNAS made of it, the words that matched, and its details as chips.
 struct ResultRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var item: Item
 
     /// A run of a snippet: plain, or words that matched the search.
@@ -261,7 +262,8 @@ struct ResultRow: View {
             ItemThumb(item: item, size: compact ? 38 : 48)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.displayName).foregroundStyle(Theme.ink).lineLimit(compact ? 1 : 2)
-                Text(Self.place(item)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(compact ? 1 : 2)
+                // Two lines hold it at the usual text sizes. At the largest they'd cut off the size and the day.
+                Text(Self.place(item)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(compact ? 1 : typeSize.isAccessibilitySize ? 5 : 2)
                 if let summary = item.summary, !summary.isEmpty {
                     Text(summary).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(compact ? 1 : 3).padding(.top, 1)
                 }
@@ -414,7 +416,7 @@ struct SoftNote<Content: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(warn ? Theme.warn : Theme.shared.accent).frame(width: 18)
+            Image(systemName: icon).foregroundStyle(warn ? Theme.warn : Theme.shared.accent).iconColumn(18)
                 .accessibilityHidden(true)
             content
                 .foregroundStyle(warn ? Theme.warn : Theme.ink)

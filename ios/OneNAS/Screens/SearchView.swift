@@ -168,7 +168,7 @@ struct SearchView: View {
                             Image(systemName: SearchWords.icon(row.v))
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(Theme.shared.accent)
-                                .frame(width: 24)
+                                .iconColumn(24)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(SearchWords.kind(row.v)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
@@ -280,7 +280,7 @@ struct SearchView: View {
 
     private func line(_ icon: String, _ words: String, note: String?) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).foregroundStyle(Theme.shared.accent).frame(width: 22).accessibilityHidden(true)
+            Image(systemName: icon).foregroundStyle(Theme.shared.accent).iconColumn(22).accessibilityHidden(true)
             Text(words).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
             Spacer(minLength: 6)
             if let note { Text(note).font(.footnote).monospacedDigit().foregroundStyle(Theme.muted) }
