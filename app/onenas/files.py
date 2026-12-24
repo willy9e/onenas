@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import accounts, activity, config, db, locked, organize
+from . import accounts, activity, config, db, locked, organize, scanner, tasks
 
 router = APIRouter()
 TRASH = organize.QUARANTINE
@@ -73,6 +73,18 @@ def _guard(conn, rel):
 
 def _rescan(conn):
     db.set_state(conn, "scan_requested", "1")
+
+
+def _scans_keep(conn, rel: str) -> bool:
+    """Whether scans keep a file at this path in the index. One they leave out by its name (.DS_Store, ._x)
+    or by a folder above it (one called docker or @eaDir, the folders left out in Settings) mustn't be put
+    there by hand either: the next scan would drop it again, and its id would be no file's."""
+    from . import storage
+    parts = rel.split("/")
+    if any(scanner.excluded(p) for p in parts) or any(rel.startswith(f + "/") for f in config.EXCLUDE_FOLDERS):
+        return False
+    vols = {d["name"] for d in storage.configured(conn)}
+    return not any(scanner.system_here("/".join(parts[:n]), p, vols) for n, p in enumerate(parts[:-1]))
 
 
 def _like(s: str) -> str:
@@ -221,7 +233,8 @@ def to_trash(request: Request, body: dict = Body(...)):
 
 @router.post("/api/fs/upload")
 async def upload(request: Request, path: str = Query("", max_length=4000), name: str = Query(..., max_length=200)):
-    """The file is the request body. Never overwrites: a name that's taken gets (2), (3)…"""
+    """The file is the request body. Never overwrites: a name that's taken gets (2), (3)…
+    Answers where it is now and its id (schemas.Uploaded)."""
     rel, full = _abs(path)
     fname = _name(name)
     if not os.path.isdir(full):
@@ -247,9 +260,15 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         raise
     out_rel = os.path.relpath(dest, _root())
     with db.connect() as c:
-        _rescan(c)
+        # In the index straight away, not at the end of the next scan of everything: the file shows in its
+        # folder, and the answer says which file it became, so it can be renamed, moved or shared at once.
+        iid = scanner.index_one(c, out_rel) if _scans_keep(c, out_rel) else None
+        if iid is not None:
+            # What changed hears of new files from scans, and no scan will meet this one as new
+            c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', %s, %s)", (out_rel, size))
+    tasks.wake()                # the wake every change gives came before the file had arrived
     activity.log("move", f"Uploaded {out_rel}", request, dedupe=60)
-    return {"path": out_rel, "bytes": size}
+    return {"path": out_rel, "bytes": size, "id": iid}
 
 
 # ---------------------------------------------------------------- the Trash

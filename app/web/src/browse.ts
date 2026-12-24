@@ -54,8 +54,8 @@ export async function uploadFiles(fs: File[], path: string) {
     if (r.ok) done++; else { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } failed.push(`${f.name}: ${m}`); }
   }
   t.remove();
-  toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}. They'll show up here once OneNAS reads them.`, 5000);
-  setTimeout(render, 2500);
+  toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}.`, 5000);
+  render();
 }
 
 export const canManage = () => ["owner", "editor"].includes(meRole());

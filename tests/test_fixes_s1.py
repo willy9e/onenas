@@ -131,3 +131,39 @@ def test_a_scan_keeps_what_was_renamed_moved_or_added_while_it_ran(cl, monkeypat
         plain()
         scanner.scan(c)
         assert "A/late.txt" not in _ids(c)
+
+
+# ---------------------------------------------------------------- uploads
+def test_an_upload_is_in_its_folder_at_once_and_says_which_file_it_became(cl, monkeypatch):
+    """An upload only asked for a scan of the whole NAS: until that was over the file wasn't in its folder,
+    and the answer didn't say which file it had become, so an app couldn't rename, move, share or delete it."""
+    from onenas import config, db, scanner
+    _file("Up/seed.txt")
+    with db.connect() as c:
+        scanner.scan(c)                                             # What changed starts counting after a first scan
+        db.set_state(c, "scan_requested", "0")
+    up = cl.post("/api/fs/upload?path=Up&name=new.txt", content=b"hello").json()
+    assert up["path"] == "Up/new.txt" and up["bytes"] == 5 and isinstance(up["id"], int)
+    assert cl.get(f"/api/items/{up['id']}").json()["path"] == "Up/new.txt"
+    assert [f["name"] for f in cl.get("/api/browse?path=Up").json()["files"]] == ["new.txt", "seed.txt"]     # and no scan has run
+    with db.connect() as c:
+        assert db.get_state(c, "scan_requested") != "1"             # nor is one asked for: nothing is left for it to find
+    added = [e for e in cl.get("/api/changes").json()["events"] if e["kind"] == "added"]
+    assert [(e["path"], e["size"]) for e in added] == [("Up/new.txt", 5)]                # What changed still hears of it
+    assert cl.post("/api/fs/rename", json={"item_id": up["id"], "name": "renamed.txt"}).json()["path"] == "Up/renamed.txt"
+    twin = cl.post("/api/fs/upload?path=Up&name=seed.txt", content=b"another").json()    # a taken name: the file it really became
+    assert twin["path"] == "Up/seed (2).txt" and cl.get(f"/api/items/{twin['id']}").json()["name"] == "seed (2).txt"
+
+    # What scans leave out, by its name or its folder, isn't put in the index: the next scan would drop it
+    # again and the id would be no file's. The file is kept all the same.
+    os.makedirs(os.path.join(_root(), "Up/docker"))
+    os.makedirs(os.path.join(_root(), "Up/Out"))
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["Up/Out"])
+    for path, name in (("Up", ".DS_Store"), ("Up", "._new.txt"), ("Up/docker", "a.txt"), ("Up/Out", "b.txt")):
+        r = cl.post("/api/fs/upload", params={"path": path, "name": name}, content=b"x")
+        assert r.status_code == 200 and r.json() == {"path": f"{path}/{name}", "bytes": 1, "id": None}
+        assert os.path.isfile(os.path.join(_root(), path, name))
+    with db.connect() as c:
+        before = _ids(c)
+        scanner.scan(c)
+        assert _ids(c) == before and before["Up/renamed.txt"] == up["id"] and len(before) == 3

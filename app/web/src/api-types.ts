@@ -174,6 +174,13 @@ export interface BrowseResult {
   files: Item[];
 }
 
+/** A file added in Browse (POST /api/fs/upload). */
+export interface Uploaded {
+  path: string;
+  bytes: number;
+  id: number | null;
+}
+
 export interface SavedSearch {
   id: number;
   name: string;

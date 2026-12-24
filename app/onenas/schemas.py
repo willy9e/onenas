@@ -155,6 +155,13 @@ class BrowseResult(TypedDict):
     files: list[Item]
 
 
+class Uploaded(TypedDict):
+    """A file added in Browse (POST /api/fs/upload)."""
+    path: str                       # where it is now: a taken name got (2)
+    bytes: int
+    id: int | None                  # None: a file OneNAS doesn't index (.DS_Store, a folder that's left out)
+
+
 class SavedSearch(TypedDict):
     id: int
     name: str
@@ -1696,6 +1703,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/search"): SearchResult,
     ("GET", "/api/facets"): Facets,
     ("GET", "/api/browse"): BrowseResult,
+    ("POST", "/api/fs/upload"): Uploaded,
     ("GET", "/api/saved"): list[SavedSearch],
     ("GET", "/api/items/{item_id}"): Item,
     ("PATCH", "/api/items/{item_id}"): Item,
