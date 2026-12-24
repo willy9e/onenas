@@ -16,6 +16,9 @@ struct ReviewScreen: View {
     @State private var allGroups = false
     /// This is the page that's looked at: nothing has been opened over it.
     @State private var onScreen = false
+    /// The NAS has been at many files for a moment now, so the page says why its buttons wait. Not
+    /// sooner: with a few files it answers at once, and the words would only make the page jump.
+    @State private var takesLong = false
 
     struct Review {
         var rows: [QueueRow]
@@ -80,6 +83,12 @@ struct ReviewScreen: View {
         .follows(underway, problem: $problem, load: load)
         .onAppear { onScreen = true }
         .onDisappear { onScreen = false }
+        .task(id: underway.atMany) {
+            takesLong = false
+            guard underway.atMany != nil else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { takesLong = true }
+        }
     }
 
     // ---------------------------------------------------------------- the headings
@@ -111,7 +120,7 @@ struct ReviewScreen: View {
                     .disabled(underway.isBusy)
                     .accessibilityIdentifier("reviewApproveAll")
             }
-            if underway.atMany != nil { goingThrough }
+            if takesLong, underway.atMany != nil { goingThrough }
         }
         .padding(.bottom, 4)
     }
@@ -145,7 +154,7 @@ struct ReviewScreen: View {
                 }
                 .disabled(underway.isBusy)
             }
-            if underway.atMany != nil { goingThrough }
+            if takesLong, underway.atMany != nil { goingThrough }
         }
         .padding(.bottom, 4)
     }
@@ -233,14 +242,18 @@ struct ReviewScreen: View {
         return AskingButton(title, question: question(ask), yes: yes) { answer(ask, about: review) }
     }
 
-    /// The web app's questions, word for word but for the quotes.
+    /// The web app's questions, word for word but for the quotes and for a single file.
     private func question(_ ask: Ask) -> String {
         switch ask {
         case .everything(let n):
             "Move all \(n.formatted()) files to their suggested locations? You can undo each move in History."
         case .folder(let key, let n, let approve):
-            approve ? "Move \(Upkeep.count(n, "file", "files")) in “\(Self.label(key))” to their suggested locations? You can undo each move in History."
-                    : "Reject the suggestions for \(Upkeep.count(n, "file", "files")) in “\(Self.label(key))”?"
+            switch (approve, n) {
+            case (true, 1): "Move 1 file in “\(Self.label(key))” to its suggested location? You can undo the move in History."
+            case (true, _): "Move \(n.formatted()) files in “\(Self.label(key))” to their suggested locations? You can undo each move in History."
+            case (false, 1): "Reject the suggestion for 1 file in “\(Self.label(key))”?"
+            case (false, _): "Reject the suggestions for \(n.formatted()) files in “\(Self.label(key))”?"
+            }
         }
     }
 

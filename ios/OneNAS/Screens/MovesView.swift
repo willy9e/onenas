@@ -237,6 +237,8 @@ private struct MoveRecordRow: View {
 
     private func place(_ words: String) -> some View {
         Text(words).foregroundStyle(isOver ? Theme.muted : Theme.ink).lineLimit(4).truncationMode(.middle)
+            // The grid keeps room for a second line, and without this may draw the path cut off on one
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
