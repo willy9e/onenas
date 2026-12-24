@@ -231,8 +231,10 @@ def move(request: Request, body: dict = Body(...)):
                     continue
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
+                if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
+                    continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
-                dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)))
+                dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)), folder=True)
                 _not_drive(c, rel)
                 _mv(full, dst)
                 _move_folder_rows(c, rel, os.path.relpath(dst, _root()))
@@ -268,7 +270,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                dst = organize._unique(os.path.join(_root(), TRASH, rel))
+                dst = organize._unique(os.path.join(_root(), TRASH, rel), folder=True)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _not_drive(c, rel)
                 _mv(full, dst)
@@ -457,7 +459,7 @@ def restore(request: Request, body: dict = Body(...)):
                 rel, full = _in_trash(p)
                 m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
                 orig = (organize.safe_rel(m["from_path"]) if m else None) or rel[len(TRASH) + 1:]
-                dst = organize._unique(os.path.join(_root(), orig))
+                dst = organize._unique(os.path.join(_root(), orig), folder=os.path.isdir(full))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _mv(full, dst)
                 _drop_empty(full)

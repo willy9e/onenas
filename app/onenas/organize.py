@@ -73,10 +73,12 @@ def propose(conn, item, result):
     return row["id"]
 
 
-def _unique(dst_full):
+def _unique(dst_full, folder=False):
+    """This path, or with (2), (3)… when it's taken. A file gets the number before its ending; a folder has
+    no ending, so `folder` puts it at the end: "v1.2 (2)", not "v1 (2).2"."""
     if not os.path.exists(dst_full):
         return dst_full
-    base, ext = os.path.splitext(dst_full)
+    base, ext = (dst_full, "") if folder else os.path.splitext(dst_full)
     n = 2
     while os.path.exists(f"{base} ({n}){ext}"):
         n += 1

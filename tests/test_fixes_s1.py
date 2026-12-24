@@ -458,3 +458,35 @@ def test_the_trash_lists_the_newest_and_counts_everything(cl, monkeypatch):
     assert [e["path"] for e in files.trash_entries()] == [e["path"] for e in t["items"]]
     assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 13, "bytes": 83}
     assert cl.get("/api/trash").json() == {"items": [], "bytes": 0, "days": 30, "total": 0, "more": 0}
+
+
+# ---------------------------------------------------------------- folders and their names
+def test_a_folder_moved_to_where_it_is_keeps_its_name(cl):
+    """A folder moved into the folder it's in already was renamed: "Plain" became "Plain (2)". And a folder
+    that did need a number got it before its last dot, as a file does: "v1.2" became "v1 (2).2"."""
+    here = os.path.join(_root(), "X")
+    f, g = _file("X/v1.2/f.txt"), _file("X/Plain/g.txt")
+    r = cl.post("/api/fs/move", json={"folders": ["X/v1.2", "X/Plain"], "to": "X"}).json()
+    assert sorted(os.listdir(here)) == ["Plain", "v1.2"] and r == {"moved": 0, "errors": []}
+    assert cl.get(f"/api/items/{f}").json()["path"] == "X/v1.2/f.txt" and cl.get(f"/api/items/{g}").json()["path"] == "X/Plain/g.txt"
+    _file("Top.d/t.txt")
+    assert cl.post("/api/fs/move", json={"folders": ["Top.d"], "to": ""}).json() == {"moved": 0, "errors": []}
+    assert os.path.isdir(os.path.join(_root(), "Top.d"))
+    # one that really meets its name: the number goes at the end, and what's inside is the same files still
+    h = _file("Y/v1.2/h.txt")
+    assert cl.post("/api/fs/move", json={"folders": ["Y/v1.2"], "to": "X"}).json() == {"moved": 1, "errors": []}
+    assert sorted(os.listdir(here)) == ["Plain", "v1.2", "v1.2 (2)"]
+    assert cl.get(f"/api/items/{h}").json()["path"] == "X/v1.2 (2)/h.txt"
+    # the same in the Trash, and on the way back
+    _trash(cl, folders=["X/v1.2"])
+    _file("X/v1.2/again.txt")
+    _trash(cl, folders=["X/v1.2"])
+    assert sorted(e["path"] for e in cl.get("/api/trash").json()["items"]) == ["_to_delete/X/v1.2", "_to_delete/X/v1.2 (2)"]
+    _write("X/v1.2/a third.txt")
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/X/v1.2"]}).json()["paths"] == ["X/v1.2 (3)"]
+    assert os.path.isfile(os.path.join(here, "v1.2 (3)/f.txt"))
+    # a file's number stays before its ending
+    doc = _file("X/a.b.txt")
+    _trash(cl, doc)
+    _write("X/a.b.txt")
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/X/a.b.txt"]}).json()["paths"] == ["X/a.b (2).txt"]
