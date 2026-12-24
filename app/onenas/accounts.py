@@ -197,6 +197,8 @@ def _clean(body, new):
         name = str(body.get("name") or "").strip()
         if not NAME_OK.match(name):
             raise HTTPException(400, "Use a name of 1 to 40 letters, numbers, spaces, dots or dashes")
+        if name.lower() == "owner":       # signing in takes that name for the owner (setup.login), so such an account never got in
+            raise HTTPException(400, "Owner means the NAS's owner when signing in, so an account can't have that name. Pick another.")
         out["name"] = name
     if new or "role" in body:
         if body.get("role", "viewer") not in ROLES:

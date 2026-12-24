@@ -1,5 +1,5 @@
 """Faults found by reading and using OneNAS, in importing, first set-up and the other apps on the NAS
-(importer.py, setup.py, apps.py): one test for each, which failed before its fix."""
+(importer.py, setup.py, apps.py, and a name accounts.py let through): tests that failed before each fix."""
 import json
 import os
 import shutil
@@ -91,6 +91,25 @@ def test_the_list_of_signed_in_browsers_says_whose_each_is(fresh):
     assert owner.post(f"/api/security/sessions/{next(s['id'] for s in rows if s['who'] == 'Mom')}/end").json() == {"ended": 1}
     assert mom.get("/api/me").status_code == 401
     assert [(s["who"], s["current"]) for s in owner.get("/api/security").json()["sessions"]] == [("", True)]
+
+
+# ---------------------------------------------------------------- accounts
+def test_an_account_cant_be_named_owner(fresh):
+    """Signing in with the name "owner" always means the NAS's owner. An account called Owner could be
+    made, and then never sign in: each try was counted as a wrong password for the owner."""
+    owner = _tc()
+    owner.post("/api/setup/password", json={"password": GOOD})
+    for name in ("Owner", "OWNER", " owner "):
+        r = owner.post("/api/accounts", json={"name": name, "password": OTHER})
+        assert r.status_code == 400, (name, r.text)
+        assert r.json()["detail"] == "Owner means the NAS's owner when signing in, so an account can't have that name. Pick another."
+    assert owner.get("/api/accounts").json() == []
+    sam = owner.post("/api/accounts", json={"name": "Sam", "password": OTHER}).json()
+    assert owner.put(f"/api/accounts/{sam['id']}", json={"name": "owner", "role": "editor"}).status_code == 400
+    assert [(a["name"], a["role"]) for a in owner.get("/api/accounts").json()] == [("Sam", "viewer")]
+    # only that one word: a name with it in can be had, and can sign in
+    assert owner.post("/api/accounts", json={"name": "Owner2", "password": OTHER}).status_code == 200
+    assert _signin("Owner2").get("/api/me").json()["name"] == "Owner2"
 
 
 # ---------------------------------------------------------------- import
