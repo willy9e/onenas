@@ -264,8 +264,8 @@ def test_loading_a_settings_file_says_what_happens_to_whats_here(nas):
 
     def place(seconds):
         with db.connect() as c:
-            c.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, 4000 FROM items WHERE path = 'Books/a.m4b'
-                         ON CONFLICT (item_id) DO UPDATE SET position = EXCLUDED.position""", (seconds,))
+            c.execute("""INSERT INTO listen_progress (who, item_id, position, duration) SELECT 'owner', id, %s, 4000 FROM items WHERE path = 'Books/a.m4b'
+                         ON CONFLICT (who, item_id) DO UPDATE SET position = EXCLUDED.position""", (seconds,))
 
     with db.connect() as c:
         c.execute("INSERT INTO items (path, name, ext, status) VALUES ('Books/a.m4b', 'a.m4b', '.m4b', 'done')")
@@ -281,7 +281,7 @@ def test_loading_a_settings_file_says_what_happens_to_whats_here(nas):
         assert nas.post("/api/config-backup/restore", json={**body, "password": TEST_PASSWORD}).status_code == 200
         assert nas.get("/api/settings").json()["values"]["music_folder"] == "Tunes"       # the file's, whichever is chosen
         with db.connect() as c:                                                           # and the place here stays, whichever is
-            assert c.execute("SELECT position FROM play_positions").fetchone()["position"] == 900
+            assert c.execute("SELECT position FROM listen_progress").fetchone()["position"] == 900
 
     page = _part(_src("security.ts"), "export async function cfgPreview()", "\n}\n")
     assert "keep what's here" not in page

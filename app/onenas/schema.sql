@@ -688,3 +688,24 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS pdf_lock TEXT;
 CREATE INDEX IF NOT EXISTS items_pdf_lock_idx ON items (id) WHERE pdf_lock = 'ask';
 -- They were errors before ("Command '['pdftoppm', ..."): done once more
 UPDATE items SET status = 'extracted', error = NULL, tries = 0 WHERE status = 'error' AND error LIKE 'ai: Command%pdftoppm%';
+
+-- ---- where each person stopped in an audiobook or a long recording (music.py) ----
+-- It was one place for the whole household (play_positions). Those are copied, once and to everybody, so that nobody
+-- loses theirs; the old table stays as it was, for going back to the version before.
+CREATE TABLE IF NOT EXISTS listen_progress (
+    who         TEXT NOT NULL,                    -- owner | user:<id>
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    position    REAL NOT NULL,                    -- seconds
+    duration    REAL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (who, item_id)
+);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_listen_progress') THEN
+    INSERT INTO listen_progress (who, item_id, position, duration, updated_at)
+      SELECT w.who, p.item_id, p.position, p.duration, p.updated_at FROM play_positions p,
+             (SELECT 'owner' AS who UNION ALL SELECT 'user:' || id FROM users) w
+      ON CONFLICT (who, item_id) DO NOTHING;
+    INSERT INTO state (key, value) VALUES ('migrated_listen_progress', '1');
+  END IF;
+END $$;

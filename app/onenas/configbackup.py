@@ -63,8 +63,9 @@ def gather(conn):
         paths = [r["path"] for r in conn.execute("SELECT i.path FROM playlist_items pi JOIN items i ON i.id = pi.item_id "
                                                  "WHERE pi.playlist_id = %s ORDER BY pi.pos", (p["id"],))]
         pls.append({"name": p["name"], "songs": paths})
-    pos = conn.execute("""SELECT i.path, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
-                          ORDER BY pp.updated_at DESC LIMIT 2000""").fetchall()
+    # the owner's own: accounts aren't in the file, and so what's theirs isn't either
+    pos = conn.execute("""SELECT i.path, pp.position, pp.duration FROM listen_progress pp JOIN items i ON i.id = pp.item_id
+                          WHERE pp.who = 'owner' ORDER BY pp.updated_at DESC LIMIT 2000""").fetchall()
     views = {}
     for k in STATE_KEYS:
         try:
@@ -360,8 +361,8 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
                     float(x["duration"]) if x.get("duration") else None)
             except (TypeError, ValueError):
                 continue
-            n += conn.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE path = %s
-                                 ON CONFLICT (item_id) DO NOTHING""", (max(0.0, at), dur, _str(x.get("path"), 4000))).rowcount
+            n += conn.execute("""INSERT INTO listen_progress (who, item_id, position, duration) SELECT 'owner', id, %s, %s FROM items WHERE path = %s
+                                 ON CONFLICT (who, item_id) DO NOTHING""", (max(0.0, at), dur, _str(x.get("path"), 4000))).rowcount
         done["play_positions"] = n
     return done
 

@@ -254,7 +254,7 @@ def test_music_keeps_other_peoples_private_folders_to_themselves(cl):
 
     # where somebody stopped listening
     assert bob.put(f"/api/music/position/{memo}", json={"position": 100, "duration": 4000}).status_code == 200
-    assert ann.get("/api/music/continue").json() == [] and ids(cl, "/api/music/continue") == [memo] and ids(bob, "/api/music/continue") == [memo]
+    assert ann.get("/api/music/continue").json() == [] and ids(cl, "/api/music/continue") == [] and ids(bob, "/api/music/continue") == [memo]      # his own
     assert ann.get(f"/api/music/position/{memo}").json() == {"position": 0, "duration": None}
     assert ann.put(f"/api/music/position/{memo}", json={"position": 3990, "duration": 4000}).status_code == 200       # "finished": not hers to say
     assert ann.put(f"/api/music/position/{memo}", json={"position": 500, "duration": 4000}).status_code == 200        # nor how far he got

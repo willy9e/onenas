@@ -7,6 +7,7 @@ import shutil
 import pytest
 
 from conftest import TEST_PASSWORD, client, reset_db
+from test_fixes_s5b import OTHER, _file, _signin
 from test_round20 import NAS
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "web", "src")
@@ -165,3 +166,74 @@ def test_one_review_view_that_cant_be_used_doesnt_empty_the_list(cl):
     assert cl.put("/api/review/views", json=[{"name": f"View {i}"} for i in range(29)]).status_code == 200
     _load(cl, _made(review_views=[good, {"name": "One too many"}]))
     assert len(views()) == 30 and views()[-1] == good
+
+
+# ---------------------------------------------------------------- music
+def _listeners(cl):
+    """The owner, Ann and Bob, and a long recording all three may hear."""
+    for name in ("Ann", "Bob"):
+        assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": "viewer"}).status_code == 200
+    book = _file("X8/Books/book.m4b", meta=json.dumps({"Artist": "A. Writer", "Album": "Book", "Title": "Book"}))
+    return cl, _signin("Ann"), _signin("Bob"), book
+
+
+def _stop(who, item, seconds):
+    r = who.put(f"/api/music/position/{item}", json={"position": seconds, "duration": 4000})
+    assert r.status_code == 200, r.text
+
+
+def _place(who, item):
+    return who.get(f"/api/music/position/{item}").json()["position"]
+
+
+def _going(who):
+    return [(t["id"], t["position"]) for t in who.get("/api/music/continue").json()]
+
+
+def test_each_account_has_its_own_place_in_a_recording(cl):
+    """Where somebody stopped was kept once for the whole household: the next one to listen began there and wrote over
+    it, "Continue listening" was everybody's, and whoever finished took the others' place away."""
+    cl, ann, bob, book = _listeners(cl)
+    _stop(ann, book, 1200)
+    assert _place(ann, book) == 1200 and _going(ann) == [(book, 1200)]
+    for other in (bob, cl):
+        assert other.get(f"/api/music/position/{book}").json() == {"position": 0, "duration": None} and _going(other) == []
+    _stop(bob, book, 300)
+    _stop(cl, book, 60)
+    assert [_place(w, book) for w in (ann, bob, cl)] == [1200, 300, 60]
+    assert [_going(w) for w in (ann, bob, cl)] == [[(book, 1200)], [(book, 300)], [(book, 60)]]
+    _stop(bob, book, 3990)                              # he has finished it: the others haven't
+    assert [_place(w, book) for w in (ann, bob, cl)] == [1200, 0, 60]
+    assert [_going(w) for w in (ann, bob, cl)] == [[(book, 1200)], [], [(book, 60)]]
+
+
+def test_the_places_of_the_whole_household_go_to_everybody_once(cl):
+    """Those from before are nobody's in particular. Everybody gets them, so that nobody loses theirs."""
+    from onenas import db
+    cl, ann, bob, book = _listeners(cl)
+    with db.connect() as c:                             # as the version before leaves it
+        c.execute("DROP TABLE IF EXISTS listen_progress")
+        c.execute("DELETE FROM state WHERE key LIKE 'migrated_listen%'")
+        c.execute("INSERT INTO play_positions (item_id, position, duration, updated_at) VALUES (%s, 700, 4000, '2026-12-01')", (book,))
+    db.init()
+    assert [_going(w) for w in (cl, ann, bob)] == [[(book, 700)]] * 3
+    # and only once: what somebody finished, or went on with, isn't put back at the next start
+    _stop(ann, book, 3990)
+    _stop(bob, book, 900)
+    db.init()
+    assert [_place(w, book) for w in (cl, ann, bob)] == [700, 0, 900]
+
+
+def test_a_settings_file_carries_the_owners_places(cl):
+    """Accounts aren't in the file, and so their places aren't either: loaded, it gives the owner back their own."""
+    cl, ann, bob, book = _listeners(cl)
+    _stop(ann, book, 1200)
+    assert _export(cl)["play_positions"] == []
+    _stop(cl, book, 60)
+    f = _export(cl)
+    assert f["play_positions"] == [{"path": "X8/Books/book.m4b", "position": 60, "duration": 4000}]
+    _stop(cl, book, 3990)
+    assert _load(cl, f)["done"]["play_positions"] == 1
+    assert [_place(w, book) for w in (cl, ann, bob)] == [60, 1200, 0]
+    _stop(cl, book, 90)                                 # further on by now: the file doesn't take that away
+    assert _load(cl, f, replace=True)["done"]["play_positions"] == 0 and _place(cl, book) == 90

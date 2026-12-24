@@ -12,7 +12,7 @@ import re
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from . import accounts, config, db, formats, organize
+from . import accounts, config, db, formats, library, organize
 
 router = APIRouter()
 LIBRARY_HINTS = ("/itunes/", "/itunes media/", "/music/media.localized/", "/music library/", "/apple music/")
@@ -313,7 +313,7 @@ def delete_playlist(pid: int):
     return {"ok": True}
 
 
-# Long audio (audiobooks, podcasts, lectures) picks up where you stopped
+# Long audio (audiobooks, podcasts, lectures) picks up where you stopped: each account has its own places
 @router.put("/api/music/position/{item_id}")
 def save_position(item_id: int, body: dict = Body(...)):
     try:
@@ -323,11 +323,11 @@ def save_position(item_id: int, body: dict = Body(...)):
     sc, sp = accounts.scope_sql()                     # a file the account can't see is, here too, as if it weren't there
     with db.connect() as c:
         if dur and pos >= dur - 30:                   # finished: start from the top next time
-            c.execute(f"DELETE FROM play_positions WHERE item_id IN (SELECT id FROM items WHERE id=%s{sc})", (item_id, *sp))
+            c.execute("DELETE FROM listen_progress WHERE who=%s AND item_id=%s", (library.me(), item_id))
         else:
-            c.execute(f"""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE id=%s{sc}
-                          ON CONFLICT (item_id) DO UPDATE SET position=EXCLUDED.position, duration=EXCLUDED.duration, updated_at=now()""",
-                      (max(0.0, pos), dur, item_id, *sp))
+            c.execute(f"""INSERT INTO listen_progress (who, item_id, position, duration) SELECT %s, id, %s, %s FROM items WHERE id=%s{sc}
+                          ON CONFLICT (who, item_id) DO UPDATE SET position=EXCLUDED.position, duration=EXCLUDED.duration, updated_at=now()""",
+                      (library.me(), max(0.0, pos), dur, item_id, *sp))
     return {"ok": True}
 
 
@@ -335,8 +335,8 @@ def save_position(item_id: int, body: dict = Body(...)):
 def get_position(item_id: int):
     sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
-        r = c.execute(f"SELECT pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id WHERE pp.item_id=%s{sc}",
-                      (item_id, *sp)).fetchone()
+        r = c.execute(f"""SELECT pp.position, pp.duration FROM listen_progress pp JOIN items i ON i.id = pp.item_id
+                          WHERE pp.who=%s AND pp.item_id=%s{sc}""", (library.me(), item_id, *sp)).fetchone()
     return r or {"position": 0, "duration": None}
 
 
@@ -344,5 +344,5 @@ def get_position(item_id: int):
 def continue_listening():
     sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
-        return c.execute(f"""SELECT {TRACK_COLS}, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
-                             WHERE pp.position > 30{sc} ORDER BY pp.updated_at DESC LIMIT 12""", sp).fetchall()
+        return c.execute(f"""SELECT {TRACK_COLS}, pp.position, pp.duration FROM listen_progress pp JOIN items i ON i.id = pp.item_id
+                             WHERE pp.who=%s AND pp.position > 30{sc} ORDER BY pp.updated_at DESC LIMIT 12""", (library.me(), *sp)).fetchall()
