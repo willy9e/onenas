@@ -66,4 +66,11 @@ for label, vecs in (("the small model", small), ("the chip's model", whole)):
         t = photo_tags.tags(v)
         print("tags", n, t)
         bad += TAG.get(n, "") not in [*t, ""] or n not in TAG and any(x not in ("portrait", "people", "airplane", "fireworks", "night sky") for x in t)
+# A paper, or a snapshot? (the AI's eyes are only for papers)
+for n, want in {**{n: False for n in names}, "page.png": True, "text.png": True}.items():
+    v = pictures.image_vectors([Image.open(io.BytesIO(requests.get(SRC + n, timeout=60).content)).convert("RGB")])[0]
+    p, t = photo_tags._papers()
+    got = photo_tags.is_paper(v)
+    print("paper" if got else "snapshot", n, "as a paper %.3f, as a thing %.3f" % (max(p @ v), max(t @ v)))
+    bad += got != want
 sys.exit(f"{bad} descriptions went wrong" if bad else 0)

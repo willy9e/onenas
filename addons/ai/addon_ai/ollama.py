@@ -67,7 +67,13 @@ def build_prompt(item, folders):
     excerpt = (item.get("text_content") or "")[: config.AI_CONTEXT_CHARS]
     meta = json.dumps(item.get("meta") or {}, default=str)[:1500]
     folder_list = "\n".join(folders) if folders else "(none)"
-    return f"""Classify this file.
+    # The folders come first: they're the same for every file and most of the text, and a model that has just
+    # read them for the last file goes on from there. What to answer stays last, where it's followed best
+    # (all of it first got 50 of 54 of tests/ai's details right; this way 52, and 53 with nothing reused).
+    return f"""Existing folders on the NAS:
+{folder_list}
+
+Classify this file.
 
 Current path: {item['path']}
 File name: {item['name']}
@@ -77,9 +83,6 @@ Text excerpt:
 \"\"\"
 {excerpt or '(no text extracted)'}
 \"\"\"
-
-Existing folders on the NAS:
-{folder_list}
 
 Return JSON with these keys:
 - "summary": 1-2 sentences describing what the file is.
@@ -92,7 +95,7 @@ Return JSON with these keys:
   payment due date, warranty end, renewal date), or null if none is stated.
 - "category": one of {json.dumps(config.CATEGORIES)}.
 - "tags": 3-8 short lowercase tags (people, properties, addresses, companies, years, doc type).
-- "suggested_folder": the best existing folder from the list above. If none fits, a new
+- "suggested_folder": the best of the existing folders listed at the start. If none fits, a new
   subfolder path beneath the closest existing folder. Relative path, no leading slash.
 - "suggested_name": a clear file name keeping the original extension. Keep the original
   name if it is already clear. Prefix with YYYY-MM-DD when the document has a clear date.
@@ -100,6 +103,19 @@ Return JSON with these keys:
 - "reason": one short sentence explaining the suggestion.
 Only use dates and amounts that actually appear in the text. Never guess them.
 """
+
+
+def _threads() -> dict[str, int]:
+    """How many of this NAS's processor threads the model gets, once that was measured (local.measure)."""
+    from . import local
+    return local.threads() if config.OLLAMA_URL == local.URL else {}
+
+
+def before_reading(conn) -> None:
+    """The core calls this in the worker before each handful of files."""
+    from . import local
+    if config.OLLAMA_URL == local.URL:
+        local.measure(conn)
 
 
 def _chat_opts():
@@ -122,7 +138,7 @@ def classify(item, folders, model: str | None = None):
             "format": "json",
             "stream": False,
             **_chat_opts(),
-            "options": {"temperature": 0.1, "num_ctx": 8192},
+            "options": {"temperature": 0.1, "num_ctx": 8192, **_threads()},
         },
     )
     return parse_result(data["message"]["content"])
@@ -176,7 +192,7 @@ def vision_read(path, ext):
         data = _post("/api/chat", {
             "model": config.vision_model(),
             "messages": [{"role": "user", "content": VISION_PROMPT, "images": [base64.b64encode(img).decode()]}],
-            "stream": False, **_chat_opts(), "options": {"temperature": 0, "num_ctx": 8192},
+            "stream": False, **_chat_opts(), "options": {"temperature": 0, "num_ctx": 8192, **_threads()},
         }, timeout=600)
         t = (data.get("message") or {}).get("content", "").strip()
         if t:
@@ -197,6 +213,7 @@ Answer false when unsure."""
 
 
 def _look(prompt, jpeg, **more):
+    more["options"] = {**more.get("options", {}), **_threads()}
     r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(10, 300), json={
         "model": config.vision_model(), "stream": False, "think": False, "keep_alive": _keep(), **more,
         "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]})

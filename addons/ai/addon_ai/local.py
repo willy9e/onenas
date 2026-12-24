@@ -8,6 +8,7 @@ rest blank, at 13 seconds a file. Smaller ones got 37 to 39 and made up amounts;
 54 took nearly two minutes a file."""
 import json
 import logging
+import os
 import threading
 import time
 from typing import Any
@@ -118,6 +119,85 @@ def bring_up() -> None:
     if not _up["running"]:
         _up["running"] = True
         threading.Thread(target=_go, name="ai-local", daemon=True).start()
+
+
+# ---------------------------------------------------------------- how many processor threads
+# Left alone, the model used 2 of 12 threads on a NAS whose chip has 2 fast cores and 8 small ones.
+# Whether more is quicker depends on the chip and its memory (past some point it's slower), so it's timed here,
+# once for a model and a processor, and Ollama's own choice stands unless another is clearly better.
+PAGE = "The water bill for the spring quarter lists the meter readings, the usage in gallons, the sewer charge and the amount due. "
+FILE = (900, 230)              # what a file costs, about: words of its own to read, and to answer
+BETTER = 0.9
+_threads: dict[str, Any] = {"at": 0.0, "n": None}
+
+
+def _cores() -> int:
+    return os.cpu_count() or 1        # the NAS's, not what a processor limit leaves OneNAS itself: the AI's container has no such limit
+
+
+def _tries(cores: int) -> list[int]:
+    """Two threads are always left for everything else the NAS does."""
+    return [n for n in (4, 6, 8, 10, 12, 16) if n <= cores - 2]
+
+
+def _time(n: int | None) -> float:
+    """Seconds a file would take with n threads (None: Ollama's choice)."""
+    r = requests.post(f"{URL}/api/chat", timeout=(10, 300), json={
+        "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "3m",
+        "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 40, **({"num_thread": n} if n else {})},
+        # its number comes first, so nothing is reused from the try before
+        "messages": [{"role": "user", "content": f"Try {n or 0}. {PAGE * 16}Say what this is, in three sentences."}]})
+    r.raise_for_status()
+    d = r.json()
+    read, said = d["prompt_eval_duration"] / d["prompt_eval_count"], d["eval_duration"] / d["eval_count"]
+    return (FILE[0] * read + FILE[1] * said) / 1e9
+
+
+def _sig() -> str:
+    return f"{config.OLLAMA_MODEL}:{_cores()}:1"
+
+
+def measure(conn) -> None:
+    """In the worker, before files are read: a few minutes, once."""
+    try:
+        if json.loads(db.get_state(conn, "ai_threads") or "{}").get("for") == _sig():
+            return
+    except ValueError:
+        pass
+    out: dict[str, Any] = {"for": _sig(), "use": None, "seconds": {}}
+    try:
+        tries = _tries(_cores())
+        if tries:
+            _time(None)                            # loaded first: that isn't its speed
+            own = best = _time(None)
+            out["seconds"]["own"] = round(own, 1)
+            for n in tries:
+                s = _time(n)
+                out["seconds"][str(n)] = round(s, 1)
+                if s < best and s < own * BETTER:
+                    best, out["use"] = s, n
+                elif s > best * 1.3:
+                    break                          # more only gets slower from here
+    except (requests.ConnectionError, requests.Timeout) as e:
+        log.info("the AI's speed wasn't measured this time: %s", e)
+        return                                     # it's starting, or busy: next time
+    except Exception as e:                         # an answer without its times: Ollama's own choice, then
+        out.update(use=None, error=str(e)[:200])
+    log.info("the AI on this NAS, seconds a file by threads: %s", out)
+    db.set_state(conn, "ai_threads", json.dumps(out))
+    _threads["at"] = 0.0
+
+
+def threads() -> dict[str, int]:
+    if time.time() - _threads["at"] > 300:
+        try:
+            with db.connect() as c:
+                v = json.loads(db.get_state(c, "ai_threads") or "{}")
+            _threads["n"] = v.get("use") if v.get("for") == _sig() else None
+        except Exception as e:
+            log.info("the AI's threads: %s", e)
+        _threads["at"] = time.time()
+    return {"num_thread": _threads["n"]} if _threads["n"] else {}
 
 
 def look(conn) -> dict[str, Any]:

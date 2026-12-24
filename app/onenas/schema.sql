@@ -668,6 +668,7 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS read_by TEXT;
 CREATE INDEX IF NOT EXISTS items_geo_idx ON items (id) WHERE meta ? 'geo:lat' AND meta ? 'geo:long';
 ALTER TABLE items ADD COLUMN IF NOT EXISTS tries SMALLINT NOT NULL DEFAULT 0;      -- times a failed file was tried again by itself (extract.retry_failed)
 ALTER TABLE image_vectors ADD COLUMN IF NOT EXISTS tagged BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE image_vectors ADD COLUMN IF NOT EXISTS paper BOOLEAN;             -- could it be a paper, for the AI to read? (photo_tags.papers) NULL: not looked at
 CREATE INDEX IF NOT EXISTS items_read_by_rules ON items (id) WHERE read_by = 'rules';
 
 -- ---- the last warnings from each process, for Download diagnostics (keeplog.py; a few hundred lines) ----
