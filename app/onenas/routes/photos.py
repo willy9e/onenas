@@ -58,13 +58,15 @@ def _coord(v, lim):
     return round(f, 6) if -lim <= f <= lim else None
 
 
-_immich_json: tuple[int, str] = (0, "[]")
+# Immich's pins as last written out: the list they were written from, which of them were marked, the text
+_immich_json: tuple[Any, frozenset[str], str] = (None, frozenset(), "[]")
 
 
 @router.get("/api/map/points")
 def map_points():
     """Geotagged things: Immich photos/videos, plus NAS files whose metadata has GPS
-    (files in your photo folders are left to Immich so they don't show twice)."""
+    (files in your photo folders are left to Immich so they don't show twice). A sensitive one
+    carries "sensitive": true, so a page that blurs them knows which; the others don't have the key."""
     global _immich_json
     from .. import memo, sensitive
     hide = bool(sensitive.hiding())
@@ -72,14 +74,14 @@ def map_points():
     if immich.enabled():
         try:
             got = immich.map_markers()
+            with conn() as c:
+                bad = frozenset(r["asset_id"] for r in c.execute("SELECT asset_id FROM immich_sensitive WHERE sensitive"))
             if hide:
-                with conn() as c:
-                    bad = {r["asset_id"] for r in c.execute("SELECT asset_id FROM immich_sensitive WHERE sensitive")}
                 marks = json.dumps([m for m in got if m["id"] not in bad], separators=(",", ":"))
-            else:                                   # the same list for ten minutes: written out once
-                if _immich_json[0] != id(got):
-                    _immich_json = (id(got), json.dumps(got, separators=(",", ":")))
-                marks = _immich_json[1]
+            else:                                   # the same list for ten minutes: written out once, and again when a mark changes
+                if _immich_json[0] is not got or _immich_json[1] != bad:
+                    _immich_json = (got, bad, json.dumps([{**m, "sensitive": True} if m["id"] in bad else m for m in got], separators=(",", ":")))
+                marks = _immich_json[2]
         except Exception as e:
             error = f"Couldn't get map data from Immich ({type(e).__name__})"
     with conn() as c:
@@ -93,7 +95,7 @@ def map_points():
 
 def _map_files(c) -> tuple[list[dict[str, Any]], str]:
     from .. import sensitive
-    rows = c.execute("SELECT id, name, kind, path, meta->>'geo:lat' AS lat, meta->>'geo:long' AS lon, CASE WHEN kind = 'track' THEN meta->'track' END AS track "
+    rows = c.execute("SELECT id, name, kind, path, sensitive, meta->>'geo:lat' AS lat, meta->>'geo:long' AS lon, CASE WHEN kind = 'track' THEN meta->'track' END AS track "
                      "FROM items WHERE meta ? 'geo:lat' AND meta ? 'geo:long'" + sensitive.sql() + " LIMIT 50000").fetchall()
     skip_photos = immich.enabled()
     files = []
@@ -106,6 +108,8 @@ def _map_files(c) -> tuple[list[dict[str, Any]], str]:
         f = {"id": r["id"], "lat": lat, "lon": lon, "name": r["name"], "kind": r["kind"], "folder": os.path.dirname(r["path"]), "path": r["path"]}
         if isinstance(r.get("track"), list) and len(r["track"]) > 1:
             f["track"] = r["track"]
+        if r["sensitive"]:                          # said only of the marked ones: see map_points
+            f["sensitive"] = True
         files.append(f)
     return files, json.dumps([{k: v for k, v in f.items() if k != "path"} for f in files], separators=(",", ":"))
 
@@ -187,9 +191,13 @@ def immich_asset(asset_id: str):
         raise HTTPException(404)
     _hidden(asset_id)
     try:
-        return immich.asset(asset_id)
+        a = immich.asset(asset_id)
     except Exception:
         raise HTTPException(502, "Couldn't reach Immich")
+    from .. import sensitive
+    with conn() as c:                               # as Photos' lists say it of each photo
+        a["sensitive"] = bool(sensitive.immich_flags(c, [asset_id]))
+    return a
 
 
 @router.get("/api/immich/thumb/{asset_id}")

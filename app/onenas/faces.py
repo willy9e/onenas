@@ -189,7 +189,7 @@ def person(pid: int, offset: int = Query(0, ge=0), limit: int = Query(120, ge=1,
         p = c.execute("SELECT id, name, hidden FROM people WHERE id = %s", (pid,)).fetchone()
         if not p:
             raise HTTPException(404, "not found")
-        photos = c.execute(f"""SELECT DISTINCT ON (i.mtime, i.id) i.id, i.name, i.path, i.mtime, i.kind, f.id AS face
+        photos = c.execute(f"""SELECT DISTINCT ON (i.mtime, i.id) i.id, i.name, i.path, i.mtime, i.kind, i.sensitive, f.id AS face
                                FROM faces f JOIN items i ON i.id = f.item_id
                                WHERE f.person_id = %s AND NOT f.rejected {sc}
                                ORDER BY i.mtime DESC NULLS LAST, i.id DESC LIMIT %s OFFSET %s""",

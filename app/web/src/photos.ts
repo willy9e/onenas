@@ -127,8 +127,8 @@ document.addEventListener("click", e => {
   if (el) { e.preventDefault(); e.stopPropagation(); el.classList.remove("sens"); el.classList.add("unsens"); }
 }, true);
 
-/** A map pin that remembers its thumbnail, so a group of pins can show one */
-type ThumbMarkerOptions = import("leaflet").MarkerOptions & { thumb: string };
+/** A map pin that remembers its thumbnail, so a group of pins can show one, and whether it's shown blurred */
+type ThumbMarkerOptions = import("leaflet").MarkerOptions & { thumb: string; veil?: boolean };
 
 export function loadMapLib() {
   if (window.L && "markerClusterGroup" in window.L) return Promise.resolve();
@@ -157,13 +157,20 @@ export async function viewMap(params: Params) {
   else if (layer === "dark") L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> &copy; CARTO' }).addTo(map);
   else L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
   // Pins are little photo thumbnails; a group shows one of its photos with a count badge.
-  const thumbHTML = (src: string, cls: string, n?: number) => `<div class="mthumb ${cls}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
-  const pin = (src: string, cls: string) => L.divIcon({ html: thumbHTML(src, cls), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
+  const thumbHTML = (src: string, cls: string, veil: boolean, n?: number) => `<div class="mthumb ${cls}${veil ? " veil" : ""}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
+  const pin = (src: string, cls: string, veil: boolean) => L.divIcon({ html: thumbHTML(src, cls, veil), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
   const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: pref("map.cluster") ? 60 : 1, disableClusteringAtZoom: pref("map.cluster") ? undefined : 1, chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
     iconCreateFunction: c => {
-      const first = c.getAllChildMarkers()[0];
-      return L.divIcon({ html: thumbHTML((first.options as ThumbMarkerOptions).thumb, cls, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
+      // A group shows a photo that isn't blurred, when it has one
+      const all: { options: unknown }[] = c.getAllChildMarkers();
+      const first = (all.find(m => !(m.options as ThumbMarkerOptions).veil) ?? all[0]).options as ThumbMarkerOptions;
+      return L.divIcon({ html: thumbHTML(first.thumb, cls, !!first.veil, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
     } });
+  // A sensitive photo is blurred where the account blurs them: the lists say which ones are. Its pin isn't a
+  // .sens, because a click on it has to reach the map and open the pin's card. The picture there is one:
+  // blurred until tapped, as in Photos.
+  const veiled = (p: object) => blurred((p as { sensitive?: boolean | null }).sensitive);
+  const card = (img: string, veil: boolean) => veil ? `<span class="sens">${img}</span>` : img;
   const bounds: [number, number][] = [];
   const media = (show !== "files" ? pts.immich : []), files = (show !== "media" ? pts.files : []);
   // Pins go on the map in one go (addLayers), in slices that leave the page responsive: one at a time, tens of
@@ -171,9 +178,9 @@ export async function viewMap(params: Params) {
   if (media.length) {
     const g = cluster("media"), ms: ReturnType<typeof L.marker>[] = [];
     for (const p of media) {
-      const thumb = `/api/immich/thumb/${encodeURIComponent(p.id)}`;
-      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "media"), thumb } as ThumbMarkerOptions);
-      m.bindPopup(() => `<div class="mpop"><img src="/api/immich/thumb/${esc(p.id)}" alt="" onerror="this.remove()"><div class="small">${esc(p.place || "")}</div>
+      const thumb = `/api/immich/thumb/${encodeURIComponent(p.id)}`, veil = veiled(p);
+      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "media", veil), thumb, veil } as ThumbMarkerOptions);
+      m.bindPopup(() => `<div class="mpop">${card(`<img src="/api/immich/thumb/${esc(p.id)}" alt="" onerror="this.remove()">`, veil)}<div class="small">${esc(p.place || "")}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="mapPhoto" data-id="${esc(p.id)}">View</button>${S.cfg.immich_url ? `<a href="${esc(S.cfg.immich_url)}/photos/${esc(p.id)}" target="_blank" rel="noopener"><button class="sm">Open in Immich</button></a>` : ""}</div></div>`, { minWidth: 180 });
       ms.push(m); bounds.push([p.lat, p.lon]);
     }
@@ -193,9 +200,9 @@ export async function viewMap(params: Params) {
         ms.push(m); bounds.push([p.lat, p.lon]);
         continue;
       }
-      const thumb = `/api/thumb/${p.id}`;
-      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "files"), thumb } as ThumbMarkerOptions);
-      m.bindPopup(() => `<div class="mpop"><img src="/api/thumb/${p.id}" alt="" onerror="this.remove()"><b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
+      const thumb = `/api/thumb/${p.id}`, veil = veiled(p);
+      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "files", veil), thumb, veil } as ThumbMarkerOptions);
+      m.bindPopup(() => `<div class="mpop">${card(`<img src="/api/thumb/${p.id}" alt="" onerror="this.remove()">`, veil)}<b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`, { minWidth: 180 });
       ms.push(m); bounds.push([p.lat, p.lon]);
     }

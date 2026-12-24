@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from conftest import TEST_PASSWORD, client, reset_db
+from conftest import PIC, TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -101,3 +101,61 @@ def test_a_scan_is_refused_where_an_upload_is(cl, nas, tmp_path, monkeypatch):
     s = cl.post("/api/capture/save", json={"pages": [page], "name": "S4b passport"}).json()
     assert s["inbox"] is True and os.path.dirname(s["path"]) == config.INBOX_FOLDER
     os.unlink(os.path.join(nas, s["path"]))
+
+
+# ---------------------------------------------------------------- sensitive pictures on the Map and a person's page
+PLACE = json.dumps({"geo:lat": "35.2271", "geo:long": "-80.8431"})
+
+
+def _points(who):
+    """The Map's pins by their ids: Immich's, and the NAS's own files."""
+    m = who.get("/api/map/points").json()
+    return {p["id"]: p for p in m["immich"]}, {f["id"]: f for f in m["files"]}
+
+
+def _person(name, photos):
+    """Somebody whose face was found in each of these photos."""
+    from onenas import db
+    with db.connect() as c:
+        pid = c.execute("INSERT INTO people (name) VALUES (%s) RETURNING id", (name,)).fetchone()["id"]
+        for i in photos:
+            c.execute("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, %s, 0.95, %s::vector, %s)",
+                      (i, [0.2, 0.2, 0.3, 0.3], str([0.1] * 128), pid))
+    return pid
+
+
+def test_the_map_and_a_persons_page_say_which_pictures_are_sensitive(cl, nas, monkeypatch):
+    monkeypatch.setenv("ONENAS_TESTS", "1"); monkeypatch.delenv("ONENAS_MEMO", raising=False)    # no kept lists: those have their own test
+    roof = _file("S4b/Map/roof.jpg", _jpeg(), meta=PLACE)
+    yard = _file("S4b/Map/yard.jpg", _jpeg("green"), meta=PLACE)
+    anna = _person("Anna", [roof, yard])
+    # nothing marked: the pins are as they always were, with no word about it
+    im, fs = _points(cl)
+    assert im[PIC] == {"id": PIC, "lat": 35.0527, "lon": -78.8784, "place": "Springfield, Illinois, USA"}
+    assert fs[roof] == {"id": roof, "lat": 35.2271, "lon": -80.8431, "name": "roof.jpg", "kind": "image", "folder": "S4b/Map"}
+    # marked, with the default option (blur until tapped): the pages have to be told which ones to blur
+    assert cl.get("/api/prefs").json()["prefs"]["photos.sensitive"] == "blur"
+    assert cl.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": True}).json()["sensitive"] is True
+    assert cl.post(f"/api/items/{roof}/sensitive", json={"on": True}).json()["sensitive"] is True
+    im, fs = _points(cl)
+    assert im[PIC] == {"id": PIC, "lat": 35.0527, "lon": -78.8784, "place": "Springfield, Illinois, USA", "sensitive": True}
+    assert fs[roof]["sensitive"] is True and "sensitive" not in fs[yard]
+    assert cl.get(f"/api/immich/asset/{PIC}").json()["sensitive"] is True
+    marks = {ph["id"]: ph["sensitive"] for ph in cl.get(f"/api/people/{anna}").json()["photos"]}
+    assert marks == {roof: True, yard: None}
+    # another account sees the same marks
+    _account(cl, "Vi", role="viewer")
+    vi = _signin("Vi")
+    im, fs = _points(vi)
+    assert im[PIC]["sensitive"] is True and fs[roof]["sensitive"] is True and "sensitive" not in fs[yard]
+    # taken back: Immich's pins, written out once and kept, don't go on saying it
+    assert cl.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": False}).json()["sensitive"] is False
+    assert "sensitive" not in _points(cl)[0][PIC] and cl.get(f"/api/immich/asset/{PIC}").json()["sensitive"] is False
+    assert cl.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": True}).status_code == 200
+    assert _points(cl)[0][PIC]["sensitive"] is True
+    # an account that hides them gets neither pin nor photo, as before
+    assert cl.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    im, fs = _points(cl)
+    assert PIC not in im and roof not in fs and yard in fs
+    assert [ph["id"] for ph in cl.get(f"/api/people/{anna}").json()["photos"]] == [yard]
+    assert cl.get(f"/api/immich/asset/{PIC}").status_code == 404

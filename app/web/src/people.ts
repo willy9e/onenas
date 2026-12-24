@@ -2,6 +2,7 @@
 import type { Actions, FaceInPhoto, People, PersonPage } from "./types";
 import { $maybe, api, esc, guard, icon, toast } from "./dom";
 import { canManage } from "./browse";
+import { nasTile } from "./photos";
 import { S, view } from "./state";
 
 const P: { list?: People; page?: PersonPage; shown: number } = { shown: 0 };
@@ -35,7 +36,8 @@ async function viewPerson(id: number, more = false) {
   P.shown += d.photos.length;
   const p = d.person, edit = canManage();
   const others = (P.list?.people ?? []).filter(x => x.id !== id);
-  const tiles = (P.page?.photos ?? []).map(ph => `<a href="javascript:void 0" data-act="open" data-id="${ph.id}" aria-label="${esc(ph.name)}"><img loading="lazy" decoding="async" src="/api/thumb/${ph.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()"></a>`).join("");
+  // The tiles Photos shows for the NAS's own photos: a sensitive one is blurred until tapped, where the account blurs them
+  const tiles = (P.page?.photos ?? []).map(ph => nasTile(ph)).join("");
   view().innerHTML = `<div class="toolbar"><a href="#/people"><button class="sm ghost">${icon("back")} People</button></a>
       ${face(P.page?.photos[0]?.face ?? null, "big")}<h2 style="margin:0">${p.name ? esc(p.name) : "Someone"}</h2><span class="muted small">${d.total.toLocaleString()} photo${d.total === 1 ? "" : "s"}</span>
       <a class="right" href="#/search?person=${id}"><button class="sm">${icon("search")} Search within</button></a></div>

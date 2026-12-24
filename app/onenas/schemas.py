@@ -243,6 +243,7 @@ class MapPhoto(TypedDict):
     lat: float
     lon: float
     place: str
+    sensitive: NotRequired[bool]    # only on the ones marked sensitive (sensitive.py), and then true
 
 
 class MapFile(TypedDict):
@@ -253,6 +254,7 @@ class MapFile(TypedDict):
     kind: str | None
     folder: str
     track: NotRequired[list[tuple[float, float]]]
+    sensitive: NotRequired[bool]    # only on the ones marked sensitive, and then true
 
 
 class MapPoints(TypedDict):
@@ -893,6 +895,7 @@ class PersonPhoto(TypedDict):
     path: str
     mtime: str | None
     kind: str | None
+    sensitive: bool | None              # as for any file (sensitive.py); None: not checked yet
     face: int
 
 
