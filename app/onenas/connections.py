@@ -183,12 +183,16 @@ def transcribe_test(body: dict = Body(default={})):
     key = body.get("key") or (config.TRANSCRIBE_KEY if targets.same(url, config.TRANSCRIBE_URL) else "")
     with tempfile.TemporaryDirectory() as td:
         clip = os.path.join(td, "t.wav")
-        subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-y", clip], timeout=30)
-        t0 = time.time()
         try:
+            subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-y", clip], timeout=30)
+            t0 = time.time()
             media_text.transcribe_file(clip, url=url, model=body.get("model") or None, key=key)
         except media_text.TranscribeError as e:
             return {"ok": False, "message": str(e)}
+        except OSError:
+            return {"ok": False, "message": "ffmpeg, which makes the sound for the test, can't be started. Update OneNAS, then test again."}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "message": "The NAS took more than half a minute to make the sound for the test. Try again when it's less busy."}
     return {"ok": True, "message": f"Connected: the server answered in {time.time() - t0:.1f}s"}
 
 

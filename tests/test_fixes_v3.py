@@ -538,3 +538,23 @@ def test_a_copy_cut_off_by_a_restart_isnt_shown_as_running(nas, monkeypatch):
     with pytest.raises(Waiting):
         intake.cloud_loop()                                                         # up to its first wait
     assert nas.get("/api/connections").json()["cloud_running"] is False
+
+
+# ---------------------------------------------------------------- the speech-to-text test beside them
+def test_a_speech_test_that_cant_make_its_sound_says_why(nas, tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from onenas import connections
+    path, real, waited = os.environ["PATH"], subprocess.run, []
+
+    def said():
+        r = nas.post("/api/transcribe/test", json={"url": "http://127.0.0.1:9/v1"})
+        assert r.status_code == 200 and r.json()["ok"] is False, r.text
+        return r.json()["message"]
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))                   # no ffmpeg
+    assert said().startswith("ffmpeg, which makes the sound for the test, can't be started.")
+    _program(tmp_path / "bin", "ffmpeg", "exec sleep 30\n")             # a NAS that's too busy to get to it
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{path}")
+    monkeypatch.setattr(connections, "subprocess", SimpleNamespace(
+        run=lambda *a, timeout, **k: waited.append(timeout) or real(*a, timeout=1, **k), TimeoutExpired=subprocess.TimeoutExpired))
+    assert said().startswith("The NAS took more than half a minute to make the sound for the test") and waited == [30]
