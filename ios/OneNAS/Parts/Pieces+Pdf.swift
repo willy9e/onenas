@@ -883,6 +883,8 @@ extension PdfTools {
 
         private func useSaved() {
             guard let saved, let picture = PdfTools.picture(saved), picture.size.height > 0 else { return }
+            // Switched off: used this once more, then forgotten
+            if !remembers { Keychain().set(nil, for: keep) }
             done(saved, picture.size.width / picture.size.height)
             dismiss()
         }

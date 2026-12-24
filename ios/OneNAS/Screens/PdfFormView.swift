@@ -38,6 +38,8 @@ struct PdfFormView: View {
     @State private var asksClear = false
     @State private var said: PdfTools.Said?
     @State private var problem: String?
+    /// The answers were just written into this PDF for good, which leaves it no boxes.
+    @State private var isLocked = false
     /// This page is the one being looked at.
     @State private var here = false
     @FocusState private var focus: String?
@@ -154,10 +156,13 @@ struct PdfFormView: View {
     // ---------------------------------------------------------------- the page
 
     private var nothing: some View {
-        EmptyNote(icon: "checklist", title: "This PDF has no boxes to fill in", text: nil) {
+        EmptyNote(icon: isLocked ? "lock" : "checklist",
+                  title: isLocked ? "The answers are locked in" : "This PDF has no boxes to fill in",
+                  text: isLocked ? "Nobody can change them in the form now. The empty one stays under Earlier versions." : nil) {
             NavigationLink("Type on its pages instead", value: Route.pdfPages([item]))
                 .buttonStyle(.quiet).accessibilityIdentifier("pdfFormPages")
         }
+        .padding(.horizontal)
         .frame(maxHeight: .infinity)
     }
 
@@ -256,6 +261,8 @@ struct PdfFormView: View {
                 }
             }
             Text(listed ? "Tap \(Image(systemName: "viewfinder")) to see a box where it is on the page." : "Tap a box to fill it in, or a signature to move it.")
+                // The sign in the words is on a button beside each box, which says what it does by itself
+                .accessibilityLabel(listed ? "The button beside a box shows where it is on the page." : "Tap a box to fill it in, or a signature to move it.")
                 .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
         }
@@ -500,6 +507,7 @@ struct PdfFormView: View {
                     // The same PDF with other pages now: what was kept of the old ones is out of date
                     Pictures.shared.clear()
                     Offline.shared.changed(form.id, for: session)
+                    isLocked = locked
                     self.form = .waiting
                 } else if here, let copy = saved.item {
                     // On to the copy, as the web app opens it. The empty form is under it to come back to.
