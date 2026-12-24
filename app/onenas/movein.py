@@ -180,8 +180,10 @@ def info():
                 here = _scanned(c, sorted(d for d in os.listdir(config.DATA_ROOT) if not d.startswith((".", "@", "#")) and os.path.isdir(os.path.join(config.DATA_ROOT, d))))[:200]
             except OSError:
                 pass
+        # what the last restore that worked took the place of (backup/backup.sh), whatever came of one after it
+        kept = c.execute("SELECT 1 FROM pg_database WHERE datname = current_database() || '_before_restore'").fetchone() is not None
     return {"online": bk["online"], "backups": bk["files"], "status": status(), "waiting": w, "folders": fs,
-            "found": _found(fs), "here": here,
+            "found": _found(fs), "here": here, "kept": kept,
             "uploaded": os.path.isfile(_p("restore/upload.dump")), "data_root": config.DATA_ROOT}
 
 

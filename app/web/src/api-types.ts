@@ -1607,6 +1607,7 @@ export interface MoveState {
   folders: MoveFolder[];
   found: number;
   here: string[];
+  kept: boolean;
   uploaded: boolean;
   data_root: string;
 }

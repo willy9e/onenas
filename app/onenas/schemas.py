@@ -1586,6 +1586,7 @@ class MoveState(TypedDict):
     folders: list[MoveFolder]
     found: int
     here: list[str]
+    kept: bool                     # what was here before a restore is still there to go back to
     uploaded: bool
     data_root: str
 

@@ -338,3 +338,34 @@ def test_files_behind_a_link_dont_count_as_here(cl, passed_by):
     d = cl.get("/api/move").json()
     assert d["folders"] == [{"folder": "X1 link", "files": 1, "found": 0}] and d["found"] == 0, d
     assert cl.post("/api/move/ready", json={}).status_code == 409
+
+
+def _page(name):
+    with open(os.path.join(ROOT, "app", "web", "src", name), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_the_way_back_is_there_for_as_long_as_the_copy_is(cl, tmp_path, monkeypatch):
+    """A restore worked and the next one didn't: what the first had kept was still there, and the link to it was gone."""
+    import psycopg
+
+    from onenas import backups, config
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path))
+    said = lambda state, message: (tmp_path / "restore-status.json").write_text(json.dumps({"state": state, "message": message, "items": 0, "at": "2026-12-01T03:00:00Z"}))
+    said("failed", "The backup file isn't there.")
+    assert cl.get("/api/move").json()["kept"] is False
+    with psycopg.connect(config.DATABASE_URL, autocommit=True) as pg:
+        kept = f'"{pg.info.dbname}_before_restore"'
+        pg.execute(f"DROP DATABASE IF EXISTS {kept}")
+        pg.execute(f"CREATE DATABASE {kept}")
+        try:
+            for state, message in (("failed", "The backup file isn't there."), ("done", "Restored")):
+                said(state, message)
+                d = cl.get("/api/move").json()
+                assert d["kept"] is True and d["status"]["state"] == state, d
+        finally:
+            pg.execute(f"DROP DATABASE {kept}")
+    assert cl.get("/api/move").json()["kept"] is False
+    # and the page goes by that, not by how the last one ended
+    js = _page("movein.ts")
+    assert "${d.kept && !busy ? " in js[:js.index('data-act="mvUndo"')].splitlines()[-1]
