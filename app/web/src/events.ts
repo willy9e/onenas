@@ -51,7 +51,7 @@ import { closePalette, openPalette, paletteKey } from "./palette";
 import { applyTileSize } from "./photos";
 import { closePreview } from "./preview";
 import { rvhBar, viewReview, viewReviewHistory } from "./review";
-import { go, more, navItems, parseHash, setParams } from "./router";
+import { go, hrefOf, more, parseHash, setParams } from "./router";
 import { XA, addonChange } from "./addons";
 import { scanUpload } from "./scan";
 import { closeFacets, usualMode, usualSort } from "./search";
@@ -156,7 +156,7 @@ const build = () => ({
   scan: () => guard(async () => { await api("/api/scan", { method: "POST" }); toast("Scan queued; the worker picks it up within a minute."); }),
   moreMenu: () => {
     const bg = document.createElement("div"); bg.className = "modal-bg";
-    bg.innerHTML = `<div class="modal"><div class="nav">${navItems().filter(([r]) => more().includes(r)).map(([r, l, ic]) => `<a href="#/${r}">${icon(ic)}${l}</a>`).join("")}</div>
+    bg.innerHTML = `<div class="modal"><div class="nav">${more().map(([r, l, ic]) => `<a href="${hrefOf(r)}">${icon(ic)}${l}</a>`).join("")}</div>
       <h3>Saved searches</h3><div class="saved">${S.saved.map(s => `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}${esc(s.name)}</a>`).join("") || '<div class="muted small">None yet.</div>'}</div></div>`;
     bg.onclick = e => { if (e.target === bg || tgtEl(e).closest("a[href]")) bg.remove(); };
     document.body.appendChild(bg);

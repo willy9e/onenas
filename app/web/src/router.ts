@@ -46,9 +46,9 @@ export const NAV = [
   ["analytics", "Analytics", "chart"], ["status", "Status", "status"], ["tasks", "Tasks", "tasks"], ["apps", "Apps", "box"], ["addons", "Add-ons", "puzzle"],
 ];
 
-const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines", "dupes", "similar", "rules", "automations", "history", "trash", "analytics", "status", "tasks", "apps", "import", "addons"];
-/** What the More menu (phones) lists: the core's, and every add-on's */
-export const more = () => [...CORE_MORE, ...addonNav().map(n => n[0])];
+let inBar: string[] = [];         // the pages the phone's tab bar has now (renderNav)
+/** What the More menu (phones) lists: the rest of the account's own menu */
+export const more = () => navItems().filter(([r]) => !inBar.includes(r));
 
 // Photos/Videos/Map depend on settings, so the menu is built from these.
 export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse", "albums", "shared", "offline", "library"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines"],
@@ -168,7 +168,7 @@ export async function renderSideFoot() {
 }
 
 /** Where a menu item goes (Browse opens in its start folder) */
-const hrefOf = (r: string) => r === "browse" && pref("browse.start") ? `#/browse/${pref("browse.start").split("/").map(encodeURIComponent).join("/")}` : `#/${r}`;
+export const hrefOf = (r: string) => r === "browse" && pref("browse.start") ? `#/browse/${pref("browse.start").split("/").map(encodeURIComponent).join("/")}` : `#/${r}`;
 
 function badge(r: string) {
   if (r === "review" && pref("menu.badge_review") && S.pending && S.pending >= pref("menu.badge_review_min")) return `<span class="badge">${S.pending}</span>`;
@@ -202,11 +202,12 @@ export function renderNav(route: string) {
   const all = new Map(navAll().map(n => [n[0], n] as const)), off = new Set(pref("menu.hidden"));
   const mine = pref("menu.tabs").filter(r => all.has(r) && mayOpen(r) && !off.has(r)).slice(0, 4);
   for (const [r] of items) { if (mine.length >= 4) break; if (!mine.includes(r)) mine.push(r); }
+  inBar = mine;
   const tabs = [...mine.map(r => all.get(r) ?? ["home", "Home", "home"]), ["more", "More", "more"]];
-  $("#tabbar").innerHTML = tabs.map(([r, label, ic]) => {
-    const on = r === route || (r === "more" && more().includes(route));
-    return `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${label}${badge(r)}</a>`;
-  }).join("");
+  // Lit: the page's own tab, or the one of the item it is a tab of, and More for what is found there
+  const lit = [route, cur].find(r => mine.includes(r)) ?? (all.has(cur) || route === "import" ? "more" : "");
+  $("#tabbar").innerHTML = tabs.map(([r, label, ic]) =>
+    `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${r === lit ? "on" : ""}">${icon(ic)}${label}${badge(r)}</a>`).join("");
   $("#filterBtn").innerHTML = icon("filter");
   $("#themeBtn").innerHTML = icon("palette");
   $("#setBtn").innerHTML = icon("gear");
