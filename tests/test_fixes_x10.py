@@ -156,3 +156,18 @@ def test_photos_goes_on_loading_while_the_end_is_still_in_view():
     # "none yet" is for a timeline that has ended without a photo, not for a first page that has none
     for none in re.findall(r"if \(([^;]*)\) body\.innerHTML = `<div class=\"empty\">No \$\{what\}", js):
         assert "!grid" in none and "page === 1" not in none, none
+
+
+def test_photos_that_could_not_be_fetched_are_not_taken_for_the_end():
+    """One request that failed ended the timeline of the NAS's own photos for good, without a word. When it was the first,
+    the page said "No photos found in the NAS's folders". Immich's ended the same way after its first page."""
+    js = _page("photos.ts")
+    for timeline in ("export async function viewPhotos(", "async function nasTimeline("):
+        part = _between(js, timeline, "\n}\n")
+        load = part[part.index("await byPages("):]
+        assert "next: null" not in load, timeline                       # what a timeline that has ended answers
+        assert "throw new Error(r.error)" in load or "r.error" not in load
+    # it says that it failed and why, and goes on from there when it's asked to. Not by itself: that would never stop
+    grow = _between(js, "async function byPages(", "\n}\n")
+    said = grow[grow.index("errText("):]
+    assert "couldn't be loaded" in said and "Try again" in said and re.search(r"\.onclick = \(\) => \{[^}]*more\(\);? \}", said)

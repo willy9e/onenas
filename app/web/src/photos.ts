@@ -42,10 +42,10 @@ export async function viewPhotos(params: Params) {
   }
   let page = 1, lastMonth = "", grid: HTMLElement | null = null;
   const body = $("#pbody"), seen = new Set();
-  await byPages(async () => {
-    const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`).catch((e): PhotoPage => ({ enabled: true, items: [], next: null, error: errText(e) }));
+  await byPages(what, async () => {
+    const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`);
     if (!here()) return false;                           // another page was opened meanwhile: nothing more is drawn or asked for
-    if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
+    if (r.error) throw new Error(r.error);
     for (const a of r.items) {
       // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once
       const key = a.checksum || a.id;
@@ -61,7 +61,7 @@ export async function viewPhotos(params: Params) {
       S.photoList.push(a);
     }
     if (r.next) page = r.next;
-    else if (!grid && !r.error) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
+    else if (!grid) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
     return !!r.next;
   });
 }
@@ -69,17 +69,24 @@ export async function viewPhotos(params: Params) {
 /** A timeline gets a page at a time: the next one when the marker at its end comes near the screen. `load` draws one, and
  *  says whether there are more. A page can be short (screenshots, repeats and the videos of Live Photos are left out), or
  *  the screen large, and the marker still be near after it. So it's watched anew after each: that says where it is, and
- *  not only when that changes. */
-async function byPages(load: () => Promise<boolean>) {
+ *  not only when that changes. A page that couldn't be fetched isn't the end: it says so, and tries again when asked to. */
+async function byPages(what: string, load: () => Promise<boolean>) {
   const end = $("#psent");
-  if (!await load() || !end.isConnected) return;       // that was all, or another page was opened meanwhile
-  const io = new IntersectionObserver(async es => {
-    if (!es.some(e => e.isIntersecting)) return;
+  const more = async () => {
     io.unobserve(end);
-    if (await load() && end.isConnected) io.observe(end);
-  }, { rootMargin: "800px" });
-  io.observe(end);
-  S.cleanup = () => io.disconnect();
+    const r = await load().catch((e: unknown) => ({ why: errText(e) }));
+    if (!end.isConnected) return;                // another page was opened meanwhile
+    $maybe("#pfail")?.remove();
+    if (r === true) io.observe(end);
+    else if (r !== false) {
+      end.insertAdjacentHTML("beforebegin", `<div class="empty" id="pfail">${$("#pbody").childElementCount ? "More" : "The"} ${what} couldn't be loaded: ${esc(r.why)}<br><button class="sm" style="margin-top:12px">Try again</button></div>`);
+      const again = $<HTMLButtonElement>("#pfail button");
+      again.onclick = () => { again.disabled = true; again.textContent = "Loading…"; more(); };
+    }
+  };
+  const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more(); }, { rootMargin: "800px" });
+  await more();
+  if (end.isConnected) S.cleanup = () => io.disconnect();
 }
 
 // ---------------------------------------------------------------- Photos' options
@@ -118,8 +125,8 @@ async function nasTimeline(kind: string, what: string) {
   let page = 1, last = "", grid: HTMLElement | null = null;
   const body = $("#pbody");
   const qp = `&kind=${kind}&screenshots=${pref("photos.screenshots") ? 1 : 0}&exclude=${encodeURIComponent(pref("photos.exclude").join(","))}`;
-  await byPages(async () => {
-    const r = await api<NasPhotos>(`/api/photos/nas?page=${page}${qp}`).catch((): NasPhotos => ({ items: [], next: null }));
+  await byPages(what, async () => {
+    const r = await api<NasPhotos>(`/api/photos/nas?page=${page}${qp}`);
     for (const a of r.items) {
       const m = groupLabel(a.taken);
       if (m !== last || !grid) { body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`); grid = body.lastElementChild as HTMLElement; last = m; }
