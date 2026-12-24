@@ -13,6 +13,21 @@ class MoveError(Exception):
     pass
 
 
+def _rename(src, dst):
+    """Give a file its new place in one step. OSError when it has to be copied there and then taken away
+    here instead (another drive). MoveError when it couldn't be taken away: OneNAS has no rights to it, or
+    may only read the drive it's on. Copying it all the same would leave a whole copy in the new place with
+    each try, and the file where it was."""
+    try:
+        os.rename(src, dst)
+    except PermissionError as e:
+        raise MoveError(e.strerror or str(e)) from e
+    except OSError as e:
+        if e.errno == errno.EXDEV and not os.access(os.path.dirname(src), os.W_OK | os.X_OK):
+            raise MoveError("it's on a drive or in a folder that OneNAS may only read") from e
+        raise
+
+
 def safe_rel(path):
     """Normalize a relative path and refuse anything that escapes DATA_ROOT."""
     if not path:
@@ -117,7 +132,7 @@ def _move(src_rel, dst_rel):
         raise MoveError(f"source no longer exists: {src_rel}")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
-        os.rename(src, dst)
+        _rename(src, dst)
     except OSError:
         _carry(src, dst)
     return os.path.relpath(dst, root)

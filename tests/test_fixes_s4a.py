@@ -1,5 +1,6 @@
 """Fixes to earlier versions, Similar photos, Duplicates and the clean-up: what they send to the
 Trash or write over a file, and what they show to an account that hides sensitive pictures."""
+import errno
 import os
 import shutil
 import time
@@ -392,6 +393,30 @@ def test_one_file_that_cant_be_moved_doesnt_stop_the_rest(cl, monkeypatch):
     # nothing in the way: nothing is said to have stayed
     monkeypatch.undo()
     assert cl.post("/api/similar/keep", json={"keep": grp["best"], "remove": [first["id"]]}).json() == {"trashed": 1, "failed": []}
+
+
+def test_a_file_that_cant_leave_its_folder_leaves_no_copy_in_the_trash(cl, monkeypatch):
+    """What can't be renamed was copied to the Trash first and then couldn't be taken away. With the rest
+    tried as well, clearing a folder OneNAS may only read copied all of it, each time, and freed nothing."""
+    ids = [_real_file(f"S4a/Old films/{n}.mkv", n.encode() * 4000) for n in "abc"]
+    ask = lambda: cl.post("/api/cleanup/trash", json={"ids": ids}).json()
+    left = lambda: (sorted(os.listdir(_full("S4a/Old films"))), _trashed("S4a/Old films"))
+    films = ["a.mkv", "b.mkv", "c.mkv"]
+    os.chmod(_full("S4a/Old films"), 0o555)
+    try:
+        assert ask() == {"trashed": 0, "bytes": 0, "errors": [f"S4a/Old films/{n}: Permission denied" for n in films]}
+        assert left() == (films, [])
+
+        def other_drive(src, dst, **kw):            # files are copied from one drive to another, not renamed
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src)
+        monkeypatch.setattr(os, "rename", other_drive)
+        r = ask()
+        assert r["trashed"] == 0 and [e.split(": ")[1] for e in r["errors"]] == ["it's on a drive or in a folder that OneNAS may only read"] * 3
+        assert left() == (films, [])
+    finally:
+        os.chmod(_full("S4a/Old films"), 0o755)
+    # a drive that isn't read only: they are copied, and gone from there
+    assert ask() == {"trashed": 3, "bytes": 12000, "errors": []} and left() == ([], films)
 
 
 # ---------------------------------------------------------------- duplicates and the clean-up
