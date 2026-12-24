@@ -7,6 +7,8 @@ import pytest
 
 from conftest import ROOT, client, reset_db
 
+OTHER = "Another-Strong-Pass-88"
+
 
 def _src(name):
     with open(os.path.join(ROOT, "app", "web", "src", name)) as f:
@@ -23,6 +25,36 @@ def _part(src, start, end):
 def cl():
     reset_db()
     return client(addons=())
+
+
+def _signin(name):
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def _people(cl):
+    """An account of each kind that isn't the owner's: one that looks, one that files, and each of the two kept to a folder."""
+    kinds = {"Vera": ("viewer", ""), "Ed": ("editor", ""), "Lim": ("viewer", "Docs"), "Edlim": ("editor", "Docs")}
+    for name, (role, folders) in kinds.items():
+        assert cl.post("/api/accounts", json={"name": name, "role": role, "folders": folders, "password": OTHER}).status_code == 200
+    return {name: _signin(name) for name in kinds}
+
+
+def _file(rel, body=b"x", **cols):
+    from onenas import config, db
+    full = os.path.join(config.DATA_ROOT, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "wb") as f:
+        f.write(body)
+    keys = ["path", "name", "ext", "status", "size", *cols]
+    vals = [rel, os.path.basename(rel), os.path.splitext(rel)[1].lower(), "done", len(body), *cols.values()]
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))}) "
+                         "ON CONFLICT (path) DO UPDATE SET status = 'done' RETURNING id", vals).fetchone()["id"]
 
 
 # ---------------------------------------------------------------- the phone's tab bar, and More
@@ -42,3 +74,27 @@ def test_mores_menu_has_every_page_the_tab_bar_leaves_out(cl):
     assert '[route, cur].find(r => mine.includes(r)) ?? (all.has(cur) || route === "import" ? "more" : "")' in nav
     menu = _part(_src("events.ts"), "  moreMenu: () => {", "\n  },")
     assert "more().map(([r, l, ic]) => `<a href=\"${hrefOf(r)}\">" in menu       # Browse opens in its start folder from here too
+
+
+# ---------------------------------------------------------------- the add-ons' buttons in a file's details
+def test_an_account_kept_to_folders_only_reads_in_the_document_editor(tmp_path, monkeypatch):
+    """Such an account can only search, browse and open files. An editor kept to folders was given an editing session
+    all the same, and "Open in editor" stood in the details of its files though the page behind it sent it to Browse."""
+    reset_db()
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))           # the add-on keeps its secret there
+    who = _people(client(addons=("docedit",)))
+    doc, elsewhere = _file("Docs/plan.docx", b"PK"), _file("Other/plan.docx", b"PK")
+
+    def opened(name):
+        o = who[name].get(f"/api/docedit/config/{doc}").json()
+        assert o["config"]["document"]["permissions"]["edit"] == o["editable"]
+        return o["editable"], o["config"]["editorConfig"]["mode"]
+    assert opened("Edlim") == (False, "view")
+    assert opened("Lim") == opened("Vera") == (False, "view")
+    assert opened("Ed") == (True, "edit")                    # an editor of the whole NAS edits, as before
+    assert who["Edlim"].get(f"/api/docedit/config/{elsewhere}").status_code == 404
+    assert who["Edlim"].post(f"/api/docedit/convert/{doc}").status_code == 403
+    # The web: an add-on's buttons are for whoever can open its pages, which nobody kept to folders can (mayOpen)
+    drawer = _part(_src("addons.ts"), "export const addonDrawer = ", ".join(\"\");")
+    assert 'role === "owner" || (role !== "limited" && x.roles?.[role]?.length)' in drawer
+    assert "${addonDrawer(it, meRole())}" in _src("preview.ts")

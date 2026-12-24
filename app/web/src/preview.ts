@@ -10,7 +10,7 @@ import { dueChip, extBadge, itemHTML } from "./items";
 import { cameraRows, detailRows } from "./photos";
 import { canShare } from "./security";
 import { pref } from "./prefs";
-import { parseHash } from "./router";
+import { meRole, parseHash } from "./router";
 import { S } from "./state";
 
 /** How far the NAS is with a file, for a person: the NAS's own words for it (items.status) say little. The iPhone app says the same */
@@ -35,7 +35,7 @@ export async function openPreview(id: number) {
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <div class="actions">
-        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</button>` : ""}<button data-act="albumAddOne" data-id="${it.id}">${icon("album")} Add to album</button><button data-act="keepOffline" data-id="${it.id}" data-name="${esc(it.name)}">${icon("offline")} Keep offline</button>${addonDrawer(it)}
+        <a href="${file}" target="_blank" rel="noopener"><button class="primary">Open</button></a><a href="${file}?download=true"><button>Download</button></a><button data-act="cd" data-path="${esc(dirOf(it.path))}">Show in folder</button>${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">Rename</button><button data-act="fsTrashItem" data-id="${it.id}">Delete</button>` : ""}${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</button>` : ""}<button data-act="albumAddOne" data-id="${it.id}">${icon("album")} Add to album</button><button data-act="keepOffline" data-id="${it.id}" data-name="${esc(it.name)}">${icon("offline")} Keep offline</button>${addonDrawer(it, meRole())}
         ${it.kind === "video" && ![".mp4", ".mov", ".m4v", ".webm"].includes(ext) ? `<button data-act="pvPlay" data-id="${it.id}" data-n="${esc(it.title || it.name)}">${icon("play")} Play</button>` : ""}
         ${it.kind === "pdf" && canManage() ? `<button data-act="pdOpen" data-id="${it.id}" title="Reorder, remove or turn pages, sign, type, black out">${icon("pen")} Edit pages</button><span id="pvform" hidden></span>` : ""}
         ${(it.kind === "pdf" || it.kind === "image") && !it.pdf_lock ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("eye")}${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}

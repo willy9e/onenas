@@ -177,7 +177,8 @@ def editor_config(item_id: int, request: Request, mode: str = "edit"):
     if not dt:
         raise HTTPException(400, "ONLYOFFICE can't open this kind of file")
     u = accounts.current()
-    can_edit = mode == "edit" and ext in EDITABLE and u["role"] in ("owner", "editor")
+    # An account kept to folders only reads, whatever its role, as everywhere else (accounts.py)
+    can_edit = mode == "edit" and ext in EDITABLE and u["role"] in ("owner", "editor") and not u.get("folders")
     key = doc_key(it)
     until = int(time.time()) + LINK_HOURS * 3600
     q = f"k={key}&u={until}"
