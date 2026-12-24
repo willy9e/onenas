@@ -58,7 +58,7 @@ struct MenuView: View {
                     .accessibilityIdentifier("menuArrange")
             }
         }
-        .pulledDown {
+        .pulledDown(itself: true) {
             // How it's arranged comes with what the NAS knows about the account
             await session.refreshConfig()
             await load()

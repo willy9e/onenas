@@ -78,7 +78,7 @@ struct HomeView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .pulledDown {
+            .pulledDown(itself: true) {
                 // Who this is and what they chose first: which cards there are goes by it
                 await session.refreshConfig()
                 await loadAll()

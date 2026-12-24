@@ -153,8 +153,24 @@ extension View {
     /// off as soon as the page is drawn anew, for which a small spinner beside a count is enough: the
     /// answer was then thrown away and the page stayed as it was. So the work goes on by itself here, and
     /// the pull waits for it.
-    func pulledDown(_ load: @escaping @MainActor () async -> Void) -> some View {
-        refreshable { await Task { await load() }.value }
+    ///
+    /// The account's options come along, for they may have been changed on the web meanwhile. A page that
+    /// can only load once it has them asks for them `itself`.
+    func pulledDown(itself: Bool = false, _ load: @escaping @MainActor () async -> Void) -> some View {
+        modifier(PulledDown(asks: !itself, load: load))
+    }
+}
+
+private struct PulledDown: ViewModifier {
+    @Environment(Session.self) private var session: Session?
+    var asks: Bool
+    var load: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        content.refreshable {
+            if asks { Task { await session?.refreshConfig() } }
+            await Task { await load() }.value
+        }
     }
 }
 
