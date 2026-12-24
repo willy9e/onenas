@@ -209,7 +209,7 @@ private struct FoundTile: View {
 
     var body: some View {
         let veiled = (session.config?.sensitiveMode ?? .blur).veils(shot.sensitive, tapped: shown.contains(shot.id))
-        let live = shot.live != nil && session.config?.showsLivePhotos != false
+        let live = shot.isLive && session.config?.showsLivePhotos != false
         Button {
             if veiled {
                 withAnimation(.easeOut(duration: 0.2)) { _ = shown.insert(shot.id) }

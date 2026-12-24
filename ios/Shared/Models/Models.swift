@@ -310,6 +310,9 @@ struct NasPhoto: Codable, Sendable, Identifiable, Hashable {
     var taken: Date?
     /// The NAS found nudity or sex in it, or someone marked it so.
     var sensitive: Bool?
+    /// A Live Photo: the number of its short video, which isn't in the list itself. An older NAS lists both
+    /// and says nothing here.
+    var liveId: Int?
 }
 
 extension NasPhoto {
@@ -318,7 +321,8 @@ extension NasPhoto {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(id: c.decode(Int.self, forKey: .id), name: c.decode(String.self, forKey: .name), kind: c.decode(String.self, forKey: .kind),
                       path: c.decode(String.self, forKey: .path), size: c.decodeIfPresent(Int64.self, forKey: .size),
-                      taken: try? c.decodeIfPresent(Date.self, forKey: .taken), sensitive: c.decodeIfPresent(Bool.self, forKey: .sensitive))
+                      taken: try? c.decodeIfPresent(Date.self, forKey: .taken), sensitive: c.decodeIfPresent(Bool.self, forKey: .sensitive),
+                      liveId: c.decodeIfPresent(Int.self, forKey: .liveId))
     }
 }
 

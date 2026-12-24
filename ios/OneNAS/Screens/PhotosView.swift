@@ -21,6 +21,9 @@ struct Shot: Identifiable, Hashable {
     var sensitive = false
     /// A Live Photo: Immich's id for its short clip.
     var live: String?
+    /// The same for one in the NAS's own folders: the number of the short video beside it. An older NAS says it
+    /// only on the photo's own page: see `LivePlayer.learn`.
+    var liveFile: Int?
     /// The same for two copies of one picture, so a copy shows once.
     var checksum: String?
     /// Its page in Immich.
@@ -38,6 +41,9 @@ struct Shot: Identifiable, Hashable {
     var file: Item?
     /// In an album that somebody else shared: what it's played through, in place of `play`.
     var inAlbum: AlbumFile?
+
+    /// A Live Photo, as far as the list it came in says.
+    var isLive: Bool { live != nil || liveFile != nil }
 
     /// Immich writes when a photo was taken as the clock on the wall there read, sometimes with a
     /// zone on the end that isn't the photo's. As the web app does: read the clock, drop the zone.
@@ -101,6 +107,7 @@ extension OneNASClient {
         var s = Shot(id: "n\(p.id)", home: .nas(p.id), name: p.name, taken: p.taken, isVideo: video, length: nil,
                      thumb: thumbURL(p.id), big: thumbURL(p.id, large: true), play: video ? .file(file) : nil)
         s.sensitive = p.sensitive == true
+        s.liveFile = video ? nil : p.liveId
         s.bytes = p.size
         s.file = file
         return s
@@ -113,6 +120,7 @@ extension OneNASClient {
                      thumb: thumbURL(item.id, changed: item.mtime), big: thumbURL(item.id, large: true, changed: item.mtime),
                      play: video ? .file(item) : nil)
         s.sensitive = item.sensitive == true
+        s.liveFile = video ? nil : item.liveId
         s.bytes = item.size
         s.file = item
         return s
@@ -486,7 +494,7 @@ struct PhotosView: View {
     }
 
     private func cell(_ shot: Shot, searching: Bool = false) -> some View {
-        let veiled = isVeiled(shot), lives = shot.live != nil && showsLive
+        let veiled = isVeiled(shot), lives = shot.isLive && showsLive
         return Button {
             if picks.on {
                 picks.tap(shot.id)
@@ -1040,13 +1048,13 @@ struct PhotoViewer: View {
     /// it has only now become known that it's a Live Photo.
     private struct Landing: Equatable {
         var on: String?
-        var live: String?
+        var live: Bool
         var veiled: Bool
     }
 
     private var landing: Landing {
         let shot = shots.first { $0.id == settled }
-        return Landing(on: shot?.id, live: shot?.live, veiled: shot.map(isVeiled) ?? true)
+        return Landing(on: shot?.id, live: shot?.isLive == true, veiled: shot.map(isVeiled) ?? true)
     }
 
     /// A Live Photo that's come to moves once, quietly, as on the web: but not for someone who wants less of
@@ -1135,7 +1143,7 @@ struct PhotoDetails: View {
     nonisolated static func facts(for shot: Shot, extra: PhotoFacts? = nil, people: [String] = []) -> [Fact] {
         func pick(_ own: String?, _ read: String?) -> String { own?.isEmpty == false ? own! : read ?? "" }
         var out: [Fact] = []
-        let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.live != nil || extra?.liveId != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
+        let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.isLive || extra?.liveId != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
         out.append(Fact(icon: "calendar", text: shot.taken?.asLongMoment ?? "Undated", detail: kind, strong: true))
         let place = pick(shot.place, extra?.place)
         if !place.isEmpty { out.append(Fact(icon: "mappin.and.ellipse", text: place)) }

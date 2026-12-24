@@ -379,6 +379,33 @@ final class PhotosMoreTests: XCTestCase {
         XCTAssertFalse(LivePlayer.canMove(file(4, "Pictures/IMG_1.jpg", kind: "video")))
     }
 
+    /// The timeline and the pictures a search finds say it themselves, so the mark is there before the
+    /// photo is opened, and nothing more is asked. A page can be short, or empty, with more after it.
+    @MainActor func testALivePhotoOnTheNASIsMarkedInTheTimeline() async throws {
+        let c = nas { asked in
+            asked.url?.path == "/api/photos/nas" ? (200, #"""
+                {"items": [{"id": 4, "path": "Pictures/a.heic", "name": "a.heic", "kind": "image", "size": 1, "taken": null, "sensitive": null, "live_id": 9},
+                           {"id": 5, "path": "Pictures/b.heic", "name": "b.heic", "kind": "image", "size": 1, "taken": null, "sensitive": null}], "next": 7}
+                """#) : (200, #"{"id": 5, "meta": {}, "live_id": 12}"#)
+        }
+        var feed = PhotoFeed(nil)
+        feed.nas = true
+        let page = try await c.shots(feed)
+        XCTAssertEqual(page.next, 7)
+        XCTAssertEqual(page.shots.map(\.isLive), [true, false])
+        let live = LivePlayer()
+        XCTAssertEqual(live.clip(of: page.shots[0], on: c), c.fileURL(9))
+        await live.learn(page.shots[0], from: c)
+        XCTAssertEqual(Told.asked.value.count, 1, "it's known already")
+        // An older NAS says so only on the photo's own page
+        XCTAssertNil(live.clip(of: page.shots[1], on: c))
+        await live.learn(page.shots[1], from: c)
+        XCTAssertEqual(live.clip(of: page.shots[1], on: c), c.fileURL(12))
+        let found = c.shot(Item(id: 6, path: "Pictures/c.heic", name: "c.heic", kind: "image", liveId: 13))
+        XCTAssertEqual(found.liveFile, 13)
+        XCTAssertNil(c.shot(Item(id: 7, path: "Pictures/c.mov", name: "c.mov", kind: "video", liveId: 13)).liveFile)
+    }
+
     func testAHeldVideoIsPlayedFromWhereItCanBeHad() {
         let c = nas()
         XCTAssertEqual(LivePlayer.video(immich("a1", video: true), on: c).path, "/api/immich/video/a1")
