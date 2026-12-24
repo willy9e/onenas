@@ -484,6 +484,20 @@ def test_a_backup_cut_short_says_so_and_can_be_made_again(cl, monkeypatch, tmp_p
     assert st.joinpath("backup-status.json").read_text() == was
 
 
+def test_pages_that_run_as_another_user_can_read_what_the_service_says(tmp_path):
+    # with PUID set only the service runs as root, and what it made was its own alone: the page said it wasn't running
+    env, st, out = _service(tmp_path), tmp_path / "st", tmp_path / "out"
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777)
+    (st / "verify-request").write_text("")
+    st.joinpath("backup-last-day").write_text(time.strftime("%Y-%m-%d"))
+    _starts(env)                                       # its first turn on a new NAS, with a check asked for
+    st.joinpath("backup-last-day").unlink()
+    _starts(env)                                       # and one with a backup
+    assert {n: mode(st / n) for n in ("backup-alive", "backup-status.json", "backup-verify.json")} == {
+        "backup-alive": "0o644", "backup-status.json": "0o644", "backup-verify.json": "0o644"}
+    assert list(out.iterdir()) and {mode(p) for p in out.iterdir()} == {"0o600"}        # the backups themselves stay closed: they hold every key
+
+
 def _until(happened, secs=20):
     end = time.time() + secs
     while not happened():

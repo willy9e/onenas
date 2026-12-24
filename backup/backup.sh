@@ -21,10 +21,14 @@ case "$VERIFY_DAYS" in ''|*[!0-9]*) VERIFY_DAYS=30 ;; esac
 umask 077
 mkdir -p "$OUT" "$ST"
 
+# What the pages read is put in place whole, and open to read: with PUID set they run as another user, and
+# what this service makes is its own alone (umask).
+put() { chmod 644 "$ST/$1.tmp" 2>/dev/null; mv "$ST/$1.tmp" "$ST/$1"; }
+
 status() {  # status STATE MESSAGE [FILE] [BYTES]
   printf '{"state":"%s","message":"%s","file":"%s","bytes":%s,"at":"%s"}\n' \
     "$1" "$(printf '%s' "$2" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)" "${3:-}" "${4:-0}" \
-    "$(date -u +%FT%TZ)" > "$ST/backup-status.json.tmp" && mv "$ST/backup-status.json.tmp" "$ST/backup-status.json"
+    "$(date -u +%FT%TZ)" > "$ST/backup-status.json.tmp" && put backup-status.json
 }
 
 run_backup() {
@@ -52,7 +56,7 @@ run_backup() {
 vstatus() {  # vstatus OK MESSAGE FILE ITEMS
   printf '{"ok":%s,"message":"%s","file":"%s","items":%s,"at":"%s"}\n' "$1" \
     "$(printf '%s' "$2" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)" "${3:-}" "${4:-0}" "$(date -u +%FT%TZ)" \
-    > "$ST/backup-verify.json.tmp" && mv "$ST/backup-verify.json.tmp" "$ST/backup-verify.json"
+    > "$ST/backup-verify.json.tmp" && put backup-verify.json
 }
 
 # Restore the newest backup into a scratch database, count what came back, then drop it. A backup
@@ -79,8 +83,7 @@ verify() {
 rstatus() {  # rstatus STATE MESSAGE [ITEMS]
   printf '{"state":"%s","message":"%s","items":%s,"at":"%s"}\n' "$1" \
     "$(printf '%s' "$2" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)" "${3:-0}" "$(date -u +%FT%TZ)" \
-    > "$ST/restore-status.json.tmp" && mv "$ST/restore-status.json.tmp" "$ST/restore-status.json"
-  chmod 644 "$ST/restore-status.json" 2>/dev/null
+    > "$ST/restore-status.json.tmp" && put restore-status.json
 }
 
 # Put database $1 in OneNAS's place and keep the one that was there as $2. Everyone's disconnected
@@ -175,11 +178,11 @@ verify_due() {  # true when the last check is VERIFY_DAYS or more ago
 
 # Says this service is there: the pages take it for gone once the time in this file is three minutes old.
 # The time is worked out first and then written by the shell itself: while `date` wrote it, the file was
-# empty for a moment, and a page that read it just then said the service wasn't running. It's written
-# into the same file every time: a new file put in its place would be this service's alone (umask), and
-# pages that run as another user (PUID) couldn't read it.
+# empty for a moment, and a page that read it just then said the service wasn't running. The file has to be
+# open to read, too: pages that run as another user (PUID) said the same all day where it was this service's
+# alone (umask), until install.sh had been run a second time.
 alive() {
-  t=$(date -u +%s) && echo "$t" > "$ST/backup-alive"
+  t=$(date -u +%s) && echo "$t" > "$ST/backup-alive" && chmod 644 "$ST/backup-alive" 2>/dev/null
 }
 
 cut_short
