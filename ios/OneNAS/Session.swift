@@ -37,8 +37,21 @@ final class Session {
     /// it's there at all and gives that a few seconds: a request waits half a minute on a NAS that
     /// says nothing, and one screen after another doing that is an app that feels stuck.
     private(set) var away = false {
-        didSet { if oldValue, !away { PhotoBackup.shared.run() } }
+        didSet {
+            guard oldValue, !away else { return }
+            returns += 1
+            if isBehind { lookAfresh() }
+            PhotoBackup.shared.run()
+        }
     }
+    /// How often the NAS has come back: pictures that couldn't be had meanwhile are asked for again.
+    private(set) var returns = 0
+    /// A screen asked again for what it shows and got no answer, so it still shows what was.
+    private(set) var isBehind = false
+    /// Goes up when what's on the screen is to be asked for again.
+    private(set) var freshness = 0
+    /// How many screens say themselves, right now, that the NAS isn't answering.
+    var saying = 0
     /// Every asking for `config` has a number, so an answer that comes late doesn't replace a newer one.
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var answered = 0
@@ -136,6 +149,16 @@ final class Session {
 
     /// A request got no answer from the NAS.
     func wentQuiet() { away = true }
+
+    /// A screen couldn't get anew what it shows.
+    func fellBehind() { isBehind = true }
+
+    /// What's on the screen is asked for again: the NAS is back after it was missed, or the app was
+    /// put away for a good while.
+    func lookAfresh() {
+        isBehind = false
+        freshness += 1
+    }
 
     /// Whether the NAS can be asked for something. True at once, unless it wasn't answering, or the
     /// app was opened without it and doesn't know yet who is using it: which pages there are and what

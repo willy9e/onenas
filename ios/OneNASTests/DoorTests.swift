@@ -147,7 +147,7 @@ final class DoorTests: XCTestCase {
         override func startLoading() {
             let knock = request.url?.path == "/api/health"
             if knock { Self.knocks.value += 1 }
-            guard !Self.gone.value else { return }              // never answered
+            guard !Self.gone.value, request.url?.path != "/api/never" else { return }      // never answered
             nonisolated(unsafe) let me = self                   // nothing else touches it once it's loading
             DispatchQueue.global().asyncAfter(deadline: .now() + (knock ? 0 : 0.5)) {
                 guard let url = me.request.url,
@@ -183,6 +183,14 @@ final class DoorTests: XCTestCase {
         XCTAssertEqual(refused, .unreachable("Your OneNAS isn't answering."))
         XCTAssertEqual(Working.knocks.value, 1)
         XCTAssertLessThan(Date().timeIntervalSince(from), 5)
+    }
+
+    /// The NAS is there, and this one question is never answered: it waits for something itself, a
+    /// photo server that hangs. The app once took the whole NAS to be gone for that.
+    func testAQuestionThatIsNeverAnsweredIsNotANASThatIsGone() async throws {
+        let (client, _) = working(gone: false, limit: 1)
+        let refused = await problem { _ = try await client.read(URLRequest(url: URL(string: "http://nas:8484/api/never")!)) }
+        XCTAssertEqual(refused, .server(status: 504, message: "OneNAS took too long to answer."))
     }
 
     func testLongWorkIsWaitedForWhileTheNASIsThere() async throws {

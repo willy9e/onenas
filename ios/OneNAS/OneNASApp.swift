@@ -5,6 +5,8 @@ struct OneNASApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var session = Session()
+    /// When the app was put away.
+    @State private var leftAt = Date.now
 
     var body: some Scene {
         WindowGroup {
@@ -21,10 +23,18 @@ struct OneNASApp: App {
                         PhotoBackup.shared.look()
                         FilesApp.refresh()
                         // An option changed in a browser meanwhile (the currency, what's done with
-                        // sensitive photos, which pages this account gets) holds here too
-                        Task { await session.refreshConfig() }
+                        // sensitive photos, which pages this account gets) holds here too. And after
+                        // a while what's on the screen is last night's.
+                        let isOld = Date.now.timeIntervalSince(leftAt) > 300
+                        Task {
+                            await session.refreshConfig()
+                            if isOld { session.lookAfresh() }
+                        }
                     }
-                    if now == .background { PhotoBackup.shared.putAway() }
+                    if now == .background {
+                        leftAt = .now
+                        PhotoBackup.shared.putAway()
+                    }
                 }
         }
     }
@@ -195,14 +205,15 @@ enum Route: Hashable {
     case web(route: String, title: String)
 }
 
-/// The strips above the tab bar: what's being sent, what's being kept on this iPhone, and the song
-/// that's playing. They make way for the keyboard: riding on it, they'd take the few rows there are
-/// to see while typing.
+/// The strips above the tab bar: that the NAS isn't answering, what's being sent, what's being kept on
+/// this iPhone, and the song that's playing. They make way for the keyboard: riding on it, they'd take
+/// the few rows there are to see while typing.
 private struct Strips: View {
     @State private var typing = false
 
     var body: some View {
         VStack(spacing: 0) {
+            BehindBar()
             UploadBar()
             FilesExtra.BulkKeepBar()
             MiniPlayer()

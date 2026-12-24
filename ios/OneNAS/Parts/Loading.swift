@@ -47,8 +47,12 @@ extension Session {
         } catch APIError.notSignedIn {
             ended(for: client)
         } catch {
-            if case APIError.unreachable = error, self.client === client { wentQuiet() }
-            if isLast(), into.wrappedValue.value == nil { into.wrappedValue = .failed(error.localizedDescription) }
+            let hasSome = into.wrappedValue.value != nil
+            if case APIError.unreachable = error, self.client === client {
+                wentQuiet()
+                if hasSome { fellBehind() }         // it stays, and the strip above the tab bar says it's from before
+            }
+            if isLast(), !hasSome { into.wrappedValue = .failed(error.localizedDescription) }
         }
     }
 
@@ -120,6 +124,8 @@ struct LoadedView<Value, Content: View>: View {
     /// In a cover or sheet of its own (a reader, a choice to make), with a way to close it and no
     /// pages to go to: only "Try again".
     var onItsOwn = false
+    /// Off where something is being typed or changed: loading it again by itself could undo that.
+    var catchesUp = true
     @ViewBuilder var content: (Value) -> Content
 
     var body: some View {
@@ -131,7 +137,7 @@ struct LoadedView<Value, Content: View>: View {
         case .waiting:
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         case .here(let value):
-            content(value)
+            content(value).modifier(CatchUp(isOn: catchesUp && !onItsOwn, load: retry))
         case .failed(let words):
             Unloaded(words: words, retry: retry, showsFiles: !onItsOwn, showsWayOut: showsWayOut && !onItsOwn)
         }
@@ -166,6 +172,55 @@ private struct WhenBack: ViewModifier {
     }
 }
 
+/// Loads what's on the screen again when it has fallen behind. The screens out of sight load anyway
+/// when they're come back to.
+private struct CatchUp: ViewModifier {
+    @Environment(Session.self) private var session
+    @State private var isSeen = false
+    var isOn: Bool
+    var load: () async -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { isSeen = true }
+            .onDisappear { isSeen = false }
+            .onChange(of: session.freshness) {
+                if isOn, isSeen { Task { await load() } }
+            }
+    }
+}
+
+/// Above the tab bar while the NAS isn't answering and the screen shows what it had: a refresh that
+/// brought nothing would look like one that found nothing new. It keeps asking for the NAS, and goes
+/// when that's back and the screen has caught up.
+struct BehindBar: View {
+    @Environment(Session.self) private var session
+    private static let words = "Your OneNAS isn't answering. What you see is from before."
+
+    var body: some View {
+        if session.away, session.isBehind, session.saying == 0 {
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            HStack(spacing: 10) {
+                Image(systemName: "wifi.exclamationmark").foregroundStyle(Theme.warn).accessibilityHidden(true)
+                Text(Self.words)
+                    .font(.subheadline).foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(Theme.card, in: shape)
+            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12).padding(.bottom, 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("behind")
+            .aloud(Self.words)
+            .whenBack {}
+        }
+    }
+}
+
 /// In a screen's place when what it shows couldn't be had: what went wrong, a way to try again and
 /// the ways out, as the screen for a NAS that isn't answering lays them out. It loads by itself when
 /// the NAS is back.
@@ -186,6 +241,9 @@ private struct Unloaded: View {
             ScrollView { page }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { session.saying += 1 }
+        .onDisappear { session.saying -= 1 }
+        .aloud(what)
         .whenBack(again)
         // The NAS came back while "Try again" was still finishing without it. (With the NAS quiet
         // once more there's nothing to hurry for: `whenBack` is asking.)
@@ -198,13 +256,17 @@ private struct Unloaded: View {
     /// a fault of its own, another address or signing out wouldn't help.
     private var lost: Bool { session.away || words == APIError.notOneNAS.localizedDescription }
 
+    private var what: String {
+        session.away ? "Your OneNAS at \(session.shortAddress) isn't answering." : "Couldn't load this"
+    }
+
     private var page: some View {
         VStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 12) {
                     IconTile(icon: session.away ? "wifi.exclamationmark" : "exclamationmark.triangle.fill", color: Theme.warn)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(session.away ? "Your OneNAS at \(session.shortAddress) isn't answering." : "Couldn't load this")
+                        Text(what)
                             .font(.body.weight(.medium))
                             .foregroundStyle(Theme.ink)
                         Text(session.away ? "It may be off, or this iPhone may be away from home without Tailscale. This loads by itself when it's back." : words)

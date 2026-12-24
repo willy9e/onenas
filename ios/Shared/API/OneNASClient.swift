@@ -206,10 +206,14 @@ final class OneNASClient: Sendable {
         }
     }
 
-    /// Fetches to a temporary file, which the caller moves to where it should live.
-    func download(_ url: URL, expecting size: Int64? = nil, into folder: URL? = nil, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
+    /// Fetches to a temporary file, which the caller moves to where it should live. `sparing` is for
+    /// what nobody has just asked for: it isn't fetched over mobile data, and says so with `WaitsForWiFi`.
+    func download(_ url: URL, expecting size: Int64? = nil, into folder: URL? = nil, sparing: Bool = false,
+                  progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
         do {
-            let (bytes, reply) = try await session.bytes(for: authorized(url))
+            var req = authorized(url)
+            if sparing { (req.allowsExpensiveNetworkAccess, req.allowsConstrainedNetworkAccess) = (false, false) }
+            let (bytes, reply) = try await session.bytes(for: req)
             guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
             if !(200..<300).contains(http.statusCode) {
                 // Not the file but why there isn't one, in a few words
@@ -246,9 +250,13 @@ final class OneNASClient: Sendable {
             return tmp
         } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }
+            if sparing, e.networkUnavailableReason != nil { throw WaitsForWiFi() }
             throw APIError.unreachable(Self.words(for: e))
         }
     }
+
+    /// There's a way to the NAS, but only over mobile data or in Low Data Mode.
+    struct WaitsForWiFi: Error {}
 
     // ---------------------------------------------------------------- changing files
 
@@ -430,8 +438,12 @@ final class OneNASClient: Sendable {
         return req
     }
 
-    func get<T: Decodable>(_ path: String, _ params: [String: String] = [:]) async throws -> T {
-        let (data, http) = try await read(request(path, params))
+    /// `within` is for what the NAS has to ask somebody else for, who may keep it waiting. It gives up
+    /// on them by itself and says so, which is worth more than having given up on the NAS before.
+    func get<T: Decodable>(_ path: String, _ params: [String: String] = [:], within seconds: TimeInterval? = nil) async throws -> T {
+        var req = request(path, params)
+        if let seconds { req.timeoutInterval = seconds }
+        let (data, http) = try await read(req)
         try Self.check(http, data)
         return try Self.decode(data)
     }
@@ -478,14 +490,25 @@ final class OneNASClient: Sendable {
     /// `send`, for what somebody is waiting to see. A NAS that was switched off, or left behind with
     /// the Wi-Fi at home, says nothing at all, and the half minute a request is given is a long time
     /// to watch a wheel turn. So when there's no answer after a few seconds the NAS is asked whether
-    /// it's there, which it says at once whatever else it's at: only then is it waited for.
+    /// it's there, which it says at once whatever else it's at: only then is it waited for. If the
+    /// answer never comes after all, that's about this one question, and not a NAS that's gone.
     func read(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try await withThrowingTaskGroup(of: (Data, HTTPURLResponse)?.self) { group in
+        let isThere = Locked(false)
+        return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse)?.self) { group in
             defer { group.cancelAll() }
-            group.addTask { try await self.send(req) }
+            group.addTask {
+                try await Self.inWords {
+                    do {
+                        return try await self.exchange(req, over: self.session)
+                    } catch let e as URLError where e.code == .timedOut && isThere.value {
+                        throw APIError.server(status: 504, message: Self.words(for: e))
+                    }
+                }
+            }
             group.addTask {
                 try await Task.sleep(for: .seconds(self.patience))
                 guard await self.isThere(within: self.patience) else { throw APIError.unreachable("Your OneNAS isn't answering.") }
+                isThere.value = true
                 return nil
             }
             while let first = try await group.next() {

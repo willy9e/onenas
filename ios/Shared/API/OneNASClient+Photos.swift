@@ -165,12 +165,15 @@ struct PhotoFacts: Decodable, Sendable {
 extension OneNASClient {
     /// Immich's timeline a page at a time. `kind` is the web's: "photos", "videos", or "" for both.
     func photoTimeline(page: Int, kind: String) async throws -> PhotoPage {
-        try await get("/api/photos/timeline", Self.asking(["page": String(page)], kind: kind))
+        try await get("/api/photos/timeline", Self.asking(["page": String(page)], kind: kind), within: Self.immichToo)
     }
 
     func photoSearch(_ text: String, kind: String) async throws -> PhotoSearch {
-        try await get("/api/photos", Self.asking(["q": text], kind: kind))
+        try await get("/api/photos", Self.asking(["q": text], kind: kind), within: Self.immichToo)
     }
+
+    /// The NAS gives Immich half a minute, and may ask it twice.
+    private static let immichToo: TimeInterval = 75
 
     /// The NAS's own pictures a page at a time, leaving out screenshots and whole folders when the
     /// account's options say to.

@@ -53,6 +53,14 @@ struct RemoteImage<Placeholder: View>: View {
     var missed: Binding<Bool>?
     @ViewBuilder var placeholder: () -> Placeholder
     @State private var image: UIImage?
+    /// What was last asked for.
+    @State private var asked: Asking?
+
+    /// One that didn't come is asked for again once the NAS is back.
+    private struct Asking: Equatable {
+        var url: URL?
+        var round: Int
+    }
 
     var body: some View {
         ZStack {
@@ -68,7 +76,11 @@ struct RemoteImage<Placeholder: View>: View {
                 placeholder()
             }
         }
-        .task(id: url) {
+        .task(id: Asking(url: url, round: session.returns)) {
+            let now = Asking(url: url, round: session.returns), before = asked
+            asked = now
+            // The NAS is back, and this one wasn't missing
+            if image != nil, let before, before.url == url, before.round != now.round { return }
             missed?.wrappedValue = false
             guard let url, let client = session.client else { return image = nil }
             image = Pictures.shared.cached(url)

@@ -358,7 +358,7 @@ struct DueLeadsView: View {
     }
 
     var body: some View {
-        LoadedView(state: stored, retry: load) { times in
+        LoadedView(state: stored, retry: load, catchesUp: false) { times in
             CardForm {
                 SettingsIntro(text: "How far ahead each kind warns you.")
                 Section {

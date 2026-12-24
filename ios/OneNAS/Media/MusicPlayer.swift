@@ -275,6 +275,7 @@ final class MusicPlayer {
     private func failed(_ item: AVPlayerItem, _ words: String) {
         guard player.currentItem === item else { return }
         problem = words
+        AccessibilityNotification.Announcement(words).post()
         pause()
     }
 

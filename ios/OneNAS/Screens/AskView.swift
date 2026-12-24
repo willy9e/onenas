@@ -47,7 +47,7 @@ struct AskView: View {
             if limited {
                 ScrollView { empty("Ask isn't open to this account", "It answers from all the files on the NAS, and this account is kept to some of its folders.") }
             } else if talk.isOf(who) {
-                LoadedView(state: talk.hasAsk.map(Loaded.here) ?? check, retry: look) { here in
+                LoadedView(state: talk.hasAsk.map(Loaded.here) ?? check, retry: look, catchesUp: false) { here in
                     if here { conversation } else { missing }
                 }
             } else {

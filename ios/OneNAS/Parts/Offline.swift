@@ -51,6 +51,10 @@ final class Offline {
     @ObservationIgnored private var unsaved = false
     @ObservationIgnored private var asking: Task<Void, Never>?
     @ObservationIgnored private var renewing: Task<Void, Never>?
+    /// When the NAS was last asked about every one of them, and whether somebody has pulled down to
+    /// have what changed fetched, whatever that costs.
+    @ObservationIgnored private var askedAt: Date?
+    @ObservationIgnored private var isWanted = false
     @ObservationIgnored private var loads: [Int: Task<URL, any Error>] = [:]
 
     private let base: URL
@@ -102,7 +106,7 @@ final class Offline {
         round += 1
         asking?.cancel()
         renewing?.cancel()
-        (asking, renewing) = (nil, nil)
+        (asking, renewing, askedAt, isWanted) = (nil, nil, nil, false)
         loads.values.forEach { $0.cancel() }
     }
 
@@ -149,6 +153,16 @@ final class Offline {
     var items: [Item] { list.map(\.item) }
     var bytes: Int64 { list.reduce(0) { $0 + ($1.size ?? 0) } }
 
+    /// What accounts keep here that aren't signed in now. Nobody else is told what it is, only the
+    /// room it takes: an account that was renamed or is no longer used wouldn't give that back.
+    var others: [Kept] { who == nil ? [] : kept.filter { $0.keeper != nil && $0.keeper != who } }
+
+    func removeOthers() {
+        let gone = others
+        kept.removeAll { $0.keeper != nil && $0.keeper != who }
+        if save() { gone.forEach { try? FileManager.default.removeItem(at: folder($0)) } }
+    }
+
     private func place(of id: Int) -> Int? {
         kept.firstIndex { $0.id == id && $0.keeper == who } ?? kept.firstIndex { $0.id == id && $0.keeper == nil }
     }
@@ -176,9 +190,9 @@ final class Offline {
     // ---------------------------------------------------------------- keeping and removing
 
     /// Keeps a copy of a file here, or brings the one that's here up to date. Gives the copy, or nil
-    /// when it was removed again before it had come.
+    /// when it was removed again before it had come. `sparing`: not over mobile data.
     @discardableResult
-    func keep(_ item: Item, from client: OneNASClient, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL? {
+    func keep(_ item: Item, from client: OneNASClient, sparing: Bool = false, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL? {
         let mine = round, had = has(item.id)
         // On its way already, to bring it up to date or for another page: once is enough
         while fetching.contains(item.id) { try await Task.sleep(for: .milliseconds(200)) }
@@ -191,7 +205,7 @@ final class Offline {
         if let here = file(for: now) { return here }
         guard !had || has(now.id) else { return nil }
         let changes = kept(now.id)?.changes ?? 0
-        let load = Task { try await client.download(client.fileURL(now.id), expecting: now.size, progress: progress) }
+        let load = Task { try await client.download(client.fileURL(now.id), expecting: now.size, sparing: sparing, progress: progress) }
         loads[now.id] = load
         defer { loads[now.id] = nil }
         let came: URL
@@ -278,9 +292,20 @@ final class Offline {
         renew(for: session)
     }
 
-    private func note(_ now: Item) {
-        guard let at = place(of: now.id) else { return }
+    /// Gives back the number the copy goes by from now on when the NAS gives its own to another file:
+    /// its database was made anew, or put back as it was at an earlier time. That file isn't to be
+    /// fetched in the copy's place.
+    @discardableResult
+    private func note(_ now: Item) -> Int? {
+        guard let at = place(of: now.id) else { return nil }
         var one = kept[at]
+        guard one.isOf(now) else {
+            one.item.id = min(0, kept.map(\.id).min() ?? 0) - 1        // no file on a NAS has one below nought
+            one.gone = true
+            kept[at] = one
+            unsaved = true
+            return one.id
+        }
         one.item = now
         one.gone = false
         one.keeper = one.keeper ?? who
@@ -290,11 +315,12 @@ final class Offline {
             one.name = now.name
             if (try? FileManager.default.moveItem(at: was, to: file(one))) == nil { one.name = kept[at].name }
         }
-        guard one != kept[at] else { return }
+        guard one != kept[at] else { return nil }
         let renamed = one.name != kept[at].name
         kept[at] = one
         unsaved = true
         if renamed { save() }           // the copy isn't where it was written down to be
+        return nil
     }
 
     private func lose(_ id: Int) {
@@ -308,6 +334,19 @@ final class Offline {
     /// gives back is over once the NAS has been asked about them all.
     @discardableResult
     func refresh(for session: Session) -> Task<Void, Never> {
+        isWanted = true
+        return look(for: session)
+    }
+
+    /// The same for a screen that's come back to all the time, with nobody asking for it: not again
+    /// for a few minutes, and what changed waits for Wi-Fi.
+    func refreshNowAndThen(for session: Session) {
+        if let askedAt, Date.now.timeIntervalSince(askedAt) < 300 { return }
+        look(for: session)
+    }
+
+    @discardableResult
+    private func look(for session: Session) -> Task<Void, Never> {
         if let asking { return asking }
         let mine = round
         let work = Task {
@@ -324,21 +363,24 @@ final class Offline {
         guard !list.isEmpty, await session.isBack(), let client = session.client, mine == round else { return }
         defer { if mine == round, unsaved { save() } }
         var folders: [String: [Item]] = [:]
-        for id in list.map(\.id) where has(id) {
+        for one in list where has(one.id) {
+            var id = one.id
             do {
                 let now = try await client.item(id)
                 guard mine == round, session.client === client else { return }
-                note(now)
+                guard let other = note(now) else { continue }
+                id = other
             } catch {
                 guard mine == round, goesOn(after: error, about: id, session, client) else { return }
-                guard let lost = kept(id), lost.gone else { continue }
-                // What's there now, asked once for each folder that something is missing from
-                let place = lost.item.folder
-                if folders[place] == nil { folders[place] = (try? await client.browse(place))?.files ?? [] }
-                guard mine == round, session.client === client else { return }
-                if let now = folders[place]?.first(where: { $0.name == lost.item.name }) { back(now, for: id) }
             }
+            guard let lost = kept(id), lost.gone else { continue }
+            // What's there now, asked once for each folder that something is missing from
+            let place = lost.item.folder
+            if folders[place] == nil { folders[place] = (try? await client.browse(place))?.files ?? [] }
+            guard mine == round, session.client === client else { return }
+            if let now = folders[place]?.first(where: { $0.name == lost.item.name }) { back(now, for: id) }
         }
+        askedAt = .now
         renew(for: session)
     }
 
@@ -352,14 +394,16 @@ final class Offline {
             while mine == round, session.client === client,
                   let next = list.first(where: { $0.isOlder && !$0.gone && !failed.contains($0.id) }) {
                 do {
-                    try await keep(next.item, from: client)
+                    try await keep(next.item, from: client, sparing: !isWanted)
+                } catch is OneNASClient.WaitsForWiFi {
+                    if !isWanted { break }      // the others have to wait as well
                 } catch {
                     guard mine == round, goesOn(after: error, about: next.id, session, client) else { break }
                     failed.insert(next.id)
                 }
             }
             guard mine == round else { return }
-            renewing = nil
+            (renewing, isWanted) = (nil, false)
             if unsaved { save() }
         }
     }
@@ -389,6 +433,12 @@ extension Offline.Kept {
     /// nothing against it.
     func isCopy(of now: Item) -> Bool {
         changes == 0 && (now.size == nil || now.size == size) && (now.mtime == nil || now.mtime == mtime)
+    }
+
+    /// Whether what the NAS has under the copy's number is the file it's a copy of: edited where it
+    /// was, moved or renamed. Something with neither its place, its name nor its looks is another file.
+    func isOf(_ now: Item) -> Bool {
+        now.path == item.path || now.name == item.name || (now.size != nil && now.mtime != nil && isCopy(of: now))
     }
 
     /// The file has changed on the NAS since the copy was fetched.
@@ -445,9 +495,25 @@ struct OfflineView: View {
                          + (list.contains(where: \.gone) ? "\n\nA file that's no longer found there may have been deleted, or renamed or moved without OneNAS. Its copy stays until you remove it." : ""))
                 }
             }
+            if !offline.others.isEmpty { others }
         }
         .navigationTitle("On this iPhone")
         .refreshable { await offline.refresh(for: session).value }
+    }
+
+    private var others: some View {
+        let some = offline.others, size = Words.size(some.reduce(0) { $0 + ($1.size ?? 0) }) ?? ""
+        return Section {
+            AskingButton(question: "Remove the files other accounts keep here?",
+                         detail: "They stay on the NAS. Whoever kept them has to turn on Keep on this iPhone again to have them here.",
+                         yes: "Remove", role: .destructive) { offline.removeOthers() } label: {
+                SettingsLabel(title: "Remove their files", icon: "trash")
+            }
+        } header: {
+            Text("Other accounts")
+        } footer: {
+            Text("Other accounts keep \(some.count == 1 ? "1 file" : "\(some.count.formatted()) files") (\(size)) on this iPhone, for when they sign in here again.")
+        }
     }
 
     private func row(_ one: Offline.Kept) -> some View {

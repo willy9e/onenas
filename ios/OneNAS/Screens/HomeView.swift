@@ -340,7 +340,7 @@ struct HomeView: View {
         }
         // Not after a load that found nobody there: that would only be asked again. It goes on by
         // itself, so Home can be left, and pulled down, without waiting for a big file.
-        if !session.away { Offline.shared.refresh(for: session) }
+        if !session.away { Offline.shared.refreshNowAndThen(for: session) }
     }
 
     /// What a request brought back, or nothing when it failed or wasn't made.

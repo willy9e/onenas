@@ -887,7 +887,7 @@ struct SettingsForm: View {
     private var watches: Bool { part.blocks.contains { $0.extra == .version } }
 
     private var form: some View {
-        LoadedView(state: loaded, retry: again, showsWayOut: false) { settings in
+        LoadedView(state: loaded, retry: again, showsWayOut: false, catchesUp: false) { settings in
             CardForm {
                 if !part.note.isEmpty { SettingsIntro(text: part.note) }
                 if lacks { without } else { cards(settings) }

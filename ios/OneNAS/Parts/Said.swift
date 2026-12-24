@@ -21,8 +21,22 @@ struct Said: Equatable {
     }
 
     /// Long enough to read: four seconds, as the web app gives its longer ones, up to eight. With
-    /// somewhere to go, six at least.
-    var seconds: Double { min(8, max(to == nil ? 4 : 6, Double(words.count) / 14)) }
+    /// somewhere to go, six at least, and long enough to be found when it's heard and not seen.
+    @MainActor var seconds: Double {
+        if to != nil, UIAccessibility.isVoiceOverRunning { return 30 }
+        return min(8, max(to == nil ? 4 : 6, Double(words.count) / 14))
+    }
+}
+
+extension View {
+    /// Has VoiceOver say what has come into view by itself. Not at once: it drops the words when a
+    /// page, a sheet or a question is still moving.
+    func aloud(_ words: String) -> some View {
+        task(id: words) {
+            guard !words.isEmpty, (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
+            AccessibilityNotification.Announcement(words).post()
+        }
+    }
 }
 
 extension View {

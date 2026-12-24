@@ -70,7 +70,7 @@ struct PdfFormView: View {
     init(item: Item) { self.item = item }
 
     var body: some View {
-        LoadedView(state: form, retry: load) { form in
+        LoadedView(state: form, retry: load, catchesUp: false) { form in
             Group { if form.fields.isEmpty { nothing } else { content(form) } }
                 .whenBack { again += 1 }
         }

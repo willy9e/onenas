@@ -45,7 +45,7 @@ struct PdfPagesView: View {
                                        description: Text("Open a PDF's details and press Edit pages, or select several PDFs and pictures and press Combine into a PDF."))
                     .background(Theme.bg.ignoresSafeArea())
             } else {
-                LoadedView(state: opened, retry: load) { _ in
+                LoadedView(state: opened, retry: load, catchesUp: false) { _ in
                     Upkeep.Scroll {
                         header
                         notes

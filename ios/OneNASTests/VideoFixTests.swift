@@ -195,6 +195,56 @@ final class VideoFixTests: XCTestCase {
         XCTAssertNil(open().kept(9)?.note)
     }
 
+    /// The NAS's database was made anew, and the number a copy goes by is another file's now. That
+    /// file was once fetched in the copy's place.
+    @MainActor
+    func testANumberThatIsAnotherFilesNow() throws {
+        try write([copy(of: file(1), for: nil), copy(of: file(2, "Lease.pdf"), for: nil)])
+        let offline = open()
+        var photo = file(1, "IMG_2231.jpg")
+        (photo.path, photo.size) = ("Photos/IMG_2231.jpg", 900)
+        offline.heard(photo)
+        XCTAssertNil(offline.kept(1), "it isn't a copy of that")
+        let apart = try XCTUnwrap(offline.list.first { $0.id < 0 })
+        XCTAssertEqual(apart.item.name, file(1).name)
+        XCTAssertTrue(apart.gone)
+        XCTAssertNotNil(offline.copy(of: apart.id))
+        XCTAssertEqual(open().list.map(\.id), [apart.id, 2])
+        // Found where it was, under the number it has now
+        offline.back(file(5), for: apart.id)
+        XCTAssertNil(offline.kept(5)?.note)
+        XCTAssertNotNil(offline.file(for: file(5)))
+        XCTAssertEqual(open().list.map(\.id), [5, 2])
+    }
+
+    /// Moved to another folder and edited there: still the file.
+    @MainActor
+    func testAFileThatWasMovedAndEditedIsStillTheFile() throws {
+        try write([copy(of: file(1), for: nil)])
+        let offline = open()
+        var now = file(1)
+        (now.path, now.size) = ("Elsewhere/" + now.name, 44)
+        offline.heard(now)
+        XCTAssertEqual(offline.kept(1)?.isOlder, true)
+        XCTAssertEqual(offline.kept(1)?.gone, false)
+    }
+
+    @MainActor
+    func testTheRoomOthersFilesTakeCanBeHadBack() throws {
+        try write([copy(of: file(1), for: "account Anna"), copy(of: file(2), for: "account Ben"), copy(of: file(3), for: nil)])
+        let offline = open()
+        XCTAssertEqual(offline.others.count, 0, "nobody is signed in yet")
+        offline.belong(to: ben, by: "b")
+        XCTAssertEqual(offline.others.map(\.id), [1])
+        offline.removeOthers()
+        XCTAssertEqual(offline.others.count, 0)
+        XCTAssertEqual(offline.list.map(\.id), [2, 3])
+        XCTAssertNotNil(offline.file(for: file(2)))
+        offline.belong(to: nil, by: nil)
+        offline.belong(to: anna, by: "a")
+        XCTAssertFalse(offline.has(1))
+    }
+
     @MainActor
     func testARenamedFileKeepsItsCopy() throws {
         try write([copy(of: file(1), for: nil)])
