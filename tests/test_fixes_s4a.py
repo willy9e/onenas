@@ -417,10 +417,10 @@ def test_one_file_that_cant_be_moved_doesnt_stop_the_rest(cl, monkeypatch):
 def test_a_file_that_cant_leave_its_folder_leaves_no_copy_in_the_trash(cl, monkeypatch):
     """What can't be renamed was copied to the Trash first and then couldn't be taken away. With the rest
     tried as well, clearing a folder OneNAS may only read copied all of it, each time, and freed nothing."""
-    ids = [_real_file(f"S4a/Old films/{n}.mkv", n.encode() * 4000) for n in "abc"]
+    films = ["._a.mkv", "._b.mkv", "._c.mkv"]                   # what a Mac leaves beside its files, which the clean-up lists
+    ids = [_real_file(f"S4a/Old films/{n}", n[2].encode() * 4000) for n in films]
     ask = lambda: cl.post("/api/cleanup/trash", json={"ids": ids}).json()
     left = lambda: (sorted(os.listdir(_full("S4a/Old films"))), _trashed("S4a/Old films"))
-    films = ["a.mkv", "b.mkv", "c.mkv"]
     os.chmod(_full("S4a/Old films"), 0o555)
     try:
         assert ask() == {"trashed": 0, "bytes": 0, "errors": [f"S4a/Old films/{n}: Permission denied" for n in films]}
