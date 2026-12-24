@@ -1,0 +1,99 @@
+"""Faults found by reading and using the web app's lists and players: Review, Search, Photos, the Map, Music, the
+Library, Ask, History, Browse and albums. Where the fault is in the page itself (app/web/src, which has no tests of
+its own) the test reads the page's source."""
+import os
+import re
+import shutil
+
+import pytest
+
+from conftest import ROOT, client, reset_db
+
+
+@pytest.fixture()
+def cl():
+    """A signed-in client on an empty library, with a folder of its own on the NAS (X10). Nothing of it is left
+    afterwards: the test files after this one scan the whole NAS."""
+    from onenas import config, memo
+    mine = [os.path.join(config.DATA_ROOT, d) for d in ("X10", "_to_delete/X10")]
+
+    def clear():
+        for d in mine:
+            shutil.rmtree(d, ignore_errors=True)
+        memo.forget()
+    reset_db(); clear()
+    os.makedirs(mine[0])
+    yield client(addons=("ai",))
+    clear()
+
+
+def _page(name):
+    """A page of the web app, as it is written."""
+    with open(os.path.join(ROOT, "app", "web", "src", name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _between(text, start, end):
+    """The part of a page from `start` up to the next `end`."""
+    at = text.index(start)
+    return text[at:text.index(end, at + len(start))]
+
+
+def _one(sql, *a):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute(sql, a).fetchone()
+
+
+def _file(rel, **cols):
+    """A file on the NAS and in the index, as if it had been read."""
+    from onenas import config, db
+    full = os.path.join(config.DATA_ROOT, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(b"x")
+    cols = {"path": rel, "name": os.path.basename(rel), "ext": os.path.splitext(rel)[1].lower(), "status": "done", "size": 1, **cols}
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id",
+                         list(cols.values())).fetchone()["id"]
+
+
+def _suggest(rel, to, conf=0.9, **cols):
+    """A file waiting in Review, to go to `to`. Returns the suggestion's number."""
+    from onenas import db
+    iid = _file(rel, **cols)
+    with db.connect() as c:
+        return c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, %s, %s, %s, 'x') RETURNING id",
+                         (iid, rel, to, conf)).fetchone()["id"]
+
+
+def _full(rel):
+    from onenas import config
+    return os.path.join(config.DATA_ROOT, rel)
+
+
+# ---------------------------------------------------------------- Review: "Approve selected" goes by what was typed
+def test_a_typed_place_and_the_suggested_ones_can_be_approved_together(cl):
+    """What "Approve selected" asks of the NAS when somebody typed another place for one of the files."""
+    a, b, c = (_suggest(f"X10/in/{n}.pdf", f"X10/out/{n}.pdf") for n in "abc")
+    os.makedirs(_full("X10/Taxes 2024"))
+    r = cl.post(f"/api/suggestions/{a}/approve", json={"to_path": "X10/Taxes 2024"})             # a folder: into it
+    assert r.status_code == 200 and r.json() == {"to_path": "X10/Taxes 2024/a.pdf"}
+    assert cl.post("/api/suggestions/bulk", json={"action": "approve", "ids": [b, c]}).json() == {"done": [b, c], "failed": []}
+    assert all(os.path.exists(_full(p)) for p in ("X10/Taxes 2024/a.pdf", "X10/out/b.pdf", "X10/out/c.pdf"))
+    assert not os.path.exists(_full("X10/out/a.pdf"))
+    assert cl.get("/api/suggestions").json() == []
+
+
+def test_approve_selected_goes_by_the_place_typed_for_each_file():
+    """Every ticked file went to the place OneNAS suggested, also one whose "To" box said something else by then."""
+    press = _between(_page("review.ts"), "  rvBulk: ", "\n  },\n")
+    before = press[:press.index("await ")]                                       # read before the first answer comes back
+    assert ".rvto[data-id=" in before and "dataset.orig" in before and ".value.trim()" in before
+    assert 'if (v === "approve") for (const id of ids)' in before                # rejecting has no place to go by
+    # those go one at a time, each to the place in its box, and one that's refused doesn't keep the others
+    assert re.search(r"for \(const \[id, to_path\] of typed\) await api\(`/api/suggestions/\$\{id\}/approve`, "
+                     r"\{ method: \"POST\", body: \{ to_path \} \}\)\.catch\(", press)
+    # the rest go together as before, and what couldn't be moved of either is said in one message
+    assert "ids.filter(id => !typed.has(id))" in press
+    assert '"/api/suggestions/bulk", { method: "POST", body: { action: v, ids: rest } }' in press
+    assert press.count("alert(") == 1 and "suggested locations" not in press

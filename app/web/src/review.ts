@@ -367,12 +367,22 @@ export const actions = {
     viewReview();
   }),
   rvBulk: async el => {
-    const ids = $$<HTMLInputElement>(".rvck:checked").map(c => Number(c.value)); if (!ids.length) return;
-    if (el.dataset.v === "approve" && !rvConfirm(`Move ${ids.length} file(s) to their suggested locations?`)) return;
+    const v = el.dataset.v, ids = $$<HTMLInputElement>(".rvck:checked").map(c => Number(c.value)); if (!ids.length) return;
+    // Another place typed for a file is where it goes, as with the Approve button beside it
+    const typed = new Map<number, string>();
+    if (v === "approve") for (const id of ids) {
+      const box = $<HTMLInputElement>(`.rvto[data-id="${id}"]`);
+      if (box.value.trim() && box.value !== box.dataset.orig) typed.set(id, box.value);
+    }
+    if (v === "approve" && !rvConfirm(`Move ${ids.length.toLocaleString()} file${ids.length === 1 ? "" : "s"} to the place${ids.length === 1 ? "" : "s"} shown?`)) return;
     await guard(async () => {
-      const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: el.dataset.v, ids } });
-      if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.map(f => f.error).join("\n"));
-      viewReview();
+      const failed: { error: string }[] = [], rest = ids.filter(id => !typed.has(id));
+      if (rest.length) failed.push(...(await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: v, ids: rest } })).failed);
+      for (const [id, to_path] of typed) await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path } }).catch((e: unknown) => { failed.push({ error: errText(e) }); });
+      if (failed.length) alert(`${failed.length} failed:\n` + failed.map(f => f.error).join("\n"));
+      await viewReview();
+      // One that couldn't go there is still in the list: with what was typed, not with the place suggested again
+      for (const [id, to] of typed) { const box = $maybe<HTMLInputElement>(`.rvto[data-id="${id}"]`); if (box) box.value = to; }
     });
   },
   dupResolve: el => guard(async () => { const r = await comparing(el, () => resolveGroup(el.dataset.hash ?? "")); toast(asideText(r.moved.length, r.failed), r.failed.length ? 9000 : undefined); }),
