@@ -90,6 +90,10 @@ def connections_loop():
             worked += tasks.run_rested("photo_text", photo_text.next_batch, conn)
             worked += min(1, tasks.run_rested("similar", similar.compute_batch, conn))
             worked += min(1, tasks.run_rested("small", lambda: sum(n or 0 for n in addons.call_all("worker", conn))))
+            if _scanned.is_set():
+                # Files with nothing in them for the AI get the rules here, not between the AI's batches
+                # (reading.process_plain): those are minutes apart, and stop while its computer sleeps.
+                worked += min(1, tasks.run_for("ai", reading.process_plain, conn, _folders, seconds=20))
             try:
                 notify.weekly(conn)
             except Exception as e:

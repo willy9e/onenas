@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import posixpath
+import threading
 import time
 from typing import Any
 
@@ -147,8 +148,13 @@ def _senders(conn) -> list[str]:
 
 
 # ---------------------------------------------------------------- reading and saving
+# Pictures that are drawn, not scanned or photographed (icons, logos, animations): never a paper for the AI's
+# eyes. A backup of a laptop has thousands, and an .svg can't even be opened as a picture.
+NOT_SCANS = (".svg", ".ico", ".gif")
+
+
 def _needs_vision(item: dict[str, Any]) -> bool:
-    if item.get("ocr_source") == "vision":
+    if item.get("ocr_source") == "vision" or (item.get("ext") or "").lower() in NOT_SCANS:
         return False
     if item.get("vision_requested"):
         return item.get("kind") in ("pdf", "image")
@@ -180,21 +186,40 @@ def process_batch(conn, folders, limit: int = 5) -> int:
             # Half an hour and it still isn't here (GitHub out of reach?): rules meanwhile. The AI reads them again later.
     if a is not None:
         _waited = 0.0
-    cols = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by"
+    cols = COLS
     if a is None:
-        rows = conn.execute(f"SELECT {cols} FROM items WHERE status = 'extracted' ORDER BY vision_requested DESC, mtime DESC NULLS LAST LIMIT %s", (limit * 10,)).fetchall()
-        return _batch(conn, rows, folders, None)
+        with _plain:                      # (the quick loop's process_plain takes the same files: one at a time)
+            rows = conn.execute(f"SELECT {cols} FROM items WHERE status = 'extracted' ORDER BY vision_requested DESC, mtime DESC NULLS LAST LIMIT %s", (limit * 10,)).fetchall()
+            return _batch(conn, rows, folders, None)
     # With an AI: only what it can make something of. A file with nothing to read in it, or of no kind
     # OneNAS knows (a backup's settings and caches), gets the rules, which take a moment, instead of a
     # model's ten seconds each. A backup of a laptop is tens of thousands of those.
     worth, args = _worth()
-    plain = conn.execute(f"SELECT {cols} FROM items WHERE status = 'extracted' AND NOT {worth} LIMIT 200", args).fetchall()
-    n = _batch(conn, plain, folders, None)
+    n = process_plain(conn, folders)
     rows = conn.execute(
         f"SELECT {cols} FROM items WHERE (status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}) "
         "ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
         [*args, list(tidy.KINDS), *args, limit]).fetchall()
     return n + _batch(conn, rows, folders, a)
+
+
+COLS = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by"
+_plain = threading.Lock()
+
+
+def process_plain(conn, folders, limit: int = 200) -> int:
+    """The files with nothing in them for an AI, by the rules. The worker's quick loop calls this too, for
+    a stretch of time each turn: up to 0.23.9 they were only done here, 200 before each handful for the
+    AI, so a laptop's backup (58,000 of them on one NAS) moved at the AI's pace, 18 hours instead of
+    minutes, and not at all while the AI's computer was asleep. One thread at a time: the other skips."""
+    if not _plain.acquire(blocking=False):
+        return 0
+    try:
+        worth, args = _worth()
+        rows = conn.execute(f"SELECT {COLS} FROM items WHERE status = 'extracted' AND NOT {worth} LIMIT %s", [*args, limit]).fetchall()
+        return _batch(conn, rows, folders, None)
+    finally:
+        _plain.release()
 
 
 NO_AI_KINDS = ("other", "sidecar")
@@ -205,7 +230,8 @@ def _worth() -> tuple[str, list[Any]]:
     a document for its eyes (as _needs_vision). octet_length reads a stored text's size without unpacking it."""
     size = "octet_length(coalesce(text_content, ''))"
     return (f"((kind <> ALL(%s) AND {size} >= 40) OR (ocr_source IS DISTINCT FROM 'vision' AND kind IN ('pdf', 'image') "
-            f"AND (vision_requested OR (%s AND {size} < 80))))", [list(NO_AI_KINDS), config.VISION_MODE != "off"])
+            f"AND lower(coalesce(ext, '')) <> ALL(%s) AND (vision_requested OR (%s AND {size} < 80))))",
+            [list(NO_AI_KINDS), list(NOT_SCANS), config.VISION_MODE != "off"])
 
 
 def waiting_sql() -> tuple[str, list[Any]]:
@@ -278,7 +304,10 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
     if rule:
         result = rules.apply_result(rule, result)
     vec = None
-    if can_embed():
+    # Files of no kind OneNAS knows (a backup's settings and caches) get no numbers for their meaning: there's
+    # only a name to go on, they're never compared with anything (near, embed_older), and each cost a
+    # run of the model and 3 kB in the index. A laptop's backup is tens of thousands of them.
+    if item.get("kind") not in NO_AI_KINDS and can_embed():
         vec = embed(" ".join(filter(None, [result.get("title"), item["name"], result["summary"], result.get("correspondent"),
                                            " ".join(result["tags"]), (item.get("text_content") or "")[:2000]])))
         if not a and not rule and (at := near(conn, item, vec, result.get("correspondent"), result.get("doc_type"))):
