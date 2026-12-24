@@ -1,5 +1,6 @@
 """Faults found by reading and using OneNAS, in the codes typed at the door and in a phone's key
 (reset.py, twofa.py, phone.py): tests that failed before each fix."""
+import errno
 import os
 import re
 import shutil
@@ -297,5 +298,61 @@ def test_a_file_sent_under_a_name_the_nas_doesnt_take_arrives(cl):
     assert r.status_code == 200 and re.fullmatch(r"From Kit- -old- phone- [\d. -]+\.pdf", r.json()["name"]), r.text
     # a name with nothing wrong is kept to the letter, and what can't be put right is refused as before
     assert body("Übersicht (2) & more, 100% #1.pdf").json()["name"] == "Übersicht (2) & more, 100% #1.pdf"
-    assert [body(name).status_code for name in (".onenas-upload-x.pdf", "x" * 197 + ".pdf")] == [400, 422]
+    assert body(".onenas-upload-x.pdf").status_code == 400
     assert len(there()) == 4
+
+
+def test_a_file_sent_under_a_name_longer_than_a_name_can_be_arrives(cl):
+    """A shop's page has a title of two hundred letters, and ninety in Japanese or Hindi are more than a disk takes. It was
+    refused like one with a question mark, and nobody at the phone heard of that either."""
+    a, h = _tc(), {"Authorization": "Bearer " + cl.post("/api/phone", json={"name": "iPhone", "folder": "V1/Phone"}).json()["key"]}
+    n = iter(range(99))
+
+    def sent(name, kind="application/pdf", body=None, beside=False):
+        data = body or f"%PDF-1.7 page {next(n)}".encode()
+        r = a.post("/api/send", params={"name": name}, content=data, headers={**h, "Content-Type": kind}) if beside else \
+            a.post("/api/send", files={"file": (name, data, kind)}, headers=h)
+        assert r.status_code == 200, (name, r.text)
+        assert open(f"{NAS}/V1/Phone/{r.json()['name']}", "rb").read() == data
+        return r.json()["name"]
+    shop = "Shop.com: Laptop, 12 cores: " + "Silver, 24 GB, 512 GB " * 9 + ": Electronics"
+    assert len(shop) > 200 and sent(shop + ".pdf") == shop[:180].replace(":", "-").rstrip(" .") + ".pdf"        # cut before its ending
+    assert sent(shop + ": Desk") == shop[:180].replace(":", "-").rstrip(" .") + " (2).pdf"         # one that came without gets it all the same
+    japanese, hindi = "\u9577\u3044" * 60, "\u0928\u093e\u092e " * 30
+    assert sent(japanese + ".pdf") == japanese[:73] + ".pdf" and sent(hindi + ".pdf") == hindi[:88].rstrip() + ".pdf"        # 220 bytes, between two letters
+    assert sent(shop + ".webarchive", "application/x-webarchive") == shop[:180].replace(":", "-").rstrip(" .") + ".webarchive"        # a long ending as well
+    for name in ("y" * 196 + ".pdf", "\u00e9" * 118 + ".pdf", "y" * 200):           # as long as a name can be: kept to the letter
+        assert sent(name, "binary/octet-stream") == name
+    # what it is may only be known once it's here, and it still gets its ending
+    assert sent("z" * 300, "application/octet-stream") == "z" * 180 + ".pdf" and sent("z" * 300, "application/octet-stream", b"words") == "z" * 180
+    # the same with the name beside the body
+    assert sent("w" * 296 + ".pdf", beside=True) == "w" * 180 + ".pdf" and sent(japanese, beside=True) == japanese[:73] + " (2).pdf"
+    # sent again, a cut one is known; another page whose title begins the same is another file
+    one = sent("v" * 250 + " one.pdf", body=b"%PDF-1.7 one")
+    assert sent("v" * 250 + " one.pdf", body=b"%PDF-1.7 one") == one == "v" * 180 + ".pdf" and sent("v" * 250 + " two.pdf") == "v" * 180 + " (2).pdf"
+    assert not [x for x in os.listdir(f"{NAS}/V1/Phone") if x.startswith(".onenas")]
+
+
+def test_a_file_sent_into_a_folder_that_takes_only_short_names_arrives(cl, monkeypatch):
+    """An encrypted shared folder takes 143 bytes for a name, and fifty Japanese letters are more. All of the file was sent,
+    and then it was a server error: nobody had asked the disk before the file was to get its name."""
+    a, h = _tc(), {"Authorization": "Bearer " + cl.post("/api/phone", json={"name": "iPhone", "folder": "V1/Phone"}).json()["key"]}
+    real = os.replace
+
+    def replace(src, dst, **kw):
+        if len(os.fsencode(os.path.basename(dst))) > 143:
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+        return real(src, dst, **kw)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "pathconf", lambda path, name: 143)
+    n = iter(range(99))
+
+    def sent(name, kind="application/pdf"):
+        r = a.post("/api/send", files={"file": (name, f"%PDF-1.7 page {next(n)}".encode(), kind)}, headers=h)
+        assert r.status_code == 200, (name, r.text)
+        return r.json()["name"]
+    title = "\u9577\u3044\u984c\u540d" * 15
+    assert sent(title + ".pdf") == title[:36] + ".pdf" and sent(title + ".pdf") == title[:36] + " (2).pdf"
+    assert sent("x" * 300 + ".pdf") == "x" * 108 + ".pdf" and sent("y" * 141, "application/octet-stream") == "y" * 108 + ".pdf"
+    assert [sent("z" * 124 + ".pdf"), sent("z" * 124 + ".pdf")] == ["z" * 124 + ".pdf", "z" * 124 + " (2).pdf"]         # one that fits stays as it is
+    assert not [x for x in os.listdir(f"{NAS}/V1/Phone") if x.startswith(".onenas")]

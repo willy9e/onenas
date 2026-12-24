@@ -14,7 +14,7 @@ import threading
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from . import accounts, activity, config, db, files, organize, scanner, shares
 
@@ -122,6 +122,16 @@ def _ending(head: bytes) -> str:
     return BRANDS.get(head[8:12], "") if head[4:8] == b"ftyp" else ""
 
 
+def _longest(folder: str) -> int:
+    """How many bytes a file's name may have in this folder, with some left over for " (2)", as organize.NAME_BYTES has.
+    Most disks take 255 in all; an encrypted shared folder takes 143 (files._fits)."""
+    try:
+        most = os.pathconf(folder, "PC_NAME_MAX")
+    except (OSError, ValueError):
+        most = 0
+    return min(organize.NAME_BYTES, most - 15) if most > 0 else organize.NAME_BYTES
+
+
 def _sha(path: str) -> str:
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -188,7 +198,7 @@ def _account(conn, who: str) -> dict[str, Any] | None:
 
 
 @router.post("/api/send")
-async def send(request: Request, name: str = Query("", max_length=200)):
+async def send(request: Request, name: str = ""):
     """One file with the device's key (Authorization: Bearer on_…): as a form's file, which brings its
     name along (what the Shortcut does), or as the request's body. Sent a second time because the first
     answer got lost, it's stored once (_earlier)."""
@@ -239,9 +249,14 @@ async def send(request: Request, name: str = Query("", max_length=200)):
         base = f"{'Note' if ctype == 'text/plain' else 'From ' + d['name']} {datetime.now():%Y-%m-%d %H.%M.%S}"
     if ext and bare:
         base += ext
-    # What a name can't have becomes a dash. A page is called what its title is, with a question mark or a colon in it,
-    # and nobody at the phone sees a refusal or is asked for another name.
-    fname = files._name("".join("-" if ch in files.BAD_NAME else ch for ch in base))
+    # What a name can't have becomes a dash, and one that's too long is cut before its ending. A page is called what its
+    # title is, with a question mark or a colon in it or two hundred letters long, and nobody at the phone sees a refusal
+    # or is asked for another name.
+    base, most = "".join("-" if ch in files.BAD_NAME else ch for ch in base), _longest(full)
+    if len(base) > 200 or len(base.encode("utf-8", "surrogatepass")) > most:
+        end = m.group() if (m := re.search(r"\.[A-Za-z0-9]{1,12}$", base)) else ""       # .webarchive too, which is how Safari shares a page
+        base = organize.cut(base.removesuffix(end)[:180], most - 20).rstrip(" .") + end         # an ending that's only found below still fits
+    fname = files._name(base)
     size, head, (fd, tmp) = 0, b"", tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
     whole, placed = hashlib.sha256(), False     # a hash of every byte; whether the temporary file became the stored one
     try:
