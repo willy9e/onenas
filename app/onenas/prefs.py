@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import accounts, db
+from . import accounts, db, organize
 
 router = APIRouter()
 
@@ -150,6 +150,8 @@ SPEC: dict[str, tuple[str, Any, Any]] = {
     "me.state": ("str", "", 40),
     "me.zip": ("str", "", 20),
 }
+# Those that name a folder. The iPhone app has it picked from a list
+FOLDERS = ("ask.scope", "browse.start", "scan.folder")
 # What the owner can lock for another account
 LOCKABLE = ("menu.hidden", "photos.sensitive")
 
@@ -176,6 +178,8 @@ def _one(key: str, v: Any) -> Any:
         return v
     if kind == "str":
         s = str(v or "").strip()
+        if key in FOLDERS:
+            s = organize.picked(str(v or "")) or s
         if key == "ui.currency":
             s = s.upper()
             if s and not (len(s) == 3 and s.isalpha()):

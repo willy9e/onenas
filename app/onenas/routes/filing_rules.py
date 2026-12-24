@@ -37,7 +37,7 @@ def _priority(v):
     return n
 
 
-def _rule_body(body):
+def _rule_body(body, kept=""):        # kept: the folder it has already
     r = {
         "name": (body.get("name") or "").strip()[:100] or "Untitled rule",
         "enabled": bool(body.get("enabled", True)),
@@ -46,7 +46,7 @@ def _rule_body(body):
         "pattern": (body.get("pattern") or "").strip(),
         "set_category": body.get("set_category") or None,
         "add_tags": [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()],
-        "target_folder": organize.safe_rel(body.get("target_folder") or "") or None,
+        "target_folder": organize.picked(body.get("target_folder") or "", (kept,)),
         "priority": _priority(body.get("priority")),
     }
     if r["set_category"] and r["set_category"] not in config.CATEGORIES:
@@ -77,8 +77,9 @@ def create_rule(body: dict = Body(...)):
 
 @router.put("/api/rules/{rid}")
 def update_rule(rid: int, body: dict = Body(...)):
-    r = _rule_body(body)
     with conn() as c:
+        had = c.execute("SELECT target_folder FROM rules WHERE id=%s", (rid,)).fetchone()
+        r = _rule_body(body, had["target_folder"] if had else "")
         row = c.execute(
             f"UPDATE rules SET {', '.join(k + '=%s' for k in RULE_FIELDS)} WHERE id=%s RETURNING *",
             [*[r[k] for k in RULE_FIELDS], rid]).fetchone()

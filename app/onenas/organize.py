@@ -28,14 +28,18 @@ def _rename(src, dst):
         raise
 
 
+ENDS = "/" + "".join(filter(str.isspace, map(chr, range(0x3001))))        # slashes, and every kind of white space
+
+
 def safe_rel(path, exact=False):
     """Normalize a relative path and refuse anything that escapes DATA_ROOT. What somebody typed is tidied: no
-    white space at its ends, and slashes for Windows's backslashes. `exact` is for a path that names something
-    already there: a name can end with a space or hold a backslash, and tidied it would be its neighbour's."""
+    white space at its ends (nor before a last slash: "Photos /"), and slashes for Windows's backslashes. `exact`
+    is for a path that names something already there: a name can end with a space or hold a backslash, and tidied
+    it would be its neighbour's."""
     if not path:
         return None
     if not exact:
-        path = path.replace("\\", "/").strip()
+        path = path.replace("\\", "/").strip(ENDS)
     p = posixpath.normpath(path.lstrip("/"))
     if p in (".", "") or (p.startswith("..") and not exact) or "/../" in f"/{p}/":
         return None
@@ -43,13 +47,19 @@ def safe_rel(path, exact=False):
 
 
 def picked(path, kept=()):
-    """safe_rel for a path that says where to look, and may have been picked from a list or typed: to the letter
-    when something of that very name is there, else tidied. So is one of `kept`, those saved before: a form sends
-    them again with every Save, and by then the folder may be away (its drive unplugged)."""
+    """safe_rel for a path that says where to look or where something goes, and may have been picked from a list or
+    typed: as much of it as is there under that very name is taken to the letter, the rest is tidied. One of `kept`,
+    those saved before, is left as it is: a form sends them again with every Save, and by then the folder may be away
+    (its drive unplugged)."""
     exact, typed = safe_rel(path, exact=True), safe_rel(path)
-    if exact and exact != typed and (exact in kept or os.path.lexists(os.path.join(config.DATA_ROOT, exact))):
+    if not exact or exact == typed:
+        return typed
+    if exact in kept:
         return exact
-    return typed
+    there = exact
+    while there and not os.path.lexists(os.path.join(config.DATA_ROOT, there)):
+        there = posixpath.dirname(there)
+    return safe_rel(there + exact[len(there):].replace("\\", "/").rstrip(ENDS), exact=True) if there else typed
 
 
 NAME_BYTES = 240          # a disk takes 255 bytes for one name; " (2)" and the endings of files being written need room
@@ -63,7 +73,7 @@ def cut(text, most):
 
 
 def build_target(item, result):
-    folder = safe_rel(result.get("suggested_folder"))
+    folder = picked(result.get("suggested_folder"))
     if not folder:
         return None
     # New folders must hang off an existing top-level folder
@@ -280,7 +290,8 @@ def _approve(conn, suggestion_id, to_path):
     ).fetchone()
     if not s or s["status"] != "pending":
         raise MoveError("suggestion not pending")
-    target = safe_rel(to_path) if to_path else s["to_path"]
+    # Review sends the place on the card back with each yes, whether somebody changed it there or not
+    target = picked(to_path) if to_path and to_path != s["to_path"] else s["to_path"]
     if not target:
         raise MoveError("invalid target path")
     if config.in_library(s["from_path"]) or config.in_library(target):

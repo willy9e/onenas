@@ -211,7 +211,7 @@ def save(request: Request, body: dict = Body(...)):
         else:
             done.append(Image.fromarray(clean(flat)).convert("L"))
     # Scan's options: a folder of its own, or the inbox (where scans get filed like anything else)
-    asked = organize.safe_rel(str(body.get("folder") or "").strip("/"))
+    asked = organize.picked(str(body.get("folder") or ""))
     if asked:
         files._abs(asked)                           # not the Trash, nor where a link leads out of the NAS
         accounts.check_path(asked + "/x")

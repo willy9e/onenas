@@ -170,7 +170,7 @@ def _rule_from(c, sid, folder):
                      WHERE s.id = %s""", (sid,)).fetchone()
     if not s:
         raise HTTPException(404, "no such suggestion")
-    folder = organize.safe_rel(folder or posixpath.dirname(s["to_path"]))
+    folder = organize.picked(folder or posixpath.dirname(s["to_path"]))
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
         raise HTTPException(400, "pick a folder inside an existing top-level folder")
     who = (s["correspondent"] or "").strip()

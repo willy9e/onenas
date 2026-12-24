@@ -49,7 +49,7 @@ def validate(rule):
         if _NESTED.search(rule["pattern"]):
             raise ValueError("that regex repeats a group that already repeats, like (a+)+, which can take "
                              "forever on long files. Simplify it")
-    if rule.get("target_folder") and not organize.safe_rel(rule["target_folder"]):
+    if rule.get("target_folder") and not organize.safe_rel(rule["target_folder"], exact=True):
         raise ValueError("target folder must be a relative path inside the share")
 
 

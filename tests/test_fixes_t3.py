@@ -2,6 +2,7 @@
 that's opened, renamed, moved, trashed, shared or locked, and never its neighbour with the tidier name. What a
 person types is still tidied (organize.safe_rel and what calls it).
 And numbers that aren't handed out twice when a backup is put back, or a restore undone (backup/backup.sh)."""
+import io
 import json
 import os
 import shutil
@@ -248,7 +249,7 @@ def test_a_folder_to_look_in_is_the_one_picked_or_else_as_typed(cl):
     assert auto("T3/Old ") == "T3/Old " and auto("T3/Old") == "T3/Old"
     assert kept(["T3/Old "]) == ["T3/Old "] and kept("T3/Old \nT3/Docs") == ["T3/Old ", "T3/Docs"]
     # typed, with a space too many or the way Windows writes a path: there's no folder of that very name, so it's tidied
-    for typed in ("T3/Docs ", " T3/Docs", "/T3/Docs/ ", "T3\\Docs", "\\T3\\Docs\\"):
+    for typed in ("T3/Docs ", " T3/Docs", "/T3/Docs/ ", "T3/Docs /", "T3\\Docs", "\\T3\\Docs\\"):
         assert found(typed) == [c], typed
         assert (plan(typed)["ids"], plan(typed)["folder"]) == ([c], "T3/Docs"), typed
         assert auto(typed) == "T3/Docs" and kept([typed]) == ["T3/Docs"], typed
@@ -294,20 +295,123 @@ def test_an_export_to_import_is_the_one_picked_or_else_as_typed(cl):
     assert imported(" Exports\\Old/") == (["Exports/Old"], ["a.txt", "b.txt"])
 
 
-# ---------------------------------------------------------------- where something is to go, as it's typed
+# ---------------------------------------------------------------- where files go: a folder that's picked from a list or typed
+TYPED = ("T3/Docs ", " T3/Docs", "/T3/Docs/ ", "T3/Docs /", "T3\\Docs")
+
+
+def _suggest(i, frm, to):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, %s, %s, 0.9) RETURNING id", (i, frm, to)).fetchone()["id"]
+
+
+def _rule(folder, word="invoice"):
+    return {"name": "R", "field": "name", "match_type": "contains", "pattern": word, "target_folder": folder}
+
+
+def _auto(folder, word="letter"):
+    return {"name": "A", "match": {"field": "name", "pattern": word}, "actions": {"folder": folder}}
+
+
+def test_a_rule_and_an_automation_file_into_the_folder_picked_or_else_as_typed(cl):
+    from onenas import automations, db
+    for d in ("T3/Old ", "T3/Old", "T3/Docs", " Lead", "..two"):
+        os.makedirs(_full(d))
+    bill = _file("In/invoice.txt")
+    made = lambda folder: _ok(cl.post("/api/rules", json=_rule(folder, "nothing at all")))["target_folder"]
+    # picked in the form's list: the file goes into that folder, not into its neighbour
+    r = _ok(cl.post("/api/rules", json=_rule("T3/Old ")))
+    assert r["target_folder"] == "T3/Old "
+    _ok(cl.post(f"/api/rules/{r['id']}/apply"))
+    s = next(x for x in _ok(cl.get("/api/suggestions")) if x["item_id"] == bill)
+    assert s["to_path"] == "T3/Old /invoice.txt"
+    assert _ok(cl.post(f"/api/suggestions/{s['id']}/approve", json={"to_path": s["to_path"]})) == {"to_path": "T3/Old /invoice.txt"}
+    _ok(cl.post("/api/automations", json=_auto("T3/Old ")))
+    note = _file("In/letter.txt")                   # it's for the files that come after it
+    with db.connect() as c:
+        while automations.next_batch(c):
+            pass
+    assert sorted(os.listdir(_full("T3/Old "))) == ["invoice.txt", "letter.txt"] and os.listdir(_full("T3/Old")) == []
+    assert (_path(bill), _path(note)) == ("T3/Old /invoice.txt", "T3/Old /letter.txt")
+    # a folder in one that's picked, which isn't there yet
+    assert made(" Lead/New ") == " Lead/New" and made("T3/Old /{year}/") == "T3/Old /{year}" and made("..two") == "..two"
+    # typed: there's no folder of that very name, so it's tidied
+    for typed in TYPED:
+        assert made(typed) == "T3/Docs", typed
+        aid = _ok(cl.post("/api/automations", json=_auto(typed, "nothing at all")))["id"]
+        assert next(x["actions"]["folder"] for x in _ok(cl.get("/api/automations")) if x["id"] == aid) == "T3/Docs", typed
+    # nothing is nowhere, and what leads out of the NAS is no folder
+    assert made(" / ") is None and made("../T3") is None
+    assert cl.post("/api/automations", json=_auto("../T3")).status_code == 400
+
+
+def test_a_rule_saved_again_while_its_folder_is_away_still_files_there(cl):
+    """The switch in the list sends all of it again. With the drive unplugged, that mustn't turn to the neighbour."""
+    for d in ("T3/Old ", "T3/Old"):
+        os.makedirs(_full(d))
+    r = _ok(cl.post("/api/rules", json=_rule("T3/Old ")))
+    aid = _ok(cl.post("/api/automations", json={**_auto("T3/Old "), "match": {"folder": "T3/Old "}}))["id"]
+    os.rename(_full("T3/Old "), _full("Away"))
+    assert _ok(cl.put(f"/api/rules/{r['id']}", json={**r, "enabled": False})) == {**r, "enabled": False}
+    now = lambda: next(x for x in _ok(cl.get("/api/automations")) if x["id"] == aid)
+    _ok(cl.put(f"/api/automations/{aid}", json={**now(), "enabled": False}))
+    assert (now()["enabled"], now()["match"]["folder"], now()["actions"]["folder"]) == (False, "T3/Old ", "T3/Old ")
+    # changed to another one meanwhile, it's what was typed
+    assert _ok(cl.put(f"/api/rules/{r['id']}", json=_rule("T3/New ")))["target_folder"] == "T3/New"
+
+
+def test_a_scan_is_saved_in_the_folder_picked_or_else_as_typed(cl, tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / ".cache"))
+    for d in ("T3/Old ", "T3/Old", "T3/Docs"):
+        os.makedirs(_full(d))
+    photo = io.BytesIO()
+    Image.new("RGB", (300, 400), "white").save(photo, "JPEG")
+
+    def scan(folder):
+        page = _ok(cl.post("/api/capture/page", content=photo.getvalue(), headers={"Content-Type": "image/jpeg"}))["id"]
+        return _ok(cl.post("/api/capture/save", json={"pages": [{"id": page, "corners": [[0, 0], [1, 0], [1, 1], [0, 1]]}], "name": "Paper", "folder": folder}))["path"]
+
+    assert scan("T3/Old ") == "T3/Old /Paper.pdf" and os.listdir(_full("T3/Old")) == []
+    assert scan(TYPED[0]) == "T3/Docs/Paper.pdf" and scan(TYPED[3]) == "T3/Docs/Paper (2).pdf"
+    # Scan's own option names one too, and so do Ask's and Browse's
+    for key in ("scan.folder", "ask.scope", "browse.start"):
+        opt = lambda v: _ok(cl.put("/api/prefs", json={key: v}))["prefs"][key]
+        assert opt("T3/Old ") == "T3/Old " and [opt(t) for t in TYPED] == ["T3/Docs"] * len(TYPED), key
+        assert (opt("../T3 "), opt(" ")) == ("../T3", ""), key         # no folder at all: as it was typed, and refused where it's used
+
+
+def test_review_puts_a_file_where_its_card_says(cl):
+    """The place on the card comes back with each yes, changed or not. A folder at the top whose name begins with a
+    space (that sorts it first) isn't one to make anew without it."""
+    a, b, c = _file(" Lead/scan0001.txt"), _file("In/b.txt"), _file("In/c.txt")
+    os.makedirs(_full("T3/Old "))
+    os.makedirs(_full("T3/Old"))
+    yes = lambda i, frm, to, sent: _ok(cl.post(f"/api/suggestions/{_suggest(i, frm, to)}/approve", json={"to_path": sent}))["to_path"]
+    assert yes(a, " Lead/scan0001.txt", " Lead/2026-03 bill.txt", " Lead/2026-03 bill.txt") == " Lead/2026-03 bill.txt"
+    # another folder picked for it on the card
+    assert yes(b, "In/b.txt", "In/Else/b.txt", " Lead/b.txt") == " Lead/b.txt" and _path(b) == " Lead/b.txt"
+    assert sorted(os.listdir(_full(""))) == [" Lead", "In", "T3"]
+    # "Always do this" makes a rule for the folder shown, or the one picked instead
+    s = _suggest(c, "In/c.txt", "T3/Old /c.txt")
+    assert _ok(cl.get(f"/api/suggestions/{s}/rule"))["folder"] == "T3/Old "
+    assert _ok(cl.get(f"/api/suggestions/{s}/rule", params={"folder": " Lead"}))["folder"] == " Lead"
+    r = _ok(cl.post(f"/api/suggestions/{s}/rule", json={"folder": "T3/Old "}))
+    assert [x["target_folder"] for x in _ok(cl.get("/api/rules")) if x["id"] == r["id"]] == ["T3/Old "]
+
+
 def test_a_place_that_is_typed_is_still_tidied(cl):
-    from onenas import db, organize
+    from onenas import organize
     _file("T3/Docs/there.txt")
     x = _file("T3/In/x.txt")
-    with db.connect() as c:
-        sid = c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, 'T3/In/x.txt', 'T3/Else/x.txt', 0.9) RETURNING id",
-                        (x,)).fetchone()["id"]
+    sid = _suggest(x, "T3/In/x.txt", "T3/Else/x.txt")
     assert _ok(cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "T3/Docs/x.txt "})) == {"to_path": "T3/Docs/x.txt"}
     assert sorted(os.listdir(_full("T3/Docs"))) == ["there.txt", "x.txt"] and _path(x) == "T3/Docs/x.txt"
     # a new name is too: no page can make a name that ends in a space
     assert _ok(cl.post("/api/fs/folder", json={"path": "T3", "name": " New "})) == {"path": "T3/New"}
     assert _ok(cl.post("/api/fs/rename", json={"item_id": x, "name": "y.txt "})) == {"path": "T3/Docs/y.txt"}
-    assert organize.safe_rel(" T3\\Docs/ ") == "T3/Docs" and organize.safe_rel("..T3") is None and organize.safe_rel("  ") is None
+    assert organize.safe_rel(" T3\\Docs/ ") == "T3/Docs" and organize.safe_rel("T3/Docs\u00a0/") == "T3/Docs"
+    assert organize.safe_rel("..T3") is None and organize.safe_rel("  ") is None
 
 
 def test_the_web_keeps_a_name_from_a_list_whole():

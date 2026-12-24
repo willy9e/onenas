@@ -27,10 +27,10 @@ EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------- what one looks like
-def _clean(body: dict[str, Any], kept: str = "") -> tuple[str, bool, dict[str, Any], dict[str, Any]]:      # kept: the folder it has already
+def _clean(body: dict[str, Any], kept: tuple[str, ...] = ()) -> tuple[str, bool, dict[str, Any], dict[str, Any]]:      # kept: the folders it has already
     m, a = body.get("match") or {}, body.get("actions") or {}
     match = {"field": m.get("field") or "any", "match_type": m.get("match_type") or "contains", "pattern": str(m.get("pattern") or "").strip(),
-             "folder": organize.picked(str(m.get("folder") or ""), (kept,)) or "", "category": m.get("category") or ""}
+             "folder": organize.picked(str(m.get("folder") or ""), kept) or "", "category": m.get("category") or ""}
     if match["pattern"]:
         try:
             rules.validate(match)
@@ -38,10 +38,11 @@ def _clean(body: dict[str, Any], kept: str = "") -> tuple[str, bool, dict[str, A
             raise HTTPException(400, str(e))
     if not (match["pattern"] or match["folder"] or match["category"]):
         raise HTTPException(400, "Say which files it's for: words to look for, a folder, or a category")
-    folder = str(a.get("folder") or "").strip().strip("/")
+    said = str(a.get("folder") or "")
     act: dict[str, Any] = {}
-    if folder:
-        if not organize.safe_rel(folder.replace("{year}", "2000").replace("{month}", "01")):
+    if said.strip().strip("/"):
+        folder = organize.picked(said, kept)
+        if not folder:
             raise HTTPException(400, "The folder must be inside OneNAS")
         act.update(folder=folder, review=bool(a.get("review")))
     for cat in (match["category"], a.get("category")):
@@ -275,8 +276,8 @@ def make(request: Request, body: dict = Body(...)):
 def change(aid: int, request: Request, body: dict = Body(...)):
     _owner()
     with db.connect() as c:
-        had = c.execute("SELECT match->>'folder' AS folder FROM automations WHERE id = %s", (aid,)).fetchone()
-    name, on, match, act = _clean(body, (had["folder"] if had else "") or "")
+        had = c.execute("SELECT match->>'folder' AS folder, actions->>'folder' AS target FROM automations WHERE id = %s", (aid,)).fetchone()
+    name, on, match, act = _clean(body, tuple((had or {}).values()))
     with db.connect() as c:
         # "Run on files already here" put `since` back to the year 2000 (run_existing). It stops counting
         # with the next change: otherwise the changed automation would go over every file on the NAS,
