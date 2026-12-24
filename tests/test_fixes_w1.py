@@ -429,6 +429,42 @@ def test_two_ask_changes_undone_leave_no_mark(cl):
     assert undo(tag) == 4 and now(*ids)[0] == [(["old"], "Home", locked) for locked in (False, True, True, True)]
 
 
+def test_ask_changes_can_be_undone_in_any_order(cl):
+    """Every card on the Ask page keeps its Undo, and the upper one is as near as the lower: with the earlier change
+    undone first, files kept its mark for good, and of two categories the first one came back."""
+    from itertools import permutations
+    from onenas import db
+
+    def now(*ids):
+        with db.connect() as c:
+            rows = {r["id"]: r for r in c.execute("SELECT id, tags, category, locked, updated_at FROM items WHERE id = ANY(%s)", (list(ids),))}
+        return [tuple(rows[i][k] for k in ("tags", "category", "locked", "updated_at")) for i in ids]
+
+    cols = dict(correspondent="State Farm", text_content="State Farm policy", tags=["old"], category="Home")
+    plain, before, edited = ids = [_file(f"W1/In/{n}.pdf", **cols) for n in ("plain", "before", "edited")]
+    with db.connect() as c:
+        c.execute("UPDATE items SET locked = true WHERE id = %s", (before,))
+    as_it_was = now(plain, before)
+    texts = ("tag everything from State Farm as insurance", "set the category of everything from State Farm to Insurance",
+             "set the category of everything from State Farm to Receipts")
+    for order in permutations(range(3)):
+        made = []
+        for k, text in enumerate(texts):
+            p = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+            made.append(cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json())
+            assert made[k]["done"] == 3
+            if k == 1:                                                           # by hand, in between
+                assert cl.patch(f"/api/items/{edited}", json={"title": "Policy"}).status_code == 200
+        for n, k in enumerate(order):
+            assert cl.post(f"/api/ask/actions/{made[k]['action_id']}/undo").status_code == 200
+            if n < 2:                                                            # one of them is still there: so is its mark
+                assert [r[2] for r in now(*ids)] == [True] * 3, (order, n)
+        assert now(plain, before) == as_it_was, order                            # nothing left of any of them
+        assert now(edited)[0][:3] == (["old"], "Home", True), order              # and this one stays its person's
+        with db.connect() as c:
+            c.execute("UPDATE items SET locked = false WHERE id = %s", (edited,))
+
+
 # ---------------------------------------------------------------- Ask, when the AI gives no answer
 def _ask(c, q="When is the Duke Energy bill due?"):
     r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}]})

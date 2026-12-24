@@ -229,6 +229,25 @@ def apply(request: Request, body: dict = Body(...)):
     return {"done": done, "errors": errors[:20], "failed": len(errors), "action_id": aid, "batch": batch, "message": verb}
 
 
+def _pass_on(c, a: dict[str, Any], items: list[dict[str, Any]]) -> None:
+    """Changes made by asking can be undone in any order. A later one that's still there kept what it
+    found in each file: where that was the doing of this one (`a`, being undone), it's what this one
+    found from now on, or undoing the later one would bring this one's category and mark back."""
+    found = {x["id"]: x for x in items}
+    cats = dict(found) if a["kind"] == "category" else {}
+    for b in c.execute("SELECT id, kind, items FROM ask_actions WHERE id > %s AND kind <> 'move' AND undone_at IS NULL ORDER BY id", (a["id"],)).fetchall():
+        theirs = [dict(y) for y in b["items"]]
+        for y in theirs:
+            x = cats.pop(y["id"], None) if b["kind"] == "category" else None      # only the next category change found this one's
+            if x and y.get("category") == a["target"]:
+                y["category"] = x.get("category")
+            x = found.get(y["id"])
+            if x and x.get("stamp") and y.get("stamp") and datetime.fromisoformat(y["stamp"]) <= a["created_at"]:      # nothing in between
+                y.update(locked=x["locked"], stamp=x["stamp"])
+        if theirs != b["items"]:
+            c.execute("UPDATE ask_actions SET items = %s WHERE id = %s", (Jsonb(theirs), b["id"]))
+
+
 @router.post("/api/ask/actions/{aid}/undo")
 def undo(aid: int, request: Request):
     """Take a change made by asking back. {"undone": how many files went back, "skipped": [{"id",
@@ -264,6 +283,7 @@ def undo(aid: int, request: Request):
                     cur = c.execute(f"UPDATE items SET category = %s, {mark} WHERE id = %s AND category IS NOT DISTINCT FROM %s",
                                     (x.get("category"), *was, x["id"], a["target"]))
                 n += cur.rowcount
+            _pass_on(c, a, items)
         if not skipped:
             c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
     activity.log("move" if a["kind"] == "move" else "settings",
