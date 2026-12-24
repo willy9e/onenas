@@ -74,6 +74,10 @@ struct SettingBlock: Identifiable {
         case restart
         /// Where new versions come from.
         case source
+        /// A button that looks for Immich on the NAS itself and fills in its address.
+        case findImmich
+        /// How much room the earlier versions that are kept take.
+        case versionsRoom
 
         /// What a search in Settings brings its card up by, on a card without a setting to go to.
         var anchor: String { "extra|\(self)" }
@@ -231,7 +235,7 @@ extension SettingPart {
 
     static let immich = SettingPart(id: "immich", title: "Immich", icon: "photo.on.rectangle",
         note: "Show your Immich library in Photos, Videos and Map.", blocks: [
-            SettingBlock(note: "Optional. Shows your Immich photos on the Photos page.", fields: [
+            SettingBlock(note: "Optional. Shows your Immich photos on the Photos page.", extra: .findImmich, fields: [
                 SettingField("immich_url", "Address OneNAS uses to reach it", .text("http://host.docker.internal:2283")),
                 SettingField("immich_public_url", "Address you open in your browser (for links)", .text("http://{nas}:2283")),
                 SettingField("immich_api_key", "API key", .secret, note: "In Immich: profile icon, Account Settings, API Keys, New API Key."),
@@ -476,7 +480,7 @@ extension SettingPart {
                 SettingField("mass_change", "Alert when this many files change or disappear within an hour (0 turns it off)", .number(0...100000)),
                 SettingField("hold_on_change", "And when that happens", .either(on: "Hold the off-site copy and clean-ups until I say", off: "Only alert me")),
             ]),
-            SettingBlock("Earlier versions of documents", note: "Each content is stored once, so a file in two places or a version that comes back costs nothing extra.", fields: [
+            SettingBlock("Earlier versions of documents", note: "Each content is stored once, so a file in two places or a version that comes back costs nothing extra.", extra: .versionsRoom, fields: [
                 SettingField("versions", "Keep earlier versions", .either(on: "Yes, of PDFs and Office documents", off: "No")),
                 SettingField("versions_keep", "Versions to keep of each file", .number(1...100), when: ("versions", ["true"])),
                 SettingField("versions_max_mb", "Leave out documents bigger than (MB)", .number(1...500), when: ("versions", ["true"]), more: true),
@@ -938,6 +942,11 @@ struct SettingsForm: View {
     @State private var renewing: OneNASClient.PrivateLink?
     @State private var testing = false
     @State private var tested: Tested?
+    /// Looking for Immich on the NAS, and what came of it.
+    @State private var finding = false
+    @State private var found: String?
+    /// How much room the kept versions take, where the part says so.
+    @State private var versionsRoom: VersionsRoom?
     /// The weekly email as it would read now, once it's asked for.
     @State private var weekly: String?
     @State private var previewing = false
@@ -1040,7 +1049,13 @@ struct SettingsForm: View {
         }
     }
 
-    private func shows(_ extra: SettingBlock.Extra) -> Bool { extra != .newVersion || updating.hasNews }
+    private func shows(_ extra: SettingBlock.Extra) -> Bool {
+        switch extra {
+        case .newVersion: updating.hasNews
+        case .versionsRoom: versionsRoom?.words != nil
+        default: true
+        }
+    }
 
     /// The part comes with an add-on that this NAS hasn't got.
     private var lacks: Bool { !session.has(addon: part.addon) }
@@ -1314,6 +1329,20 @@ struct SettingsForm: View {
             if let count = around?.captions {
                 Text("\(count.formatted()) photos described so far.").font(.footnote).foregroundStyle(Theme.muted)
             }
+        case .findImmich:
+            Button { findImmich() } label: {
+                HStack(spacing: 8) {
+                    SettingsLabel(title: "Find it on this NAS", icon: "dot.radiowaves.left.and.right", detail: found)
+                    Spacer(minLength: 8)
+                    if finding { ProgressView() }
+                }
+            }
+            .disabled(finding)
+            .accessibilityIdentifier("findImmich")
+        case .versionsRoom:
+            if let words = versionsRoom?.words {
+                Text(words).font(.footnote).foregroundStyle(Theme.muted)
+            }
         }
     }
 
@@ -1450,6 +1479,23 @@ struct SettingsForm: View {
         return "OneNAS can't use what's in “\(field.label)”. Change it, then save again."
     }
 
+    /// The web's "Find it on this NAS": the NAS looks on the ports Immich usually has, and the
+    /// address it finds goes into the field, to be saved with the rest.
+    private func findImmich() {
+        guard let settings = loaded.value else { return }
+        finding = true
+        found = nil
+        Task {
+            defer { finding = false }
+            var hit: FoundService?
+            var asked = false
+            problem = await session.attempt { hit = try await $0.findImmich(); asked = true }
+            guard asked else { return }
+            if let hit { set("immich_url", .s(hit.url), settings) }
+            found = FoundService.words(hit)
+        }
+    }
+
     private func test() {
         testing = true
         tested = nil
@@ -1501,6 +1547,10 @@ struct SettingsForm: View {
     /// answer this leaves them out; the settings are still there to change.
     private func lookAround() async {
         guard !watches, part.blocks.contains(where: { $0.extra != nil }), let client = session.client else { return }
+        if part.blocks.contains(where: { $0.extra == .versionsRoom }) {
+            if let got = try? await client.versionsRoom() { versionsRoom = got }
+            return
+        }
         if let got = try? await client.connections() { around = got }
     }
 }

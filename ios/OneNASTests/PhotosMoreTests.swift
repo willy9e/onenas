@@ -451,4 +451,14 @@ final class PhotosMoreTests: XCTestCase {
         XCTAssertTrue(AlbumShareSheet.words(smart: false).hasSuffix("even ones outside their own folders."))
         XCTAssertTrue(AlbumShareSheet.words(smart: true).hasSuffix("only what they can open themselves."))
     }
+
+    // ---------------------------------------------------------------- a picture that never comes
+
+    func testAPictureThatCannotBeShownSaysWhy() {
+        // The web app's own line for a photo Immich hasn't drawn yet
+        XCTAssertEqual(NoPicture.words(immich: true, reachable: true), "Immich hasn't made a preview for this yet.")
+        XCTAssertEqual(NoPicture.words(immich: false, reachable: true), "The NAS has no picture of this to show.")
+        // A NAS that's away isn't Immich's doing
+        XCTAssertFalse(NoPicture.words(immich: true, reachable: false).contains("Immich"))
+    }
 }

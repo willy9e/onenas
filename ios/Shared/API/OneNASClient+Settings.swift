@@ -156,6 +156,15 @@ extension OneNASClient {
     /// Sends a test alert with the settings that are saved. The reply says in words how it went.
     func testAlerts() async throws -> Tested { try await ask("/api/notify/test") }
 
+    /// Has the NAS look for Immich on itself, on the ports it usually has. Nil when it isn't there.
+    func findImmich() async throws -> FoundService? {
+        let found: [String: FoundService] = try await ask("/api/setup/detect")
+        return found["immich"]
+    }
+
+    /// How much room the earlier versions of documents take on the NAS.
+    func versionsRoom() async throws -> VersionsRoom { try await get("/api/versions") }
+
     /// The weekly email as it would read now.
     func weeklyEmail() async throws -> WeeklyEmail { try await get("/api/weekly/preview") }
     /// Sends the weekly email now, without waiting for Monday.
@@ -295,4 +304,29 @@ struct Tested: Decodable, Sendable {
 /// The weekly email, as the text it would be sent as.
 struct WeeklyEmail: Decodable, Sendable {
     var text: String
+}
+
+/// A program the NAS found on itself: where it answers.
+struct FoundService: Decodable, Sendable, Equatable {
+    var url: String
+    var port: Int
+
+    /// What the web app says under its "Find it on this NAS".
+    static func words(_ hit: FoundService?) -> String {
+        guard let hit else { return "Not found on the usual ports. Enter the address yourself." }
+        return "Found on port \(hit.port). Save to use it."
+    }
+}
+
+/// How much room the earlier versions of documents take: each content is counted once.
+struct VersionsRoom: Decodable, Sendable, Equatable {
+    var versions: Int
+    var files: Int
+    var bytes: Int64
+
+    /// The web app's line, and nothing while no version is kept.
+    var words: String? {
+        guard versions > 0 else { return nil }
+        return "\(versions.formatted()) version\(versions == 1 ? "" : "s") of \(files.formatted()) file\(files == 1 ? "" : "s") take \(Words.size(bytes) ?? "0 B"), in .onenas-versions in your NAS folder."
+    }
 }

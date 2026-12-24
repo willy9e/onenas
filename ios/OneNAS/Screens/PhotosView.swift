@@ -1288,6 +1288,36 @@ struct PhotoDetails: View {
     }
 }
 
+/// In a picture's place when the NAS has none to give: the web app's line for it, so nobody waits
+/// at a spinner that never ends. It's asked for again when the NAS is back.
+struct NoPicture: View {
+    @Environment(Session.self) private var session
+    var shot: Shot
+
+    /// What to say: Immich draws its own previews, some time after a photo arrives.
+    nonisolated static func words(immich: Bool, reachable: Bool) -> String {
+        if !reachable { return "The NAS isn't answering, so this can't be shown right now." }
+        return immich ? "Immich hasn't made a preview for this yet." : "The NAS has no picture of this to show."
+    }
+
+    private var fromImmich: Bool { if case .immich = shot.home { true } else { false } }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: shot.isVideo ? "video.slash" : "photo")
+                .font(.system(size: 34, weight: .light))
+                .accessibilityHidden(true)
+            Text(Self.words(immich: fromImmich, reachable: !session.away))
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(.white.opacity(0.75))
+        .padding(.horizontal, 40)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// A photo that can be pinched and double-tapped to zoom. A video shows its still with a play
 /// button. One marked sensitive stays blurred until it's tapped.
 struct ZoomablePhoto: View {
@@ -1309,10 +1339,14 @@ struct ZoomablePhoto: View {
     @State private var baseOffset: CGSize = .zero
     /// The room the picture has: the screen, as it is now.
     @State private var box: CGSize = .zero
+    /// Neither the picture nor its small one came: there's nothing to wait for.
+    @State private var missed = false
 
     var body: some View {
         RemoteImage(url: shot.big, fill: false) {
-            RemoteImage(url: shot.thumb, fill: false) { ProgressView().tint(.white) }
+            RemoteImage(url: shot.thumb, fill: false, missed: $missed) {
+                if missed { NoPicture(shot: shot) } else { ProgressView().tint(.white) }
+            }
         }
         .blur(radius: veiled ? 40 : 0)
         .saturation(veiled ? 0.6 : 1)

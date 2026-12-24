@@ -607,7 +607,8 @@ struct BrowseView: View {
     private func folderMenu(_ folder: BrowseFolder, at full: String) -> some View {
         if session.canEdit {
             Button("Rename", systemImage: "pencil") { newName = folder.name; naming = .folder(folder.name) }
-            if !path.isEmpty { Button("Move", systemImage: "folder") { moving = .folder(folder.name) } }
+            // At the top too, as on the web: a drive of its own stays where it is, and the NAS says so
+            Button("Move", systemImage: "folder") { moving = .folder(folder.name) }
         }
         if mayShare(folder) { Button("Share folder", systemImage: "person.badge.plus") { sharing = .accounts(full) } }
         if session.canEdit {

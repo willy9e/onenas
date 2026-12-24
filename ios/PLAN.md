@@ -2,56 +2,69 @@
 
 Where the iPhone app stands and what was decided, so work can continue from here.
 
-**Done so far** (2026-12-23): steps 1 to 5 of the order of work below, and a first pass at the web app's other
-pages. Everything here was run in the simulator against `dev/test_server.py` unless a line says otherwise.
+**Where it stands** (2026-12-24): the app does what the web app does, page for page, in a look of its own. All
+of it was run in the iPhone 18 Pro simulator (iOS 27.3) against `dev/test_server.py`; nothing below was tried on
+a real iPhone since the rebuild, and the iPhone Duo layouts are still to do.
 
-- Sign-in, home, browse, search, a file's page (open, share, rename, move, trash, add to album, keep on the iPhone).
-- Photos (Immich or the NAS's own), music with background playback, video (direct or HLS).
-- Upload files and photos and scan documents from inside the app; "OneNAS" in other apps' share sheet
-  (`ShareExtension`, with a device key the app makes at sign-in and removes at sign-out).
-- Automatic photo backup (`Parts/PhotoBackup.swift`): background `URLSession`, `<folder>/YYYY/YYYY-MM`, checks
-  name and size on the NAS so a reinstall sends nothing twice. Sends the original of each photo; a Live Photo's
-  video half and edits aren't sent. Whether, where to and how is each account's own choice on each NAS; what's been
-  sent is remembered per NAS and folder, whatever address the NAS is reached at. The library is looked through at
-  every opening. The nightly `BGProcessingTask` nudge and uploads that end while the app is closed can only be tried
-  on a real iPhone.
-- Files kept on the iPhone (`Parts/Offline.swift`), and the NAS in the Files app (`FilesExtension`): list, open,
-  add, copy, rename, move and delete files (to OneNAS's Trash); make, rename and delete folders. All of it was tried
-  in the simulator's Files app, also with files of the same name in the way; none of it on a real iPhone yet.
-  Not there: changing a file's contents in place (the NAS has no way to replace a file) and moving folders (to
-  another drive that's a long copy, and iOS asks again meanwhile).
-  iOS shows a folder it knows as it was when it last asked, and asks only when told that something has changed. So
-  while a folder is open in Files the extension looks at it every 20 seconds (`FolderEnumerator.follow`), and all
-  the folders Files has been shown are looked at when the app is opened (`Shared/FilesRound.swift`). A folder is
-  known to iOS by the path it had at first (`FolderMarks`): the NAS has no numbers for folders.
-- Review (move, move elsewhere, leave, move all), Library (movies, shows, audiobooks play; comics read page by
-  page; other books open as files), Albums, Trash, Tasks (pause, night only, scan now), Status, Activity.
-  Review, Status and Library were looked at; the others are covered by `ServerTests.testMorePages` only.
-- Tests: 7 model tests and 14 against the test server pass, and the UI test. An app icon drawn from the mark.
+**The look.** Native SwiftUI, dark unless you choose otherwise (Settings, Appearance: Light, Dark or System, and
+the web app's accent colors). The colors and the shared pieces (cards, buttons, chips, the mark) are in
+`Shared/Look.swift` and `OneNAS/Parts/Theme.swift`, `Pieces*.swift`. It follows Increase Contrast and the
+largest text sizes.
 
-- NAS settings (the app's Settings, then NAS settings): your password; for the owner, two-step sign-in and
-  signed-in devices, accounts, share links and upload links, add-ons (add and remove), and ten pages of the
-  NAS's settings written from one table in `Screens/NASSettingsView.swift` (`SettingGroup.all`), saved with
-  `PUT /api/settings`, only what changed. A file's Actions menu makes a week-long share link.
-  `ServerTests.testNASSettings` covers the calls; the settings form and the Security page were looked at.
-  Turning two-step on, changing a password and the account editor weren't tried by hand.
+**How it's laid out.** Five tabs (Home, Files, Photos, Library, Search; which ones is yours to choose). Home is
+cards: Review, Coming up, Carry on, Recent photos, Storage and backups, the add-ons' cards, Shortcuts, Recently
+added. The button at its top left opens the web app's menu (Library, Organize, System, Add-ons), the gear opens
+Settings. The tabs, shortcuts, Home's cards, the photo tile size, the appearance and the readers' looks belong to
+the iPhone. Everything else that can be chosen is **the account's option, the same one the web app goes by**
+(`GET/PUT /api/prefs`, `Parts/Options.swift`): the menu's order, hidden pages, headings and what's folded, each
+page's options, spacing, dates, times and currency. A change on the phone shows on the web and the other way
+round; it's kept while the NAS is away and sent later. The owner can set another account's menu and options and
+lock some (People & sharing, Accounts).
 
-- Edit a file's details (Actions, then Edit details): title, summary, category, type, from, amount, dates, tags.
-  On a file, the NAS's `locked` means "details edited by hand", not "in a locked folder".
+**What's in it**
+- Sign-in with a name, password and two-step code; "Forgot password?"; a new NAS's first password. An address that
+  can be changed, and choices instead of a wait when the NAS doesn't answer (it's asked after 8 seconds).
+- Search with every filter the web has, saved searches with alerts, smart albums, several results at once.
+- Files: list or grid, sorting, several files at once (move, album, keep, trash, rename, combine into a PDF,
+  make searchable, details, tags, category, sensitive), upload, new folder, sharing a folder with accounts, share
+  links, upload links, locked folders, the Trash, History with undo.
+- A file's page: open, share, details, rename, move, reminders, earlier versions; for a PDF: edit pages, split,
+  fill in a form, sign, make searchable.
+- Scanning: from the camera (a real iPhone only) or from photos; pages are cut out, turned and looked over before
+  they're saved, and a scan is kept on the iPhone until the NAS has all of it.
+- Photos (Immich's or the NAS's own folders), picking many, albums (shared and smart), People, Map, sensitive
+  photos blurred or hidden everywhere, Live Photos.
+- Library: movies and shows (the NAS converts what iOS can't play; subtitles, languages, quality, speed, next
+  episode), books (EPUB and comics in the app's reader), audiobooks. Music with playlists, background playback,
+  speed and a sleep timer.
+- Review with filters, saved views, rules made from a suggestion, and its history; Rules; Automations; Coming up
+  with a calendar; Duplicates, Similar photos and Free up space, which never let go of the last copy.
+- Status, Storage pools, Tasks, Apps, Activity, Analytics, Import, Add-ons, a system check, Updates (also
+  restarting OneNAS), Move to a new NAS.
+- NAS settings: every group of the web's Settings under the same names, Security (password, two-step sign-in,
+  signed-in browsers), accounts and home folders, backups, connections (Immich, inbox and email, alerts, the
+  calendar's and Home Assistant's private links, cloud drives).
+- Ask, when the AI add-on is on (not tried: the test NAS has no add-ons).
+- Outside the app: "OneNAS" in other apps' share sheet (`ShareExtension`), the NAS in Apple's Files app
+  (`FilesExtension`: list, open, add, copy, rename, move and delete files; make, rename and delete folders; an
+  open folder follows the NAS within about 20 seconds), files kept on the iPhone (`Parts/Offline.swift`, each
+  account's own), and the photo backup (`Parts/PhotoBackup.swift`, each account's own choice).
 
-**Still to do for "everything the web app does":** in Settings: passkeys, the menu and per-account options,
-search by meaning and photo search (they download models), "send a test" and "check now" buttons, rules and
-automations, cloud accounts; the add-ons' own pages; People
-and faces, the photo map, duplicates and cleanup, saved searches and search filters beyond kind, share links and
-upload links, PDF tools, locked folders, an EPUB reader, resuming a video where it was left, playlists' editing.
-Sign-in with a two-step code and with named
-accounts is written but untried (the test server has neither). Not yet checked on a small iPhone or a real one.
+**Not native, on purpose:** the steps that set up a new NAS and the add-ons' own pages open as the web's pages
+inside the app (`Parts/WebPage.swift`). **Not there:** passkeys (Apple ties them to domains the app would have to
+list). What the NAS has no call for: replacing a file's contents (so files opened from the Files app are
+read-only), sharing an album by a link, the originals of Immich's photos (previews are shared), Live Photo marks
+in folder lists, renaming a saved search.
+
+**Only on a real iPhone, so untried:** the document camera, the photo backup's nightly run and uploads that end
+while the app is closed, the lock screen's playback buttons, AirPlay, waiting for Wi-Fi, the Files app there.
+Also untried: add-ons' cards and pages and Ask (no add-ons on the test NAS), an iOS 18 simulator (only 27.3 is
+installed; the app needs iOS 18).
+
+**Tests:** `OneNASTests` (465 tests: most play the NAS's replies from a script, `ServerTests` talks to the test
+server and expects its data as it is right after a start) and the UI test `OneNASUITests`.
 
 The project file is written by `dev/make_project.py`: change targets and build settings there, not in Xcode.
-The app needs iOS 18.
-
-**The goal has grown** (the owner, 2026-12-23): after the first version's steps, keep going until the app does
-everything the web app does: Review, Library, Albums, Tasks, Status, Settings and the add-ons' pages too.
 
 To build and test from a shell (this Mac's selected tools are the command-line ones, so name Xcode):
 
@@ -62,7 +75,8 @@ The bundle ID, team ID and app group are in `Config/Base.xcconfig`. The bundle I
 
 ## Decided
 
-- **Fully native** SwiftUI. No web pages inside the app.
+- **Fully native** SwiftUI. Web pages inside the app only for a new NAS's setup steps and the add-ons' own pages.
+- **The look:** dark by default, and as much the person's own as the web app is (the owner, 2026-12-24).
 - **Release:** TestFlight first, then the App Store. GitHub's Macs build and upload it (free for a public
   repo); the project must also open and run in Xcode as it is.
 - **First version:** sign-in, home, search, browse, opening files, plus all of:
@@ -70,7 +84,8 @@ The bundle ID, team ID and app group are in `Config/Base.xcconfig`. The bundle I
   2. Automatic photo backup
   3. Photos, music and video
   4. Offline files, and the NAS inside Apple's Files app
-- Later versions: Review, Library, Albums, Tasks, Status, Settings and the add-ons' pages, also native.
+- After that, everything else the web app does (the owner, 2026-12-23: "keep going until you achieve all the
+  same functionality as the OneNAS webapp"). That's done; see the top of this file.
 - It must work with the OneNAS people already run (0.23.4). Server changes are extras that the app does without
   when they're missing.
 
@@ -159,7 +174,8 @@ drawn at once can crash OneNAS, so the app asks for document thumbnails one at a
 3. Photos, music, video
 4. Send, scan, photo backup
 5. Offline files and the Files app
-6. Every screen checked in the simulator (small and large iPhone, light and dark, large text), then on a real phone
+6. Every screen checked in the simulator (small and large iPhone, light and dark, large text), then on a real phone.
+   Done in the simulator for the iPhone 18 Pro, dark, also at the largest text; the iPhone Duo and a real phone are next.
 7. GitHub build and TestFlight upload, privacy details, App Store page. `.github/workflows/ios.yml` builds the
    app and runs the tests that need no server. Uploading to TestFlight needs the owner's Apple developer team,
    a real bundle ID in `Config/Base.xcconfig`, and an App Store Connect key as repository secrets.

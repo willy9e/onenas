@@ -309,4 +309,30 @@ final class SettingsFixTests: XCTestCase {
         XCTAssertEqual(PhonesView.detail(PhoneKeys.Row(id: 1, name: "Ann's", folder: "Inbox/Phone", files: 12483)), "into Inbox/Phone · \(12483.formatted()) sent")
         XCTAssertEqual(AccountWords.day(.now), "today")
     }
+
+    // ---------------------------------------------------------------- what a page finds out by itself
+
+    /// The web's "Find it on this NAS": the address the NAS finds, or word that it found none.
+    func testImmichIsLookedForOnTheNASItself() async throws {
+        var client = nas { $0 == "/api/setup/detect" ? (200, #"{"immich": {"url": "http://host.docker.internal:2283", "port": 2283}}"#) : nil }
+        let hit = try await client.findImmich()
+        XCTAssertEqual(hit, FoundService(url: "http://host.docker.internal:2283", port: 2283))
+        XCTAssertEqual(FoundService.words(hit), "Found on port 2283. Save to use it.")
+        XCTAssertEqual(Told.asked.value, ["/api/setup/detect"])
+
+        client = nas { _ in (200, "{}") }
+        let none = try await client.findImmich()
+        XCTAssertNil(none)
+        XCTAssertEqual(FoundService.words(none), "Not found on the usual ports. Enter the address yourself.")
+    }
+
+    /// The web's line under "Earlier versions of documents", and nothing while none is kept.
+    func testTheRoomKeptVersionsTakeIsSaidAsOnTheWeb() async throws {
+        let client = nas { $0 == "/api/versions" ? (200, #"{"versions": 1204, "files": 310, "bytes": 52428800, "on": true, "keep": 10, "max_mb": 25}"#) : nil }
+        let room = try await client.versionsRoom()
+        XCTAssertEqual(room.words, "\(1204.formatted()) versions of 310 files take \(Words.size(52_428_800)!), in .onenas-versions in your NAS folder.")
+        XCTAssertEqual(VersionsRoom(versions: 1, files: 1, bytes: 2048).words, "1 version of 1 file take \(Words.size(2048)!), in .onenas-versions in your NAS folder.")
+        XCTAssertNil(VersionsRoom(versions: 0, files: 0, bytes: 0).words)
+        XCTAssertEqual(Words.size(52_428_800)?.replacingOccurrences(of: "\u{00A0}", with: " "), "50.0 MB")
+    }
 }
