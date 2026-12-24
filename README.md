@@ -179,7 +179,7 @@ one and has a **Back up now** button.
 Put them on a different disk or share so a failed drive can't take them too: set
 `BACKUP_DIR=/volume2/backups/onenas` in `.env` and run `install.sh` again. `BACKUP_HOUR` and
 `BACKUP_KEEP` change when it runs and how many it keeps. The files hold your settings,
-including saved keys, so they're readable only by root.
+including saved keys, so they're readable only by root, or by the user you run OneNAS as (`PUID`).
 
 Every 30 days the newest backup is also restored into a scratch database and read back, so you
 know it would work (`BACKUP_VERIFY_DAYS`, 0 to stop). Status shows when it last passed and has a

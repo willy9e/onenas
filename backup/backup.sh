@@ -31,6 +31,10 @@ status() {  # status STATE MESSAGE [FILE] [BYTES]
     "$(date -u +%FT%TZ)" > "$ST/backup-status.json.tmp" && put backup-status.json
 }
 
+# With PUID set the backups are that user's too, or the pages couldn't open one, to send it off-site or to hand
+# it out for a new NAS. They're still nobody else's: every key is in them.
+hand_over() { [ -z "${PUID:-}" ] || chown "$PUID:${PGID:-$PUID}" "$@" 2>/dev/null; }
+
 run_backup() {
   stamp=$(date +%Y-%m-%d_%H%M)
   tmp="$OUT/.onenas-$stamp.dump.part"
@@ -45,6 +49,7 @@ run_backup() {
   # OneNAS's settings as a readable file (no passwords or keys), to load into a fresh install
   [ -f "$ST/onenas-settings.json" ] && cp "$ST/onenas-settings.json" "$OUT/onenas-$stamp.settings.json"
   chmod 600 "$OUT/onenas-$stamp".* 2>/dev/null
+  hand_over "$OUT/onenas-$stamp".*
   # Keep the newest KEEP backups (a dump and its .env go together)
   ls -1 "$OUT"/onenas-*.dump 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
     rm -f "$old" "${old%.dump}.env" "${old%.dump}.settings.json"
@@ -252,6 +257,7 @@ alive() {
 }
 
 cut_short
+hand_over "$OUT"/onenas-????-??-??_????.*       # those from before PUID was set
 # A backup, a check or a restore can take longer than those three minutes, and each runs inside one turn
 # of the loop below. So a helper says it too, for as long as this script is there.
 if [ -z "$ONCE" ]; then

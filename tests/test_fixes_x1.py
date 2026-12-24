@@ -12,8 +12,10 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import yaml
 
 from conftest import ROOT, client, reset_db
+from test_backups import _env, _run
 from test_fixes_t3 import nas  # noqa: F401  (nas is a fixture: a small OneNAS database, and backup/backup.sh working on it)
 
 NAS = "/tmp/nas2"
@@ -216,6 +218,38 @@ def test_a_restore_asked_for_long_ago_isnt_carried_out_when_the_service_comes_ba
         # one from just before a restart is
         said, _ = nas.script(ask)
         assert said["state"] == "swapped" and _both(nas)[1] == was[0], said
+
+
+# ---------------------------------------------------------------- the backups themselves (backup/backup.sh)
+def test_with_puid_the_backups_belong_to_the_user_that_onenas_runs_as(tmp_path):
+    """The service runs as root and the pages as PUID: they listed the backups, but couldn't open one to send it
+    off-site or to hand it out for a new NAS."""
+    given, out = tmp_path / "given", tmp_path / "out"
+    env = _env(tmp_path, PUID="1026", PGID="100")
+    (tmp_path / "bin" / "chown").write_text(f'#!/bin/sh\nfor f; do echo "$f"; done >> {given}\n')       # only root can give a file away
+    (tmp_path / "bin" / "chown").chmod(0o755)
+    (tmp_path / "st").mkdir()
+    (tmp_path / "st" / "onenas-settings.json").write_text("{}")
+    dump = _run(env)["file"]
+    asked = given.read_text().splitlines()
+    assert "1026:100" in asked and {f"{out}/{dump[:-5]}.{end}" for end in ("dump", "env", "settings.json")} <= set(asked), asked
+    assert {oct(p.stat().st_mode & 0o777) for p in out.iterdir()} == {"0o600"}                      # still nobody else's
+    # and the ones from before this, or from before PUID was set, as soon as the service starts
+    given.unlink()
+    (out / "onenas-2026-01-01_0300.dump").write_text("x")
+    (out / "somebody's own.txt").write_text("x")
+    _run(env)
+    asked = given.read_text().splitlines()
+    assert f"{out}/onenas-2026-01-01_0300.dump" in asked and "1026:100" in asked and not [a for a in asked if "own.txt" in a], asked
+    # without PUID they stay root's, as the pages are
+    given.unlink()
+    (tmp_path / "st" / "backup-request").write_text("now")
+    _run({**env, "PUID": "", "PGID": ""})
+    assert not given.exists()
+    # PUID and PGID are in .env, and the service has to be told
+    with open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8") as f:
+        told = yaml.safe_load(f)["services"]["backup"]["environment"]
+    assert (told["PUID"], told["PGID"]) == ("${PUID:-}", "${PGID:-}")
 
 
 # ---------------------------------------------------------------- Move to another NAS (movein.py)
