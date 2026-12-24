@@ -182,7 +182,9 @@ extension Tidy {
         /// How many are back, and how many couldn't be.
         var done: Int
         var left = 0
-        /// Why, for the first of those: "path: why".
+        /// How many weren't in the Trash any more: somebody else put them back, or deleted them for good.
+        var gone = 0
+        /// Why, for the first of those that couldn't be: "path: why".
         var errors: [String] = []
     }
 
@@ -281,7 +283,7 @@ extension OneNASClient {
         guard !left.isEmpty else {
             throw APIError.notFound(paths.count == 1 ? "It's not in the Trash any more." : "They're not in the Trash any more.")
         }
-        var all = Tidy.Returned(done: 0)
+        var all = Tidy.Returned(done: 0, gone: paths.count - left.count)
         for lot in Self.lots(of: left, most: 2000) {
             let back = try await bringBack(lot), done = back.paths?.count ?? 0
             all.done += done

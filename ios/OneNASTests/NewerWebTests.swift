@@ -291,6 +291,14 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(TrashView.returned(back), .init(words: "Put back 2; 1 couldn't be put back", why: "_to_delete/b.pdf: That drive isn't connected"))
         XCTAssertEqual(TrashView.returned(.init(done: 3)), .init(words: "Put back 3"))
         XCTAssertEqual(TrashView.returned(.init(done: 1, left: 2)).why, "They're still in the Trash.")
+
+        // Somebody else was there first
+        let one = nas(["GET /api/trash": said(#"{"items": [{"path": "_to_delete/a.pdf", "from": "a.pdf", "folder": false, "bytes": 1}], "bytes": 1, "days": 30}"#),
+                       "POST /api/trash/restore": said(#"{"restored": 1, "paths": ["a.pdf"]}"#)])
+        let rest = try await one.putBack(["_to_delete/a.pdf", "_to_delete/b.pdf"])
+        XCTAssertEqual(rest, .init(done: 1, gone: 1))
+        XCTAssertEqual(TrashView.returned(rest), .init(words: "Put back 1; 1 wasn't in the Trash any more"))
+        XCTAssertEqual(TrashView.returned(.init(done: 5, left: 1, gone: 2)).words, "Put back 5; 2 weren't in the Trash any more; 1 couldn't be put back")
     }
 
     /// The NAS lists the newest five thousand, and says how many there are.

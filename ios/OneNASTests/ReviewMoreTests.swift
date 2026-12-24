@@ -499,7 +499,7 @@ final class ReviewMoreTests: XCTestCase {
             }
         }
         let back = try await nas.putBack(["_to_delete/a.pdf", "_to_delete/b.pdf", "_to_delete/c.pdf"])
-        XCTAssertEqual(back, .init(done: 2))
+        XCTAssertEqual(back, .init(done: 2, gone: 1))
         XCTAssertEqual(asked, ["GET /api/trash", "POST /api/trash/restore"])
         XCTAssertEqual(try sent(1), .named(["paths": .list([.text("_to_delete/a.pdf"), .text("_to_delete/c.pdf")])]))
         do {

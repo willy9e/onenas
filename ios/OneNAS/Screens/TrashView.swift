@@ -188,7 +188,8 @@ struct TrashView: View {
 
     /// What's said once several things were put back: how many, and, when others wouldn't, why not.
     nonisolated static func returned(_ back: Tidy.Returned) -> FilesExtra.BulkResult {
-        let words = "Put back \(back.done.formatted())"
+        var words = "Put back \(back.done.formatted())"
+        if back.gone > 0 { words += "; \(back.gone.formatted()) \(back.gone == 1 ? "wasn't" : "weren't") in the Trash any more" }
         guard back.left > 0 else { return .init(words: words) }
         return .init(words: "\(words); \(back.left.formatted()) couldn't be put back",
                      why: back.errors.isEmpty ? "They're still in the Trash." : Filing.reasons(back.errors).trimmingCharacters(in: .whitespacesAndNewlines))
