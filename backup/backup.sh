@@ -218,7 +218,9 @@ left_running() { grep -Eq '"state": ?"running"' "$ST/$1" 2>/dev/null; }
 
 cut_short() {
   left_running backup-status.json && status failed "The backup was interrupted when the backup service restarted. Press Back up now to make a new one."
-  # One that was asked for just before this service was stopped, and it's started days later: OneNAS has gone on
+  # What there was of it, up to the size of a whole one: nothing else would ever clear it away
+  rm -f "$OUT"/.onenas-????-??-??_????.dump.part
+  # A restore that was asked for just before this service was stopped, and it's started days later: OneNAS has gone on
   # since, and all of that would make way for the backup. Only looked at here: in the loop below one can rightly
   # have waited this long, behind a backup or a check.
   if [ -n "$(find "$ST/restore-request" -mmin +15 2>/dev/null)" ]; then

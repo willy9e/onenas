@@ -253,6 +253,31 @@ def test_with_puid_the_backups_belong_to_the_user_that_onenas_runs_as(tmp_path):
     assert (told["PUID"], told["PGID"]) == ("${PUID:-}", "${PGID:-}")
 
 
+def test_a_backup_cut_short_leaves_nothing_in_the_backup_folder(tmp_path):
+    """The power goes while the database is written out: what there was of it, up to a whole backup's size, stayed for good."""
+    out = tmp_path / "out"
+    env = _env(tmp_path)
+    whole = (tmp_path / "bin" / "pg_dump").read_text()
+    (tmp_path / "bin" / "pg_dump").write_text('#!/bin/sh\nwhile [ $# -gt 1 ]; do [ "$1" = -f ] && echo half > "$2"; shift; done\nexec sleep 60\n')
+    p = subprocess.Popen(["sh", SCRIPT], env=env, start_new_session=True)
+    end = time.time() + 20
+    while not list(out.glob(".onenas-*.part")) or not list(out.glob(".onenas-*.part"))[0].stat().st_size:
+        assert p.poll() is None and time.time() < end
+        time.sleep(0.05)
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+    mine = {"notes.dump.part", ".onenas-mine.dump.part", "photos"}            # a person's own, in the same folder
+    for name in mine:
+        (out / name).write_text("x")
+    (tmp_path / "st" / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))
+    subprocess.run(["sh", SCRIPT], env=env, check=True, timeout=30)           # the service starts again, and none is due
+    assert {p.name for p in out.iterdir()} == mine
+    (tmp_path / "bin" / "pg_dump").write_text(whole)
+    (tmp_path / "st" / "backup-last-day").unlink()
+    dump = _run(env)["file"]
+    assert {p.name for p in out.iterdir()} == mine | {dump, dump.replace(".dump", ".env")}
+
+
 # ---------------------------------------------------------------- Move to another NAS (movein.py)
 THEN = datetime(2024, 5, 1, 12, 0, tzinfo=timezone.utc)
 LATER = THEN + timedelta(days=30)
