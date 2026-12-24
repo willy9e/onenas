@@ -175,3 +175,11 @@ def test_a_connection_test_that_cant_be_asked_for_says_so_where_its_answer_goes(
     acts = s[s.index("export const actions = {"):]
     asked = re.findall(r"…[^`']*</span>';\s+(const t = await api<TestResult>\(.*)", acts)
     assert len(asked) == 4 and all(".catch(failed);" in a for a in asked), asked       # email, Immich, notifications, speech to text
+
+
+def test_the_line_about_system_volumes_says_whether_theyre_shown():
+    """ "Advanced: 3 system volumes not shown" stayed as it was after "Show them in the list anyway"."""
+    src = _src("storage.ts")
+    line = _part(src, "<summary>Advanced: ", "</summary>")
+    assert "system volume" in line and '${showSys ? "shown in the list" : "not shown"}' in line, line
+    assert "showSys ?" in _part(src, 'data-act="drvSys">', "</button>")           # as the button under it does

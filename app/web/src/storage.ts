@@ -97,7 +97,7 @@ export function drivesHTML() {
     <table id="drvtable" class="drvtable"><thead><tr><th>Index</th><th>Volume</th><th>Space</th><th>Folder name</th></tr></thead><tbody>${rows + away || `<tr><td colspan="4" class="muted small">No volumes found.</td></tr>`}</tbody></table>
     <div class="row wrap" style="margin:8px 0 14px"><button class="sm primary" data-act="drvApply">Index the ticked volumes</button><button class="sm" data-act="drvRefresh">Look again</button><button class="sm" data-act="drvDetails" title="For a bug report when a volume is missing or looks wrong: mount points, device names and sizes. No file names.">Copy details</button>
       <span class="small muted">${st.checked ? `Checked ${fmtDateTime(st.checked)}` : ""}</span></div>
-    ${sys.length ? `<details class="small" style="margin:-6px 0 14px" ${showSys ? "open" : ""}><summary>Advanced: ${sys.length} system volume${sys.length === 1 ? "" : "s"} not shown</summary>
+    ${sys.length ? `<details class="small" style="margin:-6px 0 14px" ${showSys ? "open" : ""}><summary>Advanced: ${sys.length} system volume${sys.length === 1 ? "" : "s"} ${showSys ? "shown in the list" : "not shown"}</summary>
       <p class="warn-note" style="margin:8px 0">These hold the NAS's own system, not your files: ${sys.slice(0, 6).map(v => `<code>${esc(v.path)}</code>`).join(", ")}${sys.length > 6 ? "…" : ""}. Indexing one fills search with thousands of system files, and moving, renaming or deleting them from OneNAS can stop the NAS from starting. Leave them alone unless you know you need one.</p>
       <button class="sm" data-act="drvSys">${showSys ? "Hide them again" : "Show them in the list anyway"}</button></details>` : ""}
     ${exclField}
