@@ -42,7 +42,10 @@ def configured():
 
 
 def _obscure(s):
-    r = subprocess.run(["rclone", "obscure", "-"], input=s, capture_output=True, text=True, timeout=30)
+    try:
+        r = subprocess.run(["rclone", "obscure", "-"], input=s, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:            # it asks nobody anything: that's the NAS itself
+        raise Slow("The NAS is too busy to begin with it. Try again in a few minutes") from None
     if r.returncode:
         raise RuntimeError("rclone obscure failed")
     return r.stdout.strip()
@@ -77,7 +80,7 @@ def _env():
 
 
 class Slow(Exception):
-    """The storage took longer than it was given. On purpose no RuntimeError, which is what the storage said:
+    """The storage (or the NAS itself) took longer than it was given. On purpose no RuntimeError, which is what the storage said:
     where that may be passed over (an old copy it won't delete), not hearing from it mustn't be."""
 
 

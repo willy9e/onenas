@@ -65,6 +65,20 @@ def test_a_storage_that_doesnt_answer_is_said_to_be_silent(cl, monkeypatch):
     assert said == ["It took longer than 6 hours, so OneNAS stopped it", "It took longer than 24 hours, so OneNAS stopped it"]
 
 
+def test_a_nas_too_busy_to_begin_says_so(cl, monkeypatch):
+    """Before the storage is asked, rclone writes the passwords its own way, with a time limit of its own: that one still came out
+    as "Internal Server Error"."""
+    from onenas import offsite
+
+    def busy(cmd, **kw):
+        assert cmd[:2] == ["rclone", "obscure"]
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw["timeout"])
+    monkeypatch.setattr(offsite, "subprocess", SimpleNamespace(run=busy, TimeoutExpired=subprocess.TimeoutExpired))
+    for r in (cl.post("/api/offsite/test"), cl.get("/api/offsite/files/versions")):
+        assert r.status_code == 400 and r.json()["detail"] == "The NAS is too busy to begin with it. Try again in a few minutes"
+    assert "The NAS is too busy" in cl.post("/api/selfcheck/offsite").json()["said"]
+
+
 # ---------------------------------------------------------------- on hold
 def test_a_copy_on_hold_has_the_shape_the_apps_are_told(cl):
     """conftest compares every reply with schemas.py: "held" was a word the declared shape didn't have."""
