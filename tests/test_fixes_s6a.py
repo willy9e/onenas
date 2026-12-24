@@ -519,6 +519,37 @@ def test_the_parts_of_an_export_share_their_dates_whatever_their_shape(imp):
         f"{i}/{now}/IMG_0006.PNG"])                                # two of that name, with two dates: neither is taken for it
 
 
+def test_parts_with_two_numbers_in_their_name_are_one_export(imp):
+    """Google's newer names have a number before the part's, "…Z-2-001.zip". Only the last one was taken
+    off, so the first of one number and the first of the next were two exports, and didn't share their dates."""
+    c, year = imp, "Takeout/Google Photos/Photos from 2019"
+    st = _run(c, [_pack("takeout-20261001T081500Z-1-001.zip", {f"{year}/IMG_0001.PNG": _jpeg()}),
+                  _pack("takeout-20261001T081500Z-2-001.zip", {f"{year}/{_record_name('IMG_0001.PNG')}": _record(datetime(2019, 7, 4, 12))}),
+                  _pack("takeout-20261002T081500Z-1-001.zip", {f"{year}/IMG_0001.PNG": _jpeg((1, 2, 3))})])          # another export, asked for the day after
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree(["Photos"]) == ["Photos/Imported/Google/2019/07/IMG_0001.PNG", f"Photos/Imported/Google/{datetime.now():%Y/%m}/IMG_0001.PNG"]
+
+
+def test_two_iphone_photos_of_one_name_each_go_by_their_own_date(imp):
+    """A folder with several unpacked parts of an iCloud export has the lists of all of them, and those
+    have only the photos' names, which come round again on an iPhone. The last list's date was taken for
+    every photo of that name, before the date in the photo itself."""
+    c, i = imp, "Photos/Imported/iCloud"
+    row = lambda name, when: f'{name},abc,no,no,no,"{when} 9:15 AM GMT",1,\n'
+    for part, taken, listed in (("1", "2016:03:04 09:15:00", "Friday March 4,2016"), ("2", "2021:08:09 09:15:00", "Monday August 9,2021")):
+        folder = os.path.join(NAS, "S6a", "all", f"iCloud Photos Part {part} of 2", "Photos")
+        os.makedirs(folder)
+        for name, body in {"IMG_0001.JPG": _jpeg(exif=_exif(taken)), "IMG_0001.MOV": b"the clip of " + part.encode(), f"IMG_000{part}2.PNG": _jpeg() + part.encode(),
+                           "Photo Details.csv": ("imgName,fileChecksum,favorite,hidden,deleted,originalCreationDate,viewCount,importDate\n" + row("IMG_0001.JPG", listed)
+                                                 + row(f"IMG_000{part}2.PNG", "Friday July 5,2019") * 2).encode()}.items():
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(body)
+    st = _run(c, ["S6a/all"])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree([i]) == [f"{i}/2016/03/IMG_0001.JPG", f"{i}/2016/03/IMG_0001.MOV", f"{i}/2019/07/IMG_00012.PNG", f"{i}/2019/07/IMG_00022.PNG",      # one listed twice, with one date
+                          f"{i}/2021/08/IMG_0001.JPG", f"{i}/2021/08/IMG_0001.MOV"]
+
+
 def test_every_unpacked_part_is_offered_and_every_failure_counted(imp):
     """What wasn't imported has to be said, in two more places. Of the parts of an export that had been
     unpacked only 20 were on the page, any 20; and with more than 50 files that failed, the page said 50 had."""

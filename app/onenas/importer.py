@@ -42,7 +42,7 @@ MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".t
 SKIP = re.compile(r"(^|/)(archive_browser\.html|print-subscriptions\.json|shared_album_comments\.json|user-generated-memory-titles\.json|"
                   r"metadata(\(\d+\))?\.json|\.DS_Store|Thumbs\.db)$|\.json$", re.I)
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
-PARTS = (re.compile(r"^(.+)-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…-001.zip, or the folder it was unpacked into
+PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
          re.compile(r"^(.*icloud[^/]* )\d+( [^/\d]+ \d+\.zip)$", re.I))                   # iCloud Photos Part 1 of 3.zip
 RECORD = re.compile(r"^(.+?)(\(\d+\))?\.json$", re.I)
 STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")      # a Live Photo's two halves (routes/common.py pairs them)
@@ -208,7 +208,8 @@ def _photo_date(by_name: dict[str, float], path: str) -> float | None:
 def _export(src: str) -> str | None:
     """Which export an archive is a part of. A big Takeout comes as takeout-…-001.zip, -002.zip and so on
     (some may be unpacked already), iCloud's as … Part 1 of 3.zip: its path without the part's number.
-    None for one that isn't a part."""
+    Google's newer names have a number before the part's, "…Z-2-001.zip": what makes them one export is the
+    moment before it, when it was made. None for one that isn't a part."""
     m = next((m for p in PARTS if (m := p.match(src))), None)
     return "".join(m.groups()) if m else None
 
@@ -217,8 +218,10 @@ ICLOUD_FORMATS = ("%A %B %d,%Y %I:%M %p %Z", "%A %B %d,%Y %I:%M %p", "%B %d,%Y %
 
 
 def icloud_dates(entries: list[Entry]) -> dict[str, float]:
-    """photo name → when it was taken, from iCloud's "Photo Details.csv" files."""
-    out = {}
+    """photo name → when it was taken, from iCloud's "Photo Details.csv" files. They have only the names, and
+    in a folder with several parts of an export there can be two photos of one name, each with its own date:
+    that name gets neither (0.0), and the date in the photo decides."""
+    out: dict[str, float] = {}
     for e in entries:
         if not e.path.lower().endswith(".csv") or "photo details" not in e.path.lower():
             continue
@@ -229,10 +232,12 @@ def icloud_dates(entries: list[Entry]) -> dict[str, float]:
                     name, when = r.get("imgName") or "", (r.get("originalCreationDate") or "").strip()
                     for fmt in ICLOUD_FORMATS:
                         try:
-                            out[name] = datetime.strptime(when, fmt).replace(tzinfo=timezone.utc).timestamp()
-                            break
+                            at = datetime.strptime(when, fmt).replace(tzinfo=timezone.utc).timestamp()
                         except ValueError:
                             continue
+                        if out.setdefault(name, at) != at:
+                            out[name] = 0.0
+                        break
         except Exception:
             continue
     return out
