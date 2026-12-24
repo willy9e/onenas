@@ -133,12 +133,14 @@ def resolve_folder(body: dict = Body(...)):
     moved, failed = [], []
     with conn() as c:
         # each file that would go, with its copies in the folder that stays: it goes while one of them is there
-        # (a picture the account hides isn't its to set aside, or to be told the name of). Not the empty files,
-        # which the lists leave out too: they all have the one checksum, whatever they're called and are for.
+        # (a picture the account hides isn't its to set aside, or to be told the name of; nor does it count as the
+        # copy of one the account is shown, as it doesn't in the lists). Not the empty files, which the lists leave
+        # out too: they all have the one checksum, whatever they're called and are for.
+        hide = _hide("r.") + _hide("k.")
         stays: dict[int, list] = {}
         for r in c.execute(f"""SELECT r.id, k.path, k.size, k.mtime FROM items r
                                JOIN items k ON k.hash = r.hash AND k.size > 0 AND {PARENT.replace('path', 'k.path')} = %s
-                               WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL AND r.size > 0{_hide('r.')}
+                               WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL AND r.size > 0{hide}
                                ORDER BY r.id""", (keep, rem)):
             stays.setdefault(r["id"], []).append(r)
         for rid, copies in stays.items():

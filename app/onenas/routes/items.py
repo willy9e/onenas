@@ -23,7 +23,7 @@ def item(item_id: int):
         if row["hash"]:
             sc, sp = accounts.scope_sql()
             row["copies"] = c.execute(
-                f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc} LIMIT 10",
+                f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc}{sensitive.sql()} LIMIT 10",
                 (row["hash"], item_id, *sp)).fetchall()
         row["conversion"] = c.execute(
             "SELECT id, original, at FROM conversions WHERE item_id=%s AND restored_at IS NULL ORDER BY id DESC LIMIT 1",

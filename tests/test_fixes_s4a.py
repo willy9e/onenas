@@ -542,6 +542,26 @@ def test_an_account_that_hides_sensitive_pictures_isnt_told_of_them(cl, monkeypa
         memo.forget()
 
 
+def test_a_hidden_picture_isnt_the_copy_of_one_the_account_is_shown(cl):
+    from onenas import db
+    for folder in ("S4a/Pics", "S4a/Pics copy"):
+        _real_file(f"{folder}/beach.jpg", b"\xff\xd8 the beach, twice")
+    marked = _real_file("S4a/Pics/party.jpg", b"\xff\xd8 the party, twice")             # marked by hand, and only this one
+    party = _real_file("S4a/Pics copy/party.jpg", b"\xff\xd8 the party, twice")
+    with db.connect() as c:
+        c.execute("UPDATE items SET sensitive = true WHERE id = %s", (marked,))
+    _, kid = _hiding(cl, "Kid")
+    # the page of the one it's shown doesn't give the other's name and folder away
+    copies = lambda who: [i["path"] for i in who.get(f"/api/items/{party}").json()["copies"]]
+    assert copies(kid) == [] and copies(cl) == ["S4a/Pics/party.jpg"]
+    # it's told the folders have one file in common: that one goes. The party is nowhere else that it can see, so it stays
+    pairs = lambda who: [(p["a"], p["b"], p["files"]) for p in who.get("/api/duplicates/folders").json()["pairs"]]
+    assert pairs(kid) == [("S4a/Pics", "S4a/Pics copy", 1)] and pairs(cl) == [("S4a/Pics", "S4a/Pics copy", 2)]
+    aside = lambda who: who.post("/api/duplicates/folders/resolve", json={"keep": "S4a/Pics", "remove": "S4a/Pics copy"}).json()
+    assert aside(kid) == {"moved": ["_to_delete/S4a/Pics copy/beach.jpg"], "failed": []}
+    assert aside(cl) == {"moved": ["_to_delete/S4a/Pics copy/party.jpg"], "failed": []}          # the owner is shown both
+
+
 def test_similar_photos_and_album_covers_say_which_are_marked(cl):
     from onenas import db
     grp = _burst("S4a/Trip")
