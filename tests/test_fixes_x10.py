@@ -187,3 +187,30 @@ def test_starting_another_file_keeps_the_place_in_the_one_playing():
     loaded = _between(js, 'addEventListener("loadedmetadata"', "\n    });")
     ask = loaded.index("/api/music/position/")
     assert loaded.rfind("p.long = false;", 0, ask) > loaded.index("p.long = p.book || ") and ".finally(() => { p.long = true; })" in loaded[ask:]
+
+
+# ---------------------------------------------------------------- Ask: the conversation this browser keeps
+def test_ask_keeps_a_changes_card_as_it_is_now():
+    """The conversation was kept only when an answer had come: after a reload a change's card was gone, or back to "not done
+    yet" though it had been applied, and a tag or category can be undone only from its card. A cancelled one came back."""
+    js = _page("ask.ts")
+    act = lambda name: re.search(rf"^  {name}: .*?(?=^  \w+: |^\}} satisfies)", js, re.S | re.M)[0]
+    ask = _between(js, "export async function sendAsk(", "\n}\n")
+    assert "keepChat();" in ask[ask.index("action: p.action"):ask.index("return;")]      # the card as it's shown
+    assert act("askApply").index("m.applied = await") < act("askApply").index("keepChat();")
+    assert act("askCancel").index("S.chat.splice(") < act("askCancel").index("keepChat();")
+    assert "keepChat();" in act("askUndo")[act("askUndo").index("finally {"):]
+    # and wherever the conversation is emptied, or it would be back after the next reload
+    for line in js[js.index("export async function viewAsk("):].splitlines():
+        assert line.count("S.chat = [];") == line.count("S.chat = []; keepChat();"), line
+
+
+def test_a_conversation_about_one_folder_is_there_after_a_reload_too():
+    """With "Only in <folder>" the folder is in the address. A page that has just loaded took it for another folder than the
+    one before, and emptied the conversation it had read back."""
+    js = _page("ask.ts")
+    ask = _between(js, "export async function sendAsk(", "\n}\n")
+    assert '{ role: "user", content: text, folder: S.askFolder || undefined }' in ask and ask.count("S.chat.push(asked);") == 2
+    read = next(line for line in js.splitlines() if "S.chat = JSON.parse(" in line)
+    assert read.index("S.chat = JSON.parse(") < read.index("S.askFolder = S.chat.find(m => m.folder)?.folder;") < read.index("catch")
+    assert "params.folder !== S.askFolder" in _between(js, "export async function viewAsk(", "\n}\n")

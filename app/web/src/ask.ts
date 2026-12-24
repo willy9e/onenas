@@ -9,8 +9,9 @@ import { pref } from "./prefs";
 import { forgotten, toSignIn } from "./signed-out";
 
 S.chat = [];
-// Ask's options: keep the conversation in this browser between visits
-try { if (pref("ask.keep")) S.chat = JSON.parse(sessionStorage.getItem("onenas.chat") || "[]") as ChatMsg[]; } catch { S.chat = []; }
+// Ask's options: keep the conversation in this browser between visits. The folder it was about comes back with it: the
+// address says one too ("Only in <folder>"), and any other than this one starts a new conversation (viewAsk)
+try { if (pref("ask.keep")) { S.chat = JSON.parse(sessionStorage.getItem("onenas.chat") || "[]") as ChatMsg[]; S.askFolder = S.chat.find(m => m.folder)?.folder; } } catch { S.chat = []; }
 const keepChat = () => { if (forgotten) return; try { if (pref("ask.keep")) sessionStorage.setItem("onenas.chat", JSON.stringify(S.chat.filter(m => !m.pending).slice(-40))); else sessionStorage.removeItem("onenas.chat"); } catch { /* full or blocked */ } };
 
 export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Move all 2024 Duke bills into Bills/Duke"];
@@ -24,7 +25,7 @@ export async function viewAsk(params: Params = {}) {
   if (params.folder === undefined && S.askFolder === undefined && pref("ask.scope")) S.askFolder = pref("ask.scope");
   if (!pref("ask.keep") && params.folder === undefined && !S.asking) S.chat = S.chat.length && S.askVisited ? [] : S.chat;
   S.askVisited = true;
-  if (params.folder !== undefined && params.folder !== S.askFolder) { S.askFolder = params.folder || ""; S.chat = []; }
+  if (params.folder !== undefined && params.folder !== S.askFolder) { S.askFolder = params.folder || ""; S.chat = []; keepChat(); }
   const f0 = S.askFolder || "";
   view().innerHTML = `<div class="chat"><div class="askscope">${f0 ? `<span class="chip">${icon("folder")} Only in <b>${esc(f0)}</b> <a href="javascript:void 0" data-act="askAll" aria-label="Ask about everything">✕</a></span>`
       : `<a href="javascript:void 0" class="small muted" data-act="askPick">${icon("folder")} Ask about one folder…</a>`}</div><div id="chatlog" class="chatlog"></div>
@@ -103,16 +104,17 @@ const srcsHTML = (m: ChatMsg) => {
 };
 
 export async function sendAsk(text: string) {
+  const asked: ChatMsg = { role: "user", content: text, folder: S.askFolder || undefined };
   // "move all 2024 Duke bills into Bills/Duke": a change to files, shown first (ask_actions.py)
   if (["owner", "editor"].includes(meRole()) && pref("ask.changes") !== "off") {
     const p = await api<AskPlan>("/api/ask/plan", { method: "POST", body: { text, folder: S.askFolder || undefined } }).catch((e: unknown) => ({ action: null, error: errText(e) }));
     if (p.action || "error" in p) {             // an error here means it was a change OneNAS can't make as asked
-      S.chat.push({ role: "user", content: text });
+      S.chat.push(asked);
       S.chat.push(p.action ? { role: "assistant", content: "", action: p.action, request: text } : { role: "assistant", content: "", error: String((p as { error: string }).error) });
-      renderChat(); return;
+      keepChat(); renderChat(); return;
     }
   }
-  S.chat.push({ role: "user", content: text });
+  S.chat.push(asked);
   const a: ChatMsg = { role: "assistant", content: "", sources: [], pending: true };
   const history = S.chat.filter(m => !m.error).map(({ role, content }) => ({ role, content }));
   S.chat.push(a); S.asking = true; renderChat();
@@ -143,9 +145,9 @@ export const actions = {
   askApply: el => guard(async () => {
     const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.action) return;
     el.disabled = true; el.textContent = "Working…";
-    m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined } }); renderChat();
+    m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined } }); keepChat(); renderChat();
   }),
-  askCancel: el => { const i = Number(el.dataset.i); S.chat.splice(i - 1, 2); renderChat(); },
+  askCancel: el => { const i = Number(el.dataset.i); S.chat.splice(i - 1, 2); keepChat(); renderChat(); },
   askUndo: el => guard(async () => {
     const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.applied?.action_id) return;
     el.disabled = true;                         // a second click would find the files back already and call them stuck
@@ -157,10 +159,10 @@ export const actions = {
       // a tag or category somebody changed by hand since isn't taken back, and isn't counted
       const kept = m.action?.kind === "move" ? 0 : m.applied.done - r.undone;
       toast(`Put back ${r.undone} file${r.undone === 1 ? "" : "s"}` + (kept > 0 ? `. ${kept === 1 ? "One was" : `${kept.toLocaleString()} were`} changed since and stay${kept === 1 ? "s" : ""} as ${kept === 1 ? "it is" : "they are"}.` : ""), kept > 0 ? 6000 : undefined);
-    } finally { renderChat(); }
+    } finally { keepChat(); renderChat(); }
   }),
   askClear: () => { S.chat = []; keepChat(); renderChat(); },
-  askAll: () => { S.askFolder = ""; S.chat = []; go("ask"); },
+  askAll: () => { S.askFolder = ""; S.chat = []; keepChat(); go("ask"); },
   askPick: () => guard(async () => { const f = await pickFolder("Ask about which folder?"); if (f === null) return; go("ask", { folder: f }); }),
   askHere: el => go("ask", { folder: el.dataset.path }),
 } satisfies Actions;
