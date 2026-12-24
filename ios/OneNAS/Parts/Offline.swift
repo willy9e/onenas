@@ -50,7 +50,13 @@ final class Offline {
     func keep(_ item: Item, from client: OneNASClient) async throws {
         fetching.insert(item.id)
         defer { fetching.remove(item.id) }
+        let mine = shelf
         let tmp = try await client.download(client.fileURL(item.id), expecting: item.size)
+        // The app has gone to another NAS meanwhile: this file isn't one of its
+        guard shelf == mine else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw CancellationError()
+        }
         let dest = place(item)
         try? FileManager.default.removeItem(at: dest.deletingLastPathComponent())
         try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -67,7 +73,10 @@ final class Offline {
     }
 
     /// Fetches again what changed on the NAS, and forgets what was deleted there.
-    func refresh(from client: OneNASClient) async {
+    func refresh(for session: Session) async {
+        // A NAS that went quiet is asked for a few seconds whether it's there, not for half a minute
+        guard !items.isEmpty, await session.isBack(), let client = session.client else { return }
+        let mine = shelf
         for kept in items {
             do {
                 let now = try await client.item(kept.id)
@@ -75,8 +84,11 @@ final class Offline {
                     try await keep(now, from: client)
                 }
             } catch APIError.notFound {
+                // Not a file of another NAS's that has the same number, if the app has gone to one since
+                guard shelf == mine else { return }
                 remove(kept)
             } catch {
+                if case APIError.unreachable = error, session.client === client { session.wentQuiet() }
                 return      // no connection: leave everything as it is
             }
         }
@@ -125,6 +137,6 @@ struct OfflineView: View {
             }
         }
         .navigationTitle("On this iPhone")
-        .refreshable { if let c = session.client { await offline.refresh(from: c) } }
+        .refreshable { await offline.refresh(for: session) }
     }
 }

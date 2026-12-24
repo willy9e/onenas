@@ -764,9 +764,12 @@ private struct PictureBox: Layout {
     }
 }
 
-/// Files fetched to look at. They live in the caches folder, which iOS may empty when space is short.
+/// Files fetched to look at. They live in the caches folder, which iOS may empty when space is short,
+/// and go when the session they were opened in ends.
 actor Opened {
     static let shared = Opened()
+    /// Goes up as they're forgotten: a file that was still on its way then isn't kept.
+    private var round = 0
 
     private var folder: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Opened", isDirectory: true)
@@ -778,11 +781,23 @@ actor Opened {
         let dir = folder.appendingPathComponent("\(client.base.host ?? "nas")-\(item.id)-\(stamp)-\(item.size ?? 0)", isDirectory: true)
         let dest = dir.appendingPathComponent(item.name.replacingOccurrences(of: "/", with: "_"))
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
+        let mine = round
         let tmp = try await client.download(client.fileURL(item.id), expecting: item.size, progress: progress)
+        guard mine == round else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw CancellationError()
+        }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
         return dest
+    }
+
+    /// Whoever signs in next on this iPhone may be somebody else. What was kept on purpose
+    /// (`Offline`) isn't here, and stays.
+    func clear() {
+        round += 1
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 
@@ -808,7 +823,7 @@ struct AlbumChooser: View {
 
     var body: some View {
         NavigationStack {
-            LoadedView(state: albums, retry: load) { albums in
+            LoadedView(state: albums, retry: load, onItsOwn: true) { albums in
                 // A smart album fills itself from a search: nothing is added to it by hand. Nor to an
                 // album someone else shared, unless they let the people it's shared with add
                 let byHand = albums.filter(\.takesFiles)

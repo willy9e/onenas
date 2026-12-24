@@ -515,6 +515,7 @@ struct SearchView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .whenBack { stalled = false }
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity)

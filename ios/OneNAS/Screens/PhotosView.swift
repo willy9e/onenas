@@ -365,11 +365,12 @@ struct PhotosView: View {
             ContentUnavailableView {
                 Label("Couldn't load photos", systemImage: "wifi.exclamationmark")
             } description: {
-                Text(problem)
+                Text(session.away ? "Your OneNAS isn't answering. This loads by itself when it's back." : problem)
             } actions: {
-                Button("Try again") { Task { await retry() } }
+                Button("Try again") { retry() }
             }
             .frame(maxWidth: .infinity)
+            .whenBack(retry)
         } else if next != nil {
             ProgressView().frame(maxWidth: .infinity).padding(30)
         } else if shots.isEmpty {
@@ -480,11 +481,20 @@ struct PhotosView: View {
     /// The next page of the timeline. Asked for when the end of what's loaded nears the screen, and
     /// by the viewer when it's swiped near the last picture there is so far.
     private func more() async {
-        let mine = round, feed = feed
-        guard inFlight != mine, let page = next, let c = session.client else { return }
-        guard feed.nas || feed.immich else { return next = nil }
+        let mine = round
+        guard inFlight != mine, next != nil else { return }
         inFlight = mine
         defer { if inFlight == mine { inFlight = nil } }
+        // After the NAS went quiet the page doesn't sit out a whole request to learn that it still
+        // is: it asks first, for a few seconds, as every other screen does
+        guard await session.isBack() else {
+            if mine == round { problem = "Your OneNAS isn't answering." }
+            return
+        }
+        // Read now and not before: with the NAS can come what this account's options are
+        let feed = feed
+        guard mine == round, let page = next, let c = session.client else { return }
+        guard feed.nas || feed.immich else { return next = nil }
         do {
             let new: [Shot], after: Int?
             if feed.nas {
@@ -505,9 +515,10 @@ struct PhotosView: View {
             next = after.flatMap { $0 > page ? $0 : nil }
             problem = nil
         } catch APIError.notSignedIn {
-            session.ended()
+            if session.client === c { session.ended() }     // not for a session that has been replaced since
         } catch is CancellationError {
         } catch {
+            if case APIError.unreachable = error, session.client === c { session.wentQuiet() }
             // The page is still the one to ask for: "Try again" goes on from here, not from the top
             guard mine == round else { return }
             problem = error.localizedDescription
@@ -554,12 +565,8 @@ struct PhotosView: View {
         if found != nil { await Task { await search() }.value }
     }
 
-    /// After a page couldn't be had: asks for that same page again. If the NAS never got to say
-    /// what this account's options are (it wasn't answering when the app opened), for those too.
-    private func retry() async {
-        problem = nil
-        if session.config == nil { await session.refreshConfig() }
-    }
+    /// After a page couldn't be had: asks for that same page again.
+    private func retry() { problem = nil }
 
     private func search() async {
         let asked = text.trimmingCharacters(in: .whitespaces)

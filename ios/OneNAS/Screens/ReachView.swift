@@ -100,6 +100,8 @@ struct AddressEditor: View {
     @State private var address = ""
     @State private var checking = false
     @State private var problem: String?
+    /// The address is one where the sign-in could be read on the way: asks before it's sent there.
+    @State private var exposed = false
     @State private var work: Task<Void, Never>?
     @FocusState private var typing: Bool
 
@@ -108,7 +110,7 @@ struct AddressEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     DoorField(label: "Your OneNAS's address",
-                              hint: "If it's the same OneNAS at a new address you stay signed in. A different OneNAS asks for its password. Files kept on this iPhone come along.",
+                              hint: "If it's the same OneNAS at a new address, you stay signed in and the files kept on this iPhone come along. A different OneNAS asks for its password.",
                               focused: typing, focus: { typing = true }) {
                         TextField("192.168.1.10:8484", text: $address)
                             .keyboardType(.URL)
@@ -147,19 +149,30 @@ struct AddressEditor: View {
                 }
             }
         }
+        // While it's looking only Cancel leaves, which calls the looking off. Swiped away, it would
+        // go on, and move the app to the new address after the person had thought better of it.
+        .interactiveDismissDisabled(checking)
+        .alert("Use this address?", isPresented: $exposed) {
+            Button("Use it anyway") { save(inTheClear: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It isn't on your home network and doesn't use https, so your sign-in could be read on the way. Tailscale or https keeps it private.")
+        }
         .onAppear { if address.isEmpty { address = session.shortAddress } }
     }
 
-    private func save() {
+    private func save(inTheClear: Bool = false) {
         guard !checking else { return }
         problem = nil
         checking = true
         work = Task {
             defer { checking = false }
             do {
-                try await session.changeAddress(to: address)
+                try await session.changeAddress(to: address, inTheClear: inTheClear)
                 dismiss()
             } catch is CancellationError {
+            } catch is Session.InTheClear {
+                exposed = !Task.isCancelled
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }

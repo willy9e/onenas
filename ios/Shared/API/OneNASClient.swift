@@ -61,15 +61,12 @@ final class OneNASClient: Sendable {
 
     // ---------------------------------------------------------------- signing in
 
+    /// Whether there's a OneNAS at this address. Asked without the session: the address may be
+    /// mistyped, or on another network somebody else's, and neither gets to see it.
     func health() async throws -> Health {
-        do {
-            return try await get("/api/health")
-        } catch let e as APIError {
-            switch e {
-            case .unreachable: throw e
-            default: throw APIError.notOneNAS
-            }
-        }
+        let (data, http) = try await send(URLRequest(url: url("/api/health")))
+        guard http.statusCode == 200 else { throw APIError.notOneNAS }
+        return try Self.decode(data)
     }
 
     func authState() async throws -> AuthState { try await get("/api/auth/state") }
@@ -167,7 +164,12 @@ final class OneNASClient: Sendable {
         do {
             let (bytes, reply) = try await session.bytes(for: authorized(url))
             guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
-            try Self.check(http, Data())
+            if !(200..<300).contains(http.statusCode) {
+                // Not the file but why there isn't one, in a few words
+                var why = Data()
+                for try await byte in bytes.prefix(1 << 12) { why.append(byte) }
+                try Self.check(http, why)
+            }
             let total = size ?? (http.expectedContentLength > 0 ? http.expectedContentLength : nil)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             FileManager.default.createFile(atPath: tmp.path, contents: nil)
@@ -432,6 +434,7 @@ final class OneNASClient: Sendable {
     private struct Refusal: Decodable {
         var detail: String?
         var needsCode: Bool?
+        var needsPassword: Bool?
 
         init() {}
 
@@ -439,15 +442,26 @@ final class OneNASClient: Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             detail = try? c.decode(String.self, forKey: .detail)       // FastAPI's own refusals send a list here
             needsCode = try? c.decode(Bool.self, forKey: .needsCode)
+            needsPassword = try? c.decode(Bool.self, forKey: .needsPassword)
         }
 
-        enum CodingKeys: String, CodingKey { case detail, needsCode }
+        enum CodingKeys: String, CodingKey { case detail, needsCode, needsPassword }
     }
 
     static func check(_ http: HTTPURLResponse, _ data: Data) throws {
         guard !(200..<300).contains(http.statusCode) else { return }
-        let detail = (try? decoder.decode(Refusal.self, from: data))?.detail
+        let said = (try? decoder.decode(Refusal.self, from: data)) ?? Refusal()
+        let detail = said.detail
         switch http.statusCode {
+        // OneNAS always says why. These two without a word are from something else at its address:
+        // another device on somebody else's network, or a proxy in front of the NAS. A sign-in isn't
+        // to be thrown away for that, nor a kept file.
+        case 401 where detail == nil, 404 where detail == nil:
+            throw APIError.unreachable("Something else answered at your OneNAS's address.")
+        // It has no password to know anyone by: it's starting, and can't read its settings yet (or
+        // it's brand new). That doesn't end a sign-in either.
+        case 401 where said.needsPassword == true:
+            throw APIError.unreachable("Your OneNAS isn't ready yet. Try again in a moment.")
         case 401: throw APIError.notSignedIn
         case 403: throw APIError.notAllowed(detail ?? "Your account can't do that.")
         case 404: throw APIError.notFound(detail ?? "That isn't there any more.")

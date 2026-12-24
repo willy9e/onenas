@@ -41,6 +41,9 @@ struct SharedStore: Sendable {
         var key: String
         var keyID: Int
         var folder: String
+        /// The account the key was made for (`Session.account`): the NAS files what's sent with it
+        /// as that account's. Nil for a key from before this was noted.
+        var whose: String?
     }
 
     var sending: Sending? {
@@ -48,7 +51,7 @@ struct SharedStore: Sendable {
             let d = defaults
             guard let text = d.string(forKey: "send.address"), let url = URL(string: text),
                   let key = keychain.get("send.key"), let folder = d.string(forKey: "send.folder") else { return nil }
-            return Sending(address: url, key: key, keyID: d.integer(forKey: "send.id"), folder: folder)
+            return Sending(address: url, key: key, keyID: d.integer(forKey: "send.id"), folder: folder, whose: d.string(forKey: "send.whose"))
         }
         nonmutating set {
             let d = defaults
@@ -57,8 +60,9 @@ struct SharedStore: Sendable {
                 d.set(v.address.absoluteString, forKey: "send.address")
                 d.set(v.keyID, forKey: "send.id")
                 d.set(v.folder, forKey: "send.folder")
+                d.set(v.whose, forKey: "send.whose")
             } else {
-                for k in ["send.address", "send.id", "send.folder"] { d.removeObject(forKey: k) }
+                for k in ["send.address", "send.id", "send.folder", "send.whose"] { d.removeObject(forKey: k) }
             }
         }
     }

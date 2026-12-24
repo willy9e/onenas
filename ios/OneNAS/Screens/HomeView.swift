@@ -309,12 +309,14 @@ struct HomeView: View {
     /// its empty state. Only the newest files have to come back, which every account may ask for:
     /// without them the NAS isn't answering at all. What this account isn't given isn't asked for.
     private func load() async {
-        let immich = session.config?.immich == true
-        let me = me
         let days = dueDays
         // A card that's switched off isn't asked for
         let hidden = prefs.hidden
         await session.load($home) { c in
+            // Read in here: when the app was opened without the NAS, who this is comes in as the
+            // NAS is found again, which `load` waits for first
+            let immich = session.config?.immich == true
+            let me = me
             async let recent = c.recent(limit: 30)
             async let due = Self.unless(!Page.due.isOpen(to: me)) { try await c.deadlines(days: days, past: 0) }
             async let groups = Self.unless(!Page.review.isOpen(to: me)) { try await c.suggestionGroups() }
@@ -330,7 +332,8 @@ struct HomeView: View {
             try Task.checkCancellation()
             return home
         }
-        if let c = session.client { await Offline.shared.refresh(from: c) }
+        // Not after a load that found nobody there: that would only be asked again
+        if !session.away { await Offline.shared.refresh(for: session) }
     }
 
     /// What a request brought back, or nothing when it failed or wasn't made.

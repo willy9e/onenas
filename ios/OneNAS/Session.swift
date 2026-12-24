@@ -21,9 +21,7 @@ final class Session {
             Formats.shared.follow(config)
             // The searches kept on this iPhone are one account's: another that signs in here
             // (the session ran out, or was ended from the web) doesn't find them
-            if let me = config?.me, let base = client?.base {
-                RecentSearches.belong(to: "\(nasID(for: base)) \(me.owner ? "owner" : "account " + me.name)")
-            }
+            if let account { RecentSearches.belong(to: account) }
         }
     }
     private(set) var auth: AuthState?
@@ -33,6 +31,9 @@ final class Session {
     /// it's there at all and gives that a few seconds: a request waits half a minute on a NAS that
     /// says nothing, and one screen after another doing that is an app that feels stuck.
     private(set) var away = false
+    /// Every asking for `config` has a number, so an answer that comes late doesn't replace a newer one.
+    @ObservationIgnored private var asked = 0
+    @ObservationIgnored private var answered = 0
 
     private let keychain = Keychain()
     private let defaults = UserDefaults.standard
@@ -43,6 +44,13 @@ final class Session {
     /// Whether this account may add, rename, move and trash, as the web app's canManage: the owner and
     /// editors who aren't kept to a folder. Until the NAS has said who this is, assume so.
     var canEdit: Bool { config?.me.canEdit ?? true }
+
+    /// Who is signed in and on which NAS, once the NAS has said. What this iPhone keeps for one
+    /// account (its searches, the share sheet's key) is marked with it.
+    private var account: String? {
+        guard let me = config?.me, let base = client?.base else { return nil }
+        return "\(nasID(for: base)) \(me.owner ? "owner" : "account " + me.name)"
+    }
 
     var address: String { client?.base.absoluteString ?? defaults.string(forKey: Self.addressKey) ?? "" }
     var host: String { client?.base.host ?? "" }
@@ -69,8 +77,7 @@ final class Session {
         // that doesn't can offer them by name
         if c.token != nil { Offline.shared.use(shelf: nasID(for: url), oldName: url.host ?? "") }
         guard c.token != nil else {
-            phase = .signIn
-            auth = try? await c.authState()
+            phase = .signIn         // that screen asks the NAS what it wants at its door
             return
         }
         await check()
@@ -79,14 +86,23 @@ final class Session {
     /// Asks the NAS whether the saved sign-in still stands. Gives up after a few seconds, so the
     /// app never sits waiting on a NAS that isn't there.
     func check() async {
-        guard let c = client, c.token != nil else { return }
+        guard let c = client, c.token != nil, phase == .starting || phase == .unreachable else { return }
         phase = .starting
         let answer: Result<ServerConfig, Error>
-        do { answer = .success(try await Self.within(8) { try await c.config() }) } catch { answer = .failure(error) }
+        do {
+            answer = .success(try await Self.within(8) {
+                // First whether it's a OneNAS that answers, which is asked without the sign-in: on
+                // another network the same address can be somebody else's
+                _ = try await c.health()
+                return try await c.config()
+            })
+        } catch { answer = .failure(error) }
         // Meanwhile the person may have signed out or changed the address.
-        guard phase == .starting, client === c else { return }
+        guard client === c else { return }
         switch answer {
         case .success(let got):
+            // Whoever didn't wait and opened the app anyway is in it already. Who that is, and what
+            // they may do there, is what this says.
             config = got
             away = false
             phase = .signedIn
@@ -96,6 +112,7 @@ final class Session {
             away = false
             ended("You were signed out. Sign in again.")
         case .failure:
+            guard phase == .starting else { return }
             away = true
             phase = .unreachable
         }
@@ -104,13 +121,44 @@ final class Session {
     /// A request got no answer from the NAS.
     func wentQuiet() { away = true }
 
-    /// Whether a NAS that wasn't answering is there again, asked quietly and briefly. True at once
-    /// when nothing has gone unanswered.
+    /// Whether the NAS can be asked for something. True at once, unless it wasn't answering, or the
+    /// app was opened without it and doesn't know yet who is using it: which pages there are and what
+    /// may be changed go by that. Then it's looked for first, quietly and briefly.
     func isBack() async -> Bool {
-        guard away else { return true }
-        guard let c = client, (try? await Self.within(4) { try await c.health() }) != nil, client === c else { return false }
-        away = false
-        return true
+        guard away || (phase == .signedIn && config == nil) else { return true }
+        return await look(again: false)
+    }
+
+    /// Looks for the NAS for a few seconds, and asks it who is signed in, when that isn't known or
+    /// is wanted `again`. The screens hear that it's back (`away`) only once both are in.
+    private func look(again: Bool) async -> Bool {
+        guard let c = client else { return false }
+        // Asked without the sign-in: on another network the same address can be somebody else's
+        var there = (try? await Self.within(4) { try await c.health() }) != nil
+        if there, phase == .signedIn, client === c, again || config == nil { there = await askConfig(c) }
+        // Called off half way, or the person went to another NAS: that says nothing about this one
+        guard client === c, !Task.isCancelled else { return false }
+        away = !there
+        return there
+    }
+
+    /// Asks for `config`. False when nothing came back; a NAS that answers with a problem is there.
+    private func askConfig(_ c: OneNASClient) async -> Bool {
+        asked += 1
+        let mine = asked
+        do {
+            let got = try await Self.within(8) { try await c.config() }
+            // Meanwhile the person may have signed out, or gone to another NAS: that answer is nobody's now
+            guard phase == .signedIn, client === c, mine > answered else { return true }
+            answered = mine
+            config = got
+            Task { await setUpSending() }
+            return true
+        } catch APIError.unreachable {
+            return false
+        } catch {
+            return true
+        }
     }
 
     /// Into the app without the NAS: files kept on this iPhone still open, and screens can try again.
@@ -144,31 +192,44 @@ final class Session {
         }
     }
 
+    /// The address is on the open internet without https: a sign-in sent there could be read on the way.
+    struct InTheClear: Error {}
+
     /// Moves to another address. The same NAS somewhere else (home Wi-Fi, then Tailscale) keeps the
-    /// sign-in; anything else asks for the password. Throws what to show when nothing answers there.
-    func changeAddress(to text: String) async throws {
+    /// sign-in; another OneNAS asks for its password. Throws what to show when there's no telling
+    /// which it is, and then nothing has changed.
+    ///
+    /// The sign-in is only shown to something that has answered as a OneNAS does. Where it could be
+    /// read on the way this throws `InTheClear` instead, unless the person has said to go on.
+    func changeAddress(to text: String, inTheClear: Bool = false) async throws {
         guard let url = OneNASClient.address(from: text) else {
             throw APIError.unreachable("That doesn't look like an address. Try something like 192.168.1.10:8484")
         }
-        if let token = client?.token {
-            let c = OneNASClient(base: url, token: token)
-            _ = try await Self.within(10) { try await c.health() }
-            if let got = try? await c.config() {
-                // The NAS took this iPhone's sign-in, so it's the same NAS: same ID, same saved files.
-                if let was = client?.base { remember(nasID(for: was), for: url) }
-                defaults.set(url.absoluteString, forKey: Self.addressKey)
-                let store = SharedStore()
-                if var sending = store.sending { sending.address = url; store.sending = sending }
-                client = c
-                config = got
-                away = false
-                phase = .signedIn
-                shareSignIn()
-                await setUpSending()
-                return
-            }
+        guard let old = client, let token = old.token else { return try await connect(to: text) }
+        let c = OneNASClient(base: url, token: token)
+        _ = try await Self.within(10) { try await c.health() }
+        if Self.isExposed(url), !inTheClear { throw InTheClear() }
+        let got: ServerConfig
+        do {
+            got = try await Self.within(10) { try await c.config() }
+        } catch APIError.notSignedIn {
+            // A OneNAS that doesn't know this sign-in. Any other answer isn't one to go by: this NAS
+            // may only be starting, and its sign-in is not to be thrown away for that.
+            return try await connect(to: text)
         }
-        try await connect(to: text)
+        // Signed out while it was being asked
+        guard client === old else { return }
+        // The NAS took this iPhone's sign-in, so it's the same NAS: same ID, same saved files.
+        remember(nasID(for: old.base), for: url)
+        defaults.set(url.absoluteString, forKey: Self.addressKey)
+        let store = SharedStore()
+        if var sending = store.sending, sending.address == old.base { sending.address = url; store.sending = sending }
+        client = c
+        config = got
+        away = false
+        phase = .signedIn
+        shareSignIn()
+        Task { await setUpSending() }       // nothing the address sheet has to stay open for
     }
 
     /// Looks for a OneNAS at what was typed. Throws what to show when there isn't one.
@@ -183,8 +244,7 @@ final class Session {
             throw APIError.unreachable("This OneNAS is new. Open it in a browser to create its password, then come back.")
         }
         defaults.set(url.absoluteString, forKey: Self.addressKey)
-        keychain.set(nil, for: Self.tokenKey)
-        unshareSignIn()
+        leave()
         client = c
         auth = state
         notice = nil
@@ -193,18 +253,32 @@ final class Session {
     }
 
     /// What the NAS wants at its door, asked afresh each time the sign-in screen shows: an account
-    /// added since the app last asked means there's a name to type as well.
-    func refreshAuth() async {
-        guard let c = client, let state = try? await Self.within(8, { try await c.authState() }), client === c else { return }
+    /// added since the app last asked means there's a name to type as well. False when it couldn't
+    /// be had.
+    @discardableResult
+    func refreshAuth() async -> Bool {
+        guard let c = client, let state = try? await Self.within(8, { try await c.authState() }), client === c else { return false }
         auth = state
+        return true
     }
 
     func signIn(password: String, name: String?, code: String?) async throws {
         guard let client else { return }
+        // A password is for a OneNAS, and not for whatever else may be at the address on this network
+        _ = try await Self.within(8) { try await client.health() }
         try await client.login(password: password, name: name, code: code)
+        // Without this the app opens all the same, and asks again before its first page
+        let got = try? await Self.within(8) { try await client.config() }
+        // While the NAS took its time the person may have gone to type another address: the session
+        // it made is for nobody then
+        guard self.client === client, phase == .signIn else {
+            Task.detached { await client.logout() }
+            return
+        }
         keychain.set(client.token, for: Self.tokenKey)
         shareSignIn()
-        config = try? await client.config()
+        config = got
+        away = false
         notice = nil
         phase = .signedIn
         PhotoBackup.shared.run()
@@ -247,74 +321,104 @@ final class Session {
         FilesApp.hide()
     }
 
+    /// One key at a time: two askings at once would leave one behind on the NAS that nobody has.
+    @ObservationIgnored private var makingKey = false
+
     /// The share sheet's "OneNAS" sends with a key of its own, which can only add files to one folder.
-    /// Made once per sign-in and removed at sign-out; on the NAS it's listed under Send from your phone.
+    /// Made once for each account that signs in here and removed at sign-out; on the NAS it's listed
+    /// under Send from your phone.
     func setUpSending() async {
-        guard let client, client.token != nil else { return }
+        guard !makingKey, phase == .signedIn, let client, let account else { return }
         let store = SharedStore()
-        if let have = store.sending, have.address == client.base { return }
+        let had = store.sending
+        if let had, had.address == client.base, had.whose == account { return }
+        makingKey = true
+        defer { makingKey = false }
+        // What's shared with the key of whoever was signed in before would be filed as theirs
+        store.sending = nil
+        // The NAS lets an account turn off its own keys, and the owner any. A key made on another
+        // NAS is left alone: here its number would be some other phone's.
+        if let had, had.address == client.base { try? await client.removeDeviceKey(had.keyID) }
         guard let made = try? await client.makeDeviceKey(name: UIDevice.current.name) else { return }
-        store.sending = .init(address: client.base, key: made.key, keyID: made.id, folder: made.folder)
+        // Signed out, or gone to another NAS, while it was being made
+        guard self.client === client, self.account == account else {
+            try? await client.removeDeviceKey(made.id)
+            return
+        }
+        store.sending = .init(address: client.base, key: made.key, keyID: made.id, folder: made.folder, whose: account)
     }
 
-    /// Signs out here at once, whether or not the NAS can be reached; the NAS is told in the
-    /// background, so an unreachable one can't hold the app up.
+    /// Signs out here at once, whether or not the NAS can be reached.
     func signOut() async {
-        let old = client
-        let sending = SharedStore().sending
-        SharedStore().sending = nil
-        MusicPlayer.shared.stop()
-        Pictures.shared.clear()
-        RecentSearches.forget()         // whoever signs in next on this iPhone doesn't see what was looked for
-        keychain.set(nil, for: Self.tokenKey)
-        unshareSignIn()
-        config = nil
-        if let old { client = OneNASClient(base: old.base) }
+        leave()
         phase = .signIn
+    }
+
+    /// Back to the address screen.
+    func changeServer() {
+        leave()
+        phase = .connect
+    }
+
+    /// A screen got "not signed in" from the NAS: the session ran out or was ended from elsewhere.
+    /// The share sheet's key isn't the session's and still sends, until somebody else signs in.
+    func ended(_ why: String = "Your session ended. Sign in again.") {
+        guard phase != .signIn, phase != .connect else { return }
+        letGo()
+        notice = why
+        phase = .signIn
+    }
+
+    /// Leaves this NAS for good. It's told in the background, so one that doesn't answer can't hold
+    /// the app up.
+    private func leave() {
+        let old = client
+        let store = SharedStore()
+        let sending = store.sending
+        store.sending = nil
+        RecentSearches.forget()         // whoever signs in next on this iPhone doesn't see what was looked for
+        letGo()
         guard let old, old.token != nil else { return }
         Task.detached {
+            // Only the NAS is told: on another network something else may be at its address
+            guard (try? await old.health()) != nil else { return }
             if let sending, sending.address == old.base { try? await old.removeDeviceKey(sending.keyID) }
             await old.logout()
         }
     }
 
-    /// Back to the address screen.
-    func changeServer() {
-        SharedStore().sending = nil
-        RecentSearches.forget()
+    /// Lets go of a session and of what was fetched with it: the next to sign in on this iPhone may
+    /// be somebody else. The files kept on this iPhone stay: they go by the NAS, not by who is signed in.
+    private func letGo() {
         keychain.set(nil, for: Self.tokenKey)
         unshareSignIn()
-        client?.token = nil
+        MusicPlayer.shared.stop()
+        Pictures.shared.clear()
+        Task { await Opened.shared.clear() }
         config = nil
-        phase = .connect
-    }
-
-    /// A screen got "not signed in" from the NAS: the session ran out or was ended from elsewhere.
-    func ended(_ why: String = "Your session ended. Sign in again.") {
-        guard phase != .signIn else { return }
-        keychain.set(nil, for: Self.tokenKey)
-        unshareSignIn()
-        client?.token = nil
-        config = nil
-        notice = why
-        phase = .signIn
+        // Another client, not the same one without its token: that's how an answer that's still on
+        // its way to the old one is known for what it is
+        client = client.map { OneNASClient(base: $0.base) }
     }
 
     /// Asks again for what the NAS knows about this account: its options, its role, what's turned on.
     func refreshConfig() async {
-        guard phase == .signedIn, let client, let c = try? await client.config() else { return }
-        // Meanwhile the person may have signed out, or gone to another NAS: that answer is nobody's now
-        guard phase == .signedIn, self.client === client else { return }
-        config = c
+        guard phase == .signedIn else { return }
+        _ = await look(again: true)
     }
 
     /// True for plain http to an address on the open internet, where the password could be read on the way.
-    var warnsAboutHTTP: Bool {
-        guard let url = client?.base, url.scheme == "http", let h = url.host?.lowercased() else { return false }
-        return !Self.isPrivate(h)
+    var warnsAboutHTTP: Bool { client.map { Self.isExposed($0.base) } ?? false }
+
+    /// Plain http, to an address that isn't at home or on a network of one's own.
+    nonisolated static func isExposed(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http", let h = url.host?.lowercased() else { return false }
+        return !isPrivate(h.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
     }
 
-    static func isPrivate(_ h: String) -> Bool {
+    nonisolated static func isPrivate(_ h: String) -> Bool {
+        // An IPv6 address first: it has no dots either, and isn't a name on the home network for that
+        if h.contains(":") { return h.hasPrefix("fe80") || h.hasPrefix("fd") || h.hasPrefix("fc") || h == "::1" }
         if h == "localhost" || !h.contains(".") { return true }
         if [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net"].contains(where: h.hasSuffix) { return true }
         let p = h.split(separator: ".").compactMap { Int($0) }
@@ -322,7 +426,6 @@ final class Session {
             return p[0] == 10 || p[0] == 127 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && (16...31).contains(p[1]))
                 || (p[0] == 100 && (64...127).contains(p[1])) || (p[0] == 169 && p[1] == 254)      // 100.64/10 is Tailscale
         }
-        if h.contains(":") { return h.hasPrefix("fe80") || h.hasPrefix("fd") || h.hasPrefix("fc") || h == "::1" }
         return false
     }
 }

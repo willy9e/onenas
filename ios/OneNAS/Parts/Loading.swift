@@ -18,12 +18,7 @@ extension Session {
     func load<T>(_ into: Binding<Loaded<T>>, _ work: (OneNASClient) async throws -> T) async {
         guard let client else { return }
         do {
-            // After the NAS went quiet a screen doesn't sit out a whole request to learn that it
-            // still is: it asks first, for a few seconds
-            if !(await isBack()) {
-                try Task.checkCancellation()
-                throw APIError.unreachable("Your OneNAS isn't answering.")
-            }
+            try await findNAS()
             let value = try await work(client)
             // A screen may ask for its optional parts with `try?`, which turns a cancelled request
             // into "nothing there": what a cancelled load put together isn't shown over a whole one
@@ -31,26 +26,35 @@ extension Session {
             into.wrappedValue = .here(value)
         } catch is CancellationError {
         } catch APIError.notSignedIn {
-            ended()
+            if self.client === client { ended() }       // not for a session that has been replaced since
         } catch {
-            if case APIError.unreachable = error { wentQuiet() }
+            if case APIError.unreachable = error, self.client === client { wentQuiet() }
             if into.wrappedValue.value == nil { into.wrappedValue = .failed(error.localizedDescription) }
         }
+    }
+
+    /// After the NAS went quiet nothing sits out a whole request to learn that it still is: it's
+    /// asked first, for a few seconds, whether it's there.
+    private func findNAS() async throws {
+        if await isBack() { return }
+        try Task.checkCancellation()
+        throw APIError.unreachable("Your OneNAS isn't answering.")
     }
 
     /// Runs a change (rename, trash…). Returns what went wrong, in words, or nil.
     func attempt(_ work: (OneNASClient) async throws -> Void) async -> String? {
         guard let client else { return nil }
         do {
+            try await findNAS()
             try await work(client)
             return nil
         } catch APIError.notSignedIn {
-            ended()
+            if self.client === client { ended() }
             return nil
         } catch is CancellationError {
             return nil
         } catch {
-            if case APIError.unreachable = error { wentQuiet() }
+            if case APIError.unreachable = error, self.client === client { wentQuiet() }
             return error.localizedDescription
         }
     }
@@ -62,7 +66,8 @@ struct LoadedView<Value, Content: View>: View {
     var retry: () async -> Void
     /// Off on screens that are themselves under Settings.
     var showsWayOut = true
-    /// In a cover of its own (a reader), with a Done and no pages to go to: only "Try again".
+    /// In a cover or sheet of its own (a reader, a choice to make), with a way to close it and no
+    /// pages to go to: only "Try again".
     var onItsOwn = false
     @ViewBuilder var content: (Value) -> Content
 
@@ -82,9 +87,37 @@ struct LoadedView<Value, Content: View>: View {
     }
 }
 
+extension View {
+    /// For what stands where something couldn't be had: while the NAS is quiet it's asked now and
+    /// then whether it's back, and when it is, `work` gets what's missing without being tapped for.
+    func whenBack(_ work: @escaping () -> Void) -> some View { modifier(WhenBack(work: work)) }
+}
+
+private struct WhenBack: ViewModifier {
+    @Environment(Session.self) private var session
+    var work: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            // Asked every so often while the NAS is quiet. When it answers, here or on any other
+            // screen, `away` turns, and that is what loads this one again.
+            .task(id: session.away) {
+                guard session.away else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(10))
+                    if Task.isCancelled { return }
+                    if await session.isBack() { return }
+                }
+            }
+            .onChange(of: session.away) { was, now in
+                if was, !now { work() }
+            }
+    }
+}
+
 /// In a screen's place when what it shows couldn't be had: what went wrong, a way to try again and
-/// the ways out, as the screen for a NAS that isn't answering lays them out. While the NAS is quiet
-/// it asks now and then whether it's back, and loads by itself when it is.
+/// the ways out, as the screen for a NAS that isn't answering lays them out. It loads by itself when
+/// the NAS is back.
 private struct Unloaded: View {
     @Environment(Session.self) private var session
     var words: String
@@ -92,6 +125,8 @@ private struct Unloaded: View {
     var showsFiles: Bool
     var showsWayOut: Bool
     @State private var trying = false
+    /// Asked to load while it was at it already.
+    @State private var wanted = false
 
     var body: some View {
         // In the middle of the screen when it fits; large type on a small screen scrolls
@@ -100,18 +135,11 @@ private struct Unloaded: View {
             ScrollView { page }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Asked every so often while the NAS is quiet. When it answers, here or on any other
-        // screen, `away` turns, and that is what loads this one again.
-        .task(id: session.away) {
-            guard session.away else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(10))
-                if Task.isCancelled { return }
-                if await session.isBack() { return }
-            }
-        }
-        .onChange(of: session.away) { was, now in
-            if was, !now { again() }
+        .whenBack(again)
+        // The NAS came back while "Try again" was still finishing without it. (With the NAS quiet
+        // once more there's nothing to hurry for: `whenBack` is asking.)
+        .onChange(of: trying) {
+            if !trying, wanted, !session.away { again() }
         }
     }
 
@@ -151,8 +179,9 @@ private struct Unloaded: View {
     }
 
     private func again() {
-        guard !trying else { return }
+        guard !trying else { return wanted = true }
         trying = true
+        wanted = false
         Task {
             await retry()
             trying = false

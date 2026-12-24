@@ -10,11 +10,15 @@ struct SignInView: View {
     @State private var wantsCode = false
     @State private var busy = false
     @State private var problem: String?
+    /// The NAS was asked whether it has several accounts, and didn't answer.
+    @State private var unsure = false
     @FocusState private var focus: Field?
 
     enum Field { case name, password, code }
 
-    private var asksName: Bool { session.auth?.accounts == true }
+    /// Also while there's no telling: the password of anyone but the owner is a wrong one without
+    /// the name it goes with, and a few of those lock this iPhone out for a while.
+    private var asksName: Bool { session.auth.map { $0.accounts == true } ?? unsure }
 
     var body: some View {
         Door(line: "Sign in to \(session.host)") {
@@ -31,15 +35,17 @@ struct SignInView: View {
                             .accessibilityIdentifier("name")
                     }
                 }
-                DoorField(label: "Password", focused: focus == .password, focus: { focus = .password }) {
-                    SecureField("", text: $password)
-                        .textContentType(.password)
-                        .focused($focus, equals: .password)
-                        .submitLabel(.go)
-                        .onSubmit { Task { await go() } }
-                        .accessibilityIdentifier("password")
-                }
-                if wantsCode {
+                // Once it was right it makes way for the code, as on the web
+                if !wantsCode {
+                    DoorField(label: "Password", focused: focus == .password, focus: { focus = .password }) {
+                        SecureField("", text: $password)
+                            .textContentType(.password)
+                            .focused($focus, equals: .password)
+                            .submitLabel(.go)
+                            .onSubmit { Task { await go() } }
+                            .accessibilityIdentifier("password")
+                    }
+                } else {
                     DoorField(label: "Code from your authenticator app",
                               hint: "Lost your phone? Type one of your recovery codes instead.",
                               focused: focus == .code, focus: { focus = .code }) {
@@ -86,10 +92,17 @@ struct SignInView: View {
         .onAppear { focus = asksName ? .name : .password }
         .task {
             // The app may have last asked before it was signed in, or never: a NAS with several
-            // accounts needs the name field, and it only says so here.
-            let had = session.auth?.accounts == true
-            await session.refreshAuth()
-            if !had, session.auth?.accounts == true, name.isEmpty, password.isEmpty { focus = .name }
+            // accounts needs the name field, and it only says so here. One that doesn't answer is
+            // asked until it does.
+            let had = asksName
+            while !(await session.refreshAuth()) {
+                if Task.isCancelled { return }
+                unsure = true
+                try? await Task.sleep(for: .seconds(5))
+            }
+            if !had, asksName, name.isEmpty, password.isEmpty { focus = .name }
+            // One account after all: the name field goes, and the keyboard needn't go with it
+            if !asksName, focus == .name { focus = .password }
         }
     }
 
@@ -99,15 +112,25 @@ struct SignInView: View {
         problem = nil
         defer { busy = false }
         do {
-            try await session.signIn(password: password, name: name.trimmingCharacters(in: .whitespaces), code: wantsCode ? code.trimmingCharacters(in: .whitespaces) : nil)
+            try await session.signIn(password: password, name: asksName ? name.trimmingCharacters(in: .whitespaces) : nil,
+                                     code: wantsCode ? code.trimmingCharacters(in: .whitespaces) : nil)
         } catch APIError.needsCode(let words) {
             if wantsCode { problem = words }        // the first time it's only asking
             wantsCode = true
             code = ""
             focus = .code
+        } catch APIError.wrongPassword(let words) {
+            problem = words
+            password = ""
+            // It isn't right any more (changed since, in a browser): back from the code to it
+            if wantsCode {
+                wantsCode = false
+                focus = .password
+            }
+            // It may be right for an account made since the NAS was last asked: then there's a name to type
+            Task { await session.refreshAuth() }
         } catch {
             problem = error.localizedDescription
-            if case APIError.wrongPassword = error { password = "" }
         }
     }
 }
