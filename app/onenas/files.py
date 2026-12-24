@@ -504,6 +504,20 @@ def trash_size() -> tuple[int, int]:
     return n, size
 
 
+def _was_seen(rel: str) -> None:
+    """Refuse something in the Trash that this account couldn't see where it was: for it, it isn't there, as it isn't
+    in the list it gets either (trash_newest). A file in a folder that went in whole was in that folder."""
+    if accounts.is_owner():
+        return
+    ways = [rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel]
+    with db.connect() as c:
+        m = c.execute("SELECT from_path, to_path FROM moves WHERE to_path = ANY(%s) ORDER BY length(to_path) DESC, id DESC LIMIT 1", (ways,)).fetchone()
+        was = m["from_path"] + rel[len(m["to_path"]):] if m else rel[len(TRASH) + 1:]
+        if not accounts.in_view(c, was):
+            raise HTTPException(404, "It's not in the Trash any more")
+    accounts.check_whole(was)
+
+
 def _in_trash(rel):
     rel = organize.safe_rel(rel or "", exact=True)
     if not rel or not rel.startswith(TRASH + "/"):
@@ -511,6 +525,7 @@ def _in_trash(rel):
     full = os.path.realpath(os.path.join(_root(), rel))
     if not full.startswith(_trash_root() + os.sep) or not os.path.exists(full):
         raise HTTPException(404, "It's not in the Trash any more")
+    _was_seen(rel)
     return rel, full
 
 
@@ -547,9 +562,6 @@ def restore(request: Request, body: dict = Body(...)):
                 m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
                 orig = (organize.safe_rel(m["from_path"], exact=True) if m else None) or rel[len(TRASH) + 1:]
                 dst = organize._unique(os.path.join(_root(), orig), folder=os.path.isdir(full))
-                if not accounts.in_view(c, orig):           # it isn't in the list this account gets either
-                    raise HTTPException(404, "It's not in the Trash any more")
-                accounts.check_whole(orig)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _mv(full, dst)
                 _drop_empty(full)

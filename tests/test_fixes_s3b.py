@@ -528,6 +528,7 @@ def test_only_the_owner_puts_back_the_folder_all_private_folders_are_in(cl):
     _folder("Users/Mom")                                   # made again since: what's put back gets another name, and that is private to nobody
     r = mom.post("/api/trash/restore", json={"paths": ["_to_delete/Users"]})
     assert r.status_code == 400 and r.json()["detail"] == "Everybody's private folders are in Users, so only the owner can do that", r.text
+    assert mom.post("/api/trash/restore", json={"paths": ["_to_delete/Users/Dad/diary.txt"]}).status_code == 404     # nor one of the files in it
     assert _there("_to_delete/Users/Dad/diary.txt") and not _there("Users (2)")
 
 
@@ -559,8 +560,8 @@ def test_what_an_account_threw_away_and_moved_stays_its_own_under_another_name(c
         _account(cl, name)
         near[name] = _signin(name)
         assert near[name].post("/api/fs/trash", json={"item_ids": [_file(f"Users/{name}/hers.txt")]}).json()["trashed"] == 1
-    assert ann.post("/api/fs/trash", json={"item_ids": [_file("Users/Ann_B/diary.txt")]}).json()["trashed"] == 1
-    _file("Users/Ann_B/early.txt")
+    _file("Users/Ann_B/Notes/early.txt")
+    assert ann.post("/api/fs/trash", json={"item_ids": [_file("Users/Ann_B/diary.txt")], "folders": ["Users/Ann_B/Notes"]}).json()["trashed"] == 2
     assert cl.post("/api/fs/trash", json={"folders": ["Users/Ann_B"]}).json()["trashed"] == 1      # all of it, by mistake
     letter, bill, old = (_file(f"Users/Ann_B/{n}") for n in ("letter.txt", "bill.pdf", "old.pdf"))
     _folder("S3b/Box")
@@ -571,7 +572,7 @@ def test_what_an_account_threw_away_and_moved_stays_its_own_under_another_name(c
     with db.connect() as c:
         c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', 'Users/Ann_B/new.txt', 1)")
     in_trash = {e["from"]: e["path"] for e in ann.get("/api/trash").json()["items"]}
-    assert set(in_trash) == {"Users/Ann_B", "Users/Ann_B/diary.txt"}
+    assert set(in_trash) == {"Users/Ann_B", "Users/Ann_B/Notes", "Users/Ann_B/diary.txt"}
 
     assert cl.put(f"/api/accounts/{uid}", json={"name": "Ann"}).status_code == 200              # she stays signed in
     _account(cl, "Ann_B")
@@ -579,12 +580,16 @@ def test_what_an_account_threw_away_and_moved_stays_its_own_under_another_name(c
     lists = ("/api/trash", "/api/moves", "/api/changes", "/api/suggestions", "/api/suggestions/history")
     for url in lists:
         assert "Users/Ann" not in next_one.get(url).text and "S3b/Box" not in next_one.get(url).text, url
-    for p in in_trash.values():
-        assert next_one.post("/api/trash/restore", json={"paths": [p]}).status_code == 404
+    for p in (*in_trash.values(), in_trash["Users/Ann_B/Notes"] + "/early.txt"):         # nor what's in a folder that went in whole
+        assert next_one.post("/api/trash/restore", json={"paths": [p]}).status_code == 404 and _there(p)
+    # but her own things she gets, also one that was in a folder of the same name
+    assert next_one.post("/api/fs/trash", json={"item_ids": [_file("Users/Ann_B/Notes/mine.txt")]}).json()["trashed"] == 1
+    mine = next_one.get("/api/moves").json()[0]["to_path"]
+    assert next_one.post("/api/trash/restore", json={"paths": [mine]}).json()["paths"] == ["Users/Ann_B/Notes/mine.txt"]
     for name, who in near.items():
         assert [e["from"] for e in who.get("/api/trash").json()["items"]] == [f"Users/{name}/hers.txt"]
 
-    assert {e["from"] for e in ann.get("/api/trash").json()["items"]} == {"Users/Ann", "Users/Ann/diary.txt"}
+    assert {e["from"] for e in ann.get("/api/trash").json()["items"]} == {"Users/Ann", "Users/Ann/Notes", "Users/Ann/diary.txt"}
     assert ann.post("/api/trash/restore", json={"paths": [in_trash["Users/Ann_B/diary.txt"]]}).json()["paths"] == ["Users/Ann/diary.txt"]
     assert "Users/Ann/new.txt" in {e["path"] for e in ann.get("/api/changes").json()["events"]}
     s = ann.get("/api/suggestions").json()
@@ -595,7 +600,7 @@ def test_what_an_account_threw_away_and_moved_stays_its_own_under_another_name(c
         assert ann.post(f"/api/moves/{moves[here, there]}/undo").json() == {"path": here}
     h = next(x for x in ann.get("/api/suggestions/history").json()["rows"] if x["to_path"] == "S3b/Box/old.pdf")
     assert ann.post(f"/api/suggestions/{h['id']}/undo").status_code == 200 and _there("Users/Ann/old.pdf")
-    assert os.listdir(os.path.join(_root(), "Users/Ann_B")) == []
+    assert os.listdir(os.path.join(_root(), "Users/Ann_B")) == ["Notes"]
 
 
 def test_the_warning_about_ransomware_names_a_private_file_to_the_owner_only(cl):
