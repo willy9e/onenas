@@ -123,6 +123,42 @@ def test_largest_files_and_biggest_folders_leave_out_other_peoples_folders(cl, m
     assert largest(bob) == [huge, ours] and largest(ann) == [nude, ours, mine]
 
 
+def test_measured_folders_and_backups_leave_out_other_peoples_folders(cl, monkeypatch):
+    """The daily measuring of the volume names folders too: the biggest ones, and every backup it comes across."""
+    from onenas import analytics, config, db
+    ann, bob = _people(cl)
+    monkeypatch.setattr(analytics, "VOLUME_HOST", "/volume1")
+    volume = lambda who: who.get("/api/analytics").json()["volume"]
+    folders = lambda who: {f["path"] for f in volume(who)["folders"]}
+    backups = lambda who: {b["path"] for b in volume(who)["backups"]}
+
+    def measure(top, nas):
+        monkeypatch.setattr(analytics, "VOLUME", top)
+        monkeypatch.setattr(config, "DATA_ROOT", nas)
+        for rel in ("Users/Bob/Macs/Bob's MacBook.sparsebundle/bands/0", "Users/Ann/Old backup/a.bin", "Shared/Camera backup/a.bin"):
+            _file(rel)
+        with db.connect() as c:
+            analytics.scan_volume(c)
+    # OneNAS's folder is one of several on the volume
+    measure(f"{NAS}/S5a/volume", f"{NAS}/S5a/volume/nas")
+    macbook, anns, shared = "/volume1/nas/Users/Bob/Macs/Bob's MacBook.sparsebundle", "/volume1/nas/Users/Ann/Old backup", "/volume1/nas/Shared/Camera backup"
+    assert backups(cl) == {macbook, anns, shared}
+    assert backups(ann) == {anns, shared}                       # it named Bob's Mac, and where in his folder its backup is
+    assert backups(bob) == {macbook, shared}
+    assert folders(cl) == folders(ann) == {"nas/Users", "nas/Shared"}       # everybody's together, which names nobody
+    assert backups(cl) == {macbook, anns, shared} and volume(ann)["files"] == volume(cl)["files"] == 3     # the owner's list is still whole
+    assert volume(ann)["backups"][0].keys() == volume(cl)["backups"][0].keys()
+    # the volume isn't there to be measured, so OneNAS's own folder is, and accounts' folders come second from the top
+    measure("/tmp/does-not-exist", f"{NAS}/S5a/alone")
+    assert folders(cl) == {"Users/Bob", "Users/Ann", "Shared/Camera backup"}
+    assert folders(ann) == {"Users/Ann", "Shared/Camera backup"} and folders(bob) == {"Users/Bob", "Shared/Camera backup"}
+    assert backups(ann) == {"/volume1/Users/Ann/Old backup", "/volume1/Shared/Camera backup"}
+    # what Bob shares with Ann she may be told of
+    aid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Ann")
+    assert bob.post("/api/shared/folders", json={"path": "Users/Bob/Macs", "users": [aid]}).json()["shared_with"] == [aid]
+    assert "/volume1/Users/Bob/Macs/Bob's MacBook.sparsebundle" in backups(ann) and "Users/Bob" not in folders(ann)
+
+
 def test_home_counts_follow_the_files(cl, monkeypatch):
     from onenas import db
     from onenas.routes import status

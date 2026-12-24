@@ -280,6 +280,15 @@ def largest(conn):
                         "ORDER BY size DESC NULLS LAST LIMIT 25", sp).fetchall()
 
 
+def may_name(path: str) -> bool:
+    """Whether the account asking may be told of a folder the volume walk came across: not of one in
+    another account's home folder. The walk names folders from the volume's top, and OneNAS's own folder
+    lies somewhere else under it on every NAS, so the home folders are looked for all along the path."""
+    from . import accounts
+    homes, parts = config.HOMES_FOLDER.split("/"), path.strip("/").split("/")
+    return all(accounts.in_scope("/".join(parts[i:])) for i in range(len(parts)) if parts[i:i + len(homes)] == homes)
+
+
 def _index_stats(conn):
     q = lambda sql, *a: conn.execute(sql, a).fetchall()
     one = lambda sql, *a: conn.execute(sql, a).fetchone()
