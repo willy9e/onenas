@@ -278,3 +278,31 @@ def test_a_sender_or_tag_with_a_comma_can_be_a_filter(cl):
         for row in lists[key]:
             assert len(found(**{key: row["v"]})) == row["n"], row
     assert cl.get("/api/facets", params={"folder": "S3a/C", "correspondent": "Acme, Inc."}).json()["kind"] == [{"v": "pdf", "n": 1}]
+
+
+# ---------------------------------------------------------------- a size or a date in a search that can't be read
+def test_a_size_or_date_that_cant_be_read_is_named(cl):
+    """Each of these was "Internal Server Error", with nothing to say which value was wrong."""
+    _file("S3a/D/small.txt", b"x" * 10, mtime="2026-03-10T12:00:00+00:00")
+    _file("S3a/D/large.bin", b"x" * (2 * 1024 * 1024), mtime="2026-08-20T12:00:00+00:00")
+    for sent, name in (("size_min=abc", "size_min"), ("size_max=nan", "size_max"), ("size_min=inf", "size_min"),
+                       ("size_max=1e308", "size_max"), ("size_min=0,5", "size_min"),
+                       ("date_to=2026-13-40", "date_to"), ("date_to=soon", "date_to"),
+                       ("date_from=2026-02-30", "date_from"), ("date_from=last+week", "date_from")):
+        for route in ("search", "facets"):
+            r = cl.get(f"/api/{route}?folder=S3a/D&{sent}")
+            assert r.status_code == 400 and r.json()["detail"].startswith(name + " isn't a "), (route, sent, r.text)
+    # a smart album that was saved with such a date, when it's opened
+    aid = cl.post("/api/albums", json={"name": "S3a dates", "smart": {"folder": "S3a/D", "date_to": "2026-13-40"}}).json()["id"]
+    r = cl.get(f"/api/albums/{aid}")
+    assert r.status_code == 400 and r.json()["detail"].startswith("date_to isn't a date")
+
+    # what can be read finds what it found
+    found = lambda q: sorted(x["name"] for x in cl.get(f"/api/search?folder=S3a/D&{q}").json()["results"])
+    assert found("date_from=2026-01-01&date_to=2026-12-31&size_min=0.5&size_max=10") == ["large.bin"]
+    assert found("date_from=2026-03-10&date_to=2026-03-10") == ["small.txt"]        # both days are counted in
+    assert found("date_from=2026-03-11") == ["large.bin"] and found("date_to=2026-03-09") == []
+    assert found("size_max=1") == ["small.txt"] and found("size_min=1e3") == [] and found("size_min=-1") == ["large.bin", "small.txt"]
+    assert found("date_to=9999-12-31") == ["large.bin", "small.txt"]               # the last day there is: nothing is after it
+    years = cl.get("/api/facets?folder=S3a/D&date_from=2026-01-01&date_to=2026-12-31&size_min=0.5").json()["year"]
+    assert years == [{"v": 2026, "n": 1}]

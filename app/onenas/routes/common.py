@@ -1,9 +1,12 @@
 """Helpers the API's route files share: a database connection, item columns, and search filters."""
 import logging
+import math
 import os
 import re
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+
+from fastapi import HTTPException
 
 from .. import accounts, db, organize, spell
 
@@ -41,6 +44,25 @@ def _csv(v, names=False):
     return [x.strip() for x in re.split(r",(?! )" if names else ",", v or "") if x.strip()]
 
 
+def _day(f, k):
+    """The day a search asks from or to. One that can't be read is refused by its name: it was a crash."""
+    try:
+        return datetime.fromisoformat(str(f[k]).strip())
+    except ValueError:
+        raise HTTPException(400, f"{k} isn't a date (YYYY-MM-DD)")
+
+
+def _mb(f, k):
+    """The size a search asks for, which comes in megabytes, as bytes. Refused the same way."""
+    try:
+        size = float(f[k]) * 1024 * 1024
+    except ValueError:
+        size = math.nan
+    if not math.isfinite(size):
+        raise HTTPException(400, f"{k} isn't a number of megabytes (like 0.5)")
+    return int(size)
+
+
 def _like_prefix(p):
     return p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
 
@@ -71,14 +93,15 @@ def build_where(f, skip=()):
         e = f["ext"].lower()
         sql.append("ext = %s"); params.append(e if e.startswith(".") else "." + e)
     if f.get("date_from"):
-        sql.append("mtime >= %s"); params.append(f["date_from"])
+        sql.append("mtime >= %s"); params.append(_day(f, "date_from").isoformat())
     if f.get("date_to"):
-        sql.append("mtime < %s")
-        params.append((datetime.fromisoformat(f["date_to"]) + timedelta(days=1)).isoformat())
+        to = _day(f, "date_to")
+        if to.date() < date.max:           # the last day there is has no day after it, and nothing is later
+            sql.append("mtime < %s"); params.append((to + timedelta(days=1)).isoformat())
     if f.get("size_min"):
-        sql.append("size >= %s"); params.append(int(float(f["size_min"]) * 1024 * 1024))
+        sql.append("size >= %s"); params.append(_mb(f, "size_min"))
     if f.get("size_max"):
-        sql.append("size <= %s"); params.append(int(float(f["size_max"]) * 1024 * 1024))
+        sql.append("size <= %s"); params.append(_mb(f, "size_max"))
     if f.get("not_kind") and "not_kind" not in skip:
         sql.append("NOT (kind = ANY(%s))"); params.append(_csv(f["not_kind"]))
     if f.get("not_category") and "not_category" not in skip:
