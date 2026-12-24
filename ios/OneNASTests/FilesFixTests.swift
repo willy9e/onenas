@@ -151,7 +151,7 @@ final class FilesFixTests: XCTestCase {
         XCTAssertEqual(Uploads.sending(1, of: 1), "Sending 1 file…")
         XCTAssertEqual(Uploads.sending(1205, of: 1204), "Sending \(many) of \(many)…")
         XCTAssertEqual(Uploads.waiting(1204), "\(many) files will be sent when your OneNAS answers again.")
-        XCTAssertEqual(Uploads.unsent(["a.pdf", "b.pdf"], "No."), "Couldn't send a.pdf, b.pdf: No.")
+        XCTAssertEqual(Uploads.unsent(["a.pdf", "a photo"], "No."), "Couldn't send a.pdf and a photo: No.")
         XCTAssertEqual(Uploads.unsent(["a photo", "a photo"], "No."), "Couldn't send 2 files: No.")
         XCTAssertEqual(Uploads.unsent(["a", "b", "c", "d"], "No."), "Couldn't send 4 files: No.")
     }

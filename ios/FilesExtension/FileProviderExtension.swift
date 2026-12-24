@@ -264,12 +264,19 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         nonisolated(unsafe) let completionHandler = completionHandler
         return run({ (r: Result<FilesItem, Error>) in
             switch r {
-            // A changed copy can't replace the file on the NAS (uploads never overwrite), so Files is
-            // told to fetch what the NAS has and puts that back.
-            case .success(let item): completionHandler(item, [], changedFields.contains(.contents), nil)
+            case .success(let item): completionHandler(item, [], false, nil)
             case .failure(let e): completionHandler(nil, [], false, e)
             }
-        }) { nas, _ in
+        }) { nas, progress in
+            // A changed copy can't replace the file on the NAS (uploads never overwrite), so no app may write
+            // to it (`capabilities`). From one that has done so all the same, what it wrote stays here, and
+            // Files says that it didn't go. iOS also takes files for changed that aren't: those are compared,
+            // since one that's fetched again each time would never come to rest
+            if case .file(let id) = ref, let newContents {
+                guard try await Self.isSame(nas.client.item(id), as: newContents, on: nas, progress) else {
+                    throw Self.turnedDown("OneNAS can't replace a file from here. Save it under another name.")
+                }
+            }
             do {
                 if case .file(let id) = ref {
                     if changedFields.contains(.parentItemIdentifier), case .folder(let to) = parent {
@@ -372,6 +379,13 @@ final class FilesItem: NSObject, NSFileProviderItem, @unchecked Sendable {
         itemVersion = .init(contentVersion: Data("\(item.size ?? 0)-\(item.mtime?.timeIntervalSince1970 ?? 0)".utf8),
                             metadataVersion: Self.version(of: item.path))
     }
+
+    #if targetEnvironment(simulator)
+    /// iOS marks what can't be written to as read-only on the disk. In a simulator its own service can't get
+    /// at such a file either: fetched, it counts as failed, and nothing can be tried. So the mark is left out
+    /// there. What's offered in Files goes by `capabilities`, here as on an iPhone.
+    var fileSystemFlags: NSFileProviderFileSystemFlags { contentType == .folder ? [.userReadable, .userWritable, .userExecutable] : [.userReadable, .userWritable] }
+    #endif
 
     /// iOS takes 128 bytes for it, and a path can be longer.
     private static func version(of path: String) -> Data { Data(SHA256.hash(data: Data(path.utf8))) }

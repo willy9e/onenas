@@ -7,6 +7,8 @@ struct ReachView: View {
     var trying: Bool
     @State private var readdressing = false
     @State private var asking = false
+    /// What signing out would lose.
+    @State private var unsent: String?
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -37,7 +39,10 @@ struct ReachView: View {
                     // Asked from the button itself, so on a wide screen the question points at it.
                     .confirmationDialog("Sign out of OneNAS on this iPhone?", isPresented: $asking, titleVisibility: .visible) {
                         Button("Sign out", role: .destructive) { Task { await session.signOut() } }
+                    } message: {
+                        if let unsent { Text(unsent) }
                     }
+                    .task { unsent = await FilesApp.unsent() }
             }
             .buttonStyle(.doorLink)
         }

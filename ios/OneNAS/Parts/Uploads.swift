@@ -74,7 +74,7 @@ final class Uploads {
 
     /// With the names, when there are few and each has its own.
     nonisolated static func unsent(_ names: [String], _ why: String) -> String {
-        let what = names.count > 3 || Set(names).count < names.count ? "\(names.count.formatted()) files" : names.joined(separator: ", ")
+        let what = names.count > 3 || Set(names).count < names.count ? "\(names.count.formatted()) files" : names.formatted(.list(type: .and))
         return "Couldn't send \(what): \(why)"
     }
 

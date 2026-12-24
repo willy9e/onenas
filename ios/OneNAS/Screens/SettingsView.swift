@@ -8,6 +8,8 @@ struct SettingsView: View {
     @State private var backup = PhotoBackup.shared
     @State private var choosing = false
     @State private var readdressing = false
+    /// What signing out would lose.
+    @State private var unsent: String?
 
     private var me: Me? { session.config?.me }
     private var owner: Bool { me?.owner == true }
@@ -25,11 +27,12 @@ struct SettingsView: View {
                 if session.warnsAboutHTTP {
                     SettingsWarning(text: "This address isn't encrypted and isn't on your home network. Use Tailscale or https away from home.")
                 }
-                AskingButton(question: "Sign out of OneNAS on this iPhone?", yes: "Sign out", role: .destructive) {
+                AskingButton(question: "Sign out of OneNAS on this iPhone?", detail: unsent, yes: "Sign out", role: .destructive) {
                     Task { await session.signOut() }
                 } label: {
                     Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                 }
+                .task { unsent = await FilesApp.unsent() }
             }
 
             Section {

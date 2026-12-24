@@ -19,6 +19,7 @@ final class Session {
     private(set) var config: ServerConfig? {
         didSet {
             Formats.shared.follow(config)
+            Pictures.shared.follow(hiding: config?.sensitiveMode == .hide)
             Offline.shared.belong(to: config?.me, by: client?.token)
             MusicPlayer.shared.picksUp = config?.option("music.resume")?.flag ?? true
             // The searches kept on this iPhone are one account's, and so is what Coming up shows:
@@ -448,6 +449,7 @@ final class Session {
         PhotoBackup.shared.belong(to: nil, by: nil)
         Pictures.shared.clear()
         Tidy.Shrunk.shared.clear()
+        Tidy.Underway.shared.forget()
         FilesExtra.forgetLockedCopies()
         Asking.Talk.shared.startOver()
         Upkeep.Checkup.shared.stop()
