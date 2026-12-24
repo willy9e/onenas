@@ -95,8 +95,9 @@ struct SearchView: View {
             .modifier(SearchPicking(picks: picks, files: results.value?.results ?? [], said: $said, problem: $problem) { await reread() })
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle(picks.isOn ? FilesExtra.selected(picks.ids.count) : title)
-            // Large on the Search tab until there's something typed: then the room is for what's found
-            .navigationBarTitleDisplayMode(start == nil && text.isEmpty ? .large : .inline)
+            // Small, as on the other tabs: iOS takes a large title away while the field is in use, but leaves
+            // the place where it was empty
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { bars }
             .modifier(KeepingBox(keeping: $keeping, name: $name, keep: keep))
             .problem($problem)
@@ -904,6 +905,7 @@ struct SearchView: View {
     /// than one reply waits to be pulled down, but for one whose files were changed here: `whole`.
     private func renew(_ q: Asked, whole: Bool = false) async {
         guard let c = session.client, await isThere(for: q, asking: c) else { return }
+        var grew = false
         if let have = results.value?.results.count, whole || have <= Self.atOnce {
             do {
                 var fresh = try await c.search(q.search, by: q.ways, limit: min(Self.atOnce, max(q.ways.limit, have)))
@@ -913,7 +915,10 @@ struct SearchView: View {
                     fresh = longer
                 }
                 // Only if nothing else changed the list meanwhile: another search, or more of this one
-                if q == asked, shown == q, results.value?.results.count == have { show(fresh) }
+                if q == asked, shown == q, results.value?.results.count == have {
+                    grew = fresh.total != results.value?.total
+                    show(fresh)
+                }
             } catch is CancellationError {
                 return
             } catch APIError.notSignedIn {
@@ -923,8 +928,9 @@ struct SearchView: View {
             }
         }
         // Counts that never came (the page was left while they were out) are asked for again, or
-        // the filters would stay missing, or keep the numbers of the search before
-        guard countedFor != q || whole, q == asked, !Task.isCancelled, isCounted(q.search) else { return }
+        // the filters would stay missing, or keep the numbers of the search before. So are those of a
+        // list that has more or fewer files now: something was put back from the Trash, say.
+        guard countedFor != q || whole || grew, q == asked, !Task.isCancelled, isCounted(q.search) else { return }
         if let now = try? await c.facets(q.search, by: q.ways), q == asked {
             facets = now
             countedFor = q
