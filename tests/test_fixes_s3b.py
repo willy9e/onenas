@@ -801,6 +801,26 @@ def test_a_link_to_a_folder_leaves_out_what_the_owner_hides_from_the_account_tha
         assert "night.jpg" in cl.get(theirs).text and "Party" in cl.get(theirs).text and cl.get(f"{theirs}/f/{pic}").status_code == 200
 
 
+def test_the_links_an_account_made_stay_its_own_under_another_name(cl):
+    """They're known by the name of the account that made them. With a new name it had none any more, whoever got the
+    old one next had them all, addresses too, and what the owner hides from the first one was in its link again."""
+    _picture("S3b/Shots/night.jpg", sensitive=True), _picture("S3b/Shots/day.jpg")
+    teen = _made_to_hide(cl, "Teen", "editor")
+    link = teen.post("/api/shares", json={"path": "S3b/Shots"}).json()
+    drop = teen.post("/api/upload-links", json={"folder": "S3b/Shots"}).json()
+    owners = cl.post("/api/shares", json={"path": "S3b/Shots"}).json()
+    uid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Teen")
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Tina"}).status_code == 200
+    _account(cl, "Teen")
+    the_next = _signin("Teen")
+    for links, mine in (("/api/shares", link), ("/api/upload-links", drop)):
+        assert the_next.get(links).json() == [] and [x["id"] for x in teen.get(links).json()] == [mine["id"]], links
+    page = cl.get("/s/" + link["url"].rsplit("/", 1)[1]).text
+    assert "day.jpg" in page and "night.jpg" not in page
+    assert "night.jpg" in cl.get("/s/" + owners["url"].rsplit("/", 1)[1]).text                      # the owner's is as it was
+    assert teen.post(f"/api/shares/{link['id']}/end").status_code == 200 and [x["live"] for x in teen.get("/api/shares").json()] == [False]
+
+
 def test_an_editor_cant_move_a_picture_the_owner_hides_from_them_nor_put_it_in_the_trash(cl):
     """Moved, it would be named in History. Out of the Trash again it would be a new file to OneNAS, without its mark."""
     pic, other = _picture("S3b/Shots/night.jpg", sensitive=True), _picture("S3b/Shots/day.jpg")

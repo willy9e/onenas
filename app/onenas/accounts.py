@@ -379,6 +379,9 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
             raise
         if not r:
             raise HTTPException(404, "no such account")
+        if old and r["name"] != old["name"]:           # the links it made are known by its name
+            for t in ("shares", "upload_links"):
+                c.execute(f"UPDATE {t} SET created_by = %s WHERE created_by = %s", (r["name"], old["name"]))
         # The forms send what the account can do and its folders with every Save, so being sent isn't
         # being changed: a new name alone, or nothing new at all, leaves the person signed in.
         same = bool(old) and v.get("role", old["role"]) == old["role"] and set(v.get("folders", old["folders"])) == set(old["folders"])
