@@ -225,7 +225,7 @@ def ask(body: dict = Body(...)):
                     if not line:
                         continue
                     d = json.loads(line)
-                    if not isinstance(d, dict):
+                    if not isinstance(d, dict) or not isinstance(d.get("message") or {}, dict):
                         raise ValueError("not a line of the AI's")
                     if d.get("error"):                  # how Ollama says it broke down once the reply has begun: out of memory, say
                         yield json.dumps({"error": ("The AI stopped in the middle of the answer: " if begun else "The AI couldn't answer: ")
@@ -236,7 +236,13 @@ def ask(body: dict = Body(...)):
                         begun = True
                         yield json.dumps({"t": t}) + "\n"
                     if d.get("done"):
+                        if not begun:
+                            yield json.dumps({"error": "The AI gave no answer."}) + "\n"
+                        elif d.get("done_reason") == "length":      # the most it may say, or all the room it has
+                            yield json.dumps({"error": "The answer got too long and was cut off here."}) + "\n"
                         break
+                else:                                   # no closing line: Ollama hangs up like that when a model only repeats itself
+                    yield json.dumps({"error": "The AI stopped in the middle of the answer." if begun else "The AI gave no answer."}) + "\n"
         except (requests.exceptions.MissingSchema, requests.exceptions.InvalidSchema, requests.exceptions.InvalidURL):
             yield json.dumps({"error": "The AI's address isn't one OneNAS can use: it should look like http://192.168.1.20:11434. "
                               + ("Change it on the AI page." if owner else "The owner of this NAS can change it.")}) + "\n"

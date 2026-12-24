@@ -552,3 +552,28 @@ def test_ask_says_so_when_the_ai_breaks_down_in_the_middle_of_an_answer(cl, monk
     _ai_says(monkeypatch, _Reply([part, {"message": {"content": "is due March 3 [1]."}, "done": False}, {"done": True}, {"error": "after the end"}]))
     lines, errors, text = _ask(cl)
     assert text == "Your bill is due March 3 [1]." and errors == [] and lines[-1] == {"done": True}
+
+
+def test_ask_says_so_when_an_answer_just_ends(cl, monkeypatch):
+    """Ollama hangs up without its closing line when a model only repeats itself, and closes an answer that got too
+    long like any other: both looked like a whole answer. So did one with nothing in it."""
+    _file("W1/In/duke.pdf", title="Duke Energy bill", text_content="Duke Energy bill, due March 3")
+    part = {"message": {"content": "Your bill "}, "done": False}
+    end = {"message": {"content": ""}, "done": True}
+    for said, text, why in (
+            ([part], "Your bill ", "The AI stopped in the middle of the answer."),
+            ([], "", "The AI gave no answer."),
+            ([part, {**end, "done_reason": "length"}], "Your bill ", "The answer got too long and was cut off here."),
+            ([end], "", "The AI gave no answer."),
+            ([{**end, "done_reason": "length"}], "", "The AI gave no answer."),              # it thought until there was no room left
+            ([part, {**end, "done_reason": "stop"}], "Your bill ", None),
+            ([{"message": {"content": "All of it at once."}, "done": True}], "All of it at once.", None)):
+        _ai_says(monkeypatch, _Reply(said))
+        lines, errors, got = _ask(cl)
+        assert got == text and errors == ([why] if why else []) and lines[-1] == {"done": True}, said
+        assert sum("done" in x for x in lines) == 1
+    # another program at that address, with a "message" of its own kind: the reply isn't cut off
+    for odd in ({"object": "error", "message": "no such route"}, {"message": ["?"]}):
+        _ai_says(monkeypatch, _Reply([odd]))
+        lines, errors, got = _ask(cl)
+        assert errors == ["The AI isn't answering right now."] and lines[-1] == {"done": True}, odd
