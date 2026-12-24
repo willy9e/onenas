@@ -257,7 +257,7 @@ struct StatusView: View {
                 Upkeep.Lines {
                     ForEach(d.drives) { drive in
                         // As on the web, each opens the drive's own page
-                        NavigationLink { DriveView(drive: drive) } label: {
+                        PageLink { DriveView(drive: drive) } label: {
                             HStack(alignment: .top, spacing: 10) {
                                 Upkeep.StandingMark(standing: Self.standing(drive: drive.status))
                                 VStack(alignment: .leading, spacing: 3) {

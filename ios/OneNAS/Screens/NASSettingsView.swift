@@ -627,14 +627,14 @@ struct NASSettingsView: View {
     @ViewBuilder private var pages: some View {
         Section {
             ForEach(SettingGroup.all) { group in
-                NavigationLink { SettingPageView(name: group.id) } label: { SettingGroupLabel(title: group.title, icon: group.icon, note: group.note) }
+                PageLink { SettingPageView(name: group.id) } label: { SettingGroupLabel(title: group.title, icon: group.icon, note: group.note) }
             }
         } footer: {
             Text("The web app's Menu, Pages and Appearance arrange the web app itself. This app's own are in Settings, under Look and layout.")
         }
         Section {
             // On the web, Add-ons is a page of its own in the menu.
-            NavigationLink { AddonsView() } label: {
+            PageLink { AddonsView() } label: {
                 SettingGroupLabel(title: "Add-ons", icon: "puzzlepiece.extension", note: "Pages for particular jobs, like rentals or taxes. Add only what you'll use.")
             }
         } footer: {
@@ -656,7 +656,7 @@ struct NASSettingsView: View {
                     if case .web(let web) = hit.place {
                         WebPageRow(title: hit.label, icon: hit.icon, detail: "\(hit.path). \(web.detail)", page: web.page, heading: web.heading)
                     } else {
-                        NavigationLink { page(hit) } label: { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path == hit.label ? nil : hit.path) }
+                        PageLink { page(hit) } label: { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path == hit.label ? nil : hit.path) }
                     }
                 }
             }
@@ -742,7 +742,7 @@ struct SettingGroupView: View {
             SettingsIntro(text: group.note)
             Section {
                 ForEach(group.parts) { part in
-                    NavigationLink { SettingsForm(part: part) } label: { SettingsLabel(title: part.title, icon: part.icon, detail: part.brief ?? part.note) }
+                    PageLink { SettingsForm(part: part) } label: { SettingsLabel(title: part.title, icon: part.icon, detail: part.brief ?? part.note) }
                 }
                 ForEach(group.pages, id: \.0) { SettingsPageRow(page: $0.0, detail: $0.1) }
                 ForEach(group.web) { WebPageRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page, heading: $0.heading) }

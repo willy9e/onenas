@@ -68,10 +68,8 @@ struct MusicView: View {
                 }
             }
         }
-        // An artist and a playlist open from here by what was tapped, not by a link of their own:
-        // the app's routes have no place for them yet
-        .navigationDestination(item: $artist) { ArtistView(artist: $0.artist).background(Theme.bg.ignoresSafeArea()) }
-        .navigationDestination(item: $playlist) { PlaylistView(playlist: $0).background(Theme.bg.ignoresSafeArea()) }
+        .opens($artist) { one in Pushed { ArtistView(artist: one.artist) } }
+        .opens($playlist) { one in Pushed { PlaylistView(playlist: one) } }
         .alert("New playlist", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -259,7 +257,6 @@ struct AlbumView: View {
     @Environment(Session.self) private var session
     var album: Album
     @State private var tracks: Loaded<[Item]> = .waiting
-    @State private var artistShown = false
 
     /// The most songs the NAS gives at once. Not asked for that many, it stops at 500, and an album
     /// that is all of someone's untagged recordings can have more.
@@ -280,7 +277,7 @@ struct AlbumView: View {
             VStack(alignment: .leading, spacing: 18) {
                 // The heading is drawn from what the list knew, so it's there before the songs are
                 MusicHeading(kind: "Album", name: name, cover: album.cover ?? songs.first?.id, tracks: songs) {
-                    Button { artistShown = true } label: {
+                    PageLink { ArtistView(artist: album.artist) } label: {
                         Text(album.artist.isEmpty ? "Unknown artist" : album.artist)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(Theme.shared.accent)
@@ -310,7 +307,6 @@ struct AlbumView: View {
         .titleOnceScrolled(name)
         .refreshable { await load() }
         .background(Theme.bg.ignoresSafeArea())
-        .navigationDestination(isPresented: $artistShown) { ArtistView(artist: album.artist).background(Theme.bg.ignoresSafeArea()) }
         .task { await load() }
     }
 

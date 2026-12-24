@@ -80,8 +80,8 @@ struct LockedFolderView: View {
                 // Tiles as Files draws a folder's, without the counts: OneNAS doesn't look inside
                 TileGrid(least: tileWidth, spacing: 10) {
                     ForEach(listing.folders) { folder in
-                        NavigationLink {
-                            LockedFolderView(path: "\(path)/\(folder.name)").background(Theme.bg.ignoresSafeArea())
+                        PageLink {
+                            LockedFolderView(path: "\(path)/\(folder.name)")
                         } label: {
                             FolderTile(folder: BrowseFolder(name: folder.name, files: 0, bytes: 0), sizes: false)
                         }

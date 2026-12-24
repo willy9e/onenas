@@ -586,7 +586,7 @@ extension Asking {
                 if let path {
                     NavigationLink(value: Route.item(Asking.file(id, path: path, title: title))) { label }
                 } else {
-                    NavigationLink { AskFileView(id: id) } label: { label }
+                    PageLink { AskFileView(id: id) } label: { label }
                 }
             }
             .buttonStyle(.plain)

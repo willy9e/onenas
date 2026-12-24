@@ -30,7 +30,6 @@ struct SharedView: View {
         .navigationBarTitleDisplayMode(.inline)
         .problem($problem)
         // The album's own page is Albums'
-        .navigationDestination(for: FileAlbum.self) { PhotoAlbumView(album: $0).background(Theme.bg.ignoresSafeArea()) }
         .task { await load() }
     }
 

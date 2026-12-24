@@ -96,6 +96,43 @@ final class Router {
     func push<Place: Hashable>(_ place: Place) { path.append(place) }
 }
 
+/// A page that isn't one of the routes, on its way onto a tab's stack. Every page is pushed as a
+/// value, this kind too: SwiftUI puts a value that's pushed from a page which was itself pushed as
+/// a view (what `NavigationLink { … }` and `navigationDestination(item:)` do) under that page, where
+/// nobody sees it, so every link further in would look dead. Only a sheet, whose stack is its own,
+/// can use those.
+struct Pushed: Hashable {
+    private let id = UUID()
+    let page: @MainActor () -> AnyView
+
+    init(@ViewBuilder _ page: @escaping @MainActor () -> some View) { self.page = { AnyView(page()) } }
+
+    nonisolated static func == (a: Pushed, b: Pushed) -> Bool { a.id == b.id }
+    nonisolated func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// A link to a page that isn't one of the routes.
+struct PageLink<Destination: View, Label: View>: View {
+    @ViewBuilder var page: @MainActor () -> Destination
+    @ViewBuilder var label: Label
+
+    var body: some View { NavigationLink(value: Pushed(page)) { label } }
+}
+
+private struct Opens<Picked: Equatable, Place: Hashable>: ViewModifier {
+    @Environment(Router.self) private var router: Router?
+    @Binding var picked: Picked?
+    var place: (Picked) -> Place
+
+    func body(content: Content) -> some View {
+        content.onChange(of: picked) { _, now in
+            guard let now else { return }
+            picked = nil
+            router?.push(place(now))
+        }
+    }
+}
+
 /// A tab: its own stack of pages with the app's routes, and the player's strip above the tab bar.
 struct TabPages<Root: View>: View {
     @State private var own = Router()
@@ -162,6 +199,12 @@ private struct Strips: View {
 }
 
 extension View {
+    /// Opens a page for what's picked, as soon as something is: for what can't be a link itself,
+    /// like a picture that opens large first.
+    func opens<Picked: Equatable, Place: Hashable>(_ picked: Binding<Picked?>, _ place: @escaping (Picked) -> Place) -> some View {
+        modifier(Opens(picked: picked, place: place))
+    }
+
     /// The playing song's strip, above the tab bar.
     func withMiniPlayer() -> some View {
         safeAreaInset(edge: .bottom, spacing: 0) { Strips() }
@@ -197,5 +240,7 @@ extension View {
         .navigationDestination(for: LibTab.self) { LibraryListView(tab: $0).background(Theme.bg.ignoresSafeArea()) }
         .navigationDestination(for: LibRef.self) { LibraryOneView(ref: $0).background(Theme.bg.ignoresSafeArea()) }
         .navigationDestination(for: Album.self) { AlbumView(album: $0).background(Theme.bg.ignoresSafeArea()) }
+        .navigationDestination(for: FileAlbum.self) { PhotoAlbumView(album: $0).background(Theme.bg.ignoresSafeArea()) }
+        .navigationDestination(for: Pushed.self) { $0.page().background(Theme.bg.ignoresSafeArea()) }
     }
 }

@@ -54,7 +54,7 @@ struct HomeView: View {
                     CardColumns(spacing: gap) {
                         ForEach(cards) { one in card(for: one, home).spansColumns(one == .recent) }
                     }
-                    NavigationLink { HomeCardsView() } label: {
+                    PageLink { HomeCardsView() } label: {
                         Label("Customize Home", systemImage: "slider.horizontal.3").font(.footnote.weight(.medium))
                             .padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
                     }

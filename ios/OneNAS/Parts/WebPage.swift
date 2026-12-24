@@ -203,18 +203,19 @@ extension WebPages {
         /// it leaves room for (its top bar, its tabs) isn't there, so what kept clear of them moves up
         /// or down. Its page is the color of this app's, and its cards lie on it as this app's do. A
         /// field with letters under 16 points makes iOS zoom the page in when it's tapped, and leave
-        /// it there. Its rows of buttons don't wrap, so its letters stop growing at 160 percent.
+        /// it there. Its rows of buttons don't wrap, so its letters stop growing at 160 percent. The
+        /// list of settings pages and the box that finds a setting are the app's own to show.
         private nonisolated var styles: String {
             """
             html{-webkit-text-size-adjust:\(min(160, max(100, letters)))%}
-            .app>.side,.main>.top,#tabbar,#mergetabs{display:none!important}
-            .app{grid-template-columns:minmax(0,1fr)!important}
+            .app>.side,.main>.top,#tabbar,#mergetabs,.setnav,.setfind{display:none!important}
+            .app,.setwrap{grid-template-columns:minmax(0,1fr)!important}
             .main{margin:0!important;border-radius:0!important;box-shadow:none!important;min-height:100vh!important;background:var(--bg)!important}
             .content{padding:12px 16px 32px!important}
             .tip{margin:10px 16px 0!important}
             .card{border-radius:16px!important}
             .setjump a,.whobar{background:var(--card)!important}
-            .setnav,.facets{top:12px!important}
+            .facets{top:12px!important}
             .fmbar{top:0!important}
             .wsec{scroll-margin-top:12px!important}
             .toast{bottom:24px!important}

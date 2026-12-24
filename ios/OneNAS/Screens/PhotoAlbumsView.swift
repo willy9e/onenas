@@ -64,7 +64,6 @@ struct PhotoAlbumsView: View {
             }
         }
         .navigationTitle("Albums")
-        .navigationDestination(for: FileAlbum.self) { PhotoAlbumView(album: $0) }
         // Every account may make albums of its own, as on the web: the NAS keeps them apart
         .toolbar { Button("New album", systemImage: "plus") { name = ""; naming = true } }
         .alert("New album", isPresented: $naming) {
@@ -274,7 +273,7 @@ struct PhotoAlbumView: View {
                             onFile: opensFiles(now) ? { leave(for: $0) } : nil)
             }
         }
-        .navigationDestination(item: $pushed) { ItemView(item: $0).background(Theme.bg.ignoresSafeArea()) }
+        .opens($pushed) { Route.item($0) }
         .problem($problem)
         .task {
             // Back from a file, the album is read again: the file may have been renamed or trashed.

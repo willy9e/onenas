@@ -81,7 +81,7 @@ struct AskView: View {
             FolderPicker(title: "Ask about which folder?") { talk.keep(to: $0, was: scope) }
         }
         .sheet(isPresented: $showsOptions) { AskOptionsView() }
-        .navigationDestination(item: $cited) { ItemView(item: $0).background(Theme.bg.ignoresSafeArea()) }
+        .opens($cited) { Route.item($0) }
         .problem($problem)
         .onChange(of: who, initial: true) { open() }
         .task { await look() }
@@ -261,7 +261,7 @@ struct AskView: View {
                           + (me?.owner == true ? "It runs on this NAS or on another computer on your network. You add it in Settings, NAS settings, Add-ons."
                              : "The owner of this NAS can add it."))
                 if me?.owner == true {
-                    NavigationLink { AddonsView() } label: { Text("Open Add-ons") }
+                    PageLink { AddonsView() } label: { Text("Open Add-ons") }
                         .buttonStyle(.primary)
                         .accessibilityIdentifier("askAddons")
                 }

@@ -17,7 +17,7 @@ struct DueView: View {
     @State private var picked: Date?
     @State private var resetting = false
     /// On the way to the calendar's private link, among the NAS's settings.
-    @State private var subscribing = false
+    @Environment(Router.self) private var router: Router?
 
     static let ranges = [30, 60, 120, 365]
 
@@ -106,7 +106,6 @@ struct DueView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { options }
         }
-        .navigationDestination(isPresented: $subscribing) { SettingsForm(part: .connect) }
         .task(id: period) { await load() }
     }
 
@@ -137,7 +136,7 @@ struct DueView: View {
     private var options: some View {
         Menu {
             if owner {
-                Button("Add to my calendar", systemImage: "calendar.badge.plus") { subscribing = true }
+                Button("Add to my calendar", systemImage: "calendar.badge.plus") { router?.push(.setting("connect")) }
             }
             Section("Leave out") {
                 ForEach(DuePieces.sources, id: \.key) { source in
@@ -247,7 +246,7 @@ struct DueView: View {
         .accessibilityElement(children: .combine)
         return Group {
             if owner {
-                NavigationLink { DueLeadsView() } label: { label.cardRow(chevron: true) }
+                PageLink { DueLeadsView() } label: { label.cardRow(chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dueLeads")
             } else {

@@ -32,13 +32,13 @@ struct SettingsView: View {
             }
 
             Section {
-                NavigationLink { AppearanceView() } label: { SettingsLabel(title: "Appearance", icon: "paintpalette") }
+                PageLink { AppearanceView() } label: { SettingsLabel(title: "Appearance", icon: "paintpalette") }
                     .accessibilityIdentifier("appearance")
-                NavigationLink { HomeCardsView() } label: { SettingsLabel(title: "Home", icon: "house") }
+                PageLink { HomeCardsView() } label: { SettingsLabel(title: "Home", icon: "house") }
                     .accessibilityIdentifier("customizeHome")
-                NavigationLink { TabsView() } label: { SettingsLabel(title: "Tabs", icon: "dock.rectangle") }
+                PageLink { TabsView() } label: { SettingsLabel(title: "Tabs", icon: "dock.rectangle") }
                     .accessibilityIdentifier("customizeTabs")
-                NavigationLink { ShortcutsView() } label: { SettingsLabel(title: "Shortcuts", icon: "bolt") }
+                PageLink { ShortcutsView() } label: { SettingsLabel(title: "Shortcuts", icon: "bolt") }
                     .accessibilityIdentifier("customizeShortcuts")
                 Toggle(isOn: $prefs.grid) { SettingsLabel(title: "Files as a grid", icon: "square.grid.2x2") }
                 Toggle(isOn: $prefs.compact) { SettingsLabel(title: "Compact rows", icon: "rectangle.compress.vertical") }
@@ -97,7 +97,7 @@ struct SettingsView: View {
 
             Section {
                 // The owner's is the web app's Settings; anyone else's is its "Your account".
-                NavigationLink { NASSettingsView() } label: {
+                PageLink { NASSettingsView() } label: {
                     SettingsLabel(title: owner ? "NAS settings" : "Your account", icon: owner ? "server.rack" : "person.crop.circle")
                 }
             } header: {

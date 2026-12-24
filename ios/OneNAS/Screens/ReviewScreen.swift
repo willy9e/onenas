@@ -164,9 +164,7 @@ struct ReviewScreen: View {
     private func groupRow(_ one: SuggestionGroup) -> some View {
         let key = one.key ?? ""
         return VStack(alignment: .leading, spacing: 8) {
-            NavigationLink {
-                ReviewScreen(group: key)
-            } label: {
+            NavigationLink(value: Route.reviewGroup(key)) {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Self.label(one.key)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)

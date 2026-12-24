@@ -286,7 +286,7 @@ struct PhotosView: View {
                         onMark: session.canEdit ? { await mark($0, sensitive: $1) } : nil,
                         onFile: { leave(for: $0) })
         }
-        .navigationDestination(item: $pushed) { ItemView(item: $0).background(Theme.bg.ignoresSafeArea()) }
+        .opens($pushed) { Route.item($0) }
         .problem($optionProblem)
     }
 

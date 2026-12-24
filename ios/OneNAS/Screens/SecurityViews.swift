@@ -46,10 +46,10 @@ struct SecurityView: View {
             CardList {
                 SettingsIntro(text: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.")
                 Section {
-                    NavigationLink { PasswordView() } label: {
+                    PageLink { PasswordView() } label: {
                         SettingsLabel(title: "Password", icon: "key", detail: "A password protects OneNAS. Changing it signs out every other browser.")
                     }
-                    NavigationLink { SettingsForm(part: .reset) } label: {
+                    PageLink { SettingsForm(part: .reset) } label: {
                         SettingsLabel(title: "Password reset by email", icon: "envelope", detail: "“Forgot password?” on the sign-in page emails a one-time code. This is the account that sends it.")
                     }
                 }
@@ -353,21 +353,21 @@ struct PeopleSharingView: View {
         CardList {
             SettingsIntro(text: "Accounts for family or friends, and links that share a file or folder with anyone.")
             Section {
-                NavigationLink { AccountsView() } label: {
+                PageLink { AccountsView() } label: {
                     row("Accounts", "person.2", "Give family or a friend their own sign-in.", counts.accounts)
                 }
-                NavigationLink { SettingsForm(part: .homes) } label: {
+                PageLink { SettingsForm(part: .homes) } label: {
                     row("Home folders", "house", "Each account's own folder, which other accounts can't see.", nil)
                 }
             }
             Section {
-                NavigationLink { LinksView() } label: {
+                PageLink { LinksView() } label: {
                     row("Share links", "link", "Links that open one file or folder without signing in.", counts.shares)
                 }
-                NavigationLink { UploadLinksView() } label: {
+                PageLink { UploadLinksView() } label: {
                     row("Upload links", "tray.and.arrow.up", "Links someone without an account can use to put files into one folder.", counts.uploads)
                 }
-                NavigationLink { PhonesView() } label: {
+                PageLink { PhonesView() } label: {
                     row("Send from your phone", "iphone", "The phones that send photos and files in from their share menu.", counts.phones)
                 }
             }
@@ -417,7 +417,7 @@ struct AccountsView: View {
                 } else {
                     Section {
                         ForEach(list) { account in
-                            NavigationLink { AccountEditor(account: account) { await load() } } label: {
+                            PageLink { AccountEditor(account: account) { await load() } } label: {
                                 GlanceRow(icon: "person", person: account.name, title: account.name, detail: Self.detail(account), quiet: account.disabled == true) {
                                     if account.disabled == true { ToneChip(text: "off") }
                                 }

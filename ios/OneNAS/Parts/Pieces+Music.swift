@@ -437,7 +437,7 @@ struct TrackList: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
         .sheet(item: $adding) { PlaylistChooser(song: $0) }
-        .navigationDestination(item: $detail) { ItemView(item: $0).background(Theme.bg.ignoresSafeArea()) }
+        .opens($detail) { Route.item($0) }
     }
 
     private func number(_ track: Item, at i: Int) -> String {

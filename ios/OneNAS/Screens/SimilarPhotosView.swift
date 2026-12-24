@@ -87,7 +87,7 @@ struct SimilarPhotosView: View {
                               pushed = file
                           })
         }
-        .navigationDestination(item: $pushed) { ItemView(item: $0).background(Theme.bg.ignoresSafeArea()) }
+        .opens($pushed) { Route.item($0) }
         .said($said)
         .problem($problem)
         // Asked again when an option changes: how alike is alike, and which folders count

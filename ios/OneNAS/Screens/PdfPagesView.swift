@@ -103,7 +103,7 @@ struct PdfPagesView: View {
             }
         }
         if stack.files.count == 1, let file = stack.files.first, file.pdf, file.form > 0 {
-            NavigationLink { PdfFormView(item: file.item) } label: {
+            PageLink { PdfFormView(item: file.item) } label: {
                 SoftNote(icon: "checklist", leads: true) {
                     Text("This is a form with \(Upkeep.count(file.form, "box", "boxes")) to fill in. \(Text("Fill it in").fontWeight(.semibold).foregroundStyle(Theme.shared.accent))")
                 }

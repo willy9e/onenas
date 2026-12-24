@@ -44,7 +44,7 @@ struct AddonPagesView: View {
 
     /// The way to where add-ons are added and removed.
     private var manage: some View {
-        NavigationLink { AddonsView() } label: {
+        PageLink { AddonsView() } label: {
             HStack(spacing: 12) {
                 IconTile(icon: "plus")
                 Text("Add or remove add-ons").font(.body).foregroundStyle(Theme.ink)
@@ -61,7 +61,7 @@ struct AddonPagesView: View {
             VStack(spacing: 0) {
                 SettingsEmpty(icon: "puzzlepiece.extension", title: "No add-ons yet",
                               text: "OneNAS keeps to what everyone needs: files, photos, music, search and backups. Add-ons add pages for particular jobs, like rentals or taxes. They're in Settings, under NAS settings, Add-ons.")
-                NavigationLink { AddonsView() } label: { Text("Choose add-ons") }
+                PageLink { AddonsView() } label: { Text("Choose add-ons") }
                     .buttonStyle(.primary)
                     .accessibilityIdentifier("addonPagesChoose")
             }

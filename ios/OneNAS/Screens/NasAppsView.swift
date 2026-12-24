@@ -123,7 +123,7 @@ struct NasAppsView: View {
 
     private func row(_ app: Insight.App) -> some View {
         let pinned = Insight.isPinned(app, pins: options.pins(session.config))
-        return NavigationLink { AppDetailView(app: app) } label: {
+        return PageLink { AppDetailView(app: app) } label: {
             HStack(alignment: .top, spacing: 10) {
                 Upkeep.StandingMark(standing: Insight.standing(app.app))
                 VStack(alignment: .leading, spacing: 5) {

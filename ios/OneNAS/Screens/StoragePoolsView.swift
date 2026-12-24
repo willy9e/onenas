@@ -246,7 +246,7 @@ struct StoragePoolsView: View {
                     ForEach(s.disks) { disk in
                         // A drive's page goes by its serial number: one that keeps it to itself has none
                         if let serial = disk.serial, !serial.isEmpty {
-                            NavigationLink { DriveView(key: serial) } label: { row(disk, leads: true) }
+                            PageLink { DriveView(key: serial) } label: { row(disk, leads: true) }
                                 .buttonStyle(.plain)
                                 .accessibilityHint("Opens its health")
                         } else {
