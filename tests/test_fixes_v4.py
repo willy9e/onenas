@@ -196,18 +196,18 @@ class Storage:
 
     def __call__(self, args, timeout=0):
         if args[0] == "copy":
-            self.copies += 1
             os.makedirs(args[2], exist_ok=True)
             with open(os.path.join(args[2], "a.txt"), "w") as f:
                 f.write("a")
+            self.copies += 1                    # not before the file is there: a test may look for it as soon as this says so
             assert self.let_go.wait(20), "nobody ended it"
-            self.let_go.clear()
             if self.error:
                 raise RuntimeError(self.error)
         return ""
 
     def end(self, error=""):
-        """The copy ends, and so does the thread that was waiting for it."""
+        """The copy ends, and so does the thread that was waiting for it. All of them, when there are several: it's taken
+        back only then, or one that had just begun would miss it."""
         self.error = error
         self.let_go.set()
         assert _until(lambda: not any(t.name.endswith("(go)") for t in threading.enumerate()))
