@@ -57,8 +57,9 @@ struct AddPhoneView: View {
         }
         .navigationTitle("Add a phone")
         .navigationBarTitleDisplayMode(.inline)
-        // The way back would be the end of a key nobody has yet: Done asks
-        .navigationBarBackButtonHidden(made != nil)
+        // The way back would be the end of a key nobody has yet: Done asks. While the NAS is making one
+        // there's none either: the key, or word that there may be one, would come to a page that has gone
+        .navigationBarBackButtonHidden(made != nil || working)
         .toolbar {
             if let made {
                 ToolbarItem(placement: .confirmationAction) { done(made) }
