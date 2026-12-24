@@ -123,15 +123,24 @@ def file(ticket: str = Query(..., max_length=80)):
 
 
 # ---------------------------------------------------------------- arriving
+def _sample(conn, folder: str) -> list[str]:
+    """Some of the files the index has in a folder ("" for the ones at the top): the same ones each time."""
+    w, p = ("path LIKE %s", files._like(folder) + "/%") if folder else ("position('/' in path) = 0 AND %s = ''", "")
+    return [r["path"] for r in conn.execute(f"SELECT path FROM items WHERE {w} ORDER BY md5(id::text) LIMIT {SAMPLE}", (p,)).fetchall()]
+
+
+def _here(paths: list[str]) -> int:
+    """How many of these are on this NAS."""
+    return sum(os.path.isfile(os.path.join(config.DATA_ROOT, p)) for p in paths)
+
+
 def _folders(conn) -> list[dict[str, Any]]:
     """Each top folder in the index: how many files, and how many of a sample are on this NAS."""
     out = []
     for r in conn.execute("""SELECT CASE WHEN position('/' in path) > 0 THEN split_part(path, '/', 1) ELSE '' END AS folder, count(*) AS n
                              FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 100""").fetchall():
-        w, p = ("path LIKE %s", files._like(r["folder"]) + "/%") if r["folder"] else ("position('/' in path) = 0 AND %s = ''", "")
-        got = conn.execute(f"SELECT path FROM items WHERE {w} ORDER BY md5(id::text) LIMIT {SAMPLE}", (p,)).fetchall()
-        here = sum(os.path.isfile(os.path.join(config.DATA_ROOT, g["path"])) for g in got)
-        out.append({"folder": r["folder"], "files": r["n"], "found": round(100 * here / max(1, len(got)))})
+        got = _sample(conn, r["folder"])
+        out.append({"folder": r["folder"], "files": r["n"], "found": round(100 * _here(got) / max(1, len(got)))})
     return out
 
 
@@ -270,17 +279,27 @@ def folder(request: Request, body: dict = Body(...)):
     _owner()
     pairs = _renamed(body)
     with db.connect() as c:
-        if not waiting(c):
-            raise HTTPException(409, "This is only for right after a restore")
         with c.transaction():
+            # One at a time: a second telling waits here for the first to be done, and then sees what that one did
+            if not c.execute("SELECT 1 FROM state WHERE key = 'move_waiting' AND value = '1' FOR UPDATE").fetchone():
+                raise HTTPException(409, "This is only for right after a restore")
+            taken = [old for n, (old, _) in enumerate(pairs) if any(_in(old, to) or _in(to, old) for m, (_, to) in enumerate(pairs) if m != n)]
+            # Told again (the button pressed twice, another device, an answer that got lost and the same sent once
+            # more), two folders that changed places would change back, and in a chain of new names the files that
+            # have just come to a name would go on with the ones that had left it. What's in a folder then is there
+            # and not where it's said to be. Where no other folder moves in, it takes half of the files to say so:
+            # the pages offer this for a folder with fewer than that found, and what they ask for has to go.
+            for old, new in pairs:
+                got = _sample(c, old)
+                there = _here(got)
+                if there > _here([new + p[len(old):] for p in got]) and (old in taken or there * 2 >= len(got)):
+                    raise HTTPException(409, f"On this NAS more of the files of {old} are in {old} than in {new}, so nothing was changed. You may have said already where your folders are now: look at the list again.")
             # A folder that another one moves into leaves first, for a place no file has. Told one after
             # the other, "Photos is now Pictures" put both folders' files under Pictures, and "Pictures is
             # now Old pictures" then took them all along: one folder's tags were gone after the scan.
-            away: dict[str, str] = {}
-            for n, (old, _) in enumerate(pairs):
-                if any(_in(old, to) or _in(to, old) for m, (_, to) in enumerate(pairs) if m != n):
-                    away[old] = f"\x01{secrets.token_hex(8)}/{n}"
-                    files._move_folder_rows(c, old, away[old])
+            away = {old: f"\x01{secrets.token_hex(8)}/{n}" for n, old in enumerate(taken)}
+            for old, to in away.items():
+                files._move_folder_rows(c, old, to)
             for old, new in pairs:
                 was = away.get(old, old)
                 # where both places have the same file, the one that's already right stays

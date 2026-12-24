@@ -21,7 +21,7 @@ function askPw(title: string, text: string, button: string): Promise<string | nu
 const waitingHTML = (d: MoveState) => `<div class="card note"><b>${icon("box")} Restored. Are your files on this NAS too?</b>
     <p class="small">OneNAS isn't scanning yet, because it would forget the tags of every file it can't find. About <b>${d.found}%</b> of them are here now. Copy your files into the same folders as before (inside <code>${esc(d.data_root)}</code>), then press the button.</p>
     <div class="list">${d.folders.slice(0, 40).map(f => `<div class="it"><div class="grow"><div class="name">${esc(f.folder || "Files at the top")}</div><div class="path">${f.files.toLocaleString()} files · ${f.found >= 99 ? "here" : f.found ? `about ${f.found}% here` : "not found"}</div></div>
-      ${f.found < 50 && f.folder ? `<label class="small">Now in <select data-was="${esc(f.folder)}"><option value="">the same place</option>${d.here.map(h => `<option>${esc(h)}</option>`).join("")}</select></label>` : ""}</div>`).join("")}</div>
+      ${f.found < 50 && f.folder ? `<label class="small">Now in <select data-was="${esc(f.folder)}"><option value="">the same place</option>${d.here.filter(h => h !== f.folder).map(h => `<option value="${esc(h)}">${esc(h)}</option>`).join("")}</select></label>` : ""}</div>`).join("")}</div>
     <div class="row wrap" style="margin-top:12px"><button data-act="mvLook">Look again</button><button class="primary" data-act="mvReady">${d.found >= 95 ? "They're here: start scanning" : "Start scanning anyway"}</button></div></div>`;
 
 export function moveHTML(wizard = false): string {
@@ -65,8 +65,10 @@ export const actions = {
       // something further on failed, a folder mustn't be told a second time. It would take along what has since come to its name.
       const told = [...document.querySelectorAll<HTMLSelectElement>("#mvbox [data-was]")].filter(s => s.value);
       if (told.length) { await api("/api/move/folder", { method: "POST", body: { pairs: told.map(s => ({ from: s.dataset.was, to: s.value })) } }); for (const s of told) s.value = ""; }
-      await loadMove(); const low = (mv?.found ?? 0) < 95;
-      if (low && !confirm(`Only about ${mv?.found}% of the files are here. OneNAS forgets the others, with their tags. Go on?`)) return;
+      // No answer here stops it: that's not "none of them are here", and going on would forget every file with its tags.
+      // Not waiting any more (it was said on another device) counts 0% too, and there's nothing left to forget.
+      mv = await api<MoveState>("/api/move"); const low = mv.waiting && mv.found < 95;
+      if (low && !confirm(`Only about ${mv.found}% of the files are here. OneNAS forgets the others, with their tags. Go on?`)) return;
       await api("/api/move/ready", { method: "POST", body: { anyway: low } }); toast("Scanning. Welcome to your new NAS.", 4000);
     } finally { await redraw().finally(() => { telling = false; }); }
     render(); }),

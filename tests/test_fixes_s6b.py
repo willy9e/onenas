@@ -283,6 +283,76 @@ def test_a_chain_of_new_names_is_right_in_any_order(cl):
                                                   "S6b/Pictures/both.jpg": (ids["S6b/Pictures/both.jpg"], ["theirs"])}
 
 
+SWAP = ((("S6b/P1/a.txt", "one"), ("S6b/P1/same.txt", "one"), ("S6b/P2/b.txt", "two"), ("S6b/P2/same.txt", "two")),
+        ("S6b/P2/a.txt", "S6b/P2/same.txt", "S6b/P1/b.txt", "S6b/P1/same.txt"),
+        [{"from": "S6b/P1", "to": "S6b/P2"}, {"from": "S6b/P2", "to": "S6b/P1"}])
+CHAIN = ((("S6b/Photos/a.jpg", "mine"), ("S6b/Photos/both.jpg", "mine"), ("S6b/Pictures/b.jpg", "theirs"), ("S6b/Pictures/both.jpg", "theirs")),
+         ("S6b/Pictures/a.jpg", "S6b/Pictures/both.jpg", "S6b/Old pictures/b.jpg", "S6b/Old pictures/both.jpg"),
+         [{"from": "S6b/Photos", "to": "S6b/Pictures"}, {"from": "S6b/Pictures", "to": "S6b/Old pictures"}])
+
+COPYING = (tuple((f"S6b/{d}/{d}-{n}.txt", tag) for d, tag in (("P1", "one"), ("P2", "two")) for n in range(10)),      # a third of it is here so far
+           tuple(f"S6b/{at}/{d}-{n}.txt" for d, at in (("P1", "P2"), ("P2", "P1")) for n in range(3)), SWAP[2])
+
+
+@pytest.mark.parametrize("files, here, pairs", [SWAP, CHAIN, COPYING], ids=["changed places", "a chain", "still copying"])
+def test_folders_told_again_are_not_moved_again(cl, files, here, pairs):
+    _restored(*files)
+    _on_disk(*here)
+    tell = lambda **body: cl.post("/api/move/folder", json=body)
+    assert tell(pairs=pairs).status_code == 200
+    right = _index()
+    # the answer got lost on the way, or the list is still open on another device: the same is told a second time
+    r = tell(pairs=pairs)
+    assert r.status_code == 409 and "nothing was changed" in r.json()["detail"] and "S6b/P" in r.json()["detail"], r.text
+    assert _index() == right
+    if here is not COPYING[1]:                         # one of them by itself, as the iPhone app tells them
+        assert tell(**pairs[-1]).status_code == 409 and _index() == right
+    if pairs is CHAIN[2]:                              # and one that nothing came in the place of: there's nothing to move any more
+        assert tell(**pairs[0]).status_code == 200 and _index() == right
+
+
+def test_folders_told_twice_at_once_are_moved_once(cl, monkeypatch):
+    import threading
+    from fastapi.testclient import TestClient
+    from onenas import api, files as fs
+    moving = fs._move_folder_rows
+    monkeypatch.setattr(fs, "_move_folder_rows", lambda *a: (moving(*a), time.sleep(0.2)))      # a big index takes its time
+    for rows, here, pairs in (SWAP, CHAIN):
+        shutil.rmtree(f"{NAS}/S6b")
+        ids = _restored(*rows)
+        _on_disk(*here)
+        start, said = threading.Barrier(2), []
+
+        def press():                                   # "They're here", pressed twice
+            t = TestClient(api.app, cookies=dict(cl.cookies))
+            start.wait()
+            said.append(t.post("/api/move/folder", json={"pairs": pairs}).status_code)
+        both = [threading.Thread(target=press) for _ in range(2)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join()
+        assert sorted(said) == [200, 409]
+        to = {p["from"]: p["to"] for p in pairs}
+        assert _index() == {f"{to[os.path.dirname(path)]}/{os.path.basename(path)}": (ids[path], [tag]) for path, tag in rows}
+
+
+def test_a_folder_can_be_told_until_its_files_are_there(cl):
+    # some of what the backup had in Photos is in Photos here, and more of it is in Pictures: that's where it is now
+    files = [(f"S6b/Photos/{n}.jpg", "mine") for n in range(10)]
+    _restored(*files)
+    _on_disk("S6b/Pictures/x.jpg", *(f"S6b/Photos/{n}.jpg" for n in range(6)), *(f"S6b/Pictures/{n}.jpg" for n in range(8)))
+    assert cl.post("/api/move/folder", json={"from": "S6b/Photos", "to": "S6b/Pictures"}).status_code == 200
+    assert set(_index()) == {f"S6b/Pictures/{n}.jpg" for n in range(10)}
+    # one whose files haven't been copied yet, neither here nor there: what the person says goes, and can be put right
+    _restored(*files)
+    shutil.rmtree(f"{NAS}/S6b")
+    os.makedirs(f"{NAS}/S6b/Pictures"); os.makedirs(f"{NAS}/S6b/Fotos")
+    assert cl.post("/api/move/folder", json={"from": "S6b/Photos", "to": "S6b/Pictures"}).status_code == 200
+    assert cl.post("/api/move/folder", json={"from": "S6b/Pictures", "to": "S6b/Fotos"}).status_code == 200
+    assert set(_index()) == {f"S6b/Fotos/{n}.jpg" for n in range(10)}
+
+
 # ---------------------------------------------------------------- the backup service (backup/backup.sh)
 def _service(tmp_path, **kw):
     """What the backup service is started with, here: a made-up pg_dump, its folders under tmp_path, one turn."""
