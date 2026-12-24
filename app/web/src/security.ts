@@ -219,7 +219,7 @@ export async function cfgPreview() {
   catch (e) { box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(errText(e))}</div>`; if (c.phrase) { c.phrase = ""; } return; }
   c.plan = p;
   const row = (k: string, v: (CfgCount & Partial<ConfigPlan["settings"]>) | undefined) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? ((v.change ?? []).length ? `${v.change?.length} will change` : "same as now") : "none chosen (defaults)") + ((v.skipped ?? []).length ? `, ${v.skipped?.length} not used here` : "")
-    : v.add !== undefined ? (v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here") : c.replace ? "replace what's here" : "added if missing"}</td></tr>` : "";
+    : v.add !== undefined ? (v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here") : c.replace && k !== "play_positions" ? "replace what's here" : "added if missing"}</td></tr>` : "";
   box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
     <div class="small muted">${esc(c.name)} · made ${p.made ? fmtDateTime(p.made) : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
     <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map(k => row(k, (p as unknown as Record<string, CfgCount | undefined>)[k])).join("")}
@@ -227,8 +227,9 @@ export async function cfgPreview() {
     ${p.files_found.of ? `<div class="small muted">${p.files_found.found} of ${p.files_found.of} songs in playlists and audiobooks are on this NAS; the rest are skipped.</div>` : ""}
     ${p.has_secrets ? (p.secrets_opened ? `<div class="small" style="margin-top:8px">🔓 Passwords and keys will be loaded too.</div>`
       : `<div class="field" style="margin-top:10px"><label>This file has passwords and keys. Its passphrase, to load them too (optional):</label><div class="row"><input id="cfgOpen" type="password" maxlength="256"><button class="sm" data-act="cfgUnlock">Unlock</button></div></div>`) : ""}
-    <div class="row wrap" style="margin-top:10px"><label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="merge" ${c.replace ? "" : "checked"}> Add what's missing, keep what's here</label>
+    <div class="row wrap" style="margin-top:10px"><label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="merge" ${c.replace ? "" : "checked"}> Add the file's rules, searches, properties and playlists to the ones here</label>
       <label class="row" style="gap:6px"><input type="radio" name="cfgMode" value="replace" ${c.replace ? "checked" : ""}> Replace rules, searches, properties and playlists with the file's</label></div>
+    ${p.settings.in_file ? `<div class="small muted" style="margin-top:6px">Settings come from the file either way.</div>` : ""}
     <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="sm" data-act="cfgCancel">Cancel</button><button class="primary sm" data-act="cfgLoad">Load it</button></div></div>`;
 }
 

@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from conftest import ROOT, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 
 T7 = "/mnt/@usb/sdc1"
 
@@ -183,3 +183,38 @@ def test_the_line_about_system_volumes_says_whether_theyre_shown():
     line = _part(src, "<summary>Advanced: ", "</summary>")
     assert "system volume" in line and '${showSys ? "shown in the list" : "not shown"}' in line, line
     assert "showSys ?" in _part(src, 'data-act="drvSys">', "</button>")           # as the button under it does
+
+
+# ---------------------------------------------------------------- the settings file
+def test_loading_a_settings_file_says_what_happens_to_whats_here(nas):
+    """The first choice read "Add what's missing, keep what's here", and every setting in the file still went over the
+    one on this NAS. That's meant: on a rebuilt NAS the set-up steps have saved nearly every setting already, so keeping
+    those would load almost nothing. It's the words that promised more than happens."""
+    from onenas import db
+
+    def place(seconds):
+        with db.connect() as c:
+            c.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, 4000 FROM items WHERE path = 'Books/a.m4b'
+                         ON CONFLICT (item_id) DO UPDATE SET position = EXCLUDED.position""", (seconds,))
+
+    with db.connect() as c:
+        c.execute("INSERT INTO items (path, name, ext, status) VALUES ('Books/a.m4b', 'a.m4b', '.m4b', 'done')")
+    nas.put("/api/settings", json={"music_folder": "Tunes"})
+    place(120)
+    text = nas.post("/api/config-backup/export", json={}).text
+    for replace in (False, True):
+        nas.put("/api/settings", json={"music_folder": "Elsewhere"})
+        place(900)
+        body = {"file": text, "replace": replace}
+        p = nas.post("/api/config-backup/preview", json=body).json()
+        assert "music_folder" in p["settings"]["change"] and p["play_positions"] == {"in_file": 1}
+        assert nas.post("/api/config-backup/restore", json={**body, "password": TEST_PASSWORD}).status_code == 200
+        assert nas.get("/api/settings").json()["values"]["music_folder"] == "Tunes"       # the file's, whichever is chosen
+        with db.connect() as c:                                                           # and the place here stays, whichever is
+            assert c.execute("SELECT position FROM play_positions").fetchone()["position"] == 900
+
+    page = _part(_src("security.ts"), "export async function cfgPreview()", "\n}\n")
+    assert "keep what's here" not in page
+    assert "Add the file's rules, searches, properties and playlists to the ones here</label>" in page
+    assert re.search(r"\$\{p\.settings\.in_file \? `<div [^>]*>Settings come from the file either way\.</div>` : \"\"\}", page)
+    assert """c.replace && k !== "play_positions" ? "replace what's here" : "added if missing\"""" in page
