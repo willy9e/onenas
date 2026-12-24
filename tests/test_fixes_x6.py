@@ -357,3 +357,20 @@ def test_without_an_ai_private_folders_are_left_out_too(cl, monkeypatch):
         row = lambda i: c.execute("SELECT id, path, name, mtime FROM items WHERE id = %s", (i,)).fetchone()
         assert music.suggest(c, row(memo), {}) is None and music.suggest(c, row(memo), tags) is None
         assert music.suggest(c, row(song), tags) and _waiting()["X6/Downloads/song.mp3"] == "Music/The Band/First/01 Song.mp3"
+
+
+# ---------------------------------------------------------------- imported emails
+def test_only_the_owner_is_told_who_sent_the_imported_emails(cl):
+    import json
+
+    from onenas import db
+    with db.connect() as c:
+        c.execute("INSERT INTO mail_imports (message_id, sender, subject, files) VALUES ('m1', 'Dr. Weiss <weiss@example.org>', 'Your test results', %s)",
+                  (json.dumps(["Inbox/results.pdf", "Inbox/letter.pdf"]),))
+    mail = lambda who: {k: v for k, v in who.get("/api/intake").json().items() if k in ("mail_recent", "mail_emails", "mail_files")}
+    for name, role in (("Dad", "viewer"), ("Mom", "editor")):
+        _account(cl, name, role)
+        assert mail(_signin(name)) == {"mail_recent": [], "mail_emails": 1, "mail_files": 2}       # its Status page shows the numbers
+    r = _signin("Dad").get("/api/intake")
+    assert "weiss" not in r.text.lower() and "results" not in r.text
+    assert [(m["sender"], m["subject"], m["files"]) for m in mail(cl)["mail_recent"]] == [("Dr. Weiss <weiss@example.org>", "Your test results", ["Inbox/results.pdf", "Inbox/letter.pdf"])]

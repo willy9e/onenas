@@ -159,7 +159,8 @@ def intake_status():
             "SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1")}
         unchecked = c.execute("SELECT count(*) AS n FROM items WHERE ext='.pdf' "
                               "AND ocr_state IS NULL").fetchone()["n"]
-        recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall()
+        # who wrote to the owner and what about is the owner's alone, as the connection to the mailbox is
+        recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall() if accounts.is_owner() else []
         mail_total = c.execute("SELECT count(*) AS n, coalesce(sum(jsonb_array_length(files)),0) AS files "
                                "FROM mail_imports").fetchone()
         inbox = intake.inbox_rel()
