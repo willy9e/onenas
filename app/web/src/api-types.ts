@@ -172,6 +172,8 @@ export interface BrowseResult {
   path: string;
   folders: BrowseFolder[];
   files: Item[];
+  more?: boolean;
+  missing?: boolean;
 }
 
 /** A file added in Browse (POST /api/fs/upload). */

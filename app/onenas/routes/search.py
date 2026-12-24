@@ -234,6 +234,9 @@ def _subfolders(c, start: int, like: str) -> list[dict]:
     return [dict(r) for r in rows]          # the caller adds to these
 
 
+BROWSE_MAX = 3000           # the most files of one folder Browse lists. The iPhone app takes a list this long as cut short, so it stays
+
+
 @router.get("/api/browse")
 def browse(path: str = "", sort: str = "name", hidden: int = 0):
     folder = organize.safe_rel(path) if path else ""
@@ -261,12 +264,18 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
         files = c.execute(
             f"""SELECT {ITEM_COLS} FROM items
                 WHERE {PARENT} = %s{sensitive.sql()}
-                ORDER BY {order} LIMIT 3000""",
-            (folder,)).fetchall()
+                ORDER BY {order} LIMIT %s""",
+            (folder, BROWSE_MAX + 1)).fetchall()          # one more than it lists, to know whether there are more
         lockd = locked.folders(c)
+    if folder and not accounts.is_owner() and locked.is_locked(None, folder, lockd):
+        # To other accounts a locked folder isn't there: the answer a folder that never was gets, word for word
+        return {"path": folder, "folders": [], "files": [], "missing": True}
     # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
     have = {f["name"] for f in folders}
     full = os.path.join(config.DATA_ROOT, folder) if folder else config.DATA_ROOT
+    # Nothing indexed here and no such folder on disk: mistyped, or moved, renamed or deleted since. That's said
+    # in the reply, not refused: an app may list a folder before it makes it (the iPhone's photo backup does).
+    missing = bool(folder) and not folders and not files and not os.path.isdir(full)
     from .. import storage
     with conn() as c:
         vols = {d["name"] for d in storage.configured(c)}
@@ -288,7 +297,12 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
         f["locked"] = locked.is_locked(None, f"{prefix}{f['name']}", lockd)
     folders = [f for f in folders if accounts.is_owner() or (not f["locked"] and accounts.in_scope(f"{prefix}{f['name']}/"))]
     folders.sort(key=lambda f: f["name"].lower())
-    return {"path": folder, "folders": folders, "files": files}
+    out: dict[str, Any] = {"path": folder, "folders": folders, "files": files[:BROWSE_MAX]}
+    if len(files) > BROWSE_MAX:
+        out["more"] = True
+    if missing:
+        out["missing"] = True
+    return out
 
 
 FOLDERS_MAX = 1000          # a list this long may have been cut: the pickers say so and take a typed path
