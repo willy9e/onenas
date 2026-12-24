@@ -300,6 +300,7 @@ class QueueRow(TypedDict):
     kind: str | None
     correspondent: str | None
     doc_type: str | None
+    sensitive: bool     # marked sensitive: its picture is blurred for an account that blurs those
 
 
 class HistoryRow(TypedDict):
@@ -314,6 +315,7 @@ class HistoryRow(TypedDict):
     confidence: float | None
     ext: str | None
     kind: str | None
+    sensitive: bool     # as in QueueRow
     move_id: int | None
     undone_at: ISOTime | None
     has_pending: bool
@@ -1602,6 +1604,7 @@ class LibCard(TypedDict):
     seen: int
     duration: float | None
     cover: int                     # /api/library/cover/<cover>
+    sensitive: bool                # the cover is marked sensitive: blurred for an account that blurs those
 
 
 class LibGoing(TypedDict):
@@ -1619,6 +1622,7 @@ class LibGoing(TypedDict):
     duration: float | None
     place: str
     updated_at: str
+    sensitive: bool                # its picture is, as in LibCard
 
 
 class LibCounts(TypedDict):
@@ -1662,6 +1666,7 @@ class LibFile(TypedDict):
     done: bool
     place: str
     updated_at: str | None
+    sensitive: bool                # the file is marked sensitive
 
 
 class LibOne(LibCard):

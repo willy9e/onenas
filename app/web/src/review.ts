@@ -34,7 +34,7 @@ export async function viewReviewHistory() {
     <div class="list">${h.rows.length ? h.rows.map(s => `
       <div class="it" data-hid="${s.id}">
         ${s.can_undo ? `<input type="checkbox" class="rvck" data-act="rvhPick" data-id="${s.id}" aria-label="Select" ${sel.has(s.id) ? "checked" : ""}>` : `<span class="rvck"></span>`}
-        <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext })}</div>
+        <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext, sensitive: s.sensitive })}</div>
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc((s.status === "approved" && !s.undone_at ? s.to_path : s.from_path).split("/").pop())}</a></div>
           <div class="path"><span class="rvst ${s.status}">${RV_STATUS[s.status] || esc(s.status)}</span> ${s.decided_at ? fmtDateTime(s.decided_at) : ""}${s.undone_at ? ` · <span class="muted">moved back ${fmtDateTime(s.undone_at)}</span>` : ""}</div>
           <div class="path" style="margin-top:4px">${esc(s.from_path)} → ${esc(s.to_path)}</div>
@@ -146,7 +146,7 @@ export async function viewReview() {
     <div class="list">${rows.length ? rows.map(s => `
       <div class="it" data-sid="${s.id}">
         <input type="checkbox" class="ck rvck" value="${s.id}">
-        <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext })}</div>
+        <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext, sensitive: s.sensitive })}</div>
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc(s.from_path.split("/").pop())}</a></div>
           ${s.summary ? `<div class="sum">${esc(s.summary)}</div>` : ""}
           <div class="path" style="margin-top:6px">From ${esc(s.from_path)}</div>

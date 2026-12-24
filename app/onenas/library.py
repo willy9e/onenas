@@ -426,6 +426,15 @@ def _scope() -> tuple[str, list[Any]]:
     return sc + sensitive.sql("i."), sp
 
 
+def _marked(c, ids: list[int], show: bool = False) -> set[int]:
+    """Of these files, those whose picture here is marked sensitive: the file is, or the cover beside it. (show: each
+    stands for its whole show, whose poster is no more sensitive for one episode that is.)"""
+    own = "i.sensitive AND l.cover IS NULL" if show else "i.sensitive"
+    return {r["item_id"] for r in c.execute(f"""SELECT l.item_id FROM library l JOIN items i ON i.id = l.item_id
+                                                LEFT JOIN items p ON l.cover LIKE 'nas:%%' AND p.path = substr(l.cover, 5)
+                                                WHERE l.item_id = ANY(%s) AND (p.sensitive OR {own})""", (ids,))}
+
+
 CARD = """l.grp, min(l.item_id) FILTER (WHERE l.cover IS NOT NULL) AS with_cover, (array_agg(l.item_id ORDER BY l.season, l.episode, i.path))[1] AS id,
           max(l.year) AS year, max(l.author) AS author, max(l.rating) AS rating, max(l.added_at) AS added, count(*)::int AS n,
           count(*) FILTER (WHERE p.done)::int AS seen, sum(l.duration) AS duration"""
@@ -452,6 +461,9 @@ def _cards(c, kind: str, q: str = "", genre: str = "", sort: str = "title", limi
                      [me(), kind, *sp, *args, limit]).fetchall()
     for r in rows:
         r["cover"] = r.pop("with_cover") or r["id"]
+    marked = _marked(c, [r["cover"] for r in rows], show=kind == "episode")
+    for r in rows:
+        r["sensitive"] = r["cover"] in marked          # for the page, to blur it for an account that blurs those
         r["added"] = r["added"].isoformat() if r["added"] else None
         r["kind"] = "show" if kind == "episode" else kind
     return rows
@@ -496,7 +508,8 @@ def _continue(c) -> list[dict[str, Any]]:
         out.append(r)
         if len(out) >= 16:
             break
-    return out
+    marked = _marked(c, [r["id"] for r in out])
+    return [{**r, "sensitive": r["id"] in marked} for r in out]
 
 
 def _next(c, item_id: int) -> dict[str, Any] | None:
@@ -538,7 +551,8 @@ def one(tab: str, id: int = Query(...)):
             raise HTTPException(404, "That isn't in the Library any more")
         card = _cards(c, KIND[tab], grp=g["grp"])
         files = c.execute(f"""SELECT l.item_id AS id, l.title, l.season, l.episode::real AS episode, l.duration, l.overview, l.rating, i.name, i.path, i.ext, i.size, i.meta->>'Resolution' AS resolution,
-                                     coalesce(p.position, 0) AS position, coalesce(p.done, false) AS done, coalesce(p.place, '') AS place, p.updated_at
+                                     coalesce(p.position, 0) AS position, coalesce(p.done, false) AS done, coalesce(p.place, '') AS place, p.updated_at,
+                                     coalesce(i.sensitive, false) AS sensitive
                               FROM library l JOIN items i ON i.id = l.item_id LEFT JOIN library_progress p ON p.item_id = l.item_id AND p.who = %s
                               WHERE l.kind = %s AND l.grp = %s {sc} ORDER BY (l.season = 0), l.season, l.episode NULLS LAST, i.path""",
                           [me(), KIND[tab], g["grp"], *sp]).fetchall()
@@ -580,7 +594,11 @@ def cover(item_id: int):
     from . import thumbs
     with db.connect() as c:
         it = _file(c, item_id)
-    v = it["cover"] or ""
+        v = it["cover"] or ""
+        # the cover beside it is a picture of its own: it may be marked sensitive though this file isn't
+        pic = c.execute("SELECT id FROM items WHERE path = %s", (v[4:],)).fetchone() if v.startswith("nas:") else None
+        if pic:
+            sensitive.check_item(c, pic["id"])
     out = None
     if v.startswith("nas:"):
         full = os.path.join(config.DATA_ROOT, v[4:])

@@ -102,8 +102,11 @@ def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000),
         else:
             sc, sp = _seen(c)
             where, params = "s.status = %s" + sc, [status, *sp]
+        # sensitive: the page shows a file's picture, and blurs a marked one for an account that blurs those. One that
+        # hides them gets the row all the same, without the picture: the file still has to be filed
         return c.execute(
-            f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind, i.correspondent, i.doc_type
+            f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind, i.correspondent, i.doc_type,
+                       coalesce(i.sensitive, false) AS sensitive
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where} ORDER BY s.confidence DESC, s.created_at DESC LIMIT %s""",
             (*params, limit)).fetchall()
@@ -400,7 +403,7 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
         where, params = _history_where(c, status, q)
         rows = c.execute(
             f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
-                       i.ext, i.kind, m.id AS move_id, m.undone_at,
+                       i.ext, i.kind, coalesce(i.sensitive, false) AS sensitive, m.id AS move_id, m.undone_at,
                        EXISTS (SELECT 1 FROM suggestions p WHERE p.item_id = s.item_id AND p.status = 'pending') AS has_pending
                 FROM suggestions s LEFT JOIN items i ON i.id = s.item_id
                 LEFT JOIN LATERAL (SELECT id, undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) m ON true

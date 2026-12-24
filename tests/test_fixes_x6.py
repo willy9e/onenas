@@ -393,3 +393,89 @@ def test_a_browser_keeps_small_pictures_for_the_sign_in_they_were_fetched_with(c
         assert vary(url) == (200, True, ["cookie"]), url
     # the app's own pictures are everybody's
     assert vary("/static/brand/icon-192.png") == (200, True, [])
+
+
+# ---------------------------------------------------------------- pictures marked sensitive
+def _picture(rel, **cols):
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGB", (60, 40), "teal").save(b, "JPEG")
+    return _file(rel, b.getvalue(), **cols)
+
+
+def _mark(cl, *ids):
+    for i in ids:
+        assert cl.post(f"/api/items/{i}/sensitive", json={"on": True}).status_code == 200
+
+
+def test_review_says_which_files_are_marked_sensitive(cl):
+    """Its rows and its History's didn't, so the pages showed a marked picture sharp to an account that blurs those."""
+    beach, garden = _picture("X6/Photos/beach.jpg"), _picture("X6/Photos/garden.jpg")
+    _folder("X6/Best")
+    a, b = _suggest(beach, "X6/Best/beach.jpg"), _suggest(garden, "X6/Best/garden.jpg", 0.9)
+    _mark(cl, beach)
+    said = lambda rows: [(r["item_id"], r["kind"], r.get("sensitive")) for r in rows]
+    queue = lambda who, **q: said(who.get("/api/suggestions", params=q).json())
+    history = lambda who: said(who.get("/api/suggestions/history").json()["rows"])
+    both = [(beach, "image", True), (garden, "image", False)]
+    assert cl.get("/api/prefs").json()["prefs"]["photos.sensitive"] == "blur"
+    assert queue(cl) == queue(cl, by="to", key="X6/Best") == both
+    # An account that hides them can still do the work: it gets the row, and no picture
+    _account(cl, "Mom")
+    mom = _signin("Mom")
+    assert mom.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert queue(mom) == both and [mom.get(f"/api/thumb/{i}").status_code for i in (beach, garden)] == [404, 200]
+    assert mom.post(f"/api/suggestions/{a}/approve", json={}).json() == {"to_path": "X6/Best/beach.jpg"}
+    assert mom.post(f"/api/suggestions/{b}/reject").status_code == 200
+    assert history(cl) == history(mom) == both[::-1]
+    assert os.path.isfile(_full("X6/Best/beach.jpg"))
+
+
+def test_the_library_says_which_of_its_pictures_are_marked_sensitive(cl):
+    """A movie, an episode or a cover beside an audiobook that's marked was shown sharp too, on every page of the Library."""
+    from onenas import db, library
+    harbor, road = _file("X6/Movies/Harbor (2021).mp4"), _file("X6/Movies/Road (2019).mp4")
+    ferry, water = (_file(f"X6/TV Shows/Tide/Season 1/Tide S01E0{n}.mp4") for n in (1, 2))
+    night = _file("X6/TV Shows/Lamps/Lamps S01E01.mp4")
+    shore = _file("X6/Audiobooks/Ada Marsh/The Shore/01.mp3")
+    poster, cover = _picture("X6/TV Shows/Tide/poster.jpg"), _picture("X6/Audiobooks/Ada Marsh/The Shore/cover.jpg")
+    with db.connect() as c:
+        while library.next_batch(c):
+            pass
+    cards = lambda who, tab: {r["cover"]: r.get("sensitive") for r in who.get(f"/api/library/{tab}/list").json()["items"]}
+    files = lambda who, tab, i: {f["id"]: f.get("sensitive") for f in who.get(f"/api/library/{tab}/one?id={i}").json()["files"]}
+    assert (cards(cl, "movies"), cards(cl, "shows"), cards(cl, "audiobooks")) == ({harbor: False, road: False}, {ferry: False, night: False}, {shore: False})
+    _mark(cl, harbor, ferry, night, cover)
+    assert cards(cl, "movies") == {harbor: True, road: False} and cards(cl, "audiobooks") == {shore: True}
+    # a show with a poster is shown with that, whichever of its episodes is marked; one without is shown with an episode
+    assert cards(cl, "shows") == {ferry: False, night: True}
+    assert files(cl, "movies", harbor) == {harbor: True} and files(cl, "shows", ferry) == {ferry: True, water: False}
+    assert cl.get(f"/api/library/audiobooks/one?id={shore}").json()["sensitive"] is True
+    # the front page: what's new, and what somebody is in the middle of
+    for i in (harbor, road, ferry, shore):
+        assert cl.put(f"/api/library/progress/{i}", json={"position": 60, "duration": 3000}).status_code == 200
+    front = cl.get("/api/library").json()
+    assert {r["cover"]: r.get("sensitive") for r in front["recent"]["movies"]} == {harbor: True, road: False}
+    assert {g["id"]: g.get("sensitive") for g in front["going"]} == {harbor: True, road: False, ferry: True, shore: True}
+    _mark(cl, poster)
+    assert cards(cl, "shows") == {ferry: True, night: True}
+    # For an account that hides them the marked files aren't there. A cover beside a file that isn't marked itself was
+    # still sent, though it's a marked picture like any other
+    assert cl.get(f"/api/library/cover/{shore}").status_code == 200
+    _account(cl, "Mom")
+    mom = _signin("Mom")
+    assert mom.get(f"/api/library/cover/{shore}").status_code == 200
+    assert mom.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert (cards(mom, "movies"), cards(mom, "audiobooks")) == ({road: False}, {shore: True})
+    assert [mom.get(f"/api/library/cover/{i}").status_code for i in (shore, water, harbor)] == [404, 404, 404]
+
+
+def test_the_lists_of_add_ons_say_which_files_are_marked_sensitive(cl):
+    """Home inventory and a property's page draw their files' small pictures as Search does, and weren't told either."""
+    client(addons=("household", "rentals"))
+    lamp, bill, roof = _picture("X6/Things/lamp.jpg"), _picture("X6/Things/bill.jpg"), _picture("X6/Elm St/roof.jpg")
+    _mark(cl, lamp, roof)
+    assert cl.post("/api/inventory", json={"name": "Lamp", "files": [lamp, bill]}).status_code == 200
+    assert [(f["id"], f.get("sensitive")) for f in cl.get("/api/inventory").json()["items"][0]["file_rows"]] == [(lamp, True), (bill, None)]
+    elm = cl.post("/api/properties", json={"name": "Elm St duplex", "folders": ["X6/Elm St"]}).json()["id"]
+    assert [(f["id"], f.get("sensitive")) for b in cl.get(f"/api/properties/{elm}").json()["buckets"] for f in b["items"]] == [(roof, True)]

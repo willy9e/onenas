@@ -725,6 +725,7 @@ html.navcompact .side .nav a .badge{position:absolute;top:0;right:4px}
 .sens{position:relative;overflow:hidden;display:block}
 .sens::after{content:"Sensitive · tap to show";position:absolute;inset:auto 0 0 0;padding:4px 6px;font-size:11px;text-align:center;color:#fff;background:rgba(0,0,0,.45)}
 .tn .sens::after{content:"";padding:0}
+.lbmedia.sens::after{line-height:1.5}
 .pgrid img.blurred{filter:blur(22px) saturate(.6);transform:scale(1.08)}   /* in an album while choosing files: a tap ticks it, and doesn't show it */
 #qform{position:relative}
 .sugbox{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:70;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);max-height:min(70vh,560px);overflow:auto;padding:6px}
@@ -795,6 +796,8 @@ button.sm:not(.iconbtn):has(> svg.i) > svg.i{width:16px;height:16px}
 .libcover>img{position:relative;z-index:1;width:100%;height:100%;object-fit:cover;display:block}
 .libalt{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:12px;font-weight:600;color:var(--muted);overflow-wrap:anywhere}
 .libcover.nocover .libalt{display:flex}
+.libcover img.blurred,.libstill img.blurred{filter:blur(22px) saturate(.6);transform:scale(1.08)}
+.libcover.sens::after{z-index:2}.libcover.nocover::after{content:none}
 .libcard:hover .libcover{box-shadow:0 0 0 2px var(--accent)}
 .libseen,.libleft{position:absolute;z-index:2;top:7px;right:7px;min-width:24px;height:24px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:rgba(15,15,20,.72);color:#fff;font-size:12px;font-weight:600;padding:0 6px}
 .libseen svg.i{width:15px;height:15px}

@@ -144,7 +144,7 @@ def _get(c, pid):
     return p
 
 
-COLS = "id, path, name, title, ext, kind, doc_type, correspondent, category, amount, doc_date, expires, mtime, size"
+COLS = "id, path, name, title, ext, kind, sensitive, doc_type, correspondent, category, amount, doc_date, expires, mtime, size"
 
 
 @router.get("/api/properties/{pid}")

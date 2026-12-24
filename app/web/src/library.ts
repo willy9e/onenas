@@ -14,12 +14,15 @@ const TABS: [Tab, string, string][] = [["movies", "Movies", "film"], ["shows", "
 const TAB_OF: Record<string, Tab> = { movie: "movies", episode: "shows", show: "shows", book: "books", audiobook: "audiobooks" };
 let one: LibOne | null = null, going: LibGoing[] = [];
 
-const coverImg = (id: number, alt = "") => `<img loading="lazy" decoding="async" src="/api/library/cover/${id}" alt="${esc(alt)}" onerror="this.parentNode.classList.add('nocover');this.remove()">`;
+// A sensitive picture is blurred for an account that blurs them. Not with Photos' "tap to show": a tap on one here opens
+// the movie or plays it. (An account that hides them is sent none, but the browser may have kept one from before.)
+const veil = (sens: boolean) => sens && pref("photos.sensitive") !== "show" ? ' class="blurred"' : "";
+const coverImg = (id: number, sens: boolean, alt = "") => `<img loading="lazy" decoding="async"${veil(sens)} src="/api/library/cover/${id}" alt="${esc(alt)}" onerror="this.parentNode.classList.add('nocover');this.remove()">`;
 const sub = (c: LibCard) => c.kind === "show" ? `${c.n} episode${c.n === 1 ? "" : "s"}` : c.kind === "movie" ? [c.year, c.duration ? hms(c.duration) : ""].filter(Boolean).join(" · ") : c.author || (c.year ? String(c.year) : "");
 
 /** One poster in a row or grid */
 const cardHTML = (c: LibCard) => `<a class="libcard ${c.kind === "audiobook" ? "square" : ""}" href="#/library/${TAB_OF[c.kind]}/${c.id}">
-    <span class="libcover">${coverImg(c.cover)}<span class="libalt">${esc(c.title)}</span>${c.seen >= c.n ? `<span class="libseen" title="Finished">${icon("check")}</span>` : c.kind === "show" && c.seen ? `<span class="libleft">${c.n - c.seen}</span>` : ""}</span>
+    <span class="libcover">${coverImg(c.cover, c.sensitive)}<span class="libalt">${esc(c.title)}</span>${c.seen >= c.n ? `<span class="libseen" title="Finished">${icon("check")}</span>` : c.kind === "show" && c.seen ? `<span class="libleft">${c.n - c.seen}</span>` : ""}</span>
     <b>${esc(c.title)}</b><span class="muted small">${esc(sub(c))}</span></a>`;
 
 const code = (g: { season: number | null; episode: number | null }) => g.episode == null ? "" : g.season ? `S${g.season} E${g.episode}` : `Special ${g.episode}`;
@@ -28,7 +31,7 @@ function goingHTML(list: LibGoing[]) {
   return `<h3>Carry on</h3><div class="libgoing">${list.map((g, i) => {
     const pct = g.kind === "book" ? g.position * 100 : g.duration ? g.position / g.duration * 100 : 0;
     const left = g.kind === "book" ? `${Math.round(pct)}% read` : !g.position ? "Next up" : g.duration ? `${hms(g.duration - g.position)} left` : "";
-    return `<div class="libgo ${g.kind === "movie" || g.kind === "episode" ? "wide" : g.kind === "audiobook" ? "square" : ""}"><a href="javascript:void 0" data-act="libGo" data-i="${i}" title="Carry on"><span class="libcover">${g.kind === "episode" || g.kind === "movie" ? `<img loading="lazy" src="/api/thumb/${g.id}" alt="" onerror="this.remove()">` : coverImg(g.id)}
+    return `<div class="libgo ${g.kind === "movie" || g.kind === "episode" ? "wide" : g.kind === "audiobook" ? "square" : ""}"><a href="javascript:void 0" data-act="libGo" data-i="${i}" title="Carry on"><span class="libcover">${g.kind === "episode" || g.kind === "movie" ? `<img loading="lazy"${veil(g.sensitive)} src="/api/thumb/${g.id}" alt="" onerror="this.remove()">` : coverImg(g.id, g.sensitive)}
       <span class="libplay">${icon(g.kind === "book" ? "book" : "play")}</span><span class="libbar"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i></span></span></a>
       <a href="#/library/${TAB_OF[g.kind]}/${g.id}"><b>${esc(g.series || g.title)}</b><span class="muted small">${esc([g.kind === "episode" ? `${code(g)} ${g.title}` : g.author, left].filter(Boolean).join(" · "))}</span></a></div>`; }).join("")}</div>`;
 }
@@ -93,8 +96,9 @@ async function viewOne(tab: Tab, id: number) {
     if (tab !== "shows") btns.push(`<button data-act="open" data-id="${nxt.id}">Details</button>`);
   }
   const unread = tab === "books" && !d.files.some(f => readable(f.ext));
+  const tap = d.sensitive && pref("photos.sensitive") === "blur";        // on its own page a tap on the cover does show it, as in Photos
   view().innerHTML = `<a class="small" href="#/library/${tab}">‹ ${TABS.find(x => x[0] === tab)?.[1]}</a>
-    <div class="libone"><span class="libcover ${tab === "audiobooks" ? "square" : ""}">${coverImg(d.cover)}<span class="libalt">${esc(d.title)}</span></span>
+    <div class="libone"><span class="libcover ${tab === "audiobooks" ? "square" : ""}${tap ? " sens" : ""}">${coverImg(d.cover, d.sensitive && !tap)}<span class="libalt">${esc(d.title)}</span></span>
       <div class="grow"><h2>${esc(d.title)}</h2>${d.author ? `<div>${esc(d.author)}</div>` : ""}<div class="muted small">${esc(facts)}</div>
         <div class="row wrap" style="margin:16px 0">${btns.filter(Boolean).join("")}</div>
         ${unread ? `<p class="small muted">This kind of book (${esc(d.files.map(f => (f.ext || "").slice(1).toUpperCase()).join(", "))}) can't be read here. Download it and open it in its own app.</p>` : ""}
@@ -113,7 +117,7 @@ function seasonsHTML(fs: LibFile[]) {
   return [...by].map(([s, list]) => { const left = list.filter(f => !f.done).length;
     return `<details class="card libseason" ${s === cur || by.size === 1 ? "open" : ""}><summary><b>${s ? `Season ${s}` : "Specials"}</b> <span class="muted small">${list.length} episode${list.length === 1 ? "" : "s"}${left ? left < list.length ? ` · ${left} left` : "" : " · watched"}</span>
         <button class="sm ghost right" data-act="libSeenSeason" data-s="${s}" data-done="${left ? "1" : ""}">${left ? "Mark as watched" : "Mark as not watched"}</button></summary>
-      <div class="libeps">${list.map(f => `<div class="libep ${f.done ? "seen" : ""}"><a href="javascript:void 0" data-act="libPlay" data-id="${f.id}" class="libstill"><img loading="lazy" src="/api/thumb/${f.id}" alt="" onerror="this.remove()"><span class="libplay">${icon("play")}</span>${f.position && f.duration ? `<span class="libbar"><i style="width:${(f.position / f.duration * 100).toFixed(1)}%"></i></span>` : ""}</a>
+      <div class="libeps">${list.map(f => `<div class="libep ${f.done ? "seen" : ""}"><a href="javascript:void 0" data-act="libPlay" data-id="${f.id}" class="libstill"><img loading="lazy"${veil(f.sensitive)} src="/api/thumb/${f.id}" alt="" onerror="this.remove()"><span class="libplay">${icon("play")}</span>${f.position && f.duration ? `<span class="libbar"><i style="width:${(f.position / f.duration * 100).toFixed(1)}%"></i></span>` : ""}</a>
         <a href="javascript:void 0" data-act="libPlay" data-id="${f.id}" class="grow"><b>${f.episode != null ? `${f.episode}. ` : ""}${esc(f.title)}</b>${f.overview ? `<span class="small muted libshort">${esc(f.overview)}</span>` : ""}</a>
         <span class="muted small nowrap">${f.duration ? hms(f.duration) : ""}</span><button class="iconbtn" data-act="libSeenOne" data-id="${f.id}" data-done="${f.done ? "" : "1"}" title="${f.done ? "Watched. Tap to undo" : "Mark as watched"}" aria-label="${f.done ? "Mark as not watched" : "Mark as watched"}">${icon(f.done ? "check" : "circle")}</button>
         <button class="iconbtn" data-act="open" data-id="${f.id}" aria-label="Details">${icon("more")}</button></div>`).join("")}</div></details>`; }).join("");

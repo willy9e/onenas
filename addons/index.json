@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "12771f4cb81d0a45a0a7ed69bf0f595dfed4feb75015581c044010c0fc6e92e1"
+      "sha256": "3515b8139d0185f45fd17af31110a1b481c78a273bc5b29eae01d10e8343a314"
     },
     {
       "id": "recipes",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "87243cbf065c68905b3e48ddb0955ac42f54576561647366084e0d8db93d8f27"
+      "sha256": "e0cd238a656d7f677d6483925068a6438c94e65dc688cd22ecb58115b5c3fe79"
     },
     {
       "id": "resumes",

@@ -314,6 +314,7 @@ export interface QueueRow {
   kind: string | null;
   correspondent: string | null;
   doc_type: string | null;
+  sensitive: boolean;
 }
 
 /** A decision in Review's History, and whether it can still be undone. */
@@ -328,6 +329,7 @@ export interface HistoryRow {
   confidence: number | null;
   ext: string | null;
   kind: string | null;
+  sensitive: boolean;
   move_id: number | null;
   undone_at: string | null;
   has_pending: boolean;
@@ -1623,6 +1625,7 @@ export interface LibCard {
   seen: number;
   duration: number | null;
   cover: number;
+  sensitive: boolean;
 }
 
 /** Something you're in the middle of. */
@@ -1640,6 +1643,7 @@ export interface LibGoing {
   duration: number | null;
   place: string;
   updated_at: string;
+  sensitive: boolean;
 }
 
 export interface LibCounts {
@@ -1686,6 +1690,7 @@ export interface LibFile {
   done: boolean;
   place: string;
   updated_at: string | null;
+  sensitive: boolean;
 }
 
 export interface LibOne {
@@ -1701,6 +1706,7 @@ export interface LibOne {
   seen: number;
   duration: number | null;
   cover: number;
+  sensitive: boolean;
   genres: string[];
   overview: string | null;
   files: LibFile[];

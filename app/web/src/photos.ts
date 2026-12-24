@@ -133,7 +133,7 @@ async function nasTimeline(kind: string, what: string) {
 // Blurred (sensitive) photos: the first tap shows it, the next opens it
 document.addEventListener("click", e => {
   const el = (e.target as Element).closest<HTMLElement>(".sens");
-  if (el) { e.preventDefault(); e.stopPropagation(); el.classList.remove("sens"); el.classList.add("unsens"); }
+  if (el) { e.preventDefault(); e.stopPropagation(); el.classList.remove("sens"); el.classList.add("unsens"); el.dispatchEvent(new Event("unsens", { bubbles: true })); }
 }, true);
 
 /** A map pin that remembers its thumbnail, so a group of pins can show one, and whether it's shown blurred */
@@ -342,6 +342,9 @@ export function cameraRows(m: Record<string, unknown> | null | undefined) {
 export function lightbox(id: string) {
   const list = S.photoList || [];
   let i = Math.max(0, list.findIndex(a => a.id === id));
+  // The photo that was opened is shown, sensitive or not: the tap on it asked for that. One that Next or Prev comes to is
+  // blurred until it's tapped, as in the grid, and nothing of it plays before.
+  const asked = new Set([id]);
   const lb = document.createElement("div"); lb.className = "lightbox";
   const show = () => {
     const a: Photo = list[i] || { id, url: "#" };
@@ -350,15 +353,17 @@ export function lightbox(id: string) {
       a.live = null;
       api<Partial<Photo>>(`/api/immich/asset/${encodeURIComponent(a.id)}`).then(d => { Object.assign(a, d); if (list[i] === a && document.body.contains(lb)) show(); }).catch(() => {});
     }
+    const veil = blurred(a.sensitive) && !asked.has(a.id), live = veil ? null : a.live;
     const media = a.type === "VIDEO"
-      ? `<video controls autoplay playsinline preload="metadata" poster="/api/immich/thumb/${esc(a.id)}?size=preview" src="/api/immich/video/${esc(a.id)}"></video>`
-      : `<div class="lbmedia${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\'t made a preview for this yet.'}))">${a.live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
-    lb.innerHTML = `${media}${a.caption ? `<div class="lb-cap">${esc(a.caption)}</div>` : ""}<div class="bar">
+      ? `<video controls${veil ? "" : " autoplay"} playsinline preload="metadata" poster="/api/immich/thumb/${esc(a.id)}?size=preview" src="/api/immich/video/${esc(a.id)}"></video>`
+      : `<div class="lbmedia${live ? " islive" : ""}" ${live ? `data-live="${esc(live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\'t made a preview for this yet.'}))">${live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
+    lb.innerHTML = `${veil ? `<div class="lbmedia sens">${media}</div>` : media}${a.caption ? `<div class="lb-cap">${esc(a.caption)}</div>` : ""}<div class="bar">
       <button data-lb="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button><a class="primary" href="${esc(a.url)}" target="_blank" rel="noopener"><button class="primary">Open in Immich</button></a>
-      <button data-lb="next" ${i >= list.length - 1 ? "disabled" : ""}>Next ›</button>${a.live ? `<button data-lb="live" title="Or press and hold the photo">Play Live</button>` : ""}<button data-lb="close">Close</button></div>`;
+      <button data-lb="next" ${i >= list.length - 1 ? "disabled" : ""}>Next ›</button>${live ? `<button data-lb="live" title="Or press and hold the photo">Play Live</button>` : ""}<button data-lb="close">Close</button></div>`;
     // Like the iPhone: a Live Photo moves once, quietly, when you land on it.
-    if (a.live) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);
+    if (live) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);
   };
+  lb.addEventListener("unsens", () => { asked.add((list[i] ?? { id }).id); show(); });
   lb.onclick = e => {
     const b = (e.target as Element).closest<HTMLElement>("[data-lb]");
     if (e.target === lb || (b && b.dataset.lb === "close")) return close();

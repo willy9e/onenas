@@ -62,7 +62,7 @@ def _clean(body, new):
 
 def _with_files(c, rows):
     ids = sorted({i for r in rows for i in (r["files"] or [])})
-    found = {r["id"]: r for r in c.execute("SELECT id, path, name, title, ext, kind FROM items WHERE id = ANY(%s)", (ids,))} if ids else {}
+    found = {r["id"]: r for r in c.execute("SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s)", (ids,))} if ids else {}
     for r in rows:
         r["file_rows"] = [found[i] for i in (r["files"] or []) if i in found]
     return rows

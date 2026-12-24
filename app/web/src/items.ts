@@ -8,11 +8,14 @@ import { S } from "./state";
 export function extBadge(it: ThumbOf) { return `<span class="badge-ext">${esc((it.ext || "").replace(".", "") || it.kind || "file").slice(0, 5)}</span>`; }
 
 /** A file's thumbnail, or a badge with its extension when it has none */
-export type ThumbOf = Pick<Item, "id" | "kind" | "ext">;
+export type ThumbOf = Pick<Item, "id" | "kind" | "ext"> & { sensitive?: boolean | null };
 export function thumbHTML(it: ThumbOf) {
-  const tryThumb = it.kind === "image" || it.kind === "pdf" || (S.cfg.thumb_exts || []).includes((it.ext || "").toLowerCase());
+  // A sensitive picture is blurred until tapped, for an account that blurs them. One that hides them gets the badge: the
+  // NAS sends it no picture, but the browser may have kept one from before that was chosen.
+  const sens = it.sensitive ? S.cfg.ui?.["photos.sensitive"] : "";
+  const tryThumb = sens !== "hide" && (it.kind === "image" || it.kind === "pdf" || (S.cfg.thumb_exts || []).includes((it.ext || "").toLowerCase()));
   const img = tryThumb ? `<img loading="lazy" decoding="async" src="/api/thumb/${it.id}" alt="" data-fallback="${esc((it.ext || "").replace(".", "") || it.kind)}">` : extBadge(it);
-  return (it as { sensitive?: boolean | null }).sensitive && S.cfg.ui?.["photos.sensitive"] === "blur" ? `<span class="sens">${img}</span>` : img;
+  return sens === "blur" ? `<span class="sens">${img}</span>` : img;
 }
 
 document.addEventListener("error", e => {
