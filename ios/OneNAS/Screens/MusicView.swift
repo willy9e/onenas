@@ -1,120 +1,312 @@
 import SwiftUI
 
-/// Albums on the NAS, and playlists made in OneNAS.
+/// Music on the NAS, as the web app's Music page has it: albums, what was added lately, artists,
+/// every song, and the playlists made in OneNAS.
 struct MusicView: View {
     @Environment(Session.self) private var session
-    @State private var music: Loaded<Music> = .waiting
+    /// The list Music opens on is the one last looked at.
+    @AppStorage("music.tab") private var tab = MusicTab.albums
+    @State private var text = ""
+    /// The words the lists were last asked for with.
+    @State private var asked = ""
+    @State private var albums: Loaded<Albums> = .waiting
+    @State private var recent: Loaded<[Album]> = .waiting
+    @State private var artists: Loaded<[Artist]> = .waiting
+    @State private var songs: Loaded<[Item]> = .waiting
+    @State private var playlists: Loaded<[Playlist]> = .waiting
+    @State private var artist: Artist?
+    @State private var playlist: Playlist?
+    @State private var naming = false
+    @State private var newName = ""
+    @State private var filing = false
+    /// What "Find where music belongs" came back with.
+    @State private var filed: String?
+    @State private var problem: String?
 
-    struct Music {
-        var albums: Albums
-        var playlists: [Playlist]
-    }
-
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 16, alignment: .top)]
+    private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        LoadedView(state: music, retry: load) { music in
-            ScrollView {
-                if music.albums.albums.isEmpty {
-                    ContentUnavailableView("No music yet", systemImage: "music.note",
-                                           description: Text("Songs you put on your NAS show up here."))
-                        .padding(.top, 80)
-                }
-                LazyVGrid(columns: columns, spacing: 20) {
-                    ForEach(music.albums.albums, id: \.self) { album in
-                        NavigationLink(value: album) { AlbumCard(album: album) }
-                            .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-                if !music.albums.albums.isEmpty {
-                    Text("\(music.albums.tracks.formatted()) songs · \(music.albums.artists.formatted()) artists")
-                        .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 20)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                MusicTabs(tab: $tab)
+                switch tab {
+                case .albums: MusicPane(state: albums, retry: { await load(.albums) }) { albumsPane($0) }
+                case .recent: MusicPane(state: recent, retry: { await load(.recent) }) { recentPane($0) }
+                case .artists: MusicPane(state: artists, retry: { await load(.artists) }) { artistsPane($0) }
+                case .songs: MusicPane(state: songs, retry: { await load(.songs) }) { songsPane($0) }
+                case .playlists: MusicPane(state: playlists, retry: { await load(.playlists) }) { playlistsPane($0) }
                 }
             }
-            .refreshable { await load() }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 1180)
+            .frame(maxWidth: .infinity)
         }
+        .refreshable { await load(tab) }
+        .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Music")
-        .task { await load() }
-    }
-
-    private func load() async {
-        await session.load($music) { c in
-            async let albums = c.albums()
-            async let lists = try? c.playlists()
-            return try await Music(albums: albums, playlists: lists ?? [])
-        }
-    }
-}
-
-struct AlbumCard: View {
-    @Environment(Session.self) private var session
-    var album: Album
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Color(.tertiarySystemFill)
-                .aspectRatio(1, contentMode: .fit)
-                .overlay {
-                    RemoteImage(url: album.cover.flatMap { session.client?.thumbURL($0, large: true) }) {
-                        Image(systemName: "music.note").font(.largeTitle).foregroundStyle(.secondary)
+        .searchable(text: $text, prompt: "Search music")
+        .toolbar {
+            // Filing is the owner's: the NAS refuses anyone else
+            if session.config?.me.owner != false {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if filing {
+                        ProgressView()
+                    } else {
+                        Menu {
+                            Button { file() } label: {
+                                Label("Find where music belongs", systemImage: "wand.and.stars")
+                                Text("Suggests where audio files outside your music folder belong")
+                            }
+                        } label: {
+                            Label("More", systemImage: "ellipsis.circle")
+                        }
+                        .accessibilityIdentifier("musicMore")
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .accessibilityHidden(true)
-            Text(album.album.isEmpty ? "Unknown album" : album.album).font(.subheadline.weight(.medium)).lineLimit(1)
-            Text(album.artist.isEmpty ? "Unknown artist" : album.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
-        .accessibilityElement(children: .combine)
+        // An artist and a playlist open from here by what was tapped, not by a link of their own:
+        // the app's routes have no place for them yet
+        .navigationDestination(item: $artist) { ArtistView(artist: $0.artist).background(Theme.bg.ignoresSafeArea()) }
+        .navigationDestination(item: $playlist) { PlaylistView(playlist: $0).background(Theme.bg.ignoresSafeArea()) }
+        .alert("New playlist", isPresented: $naming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") { makePlaylist() }
+        } message: {
+            Text("Name the playlist")
+        }
+        .alert("Find where music belongs", isPresented: Binding(get: { filed != nil }, set: { if !$0 { filed = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(filed ?? "")
+        }
+        .problem($problem)
+        .onChange(of: query) {
+            // Search looks through albums, artists and songs: typing anywhere else shows the albums it finds
+            if !query.isEmpty, !tab.searches { tab = .albums }
+        }
+        .task(id: "\(tab.rawValue) \(query)") {
+            if query != asked {
+                // A moment for the typing to stop, so each letter isn't its own question to the NAS
+                try? await Task.sleep(for: .milliseconds(300))
+                if Task.isCancelled { return }
+                asked = query
+                // The other lists were asked for with the old words: they're asked again when next shown
+                if tab != .albums { albums = .waiting }
+                if tab != .artists { artists = .waiting }
+                if tab != .songs { songs = .waiting }
+            }
+            await load(tab)
+        }
+    }
+
+    // ---------------------------------------------------------------- the lists
+
+    /// The web's small grey line beside the page's name: how much there is.
+    private func note(_ words: String) -> some View {
+        Text(words).font(.footnote).foregroundStyle(Theme.muted)
+    }
+
+    @ViewBuilder
+    private func albumsPane(_ found: Albums) -> some View {
+        if found.albums.isEmpty {
+            MusicEmpty(searching: !query.isEmpty)
+        } else {
+            note("\(MusicWords.count(found.tracks, "song")) · \(MusicWords.count(found.artists, "artist"))")
+            MusicGrid(albums: found.albums)
+        }
+    }
+
+    @ViewBuilder
+    private func recentPane(_ found: [Album]) -> some View {
+        if found.isEmpty {
+            MusicEmpty(searching: false)
+        } else {
+            Text("Newest albums")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+                .accessibilityAddTraits(.isHeader)
+            MusicGrid(albums: found)
+        }
+    }
+
+    @ViewBuilder
+    private func artistsPane(_ found: [Artist]) -> some View {
+        if found.isEmpty {
+            MusicEmpty(searching: !query.isEmpty)
+        } else {
+            note(MusicWords.count(found.count, "artist"))
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let tight = Prefs.shared.compact
+            LazyVStack(spacing: 0) {
+                ForEach(found) { one in
+                    Button { artist = one } label: {
+                        HStack(spacing: 12) {
+                            MusicCover(id: one.cover, corner: 8).frame(width: tight ? 38 : 44, height: tight ? 38 : 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(one.artist).foregroundStyle(Theme.ink).lineLimit(1)
+                                Text("\(MusicWords.count(one.albums, "album")) · \(MusicWords.count(one.n, "song"))")
+                                    .font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                            }
+                        }
+                        .cardRow(chevron: true, tight: tight)
+                    }
+                    .buttonStyle(.plain)
+                    if one.id != found.last?.id { CardDivider(inset: tight ? 64 : 70) }
+                }
+            }
+            .background(Theme.card, in: shape)
+            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+        }
+    }
+
+    @ViewBuilder
+    private func songsPane(_ found: [Item]) -> some View {
+        if found.isEmpty {
+            MusicEmpty(searching: !query.isEmpty)
+        } else {
+            note(MusicWords.count(found.count, "song") + (found.count == 1000 ? " (first 1,000)" : ""))
+            PlayButtons(tracks: found, play: "playsongs", shuffle: "shufflesongs")
+            TrackList(tracks: found, numbers: .tag, showsAlbum: true)
+        }
+    }
+
+    @ViewBuilder
+    private func playlistsPane(_ found: [Playlist]) -> some View {
+        // Making a playlist is for the owner and editors, as the NAS has it
+        if session.canEdit {
+            Button { newName = ""; naming = true } label: { Label("New playlist", systemImage: "plus") }
+                .buttonStyle(.primary)
+                .accessibilityIdentifier("newplaylist")
+        }
+        if found.isEmpty {
+            MusicEmpty(icon: "music.note.list", title: "No playlists yet",
+                       text: session.canEdit ? "Make one here, or choose “Add to a playlist” beside any song." : "Playlists made in OneNAS show up here.")
+        } else {
+            LazyVGrid(columns: MusicGrid.columns, spacing: 18) {
+                ForEach(found) { one in
+                    Button { playlist = one } label: {
+                        MusicTile(cover: one.cover, icon: "music.note.list", title: one.name, detail: MusicWords.count(one.n, "song"))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- asking the NAS
+
+    private func load(_ tab: MusicTab) async {
+        let q = String(query.prefix(100))          // the most the NAS takes
+        switch tab {
+        case .albums: await session.load($albums) { try await $0.albums(matching: q) }
+        case .recent: await session.load($recent) { try await $0.recentAlbums(limit: 48) }
+        case .artists: await session.load($artists) { try await $0.artists(matching: q) }
+        case .songs: await session.load($songs) { try await $0.songs(matching: q) }
+        case .playlists: await session.load($playlists) { try await $0.playlists() }
+        }
+    }
+
+    private func makePlaylist() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        Task {
+            var id: Int?
+            problem = await session.attempt { id = try await $0.newPlaylist(name) }
+            await load(.playlists)
+            // As on the web: straight into the new playlist, to see it's there and empty
+            if let id { playlist = Playlist(id: id, name: name, n: 0, cover: nil) }
+        }
+    }
+
+    private func file() {
+        Task {
+            filing = true
+            defer { filing = false }
+            var made: Int?
+            problem = await session.attempt { made = try await $0.findWhereMusicBelongs() }
+            guard let made else { return }
+            filed = made == 0 ? "Your audio files are already where they belong."
+                : "\(MusicWords.count(made, "suggestion")) waiting in Review. Nothing moves until you approve."
+        }
     }
 }
 
+/// An album as a tile: its cover, its name, and whose it is.
+struct AlbumCard: View {
+    var album: Album
+    /// Off on an artist's own page: the line under the name says how many songs instead.
+    var showsArtist = true
+
+    var body: some View {
+        MusicTile(cover: album.cover, title: album.album.isEmpty ? "Unknown album" : album.album, detail: detail)
+    }
+
+    /// "artist · year", as the web app's tiles have it.
+    private var detail: String {
+        let first = showsArtist ? (album.artist.isEmpty ? "Unknown artist" : album.artist) : (album.year ?? "")
+        let second = showsArtist ? (album.year ?? "") : MusicWords.count(album.n, "song")
+        return [first, second].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// One album: its cover and what it is, Play and Shuffle, and its songs in order.
 struct AlbumView: View {
     @Environment(Session.self) private var session
     var album: Album
     @State private var tracks: Loaded<[Item]> = .waiting
+    @State private var artistShown = false
+
+    private var name: String { album.album.isEmpty ? "Unknown album" : album.album }
+
+    /// "2019 · 12 songs". The list of albums knows both; the songs themselves correct them once they're here.
+    private var about: String {
+        let songs = tracks.value
+        let year = album.year ?? songs?.first { $0.year != nil }?.year?.description ?? ""
+        return [year, MusicWords.count(songs?.count ?? album.n, "song")].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     var body: some View {
-        LoadedView(state: tracks, retry: load) { tracks in
-            CardList {
-                Section {
-                    VStack(spacing: 10) {
-                        RemoteImage(url: album.cover.flatMap { session.client?.thumbURL($0, large: true) }, fill: false) {
-                            Cover(image: nil, size: 200)
-                        }
-                        .frame(width: 220, height: 220)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .accessibilityHidden(true)
-                        Text(album.album.isEmpty ? "Unknown album" : album.album).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                        Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        Button {
-                            play(tracks, 0)
-                        } label: {
-                            Label("Play", systemImage: "play.fill").frame(maxWidth: 200)
-                        }
-                        .buttonStyle(.primary)
-                        .disabled(tracks.isEmpty)
-                        .accessibilityIdentifier("playalbum")
+        let songs = tracks.value ?? []
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // The heading is drawn from what the list knew, so it's there before the songs are
+                MusicHeading(kind: "Album", name: name, cover: album.cover ?? songs.first?.id, tracks: songs) {
+                    Button { artistShown = true } label: {
+                        Text(album.artist.isEmpty ? "Unknown artist" : album.artist)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.shared.accent)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
+                    .buttonStyle(.plain)
+                    .disabled(album.artist.isEmpty)
+                    .accessibilityHint("Shows this artist's albums")
+                    Text(about).font(.footnote).foregroundStyle(Theme.muted)
                 }
-                Section {
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { i, track in
-                        Button { play(tracks, i) } label: { TrackRow(track: track, number: i + 1) }
-                            .buttonStyle(.plain)
+                MusicPane(state: tracks, retry: load) { tracks in
+                    if tracks.isEmpty {
+                        MusicEmpty(title: "No songs here now", text: "This album's files may have been moved or renamed.")
+                    } else {
+                        TrackList(tracks: tracks)
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
+            // A list of songs reads best at a column's width, not across a folding iPhone's whole inner screen
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
         }
-        .navigationTitle(album.album)
-        .navigationBarTitleDisplayMode(.inline)
+        .titleOnceScrolled(name)
+        .refreshable { await load() }
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationDestination(isPresented: $artistShown) { ArtistView(artist: album.artist).background(Theme.bg.ignoresSafeArea()) }
         .task { await load() }
-    }
-
-    private func play(_ tracks: [Item], _ i: Int) {
-        if let c = session.client { MusicPlayer.shared.play(tracks, at: i, from: c) }
     }
 
     private func load() async {
@@ -122,28 +314,184 @@ struct AlbumView: View {
     }
 }
 
+/// One song in a list: its number, its name, how long it runs. The one that's playing is marked in the accent.
 struct TrackRow: View {
     var track: Item
-    var number: Int
+    /// What stands in front: its number on the album, or its place in the list.
+    var number: String
+    /// Say whose it is and which album it's from: for lists that mix albums.
+    var showsAlbum = false
 
     var body: some View {
-        let playing = MusicPlayer.shared.current?.id == track.id
+        let music = MusicPlayer.shared
+        let playing = music.current?.id == track.id
         HStack(spacing: 12) {
             Group {
                 if playing {
-                    Image(systemName: MusicPlayer.shared.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.shared.accent)
+                    Image(systemName: music.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.shared.accent)
                 } else {
-                    Text(track.track?.split(separator: "/").first.map(String.init) ?? "\(number)").foregroundStyle(.secondary)
+                    Text(number).foregroundStyle(Theme.muted).lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
             .font(.subheadline.monospacedDigit())
             .frame(width: 28)
-            Text(track.displayName).lineLimit(1).foregroundStyle(playing ? Theme.shared.accent : Color.primary)
-            Spacer(minLength: 0)
-            if let l = track.length { Text(l).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.songName).foregroundStyle(playing ? Theme.shared.accent : Theme.ink).lineLimit(1)
+                if let under = MusicWords.under(track, showsAlbum: showsAlbum) {
+                    Text(under).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if let length = track.length, !length.isEmpty {
+                Text(length).font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted)
+            }
         }
-        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(playing ? .isSelected : [])
+    }
+}
+
+/// One artist's albums.
+struct ArtistView: View {
+    @Environment(Session.self) private var session
+    var artist: String
+    @State private var albums: Loaded<Albums> = .waiting
+
+    var body: some View {
+        LoadedView(state: albums, retry: load) { found in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if found.albums.isEmpty {
+                        MusicEmpty(title: "No albums here now", text: "This artist's files may have been moved or renamed.")
+                    } else {
+                        Text("\(MusicWords.count(found.albums.count, "album")) · \(MusicWords.count(found.albums.reduce(0) { $0 + $1.n }, "song"))")
+                            .font(.footnote).foregroundStyle(Theme.muted)
+                        MusicGrid(albums: found.albums, showsArtist: false)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 1180)
+                .frame(maxWidth: .infinity)
+            }
+            .refreshable { await load() }
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationTitle(artist)
+        .navigationBarTitleDisplayMode(.large)
+        .task { await load() }
+    }
+
+    private func load() async {
+        await session.load($albums) { try await $0.albums(artist: artist) }
+    }
+}
+
+/// One playlist: its songs in its own order, to play, and for the owner and editors to put in
+/// another order, rename or delete, as on the web.
+struct PlaylistView: View {
+    @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    /// What the list of playlists knew: its name and its cover are there before its songs are.
+    var playlist: Playlist
+    @State private var detail: Loaded<PlaylistDetail> = .waiting
+    @State private var renaming = false
+    @State private var newName = ""
+    @State private var deleting = false
+    @State private var problem: String?
+
+    private var name: String { detail.value?.name ?? playlist.name }
+
+    var body: some View {
+        let loaded = detail.value
+        let songs = loaded?.tracks ?? []
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                MusicHeading(kind: "Playlist", name: name, cover: loaded == nil ? playlist.cover : songs.first?.id,
+                             icon: "music.note.list", tracks: songs, play: "playplaylist", shuffle: "shuffleplaylist") {
+                    Text(MusicWords.count(loaded == nil ? playlist.n : songs.count, "song"))
+                        .font(.subheadline).foregroundStyle(Theme.muted)
+                }
+                MusicPane(state: detail, retry: load) { found in
+                    if found.tracks.isEmpty {
+                        MusicEmpty(icon: "music.note.list", title: "This playlist is empty",
+                                   text: session.canEdit ? "Add songs with “Add to a playlist” beside any song." : nil)
+                    } else {
+                        TrackList(tracks: found.tracks, numbers: .place, showsAlbum: true, arrange: session.canEdit ? { arrange($0) } : nil)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .titleOnceScrolled(name)
+        .refreshable { await load() }
+        .background(Theme.bg.ignoresSafeArea())
+        .toolbar {
+            // Renaming and deleting are for the owner and editors, as the NAS has it
+            if session.canEdit {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Rename", systemImage: "pencil") { newName = name; renaming = true }
+                        Button("Delete playlist", systemImage: "trash", role: .destructive) { deleting = true }
+                    } label: {
+                        Label("More", systemImage: "ellipsis.circle")
+                    }
+                    .accessibilityIdentifier("playlistMore")
+                }
+            }
+        }
+        .alert("Rename the playlist", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { rename() }
+        }
+        .confirmationDialog("Delete the playlist “\(name)”?", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete playlist", role: .destructive) { delete() }
+        } message: {
+            Text("The songs stay where they are.")
+        }
+        .problem($problem)
+        .task { await load() }
+    }
+
+    private func load() async {
+        await session.load($detail) { try await $0.playlist(playlist.id) }
+    }
+
+    /// Shown at once; then the NAS is told, and asked what it has.
+    private func arrange(_ songs: [Item]) {
+        if var now = detail.value {
+            now.tracks = songs
+            detail = .here(now)
+        }
+        Task {
+            problem = await session.attempt { try await $0.arrangePlaylist(playlist.id, songs: songs.map(\.id)) }
+            await load()
+        }
+    }
+
+    private func rename() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != self.name else { return }
+        Task {
+            problem = await session.attempt { try await $0.renamePlaylist(playlist.id, to: name) }
+            await load()
+        }
+    }
+
+    private func delete() {
+        Task {
+            var gone = false
+            problem = await session.attempt {
+                try await $0.deletePlaylist(playlist.id)
+                gone = true
+            }
+            if gone { dismiss() }
+        }
     }
 }
