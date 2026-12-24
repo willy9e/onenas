@@ -89,9 +89,8 @@ def build_where(f, skip=()):
         folder = organize.safe_rel(f["folder"])
         if folder:
             sql.append("path LIKE %s"); params.append(_like_prefix(folder))
-    if f.get("ext"):
-        e = f["ext"].lower()
-        sql.append("ext = %s"); params.append(e if e.startswith(".") else "." + e)
+    if f.get("ext"):                # one ending or several, with the dot or without: "pdf", ".dmg,.iso"
+        sql.append("ext = ANY(%s)"); params.append(["." + e.strip().lstrip(".").lower() for e in _csv(f["ext"])])
     if f.get("date_from"):
         sql.append("mtime >= %s"); params.append(_day(f, "date_from").isoformat())
     if f.get("date_to"):

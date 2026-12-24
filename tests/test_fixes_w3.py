@@ -67,3 +67,54 @@ def test_move_page_tells_a_folder_once():
     # folder told a second time takes along what has since come to its name
     assert "if (telling) return;" in ready
     assert re.search(r"finally \{[^}]*await redraw\(\)", ready)
+
+
+# ---------------------------------------------------------------- Analytics: "Show them" shows what the card counts
+MB, GB = 1024 ** 2, 1024 ** 3
+
+
+def _file(rel, **cols):
+    """A file on the NAS and in the index, as if it had been read. `size` is what the index says, not what's on disk."""
+    from onenas import config, db
+    full = os.path.join(config.DATA_ROOT, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(b"x")
+    cols = {"path": rel, "name": os.path.basename(rel), "ext": os.path.splitext(rel)[1].lower(), "status": "done", "size": 1, **cols}
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id",
+                         list(cols.values())).fetchone()["id"]
+
+
+def _show_them(title):
+    """The search a "Show them" link on Analytics opens, read from the page: its parameters."""
+    js = _page("analytics.ts")
+    link = re.search(re.escape(f'"{title}"') + r'.*"#/search\?(.*), "Show them"\]', js)[1]
+    link = re.sub(r'" \+ encodeURIComponent\((\w+)\)$', lambda m: re.search(rf'const {m[1]} = "([^"]*)"', js)[1] + '"', link)   # a list with a name
+    link = re.sub(r'" \+ encodeURIComponent\("([^"]*)"\)$', r'\1"', link)
+    assert link.endswith('"') and "${" not in link, link
+    return dict(p.split("=", 1) for p in link[:-1].split("&"))
+
+
+def test_search_takes_several_endings(cl):
+    for name in ("a.dmg", "b.ISO", "c.deb", "d.pdf"):
+        _file(f"W3/{name}")
+    found = lambda ext: sorted(r["name"] for r in cl.get("/api/search", params={"folder": "W3", "ext": ext}).json()["results"])
+    assert found(".dmg,.iso, deb") == ["a.dmg", "b.ISO", "c.deb"]
+    assert found("pdf") == found(".PDF") == ["d.pdf"]                   # one ending, with its dot or without, as before
+    assert found("mp3,") == [] and found("nope") == []
+    assert cl.get("/api/facets", params={"folder": "W3", "ext": ".dmg,.iso"}).json()["kind"] == [{"v": "archive", "n": 2}]
+
+
+def test_show_them_lists_the_installers_the_card_counts(cl):
+    from onenas import analytics, memo
+    for i, ext in enumerate(analytics.INSTALLER_EXT):
+        _file(f"W3/setup{i}{ext}", size=(i + 1) * MB)
+    _file("W3/notes.pdf", size=50 * MB)
+    memo.forget()                                                        # Analytics keeps its numbers for two minutes
+    card = cl.get("/api/analytics").json()["index"]["cleanup"]["installers"]
+    assert card["files"] == len(analytics.INSTALLER_EXT) == 8
+    link = _show_them("Installers and disk images")
+    r = cl.get("/api/search", params=link).json()
+    assert r["total"] == card["files"], f"the card counts {card['files']}, its link shows {r['total']}: {link}"
+    assert {"." + e.strip().lstrip(".") for e in link["ext"].split(",")} == set(analytics.INSTALLER_EXT)
+    assert [x["name"] for x in r["results"]][:2] == ["setup7.rpm", "setup6.deb"]            # the biggest first: they're there to be cleared
