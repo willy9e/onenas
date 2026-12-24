@@ -8,7 +8,9 @@ import mimetypes
 import os
 import re
 import secrets
+import stat
 import tempfile
+import threading
 from datetime import datetime
 from typing import Any
 
@@ -27,6 +29,12 @@ UNSAID = ("", "application/octet-stream")
 # Films, sound and HEIC photos share one wrapper, which says what's inside at its ninth byte
 BRANDS = {**dict.fromkeys((b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"), ".heic"),
           **dict.fromkeys((b"isom", b"iso2", b"mp41", b"mp42", b"avc1", b"M4V "), ".mp4"), b"qt  ": ".mov", b"M4A ": ".m4a"}
+READ_AGAIN = 64 << 20       # no more than this of what's stored is read again to compare it with what was just sent
+# What this process stored through /api/send: where, then its size, its time and a hash of every byte, taken
+# as they arrived. A second try of the same send is known by it without reading the stored file again, which
+# for a film would take longer than the phone waits for its answer. Gone when OneNAS restarts.
+_stored: dict[str, tuple[int, int, str]] = {}
+_stored_lock = threading.Lock()
 
 
 def _who() -> str:
@@ -96,6 +104,64 @@ def _ending(head: bytes) -> str:
     return BRANDS.get(head[8:12], "") if head[4:8] == b"ftyp" else ""
 
 
+def _sha(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _remember(path: str, size: int, mtime: int, whole: str) -> None:
+    with _stored_lock:
+        _stored.pop(path, None)
+        _stored[path] = (size, mtime, whole)
+        while len(_stored) > 1000:              # the oldest go first
+            del _stored[next(iter(_stored))]
+
+
+def _earlier(want: str, size: int, whole: str) -> str | None:
+    """The file an earlier try of this same send left: the NAS stored it, the answer got lost on the way
+    back, and the phone sends it again. It has the name this one would get, or that name with (2), (3)…
+    up to the first that's free (organize._unique's order: another file may have had the name first), and
+    it is this very file: the same size and the same hash of every byte, because a wrong yes would drop
+    what was sent. A file this process stored and nobody has touched since is known by the hash taken as it
+    arrived. Any other is read again, the newest first, up to READ_AGAIN in all: a film would take
+    longer than the phone waits. In doubt the answer is None, and it's stored as a second copy, as before."""
+    base, ext = os.path.splitext(want)
+    same: list[tuple[str, int]] = []
+    at, n = want, 1
+    while os.path.exists(at):
+        try:
+            st = os.stat(at, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and st.st_size == size:
+                same.append((at, st.st_mtime_ns))
+        except OSError:
+            pass
+        n += 1
+        at = f"{base} ({n}){ext}"
+    if same:
+        # On a volume that takes IMG_1.JPG for IMG_1.jpg, only a name spelled the way the folder has it counts:
+        # the answer names the file, and the index would list it a second time under the other spelling.
+        try:
+            names = set(os.listdir(os.path.dirname(want)))
+        except OSError:
+            return None
+        same = [(at, mtime) for at, mtime in same if os.path.basename(at) in names]
+    left = READ_AGAIN
+    for at, mtime in reversed(same):
+        known = _stored.get(at)
+        if known and known[:2] == (size, mtime):
+            if known[2] == whole:
+                return at
+            continue                            # stored here from other bytes: another file, without reading it
+        if size <= left:
+            left -= size
+            try:
+                if _sha(at) == whole:
+                    return at
+            except OSError:
+                pass
+    return None
+
+
 def _account(conn, who: str) -> dict[str, Any] | None:
     if who == "owner":
         return accounts.OWNER
@@ -107,7 +173,8 @@ def _account(conn, who: str) -> dict[str, Any] | None:
 @router.post("/api/send")
 async def send(request: Request, name: str = Query("", max_length=200)):
     """One file with the device's key (Authorization: Bearer on_…): as a form's file, which brings its
-    name along (what the Shortcut does), or as the request's body."""
+    name along (what the Shortcut does), or as the request's body. Sent a second time because the first
+    answer got lost, it's stored once (_earlier)."""
     from starlette.concurrency import run_in_threadpool as pool
     key = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
 
@@ -157,15 +224,19 @@ async def send(request: Request, name: str = Query("", max_length=200)):
         base += ext
     fname = files._name(base.replace("/", "-"))
     size, head, (fd, tmp) = 0, b"", tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
+    whole, placed = hashlib.sha256(), False     # a hash of every byte; whether the temporary file became the stored one
     try:
         with os.fdopen(fd, "wb") as out:
+            def put(chunk: bytes) -> None:
+                out.write(chunk)
+                whole.update(chunk)
             async for chunk in body:
                 size += len(chunk)
                 if size > MAX_BYTES:
                     raise HTTPException(413, "That file is bigger than 20 GB")
                 if len(head) < 16:              # the first bytes can come a few at a time
                     head += chunk[:16 - len(head)]
-                await pool(out.write, chunk)
+                await pool(put, chunk)
         if not size:
             raise HTTPException(400, "Nothing was sent. In the Shortcut, check that the form's file field has the Repeat Item in it.")
         if not said and bare and (end := _ending(head)):
@@ -175,20 +246,28 @@ async def send(request: Request, name: str = Query("", max_length=200)):
                 pass                            # too long with the ending: it keeps the name it has, rather than be refused now it's all here
 
         def finish():
-            os.chmod(tmp, 0o644)
-            dest = organize._unique(os.path.join(full, fname))
-            os.replace(tmp, dest)
+            nonlocal placed
+            dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
+            again = dest is not None            # already here from an earlier try: answered as then, and not stored twice
+            if dest is None:
+                os.chmod(tmp, 0o644)
+                mtime = os.stat(tmp).st_mtime_ns        # the file's own time, which it keeps under its new name
+                dest = organize._unique(os.path.join(full, fname))
+                os.replace(tmp, dest)
+                placed = True
+                _remember(dest, size, mtime, whole.hexdigest())
             rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
             with db.connect() as c:
-                scanner.index_one(c, rel)
-                c.execute("UPDATE device_keys SET last_used = now(), files = files + 1 WHERE id = %s", (d["id"],))
-            return rel
-        rel = await pool(finish)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    activity.log("move", f"Received {rel} from {d['name']}", request, dedupe=60, who=d["name"])
+                scanner.index_one(c, rel)       # the earlier try's file as well: it may have been cut off before this
+                c.execute("UPDATE device_keys SET last_used = now(), files = files + %s WHERE id = %s", (0 if again else 1, d["id"]))
+            return rel, again
+        rel, again = await pool(finish)
+    finally:
+        if not placed:                          # refused, cut off, or here already: the temporary file goes
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    if not again:
+        activity.log("move", f"Received {rel} from {d['name']}", request, dedupe=60, who=d["name"])
     return {"ok": True, "message": f"Saved to {d['folder']}", "name": os.path.basename(rel)}

@@ -178,3 +178,77 @@ def test_plain_binary_data_gets_the_ending_its_first_bytes_call_for(cl):
     assert r.status_code == 200 and r.json()["name"] == "IMG_6.jpg" and open(f"{NAS}/S5a/Phone/IMG_6.jpg", "rb").read() == JPEG
     # a name that would be too long with the ending keeps what it has, and isn't refused once it's all here
     assert sent("x" * 198, JPEG) == "x" * 198
+
+
+def test_a_second_try_of_the_same_send_keeps_one_copy(cl):
+    from onenas import activity
+    activity._recent.clear()
+    a, h = _phone(cl)
+    there = lambda: sorted(os.listdir(f"{NAS}/S5a/Phone"))
+    count = lambda: (_one("SELECT count(*) AS n FROM items WHERE path LIKE %s", "S5a/Phone/%")["n"], cl.get("/api/phone").json()["devices"][0]["files"],
+                     _one("SELECT count(*) AS n FROM activity WHERE detail LIKE %s", "Received %")["n"])
+
+    def send(body, name="IMG_9.jpg", kind="image/jpeg"):
+        r = a.post("/api/send", params={"name": name}, content=body, headers={**h, "Content-Type": kind})
+        assert r.status_code == 200, r.text
+        return r.json()
+    first = send(JPEG)
+    activity._recent.clear()                        # more than a minute passes (within one, the log leaves out a second line by itself)
+    again = send(JPEG)                              # the answer to the first got lost on the way, so the phone sent it again
+    assert first == again == {"ok": True, "message": "Saved to S5a/Phone", "name": "IMG_9.jpg"}
+    assert there() == ["IMG_9.jpg"]                 # it was stored once more, as "IMG_9 (2).jpg"; nor is anything half-made left
+    assert count() == (1, 1, 1)                     # one file listed, one counted for the phone, one line in the activity log
+    # another picture of the same length under the same name is another picture, and its own second try is known too
+    other = JPEG[:-1] + b"!"
+    assert send(other)["name"] == "IMG_9 (2).jpg" and send(other)["name"] == "IMG_9 (2).jpg" and send(JPEG)["name"] == "IMG_9.jpg"
+    assert there() == ["IMG_9 (2).jpg", "IMG_9.jpg"] and count() == (2, 2, 2)
+    assert open(f"{NAS}/S5a/Phone/IMG_9.jpg", "rb").read() == JPEG and open(f"{NAS}/S5a/Phone/IMG_9 (2).jpg", "rb").read() == other
+    assert send(JPEG + b"longer")["name"] == "IMG_9 (3).jpg"
+    # the name it ends up with is what counts: one that got its ending from its first bytes
+    assert send(JPEG, "IMG_8", "application/octet-stream")["name"] == send(JPEG, "IMG_8", "application/octet-stream")["name"] == "IMG_8.jpg"
+    # as a form's file, the way the Shortcut sends
+    form = lambda: a.post("/api/send", files={"file": ("Oak St.HEIC", b"heic bytes", "image/heic")}, headers=h).json()["name"]
+    assert form() == form() == "Oak St.HEIC" and "Oak St (2).HEIC" not in there()
+    # a first try that was cut off after the file was in place but before it was listed: the second try lists it
+    open(f"{NAS}/S5a/Phone/IMG_7.jpg", "wb").write(JPEG)
+    assert send(JPEG, "IMG_7.jpg")["name"] == "IMG_7.jpg" and _one("SELECT count(*) AS n FROM items WHERE path = 'S5a/Phone/IMG_7.jpg'")["n"] == 1
+    assert [n for n in there() if n.startswith("IMG_7")] == ["IMG_7.jpg"]
+    # a file that got there another way, with the same name and length and other bytes, is read and found to be another
+    open(f"{NAS}/S5a/Phone/IMG_6.jpg", "wb").write(other)
+    assert send(JPEG, "IMG_6.jpg")["name"] == "IMG_6 (2).jpg"
+    assert open(f"{NAS}/S5a/Phone/IMG_6.jpg", "rb").read() == other and open(f"{NAS}/S5a/Phone/IMG_6 (2).jpg", "rb").read() == JPEG
+    # the name answered is one the folder has, spelled that way, also on a volume that takes IMG_3.JPG for IMG_3.jpg
+    assert send(JPEG, "IMG_3.jpg")["name"] == "IMG_3.jpg" and send(JPEG, "IMG_3.JPG")["name"] in there()
+    assert _one("SELECT count(*) AS n FROM items WHERE path LIKE %s", "S5a/Phone/IMG_3%")["n"] == len([n for n in there() if n.startswith("IMG_3")])
+    # and a link under that name isn't the file itself, whatever it points at: it's stored, as before
+    open(f"{NAS}/S5a/elsewhere.jpg", "wb").write(JPEG)
+    os.symlink(f"{NAS}/S5a/elsewhere.jpg", f"{NAS}/S5a/Phone/IMG_4.jpg")
+    assert send(JPEG, "IMG_4.jpg")["name"] == "IMG_4 (2).jpg" and not os.path.islink(f"{NAS}/S5a/Phone/IMG_4 (2).jpg")
+
+
+def test_a_second_try_of_a_big_file_is_known_only_by_every_byte(cl, monkeypatch):
+    """A film is too big to read again while the phone waits. It's known by a hash of every byte, taken as it
+    arrived, which is only remembered for a file this process stored and nobody has touched since."""
+    from onenas import phone
+    monkeypatch.setattr(phone, "READ_AGAIN", 64, raising=False)             # bytes: what's bigger counts as too big to read again
+    a, h = _phone(cl)
+    there = lambda: sorted(os.listdir(f"{NAS}/S5a/Phone"))
+    send = lambda body, name="film.mov": a.post("/api/send", params={"name": name}, content=body, headers={**h, "Content-Type": "video/quicktime"}).json()["name"]
+    film = b"first four megabytes" + b"m" * 500 + b"the middle" + b"m" * 500 + b"last four megabytes"
+    assert send(film) == "film.mov" and send(film) == "film.mov" and there() == ["film.mov"]
+    # the same length, the same beginning, middle and end, and one byte changed in between: not the same film
+    cut = film[:100] + b"X" + film[101:]
+    assert len(cut) == len(film) and send(cut) == "film (2).mov" and send(cut) == "film (2).mov" and send(film) == "film.mov"
+    assert there() == ["film (2).mov", "film.mov"] and open(f"{NAS}/S5a/Phone/film (2).mov", "rb").read() == cut
+    # changed on the NAS since (same length): what's there is no longer what was sent, so it's stored
+    with open(f"{NAS}/S5a/Phone/film.mov", "r+b") as f:
+        f.seek(200); f.write(b"edited")
+    os.utime(f"{NAS}/S5a/Phone/film.mov", (1700000000, 1700000000))
+    assert send(film) == "film (3).mov" and open(f"{NAS}/S5a/Phone/film (3).mov", "rb").read() == film
+    # OneNAS was restarted in between: nothing is remembered, and in doubt it's stored, as before
+    phone._stored.clear()
+    assert send(film) == "film (4).mov"
+    # a small file is simply read again, so it's known after a restart too
+    assert send(b"short", "clip.mov") == "clip.mov"
+    phone._stored.clear()
+    assert send(b"short", "clip.mov") == "clip.mov" and [n for n in there() if n.startswith("clip")] == ["clip.mov"]
