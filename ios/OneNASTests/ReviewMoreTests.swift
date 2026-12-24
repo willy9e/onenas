@@ -1,0 +1,378 @@
+import XCTest
+@testable import OneNAS
+
+/// Review kept to some of what waits, places that were changed on a card, rules made from a
+/// suggestion, and several things decided, undone, put back or deleted at once. No server needed:
+/// the replies are made here.
+final class ReviewMoreTests: XCTestCase {
+    /// Answers each request as it's told to, and keeps what was asked. Told 0, it hangs up without a word.
+    private final class Told: URLProtocol {
+        struct Asked: Sendable {
+            /// "PUT /api/review/views"
+            var what: String
+            /// What stood after the question mark: "limit=50".
+            var query: [String]
+            var body: Data
+        }
+
+        static let answer = Locked<@Sendable (String) -> (status: Int, body: String)>({ _ in (404, "") })
+        static let asked = Locked<[Asked]>([])
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            guard let url = request.url else { return }
+            let what = "\(request.httpMethod ?? "GET") \(url.path)"
+            let query = (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { "\($0.name)=\($0.value ?? "")" }
+            Self.asked.value.append(Asked(what: what, query: query.sorted(), body: Self.body(of: request)))
+            let reply = Self.answer.value(what)
+            guard reply.status != 0, let http = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
+                                                                headerFields: ["Content-Type": "application/json"]) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        private static func body(of request: URLRequest) -> Data {
+            guard let stream = request.httpBodyStream else { return request.httpBody ?? Data() }
+            stream.open()
+            defer { stream.close() }
+            var all = Data(), some = [UInt8](repeating: 0, count: 4096)
+            while case let n = stream.read(&some, maxLength: some.count), n > 0 { all.append(contentsOf: some[..<n]) }
+            return all
+        }
+    }
+
+    private func nas(_ answer: @escaping @Sendable (String) -> (status: Int, body: String)) -> OneNASClient {
+        Told.answer.value = answer
+        Told.asked.value = []
+        let setup = OneNASClient.configuration()
+        setup.protocolClasses = [Told.self]
+        return OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
+    }
+
+    private var asked: [String] { Told.asked.value.map(\.what) }
+
+    /// What was sent along with one of the requests, as the NAS reads it.
+    private func sent(_ n: Int) throws -> PrefValue {
+        let all = Told.asked.value
+        return try JSONDecoder().decode(PrefValue.self, from: try XCTUnwrap(all.indices.contains(n) ? all[n].body : nil))
+    }
+
+    private func waiting(_ id: Int, from old: String = "Inbox/a.pdf", to new: String = "Bills/a.pdf", sure: Double = 0.9) -> QueueRow {
+        QueueRow(id: id, itemId: id, fromPath: old, toPath: new, confidence: sure, status: "pending")
+    }
+
+    // ---------------------------------------------------------------- what the page is kept to
+
+    func testAFilterThatsOffIsntMentioned() {
+        XCTAssertFalse(Filing.Filter(by: .category).isFiltered, "how they're grouped leaves none out")
+        XCTAssertEqual(Filing.Filter(by: .category).params, [:])
+        let filter = Filing.Filter(by: .from, sure: .init(least: 0.7), kind: "document", folder: "Inbox", words: "tax & co")
+        XCTAssertTrue(filter.isFiltered)
+        XCTAssertEqual(filter.params, ["min_conf": "0.7", "kind": "document", "src": "Inbox", "q": "tax & co"])
+        XCTAssertEqual(Filing.Filter(sure: .init(most: 0.5)).params, ["max_conf": "0.5"])
+
+        XCTAssertEqual(Filing.Lot(filter: filter, group: "Inbox").body,
+                       .o(["min_conf": "0.7", "kind": "document", "src": "Inbox", "q": "tax & co", "by": "from", "key": "Inbox"]))
+        XCTAssertEqual(Filing.Lot(filter: .init(by: .from), group: "").body, .o(["by": "from", "key": ""]), "those in the top folder")
+        XCTAssertEqual(Filing.Lot(filter: .init(words: "tax")).body, .o(["q": "tax", "all": true]))
+    }
+
+    /// The top folder has no name, and it's a group all the same.
+    func testAGroupsPageIsKeptToTheFiltersToo() async throws {
+        let nas = nas { _ in (200, "[]") }
+        _ = try await nas.waiting(.init(by: .from, words: "tax & co"), in: "", limit: 500)
+        _ = try await nas.waiting(.init(by: .from), limit: 50)
+        XCTAssertEqual(Told.asked.value.map(\.query), [["by=from", "key=", "limit=500", "q=tax & co"], ["limit=50"]])
+    }
+
+    func testAChoiceAViewWasSavedWithIsAmongTheChoices() {
+        func last(_ sure: Filing.Filter.Sure) -> String? { Filing.sures(with: sure).last?.label }
+        XCTAssertEqual(Filing.sures(with: .init(least: 0.8)).count, 6)
+        XCTAssertEqual(Filing.sures(with: .init(least: 0.6)).count, 7)
+        XCTAssertEqual(last(.init(least: 0.6)), "60%+ sure")
+        XCTAssertEqual(last(.init(most: 0.4)), "Under 40% sure")
+        XCTAssertEqual(last(.init(least: 0.5, most: 0.8)), "50% to 80% sure")
+    }
+
+    func testAViewIsOfferedANameThatSaysWhatItShows() {
+        XCTAssertEqual(Filing.name(for: .init()), "My view")
+        XCTAssertEqual(Filing.name(for: .init(sure: .init(most: 0.7), kind: "document", folder: "Inbox")), "Documents in Inbox under 70%")
+        XCTAssertEqual(Filing.name(for: .init(sure: .init(least: 0.9), words: "tax")), "90%+ “tax”")
+    }
+
+    /// The views are one list that goes back whole: what a newer NAS keeps with one isn't lost by it.
+    func testViewsGoBackAsTheyCame() async throws {
+        let nas = nas { what in
+            what.hasPrefix("GET") ? (200, #"[{"name": "Unsure", "by": "from", "max": 0.7, "newer_thing": {"a_b": 1}}, {"name": "All of it"}]"#) : (200, "[]")
+        }
+        let views = try await nas.savedViews()
+        XCTAssertEqual(views.map(\.name), ["Unsure", "All of it"])
+        XCTAssertEqual(views.map(\.filter), [.init(by: .from, sure: .init(most: 0.7)), .init()])
+
+        let filter = Filing.Filter(by: .category, sure: .init(least: 0.8), kind: "image", folder: "Inbox", words: "trip")
+        let new = Filing.SavedView(name: "Trips", filter: filter)
+        XCTAssertEqual(new.filter, filter)
+        _ = try await nas.keepViews(views + [new])
+        XCTAssertEqual(asked, ["GET /api/review/views", "PUT /api/review/views"])
+        XCTAssertEqual(try sent(1), .list([
+            .named(["name": .text("Unsure"), "by": .text("from"), "max": .number(0.7), "newer_thing": .named(["a_b": .number(1)])]),
+            .named(["name": .text("All of it")]),
+            .named(["name": .text("Trips"), "by": .text("category"), "min": .number(0.8), "max": .number(1), "kind": .text("image"),
+                    "src": .text("Inbox"), "q": .text("trip")]),
+        ]))
+    }
+
+    // ---------------------------------------------------------------- deciding on many
+
+    func testAQuestionIsAboutWhatThePageListsOrWhatItsKeptTo() {
+        let rows = [waiting(1), waiting(2, to: "Taxes/b.pdf"), waiting(3, from: "Scans/c.pdf")]
+        func asked(_ n: Int, _ group: String?, _ filter: Filing.Filter, isAll: Bool = false) -> Filing.Underway.Many {
+            ReviewScreen.asked(about: n, to: group, in: rows, of: filter, isAll: isAll)
+        }
+        let from = Filing.Filter(by: .from), category = Filing.Filter(by: .category), some = Filing.Filter(words: "pdf")
+        XCTAssertEqual(asked(2, "Inbox", from), .these([1, 2]))
+        XCTAssertEqual(asked(5, "Inbox", from), .lot(.init(filter: from, group: "Inbox")))
+        XCTAssertEqual(asked(3, nil, some), .these([1, 2, 3]))
+        XCTAssertEqual(asked(9, nil, some), .lot(.init(filter: some)))
+        XCTAssertEqual(asked(9, "Bills", some), .lot(.init(filter: some, group: "Bills")))
+        // Which of them a category has the list doesn't say, but on the category's own page it's all of them
+        XCTAssertEqual(asked(1, "Finance", category), .lot(.init(filter: category, group: "Finance")))
+        XCTAssertEqual(asked(3, "Finance", category, isAll: true), .these([1, 2, 3]))
+    }
+
+    func testOnlyWhatALotCanHaveWaits() {
+        let many = Filing.Underway.Many.lot(.init(filter: .init(by: .from, sure: .init(least: 0.9), words: "tax"), group: "Inbox"))
+        XCTAssertTrue(many.has(waiting(1, from: "Inbox/Tax 2025.pdf")))
+        XCTAssertTrue(many.has(waiting(1, from: "Inbox/Tax 2025.pdf", sure: 0.8999999762)), "how the NAS keeps 0.9")
+        XCTAssertFalse(many.has(waiting(1, from: "Inbox/Tax 2025.pdf", sure: 0.8)))
+        XCTAssertFalse(many.has(waiting(1, from: "Inbox/Old/Tax 2025.pdf")), "another group")
+        XCTAssertFalse(many.has(waiting(1, from: "Inbox/Bill.pdf")))
+        XCTAssertTrue(Filing.Underway.Many.lot(.init(filter: .init(by: .category), group: "Finance")).has(waiting(1)), "it may be one")
+        XCTAssertFalse(Filing.Underway.Many.decided.has(waiting(1)), "taking decisions back is about nothing that waits")
+    }
+
+    func testQuestionsSayHowManyAndWhich() {
+        XCTAssertEqual(Filing.question(approve: true, 1), "Move 1 file to its suggested location? You can undo the move in History.")
+        XCTAssertEqual(Filing.question(approve: true, 40, all: true), "Move all 40 files to their suggested locations? You can undo each move in History.")
+        XCTAssertEqual(Filing.question(approve: true, 12, in: "Bills", filtered: true),
+                       "Move 12 files in “Bills” (matching your filters) to their suggested locations? You can undo each move in History.")
+        XCTAssertEqual(Filing.question(approve: true, 900, all: true, orMore: true, filtered: true),
+                       "Move all files (matching your filters) to their suggested locations? You can undo each move in History.", "the NAS stopped counting")
+        XCTAssertEqual(Filing.question(approve: false, 12, in: "Bills"), "Reject the suggestions for 12 files in “Bills”?")
+        XCTAssertEqual(Filing.question(approve: false, 1), "Reject the suggestion for 1 file?")
+    }
+
+    /// The NAS sends what it's asked for together where it suggested. So what was given another place
+    /// here goes there first, each by itself, and isn't among the rest.
+    @MainActor
+    func testFilesWithAPlaceOfTheirOwnGoThereFirst() async throws {
+        let nas = nas { what in
+            switch what {
+            case "POST /api/suggestions/2/approve": (200, #"{"to_path": "Bills/b.pdf"}"#)
+            case "POST /api/suggestions/3/approve": (409, #"{"detail": "source no longer exists: c.pdf"}"#)
+            case "POST /api/suggestions/bulk": (200, #"{"done": [1, 4], "failed": []}"#)
+            default: (404, "")
+            }
+        }
+        let came = try await Filing.decide(.these([1, 2, 3, 4]), approve: true, sendingTo: [3: "Taxes/c.pdf", 2: "Bills/b.pdf"], on: nas)
+        XCTAssertEqual(asked, ["POST /api/suggestions/2/approve", "POST /api/suggestions/3/approve", "POST /api/suggestions/bulk"])
+        XCTAssertEqual(try sent(0), .named(["to_path": .text("Bills/b.pdf")]))
+        XCTAssertEqual(try sent(2), .named(["action": .text("approve"), "ids": .list([.number(1), .number(4)])]))
+        XCTAssertEqual(came.result.done, [2, 1, 4])
+        XCTAssertEqual(came.result.failed.map(\.error), ["source no longer exists: c.pdf"])
+        XCTAssertNil(came.stopped)
+
+        // Rejected, they go nowhere
+        _ = try await Filing.decide(.these([1, 2]), approve: false, sendingTo: [2: "Bills/b.pdf"], on: nas)
+        XCTAssertEqual(asked.count, 4)
+        XCTAssertEqual(try sent(3), .named(["action": .text("reject"), "ids": .list([.number(1), .number(2)])]))
+    }
+
+    /// A NAS that's gone isn't asked a thousand times over, and what it did until then is known.
+    @MainActor
+    func testItEndsWhenTheNASIsGone() async throws {
+        let nas = nas { $0 == "POST /api/suggestions/1/approve" ? (200, "{}") : (0, "") }
+        let came = try await Filing.decide(.everything, approve: true, sendingTo: [1: "a.pdf", 2: "b.pdf", 3: "c.pdf"], on: nas)
+        XCTAssertEqual(came.result.done, [1])
+        XCTAssertTrue(came.result.failed.isEmpty)
+        XCTAssertNotNil(came.stopped)
+        XCTAssertFalse(asked.contains("POST /api/suggestions/3/approve"))
+        XCTAssertFalse(asked.contains("POST /api/suggestions/bulk"))
+    }
+
+    func testWhatWentWrongIsSaidWithWhatWentWell() {
+        func result(done: [Int], _ why: [String]) -> BulkResult { .init(done: done, failed: why.map { .init(id: 9, error: $0) }) }
+        XCTAssertEqual(ReviewScreen.trouble(result(done: [1, 2], ["no room"]), approve: true), "Moved 2. 1 couldn't be moved: no room")
+        XCTAssertEqual(ReviewScreen.trouble(result(done: [], ["no room", "a.pdf is gone", "no room"]), approve: true),
+                       "3 couldn't be moved:\nno room\na.pdf is gone")
+        XCTAssertEqual(ReviewScreen.trouble(result(done: [1], []), approve: false, stopped: "The NAS didn't answer."), "Rejected 1. The NAS didn't answer.")
+        XCTAssertEqual(Filing.reasons((1...8).map { "\($0)" }), "\n1\n2\n3\n4\n5\nand 3 more")
+    }
+
+    // ---------------------------------------------------------------- another place, and a rule
+
+    func testAPlaceTypedOnACardStaysAFilesPlace() {
+        func path(_ typed: String, _ suggested: String = "Bills/Acme/invoice 12.pdf") -> String { Filing.path(typed, insteadOf: suggested) }
+        XCTAssertEqual(path("  "), "Bills/Acme/invoice 12.pdf", "emptied, the suggestion holds")
+        XCTAssertEqual(path("Taxes/acme.pdf"), "Taxes/acme.pdf")
+        XCTAssertEqual(path("acme.pdf"), "acme.pdf", "the top folder")
+        // A folder: the file keeps its name in it
+        XCTAssertEqual(path("Taxes/2025/"), "Taxes/2025/invoice 12.pdf")
+        XCTAssertEqual(path("Bills"), "Bills/invoice 12.pdf")
+        XCTAssertEqual(path("Bills/Acme"), "Bills/Acme/invoice 12.pdf")
+        // The ending that says what's in it
+        XCTAssertEqual(path("Taxes/acme"), "Taxes/acme.pdf")
+        XCTAssertEqual(path("Taxes/Acme v1.2"), "Taxes/Acme v1.2.pdf")
+        XCTAssertEqual(path("Taxes/acme.PDF"), "Taxes/acme.PDF")
+        XCTAssertEqual(path("Taxes/acme.docx"), "Taxes/acme.docx")
+        XCTAssertEqual(path("Docs/READ ME", "Docs/README"), "Docs/READ ME")
+        // What the NAS wouldn't take
+        XCTAssertEqual(path("/Taxes// ../acme.pdf "), "Taxes/acme.pdf")
+    }
+
+    func testAnOfferStandsWhereTheCardStood() {
+        let offer = Filing.RuleOffer(describe: "files from Acme Energy", folder: "Bills", waiting: 3)
+        let rows = [waiting(1), waiting(2), waiting(3)]
+        func ids(_ offers: [Filing.Offered]) -> [String] {
+            Filing.entries(rows, offers: offers).map { if case .offer = $0 { "offer \($0.id)" } else { "\($0.id)" } }
+        }
+        XCTAssertEqual(ids([]), ["1", "2", "3"])
+        XCTAssertEqual(ids([.init(id: 2, offer: offer, place: 1)]), ["1", "offer 2", "3"])
+        // The file of this one has gone where it was sent, and it's off the NAS's list
+        XCTAssertEqual(ids([.init(id: 9, offer: offer, moved: true, place: 1)]), ["1", "offer 9", "2", "3"])
+        XCTAssertEqual(ids([.init(id: 9, offer: offer, moved: true, place: 40)]), ["1", "2", "3", "offer 9"])
+        // Before the list has been read again it still has the file
+        XCTAssertEqual(ids([.init(id: 3, offer: offer, moved: true, place: 2)]), ["1", "2", "offer 3"])
+        XCTAssertEqual(ids([.init(id: 9, offer: offer, place: 1)]), ["1", "2", "3"], "decided some other way")
+    }
+
+    func testARuleIsOfferedInTheWebsWords() {
+        let offer = Filing.RuleOffer(describe: "files from Acme Energy", folder: "Bills", waiting: 3)
+        XCTAssertEqual(Filing.question(offer, moved: true).map(\.text).joined(), "Moved. Always file files from Acme Energy in Bills?")
+        XCTAssertEqual(Filing.question(offer, moved: false).map(\.text).joined(), "Always file files from Acme Energy in Bills?")
+        XCTAssertEqual(Filing.consequence(offer), "3 more waiting in Review would go there too. You can change or delete it in Rules.")
+        XCTAssertEqual(Filing.made(.init(id: 1, name: "Acme Energy", retargeted: 0)), "Rule made: Acme Energy.")
+        XCTAssertEqual(Filing.made(.init(id: 1, name: "Acme Energy", retargeted: 1)), "Rule made: Acme Energy. 1 waiting now goes there too.")
+    }
+
+    // ---------------------------------------------------------------- History
+
+    func testTakingDecisionsBackIsAskedAboutAndSaidInTheWebsWords() {
+        XCTAssertEqual(Filing.undoQuestion(decisions: 12, moves: 3),
+                       "Undo 12 decisions? 3 files will move back where they were, and everything goes back in Review.")
+        XCTAssertEqual(Filing.undoQuestion(decisions: 1, moves: 0), "Put 1 decision back in Review?")
+        XCTAssertEqual(Filing.undoQuestion(decisions: 240, moves: nil),
+                       "Undo 240 decisions? Approved files move back where they were, and everything goes back in Review.")
+        XCTAssertEqual(Filing.reopened(.init(done: 12, movedBack: 3, skipped: 1, why: [.init(id: 4, reason: "it has a newer suggestion")])),
+                       "12 back in Review, 3 moved back. 1 skipped (it has a newer suggestion).")
+        XCTAssertEqual(Filing.reopened(.init(done: 2, movedBack: 0, skipped: 0, why: [])), "2 back in Review.")
+    }
+
+    func testMovesAreFoundByTheWordsThePageSays() {
+        func move(_ id: Int, _ from: String, _ to: String) -> Filing.Move { .init(id: id, fromPath: from, toPath: to, movedAt: .now) }
+        let one = Filing.Moved(move: move(1, "Inbox/scan.pdf", "Bills/Électricité 2025.pdf"))
+        XCTAssertTrue(Filing.has("", in: one))
+        XCTAssertTrue(Filing.has("inbox", in: one))
+        XCTAssertTrue(Filing.has("electricite", in: one))
+        XCTAssertFalse(Filing.has("photos", in: one))
+        let deleted = Filing.Moved(move: move(2, "Docs/a.pdf", "_to_delete/Docs/a.pdf"))
+        XCTAssertTrue(Filing.has("trash", in: deleted))
+        XCTAssertFalse(Filing.has("_to_delete", in: deleted))
+        // A bulk rename is one row, found by any of its files
+        let all = [move(3, "Trip/IMG_1.jpg", "Trip/Rome 1.jpg"), move(4, "Trip/IMG_2.jpg", "Trip/Rome 2.jpg")]
+        let batch = Filing.Moved(move: all[0], all: all)
+        XCTAssertTrue(Filing.has("rome 2", in: batch))
+
+        XCTAssertEqual(Filing.undoQuestion([one]), "Undo 1 move?")
+        XCTAssertEqual(Filing.undoQuestion([one, batch]), "Undo 3 moves?")
+        XCTAssertEqual(Filing.undoQuestion([one, .init(move: all[0], all: all, isCut: true)]), "Undo 3 moves or more?")
+        XCTAssertEqual(Filing.undone(3, skipped: []), "3 undone")
+        XCTAssertEqual(Filing.undone(1, skipped: ["the file isn't there any more", "no room"]), "1 undone, 2 skipped (the file isn't there any more)")
+    }
+
+    // ---------------------------------------------------------------- several at once
+
+    func testOnlyWhatsOnThePageStaysTicked() {
+        var picks = Upkeep.Picks<Int>()
+        picks.start()
+        picks.tap(1)
+        picks.tap(2)
+        picks.tap(1)
+        XCTAssertEqual(picks.ids, [2])
+        picks.tapAll([1, 2, 3])
+        XCTAssertTrue(picks.hasAll([1, 2, 3]))
+        picks.keep([2, 3, 4])
+        XCTAssertEqual(picks.ids, [2, 3])
+        picks.tapAll([2, 3])
+        XCTAssertTrue(picks.isOn && picks.isEmpty, "all of them again is none")
+        XCTAssertFalse(picks.hasAll([]), "an empty page has nothing to deselect")
+        picks.tap(3)
+        picks.stop()
+        XCTAssertFalse(picks.isOn || picks.has(3))
+    }
+
+    @MainActor
+    func testAPageThatClosesLeavesWordOnce() {
+        let underway = Filing.Underway(Session())
+        XCTAssertNil(underway.takeNews())
+        underway.tell(Said("Moved 12"))
+        XCTAssertEqual(underway.takeNews()?.words, "Moved 12")
+        XCTAssertNil(underway.takeNews())
+    }
+
+    /// The NAS stops at the first thing that isn't in the Trash any more, with those before it put back
+    /// and nothing said of them. So it's asked only for what's there.
+    func testOnlyWhatsStillInTheTrashIsPutBack() async throws {
+        let nas = nas { what in
+            switch what {
+            case "GET /api/trash":
+                let items = ["a", "c"].map { #"{"path": "_to_delete/\#($0).pdf", "from": "Docs/\#($0).pdf", "folder": false, "bytes": 1}"# }
+                return (200, #"{"items": [\#(items.joined(separator: ","))], "bytes": 2, "days": 30}"#)
+            case "POST /api/trash/restore": return (200, #"{"restored": 2, "paths": ["Docs/a.pdf", "Docs/c (2).pdf"]}"#)
+            default: return (404, "")
+            }
+        }
+        let back = try await nas.putBack(["_to_delete/a.pdf", "_to_delete/b.pdf", "_to_delete/c.pdf"])
+        XCTAssertEqual(back, 2)
+        XCTAssertEqual(asked, ["GET /api/trash", "POST /api/trash/restore"])
+        XCTAssertEqual(try sent(1), .named(["paths": .list([.text("_to_delete/a.pdf"), .text("_to_delete/c.pdf")])]))
+        do {
+            _ = try await nas.putBack(["_to_delete/b.pdf"])
+            XCTFail("There was nothing to put back")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "It's not in the Trash any more.")
+        }
+        XCTAssertEqual(asked.count, 3, "it isn't asked for nothing")
+    }
+
+    /// The NAS leaves out what's over the most it takes without a word.
+    func testMoreThanTheNASTakesGoesInLots() async throws {
+        XCTAssertEqual(OneNASClient.lots(of: [1, 2, 3, 4, 5], most: 2), [[1, 2], [3, 4], [5]])
+        XCTAssertEqual(OneNASClient.lots(of: [Int](), most: 2), [])
+        let nas = nas { _ in (200, #"{"deleted": 5000, "bytes": 10}"#) }
+        let gone = try await nas.deleteTrash((1...7000).map { "_to_delete/\($0).pdf" })
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(gone, .init(deleted: 10000, bytes: 20))
+    }
+
+    @MainActor
+    func testTheRestOfTheTrashDoesntWaitForAFew() async {
+        let underway = Tidy.Underway()
+        await underway.during("Putting 2 items back…", with: ["_to_delete/a", "_to_delete/b"], by: UUID(), on: nil) {
+            XCTAssertNotNil(underway.work(with: "_to_delete/a", on: nil))
+            XCTAssertNotNil(underway.work(with: "_to_delete/b", on: nil))
+            XCTAssertNil(underway.work(with: "_to_delete/c", on: nil))
+            XCTAssertTrue(underway.works(on: nil).isEmpty)
+            XCTAssertFalse(underway.isIdle(on: nil), "but it can't be emptied now")
+            return nil
+        }
+        XCTAssertTrue(underway.isIdle(on: nil))
+    }
+}

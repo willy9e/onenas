@@ -2,175 +2,508 @@ import SwiftUI
 
 /// Where OneNAS would like to file things, as the web app's Review: how many are waiting, the
 /// folders they'd go to, and each suggestion with its reason and how sure OneNAS is. Say yes, no,
-/// or somewhere else, to one file or to a whole folder's worth. Opened on one folder (as Home's
-/// card opens it on the web), it shows that folder's suggestions alone.
+/// or somewhere else, to one file, to those that are ticked or to a whole group. The page can be
+/// kept to some of them by the web's filters, and those kept as views. Opened on one group (as Home's
+/// card opens it on the web), it shows that group's suggestions alone.
 struct ReviewScreen: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router: Router?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// The folder the suggestions shown would go to ("" is the top folder). Nil is everything.
-    var group: String? = nil
+    /// The group the suggestions shown are in, a folder ("" is the top folder) or a category. Nil is
+    /// everything.
+    private let group: String?
+    /// What the page under a group's was kept to, and what its groups went by. By itself a group is a
+    /// folder the files would go to.
+    private let within: Filing.Filter
+
+    @AccountOption("review.group") private var usualGrouping: Filing.Grouping
+    @AccountOption("review.batch") private var batch: Int
+    @AccountOption("review.reasons") private var showsReasons: Bool
+    @AccountOption("review.confirm") private var asks: Bool
+
     @State private var review: Loaded<Review> = .waiting
     @State private var round = Round()
-    @State private var problem: String?
-    @State private var elsewhere: QueueRow?
+    /// The filter that was last asked for: a list for another isn't shown while the new one is on its way.
+    @State private var asked: Filing.Filter?
+    /// How many wait whatever the filter is, as the NAS last said. It and the filters stay on the page
+    /// while a list loads.
+    @State private var total: Int?
+    @State private var views: Loaded<[Filing.SavedView]> = .waiting
+    // What's chosen at the top of the page is for this visit, as on the web
+    @State private var grouping: Filing.Grouping?
+    @State private var kept = Filing.Filter()
+    /// The two fields as they're being typed in.
+    @State private var typedFolder = ""
+    @State private var typedWords = ""
+    /// How many more than usual were asked for with "Show more".
+    @State private var extra = 0
+    @State private var fetching = false
     @State private var allGroups = false
+
+    /// Where files go that were given another place here, by suggestion.
+    @State private var places: [Int: String] = [:]
+    @State private var offers: [Filing.Offered] = []
+    /// Suggestions whose rule the NAS is thinking about.
+    @State private var wondering: Set<Int> = []
+    @State private var picks = Upkeep.Picks<Int>()
+    @State private var choosing: Choosing?
+    /// A view on its way to being saved, and its name; and one that's to be deleted. That one is kept
+    /// when the question has been answered: its name stands in it until it's off the screen.
+    @State private var naming = false
+    @State private var newName = ""
+    @State private var deleting = false
+    @State private var unwanted: Filing.SavedView?
+
+    @State private var problem: String?
+    @State private var said: Said?
     /// This is the page that's looked at: nothing has been opened over it.
     @State private var onScreen = false
-    /// The NAS has been at many files for a moment now, so the page says why its buttons wait. Not
-    /// sooner: with a few files it answers at once, and the words would only make the page jump.
-    @State private var takesLong = false
+    /// The list hasn't been scrolled to yet: its heading is on the screen or below it.
+    @State private var aboveList = true
+
+    init(group: String? = nil, within: Filing.Filter = .init()) {
+        self.group = group
+        self.within = within
+    }
 
     struct Review {
         var rows: [QueueRow]
         /// Nil when the NAS didn't say: the page still works from the rows.
         var groups: SuggestionGroups?
+        /// How many rows were asked for.
+        var limit: Int
         /// How much the NAS had answered when this was asked for, see `Filing.Underway`.
         var asOf: Int
+    }
+
+    /// A folder that's being picked, and what for.
+    private enum Choosing: Identifiable {
+        /// The file goes there at once.
+        case elsewhere(QueueRow)
+        /// It's put in the place that stands on the card.
+        case place(QueueRow)
+        /// All that are ticked go there.
+        case several(Int)
+
+        var id: String {
+            switch self {
+            case .elsewhere(let row): "e\(row.id)"
+            case .place(let row): "p\(row.id)"
+            case .several: "s"
+            }
+        }
     }
 
     /// What's being decided, on whichever of Review's pages it was asked for: those buttons wait.
     private var underway: Filing.Underway { .of(.review, session) }
 
-    /// Something that decides many files at once, waiting for a yes.
-    private enum Ask: Hashable {
-        case everything(Int)
-        case folder(String, n: Int, approve: Bool)
+    /// What the page is kept to, and what its groups go by.
+    private var filter: Filing.Filter {
+        guard group == nil else { return within }
+        var now = kept
+        now.by = grouping ?? usualGrouping
+        return now
     }
 
+    /// How many suggestions are asked for: the account's number, and as many again with each "Show
+    /// more". A group's page has more to begin with, as on the web. The NAS sends 1,000 at most.
+    private var limit: Int { min(1000, step + extra) }
+    private var step: Int { group == nil ? batch : 500 }
+
+    /// The page as a whole. Once the NAS has said what waits it stays, and only its list is loaded anew.
+    private var page: Loaded<Int> {
+        if let total { return .here(total) }
+        if case .failed(let why) = review { return .failed(why) }
+        return .waiting
+    }
+
+    /// The list, but not under a filter it wasn't asked for with: its buttons would be about other files.
+    private var listed: Loaded<Review> { asked == filter ? review : .waiting }
+
+    // ---------------------------------------------------------------- the page
+
     var body: some View {
-        LoadedView(state: review, retry: load) { review in
-            let total = group == nil ? (review.groups?.total ?? review.rows.count) : review.rows.count
-            Upkeep.Scroll {
-                if review.rows.isEmpty && total == 0 {
-                    nothing
-                } else {
-                    if let group { folderHeader(group, review) } else { header(total, review) }
-                    if group == nil, let groups = review.groups, !groups.groups.isEmpty { groupsCard(groups, review) }
-                    if !review.rows.isEmpty {
-                        let most = group == nil ? total : waiting(in: group ?? "", review)
-                        SectionHeading(most > review.rows.count ? "Most confident first (top \(review.rows.count.formatted()))" : "Most confident first")
-                        // One card to a suggestion, side by side where there's room: each is its own decision.
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
-                            ForEach(review.rows) { row in
-                                SuggestionCard(row: row, canEdit: session.canEdit, busy: underway.holds(row.id, asOf: review.asOf),
-                                               waits: underway.atMany?.has(row.id, to: Upkeep.folder(row.toPath)) == true,
-                                               approve: { decide(row) { try await $0.approve(row.id, to: row.toPath) } },
-                                               elsewhere: { elsewhere = row },
-                                               reject: { decide(row) { try await $0.reject(row.id) } })
-                            }
-                        }
+        LoadedView(state: page, retry: load) { total in
+            ScrollViewReader { scroll in
+                Upkeep.Scroll {
+                    if group == nil, total > 0 {
+                        header(total)
+                        if total > 1 || filter.isFiltered { choices.stepsBack(while: picks.isOn) }
+                    }
+                    LoadedPart(state: listed, retry: load) { list($0, of: total) }
+                }
+                .scrollDismissesKeyboard(.immediately)
+                .refreshable { await refresh() }
+                .onChange(of: picks.isOn) {
+                    guard picks.isOn else { return }
+                    // A rule that's only being thought about stands where a card to tick belongs
+                    offers.removeAll { !$0.moved }
+                    // What can be ticked is under all the rest
+                    if aboveList { withAnimation(.snappy) { scroll.scrollTo(Self.listID, anchor: .top) } }
+                }
+            }
+        }
+        .toolbar { if !picks.isOn { bars } }
+        .sheet(item: $choosing) { what in picker(what) }
+        .alert("Name this view", isPresented: $naming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save", action: save).disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .alert("Delete the view “\(unwanted?.name ?? "")”?", isPresented: $deleting, presenting: unwanted) { view in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete the view", role: .destructive) { delete(view) }
+        } message: { _ in
+            Text("Nothing waiting changes.")
+        }
+        .problem($problem)
+        .said($said)
+        .picking($picks, from: ids, title: "Review", id: "review") { pickBar }
+        // A page that closes when its group has been decided leaves word for the one under it
+        .follows(underway, by: String(describing: filter), problem: $problem, said: group == nil ? $said : nil, load: load)
+        .task { if group == nil { await loadViews() } }
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
+    }
+
+    private static let listID = "suggestions"
+
+    /// What can be ticked: all that the page lists, but what the NAS is at.
+    private var ids: [Int] {
+        guard let review = listed.value else { return [] }
+        return review.rows.filter { !isHeld($0, review) }.map(\.id)
+    }
+
+    /// The groups and the suggestions themselves: what changes with the filters.
+    @ViewBuilder private func list(_ review: Review, of total: Int) -> some View {
+        let entries = Filing.entries(review.rows, offers: offers)
+        if !review.rows.isEmpty || (group == nil && total > 0 && !filter.isFiltered) {
+            Group {
+                if let group { groupHeader(group, review) } else { everything(review) }
+                if group == nil, let groups = review.groups, !groups.groups.isEmpty { groupsCard(groups, review) }
+            }
+            .stepsBack(while: picks.isOn)
+        } else if entries.isEmpty {
+            nothing(total)
+        }
+        if !entries.isEmpty {
+            if !review.rows.isEmpty {
+                let n = review.rows.count
+                let isCut = group.map { waiting(in: $0, review) > n } ?? (isMore(review) || matching(review) > n)
+                SectionHeading("Most confident first" + (isCut ? " (top \(n.formatted()))" : ""))
+                    .id(Self.listID)
+                    .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).minY > 0 } action: { aboveList = $0 }
+            }
+            // One card to a suggestion, side by side where there's room: each is its own decision.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
+                ForEach(entries) { entry in
+                    switch entry {
+                    case .suggestion(let row): card(row, review)
+                    case .offer(let offered):
+                        Filing.RuleOfferCard(offer: offered.offer, moved: offered.moved, busy: underway.isAt(offered.id),
+                                             make: { make(offered) }, close: { offers.removeAll { $0.id == offered.id } })
+                            .stepsBack(while: picks.isOn)
                     }
                 }
             }
-            .refreshable { await load() }
-        }
-        .navigationTitle("Review")
-        .toolbar {
-            if underway.atMany != nil {
-                ToolbarItem(placement: .topBarTrailing) { ProgressView() }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                PageLink { ReviewHistoryView() } label: { Text("History") }
-                    .accessibilityIdentifier("reviewHistory")
+            if review.rows.count >= review.limit, review.limit < 1000 {
+                PagingButton(busy: fetching) { Task { await more() } }
             }
         }
-        .sheet(item: $elsewhere) { row in
-            FolderPicker(title: "Move to", action: "Move here") { folder in
-                decide(row) { try await $0.approve(row.id, to: folder + "/" + (row.toPath as NSString).lastPathComponent) }
-            }
+    }
+
+    private func card(_ row: QueueRow, _ review: Review) -> some View {
+        Filing.SuggestionCard(row: row, to: place(of: row), canEdit: session.canEdit, showsReasons: showsReasons,
+                              busy: underway.holds(row.id, asOf: review.asOf) || wondering.contains(row.id),
+                              waits: underway.atMany?.has(row) == true,
+                              picked: picks.isOn ? picks.has(row.id) : nil) { answer($0, to: row, in: review) }
+    }
+
+    /// The NAS is at it, by itself or with many others, or done with it already.
+    private func isHeld(_ row: QueueRow, _ review: Review) -> Bool {
+        underway.holds(row.id, asOf: review.asOf) || underway.atMany?.has(row) == true
+    }
+
+    // ---------------------------------------------------------------- the bars
+
+    @ToolbarContentBuilder private var bars: some ToolbarContent {
+        if underway.atMany != nil {
+            ToolbarItem(placement: .topBarTrailing) { ProgressView() }
         }
-        .problem($problem)
-        .follows(underway, problem: $problem, load: load)
-        .onAppear { onScreen = true }
-        .onDisappear { onScreen = false }
-        .task(id: underway.atMany) {
-            takesLong = false
-            guard underway.atMany != nil else { return }
-            try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { takesLong = true }
+        ToolbarItem(placement: .topBarTrailing) {
+            PageLink { ReviewHistoryView() } label: { Text("History") }
+                .accessibilityIdentifier("reviewHistory")
+        }
+        ToolbarItem(placement: .topBarTrailing) { menu }
+    }
+
+    private var menu: some View {
+        Menu {
+            if session.canEdit {
+                Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                    .disabled(ids.isEmpty)
+                    .accessibilityIdentifier("reviewSelect")
+                if group == nil, filter.isFiltered {
+                    if let view = views.value?.first(where: { $0.filter == filter }) {
+                        Button("Delete this view…", systemImage: "trash", role: .destructive) { (unwanted, deleting) = (view, true) }.tint(.red)
+                    } else {
+                        Button("Save this view…", systemImage: "plus", action: name)
+                    }
+                }
+            }
+            Section {
+                // The web's options for the page, under its names for them
+                Toggle("The AI's reasons", isOn: $showsReasons)
+                if session.canEdit { Toggle("Ask before approving many at once", isOn: $asks) }
+                Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("review")) }
+            }
+        } label: {
+            Label("View", systemImage: "ellipsis.circle")
+        }
+        .accessibilityIdentifier("reviewMenu")
+    }
+
+    /// What can be done with those that are ticked. The web's words for it are "Approve selected" and
+    /// "Reject selected"; another folder for several is this app's own.
+    private var pickBar: some View {
+        let n = picks.count, files = Upkeep.count(n, "file", "files")
+        return Group {
+            Upkeep.MayAskButton(asks: asks, question: Filing.question(approve: true, n), detail: goElsewhere(.these(Array(picks.ids))),
+                                yes: "Approve \(n.formatted())", action: { decidePicked(approve: true) }) {
+                FilesExtra.BulkLabel(title: "Approve", icon: "checkmark.circle")
+            }
+            .accessibilityLabel("Approve \(files)")
+            .accessibilityIdentifier("reviewPickApprove")
+            FilesExtra.BulkButton(title: "Move to…", icon: "folder", says: "Move \(files) to a folder you choose") { choosing = .several(n) }
+                .accessibilityIdentifier("reviewPickFolder")
+            FilesExtra.BulkButton(title: "Reject", icon: "xmark.circle", says: "Reject \(files)") { decidePicked(approve: false) }
+                .accessibilityIdentifier("reviewPickReject")
+        }
+        .buttonStyle(FilesExtra.BulkPress())
+        .disabled(picks.isEmpty || underway.isBusy)
+    }
+
+    private func picker(_ what: Choosing) -> some View {
+        switch what {
+        case .elsewhere(let row):
+            FolderPicker(title: "Move to", action: "Move here") { approve(row, to: $0 + "/" + Upkeep.name(path(of: row))) }
+        case .place(let row):
+            FolderPicker { places[row.id] = $0 + "/" + Upkeep.name(path(of: row)) }
+        case .several(let n):
+            FolderPicker(title: "Move \(Upkeep.count(n, "file", "files")) to", action: "Move here") { decidePicked(approve: true, into: $0) }
         }
     }
 
     // ---------------------------------------------------------------- the headings
 
-    private var nothing: some View {
-        EmptyNote(icon: "checkmark.circle", title: "Nothing to review",
-                  text: group == nil ? "When OneNAS isn't sure where a file belongs, it asks here."
-                                     : "Nothing is waiting to go to this folder now.")
-            .padding(.vertical, 32)
+    @ViewBuilder private func nothing(_ total: Int) -> some View {
+        Group {
+            if group != nil {
+                EmptyNote(icon: "checkmark.circle", title: "Nothing to review",
+                          text: within.isFiltered ? "Nothing here that matches your filters is waiting now." : "Nothing here is waiting now.")
+            } else if total == 0 {
+                EmptyNote(icon: "checkmark.circle", title: "Nothing to review", text: "When OneNAS isn't sure where a file belongs, it asks here.")
+            } else {
+                EmptyNote(icon: "line.3.horizontal.decrease.circle", title: "Nothing matches",
+                          text: (total == 1 ? "The one that's waiting is" : "The \(total.formatted()) that are waiting are") + " left out by these filters.") {
+                    Button("Show everything") { show(.init(by: filter.by)) }.buttonStyle(.quiet)
+                }
+            }
+        }
+        .padding(.vertical, 32)
     }
 
-    /// Everything that's waiting: the number, the web app's promise, and one button for all of it.
-    private func header(_ total: Int, _ review: Review) -> some View {
+    /// Everything that's waiting: the number, and the web app's promise.
+    private func header(_ total: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             BigNumber(value: total.formatted(), words: total == 1 ? "filing suggestion waiting" : "filing suggestions waiting")
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("reviewTotal")
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("reviewTotal")
             Text("Nothing moves until you approve it, and every move can be undone in History.")
                 .font(.footnote).foregroundStyle(Theme.muted)
-            if session.canEdit, total > 1 {
-                button("Approve all \(total.formatted())", asks: .everything(total), about: review)
-                    .buttonStyle(.quiet)
-                    .disabled(underway.isBusy)
-                    .accessibilityIdentifier("reviewApproveAll")
-            }
-            if takesLong, underway.atMany != nil { goingThrough }
+            Filing.TakesLong(underway: underway)
         }
         .padding(.bottom, 4)
     }
 
-    /// Why those buttons wait: with a thousand files that can be many minutes.
-    private var goingThrough: some View {
-        Text("Going through the files you decided on. With many or big ones this takes a while, and it goes on if you leave this page.")
-            .font(.footnote).foregroundStyle(Theme.muted)
+    /// One button for all of it, or for all that the filters leave.
+    @ViewBuilder private func everything(_ review: Review) -> some View {
+        let n = matching(review), more = isMore(review)
+        if filter.isFiltered || (session.canEdit && n > 1) {
+            Flow(spacing: 12, lineSpacing: 10) {
+                if filter.isFiltered {
+                    Text("\(n.formatted())\(more ? " or more" : "") \(n == 1 ? "matches" : "match") these filters")
+                        .font(.subheadline).foregroundStyle(Theme.ink)
+                        .accessibilityIdentifier("reviewMatching")
+                }
+                if session.canEdit, n > 1 {
+                    button(more ? "Approve all" : "Approve all \(n.formatted())", approve: true, n, orMore: more, about: review)
+                        .buttonStyle(.quiet)
+                        .accessibilityIdentifier("reviewApproveAll")
+                }
+            }
+            .disabled(underway.isBusy)
+        }
     }
 
-    /// One folder's worth: where they'd go, how many and how sure, and yes or no to all of them.
-    private func folderHeader(_ key: String, _ review: Review) -> some View {
+    /// One group's worth: where they'd go, how many and how sure, and yes or no to all of them.
+    private func groupHeader(_ key: String, _ review: Review) -> some View {
         let n = waiting(in: key, review)
         let sure = review.groups?.groups.first { ($0.key ?? "") == key }?.avgConf
+        let facts = [Upkeep.count(n, "file", "files"), sure.map { "\(Int(($0 * 100).rounded()))% sure" }, filter.isFiltered ? "matching your filters" : nil]
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Where they'd go").font(.footnote).foregroundStyle(Theme.muted)
-                Text(Self.label(key)).font(.title2.weight(.bold)).foregroundStyle(Theme.ink).lineLimit(3, large: nil)
-                Text([Upkeep.count(n, "file", "files"), sure.map { "\(Int(($0 * 100).rounded()))% sure" }].compactMap { $0 }.joined(separator: " · "))
-                    .font(.subheadline).foregroundStyle(Theme.muted)
+                Text(filter.by.title).font(.footnote).foregroundStyle(Theme.muted)
+                Text(filter.by.label(key)).font(.title2.weight(.bold)).foregroundStyle(Theme.ink).lineLimit(3, large: nil)
+                Text(facts.compactMap { $0 }.joined(separator: " · ")).font(.subheadline).foregroundStyle(Theme.muted)
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             if session.canEdit {
                 Flow(spacing: 8, lineSpacing: 0) {
-                    button("Approve \(n.formatted())", asks: .folder(key, n: n, approve: true), about: review)
+                    button("Approve \(n.formatted())", approve: true, n, in: key, about: review)
                         .buttonStyle(.primary)
-                    button("Reject", asks: .folder(key, n: n, approve: false), about: review)
+                    button("Reject", approve: false, n, in: key, about: review)
                         .buttonStyle(.doorLink)
                         .opacity(underway.isBusy ? 0.45 : 1)
                 }
                 .disabled(underway.isBusy)
             }
-            if takesLong, underway.atMany != nil { goingThrough }
+            Filing.TakesLong(underway: underway)
         }
         .padding(.bottom, 4)
     }
 
-    /// How many are waiting to go to a folder: what the NAS counted, or else what it sent.
+    /// How many the filters leave, all groups together.
+    private func matching(_ review: Review) -> Int {
+        guard let groups = review.groups else { return review.rows.count }
+        return filter.isFiltered ? groups.groups.reduce(0) { $0 + $1.n } : groups.total
+    }
+
+    /// With a filter there may be more than that: the NAS counts them by group, the biggest 200 at most.
+    private func isMore(_ review: Review) -> Bool { filter.isFiltered && (review.groups?.groups.count ?? 0) >= 200 }
+
+    /// How many are waiting in a group: what the NAS counted, or else what it sent.
     private func waiting(in key: String, _ review: Review) -> Int {
         review.groups?.groups.first { ($0.key ?? "") == key }?.n ?? review.rows.count
     }
 
-    /// A folder's name where suggestions are grouped by it: the top folder has none of its own.
-    nonisolated static func label(_ key: String?) -> String {
-        guard let key, !key.isEmpty else { return "(top folder)" }
-        return key
+    // ---------------------------------------------------------------- the filters
+
+    /// The web's views and filters: the views on a line of their own once there are any, or something
+    /// to save as one. What the groups go by is chosen on their card.
+    private var choices: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if filter.isFiltered || views.value?.isEmpty == false { viewStrip }
+            Flow(spacing: 8, lineSpacing: 10) {
+                Upkeep.Choice(name: "Confidence", value: $kept.sure, options: Filing.sures(with: kept.sure))
+                    .accessibilityIdentifier("reviewSure")
+                Upkeep.Choice(name: "Type", value: $kept.kind, options: Filing.choices(Filing.kinds, with: kept.kind))
+                    .accessibilityIdentifier("reviewKind")
+            }
+            // Side by side while both have room for what's typed
+            let layout = typeSize > .large ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Filing.WordsField(prompt: "In folder…", name: "Only files in a folder", icon: "folder", typed: $typedFolder,
+                                  id: "reviewFolderWords", apply: takeWords)
+                Filing.WordsField(prompt: "Name contains…", name: "Only names containing", typed: $typedWords, id: "reviewNameWords", apply: takeWords)
+            }
+            .frame(maxWidth: 560)
+        }
     }
 
-    // ---------------------------------------------------------------- by where they'd go
+    private var viewStrip: some View {
+        Strip(bleed: 16, reach: 5) {
+            viewChip("Everything", .init(by: usualGrouping))
+            ForEach(Array((views.value ?? []).enumerated()), id: \.offset) { _, view in
+                viewChip(view.name, view.filter)
+                    .contextMenu {
+                        if session.canEdit {
+                            Button("Delete this view…", systemImage: "trash", role: .destructive) { (unwanted, deleting) = (view, true) }.tint(.red)
+                        }
+                    }
+            }
+            if session.canEdit, filter.isFiltered, views.value?.contains(where: { $0.filter == filter }) != true {
+                Button(action: name) { SearchChip(text: "Save this view", icon: "plus") }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("reviewSaveView")
+            }
+        }
+    }
+
+    /// A view as a chip, filled while the page is kept to it. Tapping it again shows everything.
+    private func viewChip(_ name: String, _ its: Filing.Filter) -> some View {
+        let on = its == filter
+        return Button { show(on ? .init(by: usualGrouping) : its) } label: { SearchChip(text: name, on: on) }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// Keeps the page to a view, or to nothing.
+    private func show(_ its: Filing.Filter) {
+        grouping = its.by == usualGrouping ? nil : its.by
+        kept = its
+        (typedFolder, typedWords) = (its.folder, its.words)
+    }
+
+    /// Keeps the page to what stands in the two fields.
+    private func takeWords() {
+        (kept.folder, kept.words) = (typedFolder.trimmingCharacters(in: .whitespaces), typedWords.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// Asks for the name of a new view, and has one to offer.
+    private func name() {
+        // Words that are still being typed are meant to be in it
+        takeWords()
+        newName = Filing.name(for: filter)
+        naming = true
+    }
+
+    private func save() {
+        let name = String(newName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Filing.SavedView.longest)), filter = filter
+        guard !name.isEmpty else { return }
+        change(saying: "View saved") { list in
+            guard list.count < Filing.SavedView.most else {
+                throw APIError.notAllowed("There can be \(Filing.SavedView.most) views. Delete one you don't use first.")
+            }
+            return list + [.init(name: name, filter: filter)]
+        }
+    }
+
+    private func delete(_ view: Filing.SavedView) {
+        change(saying: "View deleted") { list in
+            var left = list
+            if let at = left.firstIndex(of: view) { left.remove(at: at) }
+            return left
+        }
+    }
+
+    /// Changes the views, which are one list for everybody who has Review. The NAS takes it whole: so
+    /// it's read again first, and what somebody else did to it meanwhile isn't undone.
+    private func change(saying words: String, _ how: @escaping ([Filing.SavedView]) throws -> [Filing.SavedView]) {
+        Task {
+            var now: [Filing.SavedView]?
+            problem = await session.attempt { c in now = try await c.keepViews(try how(try await c.savedViews())) }
+            guard let now else { return }
+            views = .here(now)
+            said = Said(words)
+        }
+    }
+
+    // ---------------------------------------------------------------- the groups
 
     private func groupsCard(_ groups: SuggestionGroups, _ review: Review) -> some View {
         let all = groups.groups
-        return TitledCard(title: "Where they'd go", note: Upkeep.count(all.count, "folder", "folders")) {
+        return VStack(alignment: .leading, spacing: 12) {
+            NameAndAmount {
+                Upkeep.Choice(name: "Group by", value: Binding(get: { filter.by }, set: { grouping = $0 }),
+                              options: Filing.Grouping.allCases.map { ($0, $0.title) }, bare: true)
+                    .accessibilityIdentifier("reviewGroupBy")
+            } amount: {
+                Text(filter.by.count(all.count)).font(.footnote).foregroundStyle(Theme.muted)
+            }
             Upkeep.Lines(leading: false) {
                 ForEach(allGroups ? all : Array(all.prefix(6)), id: \.self) { one in groupRow(one, review) }
             }
@@ -179,16 +512,19 @@ struct ReviewScreen: View {
                 Text("Showing the 200 biggest groups.").font(.footnote).foregroundStyle(Theme.muted)
             }
         }
+        .card()
     }
 
     private func groupRow(_ one: SuggestionGroup, _ review: Review) -> some View {
-        let key = one.key ?? ""
+        let key = one.key ?? "", filter = filter
+        // There are as many of these buttons as groups: to VoiceOver each says which it's about
+        let which = "\(Upkeep.count(one.n, "file", "files")), \(filter.by.label(one.key))"
         return VStack(alignment: .leading, spacing: 8) {
-            NavigationLink(value: Route.reviewGroup(key)) {
+            PageLink { ReviewScreen(group: key, within: filter) } label: {
                 HStack(alignment: .top, spacing: 10) {
                     NameAndAmount(spacing: 26) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(Self.label(one.key)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                            Text(filter.by.label(one.key)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                                 .lineLimit(2, large: nil).truncationMode(.middle)
                             if !one.examples.isEmpty {
                                 Text(one.examples.joined(separator: ", ")).font(.footnote).foregroundStyle(Theme.muted)
@@ -213,11 +549,13 @@ struct ReviewScreen: View {
             .buttonStyle(.plain)
             if session.canEdit {
                 Flow(spacing: 6, lineSpacing: 0) {
-                    button("Approve \(one.n.formatted())", asks: .folder(key, n: one.n, approve: true), about: review)
+                    button("Approve \(one.n.formatted())", approve: true, one.n, in: key, about: review)
                         .buttonStyle(.quiet)
-                    button("Reject", asks: .folder(key, n: one.n, approve: false), about: review)
+                        .accessibilityLabel("Approve \(which)")
+                    button("Reject", approve: false, one.n, in: key, about: review)
                         .buttonStyle(.doorLink)
                         .opacity(underway.isBusy ? 0.45 : 1)
+                        .accessibilityLabel("Reject \(which)")
                 }
                 .font(.subheadline)
                 .disabled(underway.isBusy)
@@ -227,373 +565,221 @@ struct ReviewScreen: View {
         }
     }
 
-    // ---------------------------------------------------------------- deciding
+    // ---------------------------------------------------------------- deciding on many
 
-    /// A button that decides many files at once, once its question is answered. The answer is about
-    /// `review`, what the page listed when it asked.
-    private func button(_ title: String, asks ask: Ask, about review: Review) -> some View {
-        let yes = switch ask {
-        case .everything(let n): "Approve all \(n.formatted())"
-        case .folder(_, let n, let approve): approve ? "Approve \(n.formatted())" : "Reject \(n.formatted())"
-        }
-        return AskingButton(title, question: question(ask), yes: yes) { answer(ask, about: review) }
-    }
-
-    /// The web app's questions, word for word but for the quotes and for a single file.
-    private func question(_ ask: Ask) -> String {
-        switch ask {
-        case .everything(let n):
-            "Move all \(n.formatted()) files to their suggested locations? You can undo each move in History."
-        case .folder(let key, let n, let approve):
-            switch (approve, n) {
-            case (true, 1): "Move 1 file in “\(Self.label(key))” to its suggested location? You can undo the move in History."
-            case (true, _): "Move \(n.formatted()) files in “\(Self.label(key))” to their suggested locations? You can undo each move in History."
-            case (false, 1): "Reject the suggestion for 1 file in “\(Self.label(key))”?"
-            case (false, _): "Reject the suggestions for \(n.formatted()) files in “\(Self.label(key))”?"
-            }
-        }
-    }
-
-    private func answer(_ ask: Ask, about review: Review) {
-        switch ask {
-        case .everything(let n): decide(Self.asked(about: n, to: nil, in: review.rows), approve: true)
-        case .folder(let key, let n, let approve): decide(Self.asked(about: n, to: key, in: review.rows), approve: approve)
-        }
-    }
-
-    /// Many at once. On one folder's own page there's nothing left to show after it, so the page
-    /// goes back where it came from.
-    private func decide(_ which: Filing.Underway.Many, approve: Bool) {
-        let underway = underway, action = approve ? "approve" : "reject"
-        Task {
-            let went = await underway.many(which) { c in
-                let result = switch which {
-                case .these(let ids): try await c.bulk(action, ids: ids)
-                case .folder(let folder): try await c.bulk(action, group: folder)
-                case .everything: try await c.bulkAll(action)
-                }
-                return (result.done, Self.trouble(result, approve: approve))
-            }
-            // By now a file may have been opened over the page, and that's not to be closed with it
-            if went, group != nil, onScreen { dismiss() }
+    /// A button that decides many files at once: all that the page is kept to, or a group of them.
+    /// Its question is about `review`, what the page listed when it asked, and so is the answer.
+    private func button(_ title: String, approve: Bool, _ n: Int, orMore: Bool = false, in key: String? = nil, about review: Review) -> some View {
+        let which = Self.asked(about: orMore ? .max : n, to: key, in: review.rows, of: filter, isAll: group != nil)
+        return Upkeep.MayAskButton(title, asks: asks,
+                                   question: Filing.question(approve: approve, n, in: key.map(filter.by.label), all: key == nil, orMore: orMore,
+                                                             filtered: filter.isFiltered),
+                                   detail: approve ? goElsewhere(which) : nil,
+                                   yes: key == nil ? title : "\(approve ? "Approve" : "Reject") \(n.formatted())") {
+            // On a group's own page there's nothing left to show after it, so it goes back where it came from
+            decide(which, approve: approve, closes: group != nil)
         }
     }
 
     /// What a question about `n` files was about. When the page lists every one of them it's those,
     /// and nothing that came in since is moved unseen. When there are more than the page lists, the
-    /// NAS goes by what's waiting when it's asked, as for the web app.
-    nonisolated static func asked(about n: Int, to folder: String?, in rows: [QueueRow]) -> Filing.Underway.Many {
-        let these = rows.filter { folder == nil || Upkeep.folder($0.toPath) == folder }
+    /// NAS goes by what's waiting when it's asked, as for the web app. `isAll` when the rows are the
+    /// group's own: by category it can't be told of a row which it's in.
+    nonisolated static func asked(about n: Int, to group: String?, in rows: [QueueRow], of filter: Filing.Filter = .init(),
+                                  isAll: Bool = false) -> Filing.Underway.Many {
+        let these = rows.filter { isAll || group == nil || filter.group(of: $0) == group }
         if these.count >= n { return .these(these.map(\.id)) }
-        return folder.map { .folder($0) } ?? .everything
+        if filter.isFiltered || (group != nil && filter.by != .to) { return .lot(.init(filter: filter, group: group)) }
+        return group.map { .folder($0) } ?? .everything
+    }
+
+    private func decidePicked(approve: Bool, into folder: String? = nil) {
+        // In the order they're listed
+        let ids = (review.value?.rows ?? []).map(\.id).filter(picks.has)
+        guard !ids.isEmpty else { return }
+        picks.stop()
+        decide(.these(ids), approve: approve, into: folder)
+    }
+
+    /// Has the NAS decide many at once. Files that were given another place here go there, or all of
+    /// them to `folder`.
+    private func decide(_ which: Filing.Underway.Many, approve: Bool, into folder: String? = nil, closes: Bool = false) {
+        let underway = underway, me = session.config?.me
+        var given: [Int: String] = [:]
+        if approve {
+            for row in review.value?.rows ?? [] where which.has(row) {
+                if let folder { given[row.id] = folder + "/" + Upkeep.name(path(of: row)) } else if isChanged(row) { given[row.id] = path(of: row) }
+            }
+        }
+        Task { [given] in
+            var paths = given, done: [Int] = []
+            let went = await underway.many(which) { c in
+                // Which of them a category has only the NAS can tell
+                if case .lot(let lot) = which, lot.filter.by == .category, lot.group != nil, !paths.isEmpty {
+                    let there = Set(try await c.waiting(lot.filter, in: lot.group, limit: 1000).map(\.id))
+                    paths = paths.filter { there.contains($0.key) }
+                }
+                let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: paths, on: c)
+                done = result.done
+                return (result.done, Self.trouble(result, approve: approve, stopped: stopped))
+            }
+            for id in done { places[id] = nil }
+            // When something went wrong that's said instead, with how many went well
+            guard went else { return }
+            // None, when all of them had been decided somewhere else meanwhile
+            let words = done.isEmpty ? nil : Filing.decided(done.count, approve: approve)
+            let news = words.map { approve ? Said($0, see: .moves, me: me) : Said($0) }
+            // By now a file may have been opened over the page, and that's not to be closed with it
+            if closes, onScreen {
+                if let news { underway.tell(news) }
+                dismiss()
+            } else if let news {
+                said = news
+            }
+        }
     }
 
     /// What to say about the files of many that nothing came of. One that was decided already, on the
-    /// web or by a go before this one, isn't among them.
-    nonisolated static func trouble(_ result: BulkResult, approve: Bool) -> String? {
+    /// web or by a go before this one, isn't among them. `stopped` is why it ended early.
+    nonisolated static func trouble(_ result: BulkResult, approve: Bool, stopped: String? = nil) -> String? {
         let failed = result.failed.filter { $0.error != "suggestion not pending" }
-        return failed.first.map { "\(failed.count) couldn't be \(approve ? "moved" : "rejected"): \($0.error)" }
+        guard !failed.isEmpty || stopped != nil else { return nil }
+        let done = result.done.isEmpty ? nil : Filing.decided(result.done.count, approve: approve) + "."
+        let not = failed.isEmpty ? nil : "\(failed.count.formatted()) couldn't be \(approve ? "moved" : "rejected"):" + Filing.reasons(failed.map(\.error))
+        return [done, not, stopped].compactMap { $0 }.joined(separator: not != nil && stopped != nil ? "\n" : " ")
     }
 
-    private func decide(_ row: QueueRow, _ work: @escaping (OneNASClient) async throws -> Void) {
+    /// The web's question says they go where OneNAS suggested. Some may have been given another place.
+    private func goElsewhere(_ which: Filing.Underway.Many) -> String? {
+        let some = (review.value?.rows ?? []).contains { isChanged($0) && which.has($0) }
+        return some ? "Files you gave another place here go there." : nil
+    }
+
+    // ---------------------------------------------------------------- one by one
+
+    private func answer(_ answer: Filing.SuggestionCard.Answer, to row: QueueRow, in review: Review) {
+        switch answer {
+        case .approve: approve(row, to: path(of: row))
+        case .elsewhere: choosing = .elsewhere(row)
+        case .folder: choosing = .place(row)
+        case .reject: reject(row)
+        case .rule: wonder(about: row)
+        case .pick: picks.tap(row.id)
+        }
+    }
+
+    /// What stands on a suggestion's card as its file's place, for the field there.
+    private func place(of row: QueueRow) -> Binding<String> {
+        Binding(get: { places[row.id] ?? row.toPath }, set: { places[row.id] = $0 == row.toPath ? nil : $0 })
+    }
+
+    /// Where a file goes: what was put on its card, or what OneNAS suggested.
+    private func path(of row: QueueRow) -> String { places[row.id].map { Filing.path($0, insteadOf: row.toPath) } ?? row.toPath }
+    private func isChanged(_ row: QueueRow) -> Bool { path(of: row) != row.toPath }
+
+    /// How far down the list a suggestion's card is, for what may stand there after it.
+    private func spot(of row: QueueRow) -> Int {
+        Filing.entries(review.value?.rows ?? [], offers: offers).firstIndex { $0.id == row.id } ?? 0
+    }
+
+    /// Sends a file to `path`. When that's another folder than OneNAS suggested, a rule is offered in
+    /// the card's place, so the next ones like it go there by themselves. Rules are the owner's.
+    private func approve(_ row: QueueRow, to path: String) {
+        let underway = underway, me = session.config?.me, folder = Upkeep.folder(path), spot = spot(of: row)
+        let learns = Page.rules.isOpen(to: me) && !folder.isEmpty && folder != Upkeep.folder(row.toPath)
+        Task {
+            var offer: Filing.RuleOffer?
+            let went = await underway.one(row.id) { c in
+                try await c.approve(row.id, to: path)
+                // Not for every file there's something to go by: then there's no rule to offer
+                if learns { offer = try? await c.ruleOffer(for: row.id, into: folder) }
+            }
+            guard went else { return }
+            places[row.id] = nil
+            if let offer { put(.init(id: row.id, offer: offer, moved: true, place: spot)) }
+            said = Said("Moved", see: .moves, me: me)
+        }
+    }
+
+    private func reject(_ row: QueueRow) {
         let underway = underway
-        Task { await underway.one(row.id, work) }
+        Task {
+            guard await underway.one(row.id, { try await $0.reject(row.id) }) else { return }
+            places[row.id] = nil
+            said = Said("Rejected")
+        }
+    }
+
+    /// Asks the NAS what a rule for files like this one would be, for the folder on its card.
+    private func wonder(about row: QueueRow) {
+        let folder = Upkeep.folder(path(of: row)), spot = spot(of: row)
+        guard wondering.insert(row.id).inserted else { return }
+        Task {
+            var offer: Filing.RuleOffer?
+            let why = await session.attempt { offer = try await $0.ruleOffer(for: row.id, into: folder) }
+            wondering.remove(row.id)
+            if let why { problem = why }
+            // Its card is for ticking by now
+            guard let offer, !picks.isOn else { return }
+            put(.init(id: row.id, offer: offer, place: spot))
+        }
+    }
+
+    private func put(_ offered: Filing.Offered) { offers = offers.filter { $0.id != offered.id } + [offered] }
+
+    /// Makes the rule. Others that wait may go somewhere else for it, so the list is read again after.
+    private func make(_ offered: Filing.Offered) {
+        let underway = underway, me = session.config?.me
+        Task {
+            var made: Filing.RuleMade?
+            guard await underway.one(offered.id, { made = try await $0.makeRule(from: offered.id, into: offered.offer.folder) }), let made else { return }
+            offers.removeAll { $0.id == offered.id }
+            said = Said(Filing.made(made), see: .rules, me: me)
+        }
+    }
+
+    // ---------------------------------------------------------------- loading
+
+    private func refresh() async {
+        await load()
+        if group == nil { await loadViews() }
     }
 
     /// The groups come with the rows, as the web app asks for both. The rows are what the page
     /// can't do without.
     private func load() async {
-        let group = group, asOf = underway.answers
+        let group = group, filter = filter, limit = limit, asOf = underway.answers
+        if asked != filter {
+            // What's here is for another one
+            if asked != nil {
+                review = .waiting
+                offers = []
+                picks.keep([])
+            }
+            asked = filter
+        }
         await session.load($review, round: $round) { c in
-            async let groups = try? c.suggestionGroups()
-            let rows = try await c.suggestions(limit: group == nil ? 200 : 500, group: group).filter { $0.status == "pending" }
-            return await Review(rows: rows, groups: groups, asOf: asOf)
+            async let groups = try? c.waitingGroups(filter)
+            let rows = try await c.waiting(filter, in: group, limit: limit).filter { $0.status == "pending" }
+            return await Review(rows: rows, groups: groups, limit: limit, asOf: asOf)
         }
-    }
-}
-
-// MARK: - One suggestion
-
-/// A file OneNAS would move: what it is, where it would go and why, and the three answers.
-private struct SuggestionCard: View {
-    @Environment(Session.self) private var session
-    var row: QueueRow
-    var canEdit: Bool
-    /// Its answer is on its way to the NAS.
-    var busy: Bool
-    /// It's one of many the NAS is at.
-    var waits: Bool
-    var approve: () -> Void
-    var elsewhere: () -> Void
-    var reject: () -> Void
-
-    var body: some View {
-        let folder = Upkeep.folder(row.fromPath)
-        let item = Item(id: row.itemId, path: row.fromPath, name: Upkeep.name(row.fromPath), ext: row.ext, kind: row.kind, size: row.size)
-        VStack(alignment: .leading, spacing: 12) {
-            NavigationLink(value: Route.item(item)) {
-                HStack(spacing: 12) {
-                    ItemThumb(item: item, size: 48)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(Upkeep.name(row.fromPath)).foregroundStyle(Theme.ink).lineLimit(2, large: nil)
-                        Text("From \(folder.isEmpty ? "the top folder" : folder)").font(.footnote).foregroundStyle(Theme.muted)
-                            .lineLimit(1, large: nil).truncationMode(.middle)
-                    }
-                    .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    // A big file can take the NAS minutes. The spinner stands in for the arrow, so nothing shifts.
-                    Chevron().opacity(busy ? 0 : 1)
-                        .overlay { if busy { ProgressView().controlSize(.small) } }
-                }
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .combine)
-            }
-            .buttonStyle(.plain)
-            if let summary = row.summary, !summary.isEmpty {
-                Text(summary).font(.footnote).foregroundStyle(Theme.ink).lineLimit(3, large: nil)
-            }
-            // Where it would go, set into the card as the web app's field is
-            Upkeep.SideBySide {
-                Text("To").font(.footnote).foregroundStyle(Theme.muted)
-                Text(row.toPath).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2, large: nil).truncationMode(.middle)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .accessibilityElement(children: .combine)
-            why
-            if canEdit {
-                // The plain words keep a finger's room around them, the last one's in the card's edge:
-                // so all three fit on one line of a small iPhone. Approve dims by itself.
-                Flow(spacing: 4, lineSpacing: 0) {
-                    Button("Approve", action: approve).buttonStyle(.primary)
-                    Group {
-                        Button("Somewhere else", action: elsewhere)
-                        Button("Reject", action: reject)
-                    }
-                    .opacity(busy || waits ? 0.45 : 1)
-                }
-                .buttonStyle(.doorLink)
-                .disabled(busy || waits)
-                .padding(.trailing, -10)
-            }
-        }
-        .card()
+        guard let now = review.value else { return }
+        total = now.groups?.total ?? total ?? now.rows.count
+        picks.keep(now.rows.map(\.id))
+        offers.removeAll { offered in !offered.moved && !now.rows.contains { $0.id == offered.id } }
     }
 
-    /// A filing rule's suggestion leads to the rules, for whoever may see them.
-    private var leadsToRules: Bool { Self.source(row.reason) == "Rule" && Page.rules.isOpen(to: session.config?.me) }
-
-    @ViewBuilder private var why: some View {
-        if leadsToRules {
-            NavigationLink(value: Page.rules.route) {
-                reasons.frame(minHeight: 32).padding(.vertical, 6).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.vertical, -6)
-            .accessibilityHint("Opens the rules")
-        } else {
-            reasons
-        }
-    }
-
-    /// Why OneNAS thinks so, and how sure it is: under 70% is said in the warning color, as on the web.
-    private var reasons: some View {
-        NameAndAmount(spacing: 22) {
-            Upkeep.SideBySide {
-                switch Self.source(row.reason) ?? "" {
-                case "Rule": Chip(text: "Rule")
-                case "Match": ToneChip(text: "Match")
-                default: EmptyView()
-                }
-                reason.font(.footnote).lineLimit(4, large: nil).multilineTextAlignment(.leading)
-            }
-        } amount: {
-            Text("\(Int((row.confidence * 100).rounded()))% sure")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(row.confidence < 0.7 ? Theme.warn : Theme.muted)
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    /// The reason, with who the document is from and what it is after it, quieter.
-    private var reason: Text {
-        if leadsToRules {
-            return Text("Matched rule \(Text(Self.words(row.reason).dropFirst("Matched rule ".count)).foregroundStyle(Theme.shared.accent))")
-                .foregroundStyle(Theme.ink)
-        }
-        let words = Text(Self.words(row.reason)).foregroundStyle(Theme.ink)
-        let facts = [row.correspondent, row.docType].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        guard !facts.isEmpty, Self.source(row.reason) != "Rule" else { return words }
-        return Text("\(words) \(Text("(\(facts))").foregroundStyle(Theme.muted))")
-    }
-
-    /// Where a suggestion came from, when its reason says so: a filing rule, or where files like it are.
-    nonisolated static func source(_ reason: String?) -> String? {
-        guard let reason else { return nil }
-        if reason.hasPrefix("Rule: ") { return "Rule" }
-        if reason.contains("files like this one are in") { return "Match" }
-        return nil
-    }
-
-    nonisolated static func words(_ reason: String?) -> String {
-        guard let reason, !reason.isEmpty else { return "No reason given" }
-        return reason.hasPrefix("Rule: ") ? "Matched rule " + reason.dropFirst(6) : reason
-    }
-}
-
-// MARK: - History
-
-/// What was decided in Review, newest first, and a way to take a decision back: the web app's
-/// History tab.
-private struct ReviewHistoryView: View {
-    @Environment(Session.self) private var session
-    @State private var history: Loaded<Shown> = .waiting
-    @State private var round = Round()
-    /// "approved", "rejected" or "failed"; "" shows every decision.
-    @State private var status = ""
-    @State private var problem: String?
-    @State private var fetching = false
-
-    /// The decisions as the page lists them.
-    private struct Shown {
-        var list: ReviewHistory
-        /// The choice they were asked for with.
-        var status: String
-        /// The last hundred came back full: there may be older ones.
-        var more: Bool
-        /// How much the NAS had answered when they were asked for, see `Filing.Underway`.
-        var asOf: Int
-    }
-
-    private var underway: Filing.Underway { .of(.review, session) }
-
-    var body: some View {
-        LoadedView(state: history, retry: load) { shown in
-            Upkeep.Scroll(most: 760) {
-                Text("Undo an approval to move the file back; undo a rejection to see the suggestion again.")
-                    .font(.footnote).foregroundStyle(Theme.muted)
-                Upkeep.Choice(name: "Show", value: $status, options: Self.options(shown.list.counts))
-                if shown.list.rows.isEmpty {
-                    CardEmpty(icon: "clock.arrow.circlepath", text: status.isEmpty ? "No decisions yet." : "Nothing matches.").card()
-                } else {
-                    Upkeep.Rows(items: shown.list.rows, inset: 70) { row in
-                        DecisionRow(row: row, canEdit: session.canEdit, busy: underway.holds(row.id, asOf: shown.asOf)) { undo(row) }
-                    }
-                    if shown.more {
-                        PagingButton(busy: fetching) { Task { await older() } }
-                    }
-                }
-            }
-            .refreshable { await load() }
-        }
-        .navigationTitle("History")
-        .navigationBarTitleDisplayMode(.inline)
-        .problem($problem)
-        .follows(underway, by: status, problem: $problem, load: load)
-    }
-
-    /// The web app's filter, each choice with how many there are.
-    nonisolated static func options(_ counts: [String: Int]) -> [(value: String, label: String)] {
-        func n(_ status: String) -> String { (counts[status] ?? 0).formatted() }
-        return [("", "All (\(counts.values.reduce(0, +).formatted()))"), ("approved", "Approved (\(n("approved")))"),
-                ("rejected", "Rejected (\(n("rejected")))"), ("failed", "Failed (\(n("failed")))")]
-    }
-
-    private func undo(_ row: ReviewDecision) {
-        let underway = underway
-        Task { await underway.one(row.id) { try await $0.undoDecision(row.id) } }
-    }
-
-    private func load() async {
-        let status = status, asOf = underway.answers
-        await session.load($history, round: $round) {
-            let list = try await $0.decisions(status: status)
-            return Shown(list: list, status: status, more: list.rows.count == 100, asOf: asOf)
-        }
-    }
-
-    /// The next hundred, under the ones already here.
-    private func older() async {
-        // Another choice was made, and its list is on its way: this one won't be here to add to
-        guard let was = history.value, was.status == status else { return }
-        let have = was.list.rows.map(\.id)
+    /// As many again under those that are here.
+    private func more() async {
+        let was = extra
+        extra += step
         fetching = true
-        var next: ReviewHistory?
-        problem = await session.attempt { next = try await $0.decisions(status: was.status, offset: have.count) }
+        await load()
         fetching = false
-        // They go under the rows they were asked for. The list may have been read again since
-        guard let next, var now = history.value, now.status == was.status, now.list.rows.map(\.id) == have else { return }
-        now.list = ReviewHistory(rows: now.list.rows + next.rows.filter { !have.contains($0.id) }, counts: next.counts, total: next.total)
-        now.more = next.rows.count == 100
-        history = .here(now)
-    }
-}
-
-/// One decision: the file, what was decided and when, where it went, and the way back.
-private struct DecisionRow: View {
-    var row: ReviewDecision
-    var canEdit: Bool
-    var busy: Bool
-    var undo: () -> Void
-
-    /// The file is where Review sent it.
-    private var moved: Bool { row.status == "approved" && row.undoneAt == nil }
-    private var path: String { moved ? row.toPath : row.fromPath }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if let id = row.itemId {
-                let item = Item(id: id, path: path, name: Upkeep.name(path), ext: row.ext, kind: row.kind)
-                NavigationLink(value: Route.item(item)) { ItemThumb(item: item) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(Upkeep.name(path))")
-            } else {
-                IconTile(icon: "doc", size: 44, color: Theme.muted)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(Upkeep.name(path)).foregroundStyle(Theme.ink).lineLimit(2, large: nil)
-                Flow(spacing: 6, lineSpacing: 4) {
-                    ToneChip(text: Self.word(row.status), tone: row.status == "failed" ? .over : .quiet)
-                    if let when = Upkeep.dayTime(row.decidedAt) {
-                        Text(when).font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                    if let back = Upkeep.dayTime(row.undoneAt) {
-                        Text("· moved back \(back)").font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                }
-                Text("\(row.fromPath) → \(row.toPath)").font(.footnote).foregroundStyle(Theme.muted)
-                    .lineLimit(3, large: nil).truncationMode(.middle)
-                if let error = row.error, !error.isEmpty {
-                    Text(error).font(.footnote).foregroundStyle(Theme.warn)
-                }
-                if row.canUndo == true, canEdit {
-                    Filing.Buttons(busy: busy) {
-                        // Only a move is asked about first, as on the web
-                        if moved {
-                            AskingButton("Undo move", question: "Move this file back where it was and put the suggestion back in Review?",
-                                         yes: "Undo move", action: undo)
-                        } else {
-                            Button("Back to Review", action: undo)
-                        }
-                    }
-                } else if row.hasPending == true {
-                    Text("Has a newer suggestion").font(.footnote).foregroundStyle(Theme.muted)
-                }
-            }
-            .wordsColumn()
-        }
-        .cardRow()
+        // They couldn't be had: the next tap asks for the same ones
+        if let now = review.value, now.limit < limit { extra = was }
     }
 
-    nonisolated static func word(_ status: String) -> String {
-        switch status {
-        case "approved": "Approved"
-        case "rejected": "Rejected"
-        case "failed": "Failed"
-        default: status
-        }
-    }
+    /// The page does without the views when they can't be had.
+    private func loadViews() async { await session.load($views) { try await $0.savedViews() } }
 }

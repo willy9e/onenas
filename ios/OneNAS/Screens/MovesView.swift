@@ -3,13 +3,18 @@ import SwiftUI
 /// Every file OneNAS moved or renamed, newest first under the day it happened, and the way to take
 /// each back: the web app's History. A bulk rename is one row, undone in one go. Of folders the NAS
 /// notes only those that went to the Trash or came back. Any account that sees every folder may
-/// look; undoing is for the owner and editors.
+/// look; undoing is for the owner and editors, one row or as many as are ticked.
 struct MovesView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router: Router?
     @State private var past: Loaded<Past> = .waiting
     @State private var round = Round()
-    /// How many days back the list goes.
-    @AccountOption("history.days") private var days: Int
+    @AccountOption("history.days") private var usualDays: Int
+    /// The period that's chosen at the top of the page is for this visit.
+    @State private var daysChoice: Int?
+    /// Words the rows are kept to, as they're typed.
+    @State private var typed = ""
+    @State private var picks = Upkeep.Picks<Int>()
     @State private var problem: String?
     @State private var said: Said?
     @State private var fetching = false
@@ -19,7 +24,7 @@ struct MovesView: View {
 
     /// The list as the page draws it.
     private struct Past {
-        var days: [Filing.MovedDay]
+        var rows: [Filing.Moved]
         /// Files that have no page to open any more.
         var forgotten: Set<Int>
         /// The NAS sent as many as it was asked for: there may be older ones.
@@ -33,41 +38,93 @@ struct MovesView: View {
     private var me: Me? { session.config?.me }
     /// The rows being undone.
     private var underway: Filing.Underway { .of(.moves, session) }
+    /// How many days back the list goes.
+    private var days: Int { daysChoice ?? usualDays }
+    private var words: String { typed.trimmingCharacters(in: .whitespaces) }
+
+    /// The rows on the page: all of the list, or those with the words that are typed.
+    private var rows: [Filing.Moved] { (past.value?.rows ?? []).filter { Filing.has(words, in: $0) } }
+
+    /// The NAS is at it, by itself or among others, or done with it since the list was read.
+    private func isHeld(_ row: Filing.Moved) -> Bool {
+        underway.holds(row.id, asOf: past.value?.asOf ?? 0) || underway.atMany?.has(row.id, to: "") == true
+    }
 
     var body: some View {
+        let rows = rows, free = session.canEdit ? rows.filter { $0.open > 0 && !isHeld($0) } : []
         LoadedView(state: past, retry: load) { past in
             Upkeep.Scroll(most: 760) {
-                Flow(spacing: 14) {
-                    Upkeep.Choice(name: "History goes back", value: $days, options: Filing.periods(with: days))
-                        .accessibilityIdentifier("movesPeriod")
-                    // The web app's button beside the page's name. What changed is the owner's page.
-                    if Page.activity.isOpen(to: me) {
-                        NavigationLink("What changed on the NAS", value: Route.page(.activity))
-                            .buttonStyle(.doorLink)
-                            .padding(.horizontal, -10)
-                            .accessibilityIdentifier("movesChanges")
-                    }
-                }
-                if past.days.isEmpty {
+                choices.stepsBack(while: picks.isOn)
+                Filing.TakesLong(underway: underway, words: "Undoing what you picked, one after another.")
+                if past.rows.isEmpty {
                     EmptyNote(icon: "clock.arrow.circlepath", title: days >= 3650 ? "No files moved yet" : "No files moved in the last \(Filing.period(days))",
                                  text: "Files that are moved or renamed show here, and can be put back.") { EmptyView() }
+                } else if rows.isEmpty {
+                    CardEmpty(icon: "magnifyingglass", text: "Nothing matches.").card()
                 }
-                ForEach(past.days) { day in
+                ForEach(Filing.days(of: rows)) { day in
                     SectionHeading(Words.day(day.id) ?? "")
                     Upkeep.Rows(items: day.rows, inset: 70) { row in
-                        MoveRecordRow(row: row, forgotten: past.forgotten, busy: underway.holds(row.id, asOf: past.asOf),
-                                      undo: session.canEdit ? { undo(row) } : nil)
+                        MoveRecordRow(row: row, forgotten: past.forgotten, busy: isHeld(row), picked: picks.isOn ? picks.has(row.id) : nil,
+                                      pick: { picks.tap(row.id) }, undo: session.canEdit ? { undo(row) } : nil)
                     }
                 }
                 if past.isFull { older(than: past) }
             }
+            .scrollDismissesKeyboard(.immediately)
             .refreshable { await load() }
         }
-        .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !picks.isOn { ToolbarItem(placement: .topBarTrailing) { menu(free) } }
+        }
         .said($said)
         .problem($problem)
-        .follows(underway, by: String(days), problem: $problem, load: load)
+        .picking($picks, from: free.map(\.id), title: "History", id: "moves") { bar(free.filter { picks.has($0.id) }) }
+        // Words are looked for in all the NAS sends, and not only in what's listed to begin with
+        .follows(underway, by: "\(days) \(!words.isEmpty)", problem: $problem, load: load)
+    }
+
+    private var choices: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Flow(spacing: 14) {
+                Upkeep.Choice(name: "History goes back", value: Binding(get: { days }, set: { daysChoice = $0 }), options: Filing.periods(with: days))
+                    .accessibilityIdentifier("movesPeriod")
+                // The web app's button beside the page's name. What changed is the owner's page.
+                if Page.activity.isOpen(to: me) {
+                    NavigationLink("What changed on the NAS", value: Route.page(.activity))
+                        .buttonStyle(.doorLink)
+                        .padding(.horizontal, -10)
+                        .accessibilityIdentifier("movesChanges")
+                }
+            }
+            Filing.WordsField(prompt: "Filter by folder or name", name: "Filter History by folder or name", typed: $typed, id: "movesWords")
+                .frame(maxWidth: 420)
+        }
+    }
+
+    private func menu(_ free: [Filing.Moved]) -> some View {
+        Menu {
+            if session.canEdit {
+                Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                    .disabled(free.isEmpty || underway.isBusy)
+                    .accessibilityIdentifier("movesSelect")
+            }
+            Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("history")) }
+        } label: {
+            Label("View", systemImage: "ellipsis.circle")
+        }
+        .accessibilityIdentifier("movesMenu")
+    }
+
+    private func bar(_ ticked: [Filing.Moved]) -> some View {
+        AskingButton(question: Filing.undoQuestion(ticked), detail: "Files go back where they were, and renamed ones get their old names back.",
+                     yes: "Undo") { undo(ticked) } label: {
+            FilesExtra.BulkLabel(title: "Undo", icon: "arrow.uturn.backward")
+        }
+        .buttonStyle(FilesExtra.BulkPress())
+        .disabled(ticked.isEmpty || underway.isBusy)
+        .accessibilityIdentifier("movesPickUndo")
     }
 
     /// The rest of the period, as far as the NAS goes in one reply.
@@ -75,7 +132,7 @@ struct MovesView: View {
         if past.most < Self.all {
             PagingButton(title: "Show older", busy: fetching) { showOlder() }.accessibilityIdentifier("movesOlder")
         } else {
-            Text("Only the newest \(Self.all.formatted()) are listed.").font(.footnote).foregroundStyle(Theme.muted)
+            Text("Only the newest \(Self.all.formatted()) \(words.isEmpty ? "are listed" : "were looked through").").font(.footnote).foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity)
         }
     }
@@ -94,10 +151,37 @@ struct MovesView: View {
         }
     }
 
+    /// The rows that are ticked, one after another as they're listed: the newest first, so a file that
+    /// moved twice goes back the way it came. The NAS takes only one at a time, or one bulk rename.
+    private func undo(_ rows: [Filing.Moved]) {
+        let underway = underway
+        picks.stop()
+        Task {
+            var moves = 0, skipped: [String] = []
+            let went = await underway.many(.these(rows.map(\.id))) { c in
+                let (result, stopped) = try await Filing.inTurn(rows.map(\.id)) { id in
+                    guard let row = rows.first(where: { $0.id == id }) else { return }
+                    if let batch = row.move.batch, row.all != nil {
+                        let did = try await c.undoMoveRecords(batch: batch)
+                        moves += did.done
+                        skipped += did.skipped.map(\.reason)
+                    } else {
+                        try await c.undoMoveRecord(id)
+                        moves += 1
+                    }
+                }
+                skipped += result.failed.map(\.error)
+                return (result.done, stopped.map { moves == 0 ? $0 : "\(Filing.undone(moves, skipped: skipped)). \($0)" })
+            }
+            if went { said = Said(Filing.undone(moves, skipped: skipped)) }
+        }
+    }
+
     private func load() async {
         // As far back as the list goes already
-        let days = days, most = past.value?.most ?? Self.few, asOf = underway.answers
+        let days = days, most = words.isEmpty ? past.value?.most ?? Self.few : Self.all, asOf = underway.answers
         await session.load($past, round: $round) { try await Self.read($0, days: days, most: most, asOf: asOf) }
+        picks.keep((past.value?.rows ?? []).filter { $0.open > 0 }.map(\.id))
     }
 
     /// The longer list takes the short one's place once it's here. Without it the short one stays,
@@ -125,17 +209,20 @@ struct MovesView: View {
             moves = try await client.moveRecords(days: days, limit: most)
         }
         let isFull = moves.count >= most
-        return Past(days: Filing.days(of: Filing.rows(of: moves, isFull: isFull)), forgotten: Filing.forgotten(in: moves), isFull: isFull, most: most, asOf: asOf)
+        return Past(rows: Filing.rows(of: moves, isFull: isFull), forgotten: Filing.forgotten(in: moves), isFull: isFull, most: most, asOf: asOf)
     }
 }
 
 /// A row of History: what moved, from where to where and when, and Undo. One that was undone
-/// stays, and steps back.
+/// stays, and steps back. While several are being picked the whole row is for ticking.
 private struct MoveRecordRow: View {
     var row: Filing.Moved
     /// Files that have no page to open any more.
     var forgotten: Set<Int>
     var busy = false
+    /// Whether it's ticked. Nil while nothing is being picked.
+    var picked: Bool?
+    var pick: () -> Void = {}
     /// Nil for an account that may not, and where it isn't offered.
     var undo: (() -> Void)?
     @State private var asking = false
@@ -145,12 +232,24 @@ private struct MoveRecordRow: View {
     private var isOver: Bool { row.open == 0 }
 
     var body: some View {
+        if let picked {
+            Button(action: pick) { face.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .stepsBack(while: busy || isOver)
+                .accessibilityAddTraits(picked ? .isSelected : [])
+        } else {
+            face
+        }
+    }
+
+    private var face: some View {
         HStack(alignment: .top, spacing: 12) {
+            if let picked { PickMark(picked: picked ? .yes : .no).padding(.top, 10) }
             picture
             VStack(alignment: .leading, spacing: 4) {
                 words
                 if isOver { Text(undone).font(.footnote).foregroundStyle(Theme.muted) }
-                if row.all != nil || (!isOver && undo != nil) {
+                if picked == nil, row.all != nil || (!isOver && undo != nil) {
                     Filing.Buttons(busy: busy) {
                         if let all = row.all {
                             PageLink { MoveRecordsOfOneGo(row: row, forgotten: forgotten) } label: {
@@ -174,9 +273,13 @@ private struct MoveRecordRow: View {
             IconTile(icon: row.renames ? "character.cursor.ibeam" : "folder", size: 44, color: isOver ? Theme.muted : nil)
         } else if let id = move.itemId, !forgotten.contains(id) {
             let item = Filing.file(id, at: isOver ? move.fromPath : move.toPath)
-            NavigationLink(value: Route.item(item)) { ItemThumb(item: item).opacity(isOver ? 0.5 : 1) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open \(item.name)")
+            if picked == nil {
+                NavigationLink(value: Route.item(item)) { ItemThumb(item: item).opacity(isOver ? 0.5 : 1) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(item.name)")
+            } else {
+                ItemThumb(item: item)
+            }
         } else {
             // A folder's move names no file, and neither does something put back from the Trash
             IconTile(icon: Filing.icon(at: move.toPath), size: 44, color: Theme.muted)

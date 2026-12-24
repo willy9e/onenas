@@ -127,8 +127,9 @@ extension Tidy {
             var words: String
             /// The page it was asked for on. That one shows it itself, and knows what goes with it.
             var page: UUID
-            /// The one thing in the Trash it's about, when it is: no page has to wait for that.
-            var path: String?
+            /// The things in the Trash it's about, when it's about some and not all: no page has to wait
+            /// for that.
+            var paths: Set<String>
             /// The NAS that's at it: on another one they're other files.
             var client: OneNASClient?
         }
@@ -141,11 +142,11 @@ extension Tidy {
 
         /// What everybody waits for, or everybody but `page`.
         func works(besides page: UUID? = nil, on client: OneNASClient?) -> [Work] {
-            works.filter { $0.page != page && $0.path == nil && $0.client === client }
+            works.filter { $0.page != page && $0.paths.isEmpty && $0.client === client }
         }
 
         /// What's being done with one thing in the Trash.
-        func work(with path: String, on client: OneNASClient?) -> Work? { works.first { $0.path == path && $0.client === client } }
+        func work(with path: String, on client: OneNASClient?) -> Work? { works.first { $0.paths.contains(path) && $0.client === client } }
 
         /// Nothing at all is being done, not even with one thing in the Trash.
         func isIdle(on client: OneNASClient?) -> Bool { !works.contains { $0.client === client } }
@@ -160,7 +161,13 @@ extension Tidy {
         /// wrong. A page that's in sight says it: this one, or the next that's opened.
         @discardableResult
         func during(_ words: String, with path: String? = nil, by page: UUID, on client: OneNASClient?, _ work: () async -> String?) async -> String? {
-            let one = Work(words: words, page: page, path: path, client: client)
+            await during(words, with: Set(path.map { [$0] } ?? []), by: page, on: client, work)
+        }
+
+        /// The same for several things in the Trash.
+        @discardableResult
+        func during(_ words: String, with paths: Set<String>, by page: UUID, on client: OneNASClient?, _ work: () async -> String?) async -> String? {
+            let one = Work(words: words, page: page, paths: paths, client: client)
             works.append(one)
             Awake.stay(true, for: "tidying up")
             let trouble = await work()

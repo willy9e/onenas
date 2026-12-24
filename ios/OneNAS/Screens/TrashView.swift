@@ -1,15 +1,18 @@
 import SwiftUI
 
 /// What's been deleted, until OneNAS empties it: the web app's Trash. Each thing says where it was,
-/// when it came in and when it goes for good. Whoever may change files can put one back; deleting
-/// for good and emptying are the owner's, as on the web.
+/// when it came in and when it goes for good. Whoever may change files can put one back, or all that
+/// are ticked; deleting for good and emptying are the owner's, as on the web.
 struct TrashView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router: Router?
+    @AccountOption("trash.confirm") private var asks: Bool
     @State private var trash: Loaded<TrashList> = .waiting
     @State private var round = Round()
     @State private var said: Said?
     @State private var problem: String?
     @State private var deleting: TrashEntry?
+    @State private var picks = Upkeep.Picks<String>()
     /// Tells what was asked for here from what was on another page, see `Tidy.Underway`.
     @State private var page = UUID()
 
@@ -24,6 +27,12 @@ struct TrashView: View {
     /// Something is being done with this one, here or on this page in another tab.
     private func work(with entry: TrashEntry) -> Tidy.Underway.Work? { Tidy.Underway.shared.work(with: entry.path, on: session.client) }
 
+    /// What can be ticked: nothing is being done with it.
+    private var free: [TrashEntry] {
+        guard session.canEdit, works.isEmpty else { return [] }
+        return (trash.value?.items ?? []).filter { work(with: $0) == nil }
+    }
+
     var body: some View {
         LoadedView(state: trash, retry: load) { trash in
             CardList {
@@ -32,8 +41,10 @@ struct TrashView: View {
                 } else {
                     Section {
                         ForEach(trash.items) { entry in
-                            let free = works.isEmpty && work(with: entry) == nil
-                            row(entry, free: free)
+                            // While things are being picked a row does nothing but that
+                            let free = works.isEmpty && work(with: entry) == nil && !picks.isOn
+                            line(entry, free: free)
+                                .listRowBackground(picks.has(entry.path) ? Theme.shared.soft : Theme.card)
                                 // A swipe stays the quick way, as it was; the button says it out loud
                                 .swipeActions(edge: .leading) {
                                     if session.canEdit, free {
@@ -57,7 +68,7 @@ struct TrashView: View {
                                 .confirmationDialog("Delete “\(Upkeep.name(entry.from))” for good? This can't be undone.",
                                                     isPresented: $deleting.isAbout(entry), titleVisibility: .visible) {
                                     Button("Delete for good", role: .destructive) {
-                                        change("Deleting “\(Upkeep.name(entry.from))” for good…", entry) { try await $0.deleteForever([entry.path]) }
+                                        delete([entry.path], saying: "Deleting “\(Upkeep.name(entry.from))” for good…")
                                     }
                                 }
                         }
@@ -66,7 +77,7 @@ struct TrashView: View {
                             .textCase(nil)
                             .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 14, trailing: 4))
                     } footer: {
-                        if session.canEdit {
+                        if session.canEdit, !picks.isOn {
                             Text(owner ? "Swipe right to put something back, left to delete it for good." : "Swipe right to put something back.")
                                 .foregroundStyle(Theme.muted)
                         }
@@ -75,20 +86,66 @@ struct TrashView: View {
             }
             .refreshable { await load() }
             .toolbar {
-                if owner, !trash.items.isEmpty {
-                    AskingButton("Empty Trash",
-                                 question: "Empty the Trash? Everything in it (\(Upkeep.count(trash.items.count, "item", "items"))) is deleted for good. This can't be undone.",
-                                 yes: "Empty the Trash", role: .destructive) { change("Emptying the Trash…") { try await $0.emptyTrash() } }
-                        .disabled(!Tidy.Underway.shared.isIdle(on: session.client))
-                        .accessibilityIdentifier("emptyTrash")
-                }
+                if !picks.isOn, !trash.items.isEmpty { bars(trash) }
             }
         }
-        .navigationTitle("Trash")
         .said($said)
         .problem($problem)
+        .picking($picks, from: free.map(\.path), title: "Trash", id: "trash") { bar }
         .sharesTidying(page, problem: $problem, load: load)
         .task { await load() }
+    }
+
+    // ---------------------------------------------------------------- the bars
+
+    @ToolbarContentBuilder private func bars(_ trash: TrashList) -> some ToolbarContent {
+        if owner {
+            ToolbarItem(placement: .topBarTrailing) {
+                Upkeep.MayAskButton("Empty Trash", asks: asks,
+                                    question: "Empty the Trash? Everything in it (\(Upkeep.count(trash.items.count, "item", "items"))) is deleted for good. This can't be undone.",
+                                    yes: "Empty the Trash", role: .destructive, action: empty)
+                    .disabled(!Tidy.Underway.shared.isIdle(on: session.client))
+                    .accessibilityIdentifier("emptyTrash")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                if session.canEdit {
+                    Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                        .disabled(free.isEmpty)
+                        .accessibilityIdentifier("trashSelect")
+                }
+                Section {
+                    if owner { Toggle("Ask before emptying the Trash", isOn: $asks) }
+                    Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("trash")) }
+                }
+            } label: {
+                Label("View", systemImage: "ellipsis.circle")
+            }
+            .accessibilityIdentifier("trashMenu")
+        }
+    }
+
+    /// What can be done with the things that are ticked, in the web's words. Deleting them for good asks
+    /// whatever the account's option says: that's about emptying.
+    private var bar: some View {
+        let paths = free.map(\.path).filter(picks.has), n = paths.count, things = Upkeep.count(n, "item", "items")
+        return Group {
+            FilesExtra.BulkButton(title: n == 0 ? "Put back" : "Put back \(n.formatted())", icon: "arrow.uturn.backward",
+                                  says: "Put back \(things)") { putBack(paths) }
+                .accessibilityIdentifier("trashPickPutBack")
+            if owner {
+                AskingButton(question: "Delete \(things) for good? This can't be undone.", yes: "Delete \(n.formatted()) for good", role: .destructive) {
+                    delete(paths, saying: "Deleting \(things) for good…")
+                } label: {
+                    FilesExtra.BulkLabel(title: n == 0 ? "Delete for good" : "Delete \(n.formatted()) for good", icon: "trash", warns: true)
+                }
+                .buttonStyle(FilesExtra.BulkPress())
+                .accessibilityLabel("Delete \(things) for good")
+                .accessibilityIdentifier("trashPickDelete")
+            }
+        }
+        .disabled(paths.isEmpty)
     }
 
     // ---------------------------------------------------------------- the pieces
@@ -107,6 +164,25 @@ struct TrashView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// A row, or, while things are being picked, one that a tap picks.
+    @ViewBuilder private func line(_ entry: TrashEntry, free: Bool) -> some View {
+        if picks.isOn {
+            let on = picks.has(entry.path)
+            Button { picks.tap(entry.path) } label: {
+                HStack(spacing: 12) {
+                    PickMark(picked: on ? .yes : .no)
+                    row(entry, free: free)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .stepsBack(while: !works.isEmpty || work(with: entry) != nil)
+            .accessibilityAddTraits(on ? .isSelected : [])
+        } else {
+            row(entry, free: free)
+        }
+    }
+
     private func row(_ entry: TrashEntry, free: Bool) -> some View {
         HStack(spacing: 12) {
             IconTile(icon: Self.icon(entry), color: Theme.muted)
@@ -116,7 +192,7 @@ struct TrashView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            if session.canEdit {
+            if session.canEdit, !picks.isOn {
                 let work = work(with: entry)
                 Button("Put back") { putBack(entry) }
                     .buttonStyle(.quiet)
@@ -167,24 +243,49 @@ struct TrashView: View {
     }
 
     private func putBack(_ entry: TrashEntry) {
-        change("Putting “\(Upkeep.name(entry.from))” back…", entry) {
+        change("Putting “\(Upkeep.name(entry.from))” back…", [entry.path]) {
             let back = try await $0.restore([entry.path])
             // The web's words. The whole path, as its name may be another one now
-            said = Said("Put back in \(back.first ?? entry.from)")
+            return "Put back in \(back.first ?? entry.from)"
         }
     }
 
-    /// Has the NAS do something with one thing here, or with all there is. A folder with thousands of
-    /// files takes it a while, and one that goes back to another drive is copied.
-    private func change(_ words: String, _ entry: TrashEntry? = nil, _ work: @escaping (OneNASClient) async throws -> Void) {
-        guard works.isEmpty, entry.flatMap({ self.work(with: $0) }) == nil else { return }
+    private func putBack(_ paths: [String]) {
+        change("Putting \(Upkeep.count(paths.count, "item", "items")) back…", paths) { "Put back \(try await $0.putBack(paths).formatted())" }
+    }
+
+    private func delete(_ paths: [String], saying words: String) {
+        change(words, paths) {
+            let gone = try await $0.deleteTrash(paths)
+            return "Deleted \(gone.deleted.formatted())" + (Words.size(gone.bytes).map { " (\($0))" } ?? "")
+        }
+    }
+
+    private func empty() {
+        change("Emptying the Trash…") {
+            let gone = try await $0.deleteAllTrash()
+            return Words.size(gone.bytes).map { "Emptied: \($0) freed" } ?? "The Trash is empty"
+        }
+    }
+
+    /// Has the NAS do something with some of what's here, or with all there is. A folder with thousands
+    /// of files takes it a while, and one that goes back to another drive is copied. `work` says what
+    /// was done.
+    private func change(_ words: String, _ paths: [String] = [], _ work: @escaping (OneNASClient) async throws -> String) {
+        let underway = Tidy.Underway.shared, client = session.client
+        guard works.isEmpty, !paths.contains(where: { underway.work(with: $0, on: client) != nil }) else { return }
+        // Those are spoken for, and what's left is for the page to show
+        picks.stop()
         Task {
-            await Tidy.Underway.shared.during(words, with: entry?.path, by: page, on: session.client) { await session.attempt(work) }
+            await underway.during(words, with: Set(paths), by: page, on: client) {
+                await session.attempt { said = Said(try await work($0)) }
+            }
             await load()
         }
     }
 
     private func load() async {
         await session.load($trash, round: $round) { try await $0.trashList() }
+        picks.keep((trash.value?.items ?? []).map(\.path))
     }
 }

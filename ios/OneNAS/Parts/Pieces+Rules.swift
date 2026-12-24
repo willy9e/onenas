@@ -308,6 +308,17 @@ extension Filing {
         return Told(name: now, from: was == now ? place(move.fromPath) : move.fromPath, to: place(move.toPath))
     }
 
+    /// Whether a row tells of a name or a folder with these words in it: the NAS lists moves by their
+    /// day alone. A bulk rename is one when any of its files is.
+    static func has(_ words: String, in moved: Moved) -> Bool {
+        words.isEmpty || (moved.all ?? [moved.move]).contains { move in
+            [move.fromPath, move.toPath].contains { path in
+                // As the page says it: "Trash" and not what that folder is called on the disk
+                (isTrash(path) ? "Trash" + path.drop { $0 != "/" } : path).localizedStandardContains(words)
+            }
+        }
+    }
+
     /// The folder a path is in, by name.
     private static func place(_ path: String) -> String { Upkeep.place(Upkeep.folder(path)) }
 
@@ -337,8 +348,20 @@ extension Filing {
 
     /// The web app's words once a bulk rename has been undone.
     static func undone(_ result: BatchUndone, renames: Bool) -> String {
-        let skipped = result.skipped.first.map { ", \(result.skipped.count.formatted()) skipped (\($0.reason))" } ?? ""
-        return "\(result.done.formatted()) back \(renames ? "to their old names" : "where they were")\(skipped)"
+        "\(result.done.formatted()) back \(renames ? "to their old names" : "where they were")\(skipped(result.skipped.map(\.reason)))"
+    }
+
+    /// The question before the rows that are ticked are undone, by how many moves they stand for.
+    static func undoQuestion(_ rows: [Moved]) -> String {
+        let moves = Upkeep.count(rows.reduce(0) { $0 + $1.open }, "move", "moves")
+        return "Undo \(moves)\(rows.contains(where: \.isCut) ? " or more" : "")?"
+    }
+
+    /// What's said once they have been: how many went back, and why others didn't.
+    static func undone(_ moves: Int, skipped reasons: [String]) -> String { "\(moves.formatted()) undone\(skipped(reasons))" }
+
+    private static func skipped(_ reasons: [String]) -> String {
+        reasons.first.map { ", \(reasons.count.formatted()) skipped (\($0))" } ?? ""
     }
 }
 
@@ -355,17 +378,27 @@ extension Filing {
         /// of its own, and says itself what went wrong.
         enum Part { case review, moves }
 
-        /// Suggestions decided in one go: all that wait, those for one folder, or just these.
+        /// Suggestions decided in one go: all that wait, those for one folder, just these, or those the
+        /// NAS finds by Review's filters.
         enum Many: Equatable {
-            case everything, folder(String), these([Int])
+            case everything, folder(String), these([Int]), lot(Lot)
+            /// Decisions that are taken back, all that a page of History goes on with: nothing that waits.
+            case decided
 
             /// Whether a suggestion is one of them. `folder` is where its file would go.
             func has(_ id: Int, to folder: String) -> Bool {
                 switch self {
-                case .everything: true
+                case .everything, .lot: true
                 case .folder(let one): one == folder
                 case .these(let ids): ids.contains(id)
+                case .decided: false
                 }
+            }
+
+            /// The same for one on a list, which says enough about itself to hold it against a filter.
+            func has(_ row: QueueRow) -> Bool {
+                if case .lot(let lot) = self { return lot.mayHave(row) }
+                return has(row.id, to: Upkeep.folder(row.toPath))
             }
         }
 
@@ -389,6 +422,9 @@ extension Filing {
         private var ones: Set<Int> = []
         /// Those it's at in one go.
         private(set) var atMany: Many?
+        /// It has been at them for a moment now, so a page says why its buttons wait. Not sooner: with a
+        /// few files it answers at once, and the words would only make the page jump.
+        private(set) var takesLong = false
         /// How many times it has answered. A list keeps this number from when it was asked for: what
         /// a later answer was about, it may not know yet.
         private(set) var answers = 0
@@ -396,12 +432,17 @@ extension Filing {
         private var done: [Int: Int] = [:]
         /// What went wrong, until a page has said it.
         @ObservationIgnored private var troubles: [String] = []
+        /// What was done, for a page that closes as it's done to have said by the one under it.
+        @ObservationIgnored private var news: (said: Said, at: Date)?
         private let session: Session
 
         init(_ session: Session) { self.session = session }
 
         /// It's at something, so nothing is to be asked for many at once.
         var isBusy: Bool { atMany != nil || !ones.isEmpty }
+
+        /// It's at this one by itself.
+        func isAt(_ id: Int) -> Bool { ones.contains(id) }
 
         /// Whether a file on a list has to be left alone: the NAS is at it, or has done it since the
         /// list was asked for, after `asOf` answers.
@@ -425,9 +466,14 @@ extension Filing {
         /// say about the rest. True when it went well for all.
         func many(_ these: Many, _ work: (OneNASClient) async throws -> (done: [Int], trouble: String?)) async -> Bool {
             atMany = these
+            let moment = Task {
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { takesLong = true }
+            }
             var result: (done: [Int], trouble: String?)?
             let why = await session.attempt { result = try await work($0) }
-            atMany = nil
+            moment.cancel()
+            (atMany, takesLong) = (nil, false)
             answered(for: result?.done ?? [], trouble: why ?? result?.trouble)
             return result != nil && result?.trouble == nil
         }
@@ -444,12 +490,22 @@ extension Filing {
             defer { troubles = [] }
             return troubles.isEmpty ? nil : troubles.joined(separator: "\n")
         }
+
+        /// Leaves word of what was done for the page that's shown next.
+        func tell(_ said: Said) { news = (said, .now) }
+
+        /// What there is to say. After a while nobody knows any more what it was about.
+        func takeNews() -> Said? {
+            defer { news = nil }
+            return news.flatMap { Date.now.timeIntervalSince($0.at) < 10 ? $0.said : nil }
+        }
     }
 
     fileprivate struct Following: ViewModifier {
         var underway: Underway
         var by: String
         @Binding var problem: String?
+        var said: Binding<Said?>?
         var load: () async -> Void
         @State private var onScreen = false
 
@@ -467,7 +523,9 @@ extension Filing {
         }
 
         private func say() {
-            if onScreen, let why = underway.takeTrouble() { problem = why }
+            guard onScreen else { return }
+            if let why = underway.takeTrouble() { problem = why }
+            if let said, let news = underway.takeNews() { said.wrappedValue = news }
         }
     }
 }
@@ -476,8 +534,10 @@ extension View {
     /// Reads a page's list when the page comes up, and again each time the NAS has answered for
     /// something, whichever page it was asked on; and when `by` changes, what else the list goes by.
     /// What went wrong is said on the page that's looked at: the one it was asked on may be long closed.
-    func follows(_ underway: Filing.Underway, by: String = "", problem: Binding<String?>, load: @escaping () async -> Void) -> some View {
-        modifier(Filing.Following(underway: underway, by: by, problem: problem, load: load))
+    /// With `said`, so is what a page left word of as it closed.
+    func follows(_ underway: Filing.Underway, by: String = "", problem: Binding<String?>, said: Binding<Said?>? = nil,
+                 load: @escaping () async -> Void) -> some View {
+        modifier(Filing.Following(underway: underway, by: by, problem: problem, said: said, load: load))
     }
 }
 
