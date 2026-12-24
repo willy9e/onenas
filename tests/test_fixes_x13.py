@@ -3,6 +3,9 @@ in asking for a drive's self-test (health.py, health.sh). Each test failed befor
 import json
 import os
 import shutil
+import signal
+import subprocess
+import threading
 import time
 import zipfile
 from datetime import datetime
@@ -10,6 +13,7 @@ from datetime import datetime
 import pytest
 
 from conftest import client, reset_db
+from test_drive_details import drives  # noqa: F401  (a fixture: a NAS with two drives, and the folder health.sh and OneNAS share)
 
 NAS = "/tmp/nas2"
 
@@ -365,3 +369,75 @@ def test_a_live_photos_two_halves_find_each_other_again(imp):
     st = _run(c, [_phone(3, ["IMG_7.HEIC"], datetime(2019, 7, 9, 12))])
     st = _run(c, [_phone(4, ["IMG_7.MP4"], datetime(2019, 7, 9, 12), also=["IMG_7.HEIC"])])
     assert _whose(JULY) == {**want, "IMG_7 (3).HEIC": 3, "IMG_7 (3).MP4": 4}, _whose(JULY)
+
+
+# ---------------------------------------------------------------- a drive's self-test
+def test_a_second_drives_self_test_waits_for_the_first_to_be_taken(drives, monkeypatch):  # noqa: F811
+    """The health container takes one request file now and then, an older one every thirty seconds. A test asked for on
+    a second drive before that replaced the first: it was never started, though both were answered as started."""
+    from onenas import health
+    c, tmp = drives
+    req, ask = tmp / "health-test", lambda key: c.post(f"/api/drives/{key}/test")
+    monkeypatch.setattr(health, "WAIT", 0.3)
+    assert ask("Z5ABC167T").json() == {"ok": True}
+    r = ask("AD1103")                                              # nobody has taken it yet
+    assert r.status_code == 409 and "hasn't started yet" in r.json()["detail"], r.text
+    assert req.read_text() == "/dev/sda sat\n"
+    assert ask("Z5ABC167T").json() == {"ok": True}                 # the same drive's again is the one that's waiting
+    # taken while the second one waits: both are done, one after the other
+    monkeypatch.setattr(health, "WAIT", 5.0)
+    taken = []
+    def take():
+        taken.append(req.read_text())
+        req.unlink()
+    t = threading.Timer(0.4, take)
+    t.start()
+    try:
+        assert ask("AD1103").json() == {"ok": True}
+    finally:
+        t.join()
+    assert taken == ["/dev/sda sat\n"] and req.read_text() == "/dev/nvme0 nvme\n"
+    assert [p.name for p in tmp.glob("health-test*")] == ["health-test"]
+    # and two that are asked for at the same moment: while one is being written the other waits its turn
+    req.unlink()
+    monkeypatch.setattr(health, "WAIT", 0.3)
+    with health._asking:
+        assert ask("AD1103").status_code == 409
+    assert not req.exists() and ask("AD1103").json() == {"ok": True}
+
+
+def test_health_sh_starts_both_drives_self_tests(drives, tmp_path, monkeypatch):  # noqa: F811
+    """health.sh itself, ten times as fast, with a smartctl that only writes down what it's asked. It looked for a request
+    every thirty seconds, three times as long as OneNAS lets the second drive wait for its turn."""
+    from onenas import health
+    c, tmp = drives
+    asked, bin_, now = tmp / "asked", tmp / "bin", str(int(time.time()))
+    bin_.mkdir()
+    for name, does in (("smartctl", f'echo "$*" >> {asked}'), ("sleep", f'touch {tmp}/asleep; exec /bin/sleep $(awk "BEGIN {{ print $1 / 10 }}")')):
+        (bin_ / name).write_text(f"#!/bin/sh\n{does}\n")
+        (bin_ / name).chmod(0o755)
+    (tmp / "storage").mkdir()
+    for at in ("smart/checked-at", "storage/at"):                  # the drives and the storage have just been read
+        (tmp / at).write_text(now)
+
+    def until(n):
+        for _ in range(400):
+            if asked.exists() and len(asked.read_text().splitlines()) >= n or not n and (tmp / "asleep").exists():
+                return asked.read_text().splitlines() if n else []
+            time.sleep(0.05)
+        raise AssertionError(asked.read_text() if asked.exists() else "nothing was asked of smartctl")
+    monkeypatch.setattr(health, "WAIT", 2.5)
+    p = subprocess.Popen(["sh", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "health", "health.sh")], start_new_session=True,
+                         env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "ST": str(tmp)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until(0)                                                   # it has looked, and found nothing
+        for key in ("Z5ABC167T", "AD1103"):
+            r = c.post(f"/api/drives/{key}/test")
+            assert r.json() == {"ok": True}, (key, r.text)
+        want = ["-t short -d sat /dev/sda", "-t short -d nvme /dev/nvme0"]
+        assert until(2) == want
+        (tmp / "health-test").write_text("/dev/sda sat\n")         # an older OneNAS asks in the same words
+        assert until(3) == [*want, want[0]]
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()

@@ -2,7 +2,8 @@
 # Every EVERY_MIN minutes (and when the Status page asks): smartctl's report for each drive it finds,
 # saved as /state/smart/<n>.json, with the list of drives in /state/smart/scan.json.
 # DRIVE_HEALTH=off in .env turns it off. /state/health-test ("<device> <type>", written by the Status
-# page's "Run a short self-test") starts a drive's own short test; it's read again when that's done.
+# page's "Run a short self-test") starts a drive's own short test; it's read again when that's done. That's one
+# drive at a time: for a second one OneNAS waits (10 seconds) until this file is gone.
 # Every few minutes it also notes how the NAS's storage is laid out, in /state/storage: the drives and
 # partitions (lsblk), what's mounted where on the NAS itself (/proc/1/mountinfo; the container shares
 # the NAS's process list for this), how full each of those is, and the RAID arrays and pools the
@@ -109,5 +110,5 @@ while true; do
     rm -f "$ST/smart/test-until"; touch "$ST/health-request"      # the test is done: read its result
   fi
   [ -n "$ONCE" ] && exit 0
-  sleep 30
+  for n in 1 2 3 4 5 6; do sleep 5; [ -f "$ST/health-test" ] && break; done      # half a minute, or till a self-test is asked for
 done

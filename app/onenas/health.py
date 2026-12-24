@@ -7,6 +7,7 @@ that don't share SMART data (most USB enclosures) are listed as unknown.
 import glob
 import json
 import os
+import threading
 import time
 from typing import Any
 
@@ -242,6 +243,10 @@ def get_drive(key: str):
     return out
 
 
+_asking = threading.Lock()         # one request is written at a time (the web app is one process)
+WAIT = 10.0                        # seconds a request waits for the health container to take the one before it
+
+
 @router.post("/api/drives/{key}/test")
 def start_test(key: str):
     """Ask the health container to start the drive's short self-test (about two minutes)."""
@@ -254,8 +259,26 @@ def start_test(key: str):
     name, typ = dev.get("name") or "", dev.get("type") or ""
     if not d or not re.fullmatch(r"/dev/[A-Za-z0-9/_-]{1,40}", name) or not re.fullmatch(r"[A-Za-z0-9,_-]{0,30}", typ):
         raise HTTPException(404, "That drive isn't in the latest check")
-    with open(os.path.join(STATE_DIR, "health-test"), "w") as f:
-        f.write(f"{name} {typ or 'auto'}\n")
+    # One request at a time, as in apps._ask. health.sh takes this one file every few seconds (an older one every
+    # thirty), and a second drive's test asked for before that took the first one's place: that was never
+    # started, though both were answered as started. The same drive's again is the one that's waiting.
+    req, line = os.path.join(STATE_DIR, "health-test"), f"{name} {typ or 'auto'}\n"
+    until = time.monotonic() + WAIT
+    mine = _asking.acquire(timeout=WAIT)
+    try:
+        while mine and _read(req) not in (None, line) and time.monotonic() < until:
+            time.sleep(0.25)
+        waiting = _read(req)
+        if not mine or waiting not in (None, line):
+            raise HTTPException(409, "The self-test asked for just before this one hasn't started yet. Try again in half a minute.")
+        if waiting is None:
+            tmp = req + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(line)
+            os.replace(tmp, req)
+    finally:
+        if mine:
+            _asking.release()
     return {"ok": True}
 
 
