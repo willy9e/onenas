@@ -241,3 +241,16 @@ def test_looking_for_a_folder_of_the_odd_name_never_leaves_the_nas(cl, tmp_path)
     (tmp_path / "outside" / "Phone").mkdir()
     r = cl.post("/api/phone", json={"name": "p", "folder": "V1/link/../Phone"})          # on the disk: outside/Phone
     assert r.status_code == 200 and r.json()["folder"] == "V1/Phone", r.text
+
+
+# ---------------------------------------------------------------- words that hold wherever they're shown
+def test_without_an_email_account_the_refusal_says_what_is_missing_and_where_it_goes(env):
+    """It said "the server, user name and password above", which is where the web's page has them."""
+    cl, sent = env
+    assert cl.put("/api/settings", json={"smtp_host": "", "smtp_user": "", "smtp_password": "__clear__"}).status_code == 200
+    assert cl.get("/api/reset/setup").json()["can_send"] is False
+    r = cl.post("/api/reset/email", json={"email": "me@example.org", "password": GOOD})
+    said = r.json()["detail"]
+    assert r.status_code == 400 and sent == [] and cl.get("/api/reset/setup").json()["pending"] is None
+    assert said.startswith("Set up sending email first")        # iPhone apps that are out there know the refusal by these words
+    assert "above" not in said and "(Settings → Security → Password reset by email)" in said, said

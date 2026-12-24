@@ -99,7 +99,8 @@ def set_email(request: Request, body: dict = Body(...)):
     if not EMAIL.match(addr):
         raise HTTPException(400, "That doesn't look like an email address")
     if not mailer.ready():
-        raise HTTPException(400, "Set up sending email first (the server, user name and password above)")
+        # The iPhone app knows this refusal by its first five words
+        raise HTTPException(400, "Set up sending email first: OneNAS has no email account to send the code with (Settings → Security → Password reset by email)")
     code, rec = _new_code()
     rec["email"] = addr
     try:
