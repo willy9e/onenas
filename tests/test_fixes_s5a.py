@@ -62,6 +62,22 @@ def _phone(cl, folder="S5a/Phone"):
     return TestClient(api.app), {"Authorization": "Bearer " + d["key"]}
 
 
+def _in_pieces(params, headers, pieces):
+    """POST /api/send with the body arriving a piece at a time, as over a slow line (the test client
+    hands a body over whole)."""
+    import asyncio
+    import httpx2 as httpx          # what the test client itself is made of
+    from onenas import api
+
+    async def go():
+        async def body():
+            for piece in pieces:
+                yield piece
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://testserver") as c:
+            return await c.post("/api/send", params=params, content=body(), headers=headers)
+    return asyncio.run(go())
+
+
 def _people(cl):
     """Ann, who may file things, and Bob, who may only look: each with a home folder of their own."""
     assert cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).status_code == 200
@@ -127,3 +143,38 @@ def test_a_send_without_a_name_gets_its_ending(cl):
     sent = lambda name, kind: a.post("/api/send", params={"name": name}, content=JPEG, headers={**h, "Content-Type": kind}).json()["name"]
     assert sent("IMG_1", "image/jpeg") == "IMG_1.jpg" and sent("IMG_2.JPG", "image/jpeg") == "IMG_2.JPG"
     assert sent("Holiday 10.30.05", "image/jpeg") == "Holiday 10.30.05" and sent("report.final", "application/pdf") == "report.final"
+
+
+def test_plain_binary_data_gets_the_ending_its_first_bytes_call_for(cl):
+    a, h = _phone(cl)
+    plain = "application/octet-stream"
+
+    def sent(name, body, kind=plain):
+        r = a.post("/api/send", params={"name": name} if name else None, content=body, headers={**h, "Content-Type": kind} if kind else h)
+        assert r.status_code == 200, r.text
+        assert open(f"{NAS}/S5a/Phone/{r.json()['name']}", "rb").read() == body
+        return r.json()["name"]
+    assert sent("IMG_2", JPEG) == "IMG_2.jpg"                               # it was IMG_2.bin: no preview, nothing read
+    assert _one("SELECT ext FROM items WHERE path = 'S5a/Phone/IMG_2.jpg'")["ext"] == ".jpg"
+    assert sent("README", b"plain words, which no ending is known for") == "README"         # it was README.bin
+    assert sent("LICENSE", JPEG, "binary/octet-stream") == "LICENSE"        # the iPhone app's own way of saying "as it is"
+    assert sent("scan.heic", JPEG) == "scan.heic"                           # an ending the sender gave is kept
+    assert sent("IMG_3", JPEG, "image/png") == "IMG_3.png"                  # and a type that says what it is is believed
+    assert sent("IMG_4", JPEG, None) == "IMG_4.jpg"                         # no type at all says as little as "binary data"
+    pdf = sent("", b"%PDF-1.7 and so on", None)
+    assert pdf.startswith("From Tyler's iPhone ") and pdf.endswith(".pdf"), pdf
+    assert _one("SELECT ext FROM items WHERE name = %s", pdf)["ext"] == ".pdf"
+    kinds = {b"\x89PNG\r\n\x1a\n....": ".png", b"GIF89a....": ".gif", b"GIF87a....": ".gif", b"RIFF\x10\x00\x00\x00WEBPVP8 ": ".webp",
+             b"RIFF\x10\x00\x00\x00WAVEfmt ": "", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00": ".heic", b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00": ".heic",
+             b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00": ".mov", b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00": ".m4a",
+             b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00": ".mp4", b"\x00\x00\x00\x20ftypmp42\x00\x00\x00\x00": ".mp4",
+             b"\x00\x00\x00\x20ftypzzzz\x00\x00\x00\x00": "", b"\xff\xd8": "", b"PK\x03\x04 a zip, which is many things": ""}
+    for i, (body, ending) in enumerate(kinds.items()):
+        assert sent(f"file {i}", body) == f"file {i}{ending}", body
+    # as a form's file, which is how the Shortcut sends
+    assert a.post("/api/send", files={"file": ("IMG_5", JPEG, plain)}, headers=h).json()["name"] == "IMG_5.jpg"
+    # the first bytes may come a few at a time
+    r = _in_pieces({"name": "IMG_6"}, {**h, "Content-Type": plain}, [JPEG[:1], JPEG[1:2], JPEG[2:9], JPEG[9:]])
+    assert r.status_code == 200 and r.json()["name"] == "IMG_6.jpg" and open(f"{NAS}/S5a/Phone/IMG_6.jpg", "rb").read() == JPEG
+    # a name that would be too long with the ending keeps what it has, and isn't refused once it's all here
+    assert sent("x" * 198, JPEG) == "x" * 198

@@ -20,6 +20,13 @@ router = APIRouter()
 MAX_BYTES = 20 << 30
 EXT = {"image/jpeg": ".jpg", "image/heic": ".heic", "image/heif": ".heic", "image/png": ".png", "video/quicktime": ".mov", "video/mp4": ".mp4",
        "application/pdf": ".pdf", "text/plain": ".txt", "text/html": ".html", "audio/x-m4a": ".m4a", "audio/mp4": ".m4a", "image/webp": ".webp"}
+# Types that say nothing about what the file is. No ending comes of them (Python's table would answer
+# ".bin", and a photo called IMG_1.bin is neither shown nor read): the file's first bytes are asked
+# instead (_ending). Not "binary/octet-stream": the iPhone app sends that to have a name kept as it is.
+UNSAID = ("", "application/octet-stream")
+# Films, sound and HEIC photos share one wrapper, which says what's inside at its ninth byte
+BRANDS = {**dict.fromkeys((b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"), ".heic"),
+          **dict.fromkeys((b"isom", b"iso2", b"mp41", b"mp42", b"avc1", b"M4V "), ".mp4"), b"qt  ": ".mov", b"M4A ": ".m4a"}
 
 
 def _who() -> str:
@@ -73,6 +80,22 @@ def remove(did: int, request: Request):
     return {"ok": True}
 
 
+def _ending(head: bytes) -> str:
+    """The ending a file's first bytes call for: the handful of kinds a phone sends, each known by how it
+    begins. "" for anything else, which keeps the name it came with."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if head.startswith(b"%PDF-"):
+        return ".pdf"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return ".webp"
+    return BRANDS.get(head[8:12], "") if head[4:8] == b"ftyp" else ""
+
+
 def _account(conn, who: str) -> dict[str, Any] | None:
     if who == "owner":
         return accounts.OWNER
@@ -122,7 +145,8 @@ async def send(request: Request, name: str = Query("", max_length=200)):
             while part is not None and (b := await part.read(1 << 20)):
                 yield b
         body = pieces()
-    ext = EXT.get(ctype) or mimetypes.guess_extension(ctype or "") or ""
+    said = ctype not in UNSAID
+    ext = (EXT.get(ctype) or mimetypes.guess_extension(ctype) or "") if said else ""
     base = re.sub(r"[\r\n\t]+", " ", name).strip()
     # A name made up here ends in the time's seconds, ".05", which is no ending: it always gets one.
     # A name the sender gave gets one only when it has none.
@@ -132,16 +156,23 @@ async def send(request: Request, name: str = Query("", max_length=200)):
     if ext and bare:
         base += ext
     fname = files._name(base.replace("/", "-"))
-    size, (fd, tmp) = 0, tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
+    size, head, (fd, tmp) = 0, b"", tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
     try:
         with os.fdopen(fd, "wb") as out:
             async for chunk in body:
                 size += len(chunk)
                 if size > MAX_BYTES:
                     raise HTTPException(413, "That file is bigger than 20 GB")
+                if len(head) < 16:              # the first bytes can come a few at a time
+                    head += chunk[:16 - len(head)]
                 await pool(out.write, chunk)
         if not size:
             raise HTTPException(400, "Nothing was sent. In the Shortcut, check that the form's file field has the Repeat Item in it.")
+        if not said and bare and (end := _ending(head)):
+            try:
+                fname = files._name(fname + end)
+            except HTTPException:
+                pass                            # too long with the ending: it keeps the name it has, rather than be refused now it's all here
 
         def finish():
             os.chmod(tmp, 0o644)
