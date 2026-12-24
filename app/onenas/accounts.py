@@ -12,6 +12,7 @@ import contextvars
 import logging
 import os
 import re
+import unicodedata
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -115,6 +116,24 @@ def ensure_home(name: str) -> None:
         os.makedirs(os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(name)), exist_ok=True)
     except OSError as e:
         log.warning("couldn't make the home folder for %s: %s", name, e)
+
+
+def _same_home(conn, name: str, but: int | None = None) -> list[str]:
+    """The other accounts whose home folder this name would have too. Names only have to differ to be
+    two accounts, but a dot or a space at either end isn't part of the folder's name: Ann and Ann. are
+    both Users/Ann, and each would see the other's private files."""
+    # some disks don't tell Ann from ann, or one way of writing é from the other
+    key = lambda n: unicodedata.normalize("NFC", home_name(n)).casefold()
+    return [r["name"] for r in conn.execute("SELECT id, name FROM users ORDER BY id").fetchall() if r["id"] != but and key(r["name"]) == key(name)]
+
+
+def _home_free(conn, name: str, but: int | None = None) -> None:
+    """Refuse a name whose home folder another account already has."""
+    same = _same_home(conn, name, but)
+    if any(n.casefold() == name.casefold() for n in same):
+        raise HTTPException(409, "There's already an account with that name")
+    if same:
+        raise HTTPException(409, f"That name would share its private folder ({config.HOMES_FOLDER}/{home_name(same[0])}) with the account {same[0]}. Pick another name.")
 
 
 def shared_with(u) -> list[str]:
@@ -252,6 +271,7 @@ def add_account(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         if c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] >= 50:
             raise HTTPException(400, "That's the most accounts OneNAS keeps (50)")
+        _home_free(c, v["name"])
         try:
             r = c.execute(f"INSERT INTO users (name, role, folders, pw_hash) VALUES (%s, %s, %s, %s) RETURNING {COLS}",
                           (v["name"], v["role"], v["folders"], v["pw_hash"])).fetchone()
@@ -272,6 +292,8 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:
         old = c.execute("SELECT name FROM users WHERE id = %s", (uid,)).fetchone()
+        if old and "name" in v and v["name"] != old["name"]:      # the form sends the name with every change: only a new one is looked at
+            _home_free(c, v["name"], uid)
         sets = ", ".join(f"{k} = %s" for k in v)
         try:
             r = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
@@ -286,7 +308,9 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
             a, b = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n)) for n in (old["name"], v["name"]))
             try:
-                if os.path.isdir(a) and not os.path.exists(b):
+                # (two accounts made before a shared folder was refused may still have one between them:
+                # it stays with the other, and this one gets a new, empty folder)
+                if os.path.isdir(a) and not os.path.exists(b) and not _same_home(c, old["name"], uid):
                     os.rename(a, b)
                     c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
                               (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
