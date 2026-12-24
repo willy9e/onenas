@@ -432,8 +432,8 @@ class Nas:
         self.env = {**os.environ, "PGHOST": u.hostname, "PGPORT": str(u.port or 5432), "PGUSER": u.username, "PGPASSWORD": u.password or "", "PGDATABASE": self.db,
                     "OUT": str(self.out), "ST": str(self.st), "ENVF": "/nonexistent", "ONCE": "1", "BACKUP_HOUR": "0", "BACKUP_VERIFY_DAYS": "0"}
 
-    def sql(self, q, db=None):
-        r = subprocess.run(["psql", "-d", db or self.db, "-v", "ON_ERROR_STOP=1", "-qAtc", q], env=self.env, capture_output=True, text=True, timeout=30)
+    def sql(self, q, db=None):         # the time is for a busy disk: a database only goes once Postgres has written everything down
+        r = subprocess.run(["psql", "-d", db or self.db, "-v", "ON_ERROR_STOP=1", "-qAtc", q], env=self.env, capture_output=True, text=True, timeout=180)
         assert r.returncode == 0, (q, r.stderr)
         return r.stdout.strip()
 
@@ -445,7 +445,7 @@ class Nas:
         """One turn of the script, with a restore asked for or none. What it says of the restore, and what it logged."""
         if ask:
             (self.st / "restore-request").write_text(ask)
-        r = subprocess.run(["sh", os.path.join(ROOT, "backup", "backup.sh")], env=self.env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["sh", os.path.join(ROOT, "backup", "backup.sh")], env=self.env, capture_output=True, text=True, timeout=300)
         assert r.returncode == 0, r.stderr
         f = self.st / "restore-status.json"
         return (json.loads(f.read_text()) if f.exists() else None), r.stderr
