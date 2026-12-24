@@ -42,6 +42,21 @@ final class InsightFixTests: XCTestCase {
         XCTAssertEqual(StatusView.unread(["the drives", "the backups"]), "Couldn't be read just now: the drives, the backups. Pull down to try again.")
     }
 
+    /// The number tiles: as many across as fit, and never a hole beside the last.
+    func testTilesFillTheirRows() {
+        func rows(_ n: Int, _ width: CGFloat, least: CGFloat = 150) -> [Int] { Upkeep.Tiles.rows(of: n, in: width, least: least, gap: 10) }
+        XCTAssertEqual(rows(4, 360), [2, 2])
+        XCTAssertEqual(rows(3, 360), [2, 1])
+        XCTAssertEqual(rows(3, 760), [3])
+        XCTAssertEqual(rows(5, 760), [3, 2])
+        XCTAssertEqual(rows(7, 760), [4, 3])
+        // The largest text sizes, and no room at all: one under another
+        XCTAssertEqual(rows(3, 360, least: .infinity), [1, 1, 1])
+        XCTAssertEqual(rows(2, 0), [1, 1])
+        XCTAssertEqual(rows(2, .infinity), [1, 1])
+        XCTAssertEqual(rows(0, 360), [])
+    }
+
     // ---------------------------------------------------------------- an app's page
 
     func testAnAppHasRestartedWhenItHasBeenUpForLessThanTheWait() {

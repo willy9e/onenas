@@ -295,8 +295,51 @@ extension Upkeep {
         @ViewBuilder var content: Content
 
         var body: some View {
-            let column = GridItem(typeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 150), spacing: 10, alignment: .top)
-            LazyVGrid(columns: [column], spacing: 10) { content }
+            Tiles(least: typeSize.isAccessibilitySize ? .infinity : 150) { content }
+        }
+    }
+
+    /// Tiles in rows of as many as fit, each at least so wide. The tiles of a row are as tall as the
+    /// tallest of them, and share its whole width: an odd one out leaves no hole beside it. Rows are
+    /// as even as they can be, so five where four fit are three and two.
+    struct Tiles: Layout {
+        var least: CGFloat
+        var gap: CGFloat = 10
+
+        /// How many go in each row.
+        static func rows(of count: Int, in width: CGFloat, least: CGFloat, gap: CGFloat) -> [Int] {
+            guard count > 0 else { return [] }
+            let fits = width.isFinite && least.isFinite ? max(1, min(count, Int((width + gap) / (least + gap)))) : 1
+            let rows = (count + fits - 1) / fits
+            return (0..<rows).map { count / rows + ($0 < count % rows ? 1 : 0) }
+        }
+
+        private func lines(_ subviews: Subviews, _ width: CGFloat) -> [(tiles: Range<Int>, wide: CGFloat, tall: CGFloat)] {
+            var first = 0
+            return Self.rows(of: subviews.count, in: width, least: least, gap: gap).map { n in
+                let tiles = first..<(first + n)
+                first += n
+                let wide = max(0, (width - gap * CGFloat(n - 1)) / CGFloat(n))
+                return (tiles, wide, tiles.map { subviews[$0].sizeThatFits(.init(width: wide, height: nil)).height }.max() ?? 0)
+            }
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let asked = proposal.width ?? 320
+            let width = asked.isFinite ? asked : 320
+            let lines = lines(subviews, width)
+            return CGSize(width: width, height: lines.reduce(0) { $0 + $1.tall } + gap * CGFloat(max(0, lines.count - 1)))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            var y = bounds.minY
+            for line in lines(subviews, bounds.width) {
+                for (i, tile) in line.tiles.enumerated() {
+                    subviews[tile].place(at: CGPoint(x: bounds.minX + CGFloat(i) * (line.wide + gap), y: y),
+                                         proposal: .init(width: line.wide, height: line.tall))
+                }
+                y += line.tall + gap
+            }
         }
     }
 }
@@ -305,9 +348,7 @@ extension Upkeep {
 
 extension Upkeep {
     /// A number that reads at a glance, as the web app's stat tiles: what it counts, the number,
-    /// and a line under it. The line always has room for two rows of words, so tiles side by side
-    /// are the same height. With the largest text sizes a tile has the width to itself, and its
-    /// words take the rows they need.
+    /// and a line under it. It fills the room `Figures` gives it.
     struct Figure: View {
         @Environment(\.dynamicTypeSize) private var typeSize
         var label: String
@@ -324,18 +365,13 @@ extension Upkeep {
                 Text(label).font(.footnote).foregroundStyle(Theme.muted).lineLimit(alone ? nil : 1)
                 Text(value).font(.title2.weight(.semibold)).foregroundStyle(warns ? Theme.warn : Theme.ink)
                     .lineLimit(1).minimumScaleFactor(0.6)
-                Group {
-                    if !alone {
-                        // Words that are empty would keep no room for the two rows
-                        Text(note.isEmpty ? " " : note).lineLimit(2, reservesSpace: true)
-                    } else if !note.isEmpty {
-                        Text(note)
-                    }
+                if !note.isEmpty {
+                    Text(note).font(.footnote).foregroundStyle(leads ? Theme.shared.accent : Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.footnote)
-                .foregroundStyle(leads ? Theme.shared.accent : Theme.muted)
             }
             .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .card(padding: 14)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
