@@ -4,6 +4,7 @@ Nothing here deletes straight away: "delete" moves into _to_delete/<original pat
 duplicates and undone conversions already go. The Trash lists what's there, puts things back where
 they were, and empties itself after Trash days (Settings → Rules; 0 keeps everything). Emptying
 by hand asks first. Every move is recorded, so History can undo it too."""
+import contextlib
 import errno
 import os
 import posixpath
@@ -21,6 +22,7 @@ router = APIRouter()
 TRASH = organize.QUARANTINE
 MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
 BAD_NAME = set('\\/:*?"<>|')
+TOO_LONG = "That name is too long. Use a shorter one."
 
 
 
@@ -62,9 +64,37 @@ def _abs(rel):
 
 def _name(n):
     n = str(n or "").strip()
-    if not n or n in (".", "..") or any(ch in BAD_NAME for ch in n) or len(n) > 200 or n.startswith(".onenas-"):
+    if not n or n in (".", "..") or any(ch in BAD_NAME for ch in n) or n.startswith(".onenas-"):
         raise HTTPException(400, 'Names can\'t be empty or use \\ / : * ? " < > |')
+    try:
+        size = len(n.encode())
+    except UnicodeEncodeError:                  # half a character (a lone surrogate): no disk writes that
+        raise HTTPException(400, "That name has a character that can't be written. Use another one.") from None
+    # A disk measures a name in bytes, and a letter outside the Latin alphabet is 2 to 4 of them
+    if len(n) > 200 or size > organize.NAME_BYTES:
+        raise HTTPException(400, TOO_LONG)
     return n
+
+
+@contextlib.contextmanager
+def _disk():
+    """What the disk itself refuses, as an answer with words. Left alone, an OSError is a server error with none."""
+    try:
+        yield
+    except OSError as e:
+        if e.errno == errno.ENAMETOOLONG:       # some disks take far fewer than 255 bytes (an encrypted shared folder: 143)
+            raise HTTPException(400, TOO_LONG) from None
+        raise
+
+
+def _fits(folder: str, name: str) -> None:
+    """Refuses a name that the disk under this folder can't take, before anything is written there."""
+    try:
+        most = os.pathconf(folder, "PC_NAME_MAX")
+    except (OSError, ValueError):
+        return
+    if 0 < most < len(os.fsencode(name)):
+        raise HTTPException(400, TOO_LONG)
 
 
 def _not_ours(rel):
@@ -122,7 +152,8 @@ def new_folder(request: Request, body: dict = Body(...)):
     dest = os.path.join(full, name)
     if os.path.exists(dest):
         raise HTTPException(409, "There's already something with that name here")
-    os.makedirs(dest)
+    with _disk():
+        os.makedirs(dest)
     activity.log("move", f"Made the folder {posixpath.join(rel, name)}", request)
     return {"path": posixpath.join(rel, name)}
 
@@ -142,7 +173,8 @@ def rename(request: Request, body: dict = Body(...)):
             _not_ours(dst)
             if os.path.exists(os.path.join(_root(), dst)):
                 raise HTTPException(409, "There's already something with that name here")
-            final = organize._move(rel, dst)
+            with _disk():
+                final = organize._move(rel, dst)
             c.execute("UPDATE items SET path = %s, name = %s, seen_at = now(), updated_at = now() WHERE id = %s", (final, os.path.basename(final), it["id"]))
             c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (it["id"], rel, final))
         else:
@@ -155,7 +187,8 @@ def rename(request: Request, body: dict = Body(...)):
             if os.path.exists(os.path.join(_root(), final)):
                 raise HTTPException(409, "There's already something with that name here")
             _not_drive(c, rel)
-            os.rename(full, os.path.join(_root(), final))
+            with _disk():
+                os.rename(full, os.path.join(_root(), final))
             _move_folder_rows(c, rel, final)
     activity.log("move", f"Renamed {rel} to {name}", request)
     return {"path": final}
@@ -258,6 +291,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         raise HTTPException(400, "Upload into an existing folder")
     with db.connect() as c:
         _guard(c, posixpath.join(rel, fname))
+    _fits(full, fname)          # said now, not after all of the file has been sent
     size = 0
     fd, tmp = tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
     try:
@@ -272,7 +306,8 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         # and permissions, so it opens over the NAS's own file sharing and in other apps too.
         from . import intake
         intake.match_owner(tmp, full)
-        os.replace(tmp, dest)
+        with _disk():
+            os.replace(tmp, dest)
     except BaseException:
         try:
             os.unlink(tmp)

@@ -45,7 +45,7 @@ def render(pattern, it, n):
     out = re.sub(r"\s+", " ", out)
     out = re.sub(r"(\s*[-_.,]\s*){2,}", lambda m: " - " if "-" in m.group(0) else m.group(0).strip()[0] + " ", out)
     out = re.sub(r"^[\s\-_.,]+|[\s\-_.,]+$", "", out)
-    return out[:180].rstrip(" .")
+    return organize.cut(out[:180], 200).rstrip(" .")          # 200 bytes: the ending and a (2) come on top
 
 
 def plan(c, ids, pattern, start=1):

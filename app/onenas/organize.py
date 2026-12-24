@@ -20,6 +20,16 @@ def safe_rel(path):
     return p
 
 
+NAME_BYTES = 240          # a disk takes 255 bytes for one name; " (2)" and the endings of files being written need room
+
+
+def cut(text, most):
+    """`text` cut to `most` bytes, between two characters. Names are measured in bytes by the disk, and a letter
+    outside the Latin alphabet is 2 to 4 of them."""
+    raw = text.encode("utf-8", "surrogatepass")
+    return text if len(raw) <= most else raw[:max(most, 0)].decode("utf-8", "ignore")
+
+
 def build_target(item, result):
     folder = safe_rel(result.get("suggested_folder"))
     if not folder:
@@ -33,6 +43,10 @@ def build_target(item, result):
     name = name.strip(". ") or item["name"]
     if orig_ext and not name.lower().endswith(orig_ext.lower()):
         name = os.path.splitext(name)[0] + orig_ext
+    stem, ext = os.path.splitext(name)
+    room = NAME_BYTES - len(ext.encode("utf-8", "surrogatepass"))
+    if len(stem.encode("utf-8", "surrogatepass")) > room:           # longer than a disk takes: the move would fail for good
+        name = (cut(stem, room).rstrip(". ") or stem) + ext
     return posixpath.join(folder, name)
 
 

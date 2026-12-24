@@ -367,3 +367,63 @@ def test_putting_several_back_goes_on_past_one_that_cant_be(cl):
         assert db.get_state(c, "scan_requested") != "1"
     said = [a["detail"] for a in cl.get("/api/activity").json()["rows"] if a["detail"].startswith("Put back")]
     assert sorted(said) == ["Put back 1 item from the Trash", "Put back 3 items from the Trash"]       # nothing about none
+
+
+# ---------------------------------------------------------------- names a disk can't take
+def test_a_name_too_long_for_the_disk_is_refused_with_words(cl, monkeypatch):
+    """Names were measured in characters, 200 at most. A disk measures in bytes, 255 at most, and a letter
+    outside the Latin alphabet is 2 to 4 of them: such a name passed the check and then failed as a server
+    error, an upload only after all of it had been sent."""
+    from onenas import files, organize, rename
+    emoji, cjk, fits = "\U0001F600" * 200, "\u9577" * 100, "\u9577" * 80           # 800 bytes, 300 and 240
+    doc = _file("L/a.txt")
+    os.makedirs(os.path.join(_root(), "L/Sub"))
+
+    def refused(r):
+        return r.status_code == 400 and r.json()["detail"] == "That name is too long. Use a shorter one."
+
+    def never(*a, **k):
+        raise AssertionError("the upload was taken, though its name can't be written")
+    for long in (emoji, cjk, "a" * 201):
+        assert refused(cl.post("/api/fs/folder", json={"path": "L", "name": long}))
+        assert refused(cl.post("/api/fs/rename", json={"item_id": doc, "name": long}))
+        assert refused(cl.post("/api/fs/rename", json={"path": "L/Sub", "name": long}))
+    with monkeypatch.context() as m:
+        m.setattr(files.tempfile, "mkstemp", never)                # refused before any of it is written
+        for long in (emoji, cjk):
+            assert refused(cl.post("/api/fs/upload", params={"path": "L", "name": long}, content=b"x"))
+    assert sorted(os.listdir(os.path.join(_root(), "L"))) == ["Sub", "a.txt"]
+    # 240 bytes leave room for " (2)" and for the endings of files being written
+    assert cl.post("/api/fs/folder", json={"path": "L", "name": fits}).status_code == 200
+    assert cl.post("/api/fs/upload", params={"path": "L", "name": fits[:78] + ".txt"}, content=b"x").status_code == 200
+    assert cl.post("/api/fs/rename", json={"item_id": doc, "name": fits[:78] + ".md"}).json()["path"] == f"L/{fits[:78]}.md"
+    assert cl.post("/api/fs/rename", json={"item_id": doc, "name": "a.txt"}).status_code == 200
+
+    # Some disks take fewer (an encrypted shared folder: 143 bytes). An upload hears that before it's sent,
+    # and the disk's own no is an answer with words as well.
+    def no(*a, **k):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+    with monkeypatch.context() as m:
+        m.setattr(os, "pathconf", lambda path, name: 143)
+        m.setattr(files.tempfile, "mkstemp", never)
+        assert refused(cl.post("/api/fs/upload", params={"path": "L", "name": "\u9577" * 48 + ".txt"}, content=b"x"))
+    for name, routes in (("mkdir", [("/api/fs/folder", {"path": "L", "name": "New"})]),
+                         ("rename", [("/api/fs/rename", {"item_id": doc, "name": "b.txt"}), ("/api/fs/rename", {"path": "L/Sub", "name": "Sub2"})])):
+        with monkeypatch.context() as m:
+            m.setattr(os, name, no)
+            m.setattr(shutil, "move", no)
+            for route, body in routes:
+                assert refused(cl.post(route, json=body)), (route, body)
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", no)
+        assert refused(cl.post("/api/fs/upload", params={"path": "L", "name": "c.txt"}, content=b"x"))
+    assert set(os.listdir(os.path.join(_root(), "L"))) == {"Sub", "a.txt", fits, fits[:78] + ".txt"}    # and nothing half written
+    assert cl.get(f"/api/items/{doc}").json()["path"] == "L/a.txt"
+
+    # A name OneNAS makes up is cut to fit, between two characters, and keeps its ending
+    made = rename.render("{title}", {"name": "a.pdf", "path": "L/a.pdf", "title": "\u9577" * 200}, 1)
+    assert made == "\u9577" * 66                                    # 198 bytes: with its ending and a (2) it fits
+    assert rename.render("{title}", {"name": "a.pdf", "path": "L/a.pdf", "title": "x" * 300}, 1) == "x" * 180
+    to = organize.build_target({"name": "a.pdf"}, {"suggested_folder": "L", "suggested_name": "\u9577" * 200})
+    assert to == "L/" + "\u9577" * 78 + ".pdf" and len(os.path.basename(to).encode()) <= 240
+    assert organize.build_target({"name": "a.pdf"}, {"suggested_folder": "L", "suggested_name": "Lease 2026"}) == "L/Lease 2026.pdf"
