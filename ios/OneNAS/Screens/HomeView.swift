@@ -53,6 +53,7 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: gap) {
                     header.padding(.bottom, 6)
+                    SetUpCard()
                     if let hold { HoldNotice(hold: hold, busy: carryingOn, carryOn: carryOn) }
                     UpdatePieces.Out()
                     // As the web app lays it out: side by side once there's room (an iPhone on its

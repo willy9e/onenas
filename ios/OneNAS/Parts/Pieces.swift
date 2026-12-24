@@ -60,13 +60,23 @@ struct Strip<Content: View>: View {
     /// How far above and below its row the strip takes a touch, for chips that are easier to hit
     /// than they look. It takes no more room on the page for it.
     var reach: CGFloat = 0
+    /// For tiles that aren't all as tall, a square cover among posters or a name on two lines: the row
+    /// makes room for the tallest, and has to make all of them at once for that, so there can only be
+    /// a few dozen. Otherwise it's as tall as its first tile, and cuts off what's below that.
+    var uneven = false
     @ViewBuilder var content: Content
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 10) { content }
-                .padding(.horizontal, bleed)
-                .padding(.vertical, reach)
+            Group {
+                if uneven {
+                    HStack(alignment: .top, spacing: 10) { content }
+                } else {
+                    LazyHStack(alignment: .top, spacing: 10) { content }
+                }
+            }
+            .padding(.horizontal, bleed)
+            .padding(.vertical, reach)
         }
         .padding(.horizontal, -bleed)
         .padding(.vertical, -reach)

@@ -587,7 +587,7 @@ struct StatusView: View {
         let head = Self.summary(all, running: run.isRound ? run.at : nil, stopping: run.stopping)
         // What needs a look is always out; the ones that work are a tap away
         let shown = allChecks ? all : all.filter { $0.state == "fail" || $0.state == "warn" || $0.key == run.at }
-        return TitledCard(title: "System check", warn: all.contains { $0.state == "fail" }) {
+        return TitledCard(title: "System check", to: Route.web(route: "check", title: "System check"), warn: all.contains { $0.state == "fail" }) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(head.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                 quiet(head.note)

@@ -68,7 +68,7 @@ struct ListeningShelf: View {
                     }
                 }
             } else {
-                Strip(bleed: 16) {
+                Strip(bleed: 16, uneven: true) {
                     ForEach(left) { one in
                         Button { go(on: one) } label: { PartWayTile(one: one) }.buttonStyle(.plain)
                     }

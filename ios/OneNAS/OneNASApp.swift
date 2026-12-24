@@ -276,6 +276,9 @@ extension View {
                 case .rename(let items): RenameView(items: items)
                 case .person(let id, let name, let face): PersonView(id: id, name: name, face: face)
                 case .place(let pin): MapView(from: pin)
+                // Two of the web app's pages that are pages here as well, whatever leads to them
+                case .web("settings/move", _): MoveInView()
+                case .web("check", _): CheckView()
                 case .web(let route, let title): WebPageView(route: route, title: title)
                 }
             }

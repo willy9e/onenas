@@ -52,7 +52,7 @@ struct GoingShelf: View {
             } else if going.count <= 2 {
                 ForEach(going) { GoingOne(going: $0, asRow: true, busy: asking == $0.id, start: start, forget: forget) }
             } else {
-                Strip(bleed: 16) {
+                Strip(bleed: 16, uneven: true) {
                     ForEach(going) { GoingOne(going: $0, asRow: false, busy: asking == $0.id, start: start, forget: forget) }
                 }
             }

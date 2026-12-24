@@ -302,9 +302,6 @@ final class Session {
         let c = OneNASClient(base: url)
         _ = try await Self.within(10) { try await c.health() }
         let state = try await c.authState()
-        if state.needsPassword {
-            throw APIError.unreachable("This OneNAS is new. Open it in a browser to create its password, then come back.")
-        }
         defaults.set(url.absoluteString, forKey: Self.addressKey)
         leave()
         client = c

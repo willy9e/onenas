@@ -180,12 +180,14 @@ struct LibraryView: View {
         }
     }
 
-    /// A strip of a shelf's covers, on its card.
+    /// A strip of a shelf's covers, on its card. Hundreds, which a search for one letter can find, are
+    /// only made as they're scrolled to, each with room for a name on two lines.
     private func covers(_ cards: [LibCard], of shelf: LibraryTab) -> some View {
-        Strip(bleed: 16) {
+        let isLong = cards.count > 30
+        return Strip(bleed: 16, uneven: !isLong) {
             ForEach(cards) { card in
                 NavigationLink(value: LibRef(tab: shelf.rawValue, id: card.id, title: card.title ?? "")) {
-                    LibPoster(card: card, width: min(coverWidth, LibPoster.widest))
+                    LibPoster(card: card, width: min(coverWidth, LibPoster.widest), isLevel: isLong)
                 }
                 .buttonStyle(.plain)
             }
@@ -413,6 +415,8 @@ struct LibPoster: View {
     var card: LibCard
     /// Nil fills the width it's given (a grid's cell).
     var width: CGFloat?
+    /// As tall as every other, whether its name takes one line or two.
+    var isLevel = false
 
     /// As wide as big type makes a cover on a strip: some of the next one still shows beside it, so
     /// the strip is seen to go on.
@@ -433,7 +437,8 @@ struct LibPoster: View {
                 .overlay(alignment: .topTrailing) { badge }
                 .contentShape(Rectangle())          // a filled picture is wider than its frame; a tap outside isn't this poster's
                 .accessibilityHidden(true)
-            Text(card.title ?? "Untitled").font(.caption.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(wraps ? 4 : 2)
+            Text(card.title ?? "Untitled").font(.caption.weight(.medium)).foregroundStyle(Theme.ink)
+                .lineLimit(wraps ? 4 : 2, reservesSpace: isLevel)
             if !card.detail.isEmpty {
                 Text(card.detail).font(.caption2).foregroundStyle(Theme.muted).lineLimit(wraps ? 2 : 1)
             }
