@@ -233,3 +233,18 @@ def test_a_passphrase_of_emoji_is_counted_as_the_nas_counts_it(nas):
     assert export(DUCK * 8).status_code == 200
     page = _part(_src("security.ts"), "  cfgExport: ", "\n  cfgPick: ")
     assert "if ([...p1].length < 8) { toast(" in page and "p1.length" not in page
+
+
+def test_the_first_passwords_hint_counts_characters_as_the_nas_does():
+    """Eight emoji were "Looks good" while the first password was typed (sixteen to a browser), and Create password
+    was then refused by the NAS for being too short."""
+    from onenas import auth
+    emoji = [chr(ord(DUCK) + n) for n in range(16)]                        # all different: only the length is in question
+    with pytest.raises(auth.PasswordError, match="at least 12 characters"):
+        auth.check_strength("".join(emoji[:8]))
+    with pytest.raises(auth.PasswordError, match="Mix upper and lower case"):
+        auth.check_strength("".join(emoji[:12]))
+    auth.check_strength("".join(emoji))
+    hint = _part(_src("login.ts"), "  const weak = (p: string)", 'field("n1").oninput')
+    assert "const n = [...p].length;" in hint and "p.length" not in hint
+    assert "n < 12 ? `${12 - n} more character(s)`" in hint and "n < 16 && " in hint

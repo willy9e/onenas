@@ -84,9 +84,12 @@ const postJSON = (url: string, body?: unknown) =>
   if (creating) { go.textContent = "Create password"; document.title = "Create your password · OneNAS"; field("n1").focus(); } else field("pw").focus();
 
   // Quick hints while typing. The server checks the same rules (and a list of common passwords).
-  const weak = (p: string) => p.length < 12 ? `${12 - p.length} more character(s)` :
-    new Set(p).size < 6 ? "Use more different characters" :
-    p.length < 16 && [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter(r => r.test(p)).length < 3 ? "Mix upper and lower case, numbers and symbols, or use 16+ characters" : "";
+  const weak = (p: string) => {
+    const n = [...p].length;                                   // as the server counts: an emoji is one character, and .length says two
+    return n < 12 ? `${12 - n} more character(s)` :
+      new Set(p).size < 6 ? "Use more different characters" :
+      n < 16 && [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter(r => r.test(p)).length < 3 ? "Mix upper and lower case, numbers and symbols, or use 16+ characters" : "";
+  };
   field("n1").oninput = () => { el("hint").textContent = weak(field("n1").value) || "Looks good"; };
 
   el<HTMLFormElement>("f").onsubmit = async e => {
