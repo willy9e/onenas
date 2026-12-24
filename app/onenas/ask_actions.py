@@ -222,14 +222,19 @@ def apply(request: Request, body: dict = Body(...)):
 
 @router.post("/api/ask/actions/{aid}/undo")
 def undo(aid: int, request: Request):
+    """Take a change made by asking back. {"undone": how many files went back, "skipped": [{"id",
+    "reason"}]}: a moved file whose old place has been taken since (or that is gone) stays where it
+    is, by its move's number in History. While any did, the change can be undone again for those."""
     with db.connect() as c:
         a = c.execute("SELECT * FROM ask_actions WHERE id = %s AND undone_at IS NULL", (aid,)).fetchone()
         if not a:
             raise HTTPException(404, "Nothing to undo")
         n = 0
+        skipped: list[dict[str, Any]] = []
         if a["kind"] == "move":
             from . import rename
-            n = rename.undo_batch(a["batch"])["done"]
+            back = rename.undo_batch(a["batch"])       # only the moves not yet undone, so a second try does just the rest
+            n, skipped = back["done"], back["skipped"]
         else:
             items = a["items"] if isinstance(a["items"], list) else json.loads(a["items"])
             for x in items:
@@ -238,6 +243,8 @@ def undo(aid: int, request: Request):
                 else:
                     c.execute("UPDATE items SET category = %s, locked = %s WHERE id = %s", (x.get("category"), x.get("locked", False), x["id"]))
                 n += 1
-        c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
-    activity.log("move" if a["kind"] == "move" else "settings", f"Undid an Ask change ({n} file(s))", request)
-    return {"undone": n}
+        if not skipped:
+            c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
+    activity.log("move" if a["kind"] == "move" else "settings",
+                 f"Undid an Ask change ({n} of {n + len(skipped)} file(s))" if skipped else f"Undid an Ask change ({n} file(s))", request)
+    return {"undone": n, "skipped": skipped}

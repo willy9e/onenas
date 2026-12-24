@@ -1345,6 +1345,17 @@ class AskApplied(TypedDict):
     message: str
 
 
+class AskSkipped(TypedDict):
+    id: int                        # the move's number in History
+    reason: str
+
+
+class AskUndone(TypedDict):
+    """What came of taking a change made by asking back."""
+    undone: int                    # files put back as they were
+    skipped: list[AskSkipped]      # moved files that couldn't go back (their old place is taken, or they're gone); Undo can be tried again
+
+
 # ---------------------------------------------------------------- add-ons
 class AddonInfo(TypedDict):
     """An add-on you can add from Add-ons, and whether it's here."""
@@ -1796,6 +1807,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/changes"): Changes,
     ("POST", "/api/ask/plan"): AskPlan,
     ("POST", "/api/ask/apply"): AskApplied,
+    ("POST", "/api/ask/actions/{aid}/undo"): AskUndone,
     ("POST", "/api/addons/{xid}"): Addons,
     ("DELETE", "/api/addons/{xid}"): Addons,
 }

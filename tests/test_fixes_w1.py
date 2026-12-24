@@ -197,3 +197,40 @@ def test_asking_again_gets_the_rest(cl, monkeypatch):
     more = [_file(f"W1/In/duke-{i}.pdf", correspondent="Duke Energy", text_content="Duke Energy bill", tags=["paid"] if i < 3 else []) for i in range(5)]
     p = cl.post("/api/ask/plan", json={"text": "tag everything from Duke as paid"}).json()["action"]
     assert (p["count"], p["too_many"], p["ids"]) == (2, False, more[3:])
+
+
+def test_undoing_an_ask_move_says_what_could_not_go_back(cl):
+    """A file whose old place was taken meanwhile stayed where it was, and the card said "Undone." all the same."""
+    from onenas import db
+    jan = _file("W1/In/duke-jan.pdf", b"a", correspondent="Duke Energy", doc_type="bill", doc_date="2024-01-05", text_content="Duke Energy bill")
+    feb = _file("W1/In/duke-feb.pdf", b"b", correspondent="Duke Energy", doc_type="bill", doc_date="2024-02-05", text_content="Duke Energy bill")
+    os.makedirs(os.path.join(NAS, "W1/Bills"), exist_ok=True)
+    text = "move all 2024 Duke bills into W1/Bills/Duke"
+    p = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+    r = cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json()
+    assert r["done"] == 2 and sorted(os.listdir(os.path.join(NAS, "W1/Bills/Duke"))) == ["duke-feb.pdf", "duke-jan.pdf"]
+    open(os.path.join(NAS, "W1/In/duke-jan.pdf"), "wb").write(b"another file took its place")
+    undo = f"/api/ask/actions/{r['action_id']}/undo"
+    u = cl.post(undo).json()
+    assert u["undone"] == 1 and len(u["skipped"]) == 1 and "already exists" in u["skipped"][0]["reason"]
+    assert os.path.exists(os.path.join(NAS, "W1/In/duke-feb.pdf")) and os.path.exists(os.path.join(NAS, "W1/Bills/Duke/duke-jan.pdf"))
+    assert open(os.path.join(NAS, "W1/In/duke-jan.pdf"), "rb").read() == b"another file took its place"
+    with db.connect() as c:
+        assert {x["id"]: x["path"] for x in c.execute("SELECT id, path FROM items WHERE id = ANY(%s)", ([jan, feb],))} == {
+            jan: "W1/Bills/Duke/duke-jan.pdf", feb: "W1/In/duke-feb.pdf"}
+        assert u["skipped"][0]["id"] == c.execute("SELECT id FROM moves WHERE item_id = %s", (jan,)).fetchone()["id"]      # its number in History
+    # still stuck: the same answer, and nothing else moves
+    u = cl.post(undo).json()
+    assert u["undone"] == 0 and len(u["skipped"]) == 1 and os.path.exists(os.path.join(NAS, "W1/Bills/Duke/duke-jan.pdf"))
+    # the place is free again: the rest goes back, and then there's nothing left to undo
+    os.rename(os.path.join(NAS, "W1/In/duke-jan.pdf"), os.path.join(NAS, "W1/In/other.pdf"))
+    assert cl.post(undo).json() == {"undone": 1, "skipped": []}
+    assert open(os.path.join(NAS, "W1/In/duke-jan.pdf"), "rb").read() == b"a" and not os.path.exists(os.path.join(NAS, "W1/Bills/Duke/duke-jan.pdf"))
+    r3 = cl.post(undo)
+    assert r3.status_code == 404 and r3.json()["detail"] == "Nothing to undo"
+
+
+def test_the_ask_card_keeps_undo_for_what_could_not_go_back():
+    s = _web("ask.ts")
+    assert "m.undone = !stuck.length" in s and "Undo the rest" in s and "put back. The other" in s
+    assert "m.undone = true" not in s

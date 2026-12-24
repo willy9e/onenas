@@ -37,14 +37,24 @@ export async function viewAsk(params: Params = {}) {
 
 const VERB: Record<string, string> = { move: "Move", tag: "Tag", category: "Set the category of" };
 
-/** A change's card. The folder it's kept to is missing from a card kept in this browser since before OneNAS sent it. */
-interface Card extends ChatMsg { action?: AskAction & { folder?: string | null } }
+/** A change's card. The folder it's kept to is missing from a card kept in this browser since before OneNAS sent it.
+ *  Once Undo was pressed: how many files it put back so far, how many it couldn't, and why not the first of those. */
+interface Card extends ChatMsg { action?: AskAction & { folder?: string | null }; back?: number; stuck?: number; stuckWhy?: string }
+
+/** Under a change Undo couldn't take back whole (a moved file's old place is taken by now, or the file is gone) */
+function stuckHTML(m: Card) {
+  const back = m.back ?? 0, left = m.stuck ?? 0, all = back + left;
+  if (!left) return "";
+  const said = back ? `${back.toLocaleString()} of ${all.toLocaleString()} put back. The other ${left === 1 ? "one" : left.toLocaleString()} couldn't be`
+    : all === 1 ? "The file couldn't be put back" : `None of the ${all.toLocaleString()} files could be put back`;
+  return `<div class="warnt small" style="margin-top:8px">${said}: ${esc(m.stuckWhy ?? "")}.</div>`;
+}
 
 /** A change Ask would make, with the files it found, to approve (or a note of what was done) */
 export function actionHTML(m: Card, i: number) {
   const a = m.action; if (!a) return "";
   if (m.applied) return `<div>${esc(m.applied.message)}.${m.applied.errors.length ? ` <span class="warnt small">${m.applied.errors.length} couldn't: ${esc(m.applied.errors[0])}</span>` : ""}
-      ${m.undone ? `<div class="muted small">Undone.</div>` : m.applied.action_id ? `<div style="margin-top:8px"><button class="sm" data-act="askUndo" data-i="${i}">Undo</button></div>` : ""}</div>`;
+      ${m.undone ? `<div class="muted small">Undone.</div>` : m.applied.action_id ? `${stuckHTML(m)}<div style="margin-top:8px"><button class="sm" data-act="askUndo" data-i="${i}">${m.stuck ? "Undo the rest" : "Undo"}</button></div>` : ""}</div>`;
   const where = a.folder ? ` in <b>${esc(a.folder)}</b>` : "";       // "Only in ..." was chosen: the change stays there too
   if (!a.count) return `<div>Nothing to change${where}: no files match “${esc(a.what)}”${a.kind === "move" ? ` outside ${esc(a.target)}` : ""}.</div>`;
   const what = a.kind === "move" ? `into <b>${esc(a.target)}</b>` : a.kind === "tag" ? `as <b>${esc(a.target)}</b>` : `to <b>${esc(a.target)}</b>`;
@@ -136,9 +146,14 @@ export const actions = {
   }),
   askCancel: el => { const i = Number(el.dataset.i); S.chat.splice(i - 1, 2); renderChat(); },
   askUndo: el => guard(async () => {
-    const m = S.chat[Number(el.dataset.i)]; if (!m?.applied?.action_id) return;
-    const r = await api<{ undone: number }>(`/api/ask/actions/${m.applied.action_id}/undo`, { method: "POST" });
-    m.undone = true; renderChat(); toast(`Put back ${r.undone} file${r.undone === 1 ? "" : "s"}`);
+    const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.applied?.action_id) return;
+    el.disabled = true;                         // a second click would find the files back already and call them stuck
+    try {
+      const r = await api<{ undone: number; skipped: { id: number; reason: string }[] }>(`/api/ask/actions/${m.applied.action_id}/undo`, { method: "POST" });
+      const stuck = r.skipped;                  // moved files that couldn't go back: Undo stays for them
+      m.back = (m.back ?? 0) + r.undone; m.stuck = stuck.length; m.stuckWhy = stuck[0]?.reason;
+      m.undone = !stuck.length; toast(`Put back ${r.undone} file${r.undone === 1 ? "" : "s"}`);
+    } finally { renderChat(); }
   }),
   askClear: () => { S.chat = []; keepChat(); renderChat(); },
   askAll: () => { S.askFolder = ""; S.chat = []; go("ask"); },
