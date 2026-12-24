@@ -5,6 +5,7 @@ inbox makes it searchable and suggests where it belongs, like anything else drop
 Pages wait in the cache folder (not on the NAS) until saved, and are cleared after a day."""
 import io
 import os
+import posixpath
 import re
 import secrets
 import time
@@ -13,7 +14,7 @@ from datetime import datetime
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, config, db, organize
+from . import accounts, activity, config, db, files, organize
 
 router = APIRouter()
 MAX_UPLOAD = 30 * 1024 * 1024
@@ -184,6 +185,7 @@ def save(request: Request, body: dict = Body(...)):
     # Scan's options: a folder of its own, or the inbox (where scans get filed like anything else)
     asked = organize.safe_rel(str(body.get("folder") or "").strip("/"))
     if asked:
+        files._abs(asked)                           # not the Trash, nor where a link leads out of the NAS
         accounts.check_path(asked + "/x")
         folder = asked
     elif body.get("review") is False and config.INBOX_FOLDER:
@@ -192,9 +194,13 @@ def save(request: Request, body: dict = Body(...)):
         folder = organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else "Scans"
     if not folder:
         folder = "Scans"
-    dest_dir = os.path.join(config.DATA_ROOT, folder)
-    os.makedirs(dest_dir, exist_ok=True)
     name = _name(body.get("name"))
+    # A scan goes only where an upload could: not into a locked folder or an app's library. That holds
+    # for the inbox and Scans as much as for a folder the request names
+    with db.connect() as c:
+        files._guard(c, posixpath.join(folder, name + ".pdf"))
+    dest_dir = os.path.join(config.DATA_ROOT, folder)
+    os.makedirs(dest_dir, exist_ok=True)            # a folder that isn't there yet is made, at the top too
     dest, n = os.path.join(dest_dir, name + ".pdf"), 2
     while os.path.exists(dest):
         dest, n = os.path.join(dest_dir, f"{name} ({n}).pdf"), n + 1
