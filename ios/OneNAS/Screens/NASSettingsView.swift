@@ -109,7 +109,8 @@ struct SettingBlock: Identifiable {
     }
 }
 
-/// Something in the web app's Settings that this app has no page of its own for: the web app's opens.
+/// A row that leads to one of the web app's Settings pages by its name there. Nearly all of them are pages of
+/// this app as well (`withRoutes` names them); the web app's own opens for the few that aren't.
 struct WebOnly: Identifiable {
     var title: String
     var icon: String
