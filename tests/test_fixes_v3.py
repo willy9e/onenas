@@ -368,3 +368,28 @@ def test_adding_a_onedrive_leaves_the_others_as_they_are_by_then(nas, rclone, mo
     r = nas.post("/api/cloud", json={"name": "two", "type": "onedrive", "token": '{"access_token": "x"}'})
     assert r.status_code == 400 and r.json()["detail"] == 'There is already a cloud drive called "two"'
     assert _tokens() == {"Photos": "p", "One": "o", "Two": "t"}
+
+
+def _program(folder, name, does):
+    """A stand-in for a program OneNAS runs, first on the PATH."""
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text("#!/bin/sh\n" + does)
+    (folder / name).chmod(0o755)
+
+
+def test_a_cloud_drive_that_cant_be_tested_says_why(nas, tmp_path, monkeypatch):
+    from onenas import cloud
+    _add(nas, "Photos", "p")
+    path = os.environ["PATH"]
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))                   # a OneNAS without rclone in it
+    r = nas.post("/api/cloud/Photos/test")
+    assert r.status_code == 200 and r.json() == {"ok": False, "message": "rclone isn't in this OneNAS yet. Update OneNAS, then test again."}
+    # one that gets a new token and then hears nothing more, as on a NAS that can't reach the internet
+    _program(tmp_path / "bin", "rclone", """sed -i.bak 's/"p"/"p refreshed"/' "$2"; exec sleep 30\n""")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{path}")
+    real = cloud._rclone
+    waited = []
+    monkeypatch.setattr(cloud, "_rclone", lambda args, conf, timeout: waited.append(timeout) or real(args, conf, 2))
+    r = nas.post("/api/cloud/Photos/test")
+    assert r.status_code == 200 and r.json()["ok"] is False and r.json()["message"].startswith("No answer within a minute.")
+    assert waited == [60] and _tokens() == {"Photos": "p refreshed"}

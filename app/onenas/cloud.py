@@ -165,8 +165,14 @@ def test(conn, name):
     with tempfile.TemporaryDirectory() as td:
         conf = os.path.join(td, "rclone.conf")
         write_conf([r], conf)
-        res = _rclone(["lsjson", "--max-depth", "1", f"{_rid(name)}:{r['folder']}"], conf, 60)
-        _keep_refreshed(conn, conf, r)
+        try:
+            res = _rclone(["lsjson", "--max-depth", "1", f"{_rid(name)}:{r['folder']}"], conf, 60)
+        except OSError:
+            raise CloudError("rclone isn't in this OneNAS yet. Update OneNAS, then test again.")
+        except subprocess.TimeoutExpired:
+            raise CloudError("No answer within a minute. The NAS may not be reaching the internet, or the cloud service is slow: try again.")
+        finally:
+            _keep_refreshed(conn, conf, r)
     if res.returncode:
         raise CloudError((res.stderr.strip().splitlines() or ["rclone failed"])[-1][-240:])
     try:
