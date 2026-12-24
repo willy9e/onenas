@@ -13,16 +13,21 @@ from conftest import client, reset_db
 OTHER = "Another-Strong-Pass-88"
 
 
-@pytest.fixture()
-def cl():
-    reset_db()
+def _tidy():
     from onenas import config
     for base in (config.DATA_ROOT, os.path.join(config.DATA_ROOT, "_to_delete")):
         for n in os.listdir(base) if os.path.isdir(base) else []:
             if n.startswith(("S4a", "Users")):
                 shutil.rmtree(os.path.join(base, n), ignore_errors=True)
     shutil.rmtree(os.path.join(config.DATA_ROOT, ".onenas-versions"), ignore_errors=True)
-    return client(addons=())
+
+
+@pytest.fixture()
+def cl():
+    reset_db()
+    _tidy()
+    yield client(addons=())
+    _tidy()                 # another file's test may scan everything that's on the disk, and count the photos
 
 
 def _full(rel):
