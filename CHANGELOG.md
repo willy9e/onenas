@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.8 - 2026-12-23
+
 ### Fixed
 - **Saving the AI & smart features page turned Search by meaning and Photo search off.** Their Turn off buttons
   were picked up by Save as if they were settings with nothing in them. If photos stopped becoming searchable
