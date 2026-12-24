@@ -155,7 +155,7 @@ def _earlier(want: str, size: int, whole: str) -> str | None:
     base, ext = os.path.splitext(want)
     same: list[tuple[str, int]] = []
     at, n = want, 1
-    while os.path.exists(at):
+    while os.path.lexists(at):
         try:
             st = os.stat(at, follow_symlinks=False)
             if stat.S_ISREG(st.st_mode) and st.st_size == size:
@@ -287,8 +287,7 @@ async def send(request: Request, name: str = ""):
                 if dest is None:
                     os.chmod(tmp, 0o644)
                     mtime = os.stat(tmp).st_mtime_ns    # the file's own time, which it keeps under its new name
-                    dest = organize._unique(os.path.join(full, fname))
-                    os.replace(tmp, dest)
+                    dest = organize.place(tmp, os.path.join(full, fname))
                     placed = True
                     _remember(dest, size, mtime, whole.hexdigest())
             rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))

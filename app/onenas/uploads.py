@@ -158,8 +158,7 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
                     if not ok:
                         raise HTTPException(413, "That's more than this link has room for")
                     os.chmod(tmp, 0o644)
-                    dest = organize._unique(os.path.join(full, fname))
-                    os.replace(tmp, dest)
+                    dest = organize.place(tmp, os.path.join(full, fname))
                     rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
                     scanner.index_one(c, rel)
                     _tell(c, link, who.strip())

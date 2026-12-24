@@ -419,7 +419,8 @@ def test_a_name_too_long_for_the_disk_is_refused_with_words(cl, monkeypatch):
             for route, body in routes:
                 assert refused(cl.post(route, json=body)), (route, body)
     with monkeypatch.context() as m:
-        m.setattr(os, "replace", no)
+        for name in ("link", "rename"):                             # how an upload gets its name (organize.place)
+            m.setattr(os, name, no)
         assert refused(cl.post("/api/fs/upload", params={"path": "L", "name": "c.txt"}, content=b"x"))
     assert set(os.listdir(os.path.join(_root(), "L"))) == {"Sub", "a.txt", fits, fits[:78] + ".txt"}    # and nothing half written
     assert cl.get(f"/api/items/{doc}").json()["path"] == "L/a.txt"
@@ -460,7 +461,7 @@ def test_an_upload_whose_folder_is_renamed_meanwhile_is_told_so(cl, monkeypatch)
             return then(*a, **k)
         return first
     # before the first of it was written, before the last, and when all of it had come
-    for where, name in ((files, "_fits"), (files.organize, "_unique"), (os, "replace")):
+    for where, name in ((files, "_fits"), (files.organize, "_unique"), (os, "link")):
         with monkeypatch.context() as m:
             m.setattr(where, name, renamed(getattr(where, name)))
             assert _said(cl.post("/api/fs/upload", params={"path": "U", "name": "a.txt"}, content=b"x" * 5000)) == (409, AWAY), name
@@ -468,11 +469,11 @@ def test_an_upload_whose_folder_is_renamed_meanwhile_is_told_so(cl, monkeypatch)
         os.rename(os.path.join(_root(), "U2"), os.path.join(_root(), "U"))
     # another folder took the name: that one's left alone too
     with monkeypatch.context() as m:
-        def swapped(*a, _real=os.replace, **k):
+        def swapped(*a, _real=os.link, **k):
             os.rename(os.path.join(_root(), "U"), os.path.join(_root(), "U2"))
             _write("U/other.txt")
             return _real(*a, **k)
-        m.setattr(os, "replace", swapped)
+        m.setattr(os, "link", swapped)
         assert _said(cl.post("/api/fs/upload", params={"path": "U", "name": "a.txt"}, content=b"x")) == (409, AWAY)
     assert os.listdir(os.path.join(_root(), "U2")) == ["keep.txt"] and os.listdir(os.path.join(_root(), "U")) == ["other.txt"]
     # and with nothing in the way it's as it was
@@ -500,7 +501,8 @@ def test_what_the_disk_refuses_is_said_in_words(cl, monkeypatch):
             (errno.EACCES, 500, "The NAS couldn't write there (Permission denied)."),
             (errno.EROFS, 500, "The NAS couldn't write there (Read-only file system).")):
         with monkeypatch.context() as m:
-            m.setattr(os, "replace", _no(code))
+            m.setattr(os, "link", _no(code))
+            m.setattr(os, "rename", _no(code))
             assert _said(cl.post("/api/fs/upload", params={"path": "W", "name": "b.txt"}, content=b"x")) == (status, words)
         with monkeypatch.context() as m:
             m.setattr(files.tempfile, "mkstemp", _no(code))

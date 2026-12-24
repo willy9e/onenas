@@ -31,7 +31,7 @@
       "icon": "pen",
       "summary": "Edit Word, Excel, PowerPoint and PDF files right in OneNAS, on the computer or the phone.",
       "description": "Adds an Edit button to documents, spreadsheets, presentations and PDFs. They open in ONLYOFFICE, a full office suite that runs on the NAS in a container of its own (OneNAS downloads and starts it when you add this; about 1.5 GB to download, and it uses about 1.5 GB of memory while it runs). Changes save back to the file on the NAS, and the file as it was is kept among its earlier versions, so an edit can be undone. Older formats (.doc, .xls, .ppt) open to read, with a button to save a copy as .docx, .xlsx or .pptx to edit.",
-      "sha256": "0db6fcecb9c00363857085367b748d16e4833b241b14e0e5d9727bc4ebb364a7"
+      "sha256": "30daba34af8e4948f67ffaf3ad6a0abb5cec6f16485ffd3675d757924aa090b7"
     },
     {
       "id": "family",

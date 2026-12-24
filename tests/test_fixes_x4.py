@@ -1,0 +1,301 @@
+"""Files on their way in, and whose they are on the disk: uploads, phones, upload links, scans, imports, mail
+and the PDF tools (uploads.py, phone.py, capture.py, intake.py, importer.py, pdf_tools.py, files.py's upload)."""
+import contextlib
+import errno
+import io
+import os
+import threading
+import zipfile
+
+import pytest
+
+from conftest import add_addons, client, reset_db
+
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00 a small picture"
+
+
+@pytest.fixture()
+def cl(tmp_path, monkeypatch):
+    """Signed in as the owner, with a NAS folder of its own: its top and its Trash are nobody else's."""
+    reset_db()
+    t = client(addons=())
+    from onenas import config
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(config, "TRASH_DAYS", 30)
+    os.makedirs(tmp_path / "In")
+    return t
+
+
+def _root():
+    from onenas import config
+    return config.DATA_ROOT
+
+
+def _full(rel):
+    return os.path.join(_root(), rel)
+
+
+def _write(rel, body=b"x"):
+    os.makedirs(os.path.dirname(_full(rel)), exist_ok=True)
+    with open(_full(rel), "wb") as f:
+        f.write(body)
+    return _full(rel)
+
+
+def _read(rel):
+    with open(_full(rel), "rb") as f:
+        return f.read()
+
+
+def _file(rel, body=b"x"):
+    """A file on disk and in the index, read already. Its id."""
+    from onenas import db, scanner
+    _write(rel, body)
+    with db.connect() as c:
+        i = scanner.index_one(c, rel)
+        c.execute("UPDATE items SET status = 'done' WHERE id = %s", (i,))
+    return i
+
+
+def _names(rel):
+    return sorted(os.listdir(_full(rel)))
+
+
+def _anon():
+    """Somebody who isn't signed in."""
+    from fastapi.testclient import TestClient
+    from onenas.api import app
+    return TestClient(app)
+
+
+def _link(cl, folder="In", **more):
+    """Where an upload link into this folder takes files."""
+    r = cl.post("/api/upload-links", json={"folder": folder, "ask_name": False, **more})
+    assert r.status_code == 200, r.text
+    return r.json()["url"][r.json()["url"].index("/u/"):] + "/file"
+
+
+def _phone(cl, folder="In"):
+    """The header of a key that sends into this folder."""
+    r = cl.post("/api/phone", json={"name": "Tyler's iPhone", "folder": folder})
+    assert r.status_code == 200, r.text
+    return {"Authorization": "Bearer " + r.json()["key"]}
+
+
+def _pdf(*words):
+    """A PDF with a page for each of these."""
+    from reportlab.pdfgen import canvas
+    b = io.BytesIO()
+    c = canvas.Canvas(b)
+    for w in words:
+        c.drawString(72, 720, w)
+        c.showPage()
+    c.save()
+    return b.getvalue()
+
+
+def _no(code):
+    """Something the disk is asked, refused for this reason."""
+    def no(*a, **k):
+        raise OSError(code, os.strerror(code))
+    return no
+
+
+# ---------------------------------------------------------------- two files, one name, one moment
+def _at_once(*sends):
+    """Each of these in a thread of its own, let go together. What each gave back, in their order."""
+    out, gate = [None] * len(sends), threading.Barrier(len(sends))
+
+    def go(n):
+        gate.wait()
+        out[n] = sends[n]()
+    threads = [threading.Thread(target=go, args=(n,)) for n in range(len(sends))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return out
+
+
+def _both_look_first(monkeypatch):
+    """Whoever looks for a free name waits for the other one to have looked too, before either of them takes it."""
+    from onenas import organize
+    real, both = organize._unique, threading.Barrier(2)
+
+    def unique(*a, **k):
+        free = real(*a, **k)
+        with contextlib.suppress(threading.BrokenBarrierError):         # there's no other one any more
+            both.wait(.5)
+        return free
+    monkeypatch.setattr(organize, "_unique", unique)
+
+
+@pytest.mark.parametrize("links", [True, False])
+@pytest.mark.parametrize("other", ["a second link", "a phone", "Browse"])
+def test_files_of_one_name_that_arrive_at_the_same_moment_are_both_kept(cl, monkeypatch, other, links):
+    """Two people send their IMG_0001.jpg through an upload link at the same instant, or one does and a phone has one
+    too. Both were told that the name is free, the second was put over the first, and both had read "saved"."""
+    from onenas import db
+    first, second, phone = _link(cl), _link(cl), _phone(cl)
+    name = {"name": "IMG_0001.jpg"}
+    send = {"a second link": lambda: _anon().put(second, params=name, content=JPEG + b" of the other"),
+            "a phone": lambda: _anon().post("/api/send", params=name, content=JPEG + b" of the other", headers={**phone, "Content-Type": "image/jpeg"}),
+            "Browse": lambda: cl.post("/api/fs/upload", params={**name, "path": "In"}, content=JPEG + b" of the other")}[other]
+    if not links:                       # a drive where a file can't have a second name: exFAT, some network drives
+        monkeypatch.setattr(os, "link", _no(errno.EPERM))
+    with monkeypatch.context() as m:
+        _both_look_first(m)
+        got = _at_once(lambda: _anon().put(first, params=name, content=JPEG + b" of one"), send)
+    assert [r.status_code for r in got] == [200, 200], [r.text for r in got]
+    assert _names("In") == ["IMG_0001 (2).jpg", "IMG_0001.jpg"]         # and nothing half made is left
+    assert {_read(f"In/{n}") for n in _names("In")} == {JPEG + b" of one", JPEG + b" of the other"}
+    with db.connect() as c:             # each is listed, as the file it is
+        assert {r["path"]: r["size"] for r in c.execute("SELECT path, size FROM items")} == {f"In/{n}": os.path.getsize(_full(f"In/{n}")) for n in _names("In")}
+
+
+def _taken_meanwhile(monkeypatch, rel, look=1):
+    """Right after OneNAS has seen (for the `look`th time) that nothing is called this, somebody saves a file of that
+    name from their computer."""
+    folder, name = os.path.split(_full(rel))
+    looks = []
+
+    def and_then(real):
+        def there(path, *a, **k):
+            found = real(path, *a, **k)
+            if not found and isinstance(path, str) and os.path.basename(path) == name and os.path.realpath(os.path.dirname(path)) == os.path.realpath(folder):
+                looks.append(path)
+                if len(looks) == look:
+                    _write(rel, b"somebody else's")
+            return found
+        return there
+    for f in ("exists", "lexists"):
+        monkeypatch.setattr(os.path, f, and_then(getattr(os.path, f)))
+
+
+def _saved_pdf(cl):
+    doc = _file("Docs/a.pdf", _pdf("one", "two"))
+    return cl.post("/api/pdf/save", json={"pages": [{"item": doc, "page": 0}], "name": "new", "folder": "In"}).json()["path"]
+
+
+def _split_pdf(cl):
+    return cl.post("/api/pdf/split", json={"item": _file("In/a.pdf", _pdf("one", "two")), "every": 1}).json()["made"][0]["path"]
+
+
+def _moved(cl):
+    doc = _file("Docs/a.txt", b"mine")
+    assert cl.post("/api/fs/move", json={"item_ids": [doc], "to": "In"}).json() == {"moved": 1, "errors": []}
+    return cl.get(f"/api/items/{doc}").json()["path"]
+
+
+def _imported(cl):
+    from onenas import db, importer
+    with zipfile.ZipFile(_full("takeout-1.zip"), "w") as z:
+        z.writestr("Takeout/Drive/a.txt", b"mine")
+    with db.connect() as c:
+        assert importer.run(c, ["takeout-1.zip"])["imported"] == 1
+    return next(f"Imports/Google Drive/{n}" for n in _names("Imports/Google Drive") if _read(f"Imports/Google Drive/{n}") == b"mine")
+
+
+def _mailed(cl):
+    from email.message import EmailMessage
+    from onenas import mail
+    m = EmailMessage()
+    m["From"], m["Date"] = "Pat <pat@example.com>", "Tue, 15 Dec 2026 09:30:00 -0500"
+    return mail.save(m, [("a.pdf", b"mine")])[0]
+
+
+def _made_searchable(cl):
+    from onenas import intake
+    from PIL import Image
+    os.makedirs(_full("In"), exist_ok=True)
+    Image.new("RGB", (40, 40), "white").save(_full("In/scan.png"))
+    return intake.make_searchable("In/scan.png")[0]
+
+
+# how a file comes to its place, the name it's to have there, and how often that is looked for before it's taken
+WAYS = {"a link": (lambda cl: _anon().put(_link(cl), params={"name": "a.txt"}, content=b"mine") and "In/a (2).txt", "In/a.txt", 1),
+        "Browse": (lambda cl: cl.post("/api/fs/upload", params={"path": "In", "name": "a.txt"}, content=b"mine").json()["path"], "In/a.txt", 1),
+        "a phone": (lambda cl: "In/" + _anon().post("/api/send", params={"name": "a.txt"}, content=b"mine", headers=_phone(cl)).json()["name"], "In/a.txt", 2),
+        "the PDF tools": (_saved_pdf, "In/new.pdf", 1), "a split PDF": (_split_pdf, "In/a - part 1.pdf", 1), "a move": (_moved, "In/a.txt", 1),
+        "an import": (_imported, "Imports/Google Drive/a.txt", 2), "mail": (_mailed, "Inbox/2026-12-15 Pat - a.pdf", 1), "a scan": (_made_searchable, "In/scan.pdf", 1)}
+
+
+@pytest.mark.parametrize("links", [True, False])
+@pytest.mark.parametrize("way", WAYS)
+def test_a_name_that_is_taken_while_a_file_is_on_its_way_isnt_taken_from_it(cl, monkeypatch, way, links):
+    """Between OneNAS's look for a free name and the moment it takes it, somebody saves a file of that name from their
+    computer, or the other half of OneNAS (mail, the inbox) does. It was replaced, without a word anywhere."""
+    from onenas import config, intake
+    monkeypatch.setattr(config, "INBOX_FOLDER", "Inbox")
+    monkeypatch.setattr(intake, "_ocrmypdf", lambda src, dst, image=False: _write(os.path.relpath(dst, _root()), b"%PDF-1.7 with text"))
+    bring, rel, looks = WAYS[way]
+    if not links:
+        monkeypatch.setattr(os, "link", _no(errno.EPERM))
+    with monkeypatch.context() as m:
+        _taken_meanwhile(m, rel, looks)
+        got = bring(cl)
+    stem, ext = os.path.splitext(rel)
+    assert _read(rel) == b"somebody else's" and got == f"{stem} (2){ext}"
+    assert _read(got) == b"mine" or _read(got).startswith(b"%PDF-")
+    assert not [n for n in _names(os.path.dirname(rel)) if n.startswith(".onenas")]
+
+
+def test_a_new_scan_isnt_replaced_by_the_searchable_copy_of_the_one_before(cl, monkeypatch):
+    """The original of a scan goes to _originals, which can take minutes when that's another drive, and then its searchable
+    copy takes its place. A scanner that names every scan the same has put the next one there by then."""
+    from onenas import intake
+    _write("In/scan.pdf", _pdf("a page"))
+    monkeypatch.setattr(intake, "pdf_needs_ocr", lambda full: True)
+    monkeypatch.setattr(intake, "_ocrmypdf", lambda src, dst, image=False: _write(os.path.relpath(dst, _root()), b"%PDF-1.7 with text"))
+    keep = intake._keep_original
+
+    def slow(rel):
+        kept = keep(rel)
+        _write(rel, b"%PDF-1.7 the next scan")
+        return kept
+    monkeypatch.setattr(intake, "_keep_original", slow)
+    assert intake.make_searchable("In/scan.pdf") == ("In/scan (2).pdf", "_originals/In/scan.pdf")
+    assert _read("In/scan.pdf") == b"%PDF-1.7 the next scan" and _read("In/scan (2).pdf") == b"%PDF-1.7 with text"
+
+
+def test_a_copy_in_a_newer_format_doesnt_go_over_a_file_that_has_just_come(cl, monkeypatch, tmp_path_factory):
+    """The Document editor's "save a copy as .docx": the name was looked for, and then written to whatever was there."""
+    from types import SimpleNamespace
+    monkeypatch.setenv("STATE_DIR", str(tmp_path_factory.mktemp("state")))
+    add_addons(("docedit",))
+    from addon_docedit import docedit
+    old = _file("In/letter.doc", b"old")
+    monkeypatch.setattr(docedit.requests, "post", lambda *a, **k: SimpleNamespace(json=lambda: {"fileUrl": "http://x/office/out.docx"}))
+    monkeypatch.setattr(docedit, "_fetch_edited", lambda url: b"mine")
+    with monkeypatch.context() as m:
+        _taken_meanwhile(m, "In/letter.docx")
+        r = cl.post(f"/api/docedit/convert/{old}")
+    assert r.status_code == 200 and r.json()["path"] == "In/letter (2).docx"
+    assert _read("In/letter.docx") == b"somebody else's" and _read("In/letter (2).docx") == b"mine"
+    assert cl.get(f"/api/items/{r.json()['id']}").json()["path"] == "In/letter (2).docx" and len(_names("In")) == 3
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_what_comes_out_of_the_trash_doesnt_land_on_a_file_that_has_just_come(cl, monkeypatch, links):
+    """Put back from the Trash just as a file of that name arrives: the new one was replaced by the old one."""
+    doc = _file("In/a.txt", b"mine")
+    assert cl.post("/api/fs/trash", json={"item_ids": [doc]}).json()["trashed"] == 1
+    if not links:
+        monkeypatch.setattr(os, "link", _no(errno.EPERM))
+    with monkeypatch.context() as m:
+        _taken_meanwhile(m, "In/a.txt")
+        r = cl.post("/api/trash/restore", json={"paths": ["_to_delete/In/a.txt"]})
+    # it's told that the name is taken now, and a second try puts it beside the other one
+    assert (r.status_code, r.json()) == (409, {"detail": "There's already something with that name here"})
+    assert _read("In/a.txt") == b"somebody else's" and _read("_to_delete/In/a.txt") == b"mine"
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/In/a.txt"]}).json()["paths"] == ["In/a (2).txt"]
+    assert _read("In/a.txt") == b"somebody else's" and _read("In/a (2).txt") == b"mine"
+
+
+def test_a_link_that_leads_nowhere_keeps_its_name(cl):
+    """A link whose file is away (its drive unplugged) is still somebody's: a file of that name replaced it."""
+    os.symlink(_full("Drive/a.txt"), _full("In/a.txt"))
+    assert cl.post("/api/fs/upload", params={"path": "In", "name": "a.txt"}, content=b"mine").json()["path"] == "In/a (2).txt"
+    r = _anon().post("/api/send", params={"name": "a.txt"}, content=b"from the phone", headers=_phone(cl))
+    assert r.json()["name"] == "a (3).txt"
+    assert os.path.islink(_full("In/a.txt")) and _read("In/a (2).txt") == b"mine" and _read("In/a (3).txt") == b"from the phone"

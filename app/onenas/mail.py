@@ -11,6 +11,8 @@ import logging
 import os
 import re
 import ssl
+import tempfile
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from email import policy
 from email.utils import parseaddr, parsedate_to_datetime
@@ -190,13 +192,16 @@ def save(msg, files):
     who = sender_label(msg.get("From"))
     out = []
     for fname, data in files:
-        dst = intake.organize._unique(os.path.join(folder, f"{day} {who} - {fname}"))
-        tmp = os.path.join(folder, ".onenas-" + os.path.basename(dst) + ".part")
-        with open(tmp, "wb") as f:
-            f.write(data)
-        intake.match_owner(tmp, folder)
-        os.replace(tmp, dst)
-        out.append(intake._rel(dst))
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".onenas-mail-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            intake.match_owner(tmp, folder)
+            out.append(intake._rel(intake.organize.place(tmp, os.path.join(folder, f"{day} {who} - {fname}"))))
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
     return out
 
 

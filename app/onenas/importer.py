@@ -383,7 +383,7 @@ def _spot(full: str, size: int, h: str, when: float | None, half: bool) -> tuple
     base, ext = os.path.splitext(full)
     free, p, n = "", full, 1
     while True:
-        if os.path.exists(p):
+        if os.path.lexists(p):                  # a link whose file is away has the name too
             if os.path.isfile(p) and os.path.getsize(p) == size and extract.file_hash(p, size) == h:
                 return p, True
         else:
@@ -522,6 +522,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         folder = os.path.join(root, plain.rsplit("/", 2)[0] if undated else posixpath.dirname(dest_rel))
                         os.makedirs(folder, exist_ok=True)
                         tmp = os.path.join(folder, ".onenas-import")      # one at a time, so one name does: its own with more to it can be too long
+                        if os.path.lexists(tmp):
+                            os.unlink(tmp)      # not written over: an import cut off at the wrong moment left it as a second name of its last file
                         with e.open() as fi, open(tmp, "wb") as fo:
                             shutil.copyfileobj(fi, fo, 1 << 20)
                         size = os.path.getsize(tmp)
@@ -549,7 +551,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             st["duplicates"] += 1
                         else:
                             os.makedirs(os.path.dirname(dest), exist_ok=True)
-                            os.replace(tmp, dest)
+                            dest = organize.place(tmp, dest)        # never over a file that took the name a moment ago
                             have.add(h)
                             if when and media:
                                 os.utime(dest, (when, when))

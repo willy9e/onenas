@@ -337,13 +337,15 @@ def test_a_file_sent_into_a_folder_that_takes_only_short_names_arrives(cl, monke
     """An encrypted shared folder takes 143 bytes for a name, and fifty Japanese letters are more. All of the file was sent,
     and then it was a server error: nobody had asked the disk before the file was to get its name."""
     a, h = _tc(), {"Authorization": "Bearer " + cl.post("/api/phone", json={"name": "iPhone", "folder": "V1/Phone"}).json()["key"]}
-    real = os.replace
 
-    def replace(src, dst, **kw):
-        if len(os.fsencode(os.path.basename(dst))) > 143:
-            raise OSError(errno.ENAMETOOLONG, "File name too long")
-        return real(src, dst, **kw)
-    monkeypatch.setattr(os, "replace", replace)
+    def short(real):
+        def give(src, dst, **kw):
+            if len(os.fsencode(os.path.basename(dst))) > 143:
+                raise OSError(errno.ENAMETOOLONG, "File name too long")
+            return real(src, dst, **kw)
+        return give
+    for f in ("link", "rename"):                    # how a file that has all come gets its name
+        monkeypatch.setattr(os, f, short(getattr(os, f)))
     monkeypatch.setattr(os, "pathconf", lambda path, name: 143)
     n = iter(range(99))
 

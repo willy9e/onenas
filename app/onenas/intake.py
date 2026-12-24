@@ -146,12 +146,13 @@ def make_searchable(rel):
             target = full
         elif ext in SCAN_IMAGE_EXT:
             _ocrmypdf(_image_to_png(full, tmp), out, image=True)
-            target = organize._unique(os.path.splitext(full)[0] + ".pdf")
+            target = os.path.splitext(full)[0] + ".pdf"
         else:
             return None, None
         match_owner(out, full)
         original = _keep_original(rel)
-        os.replace(out, target)
+        # Copied to another drive, the original took minutes to go, and the next scan can have its name by now
+        target = organize.place(out, target)
     return _rel(target), original
 
 

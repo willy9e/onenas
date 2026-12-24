@@ -4,7 +4,8 @@ import os
 import posixpath
 import shutil
 import tempfile
-from contextlib import contextmanager
+import threading
+from contextlib import contextmanager, suppress
 
 from . import config
 
@@ -13,13 +14,29 @@ class MoveError(Exception):
     pass
 
 
+# To see that nothing has a name and to take it is one step, for one at a time: of two files that came at the same moment
+# both were told that their name is free, and the second was put over the first. Each lock is for some of the folders, not
+# one for all, or a network drive that has stopped answering would hold up whoever puts something anywhere else.
+_taking = [threading.Lock() for _ in range(64)]
+
+
+@contextmanager
+def _free(dst):
+    """For giving something the name `dst`: FileExistsError when something has it by now."""
+    with _taking[hash(os.path.realpath(os.path.dirname(dst))) % len(_taking)]:
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst)
+        yield
+
+
 def _rename(src, dst):
-    """Give a file its new place in one step. OSError when it has to be copied there and then taken away
-    here instead (another drive). MoveError when it couldn't be taken away: OneNAS has no rights to it, or
-    may only read the drive it's on. Copying it all the same would leave a whole copy in the new place with
+    """Give a file its new place in one step, never over another file. OSError when it has to be copied there and
+    then taken away here instead (another drive). MoveError when it couldn't be taken away: OneNAS has no rights to
+    it, or may only read the drive it's on. Copying it all the same would leave a whole copy in the new place with
     each try, and the file where it was."""
     try:
-        os.rename(src, dst)
+        with _free(dst):
+            os.rename(src, dst)
     except PermissionError as e:
         raise MoveError(e.strerror or str(e)) from e
     except OSError as e:
@@ -142,15 +159,44 @@ NEW_ENDING = "ext = %s, status = CASE WHEN ext IS DISTINCT FROM %s THEN 'new' EL
 
 
 def _unique(dst_full, folder=False):
-    """This path, or with (2), (3)… when it's taken. A file gets the number before its ending; a folder has
-    no ending, so `folder` puts it at the end: "v1.2 (2)", not "v1 (2).2"."""
-    if not os.path.exists(dst_full):
+    """This path, or with (2), (3)… when it's taken, be it by a link whose file is away. A file gets the number
+    before its ending; a folder has no ending, so `folder` puts it at the end: "v1.2 (2)", not "v1 (2).2"."""
+    if not os.path.lexists(dst_full):
         return dst_full
     base, ext = (dst_full, "") if folder else os.path.splitext(dst_full)
     n = 2
-    while os.path.exists(f"{base} ({n}){ext}"):
+    while os.path.lexists(f"{base} ({n}){ext}"):
         n += 1
     return f"{base} ({n}){ext}"
+
+
+def _give(part, dst):
+    """Give what OneNAS has just written its own name, never one that something else has: FileExistsError."""
+    with _free(dst):
+        try:
+            os.link(part, dst, follow_symlinks=False)       # the disk's own word for it: another program may have taken it
+        except OSError as e:
+            # anything but "that name is taken": a folder, or a drive where a file can't have a second name
+            if isinstance(e, FileExistsError) or os.path.lexists(dst):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst) from None
+            os.rename(part, dst)
+
+
+def place(tmp, want):
+    """A file that has just been written under a hidden name, in the folder it's for, gets the name it's to have, or
+    that name with (2), (3)… when it's taken: never over another file, nor over one that came a moment ago. Where it
+    is now. (What means to replace a file does so with os.replace.)"""
+    while True:
+        dst = _unique(want)
+        try:
+            _give(tmp, dst)
+        except OSError:
+            if os.path.lexists(dst):            # something took that name since _unique looked: the next one, then
+                continue
+            raise
+        with suppress(OSError):
+            os.unlink(tmp)              # the name it was written under, unless that has become the new one
+        return dst
 
 
 def _same_file(a_rel, b_rel):
@@ -174,6 +220,8 @@ def _move(src_rel, dst_rel):
     try:
         _rename(src, dst)
     except OSError:                         # another drive, or a no that _carry gets too, and says
+        if os.path.lexists(dst):            # or something took that name since _unique looked: the next one, then
+            return _move(src_rel, dst_rel)
         _carry(src, dst)
     return os.path.relpath(dst, root)
 
@@ -196,7 +244,8 @@ def _carry(src, dst):
     only after that. If it can't go, the copy goes instead: a move that fails leaves everything as it was,
     and not one copy more with every try."""
     try:
-        os.rename(src, dst)
+        with _free(dst):
+            os.rename(src, dst)
         return
     except OSError as e:
         if e.errno not in COPY_INSTEAD:
@@ -211,13 +260,7 @@ def _carry(src, dst):
     with tempfile.TemporaryDirectory(dir=os.path.dirname(dst), prefix=".onenas-move-", ignore_cleanup_errors=True) as tmp:
         part = os.path.join(tmp, os.path.basename(dst))
         _copy(src, part, was)
-        try:
-            os.link(part, dst, follow_symlinks=False)       # its own name too, and never over something that took it meanwhile
-        except OSError as e:
-            # anything but "that name is taken": a folder, or a drive where a file can't have a second name
-            if isinstance(e, FileExistsError) or os.path.lexists(dst):
-                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst) from None
-            os.rename(part, dst)
+        _give(part, dst)            # never over something that took the name meanwhile
         why = _take_away(src, dst, folder, was)
         if why:
             os.rename(dst, os.path.join(tmp, "back"))

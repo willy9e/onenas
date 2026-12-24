@@ -361,16 +361,19 @@ def build(c, pages: list[Any], seen: dict[str, Any] | None = None) -> tuple[byte
         out.close()
 
 
-def _write(full: str, data: bytes, last: Callable[[], None] | None = None) -> None:
-    """`last` is called when everything is ready, just before the file is put in place: it can still refuse."""
+def _write(full: str, data: bytes, last: Callable[[], None] | None = None) -> str:
+    """A new file, which never goes over another one: a name that's taken gets (2). Where it is. With `last` it's put
+    in place of the file that's there: that is called when everything is ready, just before, and can still refuse."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-upload-")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.chmod(tmp, 0o644)
-        if last:
-            last()
+        if not last:
+            return organize.place(tmp, full)
+        last()
         os.replace(tmp, full)
+        return full
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -413,8 +416,7 @@ def save_new(c, folder: str, name: str, data: bytes) -> str:
     files._guard(c, organize.posixpath.join(rel_dir, "x"))
     if not os.path.isdir(full_dir):
         raise HTTPException(400, "Pick an existing folder")
-    dest = organize._unique(os.path.join(full_dir, files._name(name if name.lower().endswith(".pdf") else name + ".pdf")))
-    _write(dest, data)
+    dest = _write(os.path.join(full_dir, files._name(name if name.lower().endswith(".pdf") else name + ".pdf")), data)
     return os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
 
 
@@ -468,8 +470,7 @@ def split(request: Request, body: dict = Body(...)):
         stem, made = os.path.splitext(it["name"])[0], []
         for i, p in enumerate(parts, 1):
             data, _, _ = build(c, [{"item": it["id"], "page": x} for x in p])
-            dest = organize._unique(os.path.join(full_dir, files._name(f"{stem} - part {i:0{len(str(len(parts)))}d}.pdf")))
-            _write(dest, data)
+            dest = _write(os.path.join(full_dir, files._name(f"{stem} - part {i:0{len(str(len(parts)))}d}.pdf")), data)
             rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
             made.append({"id": scanner.index_one(c, rel), "path": rel})
     activity.log("move", f"Split {it['path']} into {len(made)} files", request)

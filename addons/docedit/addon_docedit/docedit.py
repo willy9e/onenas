@@ -33,7 +33,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from onenas import accounts, activity, addon_services, config, db, extract, versions
+from onenas import accounts, activity, addon_services, config, db, extract, intake, organize, versions
 
 log = logging.getLogger("onenas.docedit")
 router = APIRouter()
@@ -319,16 +319,18 @@ def convert(item_id: int):
     if out.get("error") or not out.get("fileUrl"):
         raise HTTPException(502, f"The editor couldn't convert it (error {out.get('error')})")
     data = _fetch_edited(out["fileUrl"])
-    folder = os.path.dirname(it["path"])
-    base = os.path.splitext(it["name"])[0]
-    name, n = f"{base}.{to}", 1
-    while os.path.exists(os.path.join(config.DATA_ROOT, folder, name)):
-        n += 1
-        name = f"{base} ({n}).{to}"
-    rel = os.path.join(folder, name) if folder else name
-    full = os.path.join(config.DATA_ROOT, rel)
-    with open(full, "wb") as f:
-        f.write(data)
+    folder = os.path.dirname(os.path.join(config.DATA_ROOT, it["path"]))
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".onenas-edit-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        intake.match_owner(tmp, folder)
+        full = organize.place(tmp, os.path.join(folder, f"{os.path.splitext(it['name'])[0]}.{to}"))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    rel = os.path.relpath(full, config.DATA_ROOT)
     from onenas import scanner
     with db.connect() as c:
         new_id = scanner.index_one(c, rel)
