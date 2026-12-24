@@ -2,6 +2,7 @@
 drives it copies onto the NAS (cloud.py)."""
 import json
 import os
+import time
 
 import pytest
 
@@ -248,6 +249,20 @@ def test_a_long_reason_is_cut_to_its_end(nas):
         with open(_state("drives-error"), "w") as f:
             f.write(said)
         assert storage.why_not() == told
+
+
+def test_an_updater_that_stopped_isnt_taken_for_one_thats_there(nas):
+    """Without it a choice of drives waits for ever, and the page has to say so."""
+    def there():
+        return nas.get("/api/storage").json()["updater"]
+    assert there() is False                                             # it never ran
+    # it says it's alive every half minute, but not while it builds or downloads something
+    for ago, runs in ((10, True), (20 * 60, True), (3 * 3600, False), (30 * 86400, False)):
+        said = int(time.time()) - ago
+        with open(_state("updater-alive"), "w") as f:
+            f.write(f"{said}\n")
+        os.utime(_state("updater-alive"), (said, said))
+        assert there() is runs, ago
 
 
 # ---------------------------------------------------------------- cloud drives

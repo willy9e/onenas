@@ -392,6 +392,16 @@ def why_not() -> str | None:
     return (said.rpartition(" applying drives\n")[2] or said)[-2000:] or None
 
 
+def _updater() -> bool:
+    """Whether the updater, which starts OneNAS again with the list, is there. It says it's alive every half minute,
+    but not while it builds or downloads something, which can take a slow NAS half an hour: only a longer silence
+    means that it has stopped."""
+    try:
+        return time.time() - os.path.getmtime(os.path.join(STATE_DIR, "updater-alive")) < 3600
+    except OSError:
+        return False
+
+
 def _digest(drives: list[dict[str, str]]) -> str:
     import hashlib
     return hashlib.sha256(json.dumps(sorted((d["path"], d["name"]) for d in drives)).encode()).hexdigest()[:16]
@@ -436,7 +446,7 @@ def get_storage():
         info["error"] = why_not() if info["pending"] else None
         info["offline"] = offline(c) if not info["pending"] else []
         info["exclude_folders"] = list(config.EXCLUDE_FOLDERS)
-        info["updater"] = os.path.exists(os.path.join(STATE_DIR, "updater-alive"))
+        info["updater"] = _updater()
         return info
 
 
