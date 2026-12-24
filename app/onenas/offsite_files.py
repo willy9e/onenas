@@ -5,7 +5,8 @@ are encrypted too, so the storage company sees neither what's in your files nor 
 There it keeps the current copy (files/current/<folder>) and, for FILES_OFFSITE_DAYS days, each
 night's earlier versions and deleted files (files/versions/<date>/<folder>): a file you changed or
 deleted by mistake, or one ransomware encrypted, can be got back as it was. After each copy a few
-files are read back and compared with the ones here (the restore test).
+files are read back and compared with the ones here (the restore test). The copy of a folder that
+isn't on the NAS right now (renamed, or on a drive that's unplugged) stays there as it is.
 
 "Put back" copies a folder from there into _restored/<date>/ on the NAS; nothing of yours is
 overwritten. By hand, on any computer with rclone, see README.md → Off-site backup.
@@ -34,14 +35,27 @@ CHECK_FILES = 3
 CHECK_MAX = 20 * 1024 * 1024
 
 
+def _empty(path: str) -> bool:
+    try:
+        return not os.listdir(path)
+    except OSError:
+        return True
+
+
 def folders() -> list[str]:
-    """The chosen folders that exist."""
+    """The chosen folders that are there. An added drive that's unplugged leaves its folder behind with nothing in it:
+    that one isn't there either, or its copy would be cleared out as if every file on it had been deleted."""
     root = os.path.realpath(config.DATA_ROOT)
     out = []
     for f in config.FILES_OFFSITE:
         full = os.path.realpath(os.path.join(root, f))
         if full.startswith(root + os.sep) and os.path.isdir(full):
             out.append(os.path.relpath(full, root))
+    if empty := {f for f in out if _empty(os.path.join(root, f))}:
+        from . import storage
+        with db.connect() as c:
+            empty &= set(storage.offline(c))        # any other folder with nothing in it was emptied by somebody
+        return [f for f in out if f not in empty]
     return out
 
 
@@ -124,12 +138,15 @@ def run(conn, force=False) -> bool | None:
         changes.watch(conn)
     if _held(conn) or not _lock.acquire(blocking=False):
         return None
-    fs, alert = folders(), ""
+    fs: list[str] = []
+    done: list[str] = []
+    alert = ""
     try:
-        if not fs:                       # not a copy that went well: nothing of yours went there tonight
-            raise RuntimeError(_none_there())
+        fs = folders()
         t0 = time.time()
         for i, f in enumerate(fs):
+            if f not in folders():       # the ones before it can take hours, and its drive went in the meantime
+                continue
             _status(conn, state="running", message=f"Copying {f} ({i + 1} of {len(fs)})", folders=fs)
             from . import tasks
             with tasks.running("offsite", f):
@@ -137,14 +154,19 @@ def run(conn, force=False) -> bool | None:
                                  "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
                                  "--exclude", "_to_delete/**"], timeout=24 * 3600)
             tasks.done("offsite", 1)
+            done.append(f)
+        if not done:                     # not a copy that went well: nothing of yours went there tonight
+            raise RuntimeError(_none_there())
         gone = prune()
-        check = restore_check(fs)
+        check = restore_check(done)
         db.set_state(conn, "files_offsite_day", today)
-        msg = f"Copied {len(fs)} folder{'s' if len(fs) != 1 else ''} in {max(1, int(time.time() - t0))} s"
+        n, chosen = len(done), len(config.FILES_OFFSITE)
+        what = f"{n} of {chosen} folders" if n < chosen else f"{n} folder{'s' if n != 1 else ''}"
+        msg = f"Copied {what} in {max(1, int(time.time() - t0))} s"
         _status(conn, state="done" if check["ok"] else "failed", message=msg if check["ok"] else
                 f"{msg}, but {len(check['bad'])} file(s) read back differently: {', '.join(check['bad'][:3])}",
-                folders=fs, versions_removed=gone, check=check)
-        activity.log("system", f"Copied {len(fs)} folder(s) off-site", who="")
+                folders=done, versions_removed=gone, check=check)
+        activity.log("system", f"Copied {n} folder(s) off-site", who="")
         if not check["ok"]:
             alert = "Off-site copy of your files didn't read back the same"
     except Exception as e:
@@ -262,8 +284,9 @@ def _shown(conn) -> tuple[dict | None, list[dict]]:
 def get_files():
     with db.connect() as c:
         st, putting = _shown(c)
+    there = folders()
     return {"configured": configured(), "destination_ready": offsite.configured(), "folders": config.FILES_OFFSITE,
-            "missing": [f for f in config.FILES_OFFSITE if f not in folders()], "days": config.FILES_OFFSITE_DAYS,
+            "missing": [f for f in config.FILES_OFFSITE if f not in there], "days": config.FILES_OFFSITE_DAYS,
             "status": st, "putting_back": putting}
 
 

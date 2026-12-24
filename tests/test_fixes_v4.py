@@ -30,7 +30,7 @@ def cl(monkeypatch, tmp_path):
     backups.mkdir()
     (backups / DUMP).write_bytes(b"PGDMP all of it")
     monkeypatch.setattr(offsite, "BACKUP_DIR", str(backups))
-    mine = [f"{NAS}/{d}" for d in ("V4", "_restored")]
+    mine = [f"{NAS}/{d}" for d in ("V4", "V4Disk", "_restored")]
     for d in mine:
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(f"{NAS}/V4/Docs")
@@ -377,6 +377,67 @@ def test_none_of_the_folders_there_is_no_finished_copy(cl, storage, monkeypatch)
     assert (st["state"], st["message"]) == ("failed", why) and not _history(cl, "Copied")
     r = cl.post("/api/offsite/files/run")
     assert r.status_code == 409 and r.json()["detail"] == why and not _history(cl, "Started copying")
+
+
+def test_an_added_drive_that_isnt_there_keeps_its_copy(cl, monkeypatch):
+    """Its folder is, with nothing in it: copying that cleared the drive out of the copy there, as if everything on it had
+    been deleted, and the page said "Copied 2 folders"."""
+    from onenas import config, db, offsite, offsite_files
+    disk, sent, goes_during = f"{NAS}/V4Disk", [], None
+
+    def plugged_in(yes):
+        shutil.rmtree(disk, ignore_errors=True)
+        os.makedirs(f"{disk}/Film" if yes else disk)
+
+    def rclone(args, timeout=0):
+        if args[0] == "sync":
+            sent.append(os.path.relpath(args[1], config.DATA_ROOT))
+            if sent[-1] == goes_during:
+                plugged_in(False)
+        return ""
+
+    def night(*chosen):
+        """What was sent, what came of it, and the page after it."""
+        config.FILES_OFFSITE = list(chosen)
+        sent.clear()
+        with db.connect() as c:
+            went = offsite_files.run(c, force=True)
+        return list(sent), went, cl.get("/api/offsite/files").json()
+    monkeypatch.setattr(offsite, "_rclone", rclone)
+    monkeypatch.setattr(offsite_files, "restore_check", lambda fs: {"ok": True, "checked": 0, "bad": []})
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "V4Disk"}]))
+    plugged_in(True)
+    did, went, page = night("V4/Docs", "V4Disk")
+    assert did == ["V4/Docs", "V4Disk"] and went and page["missing"] == [] and page["status"]["message"].startswith("Copied 2 folders in ")
+    plugged_in(False)
+    did, went, page = night("V4/Docs", "V4Disk")
+    assert did == ["V4/Docs"] and went and page["missing"] == ["V4Disk"] and page["status"]["message"].startswith("Copied 1 of 2 folders in ")
+    # the only one chosen: nothing was copied, and Copy now says so
+    did, went, page = night("V4Disk")
+    assert did == [] and went is False and page["status"]["state"] == "failed" and page["status"]["message"].startswith("None of the folders to copy is on the NAS (V4Disk)")
+    assert cl.post("/api/offsite/files/run").status_code == 409
+    # it goes while the folder before it is being copied, which can take hours
+    plugged_in(True)
+    goes_during = "V4/Docs"
+    did, went, page = night("V4/Docs", "V4Disk")
+    assert did == ["V4/Docs"] and went and page["missing"] == ["V4Disk"] and page["status"]["message"].startswith("Copied 1 of 2 folders in ")
+    # a folder of your own that's empty is one you emptied: what was in it goes with the night's deleted files, as it did
+    os.makedirs(f"{NAS}/V4/Empty")
+    assert night("V4/Empty")[:2] == (["V4/Empty"], True)
+
+
+def test_a_copy_that_cant_look_for_its_folders_isnt_the_last_one(cl, monkeypatch):
+    """It looks after taking the lock, and kept that for good when it went wrong there: no copy started again until a restart."""
+    from onenas import db, offsite_files
+
+    def cant():
+        raise OSError("the database is starting up")
+    with db.connect() as c, monkeypatch.context() as m:
+        m.setattr(offsite_files, "folders", cant)
+        assert offsite_files.run(c, force=True) is False
+    st = _status(cl)
+    assert (st["state"], st["message"]) == ("failed", "the database is starting up") and not offsite_files._lock.locked()
 
 
 # ---------------------------------------------------------------- the nights kept there
