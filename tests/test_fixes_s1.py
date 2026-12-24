@@ -770,6 +770,35 @@ def test_a_folder_is_safe_from_the_first_moment_it_is_in_the_trash(cl, monkeypat
     assert files.empty_old() == 0 and _here("_to_delete/J/in/old.txt")
 
 
+def test_a_folder_put_into_the_trash_by_hand_keeps_its_days_whatever_was_there_before(cl, monkeypatch):
+    """A folder that somebody moves into _to_delete over the network waits out its days from then on, old files and all.
+    One of its files that had been in the Trash by itself once was taken for that one still, by the move of long
+    ago, and deleted for good at the next hour. So was a folder in it that had been there whole."""
+    from onenas import db, files
+    names = ("back.txt", "undone.txt", "emptied.txt", "never.txt")
+    ids = {n: _file(f"N/{n}") for n in names}
+    _file("N/sub/deep.txt")
+    _trash(cl, *(ids[n] for n in names[:3]), folders=["N/sub"])
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/N/back.txt", "_to_delete/N/sub"]}).json()["restored"] == 2
+    with db.connect() as c:
+        went = {r["to_path"]: r["id"] for r in c.execute("SELECT id, to_path FROM moves WHERE to_path LIKE '%%to_delete/%%'")}
+        c.execute("UPDATE moves SET moved_at = now() - interval '2000 days' WHERE id = %s", (went["_to_delete/N/emptied.txt"],))
+    assert cl.post(f"/api/moves/{went['_to_delete/N/undone.txt']}/undo").json() == {"path": "N/undone.txt"}
+    days = _in_the_trash(monkeypatch, {"_to_delete/N/emptied.txt": 2000, "_to_delete/N": 2000})
+    assert files.empty_old() == 1 and not _here("_to_delete/N")           # its days were over
+    _write("N/emptied.txt", b"another one, of three years ago")
+
+    os.rename(os.path.join(_root(), "N"), os.path.join(_root(), "_to_delete/N"))
+    days.clear()
+    days["_to_delete/N/sub"] = 1000                                       # when it was put back
+    assert _listed(cl) == [("N/back.txt", None), ("N/emptied.txt", None), ("N/never.txt", None), ("N/sub", 1), ("N/undone.txt", None)]
+    assert files.empty_old() == 0 and all(_here(f"_to_delete/N/{n}") for n in (*names, "sub/deep.txt"))
+    days["_to_delete/N"] = 29
+    assert files.empty_old() == 0
+    days["_to_delete/N"] = 31                                             # and then all of it goes
+    assert files.empty_old() == 5 and not _here("_to_delete/N")
+
+
 def test_a_name_that_is_not_text_does_not_stop_the_emptying(cl, monkeypatch):
     """A file from an old system can have bytes in its name that aren't UTF-8. The database takes no such name, and
     asking it about one is an error: the rest is emptied all the same."""

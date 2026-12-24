@@ -441,7 +441,8 @@ def _since(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     date of a folder above it that was ever moved into the Trash whole: the files in such a folder keep their
     own old dates, and taken for single files they'd be emptied at the next hour. For something no move put
     there, every folder above it counts: it may be in a folder that somebody moved into _to_delete by hand, or
-    that went in before the database was put back to an older day.
+    that went in before the database was put back to an older day. The same when its move was of something else
+    with that name, long ago: that has been put back since, or this has a later date than that move gave it.
     The moves are read after the list was made: a folder that went in meanwhile has its row by then (to_trash)."""
     above = {}
     for folder in {posixpath.dirname(e["path"]) for e in entries}:
@@ -449,10 +450,12 @@ def _since(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         above[folder] = ["/".join(parts[:n]) for n in range(2, len(parts) + 1)]
     folders = {p for ps in above.values() for p in ps}
     with db.connect() as c:
-        put = organize.moved_to(c, folders | {e["path"] for e in entries})
+        put = organize.moved_to(c, folders)
+        came = organize.came_to(c, {e["path"] for e in entries})
     dates = {p: _when(os.path.join(_root(), p)) for p in folders}
     for e in entries:
-        e["since"] = max([e["at"], *(dates[p] for p in above[posixpath.dirname(e["path"])] if p in put or e["path"] not in put)])
+        own = e["path"] in came and e["at"] < came[e["path"]] + 3600       # an hour: the disk may have a clock of its own
+        e["since"] = max([e["at"], *(dates[p] for p in above[posixpath.dirname(e["path"])] if p in put or not own)])
     return entries
 
 

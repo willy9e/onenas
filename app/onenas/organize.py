@@ -456,11 +456,25 @@ def reopen(conn, suggestion_id):
 QUARANTINE = "_to_delete"
 
 
+def _text(places):
+    """Without the names from the disk that have bytes in them that aren't text: the database can't hold one, or be
+    asked about it."""
+    return [p for p in places if p == p.encode("utf-8", "ignore").decode()]
+
+
 def moved_to(conn, places):
-    """Which of these places something was moved to at some time, whether it's still there or not. A name from the
-    disk with bytes in it that aren't text is none of them: the database can't hold one, or be asked about it."""
-    text = [p for p in places if p == p.encode("utf-8", "ignore").decode()]
-    return {r["to_path"] for r in conn.execute("SELECT to_path FROM moves WHERE to_path = ANY(%s)", (text,))}
+    """Which of these places something was moved to at some time, whether it's still there or not."""
+    return {r["to_path"] for r in conn.execute("SELECT to_path FROM moves WHERE to_path = ANY(%s)", (_text(places),))}
+
+
+def came_to(conn, places):
+    """When something was last moved to each of these places, unless a move has taken it away again since."""
+    places = _text(places)
+    left = {r["from_path"]: r["id"] for r in conn.execute(
+        "SELECT from_path, max(id) AS id FROM moves WHERE from_path = ANY(%s) AND undone_at IS NULL GROUP BY 1", (places,))}
+    last = conn.execute("SELECT DISTINCT ON (to_path) id, to_path, moved_at, undone_at FROM moves WHERE to_path = ANY(%s) ORDER BY to_path, id DESC",
+                        (places,))
+    return {r["to_path"]: r["moved_at"].timestamp() for r in last if not r["undone_at"] and r["id"] > left.get(r["to_path"], 0)}
 
 
 def trash_place(conn, rel):
