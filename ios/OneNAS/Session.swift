@@ -30,6 +30,9 @@ final class Session {
                 RecentSearches.belong(to: account)
                 PhotoBackup.shared.belong(to: account, by: client?.token)
             }
+            // The NAS leaves hidden pictures out of all it lists, so a list on the screen that was
+            // asked for before is missing some now, or shows some it shouldn't
+            if let before = oldValue, let config, (before.sensitiveMode == .hide) != (config.sensitiveMode == .hide) { lookAfresh() }
         }
     }
     private(set) var auth: AuthState?

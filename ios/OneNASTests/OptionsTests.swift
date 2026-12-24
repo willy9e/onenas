@@ -137,6 +137,21 @@ final class OptionsTests: XCTestCase {
         XCTAssertFalse(session.hasUnsentOptions, "The same again is no change")
     }
 
+    func testHidingPicturesAsksAgainForWhatsOnTheScreen() async {
+        let session = await session(), before = session.freshness
+        session.choose("photos.sensitive", "show")
+        XCTAssertEqual(session.freshness, before, "The same pictures are listed, blurred or not")
+        session.choose("photos.sensitive", "hide")
+        XCTAssertEqual(session.freshness, before + 1)
+        await until("it's on the NAS") { !session.hasUnsentOptions }
+        XCTAssertEqual(session.freshness, before + 1, "The NAS agreeing changes nothing")
+        // Changed in a browser meanwhile
+        Told.desk.value.prefs["photos.sensitive"] = .text("blur")
+        await session.refreshConfig()
+        XCTAssertEqual(session.option("photos.sensitive"), "blur")
+        XCTAssertEqual(session.freshness, before + 2)
+    }
+
     func testWhatTheNASSaidBeforeTheChangeDoesntBringTheOldBack() async {
         let session = await session()
         session.choose("photos.group", "day")
