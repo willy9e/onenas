@@ -5,7 +5,7 @@ import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
 import { addonNav } from "./addons";
-import { $, $$, $maybe, api, esc, guard, icon, toast } from "./dom";
+import { $$, $maybe, api, esc, guard, icon, toast } from "./dom";
 import { GROUPS, MERGES, MERGE_TAB, NAV, groupOf, mayOpen, meRole, navAll, parseHash } from "./router";
 import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
 import { S } from "./state";
@@ -108,11 +108,11 @@ export function menuHTML() {
 /** Settings → Pages (with the account selector) */
 export const pagesWrapHTML = (inner: string) => `${whoBar()}${inner}`;
 
+/** The Menu form again, as things are now. A save may end after its page was left: whatever is open then (Pages, with a
+ *  number half typed) has nothing to do with it, and stays as it is. */
 async function redraw() {
-  const box = $maybe("#ws-menu") ?? $maybe("#ws-pages");
-  if ($maybe("#ws-menu")) $("#ws-menu").innerHTML = menuHTML();
-  if ($maybe("#ws-pages")) { const { pagesHTML } = await import("./prefs"); $("#ws-pages").innerHTML = pagesWrapHTML(pagesHTML()); }
-  if (!box) return;
+  const box = $maybe("#ws-menu"); if (!box) return;
+  box.innerHTML = menuHTML();
   wireDrag();
 }
 

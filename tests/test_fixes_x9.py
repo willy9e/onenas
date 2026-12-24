@@ -98,3 +98,15 @@ def test_an_account_kept_to_folders_only_reads_in_the_document_editor(tmp_path, 
     drawer = _part(_src("addons.ts"), "export const addonDrawer = ", ".join(\"\");")
     assert 'role === "owner" || (role !== "limited" && x.roles?.[role]?.length)' in drawer
     assert "${addonDrawer(it, meRole())}" in _src("preview.ts")
+
+
+# ---------------------------------------------------------------- Settings → Menu and Settings → Pages
+def test_a_save_from_the_menu_page_leaves_the_pages_page_alone():
+    """A change on Settings → Menu that is still being saved when Pages is opened drew that page again as well:
+    without its box for locking sensitive photos, and over whatever was being typed there."""
+    form = _src("menu-settings.ts")
+    redraw = _part(form, "async function redraw() {", "\n}")
+    assert "ws-pages" not in redraw and "menuHTML()" in redraw and "wireDrag();" in redraw
+    # everything that draws it again is on the Menu page, so nothing on Pages waits for it
+    assert 'el.dataset.pref && el.closest("#ws-menu")' in form
+    assert "pages: () => pagesWrapHTML(pagesHTML() + lockSensitiveHTML())" in _src("settings.ts")
