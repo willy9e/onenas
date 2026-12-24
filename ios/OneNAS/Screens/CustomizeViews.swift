@@ -64,7 +64,7 @@ private struct PagesToAdd: View {
     var body: some View {
         ForEach(Page.Group.allCases) { group in
             let offered = ((withMenu && group == .main ? [.menu] : []) + group.pages)
-                .filter { !chosen.contains($0) && $0.isOpen(to: session.config?.me) }
+                .filter { !chosen.contains($0) && $0.isOffered(by: session.config) }
             if !offered.isEmpty {
                 Section(group.title) {
                     ForEach(offered) { page in
@@ -97,7 +97,7 @@ struct ShortcutsView: View {
         CardList {
             Section {
                 ForEach(prefs.chosen) { page in
-                    if let why = Self.aside(page, prefs, session.config?.me) {
+                    if let why = Self.aside(page, prefs, session.config) {
                         // Chosen, but not on Home now: it keeps its place for when it can be.
                         LabeledContent { Text(why).font(.footnote) } label: { Label(page.title, systemImage: page.icon) }
                             .foregroundStyle(Theme.muted)
@@ -132,12 +132,18 @@ struct ShortcutsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// Why a chosen shortcut isn't on Home: it's a tab, it has a card there, or this account doesn't get it.
-    static func aside(_ page: Page, _ prefs: Prefs, _ me: Me?) -> String? {
-        if !page.isOpen(to: me) { return "Not for this account" }
+    /// Why a chosen shortcut isn't on Home: it's a tab, it has a card there, or it isn't offered here.
+    static func aside(_ page: Page, _ prefs: Prefs, _ config: ServerConfig?) -> String? {
+        if let why = missing(page, config) { return why }
         if prefs.isTab(page) { return "In the tab bar" }
         if page == .review && prefs.shown.contains(.review) || page == .due && prefs.shown.contains(.due) { return "Has a card" }
         return nil
+    }
+
+    /// Why this NAS or this account doesn't have a page that was chosen. Nil when it does.
+    nonisolated static func missing(_ page: Page, _ config: ServerConfig?) -> String? {
+        if !page.isOpen(to: config?.me) { return "Not for this account" }
+        return page.isThere(on: config) ? nil : page == .ask ? "Needs the AI add-on" : "Not in this NAS's menu"
     }
 }
 
@@ -150,18 +156,18 @@ struct TabsView: View {
 
     var body: some View {
         @Bindable var prefs = Prefs.shared
-        let me = session.config?.me
+        let config = session.config
         CardList {
             Section {
                 Label("Home", systemImage: "house").foregroundStyle(Theme.muted)
                 ForEach(prefs.tabs) { page in
-                    if page.isOpen(to: me) {
+                    if let why = ShortcutsView.missing(page, config) {
+                        // Chosen, but it isn't offered here: it holds a place and shows nothing.
+                        LabeledContent { Text(why).font(.footnote) } label: { Label(page.title, systemImage: page.icon) }
+                            .foregroundStyle(Theme.muted)
+                    } else {
                         Label(page.title, systemImage: page.icon)
                             .accessibilityIdentifier("tab-\(page.rawValue)")
-                    } else {
-                        // Chosen, but this account doesn't get it: it holds a place and shows nothing.
-                        LabeledContent { Text("Not for this account").font(.footnote) } label: { Label(page.title, systemImage: page.icon) }
-                            .foregroundStyle(Theme.muted)
                     }
                 }
                 .onMove { from, to in prefs.tabs.move(fromOffsets: from, toOffset: to) }
@@ -177,10 +183,10 @@ struct TabsView: View {
             Section {
                 Picker("Open on", selection: Binding(get: {
                     let on = prefs.opensOn
-                    return Page(rawValue: on)?.isOpen(to: me) == false ? "home" : on
+                    return Page(rawValue: on)?.isOffered(by: config) == false ? "home" : on
                 }, set: { prefs.start = $0 })) {
                     Text("Home").tag("home")
-                    ForEach(prefs.tabs.filter { $0.isOpen(to: me) }) { Text($0.title).tag($0.rawValue) }
+                    ForEach(prefs.tabs.filter { $0.isOffered(by: config) }) { Text($0.title).tag($0.rawValue) }
                     Text("Search").tag("search")
                 }
             }

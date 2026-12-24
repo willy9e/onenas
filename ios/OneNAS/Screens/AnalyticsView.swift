@@ -337,9 +337,7 @@ struct AnalyticsView: View {
         if !ideas.isEmpty {
             TitledCard(title: "Where you could free space") {
                 Insight.Note("Nothing is deleted from here; this just points the way.")
-                // The clean-up plan and Duplicates are pages of their own in the web app. Until this
-                // app's own are wired in here, these two open OneNAS in a browser.
-                Insight.InBrowser(title: "Make a clean-up plan", page: "cleanup")
+                Insight.PageLink(title: "Make a clean-up plan", to: .web(route: "cleanup", title: "Free up space"))
                     .accessibilityIdentifier("analyticsCleanupPlan")
                 Upkeep.Lines(leading: true) {
                     ForEach(ideas) { idea in
@@ -364,7 +362,7 @@ struct AnalyticsView: View {
                     if leads { Text("Show them").font(.footnote.weight(.medium)).foregroundStyle(Theme.shared.accent) }
                 }
                 .accessibilityElement(children: .combine)
-                if let page = idea.page { Insight.InBrowser(title: page.title, page: page.name) }
+                if let page = idea.page { Insight.PageLink(title: page.title, to: .web(route: page.name, title: "Duplicates")) }
             }
             Spacer(minLength: 8)
             Text(Words.size(idea.bytes) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.ink)

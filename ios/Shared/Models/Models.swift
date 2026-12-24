@@ -48,6 +48,19 @@ struct ServerConfig: Codable, Sendable {
     var pictures: Bool?
     /// How the owner has photos and videos shown: "separate" (a tab each) or "together" (one tab with both).
     var mediaTabs: String?
+    /// The owner can take these two out of the menu (Settings, Rules).
+    var musicMenu: Bool?
+    var libraryMenu: Bool?
+    /// The add-ons that are on. A NAS from before there were add-ons names none.
+    var addons: [AddonOn]?
+
+    struct AddonOn: Codable, Sendable, Hashable {
+        var id: String
+        var name: String?
+    }
+
+    /// Whether an add-on is on. A NAS from before there were add-ons had what's in them built in.
+    func has(addon id: String) -> Bool { addons?.contains { $0.id == id } ?? true }
 }
 
 struct Item: Codable, Sendable, Identifiable, Hashable {

@@ -310,7 +310,7 @@ struct StoragePoolsView: View {
                 .padding(.top, 6)
             }
             // Another choice restarts OneNAS, so it stays with the web app's page and its warnings
-            Insight.InBrowser(title: "Choose which volumes are indexed", page: "settings/drives")
+            Insight.PageLink(title: "Choose which volumes are indexed", to: .web(route: "settings/drives", title: "Drives and volumes"))
         }
     }
 

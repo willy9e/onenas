@@ -54,7 +54,7 @@ struct MainView: View {
     @State private var home = Router()
 
     /// The chosen sections, less any this account doesn't get.
-    private var tabs: [Page] { prefs.tabs.filter { $0.isOpen(to: session.config?.me) } }
+    private var tabs: [Page] { prefs.tabs.filter { $0.isOffered(by: session.config) } }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -121,6 +121,10 @@ enum Route: Hashable {
     case page(Page)
     /// What's waiting in Review for one folder ("" is the top folder).
     case reviewGroup(String)
+    /// Ask, kept to one folder or with a question to ask at once.
+    case ask(folder: String? = nil, question: String? = nil)
+    /// A page of the web app's own, by what follows "#/" in its address: "settings/cloud".
+    case web(route: String, title: String)
 }
 
 extension View {
@@ -147,6 +151,8 @@ extension View {
                 case .offline: OfflineView()
                 case .page(let page): PageView(page: page)
                 case .reviewGroup(let folder): ReviewScreen(group: folder)
+                case .ask(let folder, let question): AskView(folder: folder, question: question)
+                case .web(let route, let title): WebPageView(route: route, title: title)
                 }
             }
             .background(Theme.bg.ignoresSafeArea())

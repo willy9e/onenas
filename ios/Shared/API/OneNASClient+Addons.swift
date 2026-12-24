@@ -93,6 +93,34 @@ enum WebPages {
         return Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
     }()
 
+    /// The pages the add-ons that are on put in the menu, for those this app has a list for.
+    static func entries(on config: ServerConfig?) -> [Entry] {
+        (config?.addons ?? []).flatMap { known[$0.id]?.entries ?? [] }
+    }
+
+    /// The nearest of the iPhone's own symbols to one of the web app's icons, by the name that has.
+    static func symbol(_ icon: String?) -> String? {
+        switch icon {
+        case "ask": "sparkles"
+        case "shield": "checkmark.shield"
+        case "briefcase": "briefcase"
+        case "people", "users": "person.2"
+        case "house", "home": "house"
+        case "chef": "fork.knife"
+        case "link": "link"
+        case "bank": "building.columns"
+        case "repeat": "arrow.triangle.2.circlepath"
+        case "taxes", "file": "doc.text"
+        case "plane": "airplane"
+        case "car": "car"
+        case "pen": "square.and.pencil"
+        case "box": "shippingbox"
+        case "bell": "bell"
+        case "phone": "phone"
+        default: nil
+        }
+    }
+
     /// The menu entries written in an add-on's own code, for one newer than this app's list. The
     /// code hands them over as `nav:[["properties","Properties","house"],…]` and
     /// `roles:{viewer:["properties"],…}`. It's only ever read as words, never run; written any

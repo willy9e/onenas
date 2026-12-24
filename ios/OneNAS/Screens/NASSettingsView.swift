@@ -73,13 +73,15 @@ struct SettingBlock: Identifiable {
     }
 }
 
-/// Something in the web app's Settings that this app leaves to a browser.
+/// Something in the web app's Settings that this app has no page of its own for: the web app's opens.
 struct WebOnly: Identifiable {
     var title: String
     var icon: String
     var detail: String
     /// Its page in the web app: "settings/cloud".
     var page: String
+    /// The page's name over it, when the row says more than fits there.
+    var heading: String?
     var id: String { page + title }
 }
 
@@ -123,7 +125,7 @@ struct SettingGroup: Identifiable {
         SettingGroup(id: "connections", title: "Connections", icon: "point.3.connected.trianglepath.dotted",
                      note: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
                      parts: [.immich, .inbox, .alerts, .connect],
-                     web: [WebOnly(title: "Cloud drives", icon: "icloud", detail: "Copy cloud drives onto the NAS. Set up in a browser.", page: "settings/cloud")]),
+                     web: [WebOnly(title: "Cloud drives", icon: "icloud", detail: "Copy cloud drives onto the NAS.", page: "settings/cloud")]),
         SettingGroup(id: "rules", title: "Rules", icon: "checklist",
                      note: "How sure the AI must be, which folders to leave alone, and your filing rules.",
                      parts: [.organize, .music, .library],
@@ -168,7 +170,7 @@ extension SettingPart {
             ]),
         ],
         web: [WebOnly(title: "Search by meaning, photo search and tags", icon: "sparkle.magnifyingglass",
-                      detail: "Each downloads a small model to the NAS first, so they're turned on in a browser.", page: "settings/ai")])
+                      detail: "Each downloads a small model to the NAS first.", page: "settings/ai", heading: "Smart features")])
 
     /// The AI add-on's own page on the web ("AI", in its menu), which Smart features points to there.
     static let ai = SettingPart(id: "aiaddon", title: "AI", icon: "sparkles",
@@ -187,7 +189,7 @@ extension SettingPart {
             ]),
         ],
         web: [WebOnly(title: "Run it on this NAS", icon: "server.rack",
-                      detail: "OneNAS downloads a small model and sets it up, on the AI page in a browser. The AI add-on itself is added in Add-ons.", page: "ai")])
+                      detail: "OneNAS downloads a small model and sets it up. The AI add-on itself is added in Add-ons.", page: "ai", heading: "AI")])
 
     // ---------------------------------------------------------------- Drives & folders
 
@@ -199,7 +201,7 @@ extension SettingPart {
         ],
         pages: [(.status, "How the NAS's drives are doing, and a check of them now."),
                 (.pools, "The RAID arrays, the volumes on them and the drives in each.")],
-        web: [WebOnly(title: "Drives and volumes", icon: "externaldrive", detail: "Which volumes OneNAS indexes. Chosen in a browser.", page: "settings/drives")])
+        web: [WebOnly(title: "Drives and volumes", icon: "externaldrive", detail: "Which volumes OneNAS indexes.", page: "settings/drives")])
 
     // ---------------------------------------------------------------- Connections
 
@@ -361,7 +363,7 @@ extension SettingPart {
                 SettingField("smtp_from", "Send as (optional)", .text("same as the user name")),
             ]),
         ],
-        web: [WebOnly(title: "Recovery email address", icon: "at", detail: "Where the codes go. It's confirmed with a code sent to it, in a browser.", page: "settings/reset")])
+        web: [WebOnly(title: "Recovery email address", icon: "at", detail: "Where the codes go. It's confirmed with a code sent to it.", page: "settings/reset")])
 
     static let homes = SettingPart(id: "homes", title: "Home folders", icon: "house",
         note: "Each account has its own folder in the folder below (for example Users/Ann). Other accounts can't see what's in it anywhere in OneNAS; you, the owner, can see everything. Everything outside it is shared as each account's access allows.", blocks: [
@@ -421,7 +423,7 @@ extension SettingPart {
                 SettingField("offsite_keep", "Copies to keep there", .number(1...365), when: offsiteOn),
             ]),
         ],
-        web: [WebOnly(title: "Test it, or send the newest backup now", icon: "paperplane", detail: "And how last night's copy went. In a browser.", page: "settings/offsite")])
+        web: [WebOnly(title: "Test it, or send the newest backup now", icon: "paperplane", detail: "And how last night's copy went.", page: "settings/offsite", heading: "Off-site backup")])
 
     static let offfiles = SettingPart(id: "offfiles", title: "Your files off-site", icon: "arrow.up.doc",
         note: "Send the folders you choose there too, every night, encrypted with the same passphrase. File and folder names are encrypted as well. Changed and deleted files are kept as they were for the days you set, so one you changed by mistake, or ransomware got to, can be put back.",
@@ -435,7 +437,7 @@ extension SettingPart {
                 SettingField("files_offsite_days", "Keep earlier versions and deleted files for (days)", .number(0...3650), when: offsiteOn),
             ]),
         ],
-        web: [WebOnly(title: "Copy now, or put a folder back", icon: "arrow.uturn.backward", detail: "Bring a folder back as it was on an earlier night. In a browser.", page: "settings/offfiles")])
+        web: [WebOnly(title: "Copy now, or put a folder back", icon: "arrow.uturn.backward", detail: "Bring a folder back as it was on an earlier night.", page: "settings/offfiles", heading: "Off-site files")])
 
     static let safety = SettingPart(id: "safety", title: "Bit-rot check and versions", icon: "shield.lefthalf.filled",
         note: "Catch files that get damaged, and keep earlier versions of documents to put back.", blocks: [
@@ -463,7 +465,7 @@ enum SettingPlace {
     case security, password, accounts, links, uploads, phones, addons
     /// A page of its own in this app's menu.
     case page(Page)
-    /// Only in a browser.
+    /// The web app's own page.
     case web(WebOnly)
 }
 
@@ -500,7 +502,7 @@ struct SettingHit: Identifiable {
     static let all: [SettingHit] = {
         var out: [SettingHit] = []
 
-        // A part, then its headings, its settings, and what it leaves to a browser.
+        // A part, then its headings, its settings, and what it leaves to the web app's page.
         func add(_ part: SettingPart, in group: String) {
             let path = group == part.title ? group : "\(group) › \(part.title)"
             let base = "\(group) \(part.title)"
@@ -650,7 +652,7 @@ struct NASSettingsView: View {
             Section {
                 ForEach(hits) { hit in
                     if case .web(let web) = hit.place {
-                        InBrowserRow(title: hit.label, icon: hit.icon, detail: "\(hit.path). \(web.detail)", page: web.page)
+                        WebPageRow(title: hit.label, icon: hit.icon, detail: "\(hit.path). \(web.detail)", page: web.page, heading: web.heading)
                     } else {
                         NavigationLink { page(hit) } label: { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path) }
                     }
@@ -722,7 +724,7 @@ struct SettingGroupView: View {
                     NavigationLink { SettingsForm(part: part) } label: { SettingsLabel(title: part.title, icon: part.icon, detail: part.brief ?? part.note) }
                 }
                 ForEach(group.pages, id: \.0) { SettingsPageRow(page: $0.0, detail: $0.1) }
-                ForEach(group.web) { InBrowserRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page) }
+                ForEach(group.web) { WebPageRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page, heading: $0.heading) }
             }
         }
         .navigationTitle(group.title)
@@ -831,7 +833,7 @@ struct SettingsForm: View {
                 if !part.pages.isEmpty || !part.web.isEmpty {
                     Section {
                         ForEach(part.pages, id: \.0) { SettingsPageRow(page: $0.0, detail: $0.1) }
-                        ForEach(part.web) { InBrowserRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page) }
+                        ForEach(part.web) { WebPageRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page, heading: $0.heading) }
                     }
                 }
             }

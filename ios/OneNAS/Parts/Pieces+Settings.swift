@@ -220,8 +220,24 @@ enum AccountWords {
     }
 }
 
-/// Something the web app's Settings has in this place that this app doesn't do yet. It keeps its
-/// place and its name, so it's found where it's looked for, and opens OneNAS in a browser there.
+/// Something the web app's Settings has in this place that this app has no page of its own for: the
+/// web app's page opens inside this one, signed in already.
+struct WebPageRow: View {
+    var title: String
+    var icon: String
+    var detail: String
+    /// The page in the web app: "settings/cloud".
+    var page: String
+    /// The page's name over it, when the row says more than fits there.
+    var heading: String?
+
+    var body: some View {
+        NavigationLink(value: Route.web(route: page, title: heading ?? title)) { SettingsLabel(title: title, icon: icon, detail: detail) }
+    }
+}
+
+/// What only a browser can do: a passkey can't be made by a page inside an app. It keeps its place
+/// and its name, so it's found where it's looked for, and opens OneNAS in a browser there.
 struct InBrowserRow: View {
     @Environment(Session.self) private var session
     var title: String

@@ -692,30 +692,21 @@ extension Insight {
 // MARK: - Out to the web app
 
 extension Insight {
-    /// The way to something the web app has in this place and this app doesn't: its name in the
-    /// accent with the arrow that leaves the app, opening OneNAS in a browser on that page, as
-    /// Settings' own such rows do.
-    struct InBrowser: View {
-        @Environment(Session.self) private var session
+    /// The way to another page from the middle of a card: its name in the accent.
+    struct PageLink: View {
         var title: String
-        /// The page in the web app: "cleanup".
-        var page: String
+        var to: Route
 
         var body: some View {
-            if let url = InBrowserRow.url(base: session.address, page: page) {
-                Link(destination: url) {
-                    HStack(spacing: 4) {
-                        Text(title)
-                        Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold)).accessibilityHidden(true)
-                    }
+            NavigationLink(value: to) {
+                Text(title)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(Theme.shared.accent)
                     .padding(.vertical, 12)
                     .contentShape(Rectangle())
-                }
-                .padding(.vertical, -12)
-                .accessibilityHint("Opens OneNAS in a browser")
             }
+            .buttonStyle(.borderless)
+            .padding(.vertical, -12)
         }
     }
 }

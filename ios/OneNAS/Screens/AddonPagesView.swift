@@ -96,7 +96,7 @@ private struct AddonPagesCard: View {
                     CardDivider(inset: 14)
                     link(to: entry) {
                         HStack(spacing: 12) {
-                            Image(systemName: Self.symbol(entry.icon)).font(.body).foregroundStyle(Theme.shared.accent)
+                            Image(systemName: WebPages.symbol(entry.icon) ?? Page.addons.icon).font(.body).foregroundStyle(Theme.shared.accent)
                                 .frame(width: 40).accessibilityHidden(true)
                             Text(entry.title).font(.body).foregroundStyle(Theme.ink)
                         }
@@ -116,7 +116,7 @@ private struct AddonPagesCard: View {
 
     private var head: some View {
         HStack(alignment: .top, spacing: 12) {
-            IconTile(icon: Self.symbol(addon.entries.first?.icon ?? (addon.id == "docedit" ? "pen" : "box")))
+            IconTile(icon: WebPages.symbol(addon.entries.first?.icon ?? (addon.id == "docedit" ? "pen" : nil)) ?? Page.addons.icon)
             VStack(alignment: .leading, spacing: 3) {
                 Text(addon.name).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
                 if !addon.summary.isEmpty {
@@ -131,28 +131,8 @@ private struct AddonPagesCard: View {
     }
 
     private func link(to entry: WebPages.Entry, @ViewBuilder label: () -> some View) -> some View {
-        NavigationLink { WebPageView(route: entry.route, title: entry.title) } label: { label() }
+        NavigationLink(value: Route.web(route: entry.route, title: entry.title)) { label() }
             .buttonStyle(.plain)
             .accessibilityIdentifier("addonPages-\(entry.route)")
-    }
-
-    /// The nearest of the iPhone's own symbols to the web app's icons, by the names those have.
-    private static func symbol(_ icon: String) -> String {
-        switch icon {
-        case "ask": "sparkles"
-        case "shield": "checkmark.shield"
-        case "briefcase": "briefcase"
-        case "people": "person.2"
-        case "house": "house"
-        case "chef": "fork.knife"
-        case "link": "link"
-        case "bank": "building.columns"
-        case "repeat": "arrow.triangle.2.circlepath"
-        case "taxes": "doc.text"
-        case "plane": "airplane"
-        case "car": "car"
-        case "pen": "square.and.pencil"
-        default: "puzzlepiece.extension"
-        }
     }
 }

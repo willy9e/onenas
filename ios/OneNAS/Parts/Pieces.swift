@@ -111,8 +111,9 @@ struct Meter: View {
         GeometryReader { box in
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.line)
+                // The least there is still shows; none at all doesn't
                 Capsule().fill(warns && share > 0.9 ? Theme.warn : Theme.shared.accent)
-                    .frame(width: max(6, box.size.width * min(1, max(0, share))))
+                    .frame(width: share > 0 ? max(6, box.size.width * min(1, share)) : 0)
             }
         }
         .frame(height: 6)

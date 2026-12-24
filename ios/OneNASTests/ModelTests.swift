@@ -311,8 +311,7 @@ final class ModelTests: XCTestCase {
         again.hidden = [.due]
         again.chosen = [.status, .music, .review, .due, .trash]
         XCTAssertEqual(again.shortcuts, [.status, .review, .due, .trash])            // Music is a tab
-        let me = Me(name: "Sam", role: "owner", owner: true, home: nil, folders: [])
-        XCTAssertEqual(again.chosen.map { ShortcutsView.aside($0, again, me) }, [nil, "In the tab bar", "Has a card", nil, nil])
+        XCTAssertEqual(again.chosen.map { ShortcutsView.aside($0, again, nil) }, [nil, "In the tab bar", "Has a card", nil, nil])
         XCTAssertEqual(Prefs(defaults: store).chosen, [.status, .music, .review, .due, .trash])
         store.set(["gone", "settings", "trash", "trash"], forKey: "phone.shortcuts")
         XCTAssertEqual(Prefs(defaults: store).chosen, [.trash])
@@ -349,8 +348,8 @@ final class ModelTests: XCTestCase {
 
         XCTAssertEqual(pages(nil), Set(Page.allCases))              // before the NAS has said who this is
         XCTAssertEqual(pages(owner), Set(Page.allCases))
-        XCTAssertEqual(pages(editor), [.files, .photos, .library, .music, .review, .due, .albums, .offline, .moves, .trash, .settings, .menu])
-        XCTAssertEqual(pages(viewer), [.files, .photos, .library, .music, .due, .albums, .offline, .settings, .menu])
+        XCTAssertEqual(pages(editor), [.ask, .files, .photos, .library, .music, .review, .due, .albums, .offline, .moves, .trash, .settings, .menu])
+        XCTAssertEqual(pages(viewer), [.ask, .files, .photos, .library, .music, .due, .albums, .offline, .settings, .menu])
         XCTAssertEqual(pages(limited), [.files, .library, .albums, .offline, .settings, .menu])   // an editor, but kept to a folder
 
         // The menu has every page once: all but itself and Settings are in one of the web's groups

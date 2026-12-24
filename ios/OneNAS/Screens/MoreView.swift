@@ -4,7 +4,7 @@ import SwiftUI
 /// Any but Settings can be a tab or a shortcut on Home (Settings chooses which); the Menu has the rest.
 enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
     case files, photos, library, music, review, due, albums, offline, trash, tasks, status, activity, settings
-    case menu, rules, automations, moves, analytics, pools, apps, importing
+    case menu, rules, automations, moves, analytics, pools, apps, importing, ask, addons
 
     var id: String { rawValue }
 
@@ -25,10 +25,10 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
 
         var pages: [Page] {
             switch self {
-            case .main: [.files]
+            case .main: [.ask, .files]
             case .library: [.photos, .albums, .offline, .music, .library]
             case .organize: [.due, .review, .rules, .automations, .moves, .trash]
-            case .system: [.analytics, .status, .pools, .tasks, .apps, .activity, .importing]
+            case .system: [.analytics, .status, .pools, .tasks, .apps, .activity, .importing, .addons]
             }
         }
     }
@@ -43,11 +43,26 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         guard let me, !me.owner else { return true }
         switch self {
         case .files, .library, .albums, .offline, .settings, .menu: return true
-        case .photos, .music, .due: return !me.isLimited
+        case .photos, .music, .due, .ask: return !me.isLimited
         case .review, .moves, .trash: return me.canEdit
-        case .tasks, .status, .activity, .rules, .automations, .analytics, .pools, .apps, .importing: return false
+        case .tasks, .status, .activity, .rules, .automations, .analytics, .pools, .apps, .importing, .addons: return false
         }
     }
+
+    /// Whether this NAS has the page: Ask comes with the AI add-on, and the owner can take Music and
+    /// the Library out of the menu.
+    func isThere(on config: ServerConfig?) -> Bool {
+        guard let config else { return true }
+        switch self {
+        case .ask: return config.has(addon: "ai")
+        case .music: return config.musicMenu != false
+        case .library: return config.libraryMenu != false
+        default: return true
+        }
+    }
+
+    /// Whether to offer it: the NAS has it, and this account gets it.
+    func isOffered(by config: ServerConfig?) -> Bool { isThere(on: config) && isOpen(to: config?.me) }
 
     var title: String {
         switch self {
@@ -72,6 +87,8 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .pools: "Storage pools"
         case .apps: "Apps"
         case .importing: "Import"
+        case .ask: "Ask"
+        case .addons: "Add-ons"
         }
     }
 
@@ -98,6 +115,8 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .pools: "externaldrive.connected.to.line.below"
         case .apps: "shippingbox"
         case .importing: "square.and.arrow.down.on.square"
+        case .ask: "questionmark.bubble"
+        case .addons: "puzzlepiece.extension"
         }
     }
 
@@ -136,6 +155,8 @@ struct PageView: View {
         case .pools: StoragePoolsView()
         case .apps: NasAppsView()
         case .importing: ImportView()
+        case .ask: AskView()
+        case .addons: AddonPagesView()
         }
     }
 }

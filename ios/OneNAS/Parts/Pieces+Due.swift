@@ -93,22 +93,18 @@ enum DuePieces {
     enum Opens {
         /// The file the date was read in.
         case file(Item)
-        /// Wherever the app was told to take an entry that isn't a file.
-        case inApp
-        /// The entry's page of the web app, in a browser.
-        case browser(URL)
+        /// The entry's own page of the web app.
+        case page(Route)
         case nowhere
     }
 
-    /// A file opens here. An add-on's entry opens at its link, as on the web: in the app when the
-    /// app has somewhere to show it (`inApp`), otherwise in the web app, in a browser. Its link is
-    /// only ever a page of this NAS: whatever it says goes after the NAS's own address.
-    static func opens(_ entry: DueEntry, inApp: Bool, base: String) -> Opens {
+    /// A file opens itself. An add-on's entry opens at its link, as on the web: only ever a page of
+    /// this NAS, since whatever it says goes after the NAS's own address. The web app shows an
+    /// add-on's pages to the owner alone, so for anyone else such a row leads nowhere.
+    static func opens(_ entry: DueEntry, owner: Bool) -> Opens {
         if let file = entry.file { return .file(file) }
-        guard let route = entry.route else { return .nowhere }
-        if inApp { return .inApp }
-        if let url = InBrowserRow.url(base: base, page: route) { return .browser(url) }
-        return .nowhere
+        guard let route = entry.route, owner || WebPages.othersGetIn else { return .nowhere }
+        return .page(.web(route: route, title: entry.heading))
     }
 
     // ---------------------------------------------------------------- the calendar
@@ -209,22 +205,15 @@ extension DuePieces {
     struct Way<Content: View>: View {
         @Environment(Session.self) private var session
         var entry: DueEntry
-        /// What a tap on an entry that isn't a file does. Without it, the entry's page of the web
-        /// app opens in a browser.
-        var open: ((DueEntry) -> Void)?
         @ViewBuilder var content: (Opens) -> Content
 
         var body: some View {
-            let opens = DuePieces.opens(entry, inApp: open != nil, base: session.address)
+            let opens = DuePieces.opens(entry, owner: session.config?.me.owner ?? true)
             switch opens {
             case .file(let item):
                 NavigationLink(value: Route.item(item)) { content(opens) }.buttonStyle(.plain)
-            case .inApp:
-                Button { open?(entry) } label: { content(opens) }.buttonStyle(.plain)
-            case .browser(let url):
-                Link(destination: url) { content(opens) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens OneNAS in a browser")
+            case .page(let route):
+                NavigationLink(value: route) { content(opens) }.buttonStyle(.plain)
             case .nowhere:
                 content(opens)
             }
@@ -273,14 +262,8 @@ extension DuePieces {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 switch opens {
-                case .file, .inApp:
+                case .file, .page:
                     Chevron()
-                case .browser:
-                    // Out of the app, as the rows of Settings that open the web app say it
-                    Image(systemName: "arrow.up.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.muted.opacity(0.7))
-                        .accessibilityHidden(true)
                 case .nowhere:
                     EmptyView()
                 }

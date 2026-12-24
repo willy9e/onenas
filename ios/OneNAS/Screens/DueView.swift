@@ -18,15 +18,8 @@ struct DueView: View {
     @State private var resetting = false
     /// On the way to the calendar's private link, among the NAS's settings.
     @State private var subscribing = false
-    /// What a tap on an entry that isn't a file does (an add-on's warranty or lease). It's handed
-    /// the entry, whose `route` is its page of the web app. Without it that page opens in a browser.
-    var onEntry: ((DueEntry) -> Void)?
 
     static let ranges = [30, 60, 120, 365]
-
-    init(onEntry: ((DueEntry) -> Void)? = nil) {
-        self.onEntry = onEntry
-    }
 
     /// How far off a date is.
     enum Stretch: Int, CaseIterable, Identifiable {
@@ -197,7 +190,7 @@ struct DueView: View {
                 if !group.isEmpty {
                     Upkeep.Heading(text: stretch.title)
                     Upkeep.Rows(items: group, inset: 70) { entry in
-                        DuePieces.Way(entry: entry, open: onEntry) { opens in
+                        DuePieces.Way(entry: entry) { opens in
                             DuePieces.Row(entry: entry, opens: opens).cardRow()
                         }
                     }
@@ -225,7 +218,7 @@ struct DueView: View {
                     }
                     .accessibilityElement(children: .combine)
                     ForEach(onDay) { entry in
-                        DuePieces.Way(entry: entry, open: onEntry) { opens in
+                        DuePieces.Way(entry: entry) { opens in
                             DuePieces.Row(entry: entry, opens: opens)
                         }
                     }
@@ -293,15 +286,13 @@ struct DueView: View {
 }
 
 /// A date's row leads to its document. An add-on's entry (a warranty, a lease) isn't a file: it
-/// leads to its page of the web app, in a browser unless `open` takes it somewhere in the app.
+/// leads to its page of the web app.
 struct DueLink<Label: View>: View {
     var due: Due
-    /// What a tap on an entry that isn't a file does, as `DueView.onEntry`.
-    var open: ((DueEntry) -> Void)?
     @ViewBuilder var label: Label
 
     var body: some View {
-        DuePieces.Way(entry: DueEntry(due), open: open) { _ in label }
+        DuePieces.Way(entry: DueEntry(due)) { _ in label }
     }
 }
 

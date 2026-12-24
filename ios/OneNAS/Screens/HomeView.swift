@@ -144,7 +144,7 @@ struct HomeView: View {
     }
 
     /// The pages chosen as shortcuts, less the tabs and the ones that already have a card here.
-    private var shortcuts: [Page] { prefs.chosen.filter { ShortcutsView.aside($0, prefs, me) == nil } }
+    private var shortcuts: [Page] { prefs.chosen.filter { ShortcutsView.aside($0, prefs, session.config) == nil } }
 
     @ViewBuilder
     private func card(for card: HomeCard, _ home: Home) -> some View {

@@ -31,6 +31,8 @@
 	<string>OneNAS copies your photos and videos to your NAS when you turn on photo backup.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>OneNAS uses the camera to scan documents to your NAS.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>OneNAS records sound only when you record a video to upload to your NAS.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>OneNAS connects to your NAS on your home network.</string>
 </dict>

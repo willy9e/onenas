@@ -5,16 +5,18 @@ import SwiftUI
 struct MenuView: View {
     @Environment(Session.self) private var session
     @State private var stats: Stats?
+    /// The add-ons' pages as the NAS gave them, for an add-on this app has no list for.
+    @State private var asked: [WebPages.Entry]?
 
     var body: some View {
-        let me = session.config?.me
+        let config = session.config
         CardList {
             ForEach(Page.Group.allCases) { group in
-                let pages = group.pages.filter { $0.isOpen(to: me) && !Prefs.shared.isTab($0) }
+                let pages = group.pages.filter { $0.isOffered(by: config) && !Prefs.shared.isTab($0) }
                 if !pages.isEmpty {
                     Section(group.title) {
                         ForEach(pages) { page in
-                            let count = Self.count(page, stats, session.config?.ui)
+                            let count = Self.count(page, stats, config?.ui)
                             NavigationLink(value: page.route) {
                                 HStack(spacing: 8) {
                                     SettingsLabel(title: page.title, icon: page.icon)
@@ -24,6 +26,17 @@ struct MenuView: View {
                             }
                             .accessibilityIdentifier("menu-\(page.rawValue)")
                         }
+                    }
+                }
+            }
+            let added = (asked ?? WebPages.entries(on: config)).filter { $0.isOpen(to: config?.me) }
+            if !added.isEmpty {
+                Section("Add-ons") {
+                    ForEach(added) { entry in
+                        NavigationLink(value: Route.web(route: entry.route, title: entry.title)) {
+                            SettingsLabel(title: entry.title, icon: WebPages.symbol(entry.icon) ?? Page.addons.icon)
+                        }
+                        .accessibilityIdentifier("menu-addon-\(entry.route)")
                     }
                 }
             }
@@ -55,9 +68,16 @@ struct MenuView: View {
         }
     }
 
-    /// Only the counts: the list is there without them, so an answer that doesn't come changes nothing.
+    /// The counts, and the pages of an add-on newer than this app. The list is there without them,
+    /// so an answer that doesn't come changes nothing.
     private func load() async {
-        guard session.config?.me.isLimited != true, let new = try? await session.client?.stats() else { return }
-        stats = new
+        guard session.config?.me.isLimited != true, let client = session.client else { return }
+        if let new = try? await client.stats() { stats = new }
+        let on = session.config?.addons ?? []
+        if on.allSatisfy({ WebPages.known[$0.id] != nil }) {
+            asked = nil
+        } else if let all = try? await client.addonPages() {
+            asked = all.flatMap(\.entries)
+        }
     }
 }

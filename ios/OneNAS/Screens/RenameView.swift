@@ -256,8 +256,7 @@ struct RenameView: View {
                     Text(back == nil ? "Renamed \(shown.done.formatted())\(skipped)" : "\(shown.done.formatted()) back to \(shown.done == 1 ? "its old name" : "their old names")\(skipped)")
                         .font(.body.weight(.semibold)).foregroundStyle(Theme.ink)
                     if back == nil, result.batch != nil {
-                        // This app's own History is of filing: the list of moves is the web app's so far
-                        Text("You can undo it here now, or later in the web app's History.").font(.footnote).foregroundStyle(Theme.muted)
+                        Text("You can undo it here now, or later in History.").font(.footnote).foregroundStyle(Theme.muted)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)

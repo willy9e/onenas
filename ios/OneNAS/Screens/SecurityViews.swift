@@ -856,7 +856,7 @@ struct PhonesView: View {
                     }
                 }
                 Section {
-                    InBrowserRow(title: "Add a phone", icon: "plus", detail: "Makes a key and a shortcut for a phone without this app. In a browser.", page: "settings/phones")
+                    WebPageRow(title: "Add a phone", icon: "plus", detail: "Makes a key and a shortcut for a phone without this app.", page: "settings/phones")
                 }
             }
             .refreshable { await load() }
@@ -951,6 +951,7 @@ struct AddonsView: View {
             problem = await session.attempt(work)
             busy = nil
             await load()
+            await session.refreshConfig()       // the menu has its pages, or has them no more
         }
     }
 
