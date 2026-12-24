@@ -159,3 +159,24 @@ def test_a_page_asks_under_the_name_the_menu_opens_it_by():
     draw = _part(web, "export async function render() {", "\n}\n")
     at = [draw.index(x) for x in ("opening(name);", "await guard(() => fn(params, rest));", "if (!here())", "addOptsButton(route);", "openPreview(")]
     assert at == sorted(at)
+
+
+def test_what_lies_over_a_page_goes_when_another_one_opens():
+    """Back is how a box is closed on a phone. It opened the page before and left the box lying on top of that one: Add a
+    phone, a folder to pick, the photo on the screen, a page's own options. (Tried in a browser: thirteen of thirteen stayed.)"""
+    main = _src("main.ts")
+    opened = _part(main, 'window.addEventListener("hashchange"', "\n")
+    assert "closeBoxes();" in opened and opened.index("closeBoxes();") < opened.index("render();")
+    boxes = _part(main, "function closeBoxes()", "\n}\n")
+    # Pressed before it's taken away: a question gets its answer that way, the palette's search ends, and what the box
+    # itself listened to on the page (Escape, the arrows) goes with it
+    assert '$$(".modal-bg:not([data-once]), .lightbox").forEach(b => { b.click(); b.remove(); });' in boxes
+    ask, photo = _part(_src("security.ts"), "export function askPassword", "\n}\n"), _part(_src("photos.ts"), "export function lightbox", "\n}\n")
+    assert "bg.onclick = e => { if (e.target === bg ||" in ask and 'document.removeEventListener("keydown", key, true); bg.remove(); res(pw);' in ask
+    assert "if (e.target === lb ||" in photo and 'lb.remove(); document.removeEventListener("keydown", key);' in photo
+    for other in (".optpop", "#vtip", ".themepop"):          # a page's options, a chart's number under the finger, the colors
+        assert f'$maybe("{other}")' in boxes
+    # What is shown only now isn't lost by it: the recovery codes, and the key a phone sends with
+    codes, phone = _part(_src("security.ts"), "export function showCodes", "\n}\n"), _part(_src("phone.ts"), "  phNew:", "  phDel:")
+    assert "They won't be shown again" in codes and 'bg.dataset.once = "";' in codes
+    assert "The key is shown only now." in _src("phone.ts") and 'bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key);' in phone

@@ -59,7 +59,7 @@ export function askPassword(why: string): Promise<string | null> {
 }
 
 export function showCodes(codes: string[]) {
-  const bg = document.createElement("div"); bg.className = "modal-bg";
+  const bg = document.createElement("div"); bg.className = "modal-bg"; bg.dataset.once = "";      // Back doesn't take it away (main.ts)
   bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Save your recovery codes</h3>
     <p class="small muted">If you lose your phone, each of these lets you sign in once. Keep them somewhere safe, like your password manager. They won't be shown again.</p>
     <pre class="codes">${codes.map(esc).join("\n")}</pre>

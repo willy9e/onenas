@@ -66,6 +66,7 @@ export const actions = {
       <div class="row" style="justify-content:flex-end"><button type="button" data-act="closeModal">Cancel</button><button class="primary">Next</button></div></form></div>`;
     document.body.appendChild(bg);
     $<HTMLFormElement>("form", bg).onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target as HTMLFormElement));
-      guard(async () => { const r = await api<{ key: string; url: string }>("/api/phone", { method: "POST", body: d }); $(".modal", bg).innerHTML = stepsHTML(r.url, r.key); rePh(); }); }; },
+      guard(async () => { const r = await api<{ key: string; url: string }>("/api/phone", { method: "POST", body: d });
+        bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key); rePh(); }); }; },      // shown only now: Back doesn't take it away (main.ts)
   phDel: el => guard(async () => { if (!confirm(`Turn off sending from ${el.dataset.n}? Its shortcut stops working.`)) return; await api(`/api/phone/${el.dataset.id}`, { method: "DELETE" }); rePh(); }),
 } satisfies Actions;

@@ -43,7 +43,7 @@ import { applyUi } from "./prefs";
 import { startOffline } from "./offline";
 import { refreshTasks } from "./tasks";
 import { loadAddons } from "./addons";
-import { $, api, guard, toast } from "./dom";
+import { $, $$, $maybe, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
 import { meRole, parseHash, render, renderNav, renderSaved, renderSideFoot } from "./router";
 import { S } from "./state";
@@ -52,7 +52,15 @@ export async function loadSaved() { S.saved = await api<SavedSearch[]>("/api/sav
 
 export async function refreshPending() { const s = await api<{ pending: number; due_30: number; due_counts: Record<string, number> }>("/api/stats").catch(() => null); if (s) { S.pending = s.pending; S.due = s.due_30; S.dueCounts = s.due_counts; renderNav(parseHash().route); } }
 
-window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop").remove(); $("#themeBtn").classList.remove("on"); } if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
+/** Another page opens, and what lay over the last one goes with it: Back is how a box is closed on a phone. Each is closed the way a click beside it
+ *  closes it, so a box that waits for an answer gets its no. One with something that's shown only once (data-once) stays until its own button is pressed. */
+function closeBoxes() {
+  $$(".modal-bg:not([data-once]), .lightbox").forEach(b => { b.click(); b.remove(); });
+  $maybe(".optpop")?.remove(); $maybe("#vtip")?.classList.add("hidden");
+  const colors = $maybe(".themepop"); if (colors) { colors.remove(); $("#themeBtn").classList.remove("on"); }
+}
+
+window.addEventListener("hashchange", () => { closeBoxes(); if (S.cleanup) { S.cleanup(); S.cleanup = null; } closePreview(); render(); });
 
 // What add-ons' web.js may use (their "@core/<name>" imports; see app/web/build.mjs)
 (window as unknown as { OneNAS: unknown }).OneNAS = { mods: { browse, deadlines, dom, events, addons, home, items, prefs, preview, router, search, state }, register: addons.register };
