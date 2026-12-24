@@ -278,13 +278,16 @@ def test_files_with_nothing_for_the_ai_get_the_rules(monkeypatch):
         _add(c, "Backup/photo.xmp", "<x:xmpmeta>" + "k" * 80)
         _add(c, "Docs/bill.pdf", text)
         _add(c, "Docs/scan.pdf", "")                                                          # a scan: nothing read, so the AI looks at it
+        _add(c, "Backup/site/logo.svg", "")                                                   # drawn, not scanned: never for the AI's eyes
+        _add(c, "Backup/site/favicon.ico", None)
         old = _add(c, "Docs/old.docx", text, status="done", read_by="rules")                 # read by rules while the AI was away
         stale = _add(c, "Docs/blank.docx", "", status="done", read_by="rules")
         assert cl.get("/api/ai").json()["waiting"] == 3
-        assert reading.process_batch(c, []) == 35
+        assert reading.process_batch(c, []) == 37
         assert sorted(asked) == ["Docs/bill.pdf", "Docs/old.docx", "Docs/scan.pdf", "eyes:scan.pdf"]
         by = {r["path"]: r["read_by"] for r in c.execute("SELECT path, read_by FROM items WHERE status = 'done'")}
-        assert len(by) == 36 and by["Docs/bill.pdf"] == by["Docs/scan.pdf"] == by["Docs/old.docx"] == "ai"
+        assert by["Backup/site/logo.svg"] == by["Backup/site/favicon.ico"] == "rules"
+        assert len(by) == 38 and by["Docs/bill.pdf"] == by["Docs/scan.pdf"] == by["Docs/old.docx"] == "ai"
         assert by["Backup/empty.docx"] == by["Backup/photo.xmp"] == by["Backup/Library/Caches/blob-1.plist"] == "rules"
         assert reading.process_batch(c, []) == 0 and len(asked) == 4                          # and they aren't asked for again, ever
         assert c.execute("SELECT read_by FROM items WHERE id = %s", (stale,)).fetchone()["read_by"] == "rules" and old
@@ -299,6 +302,64 @@ def test_files_with_nothing_for_the_ai_get_the_rules(monkeypatch):
         with pytest.raises(reading.AIDown):
             reading.process_batch(c, [])
         assert {r["path"]: r["status"] for r in c.execute("SELECT path, status FROM items WHERE path IN ('Backup/more.plist', 'Docs/next.pdf')")} == {"Backup/more.plist": "done", "Docs/next.pdf": "extracted"}
+
+
+def test_files_with_nothing_for_the_ai_dont_wait_for_it(monkeypatch):
+    """0.23.9 did them 200 at a time before each handful for the AI: 58,000 of a laptop's backup took the
+    AI's 18 hours. The worker's quick loop does them now, a stretch of time each turn, AI or no AI."""
+    reset_db()
+    cl = client(addons=("ai",))
+    from addon_ai import ollama
+    from onenas import config, db, meaning, reading, tasks
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    embedded = []
+    monkeypatch.setattr(reading, "can_embed", lambda: True)
+    monkeypatch.setattr(reading, "embed", lambda text, kind="document": embedded.append(text) or [0.1] * config.EMBED_DIM)
+    asked = []
+
+    def down(item, folders):
+        asked.append(item["path"])
+        raise reading.AIDown("asleep")
+    monkeypatch.setattr(ollama, "classify", down)
+    monkeypatch.setattr(tasks, "_idle", {})
+    text = "Statement for March 2026 from Piedmont Power and Light. Total amount due $131.60, payment due by April 3."
+    with db.connect() as c:
+        with c.cursor() as cur:
+            cur.executemany("INSERT INTO items (path, name, ext, size, status, mime) VALUES (%s, %s, '.plist', 10, 'extracted', 'application/octet-stream')",
+                            [(f"Backup/Library/Caches/blob-{i}.plist", f"blob-{i}.plist") for i in range(650)])
+        _add(c, "Docs/bill.pdf", text)
+        t = time.time()
+        assert tasks.run_for("ai", reading.process_plain, c, [], seconds=20) == 650          # all of them in one turn, batch after batch
+        took = time.time() - t
+        assert took < 15, f"650 files by the rules took {took:.1f} s"
+        assert asked == [] and c.execute("SELECT count(*) AS n FROM items WHERE status = 'done' AND read_by = 'rules'").fetchone()["n"] == 650
+        assert c.execute("SELECT status FROM items WHERE path = 'Docs/bill.pdf'").fetchone()["status"] == "extracted"      # the AI's, left for it
+        assert reading.process_plain(c, []) == 0
+        # and no model is run for the meaning of a file there's only a name of: 650 runs, and 3 kB each in the index
+        assert embedded == [] and c.execute("SELECT count(*) AS n FROM items WHERE embedding IS NOT NULL").fetchone()["n"] == 0
+        _add(c, "Docs/empty.docx", None)                    # a kind OneNAS knows, nothing in it: the rules, and its name's meaning
+        assert reading.process_plain(c, []) == 1 and len(embedded) == 1 and "empty.docx" in embedded[0]
+
+        # the AI's own thread, at the same files at the same moment, steps aside: nothing is read twice
+        _add(c, "Backup/more.plist", None)
+        assert reading._plain.acquire(blocking=False)
+        try:
+            assert reading.process_plain(c, []) == 0
+        finally:
+            reading._plain.release()
+        assert reading.process_plain(c, []) == 1
+
+        # diagnostics say which pictures wait for the AI's eyes, and where: papers, or a folder of snapshots
+        for p in ("Phone/2026/receipt.jpg", "Phone/2026/whiteboard.jpg", "Scans/In/letter.png", "Backup/site/logo.svg"):
+            _add(c, p, "")
+        assert reading.process_plain(c, []) == 1                                             # the drawing: the rules', at once
+    t = cl.get("/api/diagnostics").text
+    assert "waiting for the AI: image 3, pdf 1" in t
+    assert "pictures waiting for the AI, by type: .jpg 2, .png 1" in t and "pictures waiting for the AI, by folder: Phone/2026 2, Scans/In 1" in t
+    w = open(os.path.join(ROOT, "app", "onenas", "worker.py")).read()
+    quick = w.split("def connections_loop():")[1].split("\ndef ")[0]
+    assert 'tasks.run_for("ai", reading.process_plain, conn, _folders, seconds=20)' in quick
+    assert quick.index("reading.process_plain") < quick.index("wait_while_busy")            # before the jobs that wait while someone's using OneNAS
 
 
 def test_compact_database(cl, monkeypatch):

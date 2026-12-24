@@ -157,6 +157,13 @@ def build() -> str:
                      "read by: " + ", ".join(f"{r['by']} {r['n']:,}" for r in c.execute("SELECT coalesce(read_by, '-') AS by, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC"))]
             w, args = reading.waiting_sql()
             lines.append("waiting for the AI: " + (", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute(f"SELECT coalesce(kind, '?') AS kind, count(*) AS n FROM items WHERE {w} GROUP BY 1 ORDER BY 2 DESC", args)) or "nothing"))
+            # Pictures are the slow ones (the AI looks at each): which, and where, says whether they're papers or snapshots
+            pics = f"FROM items WHERE kind = 'image' AND {w}"
+            if c.execute(f"SELECT 1 {pics} LIMIT 1", args).fetchone():
+                lines.append("pictures waiting for the AI, by type: " + ", ".join(f"{r['e']} {r['n']:,}" for r in c.execute(
+                    f"SELECT coalesce(nullif(lower(ext), ''), '(none)') AS e, count(*) AS n {pics} GROUP BY 1 ORDER BY 2 DESC LIMIT 8", args)))
+                lines.append("pictures waiting for the AI, by folder: " + ", ".join(f"{r['f']} {r['n']:,}" for r in c.execute(
+                    f"SELECT split_part(path, '/', 1) || '/' || split_part(path, '/', 2) AS f, count(*) AS n {pics} AND path LIKE '%%/%%/%%' GROUP BY 1 ORDER BY 2 DESC LIMIT 8", args)))
             lines.append("waiting for the rules (nothing in them for the AI): " + (", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute(
                 "SELECT coalesce(kind, '?') AS kind, count(*) AS n FROM items WHERE status = 'extracted' AND NOT " + reading._worth()[0] + " GROUP BY 1 ORDER BY 2 DESC", reading._worth()[1])) or "nothing"))
             vols = sorted(d["name"] for d in storage.configured(c))

@@ -5,12 +5,25 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Faster
+- **Files that need no AI no longer wait in line behind it.** With the AI add-on, files with nothing in them
+  for it (a laptop backup's settings and caches, files of no kind OneNAS knows) were finished 200 at a time
+  between the AI's batches. On one NAS 58,000 of them were moving at the AI's pace, 18 hours, and not at all
+  while the AI's computer was asleep. They're now done by the quick background loop, in minutes.
+- Those files no longer get numbers for search by meaning: there's only a name to go on, and each cost a run
+  of the model and room in the database.
+- Drawn pictures (.svg, .ico, .gif: icons, logos, animations) are no longer sent to the AI as possible scans.
+
 ### Fixed
 - **Photo search on the graphics chip said "The chip couldn't be tried … the graph is not acyclic".** The
   chip was given the small, 8-bit version of the model, which Intel's graphics chips can't run. It now gets
   the full version of the same model (a 350 MB download, once, checked like the others). If you already
   turned the chip on, OneNAS downloads it by itself after the update and then measures the chip; photos are
   learned on the processor meanwhile. Turning the chip off removes it.
+- An .svg picture given to the AI to read ended as "couldn't be read: cannot identify image file".
+
+### Changed
+- Download diagnostics says which pictures are waiting for the AI, by type and by folder.
 
 ## 0.23.9 - 2026-12-23
 
