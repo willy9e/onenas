@@ -166,11 +166,20 @@ def similar(limit: int = Query(60, ge=1, le=500)):
 @router.post("/api/similar/keep")
 def keep(request: Request, body: dict = Body(...)):
     """{"keep": id, "remove": [ids]}: the others go to the Trash."""
+    from .routes.duplicates import on_disk
     remove = [int(i) for i in (body.get("remove") or [])][:200]
-    if int(body.get("keep") or 0) in remove:
+    best = int(body.get("keep") or 0)
+    if best in remove:
         raise HTTPException(400, "Can't keep and remove the same photo")
     n = 0
     with db.connect() as c:
+        # The others go only while the one that stays is really there. A photo deleted from the share since
+        # the last scan, or on a drive that's unplugged, is still in the list: then the others are all there is.
+        k = c.execute("SELECT path, size, mtime FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
+        if not k or not accounts.in_scope(k["path"]):
+            raise HTTPException(404, "The photo to keep isn't there any more")
+        if not on_disk(k):
+            raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
         for i in remove:
             row = c.execute("SELECT path FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
             if not row or config.in_library(row["path"]):

@@ -1,11 +1,29 @@
 """Identical files, and setting the extra copies aside."""
+import os
+import stat
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from .. import accounts, memo, organize
+from .. import accounts, config, memo, organize
 from .common import conn
 
 router = APIRouter()
+
+
+def on_disk(row) -> bool:
+    """True while the file a row (path, size, mtime) is about is on the disk as OneNAS last saw it:
+    there, the same size, and not written since (its date within a second of the row's, as the
+    bit-rot check compares them). Which file may stay when others are set aside is decided by this,
+    not by the index alone: a file deleted or written over since the last scan, or on a drive that's
+    unplugged, still has its row. A row without a size or a date isn't held against the file."""
+    try:
+        st = os.stat(os.path.join(config.DATA_ROOT, row["path"]))
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or (row["size"] is not None and st.st_size != row["size"]):
+        return False
+    return row["mtime"] is None or abs(st.st_mtime - row["mtime"].timestamp()) < 1.0
+
 
 # ---------------------------------------------------------------- duplicates
 def dupe_hashes(c) -> list[tuple[str, int, int]]:
