@@ -545,7 +545,7 @@ def test_a_hold_thats_lifted_isnt_on_the_page_any_more(cl):
     on_hold = _status(cl)
     assert on_hold["message"].startswith("On hold: a lot of files")
     assert cl.post("/api/changes/hold", json={"on": False}).status_code == 200
-    assert _status(cl) == {**on_hold, "message": "It was on hold. It goes on at night, or when you press Copy now."}
+    assert _status(cl) == {**on_hold, "message": "On hold no longer: it goes on at night, or when you press Copy now."}
     assert cl.post("/api/changes/hold", json={"on": True}).status_code == 200       # another one, before it was tried again
     assert _status(cl)["message"].startswith("On hold: you put it on hold yourself")
 

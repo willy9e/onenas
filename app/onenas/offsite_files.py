@@ -275,7 +275,7 @@ def _shown(conn) -> tuple[dict | None, list[dict]]:
     st, put = status(conn) or {}, _put_backs(conn)
     if st.get("state") == "held":                 # as it is now: that hold may have been lifted since, or be another one
         h = changes.held(conn)
-        st["message"] = changes.waits(h) if h else "It was on hold. It goes on at night, or when you press Copy now."
+        st["message"] = changes.waits(h) if h else "On hold no longer: it goes on at night, or when you press Copy now."
     old = st.pop("restored", None)                # an older OneNAS kept it in the status, whose time was then its own
     last = put["last"] or (old and {**old, "at": st["at"]})
     if last and not any((p["folder"], p["night"]) == (last["folder"], last["night"]) for p in put["going"]):
