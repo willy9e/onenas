@@ -5,7 +5,7 @@ import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
 import { $, $$, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { GROUPS, MERGES, groupOf, mayOpen, meRole, navAll } from "./router";
+import { GROUPS, MERGES, groupOf, mayOpen, meRole, navAll, parseHash } from "./router";
 import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
 import { S } from "./state";
 
@@ -17,7 +17,9 @@ const cur = <K extends keyof PrefValues>(k: K): PrefValues[K] => (S.prefTarget ?
 export async function loadTarget(account: string | undefined) {
   if (!account) { S.prefTarget = null; return; }
   const r = await api<PrefsReply>(`/api/accounts/${encodeURIComponent(account)}/prefs`);
-  S.prefTarget = { id: Number(account), name: r.name, prefs: r.prefs, locked: r.locked };
+  // The owner may have gone on to another page while this was on its way: there, a change is the owner's own
+  const now = parseHash();
+  if (now.route === "settings" && now.params.account === account) S.prefTarget = { id: Number(account), name: r.name, prefs: r.prefs, locked: r.locked };
 }
 
 function whoBar() {

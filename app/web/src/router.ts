@@ -245,6 +245,8 @@ export function renderSaved() {
 
 export async function render() {
   const { route, rest, params } = parseHash();
+  // Only Settings changes another account's options (the owner's "Options for…"). Anywhere else a change is one's own.
+  if (route !== "settings") S.prefTarget = null;
   closeFacets(); $(".popmenu")?.remove();
   if (route !== "search") $<HTMLInputElement>("#q").value = "";
   renderNav(route); showTip(route);

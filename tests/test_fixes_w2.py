@@ -273,3 +273,24 @@ def test_back_to_the_defaults_resets_what_its_box_shows(cl):
     assert "sectionFields(sec)" in again and "PREF_DEFAULTS[f.k]" in again and "setPrefs(" in again
     assert "S.prefTarget || !isLocked(f.k)" in again        # what the owner fixed for this account is left out, or the NAS refuses the lot
     assert "${sectionFields(id).map(fieldHTML).join(\"\")}" in web      # the box and its button go by one list
+
+
+# ---------------------------------------------------------------- whose options a change is saved to
+def test_after_another_accounts_options_changes_are_the_owners_own_again(cl):
+    """Once the owner had looked at another account's options in Settings, what they changed on other pages (a
+    reminder time on Coming up, list or grid in Browse) was saved into that account: the page kept pointing at it."""
+    # The NAS keeps the two apart, each by its own route; which one the web uses is all that went wrong
+    kid = cl.post("/api/accounts", json={"name": "Kid", "role": "viewer", "password": OTHER}).json()["id"]
+    assert cl.put(f"/api/accounts/{kid}/prefs", json={"prefs": {"browse.layout": "grid"}}).json()["prefs"]["browse.layout"] == "grid"
+    assert cl.get("/api/prefs").json()["prefs"]["browse.layout"] == "list"
+    assert cl.put("/api/prefs", json={"due.leads": {"passport": 200}}).status_code == 200
+    assert cl.get(f"/api/accounts/{kid}/prefs").json()["prefs"]["due.leads"] == {}
+    # Leaving Settings lets go of the other account, on every way out
+    web = _src("router.ts")
+    draw = web[web.index("export async function render()"):]
+    assert 'if (route !== "settings") S.prefTarget = null;' in draw
+    assert draw.index("S.prefTarget = null") < draw.index("renderNav(route)")
+    # and an answer about that account that comes back after the owner has gone on doesn't bring it back
+    load = _part(_src("menu-settings.ts"), "export async function loadTarget(", "\n}")
+    assert 'if (now.route === "settings" && now.params.account === account) S.prefTarget = {' in load
+    assert load.index("await api<PrefsReply>") < load.index("const now = parseHash();")
