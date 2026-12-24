@@ -169,3 +169,35 @@ def test_everyone_gets_to_their_own_menu_and_the_options_for_everywhere(cl):
     # Each page's Options box sent them to Settings → Pages, which only the owner can open
     box = _part(_src("prefs.ts"), "  pageOpts: el => {", "\n  },")
     assert 'href="#/settings/pages"' in box and 'href="#/me"' in box and "S.cfg.me.owner" in box
+
+
+def test_a_page_the_owner_locked_off_comes_back_when_the_lock_is_lifted(cl):
+    """An account's list of hidden pages reaches it with the pages the owner locked off already in it. Saving
+    any change to the list wrote those in as the account's own choice, so they stayed hidden after the lock went."""
+    kid = cl.post("/api/accounts", json={"name": "Kid", "role": "viewer", "password": OTHER}).json()["id"]
+    lock = lambda names: cl.put(f"/api/accounts/{kid}/prefs", json={"locked": {"menu.hidden": names} if names else {}})
+    hidden = lambda t: t.get("/api/prefs").json()["prefs"]["menu.hidden"]
+    assert lock(["map"]).status_code == 200
+    k = _signin("Kid")
+    shown = hidden(k)
+    assert shown == ["map"]
+    r = k.put("/api/prefs", json={"menu.hidden": [*shown, "music"]})      # Kid unticks Music: the whole list goes back
+    assert r.status_code == 200 and r.json()["prefs"]["menu.hidden"] == ["map", "music"]      # the same answer as before
+    assert r.json()["locked"] == {"menu.hidden": ["map"]}
+    assert lock([]).status_code == 200
+    assert hidden(k) == ["music"]                    # only what Kid hid; it was ["map", "music"]
+    # What an account hid itself before a lock is still its own choice after it, whatever is sent meanwhile
+    # (the iPhone app and now the web leave the locked names out of what they send)
+    assert k.put("/api/prefs", json={"menu.hidden": ["music", "people"]}).status_code == 200
+    assert lock(["people", "map"]).status_code == 200
+    assert k.put("/api/prefs", json={"menu.hidden": ["music", "albums"]}).json()["prefs"]["menu.hidden"] == ["albums", "map", "music", "people"]
+    assert lock([]).status_code == 200
+    assert sorted(hidden(k)) == ["albums", "music", "people"]
+    # the owner's own list, and the one the owner sets for an account, are stored as sent
+    assert cl.put("/api/prefs", json={"menu.hidden": ["map"]}).json()["prefs"]["menu.hidden"] == ["map"]
+    assert lock(["map"]).status_code == 200
+    assert cl.put(f"/api/accounts/{kid}/prefs", json={"prefs": {"menu.hidden": ["map", "trash"]}}).json()["prefs"]["menu.hidden"] == ["map", "trash"]
+    # the web: the list a tick box sends leaves the locked names out, for one's own account
+    tick = _part(_src("menu-settings.ts"), "  if (el.dataset.menushow) {", "\n  } else if")
+    assert 'S.prefTarget ? [] : (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? []' in tick
+    assert 'cur("menu.hidden").filter(x => !lockedOff.includes(x))' in tick

@@ -126,7 +126,10 @@ document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (el.id === "prefWho") { location.hash = `#/settings/${$maybe("#ws-menu") ? "menu" : "pages"}${el.value ? `?account=${el.value}` : ""}`; return; }
   if (el.dataset.menushow) {
-    const r = el.dataset.menushow, h = new Set(cur("menu.hidden"));
+    // One's own list arrives with the pages the owner locked off in it. Those aren't this account's choice
+    // and aren't sent back as one, or they'd stay hidden after the owner lifts the lock.
+    const lockedOff = S.prefTarget ? [] : (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? [];
+    const r = el.dataset.menushow, h = new Set(cur("menu.hidden").filter(x => !lockedOff.includes(x)));
     if (el.checked) h.delete(r); else h.add(r);
     guard(async () => { await setPrefs({ "menu.hidden": [...h] }); toast("Saved", 1200); });
   } else if (el.dataset.menugroup) {

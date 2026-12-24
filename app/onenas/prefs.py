@@ -293,6 +293,12 @@ def put_prefs(body: dict = Body(...)):
         if "photos.sensitive" in v and locks.get("photos.sensitive"):
             raise HTTPException(403, "The owner set this for your account")
         cur = _load(c, _who(u))
+        if "menu.hidden" in v and locks.get("menu.hidden"):
+            # The list an account sends is made from the one it was shown, which has the pages the owner locked off
+            # in it. Those aren't its own choice and aren't kept as one, or they'd stay hidden after the lock is
+            # lifted. What it hid itself before the lock stays as it was: it can't change those while they're locked.
+            off = set(locks["menu.hidden"])
+            v["menu.hidden"] = [r for r in v["menu.hidden"] if r not in off] + [r for r in cur.get("menu.hidden") or [] if r in off]
         cur.update(v)
         _save(c, _who(u), cur)
         return {"prefs": effective(c, u), "defaults": defaults(), "locked": locks}
