@@ -557,9 +557,11 @@ def test_a_hidden_picture_isnt_the_copy_of_one_the_account_is_shown(cl):
     # it's told the folders have one file in common: that one goes. The party is nowhere else that it can see, so it stays
     pairs = lambda who: [(p["a"], p["b"], p["files"]) for p in who.get("/api/duplicates/folders").json()["pairs"]]
     assert pairs(kid) == [("S4a/Pics", "S4a/Pics copy", 1)] and pairs(cl) == [("S4a/Pics", "S4a/Pics copy", 2)]
-    aside = lambda who: who.post("/api/duplicates/folders/resolve", json={"keep": "S4a/Pics", "remove": "S4a/Pics copy"}).json()
-    assert aside(kid) == {"moved": ["_to_delete/S4a/Pics copy/beach.jpg"], "failed": []}
-    assert aside(cl) == {"moved": ["_to_delete/S4a/Pics copy/party.jpg"], "failed": []}          # the owner is shown both
+    aside = lambda who, keep, remove: who.post("/api/duplicates/folders/resolve", json={"keep": keep, "remove": remove}).json()
+    assert aside(kid, "S4a/Pics", "S4a/Pics copy") == {"moved": ["_to_delete/S4a/Pics copy/beach.jpg"], "failed": []}
+    # the other way round, the hidden one isn't the account's to set aside, or to be told the name of
+    assert aside(kid, "S4a/Pics copy", "S4a/Pics") == {"moved": [], "failed": []}
+    assert aside(cl, "S4a/Pics", "S4a/Pics copy") == {"moved": ["_to_delete/S4a/Pics copy/party.jpg"], "failed": []}      # the owner is shown both
 
 
 def test_similar_photos_and_album_covers_say_which_are_marked(cl):
