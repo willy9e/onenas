@@ -167,24 +167,24 @@ struct ImportView: View {
 
     // ---------------------------------------------------------------- the exports to import
 
-    /// How many exports the NAS takes at a time. It leaves out the rest without saying so (start()
-    /// in app/onenas/importer.py), so a longer list goes in rounds.
+    /// How many exports an older NAS takes at a time. It leaves out the rest without saying so (start() in
+    /// app/onenas/importer.py), so a longer list goes to it in rounds. A newer one takes them all, and has to
+    /// have them all at once: a photo's date can be in another part of the export than the photo.
     nonisolated static let most = 50
 
     /// The words on the button: how much of the list goes.
     nonisolated static func starting(_ ticked: Int, of all: Int) -> String {
-        if ticked > most { return "Import the first \(most) of \(ticked.formatted())" }
         if ticked < 2 { return "Import" }
         return ticked == all ? "Import all \(ticked.formatted())" : "Import the \(ticked.formatted()) ticked"
     }
 
-    /// The exports that needn't go again: `round`, what the last import was given, when that was as
-    /// many as go at a time and the list goes on after them; and what comes before them, which went
-    /// in the rounds before that one. None once everything has gone: then the list starts over.
+    /// The exports that needn't go again: `round`, what the last import took, when that was at least as
+    /// many as an older NAS takes and the list goes on after them; and what comes before them, which went
+    /// in the rounds before that one, on such a NAS. None once everything has gone: then the list starts over.
     nonisolated static func gone(from all: [String], last round: [String]) -> Set<String> {
         let went = Set(round)
         guard round.count >= most, let first = all.firstIndex(where: went.contains) else { return [] }
-        let gone = went.intersection(all).union(all[..<first])
+        let gone = went.intersection(all).union(round.count == most ? all[..<first] : [])
         return gone.count == all.count ? [] : gone
     }
 
@@ -207,7 +207,7 @@ struct ImportView: View {
                 .padding(.top, 6)
                 .accessibilityIdentifier("importStart")
                 if ticked.count > Self.most {
-                    Insight.Note("OneNAS imports \(Self.most) at a time. When these are done, start the other \((ticked.count - Self.most).formatted()) here.")
+                    Insight.Note("An older OneNAS imports \(Self.most) at a time. If some are left when it's done, they're ticked here: start them too.")
                 } else if !gone.isEmpty {
                     // Said before anybody deletes the lot, going by "Last import" alone
                     Insight.Note("\(Upkeep.count(s.candidates.count - gone.count, "export hasn't", "exports haven't")) been imported yet.")
@@ -339,7 +339,7 @@ struct ImportView: View {
     // ---------------------------------------------------------------- asking and loading
 
     private func start(_ paths: [String]) {
-        let paths = Array(paths.filter { !$0.isEmpty }.prefix(Self.most))
+        let paths = paths.filter { !$0.isEmpty }
         guard !paths.isEmpty else { return }
         typing = false
         sending = true

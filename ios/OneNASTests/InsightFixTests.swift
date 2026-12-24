@@ -73,13 +73,13 @@ final class InsightFixTests: XCTestCase {
 
     // ---------------------------------------------------------------- Import
 
-    func testTheButtonPromisesNoMoreThanTheNASTakes() {
+    func testTheButtonSaysHowMuchOfTheListGoes() {
         XCTAssertEqual(ImportView.starting(0, of: 3), "Import")
         XCTAssertEqual(ImportView.starting(1, of: 1), "Import")
         XCTAssertEqual(ImportView.starting(2, of: 3), "Import the 2 ticked")
         XCTAssertEqual(ImportView.starting(3, of: 3), "Import all 3")
         XCTAssertEqual(ImportView.starting(50, of: 50), "Import all 50")
-        XCTAssertEqual(ImportView.starting(60, of: 60), "Import the first 50 of 60")
+        XCTAssertEqual(ImportView.starting(60, of: 60), "Import all 60")
     }
 
     func testALongListOfExportsGoesInRounds() {
@@ -92,6 +92,9 @@ final class InsightFixTests: XCTestCase {
         XCTAssertEqual(ImportView.gone(from: Array(all[..<3]), last: Array(all[..<3])), [])
         // The ones that went were deleted since: what's there is all still to go
         XCTAssertEqual(ImportView.gone(from: Array(all[50...]), last: Array(all[..<50])), [])
+        // A newer NAS takes the whole list at once: only what it was given has gone, not what stands before it
+        XCTAssertEqual(ImportView.gone(from: all, last: Array(all[10..<90])), Set(all[10..<90]))
+        XCTAssertEqual(ImportView.gone(from: all, last: all), [])
     }
 
     func testReadsWhichExportsTheLastImportWasGiven() throws {
