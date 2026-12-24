@@ -261,3 +261,58 @@ def test_cleanup_moves_a_copy_only_while_what_stays_is_on_the_disk(cl):
     assert r["trashed"] == 0 and len(r["errors"]) == 2 and all(os.path.isfile(_full(p["path"])) for p in others)
     # with one of them left unticked, that one stays and the other can go
     assert trash(others[0]["id"])["trashed"] == 1 and os.path.isfile(_full(others[1]["path"]))
+
+
+# ---------------------------------------------------------------- sensitive pictures
+def _hiding(cl, name):
+    """An account the owner has set to hide sensitive pictures: its number, and signed in."""
+    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": "editor"}).status_code == 200
+    uid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == name)
+    assert cl.put(f"/api/accounts/{uid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    return uid, _signin(name)
+
+
+def test_an_account_that_hides_sensitive_pictures_isnt_told_of_them(cl, monkeypatch):
+    from onenas import db, memo
+    party = [_real_file(f"S4a/{d}/party.jpg", b"\xff\xd8 the party, twice") for d in ("Pics", "Pics copy")]
+    beach = [_real_file(f"S4a/{d}/beach.jpg", b"\xff\xd8 the beach, three times") for d in ("Pics", "Pics copy", "Marked")]
+    clip = _real_file("S4a/Pics/clip.mp4", b"a film")
+    marked = [*party, beach[2], clip]                  # the third beach picture was marked by hand
+    with db.connect() as c:
+        c.execute("UPDATE items SET sensitive = true WHERE id = ANY(%s)", (marked,))
+        c.execute("UPDATE items SET size = 600 * 1024 * 1024, mtime = now() - interval '3 years' WHERE id = %s", (clip,))
+    kid_id, kid = _hiding(cl, "Kid")
+
+    # Duplicates: the owner blurs them (the usual option) and is shown all; the account that hides them isn't
+    sets = lambda who: sorted((sorted(f["id"] for f in g["files"]), g["copies"], g["wasted"] // g["size"])
+                              for g in who.get("/api/duplicates").json()["groups"])
+    assert sets(cl) == sorted([(sorted(party), 2, 1), (sorted(beach), 3, 2)])
+    assert sets(kid) == [(sorted(beach[:2]), 2, 1)]
+    pairs = lambda who: sorted((p["a"], p["b"], p["files"], p["a_files"], p["b_files"]) for p in who.get("/api/duplicates/folders").json()["pairs"])
+    assert pairs(cl) == [("S4a/Marked", "S4a/Pics", 1, 1, 3), ("S4a/Marked", "S4a/Pics copy", 1, 1, 2), ("S4a/Pics", "S4a/Pics copy", 2, 3, 2)]
+    assert pairs(kid) == [("S4a/Pics", "S4a/Pics copy", 1, 1, 1)]
+
+    # an album: what's hidden isn't counted and isn't the cover, chosen or not
+    aid = cl.post("/api/albums", json={"name": "Summer", "items": [beach[0]]}).json()["id"]
+    assert cl.put(f"/api/albums/{aid}", json={"add": [party[0]]}).json()["added"] == 1
+    assert cl.put(f"/api/albums/{aid}/share", json={"users": [kid_id]}).status_code == 200
+    card = lambda who: [(a["files"], a["cover"]) for a in who.get("/api/albums").json() if a["id"] == aid]
+    assert card(cl) == [(2, party[0])] and card(kid) == [(1, beach[0])]
+    assert cl.put(f"/api/albums/{aid}", json={"cover": party[0]}).status_code == 200
+    assert card(cl) == [(2, party[0])] and card(kid) == [(1, beach[0])]
+    assert [(a["files"], a["cover"]) for a in kid.get("/api/shared").json()["albums"]] == [(1, beach[0])]
+
+    # setting a folder's copies aside leaves the ones it isn't shown where they are, and doesn't name them
+    r = kid.post("/api/duplicates/folders/resolve", json={"keep": "S4a/Pics", "remove": "S4a/Pics copy"}).json()
+    assert r == {"moved": ["_to_delete/S4a/Pics copy/beach.jpg"], "failed": []} and os.path.isfile(_full("S4a/Pics copy/party.jpg"))
+
+    # the owner's clean-up plan, when the owner hides them too: also a plan worked out before
+    monkeypatch.setenv("ONENAS_MEMO", "1")
+    memo.forget()
+    listed = lambda: {i["id"] for g in cl.get("/api/cleanup").json()["groups"] for i in g["items"]}
+    try:
+        assert listed() == {party[1], beach[2], clip}
+        assert cl.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+        assert listed() == set()
+    finally:
+        memo.forget()

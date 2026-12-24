@@ -20,8 +20,10 @@ def _not_trash() -> str:
 
 
 def plan(conn) -> dict[str, Any]:
+    from . import sensitive
     groups = []
     nt = _not_trash()
+    hide = sensitive.sql()              # an owner who hides sensitive pictures isn't shown their names here either
 
     def add(key, label, why, rows, kept=0):
         rows = [r for r in rows if not config.in_library(r["path"])]
@@ -33,7 +35,7 @@ def plan(conn) -> dict[str, Any]:
     hashes = [h for h, _, _ in memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))]
     dup = conn.execute(f"""SELECT {COLS} FROM (
               SELECT *, row_number() OVER (PARTITION BY hash ORDER BY length(path), id) AS n, count(*) OVER (PARTITION BY hash) AS c
-              FROM items WHERE hash = ANY(%s) AND size > 0 AND {nt}) d WHERE c > 1 AND n > 1 ORDER BY size DESC""",
+              FROM items WHERE hash = ANY(%s) AND size > 0 AND {nt}) d WHERE c > 1 AND n > 1{hide} ORDER BY size DESC""",
                        (hashes,)).fetchall() if hashes else []
     add("duplicates", "Extra copies", "Files exactly the same as another; one copy of each is kept.", dup)
     # Similar photos: all but the best of each group
@@ -41,12 +43,12 @@ def plan(conn) -> dict[str, Any]:
     sim = conn.execute(f"SELECT {COLS} FROM items WHERE id = ANY(%s) ORDER BY size DESC", (sim_ids,)).fetchall() if sim_ids else []
     add("similar", "Similar photos", "Near-identical shots (bursts, retakes); the sharpest of each is kept.", sim)
     vids = conn.execute(f"""SELECT {COLS} FROM items WHERE kind = 'video' AND size > 500*1024*1024 AND mtime < now() - interval '2 years'
-                            AND {nt} ORDER BY size DESC""").fetchall()
+                            AND {nt}{hide} ORDER BY size DESC""").fetchall()
     add("old_videos", "Big videos not touched in 2 years", "Over 500 MB and unchanged for two years. Worth a look, not always worth keeping.", vids)
-    inst = conn.execute(f"""SELECT {COLS} FROM items WHERE lower(ext) = ANY(%s) AND mtime < now() - interval '90 days' AND {nt}
+    inst = conn.execute(f"""SELECT {COLS} FROM items WHERE lower(ext) = ANY(%s) AND mtime < now() - interval '90 days' AND {nt}{hide}
                             ORDER BY size DESC""", (list(analytics.INSTALLER_EXT),)).fetchall()
     add("installers", "Old installers and disk images", "Installers (.dmg, .exe, .iso, …) older than 90 days; you can download them again.", inst)
-    junk = conn.execute(f"SELECT {COLS} FROM items WHERE (name = ANY(%s) OR name LIKE '.\\_%%') AND {nt} ORDER BY size DESC",
+    junk = conn.execute(f"SELECT {COLS} FROM items WHERE (name = ANY(%s) OR name LIKE '.\\_%%') AND {nt}{hide} ORDER BY size DESC",
                         (list(JUNK_NAMES),)).fetchall()
     add("junk", "Leftover system files", "Thumbs.db, .DS_Store and similar files computers leave behind.", junk)
     things, size = files.trash_size()                # all of it, not what its page lists
@@ -56,8 +58,11 @@ def plan(conn) -> dict[str, Any]:
 
 @router.get("/api/cleanup")
 def get_plan():
+    from . import sensitive
     with db.connect() as c:
-        return memo.get(c, "cleanup-plan", lambda: plan(c))     # kept until files change
+        # kept until files change. The plan without the pictures the owner hides is another plan: one worked
+        # out before the owner chose to hide them mustn't be what's sent after.
+        return memo.get(c, ("cleanup-plan", sensitive.hiding()), lambda: plan(c))
 
 
 def _last_ones(conn, ids: list[int]) -> set[int]:

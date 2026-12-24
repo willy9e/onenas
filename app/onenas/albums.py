@@ -65,12 +65,17 @@ COLS = "i.id, i.path, i.name, i.ext, i.kind, i.size, i.mtime, i.summary, i.categ
 @router.get("/api/albums")
 def list_albums():
     uid = my_id()
+    # For an account that hides sensitive pictures they don't count, and none is the cover, chosen or newest
+    # (get_album leaves them out too, and their thumbnails are refused)
+    hide = sensitive.sql("i.")
+    cover = "(SELECT a.cover WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = a.cover AND i.sensitive))" if hide else "a.cover"
+    shown = f"album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = a.id{hide}" if hide else "album_items x WHERE x.album_id = a.id"
     with db.connect() as c:
-        rows = c.execute("""
-            SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, a.cover, a.created_at, a.others_add,
-                   (SELECT count(*) FROM album_items x WHERE x.album_id = a.id) AS files,
+        rows = c.execute(f"""
+            SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, {cover} AS cover, a.created_at, a.others_add,
+                   (SELECT count(*) FROM {shown}) AS files,
                    (SELECT array_agg(u.name ORDER BY u.name) FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = a.id) AS shared_with,
-                   (SELECT x.item_id FROM album_items x WHERE x.album_id = a.id ORDER BY x.added_at DESC LIMIT 1) AS newest
+                   (SELECT x.item_id FROM {shown} ORDER BY x.added_at DESC LIMIT 1) AS newest
             FROM albums a
             WHERE a.owner = %s OR EXISTS (SELECT 1 FROM album_shares s WHERE s.album_id = a.id AND s.user_id = %s)
             ORDER BY lower(a.name)""", (me(), uid if uid is not None else -1)).fetchall()

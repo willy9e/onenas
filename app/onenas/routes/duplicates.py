@@ -25,6 +25,11 @@ def on_disk(row) -> bool:
     return row["mtime"] is None or abs(st.st_mtime - row["mtime"].timestamp()) < 1.0
 
 
+def _hide(alias: str = "") -> str:
+    from .. import sensitive
+    return sensitive.sql(alias)
+
+
 # ---------------------------------------------------------------- duplicates
 def dupe_hashes(c) -> list[tuple[str, int, int]]:
     """(hash, copies, size) for each set of identical files, the most wasted space first. Read
@@ -36,15 +41,16 @@ def dupe_hashes(c) -> list[tuple[str, int, int]]:
 
 @router.get("/api/duplicates")
 def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=100_000)):
+    hide = _hide()                       # not the pictures an account hides: their names and folders are told here
     with conn() as c:
         dup = memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))
         page = dup[offset:offset + limit]
         files: dict[str, list] = {}
         if page:
             for r in c.execute(
-                    """SELECT hash, json_agg(json_build_object('id', id, 'path', path, 'mtime', mtime, 'ext', ext,
+                    f"""SELECT hash, json_agg(json_build_object('id', id, 'path', path, 'mtime', mtime, 'ext', ext,
                               'kind', kind) ORDER BY mtime) AS files
-                       FROM items WHERE hash = ANY(%s) AND size > 0 GROUP BY hash""", ([h for h, _, _ in page],)):
+                       FROM items WHERE hash = ANY(%s) AND size > 0{hide} GROUP BY hash""", ([h for h, _, _ in page],)):
                 files[r["hash"]] = r["files"]
         groups = [{"hash": h, "copies": n, "size": sz, "wasted": (n - 1) * sz, "files": files.get(h, [])}
                   for h, n, sz in page]
@@ -52,7 +58,10 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
     if not accounts.is_owner():          # not another account's home folder
         for g in groups:
             g["files"] = accounts.visible(g["files"])
-        groups = [g for g in groups if len(g["files"]) > 1]
+    for g in groups:                     # a set the account isn't shown all of counts what it is shown
+        if len(g["files"]) < g["copies"]:
+            g["copies"], g["wasted"] = len(g["files"]), max(0, len(g["files"]) - 1) * g["size"]
+    groups = [g for g in groups if len(g["files"]) > 1]         # and with one file left it's no set
     return {"groups": groups, "total_groups": tot["groups"], "total_wasted": tot["wasted"]}
 
 
@@ -92,15 +101,16 @@ def folder_pairs(limit: int = Query(40, ge=1, le=200)):
         if not hashes:
             return {"pairs": []}
         sc, sp = accounts.scope_sql()
-        rows = memo.get(c, ("dupe-folders", sc, tuple(map(str, sp)), limit), lambda: [dict(r) for r in c.execute(f"""
+        hide = _hide()                   # pictures the account hides don't count, here or in the folders' totals
+        rows = memo.get(c, ("dupe-folders", sc, tuple(map(str, sp)), hide, limit), lambda: [dict(r) for r in c.execute(f"""
             WITH f AS (SELECT hash, {PARENT} AS folder, max(size) AS size FROM items
-                       WHERE hash = ANY(%s) AND size > 0{sc} GROUP BY 1, 2)
+                       WHERE hash = ANY(%s) AND size > 0{sc}{hide} GROUP BY 1, 2)
             SELECT a.folder AS a, b.folder AS b, count(*) AS files, sum(a.size)::bigint AS bytes
             FROM f a JOIN f b ON a.hash = b.hash AND a.folder < b.folder
             GROUP BY 1, 2 ORDER BY 4 DESC LIMIT %s""", [hashes, *sp, limit])])
         out = []
         for r in rows:
-            n = {k: c.execute(f"SELECT count(*) AS n FROM items WHERE {PARENT} = %s", (r[k],)).fetchone()["n"] for k in ("a", "b")}
+            n = {k: c.execute(f"SELECT count(*) AS n FROM items WHERE {PARENT} = %s{hide}", (r[k],)).fetchone()["n"] for k in ("a", "b")}
             out.append({**r, "a_files": n["a"], "b_files": n["b"],
                         "a_inside_b": r["files"] >= n["a"], "b_inside_a": r["files"] >= n["b"]})
     return {"pairs": out}
@@ -122,10 +132,12 @@ def resolve_folder(body: dict = Body(...)):
     moved, failed = [], []
     with conn() as c:
         # each file that would go, with its copies in the folder that stays: it goes while one of them is there
+        # (a picture the account hides isn't its to set aside, or to be told the name of)
         stays: dict[int, list] = {}
         for r in c.execute(f"""SELECT r.id, k.path, k.size, k.mtime FROM items r
                                JOIN items k ON k.hash = r.hash AND {PARENT.replace('path', 'k.path')} = %s
-                               WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL ORDER BY r.id""", (keep, rem)):
+                               WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL{_hide('r.')}
+                               ORDER BY r.id""", (keep, rem)):
             stays.setdefault(r["id"], []).append(r)
         for rid, copies in stays.items():
             if not any(on_disk(k) for k in copies):
