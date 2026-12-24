@@ -28,8 +28,8 @@ struct PdfFormView: View {
     @State private var signing: Signing?
     /// A signature waiting for a tap on the page it goes on.
     @State private var placing: (image: String, ratio: Double)?
-    /// The page whose signatures are being moved about.
-    @State private var moving: PdfTools.Leaf?
+    /// The signature that was tapped to be moved, and the page it's on.
+    @State private var moving: Moving?
     @State private var telling: Telling?
     @State private var saves = false
     @State private var asksClear = false
@@ -51,6 +51,11 @@ struct PdfFormView: View {
             case .box(let page, let rect): "\(page) \(rect)"
             }
         }
+    }
+
+    private struct Moving: Identifiable {
+        var id: PdfTools.PageMark.ID
+        var leaf: PdfTools.Leaf
     }
 
     /// Why the person's own details are open: a form can't be filled in with none, or to change them.
@@ -99,8 +104,8 @@ struct PdfFormView: View {
         .fullScreenCover(item: $signing) { place in
             PdfTools.SignaturePad(keep: PdfTools.signatureKey(session)) { image, ratio in sign(place, image, ratio) }
         }
-        .fullScreenCover(item: $moving) { leaf in
-            PdfTools.PageEditor(leaf: leaf, title: "Page \(leaf.page + 1)", tools: [.sign], keep: PdfTools.signatureKey(session)) { done in
+        .fullScreenCover(item: $moving) { at in
+            PdfTools.PageEditor(leaf: at.leaf, title: "Page \(at.leaf.page + 1)", tools: [.sign], keep: PdfTools.signatureKey(session), picked: at.id) { done in
                 PdfTools.Drafts.shared[key].stamps[done.page] = done.marks
             }
         }
@@ -199,13 +204,13 @@ struct PdfFormView: View {
                 Text(Upkeep.count(form.open.count, "box", "boxes") + (empty > 0 ? ", \(empty.formatted()) needed \(empty == 1 ? "one is" : "ones are") empty" : ""))
                     .font(.subheadline).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 22)           // the chip's: nothing under it moves when that comes
                     .accessibilityIdentifier("pdfFormCount")
                 if !answers.isEmpty { ToneChip(text: "Not saved yet", tone: .soon).accessibilityIdentifier("pdfFormUnsaved") }
             }
-            if !answers.isEmpty {
-                Text("What you fill in stays here until you save it, or until the app is closed.")
-                    .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            }
+            // Said from the start: coming with the first answer, it would move the page under the finger
+            Text("What you fill in stays here until you save it, or until the app is closed.")
+                .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)
@@ -418,7 +423,7 @@ struct PdfFormView: View {
 
     private func act(_ touch: PdfTools.Touch, page: Int, of form: PdfTools.Form) {
         switch touch {
-        case .stamp: moving = form.leaf(page, read: read, marks: answers.stamps[page] ?? [])
+        case .stamp(let mark): moving = Moving(id: mark, leaf: form.leaf(page, read: read, marks: answers.stamps[page] ?? []))
         case .box(let field, let box):
             if field.kind == "sign" {
                 signing = .box(page: box.page, rect: box.rect)
@@ -905,7 +910,7 @@ extension PdfTools {
     enum Touch {
         case box(Field, Box)
         /// A signature, to move it.
-        case stamp
+        case stamp(PageMark.ID)
     }
 
     /// What's under a finger: a signature, a box, or the nearest box within a fingertip of it.
@@ -914,7 +919,8 @@ extension PdfTools {
         func far(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Double {
             hypot(max(x * size.width - point.x, 0, point.x - (x + w) * size.width), max(y * size.height - point.y, 0, point.y - (y + h) * size.height))
         }
-        if stamps.contains(where: { far($0.x, $0.y, $0.w, $0.h) == 0 }) { return .stamp }
+        // The one on top, where two lie over each other
+        if let mark = stamps.last(where: { far($0.x, $0.y, $0.w, $0.h) == 0 }) { return .stamp(mark.id) }
         var best: (spot: Spot, far: Double, area: Double)?
         for spot in spots {
             let rect = spot.box.rect
@@ -975,7 +981,7 @@ extension PdfTools {
                                 .accessibilityElement()
                                 .accessibilityLabel(mark.label ?? "Signature")
                                 .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { act(.stamp) }
+                                .accessibilityAction { act(.stamp(mark.id)) }
                         }
                     }
                     // The paper is white in a dark app too, so what's on it takes the light app's colors
@@ -996,11 +1002,16 @@ extension PdfTools {
         var current = false
 
         private var isOn: Bool { !value.isEmpty && value == box.on }
+        /// Round buttons share a name, so each says which answer it is, as in the list.
+        private var name: String {
+            guard field.kind == "radio", let index = field.boxes.firstIndex(of: box) else { return field.label }
+            return "\(field.label): \(PdfTools.choiceName(box, at: index))"
+        }
 
         var body: some View {
             face
                 .accessibilityElement()
-                .accessibilityLabel(field.required ? "\(field.label), needed" : field.label)
+                .accessibilityLabel(field.required ? "\(name), needed" : name)
                 .accessibilityValue(field.kind == "sign" ? "Sign here" : field.isTicked ? (isOn ? "Ticked" : "Not ticked")
                                     : value.isEmpty ? "Empty" : field.shown(value))
                 .accessibilityAddTraits(.isButton)

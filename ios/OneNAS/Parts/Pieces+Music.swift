@@ -492,6 +492,7 @@ struct TrackList: View {
             Button("Remove from playlist", systemImage: "minus.circle", role: .destructive) {
                 arrange(tracks.filter { $0.id != track.id })
             }
+            .tint(.red)
         }
     }
 

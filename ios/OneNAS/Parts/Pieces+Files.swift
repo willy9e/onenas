@@ -597,11 +597,9 @@ extension FilesExtra {
         var body: some View {
             NavigationStack {
                 CardForm {
-                    Section {
-                        SettingsNote(text: "Anyone with the link can see \(to.words) without signing in, until the link ends. \(owner ? "You" : "The owner") can turn it off any time in NAS settings, under People & sharing.")
-                    }
+                    SharedLinkHead(name: to.name, words: made.map(works) ?? "Anyone with the link can see \(to.words) without signing in, until the link ends. \(owner ? "You" : "The owner") can turn it off any time in NAS settings, under People & sharing.")
                     if let made {
-                        SharedLinkRows(made: made, words: works(made))
+                        SharedLinkRows(made: made)
                     } else {
                         Section {
                             Picker("Link works for", selection: $terms.days) {
@@ -623,8 +621,9 @@ extension FilesExtra {
                         }
                     }
                 }
+                .contentMargins(.top, 4, for: .scrollContent)
                 .disabled(busy)
-                .navigationTitle("Share “\(to.name)”")
+                .navigationTitle("Share a link")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if made == nil {
@@ -677,11 +676,10 @@ extension FilesExtra {
         var body: some View {
             NavigationStack {
                 CardForm {
-                    Section {
-                        SettingsNote(text: "Files go into \(path). They only see a page to send files, never what's in the folder.")
-                    }
+                    SharedLinkHead(name: made == nil ? path : title,
+                                   words: made.map(works) ?? "Files go into this folder. They only see a page to send files, never what's in the folder.")
                     if let made {
-                        SharedLinkRows(made: made, heading: "Send them this", words: works(made))
+                        SharedLinkRows(made: made, heading: "Send them this")
                     } else {
                         Section("What it's for (they see this)") {
                             TextField("Move-in photos for 12 Oak St", text: $terms.title)
@@ -709,6 +707,7 @@ extension FilesExtra {
                         }
                     }
                 }
+                .contentMargins(.top, 4, for: .scrollContent)
                 .disabled(busy)
                 .navigationTitle("Get files from someone")
                 .navigationBarTitleDisplayMode(.inline)
@@ -746,12 +745,33 @@ extension FilesExtra {
         }
     }
 
+    /// What a link is to, in full, over what it lets people do; once it's made, how long it works
+    /// and for whom. At the top, where a sheet of half the screen's height shows it too.
+    struct SharedLinkHead: View {
+        var name: String
+        var words: String
+
+        var body: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).font(.headline).foregroundStyle(Theme.ink)
+                    Text(words).font(.subheadline).foregroundStyle(Theme.muted)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+            .listSectionSpacing(14)
+        }
+    }
+
     /// The link the NAS made, to read and to send on.
     struct SharedLinkRows: View {
         var made: SharedLinkMade
         var heading = "Link"
-        /// Under it: how long it works, and for whom.
-        var words: String
         @State private var copied = false
 
         var body: some View {
@@ -776,8 +796,6 @@ extension FilesExtra {
                 .accessibilityIdentifier("sharedLinkCopy")
             } header: {
                 Text(heading)
-            } footer: {
-                Text(words)
             }
         }
     }

@@ -87,6 +87,7 @@ struct PdfPagesView: View {
                 .accessibilityAddTraits(.isHeader)
             Upkeep.Flow {
                 Text(Upkeep.count(stack.pages.count, "page", "pages")).font(.subheadline).foregroundStyle(Theme.muted)
+                    .frame(minHeight: 22)           // the chip's: nothing under it moves when that comes
                     .accessibilityIdentifier("pdfPagesCount")
                 if stack.changed { ToneChip(text: "Not saved yet", tone: .soon).accessibilityIdentifier("pdfPagesUnsaved") }
             }

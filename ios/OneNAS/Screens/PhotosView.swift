@@ -108,7 +108,8 @@ extension OneNASClient {
     func shot(_ item: Item) -> Shot {
         let video = item.kind == "video"
         var s = Shot(id: "n\(item.id)", home: .nas(item.id), name: item.name, taken: item.mtime, isVideo: video, length: nil,
-                     thumb: thumbURL(item.id), big: thumbURL(item.id, large: true), play: video ? .file(item) : nil)
+                     thumb: thumbURL(item.id, changed: item.mtime), big: thumbURL(item.id, large: true, changed: item.mtime),
+                     play: video ? .file(item) : nil)
         s.sensitive = item.sensitive == true
         s.bytes = item.size
         s.file = item

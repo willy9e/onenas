@@ -324,7 +324,7 @@ struct BrowseView: View {
             if hasHead {
                 Section {
                     head
-                        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                        .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
@@ -395,7 +395,7 @@ struct BrowseView: View {
     private func tiles(_ here: BrowseResult) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if hasHead { head.padding(.horizontal, 4) }
+                if hasHead { head }
                 ForEach(groups(here.folders)) { group in
                     if let title = group.title { heading(title) }
                     LazyVStack(spacing: 10) { folderRows(group.folders, in: min(across, 1180) - edge * 2) }
@@ -436,7 +436,8 @@ struct BrowseView: View {
     private var head: some View {
         Group {
             if isDeep {
-                FilesExtra.Crumbs(path: path) { router.push(.folder($0)) }
+                // Words stand in from the cards' edge, as the headings do; a chip has an edge of its own
+                FilesExtra.Crumbs(path: path) { router.push(.folder($0)) }.padding(.horizontal, 4)
             } else {
                 Flow(spacing: 8, lineSpacing: 8) {
                     Button { router.push(.page(.shared)) } label: { SearchChip(text: "Shared", icon: "person.2") }
@@ -546,7 +547,7 @@ struct BrowseView: View {
             Button("Lock folder…", systemImage: "lock") { locking = full }
         }
         if session.canEdit {
-            Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .folder(folder.name) }
+            Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .folder(folder.name) }.tint(.red)
         }
     }
 
@@ -556,7 +557,7 @@ struct BrowseView: View {
         if session.canEdit {
             Button("Rename", systemImage: "pencil") { newName = item.name; naming = .file(item) }
             Button("Move", systemImage: "folder") { moving = .file(item) }
-            Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .file(item) }
+            Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .file(item) }.tint(.red)
         }
     }
 

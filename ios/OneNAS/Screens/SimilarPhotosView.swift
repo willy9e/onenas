@@ -224,7 +224,8 @@ private struct SimilarSetCard: View {
                 Text(Upkeep.count(group.photos.count, "photo", "photos")).font(.body.weight(.semibold)).foregroundStyle(Theme.ink)
                 Text("· frees \(Words.size(frees) ?? "")").font(.footnote).foregroundStyle(Theme.muted)
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(Upkeep.count(group.photos.count, "photo", "photos")), frees \(Words.size(frees) ?? "")")
             .accessibilityAddTraits(.isHeader)
             Strip(bleed: 14) {
                 ForEach(group.photos) { photo in

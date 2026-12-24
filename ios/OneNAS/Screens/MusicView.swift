@@ -456,7 +456,7 @@ struct PlaylistView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Rename", systemImage: "pencil") { newName = name; renaming = true }
-                        Button("Delete playlist", systemImage: "trash", role: .destructive) { deleting = true }
+                        Button("Delete playlist", systemImage: "trash", role: .destructive) { deleting = true }.tint(.red)
                     } label: {
                         Label("More", systemImage: "ellipsis.circle")
                     }

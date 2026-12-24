@@ -110,7 +110,7 @@ struct PhotoAlbumsView: View {
         .contextMenu {
             if album.mine {
                 Button("Rename", systemImage: "pencil") { name = album.name; renaming = album }
-                Button("Delete album", systemImage: "trash", role: .destructive) { deleting = album }
+                Button("Delete album", systemImage: "trash", role: .destructive) { deleting = album }.tint(.red)
             }
         }
         .confirmationDialog("Delete this album? The files in it stay where they are.", isPresented: $deleting.isAbout(album), titleVisibility: .visible) {
@@ -251,7 +251,7 @@ struct PhotoAlbumView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Rename", systemImage: "pencil") { name = title; renaming = true }
-                        Button("Delete album", systemImage: "trash", role: .destructive) { deleting = true }
+                        Button("Delete album", systemImage: "trash", role: .destructive) { deleting = true }.tint(.red)
                     } label: {
                         Label("Album", systemImage: "ellipsis.circle")
                     }
@@ -372,6 +372,7 @@ struct PhotoAlbumView: View {
                 Button("Take out of the album", systemImage: "minus.circle", role: .destructive) {
                     Task { await takeOut(item) }
                 }
+                .tint(.red)
             }
         }
     }
@@ -382,7 +383,7 @@ struct PhotoAlbumView: View {
     /// permission, and the file itself may be in a folder this account can't open.
     private func thumb(of item: Item, in album: AlbumPage.Info) -> URL? {
         guard let client = session.client else { return nil }
-        return album.mine ? client.thumbURL(item.id) : client.albumThumbURL(album.id, item: item.id)
+        return album.mine ? client.thumbURL(item.id, changed: item.mtime) : client.albumThumbURL(album.id, item: item.id)
     }
 
     /// The album's photos and videos, as the viewer takes them.

@@ -637,19 +637,28 @@ extension Filing {
     /// One file's reminders, as the web app lists them in the file's details: what each is about
     /// and when it comes due, with a cross to take it away and "Remind me…" for another. Adding
     /// and removing are for the owner and editors, as on the web; anyone else only reads. A sheet
-    /// of its own: `.sheet { Filing.RemindersSheet(item: file) }`.
+    /// of its own: `.sheet { Filing.RemindersSheet(item: file) }`. `adding` opens it on a new
+    /// reminder, for a file that has none to show.
     struct RemindersSheet: View {
         var item: Item
         @Environment(Session.self) private var session
         @Environment(\.dismiss) private var dismiss
+        @State private var path: [Adding]
         @State private var reminders: Loaded<[Reminder]> = .waiting
         @State private var problem: String?
         @State private var said: Said?
         /// Reminders being taken away.
         @State private var busy: Set<Int> = []
 
+        private enum Adding: Hashable { case another }
+
+        init(item: Item, adding: Bool = false) {
+            self.item = item
+            _path = State(initialValue: adding ? [.another] : [])
+        }
+
         var body: some View {
-            NavigationStack {
+            NavigationStack(path: $path) {
                 LoadedView(state: reminders, retry: load, onItsOwn: true) { list in
                     CardList {
                         Section {
@@ -664,15 +673,8 @@ extension Filing {
                         }
                         if session.canEdit {
                             Section {
-                                NavigationLink {
-                                    ReminderEditor(item: item) { now in
-                                        reminders = .here(now)
-                                        said = Said("You'll be reminded")
-                                    }
-                                } label: {
-                                    SettingsLabel(title: "Remind me…", icon: "bell.badge")
-                                }
-                                .accessibilityIdentifier("remindersAdd")
+                                NavigationLink(value: Adding.another) { SettingsLabel(title: "Remind me…", icon: "bell.badge") }
+                                    .accessibilityIdentifier("remindersAdd")
                             }
                         }
                     }
@@ -680,6 +682,12 @@ extension Filing {
                 }
                 .navigationTitle("Reminders")
                 .navigationBarTitleDisplayMode(.inline)
+                .navigationDestination(for: Adding.self) { _ in
+                    ReminderEditor(item: item) { now in
+                        reminders = .here(now)
+                        said = Said("You'll be reminded")
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }.accessibilityIdentifier("remindersDone")

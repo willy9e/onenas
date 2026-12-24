@@ -84,7 +84,7 @@ struct VersionsView: View {
                     }
                 }
                 .disabled(busy != nil)
-                .padding(.leading, 34)
+                .padding(.leading, 39)          // under the words, past the icon
             }
         }
     }

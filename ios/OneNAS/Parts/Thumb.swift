@@ -143,7 +143,7 @@ struct ItemThumb: View {
               item.hasThumb == true || session.config?.thumbExts.contains(ext) == true else { return nil }
         // The NAS's small picture (400 pixels) for every tile and row, as the web app uses: its large
         // one is 1600, sixteen times the memory, and is for looking at one file.
-        return client.thumbURL(item.id)
+        return client.thumbURL(item.id, changed: item.mtime)
     }
 }
 

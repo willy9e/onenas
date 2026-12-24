@@ -14,6 +14,8 @@ struct ItemView: View {
     @State private var full: Item?
     /// What only this page is told: copies, a move waiting in Review, what the file's format says.
     @State private var extras = ItemExtras()
+    /// How many earlier versions of the file the NAS keeps.
+    @State private var earlier = 0
     /// The file's reminders, for an account that may set them.
     @State private var reminders: [Filing.Reminder] = []
     /// It's a PDF with boxes to fill in.
@@ -91,7 +93,7 @@ struct ItemView: View {
         .sheet(isPresented: $linking) {
             FilesExtra.SharedLinkSheet(to: .file(id: it.id, name: it.name)).presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $reminding, onDismiss: { Task { await readReminders() } }) { Filing.RemindersSheet(item: it) }
+        .sheet(isPresented: $reminding, onDismiss: { Task { await readReminders() } }) { Filing.RemindersSheet(item: it, adding: reminders.isEmpty) }
         .sheet(item: $editing) { DetailsEditor(item: $0) { full = $0 } }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
@@ -128,6 +130,7 @@ struct ItemView: View {
             if again || unread { retries += 1 }
             unread = false
             asked = true
+            await readVersions(c)
             await readRest(c)
         } catch is CancellationError {
         } catch APIError.notSignedIn {
@@ -149,6 +152,13 @@ struct ItemView: View {
         guard session.canEdit else { return }
         await readReminders()
         if it.kind == "pdf", let form = try? await c.pdfForm(item.id) { hasForm = form.fields.contains { !$0.readonly } }
+    }
+
+    /// The NAS counts the file as it is now among its versions, but keeps that one only a minute or
+    /// two after a change. Until then its count takes the newest earlier version for it, so they're read.
+    private func readVersions(_ c: OneNASClient) async {
+        guard extras.versions > 0 else { return earlier = 0 }
+        earlier = (try? await c.versions(of: item.id))?.count { !$0.current } ?? extras.versions - 1
     }
 
     private func readReminders() async {
@@ -182,7 +192,7 @@ struct ItemView: View {
             }
             Section { paperwork }
             if session.canEdit {
-                Section { Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true } }
+                Section { Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true }.tint(.red) }
             }
         }
         .confirmationDialog("Move \(it.name) to the Trash?", isPresented: $trashing, titleVisibility: .visible) {
@@ -551,10 +561,10 @@ struct ItemView: View {
                         .padding(.vertical, -10)
                     }
                 }
-                if extras.versions > 1 {
+                if earlier > 0 {
                     NavigationLink(value: Route.versions(it)) {
                         SoftNote(icon: "clock.arrow.circlepath", leads: true) {
-                            Text(Upkeep.count(extras.versions - 1, "earlier version is kept", "earlier versions are kept"))
+                            Text(Upkeep.count(earlier, "earlier version is kept", "earlier versions are kept"))
                         }
                     }
                     .buttonStyle(.plain)
@@ -674,7 +684,8 @@ struct ItemView: View {
     private var bigThumb: URL? {
         guard let ext = it.ext?.lowercased(), let c = session.client,
               it.hasThumb == true || session.config?.thumbExts.contains(ext) == true else { return nil }
-        return c.thumbURL(it.id, large: true)
+        // A list that didn't say when the file changed has the picture asked for once, not again when the NAS has
+        return c.thumbURL(it.id, large: true, changed: item.mtime == nil ? nil : it.mtime)
     }
 
     /// Makes a change to this file, then reads it again. `words` are said once the NAS has taken it.
@@ -690,6 +701,7 @@ struct ItemView: View {
             if let c = session.client, let now = try? await c.itemPage(item.id) {
                 full = now.item
                 extras = now.extras
+                await readVersions(c)
             }
         }
     }
@@ -816,10 +828,12 @@ private struct FilePreview: View {
         .task(id: Ask(url: url, retries: retries)) {
             settled = false
             guard let url, let client = session.client else { return picture = nil }
-            picture = Pictures.shared.cached(url)
-            // A page OneNAS draws is asked for one at a time, as lists ask for theirs
-            if picture == nil { picture = await Pictures.shared.image(url, from: client, oneAtATime: drawn) }
-            if !Task.isCancelled { settled = true }
+            // A page OneNAS draws is asked for one at a time, as lists ask for theirs. The picture of
+            // the file as it was stays until the new one is here.
+            let now = await Pictures.shared.image(url, from: client, oneAtATime: drawn)
+            guard !Task.isCancelled else { return }
+            picture = now
+            settled = true
         }
     }
 

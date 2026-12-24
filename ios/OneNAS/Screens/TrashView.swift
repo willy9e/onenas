@@ -42,7 +42,7 @@ struct TrashView: View {
                                         Button("Put back", systemImage: "arrow.uturn.backward") { change { try await $0.restore([entry.path]) } }
                                     }
                                     if owner {
-                                        Button("Delete for good", systemImage: "trash", role: .destructive) { deleting = entry }
+                                        Button("Delete for good", systemImage: "trash", role: .destructive) { deleting = entry }.tint(.red)
                                     }
                                 }
                                 .confirmationDialog("Delete “\(Upkeep.name(entry.from))” for good? This can't be undone.",

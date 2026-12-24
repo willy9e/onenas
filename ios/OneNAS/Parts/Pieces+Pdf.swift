@@ -243,9 +243,11 @@ extension PdfTools {
         /// The room kept around the page for the cross and the corner of a mark at its edge.
         private static let edge: CGFloat = 22
 
+        /// `picked` is the mark it's opened for, which starts with its cross and its corner showing.
         init(leaf: Leaf, title: String, tools: [Tool] = [.type, .date, .sign, .black, .turn], keep: String, details: Details? = nil,
-             done: @escaping (Leaf) -> Void) {
+             picked: UUID? = nil, done: @escaping (Leaf) -> Void) {
             _leaf = State(initialValue: leaf)
+            _picked = State(initialValue: picked)
             start = leaf
             self.title = title
             self.tools = tools
@@ -627,7 +629,8 @@ extension PdfTools {
         var body: some View {
             NavigationStack {
                 VStack(spacing: 14) {
-                    pad
+                    // The pad first gets the room it wants
+                    pad.padding(.horizontal, 16).layoutPriority(1)
                     // Only what's under the pad scrolls, when the type is large or the screen short
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
@@ -647,9 +650,9 @@ extension PdfTools {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
                     }
                 }
-                .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .frame(maxWidth: 592)
                 .frame(maxWidth: .infinity)
@@ -693,8 +696,8 @@ extension PdfTools {
                     Text("Draw your signature here").font(.footnote).foregroundStyle(Color.black.opacity(0.4)).allowsHitTesting(false)
                 }
             }
+            // No frame around this one: a finger is followed in the paper's own measures
             .aspectRatio(1040.0 / 360.0, contentMode: .fit)
-            .frame(maxWidth: 560, maxHeight: 220)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
             .contentShape(Rectangle())

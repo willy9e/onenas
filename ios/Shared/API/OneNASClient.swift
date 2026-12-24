@@ -135,8 +135,13 @@ final class OneNASClient: Sendable {
 
     func fileURL(_ id: Int) -> URL { url("/api/file/\(id)") }
 
-    func thumbURL(_ id: Int, large: Bool = false) -> URL {
-        url("/api/thumb/\(id)", large ? ["size": "large"] : [:])
+    /// A file's picture. `changed` is when the file last changed, where that's known. The NAS pays it
+    /// no heed; it makes the address of an edited file's picture a new one, so the picture kept from
+    /// before isn't shown for it, whichever device the file was edited on.
+    func thumbURL(_ id: Int, large: Bool = false, changed: Date? = nil) -> URL {
+        var asks = large ? ["size": "large"] : [:]
+        if let changed { asks["v"] = String(Int(changed.timeIntervalSince1970)) }
+        return url("/api/thumb/\(id)", asks)
     }
 
     /// A request for one of this OneNAS's addresses, carrying the session. For images, downloads and
