@@ -566,6 +566,8 @@ class BackupFile(TypedDict):
 class BackupStatus(TypedDict, total=False):
     state: str
     message: str
+    file: str
+    bytes: int
     at: str
 
 

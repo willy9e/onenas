@@ -147,17 +147,21 @@ SQL
   rm -rf "$ST/restore"
 }
 
-# When this service starts, nothing is being restored. A "running" left behind is a restore that was cut
-# short (the NAS restarted, or this service was rebuilt): say so, or the page waits for it for ever with
-# its buttons off, and every new restore is refused. One that was asked for and not begun still has its
+# When this service starts, nothing is being backed up or restored. A "running" left behind is one that was
+# cut short (the NAS restarted, or this service was rebuilt): say so, or the page waits for it for ever with
+# its buttons off, and every new one is refused. A restore that was asked for and not begun still has its
 # request, and the first turn of the loop takes it.
+left_running() { grep -Eq '"state": ?"running"' "$ST/$1" 2>/dev/null; }
+
 cut_short() {
-  [ ! -f "$ST/restore-request" ] && grep -Eq '"state": ?"running"' "$ST/restore-status.json" 2>/dev/null || return 0
+  left_running backup-status.json && status failed "The backup was interrupted when the backup service restarted. Press Back up now to make a new one."
+  [ ! -f "$ST/restore-request" ] && left_running restore-status.json || return 0
   # Up to the moment the two change places a restore only works next to what's here. After that, whether
-  # they did change can't be told from here, so it isn't said.
+  # they did change can't be told from here, but on the page it can: a backup that's in place asks for the
+  # files. Starting it again then would throw away what was kept from before it.
   case "$(cat "$ST/restore-status.json")" in
     *'"message":"Putting back what was here before"'*) rstatus failed "Going back was interrupted when the backup service restarted." ;;
-    *'"message":"Changing places"'*) rstatus failed "The restore was interrupted when the backup service restarted. Start it again." ;;
+    *'"message":"Changing places"'*) rstatus failed "The restore was interrupted when the backup service restarted, just as the two changed places. If OneNAS asks here whether your files are on this NAS, the backup is in place. If not, start it again." ;;
     *) rstatus failed "The restore was interrupted when the backup service restarted, so nothing was changed. Start it again." ;;
   esac
 }

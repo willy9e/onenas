@@ -578,6 +578,8 @@ export interface BackupFile {
 export interface BackupStatus {
   state?: string;
   message?: string;
+  file?: string;
+  bytes?: number;
   at?: string;
 }
 

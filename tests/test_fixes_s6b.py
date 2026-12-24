@@ -426,6 +426,8 @@ def test_a_restore_cut_short_says_so_when_the_service_starts(tmp_path):
         st.write_text('{"state":"running","message":"%s","items":3,"at":"2026-12-01T03:00:00Z"}' % moving)
         now = _starts(env)
         assert now["state"] == "failed" and "interrupted" in now["message"] and "nothing was changed" not in now["message"], now
+        # started again when it's in place already, it would throw away what was kept from before it
+        assert ("If OneNAS asks here whether your files are on this NAS, the backup is in place. If not, start it again." in now["message"]) == (moving == "Changing places")
     # one that ended is left as it is
     for ended in ("done", "failed", "swapped"):
         st.write_text('{"state":"%s","message":"Restored","items":3,"at":"2026-12-01T03:00:00Z"}' % ended)
@@ -458,6 +460,28 @@ def test_after_a_restore_was_cut_short_it_can_be_started_again(cl, monkeypatch, 
     st.chmod(0o444)
     assert ask().json() == {"ok": True} and (tmp_path / "st" / "restore-request").read_text() == "upload"
     assert json.loads(st.read_text())["state"] == "running" and not list((tmp_path / "st").glob("restore-status.json.*"))
+
+
+def test_a_backup_cut_short_says_so_and_can_be_made_again(cl, monkeypatch, tmp_path):
+    from onenas import backups
+    env, st = _service(tmp_path), tmp_path / "st"
+    monkeypatch.setattr(backups, "STATE_DIR", env["ST"])
+    monkeypatch.setattr(backups, "BACKUP_DIR", env["OUT"])
+    # "Back up now" was pressed in the afternoon, with last night's backup made, and the NAS restarted in the middle of it
+    st.joinpath("backup-last-day").write_text(time.strftime("%Y-%m-%d"))
+    st.joinpath("backup-alive").write_text(str(int(time.time())))
+    st.joinpath("backup-status.json").write_text('{"state":"running","message":"Backing up","file":"","bytes":0,"at":"2026-12-01T15:00:00Z"}')
+    assert cl.post("/api/backups/run").status_code == 409
+    _starts(env)
+    now = cl.get("/api/backups").json()["status"]
+    assert now["state"] == "failed" and "interrupted" in now["message"], now
+    assert cl.post("/api/backups/run").json() == {"ok": True}
+    _starts(env)
+    assert cl.get("/api/backups").json()["status"]["state"] == "done"
+    # one that ended is left as it is
+    was = st.joinpath("backup-status.json").read_text()
+    _starts(env)
+    assert st.joinpath("backup-status.json").read_text() == was
 
 
 def _until(happened, secs=20):
