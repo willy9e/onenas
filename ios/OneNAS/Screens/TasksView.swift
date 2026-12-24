@@ -1,43 +1,48 @@
 import SwiftUI
 
-/// What the NAS is doing in the background, and a way to make it wait.
+/// What the NAS is doing in the background, as the web app's Tasks: what OneNAS is using, what
+/// it's working on now, what's waiting and why, and the ways to make it wait. The page keeps
+/// itself current while it's on screen.
 struct TasksView: View {
     @Environment(Session.self) private var session
     @State private var tasks: Loaded<Tasks> = .waiting
     @State private var problem: String?
+    /// The jobs asked for by hand a moment ago ("scan", "backup") and when: their rows say so
+    /// until the NAS has had time to start them.
+    @State private var asked: [String: Date] = [:]
 
     var body: some View {
         LoadedView(state: tasks, retry: load) { t in
-            CardList {
-                Section {
-                    if t.control.paused {
-                        Label("Background work is paused", systemImage: "pause.circle").foregroundStyle(.orange)
-                        Button("Carry on now") { change { try await $0.taskControl(["pause": 0]) } }
-                    } else {
-                        Menu("Pause background work") {
-                            Button("For an hour") { change { try await $0.taskControl(["pause": 60]) } }
-                            Button("Until the morning") { change { try await $0.taskControl(["pause": "morning"]) } }
-                            Button("Until I say") { change { try await $0.taskControl(["pause": "on"]) } }
+            let running = t.tasks.filter { $0.state == "running" }
+            let idle = t.tasks.filter { $0.state == "idle" && $0.key != "update" }
+            let off = t.tasks.filter { $0.state == "off" }
+            // Waiting, paused or failed; and any state a newer NAS adds, so no job goes unseen
+            let waiting = t.tasks.filter { !["running", "idle", "off"].contains($0.state) }
+            Upkeep.Scroll {
+                Text("Updates by itself").font(.footnote).foregroundStyle(Theme.muted)
+                notices(t)
+                figures(t, running: running.count, waiting: waiting.count)
+                // Side by side on a wide screen, as Home's cards are
+                CardColumns(spacing: 14) {
+                    controlCard(t)
+                    TitledCard(title: "Working on now") {
+                        if running.isEmpty {
+                            CardEmpty(icon: "checkmark.circle", text: "Nothing right now. OneNAS looks for new files on its own.")
+                        } else {
+                            lines(running)
                         }
                     }
-                    Toggle("Only work at night", isOn: Binding(get: { t.control.nightAll }, set: { on in
-                        change { try await $0.taskControl(["night_all": .b(on)]) }
-                    }))
-                    Button("Look for new files now") { change { try await $0.scanNow() } }
-                } footer: {
-                    if let cpu = t.cpu {
-                        Text("The NAS is using \(Int(cpu.rounded()))% of its processor" + (t.mem.flatMap { m in t.memTotal.map { " and \(Words.size(m) ?? "") of \(Words.size($0) ?? "") memory" } } ?? "") + ".")
-                    } else if !t.workerOk {
-                        Text("The NAS's background worker isn't running.")
+                    if !waiting.isEmpty {
+                        TitledCard(title: "Waiting") { lines(waiting) }
+                    }
+                    if let parts = t.containers, !parts.isEmpty { partsCard(parts) }
+                    if !idle.isEmpty {
+                        TitledCard(title: "Done for now") { lines(idle) }
                     }
                 }
-
-                let busy = t.tasks.filter { $0.state != "idle" }
-                if !busy.isEmpty {
-                    Section("Now") { ForEach(busy) { TaskLine(task: $0) } }
-                }
-                Section("Everything it does") {
-                    ForEach(t.tasks.filter { $0.state == "idle" }) { TaskLine(task: $0) }
+                if !off.isEmpty {
+                    Text("Turned off or not set up: \(off.map(\.name).joined(separator: ", ")).")
+                        .font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                 }
             }
             .refreshable { await load() }
@@ -52,6 +57,206 @@ struct TasksView: View {
         }
     }
 
+    // ---------------------------------------------------------------- what OneNAS is using
+
+    @ViewBuilder
+    private func notices(_ t: Tasks) -> some View {
+        if !t.workerOk {
+            Upkeep.Notice(icon: "exclamationmark.triangle",
+                          text: "The background worker hasn't reported in for a while. It may be restarting; if this stays, look at Apps on the NAS in Status.",
+                          warn: true)
+        }
+        if !t.aiOk {
+            Upkeep.Notice(icon: "sparkles", text: "The AI isn't answering, so reading new files is waiting. Everything else carries on.")
+        }
+    }
+
+    private func figures(_ t: Tasks, running: Int, waiting: Int) -> some View {
+        Upkeep.Figures {
+            Upkeep.Figure(label: "CPU", value: t.cpu.map { Upkeep.percent($0) } ?? "–",
+                          note: "of this NAS's \(Upkeep.count(t.cores, "core", "cores")), by OneNAS")
+            Upkeep.Figure(label: "Memory", value: t.mem.flatMap { Words.size($0) } ?? "–",
+                          note: t.memTotal.flatMap { $0 > 0 ? Words.size($0) : nil }.map { "of \($0), by OneNAS" } ?? "used by OneNAS")
+            Upkeep.Figure(label: "Running", value: running.formatted(), note: "\(waiting.formatted()) waiting")
+            if t.errors > 0 {
+                NavigationLink(value: Route.page(.status)) {
+                    Upkeep.Figure(label: "Couldn't be read", value: t.errors.formatted(), note: "See which files", leads: true)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// OneNAS's own parts, the hungriest first: each one's memory as a bar against the biggest.
+    private func partsCard(_ parts: [TaskPart]) -> some View {
+        let top = Double(max(1, parts.map { $0.mem ?? 0 }.max() ?? 1))
+        return TitledCard(title: "CPU and memory by part") {
+            VStack(alignment: .leading, spacing: 11) {
+                ForEach(parts) { part in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(part.name).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(Self.use(part))
+                                .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
+                        }
+                        Meter(share: Double(part.mem ?? 0) / top, warns: false)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            Text("The bars are memory. CPU here is per core: 100% is one core fully busy. Parts that don't report themselves are up to a minute old.")
+                .font(.footnote).foregroundStyle(Theme.muted)
+        }
+    }
+
+    /// "312.4 MB · 1.2% CPU"
+    nonisolated static func use(_ part: TaskPart) -> String {
+        let memory = part.mem.flatMap { Words.size($0) } ?? "–"
+        let cpu = part.cpu.map { Upkeep.percent($0) + " CPU" } ?? "–"
+        return "\(memory) · \(cpu)"
+    }
+
+    // ---------------------------------------------------------------- making it wait
+
+    /// Pause and carry on, and the three rules the web app has under them: at what hours, which
+    /// hours are the night, and how much of the processor.
+    private func controlCard(_ t: Tasks) -> some View {
+        let c = t.control
+        return TitledCard(title: "Background work") {
+            if c.paused {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "pause.circle.fill").foregroundStyle(Theme.muted).accessibilityHidden(true)
+                        Text("Background work is paused\(Self.until(c.pausedUntil))")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                    }
+                    Text("New files are still found, and backups and email still run.").font(.footnote).foregroundStyle(Theme.muted)
+                    Button("Carry on now") {
+                        control(["pause": 0]) { $0.paused = false; $0.pausedUntil = nil }
+                    }
+                    .buttonStyle(.primary)
+                    .accessibilityIdentifier("carryOn")
+                }
+            } else {
+                Upkeep.Flow {
+                    Button("Pause for an hour") {
+                        control(["pause": 60]) { $0.paused = true; $0.pausedUntil = Date.now.timeIntervalSince1970 + 3600 }
+                    }
+                    Button("Until morning") { control(["pause": "morning"]) { $0.paused = true; $0.pausedUntil = nil } }
+                    Button("Until I say") { control(["pause": "on"]) { $0.paused = true; $0.pausedUntil = nil } }
+                }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            Upkeep.Lines(leading: true) {
+                rule("Runs") {
+                    Upkeep.Choice(name: "Runs", value: Binding(get: { c.nightAll }, set: { on in control(["night_all": .b(on)]) { $0.nightAll = on } }),
+                                  options: [(false, "at any hour"), (true, "only at night")], bare: true)
+                }
+                if c.night.count == 2 {
+                    rule("Night is") {
+                        Upkeep.Choice(name: "Night starts at", value: Binding(get: { c.night[0] }, set: { night($0, c.night[1]) }), options: Self.hours, bare: true)
+                        Text("to").font(.subheadline).foregroundStyle(Theme.muted)
+                        Upkeep.Choice(name: "Night ends at", value: Binding(get: { c.night[1] }, set: { night(c.night[0], $0) }), options: Self.hours, bare: true)
+                    }
+                }
+                rule("May use") {
+                    Upkeep.Choice(name: "May use", value: Binding(get: { c.cpu }, set: { share in control(["cpu": .i(share)]) { $0.cpu = share } }),
+                                  options: [25, 50, 75, 100].map { ($0, $0 == 100 ? "the whole processor" : "\($0)% of the processor") }, bare: true)
+                }
+                // The scan has a row of its own with this on it; without that row, it's here
+                if !t.tasks.contains(where: { $0.key == "scan" && $0.state != "off" }) {
+                    Button("Look for new files now") { start("scan") { try await $0.scanNow() } }
+                        .font(.subheadline)
+                        .buttonStyle(.borderless)
+                        .tint(Theme.shared.accent)
+                }
+            }
+        }
+    }
+
+    /// A rule on the control card: its name, and the choice at the end of the row.
+    private func rule(_ name: String, @ViewBuilder _ choice: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(name).font(.subheadline).foregroundStyle(Theme.ink)
+            Spacer(minLength: 8)
+            choice()
+        }
+    }
+
+    private func night(_ from: Int, _ to: Int) {
+        control(["night": [.i(from), .i(to)]]) { $0.night = [from, to] }
+    }
+
+    /// " until today 7:00 AM"; nothing for "until I say", which the NAS keeps as a time far off.
+    nonisolated static func until(_ seconds: Double?, now: Date = .now) -> String {
+        guard let seconds, seconds > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: seconds)
+        guard date < now.addingTimeInterval(30 * 86_400), let words = Upkeep.dayTime(date, inLine: true) else { return "" }
+        return " until \(words)"
+    }
+
+    /// The hours of the day, as this iPhone writes them: "11 PM" or "23".
+    private static let hours: [(value: Int, label: String)] = (0..<24).map { hour in
+        let date = Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1, hour: hour)) ?? .now
+        return (hour, date.formatted(.dateTime.hour()))
+    }
+
+    // ---------------------------------------------------------------- the jobs
+
+    private func lines(_ rows: [TaskRow]) -> some View {
+        Upkeep.Lines {
+            ForEach(rows) { task in
+                // Once it's running, the row says what it's doing: no need to say it was asked for
+                TaskLine(task: task, asked: task.state == "running" ? nil : note(task.key), setMode: { setMode(task, $0) }, start: starter(task))
+            }
+        }
+    }
+
+    /// The two jobs that can be started by hand, as on the web: the scan and OneNAS's own backup.
+    private func starter(_ task: TaskRow) -> (name: String, action: () -> Void)? {
+        switch task.key {
+        case "scan": return (name: "Scan now", action: { start("scan") { try await $0.scanNow() } })
+        case "backup": return (name: "Back up now", action: { start("backup") { try await $0.act("/api/backups/run") } })
+        default: return nil
+        }
+    }
+
+    /// What the web app says in a toast after asking: here it stands on the job's row for a minute.
+    private func note(_ key: String) -> String? {
+        guard let at = asked[key], Date.now.timeIntervalSince(at) < 60 else { return nil }
+        return key == "backup" ? "Asked for a backup; it takes a minute or so" : "Asked for a scan; it starts within a minute"
+    }
+
+    private func start(_ key: String, _ work: @escaping (OneNASClient) async throws -> Void) {
+        Task {
+            let failed = await session.attempt(work)
+            problem = failed
+            if failed == nil { asked[key] = .now }
+            await load()
+        }
+    }
+
+    private func setMode(_ task: TaskRow, _ mode: String) {
+        if var now = tasks.value, let i = now.tasks.firstIndex(where: { $0.key == task.key }) {
+            now.tasks[i].mode = mode
+            tasks = .here(now)
+        }
+        change { try await $0.taskControl(["jobs": .o([task.key: .s(mode)])]) }
+    }
+
+    /// Changes how background work runs. The page shows the change at once, sends it, and reads
+    /// back what the NAS made of it.
+    private func control(_ body: J, _ edit: (inout TaskControl) -> Void) {
+        if var now = tasks.value {
+            edit(&now.control)
+            tasks = .here(now)
+        }
+        change { try await $0.taskControl(body) }
+    }
+
     private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
         Task {
             problem = await session.attempt(work)
@@ -64,26 +269,107 @@ struct TasksView: View {
     }
 }
 
+/// One job: what it is, what it's doing or why it's waiting, how far along it is, and when it may run.
 private struct TaskLine: View {
     var task: TaskRow
+    /// Asked for by hand a moment ago: what to say about that.
+    var asked: String?
+    var setMode: (String) -> Void
+    /// "Scan now" or "Back up now", on the jobs that can be started by hand.
+    var start: (name: String, action: () -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(task.name)
-                Spacer()
-                if task.state != "idle" {
-                    Text(task.state.capitalized).font(.caption).foregroundStyle(task.state == "running" ? Theme.shared.accent : .orange)
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: Upkeep.icon(task.icon))
+                .font(.body)
+                .foregroundStyle(task.state == "running" ? Theme.shared.accent : Theme.muted)
+                .frame(width: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                let bits = Self.bits(task)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    // VoiceOver reads the whole job at its name, and the control beside it by itself
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(task.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                        if task.state == "failed" { ToneChip(text: "Failed", tone: .over).fixedSize() }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel([task.name, task.state == "failed" ? "Failed" : nil, Self.words(task), bits, asked]
+                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+                    Spacer(minLength: 6)
+                    when.fixedSize()
                 }
-            }
-            Text(task.detail.isEmpty ? (task.why.isEmpty ? task.what : task.why) : task.detail)
-                .font(.footnote).foregroundStyle(.secondary)
-            if let p = task.progress, p.count == 2, p[1] > 0 {
-                ProgressView(value: Double(min(p[0], p[1])), total: Double(p[1]))
-            } else if let left = task.left, left > 0 {
-                Text("\(left) to go").font(.footnote).foregroundStyle(.secondary)
+                Group {
+                    Text(Self.words(task)).font(.footnote).foregroundStyle(Theme.muted)
+                    if !bits.isEmpty { Text(bits).font(.footnote).foregroundStyle(Theme.ink) }
+                    if let asked { Text(asked).font(.footnote).foregroundStyle(Theme.muted) }
+                    if let p = task.progress, p.count == 2, p[1] > 0 {
+                        Meter(share: Double(min(p[0], p[1])) / Double(p[1]), warns: false).padding(.top, 3)
+                    }
+                }
+                .accessibilityHidden(true)
             }
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    /// At the end of the row: when this job may run, or the button that starts it.
+    @ViewBuilder private var when: some View {
+        if let mode = task.mode {
+            Menu {
+                Picker("When \(task.name) runs", selection: Binding(get: { mode }, set: { setMode($0) })) {
+                    Text("Any time").tag("auto")
+                    Text("At night").tag("night")
+                    Text("Paused").tag("off")
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(Self.modeWord(mode))
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.shared.accent)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("When \(task.name) runs")
+            .accessibilityValue(Self.modeWord(mode))
+        } else if let start, asked == nil, task.state != "running" {
+            Button(start.name, action: start.action)
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.borderless)
+                .tint(Theme.shared.accent)
+        }
+    }
+
+    nonisolated static func modeWord(_ mode: String) -> String {
+        switch mode {
+        case "night": "At night"
+        case "off": "Paused"
+        default: "Any time"
+        }
+    }
+
+    /// What it's on right now while it runs; otherwise why it's waiting, or what it does.
+    nonisolated static func words(_ task: TaskRow) -> String {
+        if task.state == "running", !task.detail.isEmpty { return task.detail }
+        return task.why.isEmpty ? task.what : task.why
+    }
+
+    /// "12 waiting · 30 of 120 · 96 done in the last hour · about 4 minutes left at this pace"
+    nonisolated static func bits(_ task: TaskRow) -> String {
+        // Jobs that are one long run, not a count of files: how many they did in an hour means nothing
+        let once: Set<String> = ["scan", "measure", "backup", "update", "import", "cloud", "offsite"]
+        var bits: [String] = []
+        if let left = task.left, left > 0 { bits.append("\(left.formatted()) waiting") }
+        if let p = task.progress, p.count == 2 { bits.append("\(p[0].formatted()) of \(p[1].formatted())") }
+        if !once.contains(task.key) {
+            if let hour = task.hour, hour > 0 {
+                bits.append("\(hour.formatted()) done in the last hour")
+            } else if let day = task.day, day > 0 {
+                bits.append("\(day.formatted()) done in the last day")
+            }
+        }
+        if let eta = task.eta, eta > 0 { bits.append("\(Upkeep.howLong(eta)) left at this pace") }
+        if task.state != "running", let last = Upkeep.dayTime(Upkeep.moment(task.last), inLine: true) { bits.append("last \(last)") }
+        return bits.joined(separator: " · ")
     }
 }

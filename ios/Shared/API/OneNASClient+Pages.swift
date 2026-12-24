@@ -51,12 +51,36 @@ extension OneNASClient {
     func fetch<T: Decodable>(_ path: String, _ params: [String: String] = [:]) async throws -> T { try await get(path, params) }
 
     // Review
-    func suggestions(limit: Int = 200) async throws -> [QueueRow] { try await get("/api/suggestions", ["limit": String(limit)]) }
+    /// What's waiting, most confident first. With `group`, only what would go to that folder ("" is
+    /// the top folder): the web's Home opens Review on one group this way.
+    func suggestions(limit: Int = 200, group: String? = nil) async throws -> [QueueRow] {
+        var params = ["limit": String(limit)]
+        if let group {
+            params["by"] = "to"
+            params["key"] = group
+        }
+        return try await get("/api/suggestions", params)
+    }
     func approve(_ id: Int, to path: String) async throws { try await act("/api/suggestions/\(id)/approve", ["to_path": .s(path)]) }
     func reject(_ id: Int) async throws { try await act("/api/suggestions/\(id)/reject") }
     func bulk(_ action: String, ids: [Int]) async throws -> BulkResult {
         try await ask("/api/suggestions/bulk", ["action": .s(action), "ids": .ints(ids)])
     }
+    /// Approves or rejects everything waiting to go to one folder ("" is the top folder).
+    func bulk(_ action: String, group: String) async throws -> BulkResult {
+        try await ask("/api/suggestions/bulk", ["action": .s(action), "group": ["by": "to", "key": .s(group)]])
+    }
+    /// Approves or rejects everything that's waiting. The NAS does up to 5,000 at a time.
+    func bulkAll(_ action: String) async throws -> BulkResult {
+        try await ask("/api/suggestions/bulk", ["action": .s(action), "group": ["all": true]])
+    }
+    /// What was decided in Review, newest first, a hundred at a time. `status` is "approved",
+    /// "rejected" or "failed"; "" is every decision.
+    func decisions(status: String = "", offset: Int = 0) async throws -> ReviewHistory {
+        try await get("/api/suggestions/history", ["status": status, "limit": "100", "offset": String(offset)])
+    }
+    /// Takes a decision back: an approved file moves back where it was, and its suggestion waits in Review again.
+    func undoDecision(_ id: Int) async throws { try await act("/api/suggestions/\(id)/undo") }
 
     // Trash
     func trashList() async throws -> TrashList { try await get("/api/trash") }
@@ -108,7 +132,29 @@ extension OneNASClient {
     func selfCheck() async throws -> SelfCheck { try await get("/api/selfcheck") }
     func runCheck(_ key: String) async throws -> CheckRow { try await ask("/api/selfcheck/\(key)") }
     func updates() async throws -> Updates { try await get("/api/updates") }
-    func activity(limit: Int = 100) async throws -> Activity { try await get("/api/activity", ["limit": String(limit)]) }
+
+    // Activity
+    /// The log of who did what, newest first. `kind` is one of the NAS's kinds, or several with
+    /// commas between them ("" is everything); `q` keeps it to rows with those words in what was
+    /// done, who did it, or the address and browser it came from; `offset` is how many newer ones
+    /// to skip.
+    func activity(limit: Int = 100, kind: String = "", q: String = "", offset: Int = 0) async throws -> Activity {
+        var params = ["limit": String(limit)]
+        if !kind.isEmpty { params["kind"] = kind }
+        if !q.isEmpty { params["q"] = q }
+        if offset > 0 { params["offset"] = String(offset) }
+        return try await get("/api/activity", params)
+    }
+    /// Files added, changed, gone and moved in the last `days` days (1 to 90), by day and by folder.
+    /// `kind` is "added", "changed", "deleted" or "moved"; `folder` keeps it to one folder.
+    func changes(days: Int = 7, kind: String = "", folder: String = "") async throws -> Changes {
+        var params = ["days": String(days)]
+        if !kind.isEmpty { params["kind"] = kind }
+        if !folder.isEmpty { params["folder"] = folder }
+        return try await get("/api/changes", params)
+    }
+    /// Puts off-site copies and clean-ups on hold, or lets them carry on. The owner's.
+    func holdChanges(_ on: Bool) async throws { try await act("/api/changes/hold", ["on": .b(on)]) }
 }
 
 // ------------------------------------------------------------------ what those pages get back
@@ -125,12 +171,41 @@ struct QueueRow: Codable, Sendable, Identifiable, Hashable {
     var size: Int64?
     var ext: String?
     var kind: String?
+    /// Who the document is from and what kind it is, when OneNAS read them in it.
+    var correspondent: String?
+    var docType: String?
 }
 
 struct BulkResult: Codable, Sendable {
     struct Failure: Codable, Sendable { var id: Int; var error: String }
     var done: [Int]
     var failed: [Failure]
+}
+
+/// A decision made in Review, for its History.
+struct ReviewDecision: Codable, Sendable, Identifiable, Hashable {
+    var id: Int
+    var itemId: Int?
+    var fromPath: String
+    var toPath: String
+    /// "approved", "rejected" or "failed"
+    var status: String
+    var error: String?
+    var decidedAt: Date?
+    /// When an approved file was moved back.
+    var undoneAt: Date?
+    var ext: String?
+    var kind: String?
+    /// The file has a newer suggestion waiting, so this decision can't be taken back.
+    var hasPending: Bool?
+    var canUndo: Bool?
+}
+
+struct ReviewHistory: Codable, Sendable {
+    var rows: [ReviewDecision]
+    /// How many decisions there are of each status, whatever is being shown.
+    var counts: [String: Int]
+    var total: Int
 }
 
 struct TrashEntry: Codable, Sendable, Identifiable, Hashable {
@@ -162,6 +237,11 @@ struct TaskRow: Codable, Sendable, Identifiable, Hashable {
     var last: String?
     var eta: Int?
     var progress: [Int]?
+    /// How many it finished in the last hour, and in the last day.
+    var hour: Int?
+    var day: Int?
+    /// When it may run: "auto", "night" or "off". Nil: it can't be made to wait.
+    var mode: String?
     var id: String { key }
 }
 
@@ -174,6 +254,15 @@ struct TaskControl: Codable, Sendable, Hashable {
     var cpu: Int
 }
 
+/// One of OneNAS's own parts (its pages, the background work, the database) and what it's using.
+struct TaskPart: Codable, Sendable, Identifiable, Hashable {
+    var name: String
+    /// Percent of one core.
+    var cpu: Double?
+    var mem: Int64?
+    var id: String { name }
+}
+
 struct Tasks: Codable, Sendable {
     var tasks: [TaskRow]
     var errors: Int
@@ -184,6 +273,7 @@ struct Tasks: Codable, Sendable {
     var mem: Int64?
     var memTotal: Int64?
     var cores: Int
+    var containers: [TaskPart]?
 }
 
 struct LibCard: Codable, Sendable, Identifiable, Hashable {
@@ -294,16 +384,30 @@ struct Stats: Codable, Sendable {
     struct Totals: Codable, Sendable { var n: Int; var bytes: Int64 }
     struct KindCount: Codable, Sendable, Hashable { var kind: String?; var n: Int; var bytes: Int64 }
     struct ErrorRow: Codable, Sendable, Hashable { var path: String; var error: String? }
+    /// How many files are at each step: "new" (to extract), "extracted" (to tag), "done", "error".
+    struct StepCount: Codable, Sendable, Hashable { var status: String?; var n: Int }
+    /// The worker's own notes, each as OneNAS keeps it: a moment, or "1" and "0" for yes and no.
+    struct Notes: Codable, Sendable, Hashable { var lastScan: String?; var scanRunning: String?; var aiOk: String? }
     var totals: Totals
     var kinds: [KindCount]
     var pending: Int
     var errors: [ErrorRow]
+    var status: [StepCount]?
+    var state: Notes?
+    var immich: Bool?
 }
 
 struct Backups: Codable, Sendable {
     struct Status: Codable, Sendable { var state: String?; var message: String?; var at: String? }
     struct File: Codable, Sendable, Hashable { var file: String; var day: String; var time: String; var bytes: Int64 }
-    struct Verify: Codable, Sendable { var ok: Bool?; var at: String?; var message: String? }
+    struct Verify: Codable, Sendable {
+        var ok: Bool?
+        var at: String?
+        var message: String?
+        /// The backup that was test-restored, and how many file records came back.
+        var file: String?
+        var items: Int?
+    }
     var online: Bool
     var status: Status?
     var files: [File]
@@ -311,6 +415,10 @@ struct Backups: Codable, Sendable {
     var totalBytes: Int64
     var keep: Int
     var verify: Verify?
+    /// The hour of the night it runs at, the folder it writes to, and how often it tests a restore.
+    var hour: String?
+    var dir: String?
+    var verifyDays: Int?
 }
 
 struct Drive: Codable, Sendable, Identifiable, Hashable {
@@ -323,6 +431,9 @@ struct Drive: Codable, Sendable, Identifiable, Hashable {
     var wear: Int?
     var status: String
     var notes: [String]
+    var device: String?
+    /// The end of its serial number.
+    var serial: String?
     var id: String { key }
 }
 
@@ -362,6 +473,10 @@ struct NasApp: Codable, Sendable, Identifiable, Hashable {
     var health: String?
     var upSeconds: Int?
     var update: Bool?
+    /// Its name in the compose file it came from, shorter than the container's.
+    var service: String?
+    var restarts: Int?
+    var exitCode: Int?
     var id: String { name }
 }
 
@@ -394,6 +509,8 @@ struct Updates: Codable, Sendable {
     var notes: String
     var error: String
     var updaterOnline: Bool
+    /// When OneNAS last looked for a newer version.
+    var checked: String?
 }
 
 struct Activity: Codable, Sendable {
@@ -404,7 +521,54 @@ struct Activity: Codable, Sendable {
         var detail: String
         var who: String?
         var agent: String?
+        var ip: String?
     }
     var rows: [Row]
+    /// How many there are of what was asked for, sent here or not.
     var total: Int
+    /// Failed sign-ins in the last 7 days. (The NAS's "failed_7d".)
+    var failed7D: Int?
+}
+
+/// What changed on the NAS as OneNAS saw it on its scans: by day, by folder, and the latest changes.
+struct Changes: Codable, Sendable {
+    struct Day: Codable, Sendable, Identifiable, Hashable {
+        /// "2026-03-14"
+        var day: String
+        var added: Int
+        var changed: Int
+        var deleted: Int
+        var moved: Int
+        var id: String { day }
+    }
+    struct Folder: Codable, Sendable, Identifiable, Hashable {
+        /// "(top level)" for files in no folder.
+        var folder: String
+        var added: Int
+        var changed: Int
+        var deleted: Int
+        var moved: Int
+        var id: String { folder }
+    }
+    struct Event: Codable, Sendable, Hashable {
+        var at: Date?
+        /// "added", "changed", "deleted" or "moved"
+        var kind: String
+        var path: String
+        var toPath: String?
+        var size: Int64?
+    }
+    /// Off-site copies and clean-ups are on hold, and why. `by` is "changes", "owner" or "move".
+    struct Hold: Codable, Sendable, Hashable {
+        var text: String?
+        var by: String?
+    }
+    var days: [Day]
+    var folders: [Folder]
+    var events: [Event]
+    /// Every change in the period, of any kind.
+    var total: Int
+    /// What the alert said, when lots changed at once in this period.
+    var alert: String?
+    var hold: Hold?
 }
