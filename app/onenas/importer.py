@@ -305,6 +305,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     _save(conn, st)
     have = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL")}
     folders: set[str] = set()
+    failed = 0
     db.set_state(conn, "import_cancel", None)
 
     def stopped() -> bool:
@@ -419,6 +420,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     except Exception as ex:
                         if tmp and os.path.exists(tmp):
                             os.unlink(tmp)
+                        failed += 1
                         if len(st["errors"]) < 50:
                             st["errors"].append(f"{e.path}: {ex}"[:300])
                     st["done"] += 1
@@ -427,6 +429,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         st["state"] = "done"
         st["folders"] = sorted(folders)
         st["message"] = f"Imported {st['imported']:,} files; {st['duplicates']:,} were already on the NAS"
+        if failed > len(st["errors"]):       # the page counts the ones that are listed, and "50" was all it ever said
+            st["message"] += f"; {failed:,} couldn't be imported (the first {len(st['errors'])} are listed)"
         db.set_state(conn, "scan_requested", "1")
         return st
     except Exception as ex:
@@ -445,7 +449,8 @@ def candidates(conn) -> list[dict[str, Any]]:
     rows = conn.execute(f"""SELECT path, size FROM items WHERE (lower(name) ~ '^(takeout|icloud)[^/]*\\.(zip|tgz|tar\\.gz|tar)$')
                             AND path NOT LIKE '\\_to\\_delete/%%'{sc} ORDER BY path""", sp).fetchall()
     out = [{"path": r["path"], "size": r["size"], "folder": False} for r in rows]
-    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*?/Takeout)/') AS p FROM items WHERE path ~ '/Takeout/'{sc} LIMIT 20""", sp).fetchall()
+    # All of them: a big export has dozens of parts, and one that's unpacked but isn't on the page looks imported
+    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*?/Takeout)/') AS p FROM items WHERE path ~ '/Takeout/'{sc} ORDER BY p""", sp).fetchall()
     for d in dirs:
         if d["p"] and not d["p"].startswith(("Imports/", "_to_delete/")):
             out.append({"path": d["p"], "size": None, "folder": True})

@@ -489,6 +489,22 @@ def test_the_parts_of_an_export_share_their_dates_whatever_their_shape(imp):
         f"{i}/{now}/IMG_0006.PNG"])                                # two of that name, with two dates: neither is taken for it
 
 
+def test_every_unpacked_part_is_offered_and_every_failure_counted(imp):
+    """What wasn't imported has to be said, in two more places. Of the parts of an export that had been
+    unpacked only 20 were on the page, any 20; and with more than 50 files that failed, the page said 50 had."""
+    from onenas import db
+    c = imp
+    folders = [f"S6a/takeout-20261201T000000Z-{n:03d}/Takeout" for n in range(1, 52)]
+    with db.connect() as conn:
+        for path in reversed(folders):
+            conn.execute("INSERT INTO items (path, name, size, status) VALUES (%s, 'a.txt', 1, 'done')", (f"{path}/Drive/a.txt",))
+    assert [(x["path"], x["folder"]) for x in c.get("/api/import").json()["candidates"]] == [(path, True) for path in folders]
+    st = _run(c, [_pack("takeout-20261202T000000Z-001.zip", {**{f"Takeout/Drive/../no {n}.txt": b"%d" % n for n in range(60)}, "Takeout/Drive/yes.txt": b"yes"})])
+    assert (st["state"], st["done"], st["total"], st["imported"]) == ("done", 61, 61, 1), st
+    assert len(st["errors"]) == 50
+    assert st["message"] == "Imported 1 files; 0 were already on the NAS; 60 couldn't be imported (the first 50 are listed)"
+
+
 # ---------------------------------------------------------------- Apps
 @pytest.fixture()
 def apps_dir(tmp_path, monkeypatch):
