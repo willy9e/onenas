@@ -84,6 +84,32 @@ enum Asking {
         var ids: [Int]
         /// The first 50 of them.
         var items: [Change]
+        /// The folder it keeps to. Nil when its files may be anywhere on the NAS.
+        var folder: String?
+
+        /// The same change to the files in one folder and no others. `paths` says where files are, by
+        /// their numbers: the plan itself tells it of the first 50 only.
+        func kept(to folder: String, paths: [Int: String]) -> Plan {
+            let here = ids.compactMap { id in paths[id].map { (id: id, path: $0) } }.filter { $0.path.hasPrefix(folder + "/") }
+            var plan = self
+            plan.folder = folder
+            plan.ids = here.map(\.id)
+            plan.count = here.count
+            plan.items = here.prefix(50).map { one in
+                Change(id: one.id, path: one.path, to: kind == "move" ? "\(target)/\((one.path as NSString).lastPathComponent)" : target)
+            }
+            return plan
+        }
+
+        /// What is left of it to do, going by what the NAS says when it's asked for the same `now`.
+        func left(by now: Plan) -> Plan {
+            let asked = Set(ids)
+            var plan = now
+            plan.ids = now.ids.filter(asked.contains)
+            plan.count = plan.ids.count
+            plan.items = now.items.filter { asked.contains($0.id) }
+            return plan
+        }
     }
 
     /// One file in a plan, and where it would go (or the tag or category it would get).
@@ -96,9 +122,12 @@ enum Asking {
     /// What came of a plan that was said yes to.
     struct Applied: Codable, Sendable, Hashable {
         var done: Int
+        /// The first twenty of what couldn't be done, and why.
         var errors: [String]
         /// For taking it back. Nil when nothing was changed.
         var actionId: Int?
+        /// What History knows a move by.
+        var batch: String?
         /// "Moved 12 file(s) into Bills/Duke"
         var message: String
     }
@@ -155,23 +184,47 @@ extension OneNASClient {
 
     /// What a request would change ("move all 2024 Duke bills into Bills/Duke"), or nil when it's an
     /// ordinary question. Changes nothing. Throws the NAS's words when it is a change and can't be
-    /// made as asked: no such category, no such folder.
-    func askPlan(_ text: String) async throws -> Asking.Plan? {
+    /// made as asked: no such category, no such folder. `folder` keeps it to the files in one folder
+    /// ("" is all of them).
+    func askPlan(_ text: String, folder: String) async throws -> Asking.Plan? {
         struct Reply: Decodable { var action: Asking.Plan? }
-        let reply: Reply = try await ask("/api/ask/plan", ["text": .s(text)])
-        return reply.action
+        let reply: Reply = try await ask("/api/ask/plan", ["text": .s(text), "folder": .s(folder)])
+        // A NAS that has learned to keep a change to a folder says so. Any other has looked through
+        // all its files, and which of what it found is in the folder is worked out here.
+        guard let plan = reply.action, !folder.isEmpty, plan.folder != folder, let paths = try await askPaths(of: plan, in: folder) else {
+            return reply.action
+        }
+        return plan.kept(to: folder, paths: paths)
+    }
+
+    /// Where a plan's files are, as far as it takes to tell those in a folder from the rest. Nil for a
+    /// folder with so many files that it isn't worth the wait to go through them all.
+    private func askPaths(of plan: Asking.Plan, in folder: String) async throws -> [Int: String]? {
+        guard plan.ids.count > plan.items.count else { return Dictionary(plan.items.map { ($0.id, $0.path) }) { a, _ in a } }
+        var paths: [Int: String] = [:]
+        for page in 0..<10 {
+            let some: SearchResult = try await get("/api/search", ["folder": folder, "sort": "added", "limit": "300", "offset": String(page * 300)])
+            guard some.total <= 3000 else { return nil }
+            for file in some.results { paths[file.id] = file.path }
+            if some.results.count < 300 { break }
+        }
+        return paths
     }
 
     /// Does what a request says, to the files its plan named and no others.
-    func askApply(_ text: String, ids: [Int]) async throws -> Asking.Applied {
-        try await askAndWait("/api/ask/apply", ["text": .s(text), "ids": .ints(ids)])
+    func askApply(_ text: String, plan: Asking.Plan) async throws -> Asking.Applied {
+        try await ask("/api/ask/apply", ["text": .s(text), "ids": .ints(plan.ids), "folder": .s(plan.folder ?? "")], within: Self.movingFiles)
     }
 
-    /// Takes back a change made by asking. Returns how many files were put back as they were.
-    func askUndo(_ action: Int) async throws -> Int {
+    /// Takes back a change made by asking, and says how many files were put back as they were. Moved
+    /// files go back the way History takes them there: asked that way, the NAS says which of them
+    /// couldn't go and why, and lets it be tried again.
+    func askUndo(_ applied: Asking.Applied) async throws -> Filing.BatchUndone {
         struct Reply: Decodable { var undone: Int }
-        let reply: Reply = try await askAndWait("/api/ask/actions/\(action)/undo", [:])
-        return reply.undone
+        if let batch = applied.batch { return try await undoMoveRecords(batch: batch) }
+        guard let action = applied.actionId else { return .init(done: 0, skipped: []) }
+        let reply: Reply = try await ask("/api/ask/actions/\(action)/undo", within: Self.movingFiles)
+        return .init(done: reply.undone, skipped: [])
     }
 
     /// Puts this account's options for Ask back to how OneNAS starts them.
@@ -182,9 +235,9 @@ extension OneNASClient {
 
     // ---------------------------------------------------------------- waiting longer than usual
 
-    /// How long Ask waits on a silent NAS. The NAS itself gives the AI ten minutes to say something
-    /// (a big model on a small computer can need several) and then says so in words: a little more
-    /// than that, and it's the NAS's words that are shown.
+    /// How long an answer is waited for on a silent NAS. The NAS itself gives the AI ten minutes to say
+    /// something (a big model on a small computer can need several) and then says so in words: a
+    /// little more than that, and it's the NAS's words that are shown.
     private static let askPatience: TimeInterval = 660
 
     /// A session for that: the client's own gives up after half a minute of silence.
@@ -200,20 +253,6 @@ extension OneNASClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(body)
         return req
-    }
-
-    /// A change that can take the NAS minutes (two thousand files moved to another disk), waited for
-    /// to the end: giving up on it early would leave nobody knowing whether it was made.
-    private func askAndWait<T: Decodable>(_ path: String, _ body: J) async throws -> T {
-        let req = try askRequest(path, body)
-        do {
-            let (data, reply) = try await Self.patient.data(for: req)
-            guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
-            try Self.check(http, data)
-            return try Self.decode(data)
-        } catch let e as URLError {
-            throw Self.askTrouble(e)
-        }
     }
 
     /// Why nothing came, in the client's words.

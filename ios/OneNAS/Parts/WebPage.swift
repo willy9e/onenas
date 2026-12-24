@@ -35,7 +35,12 @@ struct WebPageView: View {
             }
             .overlay(alignment: .top) { WebPages.ProgressLine(share: page.progress) }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let file = page.coming { WebPages.ComingFile(file: file, stop: page.stopFile) }
+                VStack(spacing: 0) {
+                    if !page.unsaved.isEmpty {
+                        WebPages.UnsavedFiles(files: page.unsaved, save: page.save, look: page.lookAtUnsaved, drop: page.dropUnsaved)
+                    }
+                    if let file = page.coming { WebPages.ComingFile(file: file, stop: page.stopFile) }
+                }
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle(title)
@@ -125,6 +130,23 @@ extension WebPages {
         func port(_ url: URL) -> Int? { url.port ?? ["http": 80, "https": 443][url.scheme?.lowercased() ?? ""] }
         guard let host = a.host()?.lowercased(), !host.isEmpty else { return false }
         return host == b.host()?.lowercased() && a.scheme?.lowercased() == b.scheme?.lowercased() && port(a) == port(b)
+    }
+
+    /// Whether a file the page hands over is one to keep, which a browser would put among its
+    /// downloads, and not one to look at. Its link says so (`asked`), or its address does.
+    nonisolated static func isToKeep(_ url: URL?, asked: Bool) -> Bool {
+        if asked { return true }
+        guard let url else { return false }
+        // What the page put together itself, and the backup that goes to a new NAS
+        if url.scheme?.lowercased() == "blob" || url.path() == "/api/move/file" { return true }
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        return parts?.queryItems?.contains { $0.name == "download" && ["true", "1"].contains($0.value) } ?? false
+    }
+
+    /// Whether the page's question is for a password. The web app has only the browser's plain box to
+    /// ask for it in: "Turn on two-step sign-in\n\nType your OneNAS password:".
+    nonisolated static func wantsPassword(_ question: String) -> Bool {
+        question.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix("password:")
     }
 
     /// The session as the NAS sets it in a browser (set_cookie in app/onenas/auth.py): for that one
@@ -240,11 +262,16 @@ extension WebPages {
         /// it leaves room for (its top bar, its tabs) isn't there, so what kept clear of them moves up
         /// or down. Its page is the color of this app's, and its cards lie on it as this app's do. A
         /// field with letters under 16 points makes iOS zoom the page in when it's tapped, and leave
-        /// it there. The list of settings pages and the box that finds a setting are the app's own to show.
+        /// it there. The list of settings pages and the box that finds a setting are the app's own to
+        /// show. So are the password and the passkeys on the web's Security page: a password changed
+        /// there ends the app's own session, and no passkey can be added in a web view. The document
+        /// editor's Back has nothing to go back to in here.
         private nonisolated var styles: String {
             """
             html{-webkit-text-size-adjust:100%}
             .app>.side,.main>.top,#tabbar,#mergetabs,.setnav,.setfind{display:none!important}
+            #ws-password,#ws-passkeys,.setjump a[href="#/settings/password"],.setjump a[href="#/settings/passkeys"]{display:none!important}
+            .toolbar [onclick="history.back()"]{display:none!important}
             .app,.setwrap{grid-template-columns:minmax(0,1fr)!important}
             .main{margin:0!important;border-radius:0!important;box-shadow:none!important;min-height:100vh!important;background:var(--bg)!important}
             .content{padding:12px 16px 32px!important}
@@ -289,6 +316,8 @@ extension WebPages {
         private(set) var coming: Coming?
         /// The file being looked at, for Quick Look.
         var file: URL?
+        /// Files the page had for keeping, until they're saved somewhere or turned down.
+        private(set) var unsaved: [URL] = []
         var problem: String?
         /// A file that came while another tab was open is shown when this page is back.
         @ObservationIgnored var isOnScreen = false { didSet { if isOnScreen { showWhatCame() } } }
@@ -310,7 +339,12 @@ extension WebPages {
         @ObservationIgnored private var download: WKDownload?
         @ObservationIgnored private var downloading: NSKeyValueObservation?
         @ObservationIgnored private var saved: URL?
+        /// What's on its way is to be kept, not only looked at.
+        @ObservationIgnored private var keeps = false
         @ObservationIgnored private var came: URL?
+        /// The iPhone's own page for where to save, while it's open, and what it was opened for.
+        @ObservationIgnored private weak var picker: UIDocumentPickerViewController?
+        @ObservationIgnored private var offered: [URL] = []
         /// The folders files were saved in, to be cleared away with the page.
         @ObservationIgnored private var folders: [URL] = []
 
@@ -320,7 +354,8 @@ extension WebPages {
         func open(_ route: String, title: String, in session: Session, look: Look) {
             guard let client = session.client, client.token != nil,
                   web == nil || base != client.base || self.route != route else { return }
-            close()
+            // The same page at the NAS's other address: the files it brought are still there to save
+            if self.route == route { letGo() } else { close() }
             stage = .opening
             self.session = session
             self.route = route
@@ -334,12 +369,19 @@ extension WebPages {
         /// its store, with the session that was put there. Nothing carries on: not a load, not a
         /// file on its way, not a question nobody will answer.
         func close() {
+            letGo()
+            picker?.dismiss(animated: false)
+            came = nil
+            unsaved = []
+            for folder in folders { try? FileManager.default.removeItem(at: folder) }
+            folders = []
+        }
+
+        /// Lets go of the web view and of what's on its way there. The files it has brought stay.
+        private func letGo() {
             loading?.cancel()
             settling?.cancel()
             stopFile()
-            came = nil
-            for folder in folders { try? FileManager.default.removeItem(at: folder) }
-            folders = []
             asking?.alert.dismiss(animated: false)
             answer(nil)
             watching = []
@@ -370,7 +412,7 @@ extension WebPages {
             // What was wrong stays in view until this has worked out. A page that was shown is gone
             // with its web view, so if the next one doesn't come, that has to be said.
             let was = stage
-            close()
+            letGo()
             stage = was == .shown ? .opening : was
             begin(at: place ?? InBrowserRow.url(base: base.absoluteString, page: route))
         }
@@ -557,14 +599,17 @@ extension WebPages {
 
         // ------------------------------------------------------------ files the page hands over
 
-        /// One file at a time: a second tap on the same link doesn't fetch it twice.
-        private func take(_ new: WKDownload) {
-            guard download == nil else {
+        /// One file at a time: a second tap on the same link doesn't fetch it twice, and a tap on
+        /// another is told to wait.
+        private func take(_ new: WKDownload, toKeep: Bool) {
+            if let download {
+                if new.originalRequest?.url != download.originalRequest?.url { problem = "One file at a time. Tap it again once the first one is here." }
                 new.cancel()
                 return
             }
             new.delegate = self
             download = new
+            keeps = toKeep
             coming = Coming()
             downloading = new.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
                 let share = progress.totalUnitCount > 0 ? progress.fractionCompleted : nil
@@ -593,7 +638,35 @@ extension WebPages {
         private func showWhatCame() {
             guard isOnScreen, let ready = came else { return }
             came = nil
-            file = ready
+            guard unsaved.contains(ready) else { return file = ready }
+            // Not over something that was opened meanwhile: the strip at the foot offers it as well
+            if let front, web?.isDescendant(of: front.view) == true { save() }
+        }
+
+        /// Asks where to save what isn't saved yet: on this iPhone, in iCloud Drive or in another app.
+        func save() {
+            guard !unsaved.isEmpty, let front else { return }
+            let picker = UIDocumentPickerViewController(forExporting: unsaved, asCopy: true)
+            picker.shouldShowFileExtensions = true
+            picker.delegate = self
+            self.picker = picker
+            offered = unsaved
+            front.present(picker, animated: true)
+        }
+
+        func lookAtUnsaved() { file = unsaved.last }
+
+        /// They aren't wanted after all.
+        func dropUnsaved() {
+            for file in unsaved { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            unsaved = []
+        }
+
+        /// What's in front of everything else, to show something over it.
+        private var front: UIViewController? {
+            var front = web?.window?.rootViewController
+            while let over = front?.presentedViewController, !over.isBeingDismissed { front = over }
+            return front
         }
 
         // ------------------------------------------------------------ questions the page asks
@@ -602,10 +675,20 @@ extension WebPages {
         /// for a plain OK, nil for Cancel. The page stands still until it has one, so it always
         /// gets one: with nobody looking at it, that's Cancel.
         private func ask(_ words: String, canCancel: Bool, field: String? = nil) async -> String? {
-            guard isOnScreen, asking == nil, var host = web?.window?.rootViewController else { return nil }
-            while let over = host.presentedViewController, !over.isBeingDismissed { host = over }
+            guard isOnScreen, asking == nil, let host = front else { return nil }
             let alert = UIAlertController(title: title, message: words, preferredStyle: .alert)
-            if let field { alert.addTextField { $0.text = field } }
+            if let field {
+                alert.addTextField { box in
+                    box.text = field
+                    // It's a name more often than not, and those aren't in the keyboard's dictionary
+                    box.autocorrectionType = .no
+                    box.spellCheckingType = .no
+                    guard WebPages.wantsPassword(words) else { return }
+                    box.isSecureTextEntry = true
+                    box.textContentType = .password
+                    box.autocapitalizationType = .none
+                }
+            }
             // The web app's questions say what "OK" and "Cancel" will do, so those are the words
             if canCancel { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.answer(nil) }) }
             alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self, weak alert] _ in
@@ -679,7 +762,7 @@ extension WebPages.Shown: WKNavigationDelegate, WKUIDelegate {
         let http = reply.response as? HTTPURLResponse
         // What the NAS says to save is never shown: it says so of somebody's HTML file, which would
         // act as a page of OneNAS's
-        let toSave = http?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
+        let toSave = isToSave(reply.response)
         guard reply.isForMainFrame else { return toSave ? .download : reply.canShowMIMEType ? .allow : .cancel }
         if let http, !(200..<300).contains(http.statusCode) {
             if http.statusCode == 401 {
@@ -699,8 +782,17 @@ extension WebPages.Shown: WKNavigationDelegate, WKUIDelegate {
         return .download
     }
 
-    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { take(download) }
-    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { take(download) }
+    private func isToSave(_ reply: URLResponse) -> Bool {
+        (reply as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        take(download, toKeep: WebPages.isToKeep(navigationAction.request.url, asked: navigationAction.shouldPerformDownload))
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        take(download, toKeep: isToSave(navigationResponse.response))
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { settle() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
@@ -768,6 +860,7 @@ extension WebPages.Shown: WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         guard download === self.download else { return }
+        if keeps, let saved { unsaved.append(saved) }
         came = saved
         forgetFile()
         showWhatCame()
@@ -779,6 +872,12 @@ extension WebPages.Shown: WKDownloadDelegate {
         let e = error as NSError
         if e.domain == NSURLErrorDomain, e.code == NSURLErrorCancelled { return }
         problem = "That file couldn't be fetched. \(e.localizedDescription)"
+    }
+}
+
+extension WebPages.Shown: UIDocumentPickerDelegate {
+    func documentPicker(_ picker: UIDocumentPickerViewController, didPickDocumentsAt places: [URL]) {
+        unsaved.removeAll { offered.contains($0) }
     }
 }
 
@@ -889,12 +988,58 @@ extension WebPages {
                     .tint(Theme.shared.accent)
                     .accessibilityIdentifier("webPageStopFile")
             }
-            .card(padding: 12)
+            .atTheFoot()
+        }
+    }
+
+    /// Files the page had for keeping, at the foot of it until they're saved or turned down. The page
+    /// has said "Downloaded" by then, which is true in a browser; in here they go when it does.
+    struct UnsavedFiles: View {
+        var files: [URL]
+        var save: () -> Void
+        var look: () -> Void
+        var drop: () -> Void
+
+        private var one: Bool { files.count == 1 }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    IconTile(icon: "arrow.down.doc", size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(one ? files[0].lastPathComponent : Upkeep.count(files.count, "file", "files"))
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                        Text("Not saved yet. \(one ? "It goes" : "They go") when you leave this page.")
+                            .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    Button(action: drop) {
+                        Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(one ? "Don't keep it" : "Don't keep them")
+                    .accessibilityIdentifier("webPageDropFiles")
+                }
+                Upkeep.Flow(spacing: 10) {
+                    Button("Save to Files", action: save).buttonStyle(.primary).accessibilityIdentifier("webPageSaveFiles")
+                    if one { Button("Look at it", action: look).buttonStyle(.quiet) }
+                }
+            }
+            .atTheFoot()
+        }
+    }
+}
+
+private extension View {
+    /// On a card of its own at the foot of the page, as wide as reads well.
+    func atTheFoot() -> some View {
+        card(padding: 12)
             .frame(maxWidth: 560)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .background(Theme.bg)
-        }
     }
 }

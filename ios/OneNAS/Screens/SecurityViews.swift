@@ -915,6 +915,10 @@ struct AddonsView: View {
                             Text(more).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                         }
                         if let p = addon.problem, !p.isEmpty { SettingsWarning(text: p) }
+                        // It does nothing before it's told which AI to ask
+                        if addon.id == "ai", addon.installed {
+                            NavigationLink(value: Route.setting("aiaddon")) { SettingsLabel(title: "Set up the AI", icon: "sparkles") }
+                        }
                         if busy == addon.id {
                             HStack(spacing: 10) { ProgressView(); Text("Working…").foregroundStyle(Theme.muted) }
                         } else if addon.installed {

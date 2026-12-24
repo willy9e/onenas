@@ -390,6 +390,7 @@ final class Session {
         let sending = store.sending
         store.sending = nil
         RecentSearches.forget()         // whoever signs in next on this iPhone doesn't see what was looked for
+        Asking.Made.forget()            // nor what was changed by asking
         letGo()
         guard let old, old.token != nil else { return }
         Task.detached {

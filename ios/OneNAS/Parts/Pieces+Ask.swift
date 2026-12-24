@@ -12,6 +12,8 @@ extension Asking {
     final class Exchange: Identifiable {
         let id = UUID()
         let question: String
+        /// The folder it was asked about. "" is everything.
+        fileprivate(set) var folder = ""
         /// The answer, as much of it as has come.
         fileprivate(set) var words = ""
         fileprivate(set) var sources: [Source] = []
@@ -20,27 +22,57 @@ extension Asking {
         fileprivate(set) var plan: Plan?
         /// The change was made.
         fileprivate(set) var applied: Applied?
-        /// And taken back: how many files were put back as they were.
-        fileprivate(set) var putBack: Int?
+        /// The NAS was told to make it, and its answer got lost: it may be at it still, or done.
+        fileprivate(set) var unheard = false
+        /// And taken back: how many files are as they were, and which couldn't be.
+        fileprivate(set) var putBack: Filing.BatchUndone?
         /// Still being answered.
         fileprivate(set) var waiting = true
+        /// Being asked once more, by itself: the answer was cut off while the app was left.
+        fileprivate(set) var again = false
         /// A change, or taking one back, is being carried out on the NAS.
         fileprivate(set) var working = false
         fileprivate(set) var stopped = false
         /// Why there's no answer, or not all of one.
         fileprivate(set) var trouble: String?
+        /// It's the AI that didn't answer, and the owner may have to see to it.
+        fileprivate(set) var aiFailed = false
 
         init(_ question: String) { self.question = question }
 
-        fileprivate func hear(_ line: Line) {
+        /// A change made before its card went, to take it back all the same.
+        fileprivate convenience init(_ made: Made) {
+            self.init(made.question)
+            plan = made.plan
+            applied = made.applied
+            waiting = false
+        }
+
+        fileprivate func hear(_ line: Line, isOwner: Bool) {
             if let files = line.sources { sources = files }
             if let sum = line.totals { totals = sum }
             if let more = line.t { words += more }
-            if let said = line.error { trouble = said }
+            if let said = line.error {
+                trouble = Asking.trouble(said, begun: hasWords, isOwner: isOwner)
+                aiFailed = true
+            }
+        }
+
+        /// As it was before any of the answer came.
+        fileprivate func startAgain() {
+            again = true
+            words = ""
+            sources = []
+            totals = nil
+            trouble = nil
+            aiFailed = false
         }
 
         /// There's something to read, not just the blank line some models start with.
         var hasWords: Bool { words.contains { !$0.isWhitespace } }
+
+        /// The change can be taken back, or what's left of it after some files couldn't go back.
+        var canUndo: Bool { applied?.actionId != nil && putBack?.skipped.isEmpty != true }
 
         /// What it adds to the conversation the NAS is sent with the next question. A change to files
         /// adds nothing: the NAS looks for files by everything that was asked, and "move all 2024
@@ -51,9 +83,39 @@ extension Asking {
     }
 
     /// Who a conversation belongs to: an account on a NAS. The account is nil until the NAS has said.
-    struct Owner: Equatable, Sendable {
+    struct Owner: Codable, Equatable, Sendable {
         var nas: String
         var account: String?
+    }
+
+    /// The last change made by asking, kept on this iPhone. The NAS gives the number that takes a
+    /// change back in its answer and never again: with the card gone (a new conversation, the app
+    /// ended by iOS), nothing else could undo a tag or a category. It's kept for a day. What undoing
+    /// writes back is what each file had before, over whatever it was given since.
+    struct Made: Codable, Equatable, Sendable {
+        static let key = "askMade"
+        var owner: Owner
+        var question: String
+        var plan: Plan
+        var applied: Applied
+        var at = Date.now
+
+        func keep(in defaults: UserDefaults = .standard) {
+            var made = self
+            // Undoing goes by the number: the files themselves needn't be written down
+            made.plan.ids = []
+            made.plan.items = []
+            defaults.set(try? JSONEncoder().encode(made), forKey: Self.key)
+        }
+
+        /// What this account can still take back.
+        static func kept(for who: Owner, now: Date = .now, in defaults: UserDefaults = .standard) -> Made? {
+            guard who.account != nil, let data = defaults.data(forKey: key), let made = try? JSONDecoder().decode(Made.self, from: data),
+                  made.owner == who, now.timeIntervalSince(made.at) < 24 * 3600 else { return nil }
+            return made
+        }
+
+        static func forget(in defaults: UserDefaults = .standard) { defaults.removeObject(forKey: key) }
     }
 
     /// The conversation. It's kept while the app runs, so an answer goes on arriving while its files
@@ -63,6 +125,8 @@ extension Asking {
         static let shared = Talk()
 
         private(set) var exchanges: [Exchange] = []
+        /// The last change that can still be taken back, for when its card has gone from the conversation.
+        private(set) var made: Exchange?
         /// The folder chosen here to keep the questions to ("" is everything). Nil until one is:
         /// then it's the one in the account's options.
         private(set) var chosen: String?
@@ -73,6 +137,18 @@ extension Asking {
         var hasAsk: Bool?
         private var owner: Owner?
         @ObservationIgnored private var task: Task<Void, Never>?
+        /// How many answers, and changes being made, are waited for. Meanwhile the iPhone doesn't lock
+        /// by itself: locked, it cuts the app off within the minute (see Hold), and an AI at home can
+        /// take several.
+        @ObservationIgnored private var awaited = 0 { didSet { UIApplication.shared.isIdleTimerDisabled = awaited > 0 } }
+        /// How often the app has been left. An answer that was cut off meanwhile is asked for again.
+        @ObservationIgnored private var leaves = 0
+
+        init() {
+            NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.leaves += 1 }
+            }
+        }
 
         var isAsking: Bool { exchanges.last?.waiting == true }
 
@@ -90,8 +166,13 @@ extension Asking {
                 exchanges = []
                 chosen = nil
                 hasAsk = nil
+                made = nil
             }
             owner = who
+            guard made?.working != true else { return }
+            // As it was left before the app was opened anew, unless it's too old by now, or was taken back
+            let kept = Made.kept(for: who)
+            if kept?.applied.actionId != made?.applied?.actionId { made = kept.map { Exchange($0) } }
         }
 
         // ---------------------------------------------------------------- what it's about
@@ -131,12 +212,9 @@ extension Asking {
             let messages = Asking.messages(before: exchanges.compactMap(\.past), question: question)
             let exchange = Exchange(question)
             exchanges.append(exchange)
-            held = scope(session.config)
             task = Task {
-                let hold = Hold()
                 await answer(exchange, to: messages, from: client, in: session)
                 exchange.waiting = false
-                hold.end()
             }
         }
 
@@ -150,21 +228,36 @@ extension Asking {
         func stop() { task?.cancel() }
 
         private func answer(_ exchange: Exchange, to messages: [Message], from client: OneNASClient, in session: Session) async {
+            let leftBefore = leaves, hold = Hold()
+            awaited += 1
+            defer {
+                awaited -= 1
+                hold.end()
+            }
             do {
                 try await reach(client, in: session)
-                // What this account may do decides what is asked first
+                // What this account may do, and its options, decide what is asked first and about what
                 if session.config == nil { await session.refreshConfig() }
+                try Task.checkCancellation()
+                let folder = scope(session.config)
+                held = folder
+                exchange.folder = folder
                 // "Move all 2024 Duke bills into Bills/Duke" is a change to files, and shown first
-                if session.canEdit, session.config?.askChanges ?? true, let plan = try await planned(exchange.question, from: client) {
+                if session.canEdit, session.config?.askChanges ?? true, let plan = try await planned(exchange.question, in: folder, from: client) {
                     exchange.plan = plan
                     return
                 }
-                let finished = try await client.askQuestion(messages, folder: scope(session.config), detailed: session.config?.askDetailed ?? false) {
-                    exchange.hear($0)
+                let isOwner = session.config?.me.owner == true
+                let finished = try await client.askQuestion(messages, folder: folder, detailed: session.config?.askDetailed ?? false) {
+                    exchange.hear($0, isOwner: isOwner)
                 }
                 // With no file about it the NAS says so in a sentence, and doesn't add that it's done
                 let saidAll = finished || (exchange.sources.isEmpty && exchange.hasWords)
-                if !saidAll, exchange.trouble == nil { exchange.trouble = "OneNAS stopped before the end of the answer." }
+                if !saidAll, exchange.trouble == nil { throw CutShort() }
+                if !exchange.hasWords, exchange.trouble == nil {
+                    exchange.trouble = "The AI gave no answer."
+                    exchange.aiFailed = true
+                }
             } catch is CancellationError {
                 exchange.stopped = true
             } catch is NotHere {
@@ -175,8 +268,33 @@ extension Asking {
                 // An answer takes a while: somebody may be signed in to another NAS by now
                 session.ended(for: client)
             } catch {
-                if case APIError.unreachable = error, session.client === client { session.wentQuiet() }
+                let lost = if case APIError.unreachable = error { true } else { false }
+                // The app was left for longer than iOS lets it wait, and what the AI said meanwhile was
+                // said to nobody. Whoever comes back for the answer finds it on its way again.
+                if lost || error is CutShort, leaves != leftBefore {
+                    guard await isOpenAgain() else { return exchange.stopped = true }
+                    exchange.startAgain()
+                    return await answer(exchange, to: messages, from: client, in: session)
+                }
+                if lost, session.client === client { session.wentQuiet() }
                 exchange.trouble = error.localizedDescription
+            }
+        }
+
+        /// The answer just ended, without the NAS saying that this was all of it.
+        private struct CutShort: LocalizedError {
+            var errorDescription: String? { "OneNAS stopped before the end of the answer." }
+        }
+
+        /// Waits until the app is in front again, and a moment more for the Wi-Fi to be back as well.
+        /// False when the question was called off meanwhile.
+        private func isOpenAgain() async -> Bool {
+            do {
+                while UIApplication.shared.applicationState == .background { try await Task.sleep(for: .milliseconds(500)) }
+                try await Task.sleep(for: .seconds(1))
+                return true
+            } catch {
+                return false
             }
         }
 
@@ -194,38 +312,79 @@ extension Asking {
         }
 
         /// A NAS from before Ask could change files has nothing at that address: then it's a question.
-        private func planned(_ text: String, from client: OneNASClient) async throws -> Plan? {
-            do { return try await client.askPlan(text) } catch APIError.notFound { return nil }
+        private func planned(_ text: String, in folder: String, from client: OneNASClient) async throws -> Plan? {
+            do { return try await client.askPlan(text, folder: folder) } catch APIError.notFound { return nil }
         }
 
         // ---------------------------------------------------------------- changing files
 
         /// Does what a plan says, now that it was said yes to. Returns what went wrong, in words, or nil.
         func apply(_ exchange: Exchange, in session: Session) async -> String? {
-            guard let plan = exchange.plan, exchange.applied == nil, !exchange.working else { return nil }
-            return await change(exchange, in: session) { exchange.applied = try await $0.askApply(exchange.question, ids: plan.ids) }
+            guard let plan = exchange.plan, exchange.applied == nil, !exchange.unheard, !exchange.working else { return nil }
+            return await change(exchange, in: session) { client in
+                do {
+                    let applied = try await client.askApply(exchange.question, plan: plan)
+                    exchange.applied = applied
+                    // Somebody else may be signed in by now, and this isn't theirs to take back
+                    if applied.actionId != nil, let owner, session.client === client {
+                        made = exchange
+                        Made(owner: owner, question: exchange.question, plan: plan, applied: applied).keep()
+                    }
+                } catch let error as APIError where Asking.mayBeDone(after: error) {
+                    exchange.unheard = true
+                    throw error
+                }
+            }
+        }
+
+        /// Looks how far a change has come whose answer got lost, by asking what is left of it to do.
+        /// Changes nothing. Returns what went wrong, in words, or nil.
+        func look(_ exchange: Exchange, in session: Session) async -> String? {
+            guard let plan = exchange.plan, exchange.unheard, !exchange.working else { return nil }
+            return await change(exchange, in: session) { client in
+                guard let now = try await client.askPlan(exchange.question, folder: exchange.folder) else { return }
+                let left = plan.left(by: now)
+                exchange.plan = left
+                // As much as the last time: nobody is at it, and it can be asked for again
+                exchange.unheard = left.count < plan.count
+            }
         }
 
         /// Takes a change back. Returns what went wrong, in words, or nil.
         func undo(_ exchange: Exchange, in session: Session) async -> String? {
-            guard let action = exchange.applied?.actionId, exchange.putBack == nil, !exchange.working else { return nil }
-            return await change(exchange, in: session) {
+            guard let applied = exchange.applied, exchange.canUndo, !exchange.working else { return nil }
+            return await change(exchange, in: session) { client in
+                var back = Filing.BatchUndone(done: 0, skipped: [])
                 // Nothing there to take back: that was done already, and the reply was lost
-                do { exchange.putBack = try await $0.askUndo(action) } catch APIError.notFound { exchange.putBack = 0 }
+                do { back = try await client.askUndo(applied) } catch APIError.notFound {}
+                back.done += exchange.putBack?.done ?? 0
+                exchange.putBack = back
+                if made === exchange { Made.forget() }
             }
         }
 
         private func change(_ exchange: Exchange, in session: Session, _ work: (OneNASClient) async throws -> Void) async -> String? {
             exchange.working = true
-            defer { exchange.working = false }
+            awaited += 1
+            defer {
+                awaited -= 1
+                exchange.working = false
+            }
             return await session.attempt { client in
                 try await reach(client, in: session)
-                do { try await work(client) } catch APIError.unreachable(let why) {
-                    // The NAS had the request by then, and finishes it whether or not anyone hears how it
-                    // went. Asking for it again is safe: it leaves alone what is already as asked.
-                    throw APIError.unreachable("\(why) The files may have been changed all the same.")
-                }
+                try await work(client)
             }
+        }
+    }
+
+    /// Whether a change may have been made although this came back: the NAS had been told to make it
+    /// by then, and does so whether or not anyone hears how it went.
+    static func mayBeDone(after error: APIError) -> Bool {
+        switch error {
+        case .unreachable, .notOneNAS: true
+        // Something in front of the NAS gave up on it, or it broke down half way
+        case .server(let status, _): status >= 500
+        default: false
         }
     }
 
@@ -303,9 +462,55 @@ extension Asking {
             .map { ($0.0.map(String.init) ?? "no date", $0.1) }
     }
 
+    /// Why the AI gave no answer, for whoever asked. The NAS ends its own words with the name that
+    /// its program has for what went wrong: "The AI stopped answering: MissingSchema" is what it says
+    /// before an AI has been chosen. `begun` is when part of the answer had come.
+    static func trouble(_ said: String, begun: Bool, isOwner: Bool) -> String {
+        let start = "The AI stopped answering: "
+        guard said.hasPrefix(start), !said.dropFirst(start.count).contains(" ") else { return said }
+        if ["MissingSchema", "InvalidSchema", "InvalidURL"].contains(String(said.dropFirst(start.count))) {
+            return "No AI is set up yet." + (isOwner ? "" : " The owner of this NAS can choose one.")
+        }
+        return begun ? "The AI stopped answering." : "The AI isn't answering right now."
+    }
+
+    /// Why there's nothing to do for a request to change files. The NAS looks through the first two
+    /// thousand that match, whether or not they're as asked already.
+    static func nothing(_ plan: Plan) -> String {
+        let place = plan.folder.map { " in \($0)" } ?? ""
+        if plan.tooMany {
+            return "Nothing to change\(place) among the first files that match “\(plan.what)”. More match than OneNAS goes through at a time: \(sayMore)"
+        }
+        let already = switch plan.kind {
+        case "move": " outside \(plan.target)"
+        case "tag": ", or they all have that tag"
+        default: ", or they're all in that category"
+        }
+        return "Nothing to change\(place): no files match “\(plan.what)”\(already)."
+    }
+
+    /// How to get to files past the first two thousand.
+    static let sayMore = "say more about the ones you mean, like a year, a sender or a word in their names."
+
     /// The NAS counts "file(s)". A page can do better.
     static func said(_ applied: Applied) -> String {
-        applied.message.replacingOccurrences(of: "file(s)", with: applied.done == 1 ? "file" : "files") + "."
+        if applied.done == 0, applied.errors.isEmpty { return "Nothing was left to do: the files are as you asked." }
+        return applied.message.replacingOccurrences(of: "file(s)", with: applied.done == 1 ? "file" : "files") + "."
+    }
+
+    /// How many files a change couldn't be made to: the NAS names no more than twenty.
+    static func failed(_ applied: Applied, of plan: Plan) -> Int {
+        applied.errors.count < 20 ? applied.errors.count : max(applied.errors.count, plan.count - applied.done)
+    }
+
+    /// What came of taking a change back: a file whose old place is taken by now stays where it is.
+    static func undone(_ back: Filing.BatchUndone) -> String {
+        guard let why = back.skipped.first?.reason else {
+            return back.done > 0 ? "Undone. Put back \(Upkeep.count(back.done, "file", "files"))." : "That was undone already."
+        }
+        let left = back.skipped.count, all = back.done + left
+        if back.done == 0 { return all == 1 ? "The file couldn't be put back: \(why)." : "None of the \(all.formatted()) files could be put back: \(why)." }
+        return "\(back.done.formatted()) of \(all.formatted()) put back. The other \(left == 1 ? "one" : left.formatted()) couldn't be: \(why)."
     }
 
     /// A file an answer names, as far as the answer tells: enough for its row, and for its page to
@@ -611,6 +816,7 @@ extension Asking {
                 Fold(open: Binding(get: { open }, set: { opened = $0 })) {
                     Text(Upkeep.count(files.count, "source", "sources")).font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
                         .padding(.vertical, 11)
+                        .frame(minHeight: 44)
                 }
                 .accessibilityIdentifier("askSources")
                 if open {
@@ -618,7 +824,10 @@ extension Asking {
                         if file.id != files.first?.id { CardDivider(inset: 72) }
                         FileLink(id: file.id, path: file.path, title: file.title) { row(file) }
                     }
-                    if files.count > few { Upkeep.More(total: files.count, open: $all).padding(.vertical, 8) }
+                    if files.count > few {
+                        TextButton(title: all ? "Show fewer" : "Show all \(files.count.formatted())") { withAnimation(.snappy) { all.toggle() } }
+                            .padding(.vertical, 8)
+                    }
                 }
             }
             // The card's own room under the last row stands for the row's
@@ -772,7 +981,8 @@ extension Asking {
                         ProgressView().controlSize(.small)
                         // A big model on a small NAS can think for minutes: by then its files are here
                         // to look at, and the words say what is being waited for
-                        Text(exchange.sources.isEmpty ? "Searching your files…" : "Reading \(Upkeep.count(exchange.sources.count, "file", "files"))…")
+                        Text(!exchange.sources.isEmpty ? "Reading \(Upkeep.count(exchange.sources.count, "file", "files"))…"
+                             : exchange.again ? "Asking again…" : "Searching your files…")
                             .foregroundStyle(Theme.muted)
                     }
                     .accessibilityElement(children: .combine)
@@ -784,7 +994,12 @@ extension Asking {
                     Text("Stopped.").font(.footnote).foregroundStyle(Theme.muted)
                 }
                 if last, !exchange.waiting, exchange.trouble != nil || exchange.stopped {
-                    TextButton(title: "Ask again") { talk.askAgain(exchange, in: session) }.accessibilityIdentifier("askAgain")
+                    Upkeep.Flow(spacing: 18) {
+                        TextButton(title: "Ask again") { talk.askAgain(exchange, in: session) }.accessibilityIdentifier("askAgain")
+                        if exchange.aiFailed, session.config?.me.owner == true {
+                            TextLink(title: "Open the AI's settings", to: .setting("aiaddon")).accessibilityIdentifier("askAI")
+                        }
+                    }
                 }
                 if let totals = exchange.totals { TotalCard(totals: totals, files: exchange.sources) }
                 if !exchange.sources.isEmpty { SourceList(files: exchange.sources) }
@@ -802,12 +1017,28 @@ extension Asking {
         var action: () -> Void
 
         var body: some View {
-            Button(action: action) {
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.shared.accent)
-                    .padding(.vertical, 12).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.vertical, -10)
+            Button(action: action) { TextLabel(title: title) }.buttonStyle(.plain).padding(.vertical, -10)
+        }
+    }
+
+    /// The same, for a way to another page.
+    struct TextLink: View {
+        var title: String
+        var to: Route
+
+        var body: some View {
+            NavigationLink(value: to) { TextLabel(title: title) }.buttonStyle(.plain).padding(.vertical, -10)
+        }
+    }
+
+    private struct TextLabel: View {
+        var title: String
+
+        var body: some View {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.shared.accent)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
     }
 
@@ -823,7 +1054,7 @@ extension Asking {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
-                if let applied = exchange.applied { done(applied) } else if plan.count == 0 { nothing } else { proposal }
+                if let applied = exchange.applied { done(applied) } else if exchange.unheard { unheard } else if plan.count == 0 { nothing } else { proposal }
             }
         }
 
@@ -837,7 +1068,7 @@ extension Asking {
         }
 
         private var nothing: some View {
-            Text("Nothing to change: no files match “\(plan.what)”\(plan.kind == "move" ? " outside that folder" : "").")
+            Text(Asking.nothing(plan))
                 .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -848,8 +1079,13 @@ extension Asking {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(verb) \(count) \(plan.count == 1 ? "file" : "files") matching “\(plan.what)” \(link) \(target)?")
                     .foregroundStyle(Theme.ink)
+                if let folder = plan.folder {
+                    Text("Only files in \(folder).").font(.footnote).foregroundStyle(Theme.muted)
+                } else if !exchange.folder.isEmpty {
+                    Text("From the whole NAS, not only from \(exchange.folder).").font(.footnote).foregroundStyle(Theme.warn)
+                }
                 if plan.tooMany {
-                    Text("The first \(plan.count.formatted()); ask again for the rest.").font(.footnote).foregroundStyle(Theme.muted)
+                    Text("More files match than OneNAS changes at a time. For the rest, \(Asking.sayMore)").font(.footnote).foregroundStyle(Theme.muted)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -911,19 +1147,41 @@ extension Asking {
             return plan.kind == "move" ? "\(from) → \(Upkeep.folder(one.to))" : from
         }
 
+        /// The NAS's answer got lost, and what is left to do is all there is to go by.
+        @ViewBuilder private var unheard: some View {
+            let left = plan.count, moves = plan.kind == "move"
+            VStack(alignment: .leading, spacing: 4) {
+                Text(left == 0 ? "It's done, though OneNAS's answer got lost on the way." : "OneNAS may still be working on this.").foregroundStyle(Theme.ink)
+                Text(left > 0 ? "\(Upkeep.count(left, "file was", "files were")) left to change when it last said."
+                     : moves ? "You can undo it in History." : "It can't be undone here.")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if left > 0 {
+                Button(exchange.working ? "Looking…" : "Look again") {
+                    Task { problem = await talk.look(exchange, in: session) }
+                }
+                .buttonStyle(.primary)
+                .disabled(exchange.working)
+                .accessibilityIdentifier("askLook")
+            } else if moves {
+                TextLink(title: "Open History", to: .page(.moves))
+            }
+        }
+
         @ViewBuilder private func done(_ applied: Applied) -> some View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(Asking.said(applied)).foregroundStyle(Theme.ink)
                 if let first = applied.errors.first {
-                    Text("\(applied.errors.count.formatted()) couldn't: \(first)").font(.footnote).foregroundStyle(Theme.warn)
+                    Text("\(Asking.failed(applied, of: plan).formatted()) couldn't: \(first)").font(.footnote).foregroundStyle(Theme.warn)
                 }
-                if let n = exchange.putBack {
-                    Text(n > 0 ? "Undone. Put back \(Upkeep.count(n, "file", "files"))." : "Undone.").font(.footnote).foregroundStyle(Theme.muted)
+                if let back = exchange.putBack {
+                    Text(Asking.undone(back)).font(.footnote).foregroundStyle(back.skipped.isEmpty ? Theme.muted : Theme.warn)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            if applied.actionId != nil, exchange.putBack == nil {
-                TextButton(title: exchange.working ? "Working…" : "Undo") {
+            if exchange.canUndo {
+                TextButton(title: exchange.working ? "Working…" : exchange.putBack == nil ? "Undo" : "Undo the rest") {
                     Task { problem = await talk.undo(exchange, in: session) }
                 }
                 .disabled(exchange.working)

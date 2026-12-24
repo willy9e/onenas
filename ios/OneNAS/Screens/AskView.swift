@@ -182,10 +182,10 @@ struct AskView: View {
         if scope.isEmpty {
             Button { choosing = true } label: {
                 Label("Ask about one folder…", systemImage: "folder").font(.footnote).foregroundStyle(Theme.muted)
-                    .padding(.vertical, 12).contentShape(Rectangle())
+                    .padding(.vertical, 12).frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.vertical, -4)
+            .padding(.vertical, -5)
             .accessibilityIdentifier("askFolder")
         } else {
             Menu { folderChoices } label: {
@@ -199,9 +199,11 @@ struct AskView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(Theme.shared.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                // Easier to hit than it looks, and no more room taken on the page for it
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, -1)
             .accessibilityLabel("Only in \(scope)")
             .accessibilityIdentifier("askFolder")
         }
@@ -244,8 +246,16 @@ struct AskView: View {
             .accessibilityIdentifier("askExamples")
             if mayChange {
                 SoftNote(icon: "lightbulb") {
-                    Text("Ask can do things as well: try “move all 2024 bills to Taxes”. You see the list before anything moves.")
+                    Text("Ask can do things as well: try “move all 2024 bills into Taxes”. You see the list before anything moves.")
                 }
+            }
+            if session.canEdit, let made = talk.made, let plan = made.plan {
+                VStack(alignment: .leading, spacing: 8) {
+                    Upkeep.Heading(text: "The last change you asked for")
+                    Asking.Proposal(talk: talk, exchange: made, plan: plan, problem: $problem).card(padding: 14)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("askLastChange")
             }
         }
         .frame(maxWidth: 560)
@@ -329,7 +339,7 @@ struct AskOptionsView: View {
                 choice("The conversation", "ask.keep", now: config?.askKeeps == false ? "false" : "true",
                        [("true", "Keep it when you leave the page"), ("false", "Start fresh each time")])
                 if session.canEdit {
-                    choice("Changing files by asking (“move all 2024 bills to Taxes”)", "ask.changes", now: config?.askChanges == false ? "off" : "preview",
+                    choice("Changing files by asking (“move all 2024 bills into Taxes”)", "ask.changes", now: config?.askChanges == false ? "off" : "preview",
                            [("preview", "On, always shown first"), ("off", "Off: Ask only answers")])
                 }
                 Section {

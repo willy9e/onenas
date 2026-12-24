@@ -46,6 +46,32 @@ final class WebPageTests: XCTestCase {
         XCTAssertEqual(try way("blob:http://example.com/5c1f"), .nowhere)
     }
 
+    /// What a browser puts among its downloads has somewhere to go in here too: whoever asked for it
+    /// is asked where. Anything else is shown.
+    func testWhichFilesAreToKeep() throws {
+        func keeps(_ address: String, asked: Bool = false) throws -> Bool {
+            WebPages.isToKeep(try XCTUnwrap(URL(string: address), address), asked: asked)
+        }
+        for address in ["blob:http://192.168.1.10:8484/5c1f", "http://192.168.1.10:8484/api/move/file?ticket=a1b2",
+                        "http://192.168.1.10:8484/api/file/12?download=true", "http://192.168.1.10:8484/api/locked/file?path=a.pdf&download=true"] {
+            XCTAssertTrue(try keeps(address), address)
+        }
+        for address in ["http://192.168.1.10:8484/api/file/12", "http://192.168.1.10:8484/api/file/12?download=false",
+                        "http://192.168.1.10:8484/api/locked/file?path=download%3Dtrue.pdf", "http://192.168.1.10:8484/api/items/12/versions/3/file"] {
+            XCTAssertFalse(try keeps(address), address)
+            XCTAssertTrue(try keeps(address, asked: true), address)       // its link has "download" on it
+        }
+        XCTAssertFalse(WebPages.isToKeep(nil, asked: false))
+    }
+
+    func testAPasswordIsTypedOutOfSight() {
+        XCTAssertTrue(WebPages.wantsPassword("Turn on two-step sign-in\n\nType your OneNAS password:"))
+        XCTAssertTrue(WebPages.wantsPassword("Password: "))
+        for question in ["Album name:", "Tag to add to the selected files:", "Name the playlist", "Rename “passwords.txt” to", ""] {
+            XCTAssertFalse(WebPages.wantsPassword(question), question)
+        }
+    }
+
     func testTheSessionIsForTheNASsOwnHostAndOutOfReachOfScripts() throws {
         let cookie = try XCTUnwrap(WebPages.cookie(token: "abc-DEF_123", for: nas))
         XCTAssertEqual(cookie.name, OneNASClient.cookieName)
@@ -69,6 +95,16 @@ final class WebPageTests: XCTestCase {
         XCTAssertTrue(WebPages.Look(mode: .light, pick: 0, letters: 82).script.contains("var by = 100 / 100"))
         XCTAssertFalse(script.contains("onenas_session"))
         XCTAssertEqual(WebPages.printing, "window.print=function(){location.href='onenas-app:print'}")
+    }
+
+    /// What the app has a page of its own for, or what can't work in here, isn't on the web's page.
+    func testWhatIsLeftOutOfAPage() {
+        let script = WebPages.Look(mode: .dark, pick: 0x8b7cf6, letters: 100).script
+        for part in ["#ws-password,", "#ws-passkeys,", ##".setjump a[href="#/settings/password"]"##, #".toolbar [onclick="history.back()"]"#] {
+            XCTAssertTrue(script.contains(part), part)
+        }
+        // The styles stand between two backticks: a third would end them half way
+        XCTAssertEqual(script.count { $0 == "`" }, 2)
     }
 
     func testAnAccountTheWebAppSendsHomeIsToldSo() {
