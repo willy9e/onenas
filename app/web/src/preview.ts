@@ -13,6 +13,9 @@ import { pref } from "./prefs";
 import { parseHash } from "./router";
 import { S } from "./state";
 
+/** How far the NAS is with a file, for a person: the NAS's own words for it (items.status) say little. The iPhone app says the same */
+const STATUS_WORDS: Record<string, string> = { new: "Waiting to be read", extracted: "Read, waiting for its tags", done: "Fully processed", error: "Couldn't be read" };
+
 export async function openPreview(id: number) {
   const it = await api<Item>("/api/items/" + id);
   S.current = it;
@@ -62,7 +65,7 @@ export async function openPreview(id: number) {
         <div>Size</div><div>${fmtBytes(it.size)}</div>
         <div>Modified</div><div>${it.mtime ? fmtDateTime(it.mtime) : ""}</div>
         ${cameraRows(it.meta)}${detailRows(it.meta)}
-        <div>Status</div><div>${esc(it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
+        <div>Status</div><div>${esc(STATUS_WORDS[it.status ?? ""] || it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
       </div>
       ${damagedHTML(it)}${versionsHTML(it)}
       ${it.copies && it.copies.length ? `<h3>Identical copies (${it.copies.length})</h3>${it.copies.map(c => `<div class="small"><a href="javascript:void 0" data-act="open" data-id="${c.id}">${esc(c.path)}</a></div>`).join("")}` : ""}

@@ -306,3 +306,18 @@ def test_automation_form_says_it_of_one_file():
     # "1 file already here matches. They stay as they are": the second sentence was the same whatever the number
     assert ". They stay as they are; this is for ones that arrive from now on." not in line
     assert re.search(r'r\.matched === 1 \? "It stays as it is; this" : r\.matched \? "They stay as they are; this" : "This"\} is for ones that arrive', line)
+
+
+# ---------------------------------------------------------------- a file's details: how far the NAS is with it
+def test_file_details_say_the_status_in_plain_words():
+    js = _page("preview.ts")
+    assert "esc(it.status)" not in js                                   # the NAS's own word, as it's stored
+    table = re.search(r"const STATUS_WORDS: Record<string, string> = \{([^}]*)\}", js)
+    assert table, "the page has no words of its own for a file's status"
+    words = dict(re.findall(r'(\w+): "([^"]*)"', table.group(1)))
+    with open(os.path.join(ROOT, "app", "onenas", "schema.sql"), encoding="utf-8") as f:
+        stored = re.search(r"status\s+TEXT NOT NULL DEFAULT 'new',\s*-- ([\w |]+)", f.read()).group(1).split(" | ")
+    # every state a file can be in has its words, and they're the ones the iPhone app uses for it
+    assert stored == ["new", "extracted", "done", "error"] and list(words) == stored
+    assert list(words.values()) == ["Waiting to be read", "Read, waiting for its tags", "Fully processed", "Couldn't be read"]
+    assert '<div>Status</div><div>${esc(STATUS_WORDS[it.status ?? ""] || it.status)}' in js     # a word it doesn't know: as stored
