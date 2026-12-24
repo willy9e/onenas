@@ -374,3 +374,22 @@ def test_only_the_owner_is_told_who_sent_the_imported_emails(cl):
     r = _signin("Dad").get("/api/intake")
     assert "weiss" not in r.text.lower() and "results" not in r.text
     assert [(m["sender"], m["subject"], m["files"]) for m in mail(cl)["mail_recent"]] == [("Dr. Weiss <weiss@example.org>", "Your test results", ["Inbox/results.pdf", "Inbox/letter.pdf"])]
+
+
+# ---------------------------------------------------------------- what a browser keeps
+def test_a_browser_keeps_small_pictures_for_the_sign_in_they_were_fetched_with(cl):
+    """It may keep them for a week, and after signing out the address of one still showed it, without the NAS being
+    asked. Kept for the cookie they were fetched with, they're asked for again when that's gone, or another's."""
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 40), "navy").save(buf, "JPEG")
+    pic, book = _file("X6/a.jpg", buf.getvalue()), io.BytesIO()
+    with zipfile.ZipFile(book, "w") as z:
+        z.writestr("1.jpg", buf.getvalue())
+    comic = _file("X6/Books/one.cbz", book.getvalue())
+    aid = cl.post("/api/albums", json={"name": "Trip", "items": [pic]}).json()["id"]
+    vary = lambda url: (lambda r: (r.status_code, "max-age" in r.headers.get("cache-control", ""), [v.strip().lower() for v in r.headers.get("vary", "").split(",") if v.strip()]))(cl.get(url))
+    for url in (f"/api/thumb/{pic}", f"/api/thumb/{pic}?size=large", f"/api/albums/{aid}/thumb/{pic}", f"/api/library/comic/{comic}/0"):
+        assert vary(url) == (200, True, ["cookie"]), url
+    # the app's own pictures are everybody's
+    assert vary("/static/brand/icon-192.png") == (200, True, [])

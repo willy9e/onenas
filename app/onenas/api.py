@@ -300,6 +300,10 @@ class Guard:
                     h.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
                 for k, v in SECURITY_HEADERS.items():
                     h.setdefault(k, v)
+                if user is not None and "max-age" in h.get("cache-control", ""):
+                    # A small picture, say, that the browser may keep for days: it's kept for the cookie it came with.
+                    # Signed out, or signed in as somebody else, the browser asks again, and is told no.
+                    h.add_vary_header("Cookie")
                 if user is not None and msg["status"] < 400:
                     note = _to_record(request, path)
                     if note:
