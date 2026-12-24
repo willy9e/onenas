@@ -113,3 +113,108 @@ def test_a_drive_pulled_out_while_it_was_mounted_can_stay_too(nas, monkeypatch):
     monkeypatch.setattr(os, "makedirs", makedirs)
     assert _choose(nas, (T7, "T7"), ("/mnt/@usb/sde1", "Films")).status_code == 200
     assert _on_the_list(nas) == [(T7, "T7"), ("/mnt/@usb/sde1", "Films")]
+
+
+# ---------------------------------------------------------------- cloud drives
+def _add(cl, name, token, **more):
+    r = cl.post("/api/cloud", json={"name": name, "type": "drive", "token": json.dumps({"access_token": token, "refresh_token": "r"}), **more})
+    assert r.status_code == 200, r.text
+
+
+def _tokens():
+    """The cloud drives on the list, and the token each has."""
+    from onenas import cloud, db
+    with db.connect() as c:
+        return {r["name"]: r["token"]["access_token"] for r in cloud.remotes(c)}
+
+
+def _copy():
+    from onenas import cloud, db
+    with db.connect() as c:
+        cloud.sync_all(c)
+
+
+@pytest.fixture()
+def rclone(monkeypatch):
+    """A stand-in rclone, which refreshes the token of the drive it's used on, as the real one does with one that's
+    an hour old. Gives the list of what it was asked for and with which token, and `during`: things to do while it runs."""
+    import configparser
+    import subprocess
+    from types import SimpleNamespace
+    from onenas import cloud
+    said = SimpleNamespace(asked=[], during=[])
+
+    def run(args, conf, timeout):
+        section = next(a for a in args if a.startswith("r_")).partition(":")[0]
+        cp = configparser.ConfigParser()
+        cp.read(conf)
+        tok = json.loads(cp[section]["token"])
+        said.asked.append((args[0], section[2:], tok["access_token"]))
+        cp[section]["token"] = json.dumps({**tok, "access_token": tok["access_token"] + " refreshed"})
+        with open(conf, "w") as f:
+            cp.write(f)
+        while said.during:
+            said.during.pop(0)()
+        return subprocess.CompletedProcess(args, 0, "[]", "INFO  : a.txt: Copied (new)\n")
+    monkeypatch.setattr(cloud, "_rclone", run)
+    return said
+
+
+def test_a_cloud_drive_added_or_removed_during_a_copy_stays_that_way(nas, rclone):
+    _add(nas, "Photos", "p")
+    _add(nas, "Work", "w")
+    rclone.during = [lambda: _add(nas, "Box", "b"), lambda: nas.delete("/api/cloud/Work")]       # while Photos is copied, which can take hours
+    _copy()
+    assert _tokens() == {"Photos": "p refreshed", "Box": "b"}
+    assert rclone.asked == [("copy", "Photos", "p")]                    # Work was removed before it was its turn
+    _copy()
+    assert rclone.asked[1:] == [("copy", "Photos", "p refreshed"), ("copy", "Box", "b")]
+    assert _tokens() == {"Photos": "p refreshed refreshed", "Box": "b refreshed"}
+
+
+def test_testing_a_cloud_drive_changes_nothing_but_its_token(nas, rclone):
+    _add(nas, "Photos", "p")
+    _add(nas, "Work", "w")
+    rclone.during = [lambda: _add(nas, "Box", "b"), lambda: nas.delete("/api/cloud/Work")]
+    assert nas.post("/api/cloud/Photos/test").json()["ok"] is True
+    assert _tokens() == {"Photos": "p refreshed", "Box": "b"}
+
+
+def test_a_cloud_drive_connected_again_during_a_copy_keeps_its_new_token(nas, rclone):
+    _add(nas, "Photos", "p")
+    rclone.during = [lambda: nas.delete("/api/cloud/Photos"), lambda: _add(nas, "Photos", "another account's")]
+    _copy()
+    assert _tokens() == {"Photos": "another account's"}
+    # and one that's connected again before it's its turn is copied from the new account, not the old one
+    _add(nas, "Work", "w")
+    rclone.during = [lambda: nas.delete("/api/cloud/Work"), lambda: _add(nas, "Work", "new")]
+    rclone.asked.clear()
+    _copy()
+    assert rclone.asked == [("copy", "Photos", "another account's"), ("copy", "Work", "new")]
+
+
+def test_two_cloud_drives_with_names_alike_are_each_copied_from_their_own_account(nas, rclone):
+    _add(nas, "My Drive", "mine")
+    _add(nas, "My-Drive", "work's")
+    _copy()
+    assert rclone.asked == [("copy", "My_Drive", "mine"), ("copy", "My_Drive", "work's")]
+    assert _tokens() == {"My Drive": "mine refreshed", "My-Drive": "work's refreshed"}
+
+
+def test_adding_a_onedrive_leaves_the_others_as_they_are_by_then(nas, rclone, monkeypatch):
+    """Microsoft is asked about the new one first, and takes its time over it."""
+    from onenas import cloud
+    _add(nas, "Work", "w")
+
+    def ids(tok):
+        nas.delete("/api/cloud/Work")
+        _add(nas, "Photos", "p")
+        return "d1", "personal"
+    monkeypatch.setattr(cloud, "onedrive_ids", ids)
+    _add(nas, "One", "o", type="onedrive")
+    assert _tokens() == {"Photos": "p", "One": "o"}
+    # and one that got the same name meanwhile is still told from it
+    monkeypatch.setattr(cloud, "onedrive_ids", lambda tok: (_add(nas, "Two", "t"), ("d2", "personal"))[1])
+    r = nas.post("/api/cloud", json={"name": "two", "type": "onedrive", "token": '{"access_token": "x"}'})
+    assert r.status_code == 400 and r.json()["detail"] == 'There is already a cloud drive called "two"'
+    assert _tokens() == {"Photos": "p", "One": "o", "Two": "t"}

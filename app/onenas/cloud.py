@@ -10,6 +10,7 @@ then paste the token it prints into Settings → Cloud drives. rclone refreshes 
 goes; OneNAS saves the refreshed one.
 """
 import configparser
+import contextlib
 import json
 import logging
 import os
@@ -42,6 +43,17 @@ def remotes(conn):
 def save_remotes(conn, items):
     conn.execute("INSERT INTO settings (key, value, updated_at) VALUES ('cloud_remotes', %s, now()) "
                  "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()", (Jsonb(items),))
+
+
+@contextlib.contextmanager
+def _changing(conn):
+    """The list of drives to make a change in: as it is now, and nobody else's to change until it's saved. A list
+    read a while ago mustn't be saved: drives may have been added and removed since."""
+    with conn.transaction():
+        conn.execute("SELECT 1 FROM settings WHERE key='cloud_remotes' FOR UPDATE")
+        items = remotes(conn)
+        yield items
+        save_remotes(conn, items)
 
 
 def public(r, status=None):
@@ -83,9 +95,7 @@ def add(conn, body):
         raise CloudError("Name: letters, numbers, spaces, - and _ (up to 31)")
     if typ not in TYPES:
         raise CloudError("Pick Google Drive, Dropbox or OneDrive")
-    items = remotes(conn)
-    if any(r["name"].lower() == name.lower() for r in items):
-        raise CloudError(f'There is already a cloud drive called "{name}"')
+    _not_taken(remotes(conn), name)
     dest = organize.safe_rel(body.get("dest") or f"Cloud/{name}")
     if not dest:
         raise CloudError("The NAS folder must be inside your OneNAS folder")
@@ -93,14 +103,20 @@ def add(conn, body):
     r = {"name": name, "type": typ, "token": tok, "folder": (body.get("folder") or "").strip().strip("/"), "dest": dest}
     if typ == "onedrive":
         r["drive_id"], r["drive_type"] = onedrive_ids(tok)
-    items.append(r)
-    save_remotes(conn, items)
+    with _changing(conn) as items:
+        _not_taken(items, name)
+        items.append(r)
     return r
 
 
+def _not_taken(items, name):
+    if any(r["name"].lower() == name.lower() for r in items):
+        raise CloudError(f'There is already a cloud drive called "{name}"')
+
+
 def remove(conn, name):
-    items = [r for r in remotes(conn) if r["name"] != name]
-    save_remotes(conn, items)
+    with _changing(conn) as items:
+        items[:] = [r for r in items if r["name"] != name]
 
 
 def _rid(name):
@@ -121,22 +137,21 @@ def write_conf(items, path):
         cp.write(f)
 
 
-def _refreshed_tokens(path, items):
-    """rclone writes refreshed tokens back into its config; keep them."""
+def _keep_refreshed(conn, path, r):
+    """rclone writes a refreshed token back into its config; keep it, and change nothing else on the list: a first
+    copy can run for hours, and drives are added and removed meanwhile."""
     cp = configparser.ConfigParser()
     cp.read(path)
-    changed = False
-    for r in items:
-        sec = _rid(r["name"])
-        if cp.has_section(sec):
-            try:
-                tok = json.loads(cp[sec].get("token", ""))
-            except ValueError:
-                continue
-            if tok and tok != r["token"]:
-                r["token"] = tok
-                changed = True
-    return changed
+    try:
+        tok = json.loads(cp[_rid(r["name"])].get("token", ""))
+    except (KeyError, ValueError):
+        return
+    if not tok or tok == r["token"]:
+        return
+    with _changing(conn) as items:
+        for x in items:
+            if x["name"] == r["name"] and x["token"] == r["token"]:      # not one it was connected again with since
+                x["token"] = tok
 
 
 def _rclone(args, conf, timeout):
@@ -144,16 +159,14 @@ def _rclone(args, conf, timeout):
 
 
 def test(conn, name):
-    items = remotes(conn)
-    r = next((x for x in items if x["name"] == name), None)
+    r = next((x for x in remotes(conn) if x["name"] == name), None)
     if not r:
         raise CloudError("No such cloud drive")
     with tempfile.TemporaryDirectory() as td:
         conf = os.path.join(td, "rclone.conf")
         write_conf([r], conf)
         res = _rclone(["lsjson", "--max-depth", "1", f"{_rid(name)}:{r['folder']}"], conf, 60)
-        if _refreshed_tokens(conf, [r]):
-            save_remotes(conn, items)
+        _keep_refreshed(conn, conf, r)
     if res.returncode:
         raise CloudError((res.stderr.strip().splitlines() or ["rclone failed"])[-1][-240:])
     try:
@@ -165,16 +178,20 @@ def test(conn, name):
 
 def sync_all(conn):
     """Copy every connected drive onto the NAS. Records a status per drive."""
-    items = remotes(conn)
-    if not items:
+    names = [r["name"] for r in remotes(conn)]
+    if not names:
         return 0
     status = json.loads(db.get_state(conn, "cloud_status") or "{}")
     db.set_state(conn, "cloud_running", "1")
     try:
-        with tempfile.TemporaryDirectory() as td:
-            conf = os.path.join(td, "rclone.conf")
-            write_conf(items, conf)
-            for r in items:
+        for name in names:
+            # as the list has it by now: the ones before it can take hours, and it may be gone or connected again
+            r = next((x for x in remotes(conn) if x["name"] == name), None)
+            if not r:
+                continue
+            with tempfile.TemporaryDirectory() as td:
+                conf = os.path.join(td, "rclone.conf")
+                write_conf([r], conf)
                 dest = os.path.join(config.DATA_ROOT, r["dest"])
                 os.makedirs(dest, exist_ok=True)
                 t0 = time.time()
@@ -188,16 +205,15 @@ def sync_all(conn):
                           "error": None if res.returncode == 0 else (out.strip().splitlines() or ["rclone failed"])[-1][-240:]}
                 except subprocess.TimeoutExpired:
                     st = {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": "took longer than 6 hours"}
-                status[r["name"]] = st
-                db.set_state(conn, "cloud_status", json.dumps(status))
-                log.info("cloud %s: %s", r["name"], st)
-            if _refreshed_tokens(conf, items):
-                save_remotes(conn, items)
+                _keep_refreshed(conn, conf, r)
+            status[r["name"]] = st
+            db.set_state(conn, "cloud_status", json.dumps(status))
+            log.info("cloud %s: %s", r["name"], st)
     finally:
         db.set_state(conn, "cloud_running", "0")
         db.set_state(conn, "cloud_last", str(int(time.time())))
     db.set_state(conn, "scan_requested", "1")      # index what arrived
-    return len(items)
+    return len(names)
 
 
 def due(conn):
