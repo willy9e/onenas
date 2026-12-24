@@ -21,6 +21,8 @@ struct RenameView: View {
     @State private var again = 0
     @State private var explains = false
     @State private var working = false
+    /// A rename that was sent off and wasn't heard of again, with its pattern. The NAS may have done it.
+    @State private var sent: (plan: RenamePlan, pattern: String)?
     @State private var result: RenameDone?
     /// What putting the names back did.
     @State private var back: RenameDone?
@@ -65,8 +67,8 @@ struct RenameView: View {
         }
         .problem($problem)
         .task(id: "\(again) \(pattern)") { await preview() }
-        // The NAS was quiet and is back: the names it owes are asked for again
-        .onChange(of: session.away) { was, now in if was, !now { again += 1 } }
+        // The names it owes are asked for again
+        .whenBack { again += 1 }
     }
 
     private var changes: Int { wrong == nil ? plan?.changes ?? 0 : 0 }
@@ -91,7 +93,7 @@ struct RenameView: View {
                 .accessibilityIdentifier("renamePattern")
             Text("Files stay in their folders and keep their extension. Tap to add:")
                 .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            if let tokens = plan?.tokens.map(RenamePlan.list) {
+            if let tokens = (plan ?? sent?.plan)?.tokens.map(RenamePlan.list) {
                 ChipFlow(spacing: 8, lineSpacing: 8) {
                     ForEach(tokens) { token in
                         Button { insert(token) } label: { SearchChip(text: "{\(token.name)}") }
@@ -179,7 +181,7 @@ struct RenameView: View {
         } else {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text("Working out the new names…").font(.footnote).foregroundStyle(Theme.muted)
+                Text(sent == nil ? "Working out the new names…" : "Checking whether they were renamed…").font(.footnote).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 4)
         }
@@ -200,10 +202,27 @@ struct RenameView: View {
         guard result == nil, asked != planned else { return }
         if plan != nil || wrong != nil { try? await Task.sleep(for: .milliseconds(200)) }
         guard !Task.isCancelled else { return }
-        var got: RenamePlan?
-        let words = await session.attempt { got = try await $0.renamePreview(ids: items.map(\.id), pattern: asked) }
+        let ids = items.map(\.id), sent = sent
+        var got: RenamePlan?, did: RenameDone?
+        let words = await session.attempt { client in
+            var now = try await client.renamePreview(ids: ids, pattern: asked)
+            if let sent, var seen = sent.plan.outcome(now: now) {
+                // It's done after all, or being done, one file after another: over when no more follow
+                while seen.done < sent.plan.changes {
+                    try await Task.sleep(for: .seconds(2))
+                    now = try await client.renamePreview(ids: ids, pattern: asked)
+                    guard let more = sent.plan.outcome(now: now), more.done > seen.done else { break }
+                    seen = more
+                }
+                seen.batch = try? await sent.plan.batch(in: client.moveRecords(days: 30, limit: 2000))
+                did = seen
+            }
+            got = now
+        }
         guard !Task.isCancelled, asked == pattern else { return }
-        if let got {
+        if let did, let sent {
+            finish(did, with: sent.pattern)
+        } else if let got {
             plan = got
             planned = asked
             wrong = nil
@@ -215,20 +234,45 @@ struct RenameView: View {
 
     // ---------------------------------------------------------------- doing it
 
+    /// Has the NAS rename them. When it isn't heard to have done it, the names on the page may be the old
+    /// ones, and what it would do to the new ones is another thing: they're read again first.
     private func rename() {
-        guard !working, let planned, planned == pattern else { return }
+        guard !working, let plan, let planned, planned == pattern else { return }
         working = true
         typing = false
         Task {
-            var got: RenameDone?
-            problem = await session.attempt { got = try await $0.renameApply(ids: items.map(\.id), pattern: planned) }
+            let ids = items.map(\.id)
+            var got: RenameDone?, unheard = false
+            problem = await session.attempt { client in
+                // The one before this wasn't heard of either, and may have been done since these were read
+                if let sent {
+                    let now = try await client.renamePreview(ids: ids, pattern: planned)
+                    guard sent.plan.outcome(now: now) == nil else { return unheard = true }
+                }
+                do {
+                    got = try await client.renameApply(ids: ids, pattern: planned)
+                } catch where OneNASClient.mayHaveDone(error) {
+                    sent = (plan, planned)
+                    unheard = true
+                    throw error
+                }
+            }
             if let got {
-                UserDefaults.standard.set(planned, forKey: Self.key)
-                withAnimation(.snappy) { result = got }
-                done?()
+                finish(got, with: planned)
+            } else if unheard {
+                self.plan = nil
+                self.planned = nil
+                again += 1
             }
             working = false
         }
+    }
+
+    private func finish(_ did: RenameDone, with pattern: String) {
+        UserDefaults.standard.set(pattern, forKey: Self.key)
+        sent = nil
+        withAnimation(.snappy) { result = did }
+        done?()
     }
 
     private func undo(_ batch: String) {

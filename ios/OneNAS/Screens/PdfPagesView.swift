@@ -10,6 +10,9 @@ struct PdfPagesView: View {
     /// What it was opened on, in the order their pages go.
     private var items: [Item]
     @State private var opened: Loaded<[PdfTools.Info]> = .waiting
+    @State private var round = Round()
+    /// How often the NAS came back while these pages were open.
+    @State private var again = 0
     @State private var stack = PdfTools.Stack()
     /// The page that's open up close.
     @State private var close: PdfTools.Leaf?
@@ -19,8 +22,6 @@ struct PdfPagesView: View {
     @State private var asksReplace = false
     @State private var asksSplit = false
     @State private var each = ""
-    /// What the NAS is doing: the page waits for it.
-    @State private var working: String?
     @State private var said: PdfTools.Said?
     @State private var problem: String?
     /// The narrowest a page's card may be. Bigger type gets fewer of them side by side.
@@ -52,6 +53,7 @@ struct PdfPagesView: View {
                         grid
                     }
                     .disabled(working != nil)
+                    .whenBack { again += 1 }
                 }
             }
         }
@@ -70,10 +72,19 @@ struct PdfPagesView: View {
             let leaves = which == .all ? stack.pages : stack.picked
             PdfTools.NameSheet(title: which == .all ? "Save as a new file" : leaves.count == 1 ? "Save this page" : "Save these pages",
                                start: which == .all ? stack.newName : stack.pagesName,
-                               folder: stack.folder(for: leaves), blacked: PdfTools.blacksOut(leaves)) { save(leaves, as: $0, all: which == .all) }
+                               folder: stack.folder(for: leaves), blacked: PdfTools.blacksOut(leaves)) { save(leaves, as: $0, in: $1, all: which == .all) }
         }
         .problem($problem)
-        .task { await load() }
+        .task(id: "\(isFree) \(again)") { if isFree { await load() } }
+    }
+
+    /// What the NAS is doing with this PDF, here or on another page of it: this one waits for that.
+    private var working: String? { PdfTools.Busy.shared[key] }
+
+    /// Nothing is on its way with these pages, and nothing is open over them that was opened on them as
+    /// they are: only then may others take their place.
+    private var isFree: Bool {
+        working == nil && close == nil && naming == nil && !asksTurn && !asksReplace && !asksSplit
     }
 
     // ---------------------------------------------------------------- the page
@@ -102,6 +113,12 @@ struct PdfPagesView: View {
                 Text("This PDF has a digital signature. Any change makes that signature invalid, so keep the original.")
             }
         }
+        if let cut = stack.files.first(where: \.isCut) {
+            SoftNote(icon: "exclamationmark.triangle", warn: true) {
+                Text("Only the first \(PdfTools.mostPages.formatted()) pages of a PDF can be shown here. If \(cut.name) has more, they won't be in what you save\(stack.files.count == 1 ? ", so it can't replace the original" : "").")
+            }
+            .accessibilityIdentifier("pdfPagesCut")
+        }
         if stack.files.count == 1, let file = stack.files.first, file.pdf, file.form > 0 {
             PageLink { PdfFormView(item: file.item) } label: {
                 SoftNote(icon: "checklist", leads: true) {
@@ -122,6 +139,9 @@ struct PdfPagesView: View {
                     .buttonStyle(.quiet).accessibilityIdentifier("pdfPagesAll")
                 if session.canEdit, stack.canSplit {
                     Button("Split into files…") {
+                        guard stack.files.first?.folder != "" else {
+                            return said = PdfTools.Said(words: "OneNAS can't put new files in its top folder, where this PDF is. Move it into a folder, then split it.", warn: true)
+                        }
                         each = ""               // the field says 1, and takes a number without anything to delete first
                         asksSplit = true
                     }
@@ -130,7 +150,7 @@ struct PdfPagesView: View {
                     .alert("How many pages in each file?", isPresented: $asksSplit) {
                         TextField("1", text: $each).keyboardType(.numberPad)
                         Button("Cancel", role: .cancel) {}
-                        Button("Split") { split() }
+                        Button("Split") { split() }.disabled(PdfTools.each(each) == nil)
                     }
                 }
             }
@@ -162,7 +182,7 @@ struct PdfPagesView: View {
                 PdfTools.WorkingFoot(words: working)
             } else {
                 PdfTools.SaidFoot(said: $said)
-                if !stack.chosen.isEmpty { chosenBar }
+                if !stack.chosen.isEmpty, opened.value != nil { chosenBar }
             }
         }
     }
@@ -250,7 +270,7 @@ struct PdfPagesView: View {
                         Button("Save") { naming = .all }
                     }
                 }
-                .disabled(!stack.changed || working != nil)
+                .disabled(!stack.changed || working != nil || opened.value == nil)
                 .accessibilityIdentifier("pdfPagesSave")
             }
         }
@@ -262,20 +282,30 @@ struct PdfPagesView: View {
         withAnimation(.snappy) { change(&stack) }
     }
 
-    /// Has the NAS do something that takes it a while, and says how it went.
-    private func run(_ words: String, _ work: @escaping (OneNASClient) async throws -> Void) {
-        guard working == nil else { return }
-        working = words
+    /// Has the NAS do something that takes it a while, and says how it went. What's made of `leaves`
+    /// is only made while the files they're from are what they were when their pages were read: it's
+    /// told which pages by their numbers, and what's blacked out has to be what was seen here.
+    /// However it went, the files are looked at again after it, for the NAS may have done what it
+    /// wasn't heard to have done.
+    private func run(_ words: String, of leaves: [PdfTools.Leaf] = [], _ work: @escaping (OneNASClient) async throws -> Void) {
+        let key = key
+        guard PdfTools.Busy.shared[key] == nil else { return }
+        PdfTools.Busy.shared[key] = words
         said = nil
+        let files = stack.files.filter { file in leaves.contains { $0.item == file.id } }
         Task {
-            problem = await session.attempt(work)
-            working = nil
+            problem = await session.attempt { client in
+                if let changed = try await client.pdfChanged(files) { throw PdfTools.Changed(name: changed.name) }
+                try await work(client)
+            }
+            PdfTools.Busy.shared[key] = nil
         }
     }
 
-    private func save(_ leaves: [PdfTools.Leaf], as name: String, all: Bool) {
-        run("Saving…") { client in
-            let saved = try await client.pdfSave(leaves, name: name)
+    private func save(_ leaves: [PdfTools.Leaf], as name: String, in folder: String?, all: Bool) {
+        let key = key
+        run("Saving…", of: leaves) { client in
+            let saved = try await client.pdfSave(leaves, name: name, in: folder)
             if all {
                 stack.saved()
                 // Said here as well: with the page gone meanwhile, nothing sees the change above
@@ -287,24 +317,23 @@ struct PdfPagesView: View {
 
     private func replace() {
         guard let file = stack.files.first else { return }
-        run("Saving…") { client in
-            let saved = try await client.pdfReplace(file.id, with: stack.pages)
+        let key = key, pages = stack.pages
+        run("Saving…", of: pages) { client in
+            let saved = try await client.pdfReplace(file.id, with: pages)
             // It's all in the file now. Carried on with later, it would be done to it twice.
             PdfTools.Left.shared[key] = nil
             said = PdfTools.Said(words: "Replaced \(saved.path)")
             // Pictures of the file as it was would be shown by every list until the app is opened again
             Pictures.shared.clear()
-            // What the NAS has now, read afresh: the pages as they are in it
+            // What the NAS has now is read afresh once this is over: the pages as they are in it
             stack = PdfTools.Stack()
             opened = .waiting
-            await load()
         }
     }
 
     private func split() {
-        guard let file = stack.files.first else { return }
-        let every = max(1, Int(each.trimmingCharacters(in: .whitespaces)) ?? 1)
-        run("Splitting…") { client in
+        guard let file = stack.files.first, let every = PdfTools.each(each) else { return }
+        run("Splitting…", of: stack.pages) { client in
             let made = try await client.pdfSplit(file.id, every: every).made
             said = PdfTools.Said(words: "Made \(made.count.formatted()) files next to it", to: .folder(file.folder))
         }
@@ -320,21 +349,37 @@ struct PdfPagesView: View {
     /// What unsaved work on these files is kept under, for this account on this NAS.
     private var key: String { ([PdfTools.account(session)] + items.map { String($0.id) }).joined(separator: ".") }
 
-    /// Reads the files once. Coming back to the page finds the pages as they were left.
+    /// Reads the files. Coming back finds the pages as they were left, for as long as the files are what
+    /// they were then: one that was changed since, by this app or any other way, has other pages under
+    /// the same numbers, and what was done here isn't for those.
     private func load() async {
-        guard stack.files.isEmpty else { return }
-        if let left = PdfTools.Left.shared[key] {
-            opened = .here(left.files)
-            stack = left
-            said = PdfTools.Said(words: "Here are the changes you hadn't saved yet. To start over, leave this page and open it again.")
-            return
-        }
-        await session.load($opened) { client in
+        let kept = stack.files.isEmpty ? PdfTools.Left.shared[key] : stack
+        let shown = stack.key
+        var changed: PdfTools.Info?
+        await session.load($opened, round: $round) { client in
+            if let kept {
+                changed = try await client.pdfChanged(kept.files)
+                guard changed != nil else { return kept.files }
+                // They're not to be worked on any longer, even if the file can't be read now: it may be gone.
+                // (Unless an answer that came sooner has put others in their place already.)
+                if stack.key == shown { opened = .waiting }
+            }
             var files: [PdfTools.Info] = []
             for item in items { files.append(try await client.pdfInfo(item.id)) }
             return files
         }
-        if stack.files.isEmpty, let files = opened.value { stack = PdfTools.Stack(files, read: PdfTools.reading()) }
+        guard stack.key == shown, let files = opened.value else { return }
+        if let kept, changed == nil {
+            guard stack.files.isEmpty else { return }
+            stack = kept
+            said = PdfTools.Said(words: "Here are the changes you hadn't saved yet. To start over, leave this page and open it again.")
+        } else {
+            let lost = stack.touched || kept?.touched == true
+            stack = PdfTools.Stack(files, read: PdfTools.reading())
+            if let changed, lost {
+                said = PdfTools.Said(words: "\(changed.name) has changed on the NAS since you opened it here. These are the pages as they are now, without what you hadn't saved.", warn: true)
+            }
+        }
     }
 }
 
@@ -372,10 +417,13 @@ extension PdfTools {
             changed = files.count > 1
         }
 
-        /// A PDF that is the only thing here can be replaced by what's made of it.
-        var canReplace: Bool { files.count == 1 && files[0].pdf }
-        /// Only as it came: it's the file on the NAS that's split, not what was made of it here.
-        var canSplit: Bool { canReplace && pages.count > 1 && asOpened }
+        /// It's all one PDF.
+        private var isOnePDF: Bool { files.count == 1 && files[0].pdf }
+        /// A PDF that is the only thing here can be replaced by what's made of it. Not one that may have
+        /// more pages than are here: it would lose them.
+        var canReplace: Bool { isOnePDF && !files[0].isCut }
+        /// Only as it came: it's the file on the NAS that's split, all of it, not what was made of it here.
+        var canSplit: Bool { isOnePDF && pages.count > 1 && asOpened }
         var allChosen: Bool { !pages.isEmpty && chosen.count == pages.count }
         var picked: [Leaf] { pages.filter { chosen.contains($0.id) } }
 
@@ -547,6 +595,7 @@ extension PdfTools {
                             Image(systemName: chosen ? "checkmark.circle.fill" : "circle").font(.title3)
                                 .foregroundStyle(chosen ? Theme.shared.accent : Theme.muted)
                             Text(number.formatted()).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink)
+                                .lineLimit(1).minimumScaleFactor(0.7)
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
@@ -580,7 +629,7 @@ extension PdfTools {
         private func arrow(_ icon: String, _ name: String, by step: Int) -> some View {
             Button { move(step) } label: {
                 Image(systemName: icon).font(.subheadline.weight(.semibold))
-                    .frame(width: 40, height: 44)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(ArrowLook())
@@ -600,16 +649,20 @@ extension PdfTools {
     /// What the new file is to be called, and where it goes: the web app's box for a name.
     struct NameSheet: View {
         var title: String
-        /// Where it's saved: beside the file its first page comes from. "" is the top folder.
+        /// Where it's saved: beside the file its first page comes from. "" is the top folder, where the
+        /// NAS makes no files, so it's asked for another one.
         var folder: String
         /// Something on the pages is blacked out.
         var blacked: Bool
-        var save: (String) -> Void
+        /// Takes the name, and the folder if it had to be asked for.
+        var save: (String, String?) -> Void
         @Environment(\.dismiss) private var dismiss
         @State private var name: String
+        @State private var place = ""
+        @State private var choosing = false
         @FocusState private var typing: Bool
 
-        init(title: String, start: String, folder: String, blacked: Bool, save: @escaping (String) -> Void) {
+        init(title: String, start: String, folder: String, blacked: Bool, save: @escaping (String, String?) -> Void) {
             self.title = title
             self.folder = folder
             self.blacked = blacked
@@ -618,10 +671,21 @@ extension PdfTools {
         }
 
         private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+        private var ready: Bool { !trimmed.isEmpty && !(folder.isEmpty && place.isEmpty) }
 
         var body: some View {
             NavigationStack {
                 CardForm {
+                    if folder.isEmpty {
+                        Section {
+                            Button { choosing = true } label: {
+                                SettingsValue(title: "Folder", icon: "folder", value: place.isEmpty ? "Choose" : place, leads: true)
+                            }
+                            .accessibilityIdentifier("pdfNameFolder")
+                        } footer: {
+                            Text("OneNAS can't put new files in its top folder, where these pages come from.")
+                        }
+                    }
                     Section {
                         TextField("Name", text: $name)
                             .focused($typing)
@@ -633,7 +697,7 @@ extension PdfTools {
                         Text("Name")
                     } footer: {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Saved in \(folder.isEmpty ? "the top folder" : folder)")
+                            if !folder.isEmpty { Text("Saved in \(folder)") }
                             if blacked {
                                 Text("What you blacked out is really gone from the new file. The original still has it, so share only the new one.")
                                     .foregroundStyle(Theme.ink)
@@ -646,17 +710,19 @@ extension PdfTools {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save", action: finish).disabled(trimmed.isEmpty).accessibilityIdentifier("pdfNameSave")
+                        Button("Save", action: finish).disabled(!ready).accessibilityIdentifier("pdfNameSave")
                     }
                 }
-                .onAppear { typing = true }
+                .sheet(isPresented: $choosing) { FolderPicker(title: "Save it in") { place = $0 } }
+                // The keyboard would lie over the folder that's still to be chosen
+                .onAppear { typing = !folder.isEmpty }
             }
             .presentationDetents([.medium, .large])
         }
 
         private func finish() {
-            guard !trimmed.isEmpty else { return }
-            save(trimmed)
+            guard ready else { return }
+            save(trimmed, folder.isEmpty ? place : nil)
             dismiss()
         }
     }
@@ -668,6 +734,8 @@ extension PdfTools {
         @Environment(\.dismiss) private var dismiss
         @State private var text = ""
         @State private var found: Loaded<[Item]> = .waiting
+        /// How often it was asked for once more after it couldn't be had.
+        @State private var again = 0
 
         var body: some View {
             NavigationStack {
@@ -677,6 +745,9 @@ extension PdfTools {
                         ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     case .failed(let words):
                         SettingsNote(text: words)
+                        Button("Try again", action: retry).buttonStyle(.quiet)
+                            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                            .accessibilityIdentifier("pdfPickAgain")
                     case .here(let files) where files.isEmpty:
                         SettingsNote(text: "Nothing by that name.")
                     case .here(let files):
@@ -698,14 +769,24 @@ extension PdfTools {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 }
-                .task(id: text) {
+                .whenBack { if found.value == nil { retry() } }
+                .task(id: "\(again) \(text)") {
                     // A moment's rest in the typing before the NAS is asked, as on the web
                     if found.value != nil { try? await Task.sleep(for: .milliseconds(250)) }
                     guard !Task.isCancelled else { return }
                     let words = text.trimmingCharacters(in: .whitespaces)
-                    await session.load($found) { try await $0.pdfSources(named: words) }
+                    var files: [Item]?
+                    let problem = await session.attempt { files = try await $0.pdfSources(named: words) }
+                    guard !Task.isCancelled else { return }
+                    // Files found by other words aren't left standing: they'd pass for what was asked for
+                    if let files { found = .here(files) } else if let problem { found = .failed(problem) }
                 }
             }
+        }
+
+        private func retry() {
+            found = .waiting
+            again += 1
         }
     }
 }

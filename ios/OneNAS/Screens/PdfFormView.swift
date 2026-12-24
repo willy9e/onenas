@@ -13,6 +13,9 @@ struct PdfFormView: View {
     @Environment(\.horizontalSizeClass) private var across
     private var item: Item
     @State private var form: Loaded<PdfTools.Form> = .waiting
+    @State private var round = Round()
+    /// How often the NAS came back while this page was open.
+    @State private var again = 0
     /// Which reading of the PDF its pictures are from.
     @State private var read = 0
     /// What sort of words each box asks for, by its name.
@@ -33,7 +36,6 @@ struct PdfFormView: View {
     @State private var telling: Telling?
     @State private var saves = false
     @State private var asksClear = false
-    @State private var working = false
     @State private var said: PdfTools.Said?
     @State private var problem: String?
     /// This page is the one being looked at.
@@ -69,7 +71,8 @@ struct PdfFormView: View {
 
     var body: some View {
         LoadedView(state: form, retry: load) { form in
-            if form.fields.isEmpty { nothing } else { content(form) }
+            Group { if form.fields.isEmpty { nothing } else { content(form) } }
+                .whenBack { again += 1 }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { foot }
         .navigationTitle("Fill in form")
@@ -81,7 +84,7 @@ struct PdfFormView: View {
                         focus = nil
                         saves = true
                     }
-                    .disabled(answers.isEmpty || working)
+                    .disabled(answers.isEmpty || working != nil)
                     .accessibilityIdentifier("pdfFormSave")
                 }
             }
@@ -106,14 +109,20 @@ struct PdfFormView: View {
         }
         .fullScreenCover(item: $moving) { at in
             PdfTools.PageEditor(leaf: at.leaf, title: "Page \(at.leaf.page + 1)", tools: [.sign], keep: PdfTools.signatureKey(session), picked: at.id) { done in
-                PdfTools.Drafts.shared[key].stamps[done.page] = done.marks
+                if let form = form.value { PdfTools.Drafts.shared[key].sign(done.page, done.marks, on: form) }
             }
         }
         .problem($problem)
-        .task { await load() }
+        .task(id: "\(isFree) \(again)") { if isFree { await load() } }
         .onAppear { here = true }
         .onDisappear { here = false }
     }
+
+    /// What the NAS is doing with this PDF, here or on another page of it: this one waits for that.
+    private var working: String? { PdfTools.Busy.shared[key] }
+
+    /// Nothing is on its way with this form, and nothing is open over it that was opened on it as it is.
+    private var isFree: Bool { working == nil && close == nil && signing == nil && moving == nil && !saves }
 
     // ---------------------------------------------------------------- the answers
 
@@ -166,7 +175,7 @@ struct PdfFormView: View {
                 if listed { list(form) } else { pages(form) }
             }
             .scrollDismissesKeyboard(.interactively)
-            .disabled(working)
+            .disabled(working != nil)
             .onChange(of: goTo) { _, page in
                 guard let page else { return }
                 goTo = nil
@@ -316,7 +325,20 @@ struct PdfFormView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if form.pages.count > 1 { Upkeep.Heading(text: "Page \(page + 1)") }
                     PdfTools.FormPage(form: form, page: page, read: read, answers: answers) { act($0, page: page, of: form) }
+                        // While a signature waits for its page, VoiceOver finds the pages and not their boxes
+                        .accessibilityHidden(placing != nil)
                         .pdfTaps { point, size in tapped(point, in: size, page: page, of: form) }
+                        .overlay {
+                            if placing != nil {
+                                Color.clear.allowsHitTesting(false)
+                                    .accessibilityElement()
+                                    .accessibilityLabel("Put your signature on page \(page + 1)")
+                                    .accessibilityHint("You can move it afterwards")
+                                    .accessibilityAddTraits(.isButton)
+                                    .accessibilityAction { tapped(CGPoint(x: 0.5, y: 0.5), in: CGSize(width: 1, height: 1), page: page, of: form) }
+                                    .accessibilityIdentifier("pdfFormPlace\(page + 1)")
+                            }
+                        }
                 }
                 .id(page)
             }
@@ -329,8 +351,8 @@ struct PdfFormView: View {
     /// details over the keyboard.
     private var foot: some View {
         VStack(spacing: 0) {
-            if working {
-                PdfTools.WorkingFoot(words: "Saving…")
+            if let working {
+                PdfTools.WorkingFoot(words: working)
             } else {
                 PdfTools.SaidFoot(said: $said)
                 if placing != nil {
@@ -343,9 +365,10 @@ struct PdfFormView: View {
     }
 
     private var waiting: some View {
-        PdfTools.Foot {
+        let words = "Tap the page where your signature should go. You can move it afterwards."
+        return PdfTools.Foot {
             HStack(spacing: 12) {
-                Text("Tap the page where your signature should go. You can move it afterwards.")
+                Text(words)
                     .font(.footnote).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Cancel") { placing = nil }
@@ -355,6 +378,8 @@ struct PdfFormView: View {
             }
             .padding(.vertical, 4)
         }
+        // Said as well, like all that comes up at the foot: whoever isn't looking there would sign again
+        .onAppear { AccessibilityNotification.Announcement(words).post() }
     }
 
     /// The person's own details, to tap into the box being typed in.
@@ -448,23 +473,26 @@ struct PdfFormView: View {
     }
 
     private func lay(_ mark: PdfTools.PageMark, on page: Int) {
+        guard let form = form.value else { return }
         said = nil
-        PdfTools.Drafts.shared[key].stamps[page, default: []].append(mark)
+        PdfTools.Drafts.shared[key].sign(page, (answers.stamps[page] ?? []) + [mark], on: form)
     }
 
     // ---------------------------------------------------------------- the NAS
 
     /// Writes the answers into the PDF: a copy with this name, or the PDF itself when there's none.
     private func save(_ form: PdfTools.Form, as name: String?, locked: Bool) {
-        guard !working else { return }
-        working = true
+        let filled = answers, key = key
+        guard PdfTools.Busy.shared[key] == nil else { return }
+        PdfTools.Busy.shared[key] = "Saving…"
         said = nil
         placing = nil
-        let filled = answers, key = key
         Task {
             var saved: PdfTools.Saved?
-            problem = await session.attempt {
-                saved = try await $0.pdfFill(form.id, values: filled.values, stamps: filled.stamps, lock: locked, name: name)
+            problem = await session.attempt { client in
+                // A signature goes on a page by its number: on the one it was put on here, or on none
+                guard try await client.pdfState(form.id) == form.state else { throw PdfTools.Changed(name: form.name) }
+                saved = try await client.pdfFill(form.id, values: filled.values, stamps: filled.stamps, lock: locked, name: name)
             }
             if let saved {
                 PdfTools.Drafts.shared[key] = PdfTools.Answers()
@@ -473,24 +501,31 @@ struct PdfFormView: View {
                     // The same PDF with other pages now: what was kept of the old ones is out of date
                     Pictures.shared.clear()
                     self.form = .waiting
-                    await load()
                 } else if here, let copy = saved.item {
                     // On to the copy, as the web app opens it. The empty form is under it to come back to.
                     router?.push(.item(copy))
                 }
             }
-            working = false
+            // However it went, the form is looked at again now: the NAS may have done what it wasn't heard to
+            // have done
+            PdfTools.Busy.shared[key] = nil
         }
     }
 
     private func load() async {
         let before = form.value
-        await session.load($form) { try await $0.pdfForm(item.id) }
+        await session.load($form, round: $round) { client in
+            if let before, !before.state.isEmpty, try await client.pdfState(before.id) == before.state { return before }
+            return try await client.pdfForm(item.id)
+        }
         guard let now = form.value else { return }
         // Coming back to the same form keeps its pictures. One that changed meanwhile gets new ones.
         if read == 0 || now != before {
             read = PdfTools.reading()
             wants = PdfTools.wants(now.open)
+            if PdfTools.Drafts.shared[key].follow(now) {
+                said = PdfTools.Said(words: "This PDF has changed on the NAS since you signed it here. If your signature isn't on the page, put it there again.", warn: true)
+            }
         }
         // A form with nothing but signature boxes has no list
         if asList == nil { asList = !now.open.isEmpty && across != .regular }
@@ -505,10 +540,29 @@ extension PdfTools {
         /// By the field's name, and only what was changed here.
         private(set) var values: [String: String] = [:]
         /// The signatures on each page, by its number from 0.
-        var stamps: [Int: [PageMark]] = [:]
+        private(set) var stamps: [Int: [PageMark]] = [:]
+        /// What the PDF was when they were put there (`Form.state`).
+        private var signedOn = ""
 
         var isSigned: Bool { stamps.values.contains { !$0.isEmpty } }
         var isEmpty: Bool { values.isEmpty && !isSigned }
+
+        /// The signatures that are on a page now.
+        mutating func sign(_ page: Int, _ marks: [PageMark], on form: Form) {
+            stamps[page] = marks
+            signedOn = form.state
+        }
+
+        /// Goes on with the form as it is now. Answers the PDF holds by this time are no longer changes.
+        /// Signatures put on what it was before come off: they may be in it already, and the pages may
+        /// have other numbers. Says whether any did.
+        mutating func follow(_ form: Form) -> Bool {
+            let holds = Dictionary(form.fields.map { ($0.name, $0.value) }) { first, _ in first }
+            values = values.filter { holds[$0.key] != $0.value }
+            guard isSigned, signedOn != form.state else { return false }
+            stamps = [:]
+            return true
+        }
 
         /// A field's answer: what was put in here, else what the PDF holds. Put back to what the
         /// PDF holds, it's no change.
@@ -693,7 +747,7 @@ extension PdfTools {
                         }
                     } label: {
                         Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                            .frame(width: 40, height: 44).contentShape(Rectangle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .padding(.trailing, -12)
                     .accessibilityLabel("Choices for \(field.label)")
@@ -1103,7 +1157,7 @@ extension PdfTools {
         /// The copy's name, or nil for the PDF itself, and whether nobody may change the answers.
         var save: (_ name: String?, _ locked: Bool) -> Void
         @Environment(\.dismiss) private var dismiss
-        @State private var copies = true
+        @State private var copies: Bool
         @State private var name: String
         @State private var locked: Bool
 
@@ -1111,6 +1165,7 @@ extension PdfTools {
             self.form = form
             self.empty = empty
             self.save = save
+            _copies = State(initialValue: !form.folder.isEmpty)
             _name = State(initialValue: PdfTools.stem(of: form.name) + " (filled in)")
             // A signed form is a finished one
             _locked = State(initialValue: signed)
@@ -1128,13 +1183,21 @@ extension PdfTools {
                             .listRowBackground(Color.clear)
                     }
                     Section {
-                        Picker("Save", selection: $copies) {
-                            Text("Save a filled-in copy, and keep the empty form").tag(true)
-                            Text("Fill in this PDF itself (the empty one stays under Earlier versions)").tag(false)
+                        if form.folder.isEmpty {
+                            // The NAS makes no files at the top, and puts a copy nowhere but beside the form
+                            Text("This fills in this PDF itself. The empty one stays under Earlier versions.")
+                                .foregroundStyle(Theme.ink)
+                        } else {
+                            Picker("Save", selection: $copies) {
+                                Text("Save a filled-in copy, and keep the empty form").tag(true)
+                                Text("Fill in this PDF itself (the empty one stays under Earlier versions)").tag(false)
+                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                            .accessibilityIdentifier("pdfFormSaveAs")
                         }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                        .accessibilityIdentifier("pdfFormSaveAs")
+                    } footer: {
+                        if form.folder.isEmpty { Text("To save a filled-in copy, move the form into a folder first: OneNAS can't put new files in its top folder.") }
                     }
                     if copies {
                         Section {
@@ -1145,7 +1208,7 @@ extension PdfTools {
                         } header: {
                             Text("Name")
                         } footer: {
-                            Text("In \(form.folder.isEmpty ? "the top folder" : form.folder)")
+                            Text("In \(form.folder)")
                         }
                     }
                     Section {

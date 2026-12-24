@@ -20,6 +20,8 @@ enum PdfTools {
         var signed: Bool
         /// How many boxes its form has to fill in. 0 when it isn't a form.
         var form: Int
+        /// What the file was when its pages were read (`pdfState`): what's done to a page is for that file.
+        var state = ""
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,7 +45,12 @@ enum PdfTools {
         }
         /// Its name without the ending: what a new file's name starts from.
         var stem: String { PdfTools.stem(of: name) }
+        /// It may have more pages than these: the NAS lists so many, and doesn't say when there are more.
+        var isCut: Bool { pages.count >= PdfTools.mostPages }
     }
+
+    /// The most pages of one PDF the NAS lists.
+    static let mostPages = 3000
 
     /// Something laid on a page before saving: a black box over what should go, or a picture
     /// (a signature, typed words) stamped on it.
@@ -96,6 +103,10 @@ enum PdfTools {
         var sums: Bool?
         var pages: [[Double]]
         var fields: [Field]
+        /// What the PDF was when its boxes were read (`pdfState`).
+        var state = ""
+
+        enum CodingKeys: String, CodingKey { case id, name, path, sums, pages, fields }
 
         /// The boxes a person can fill in: not the ones the form keeps to itself, nor a signature's.
         var open: [Field] { fields.filter { !$0.readonly && $0.kind != "sign" } }
@@ -259,6 +270,28 @@ extension PdfTools {
         return stem.isEmpty ? name : stem
     }
 
+    /// How many pages each file of a split gets, from what was typed: the figures of any keyboard, not
+    /// only 0 to 9. One when nothing was, as the empty field says. Nil when no PDF can be split by it.
+    static func each(_ typed: String) -> Int? {
+        let typed = typed.trimmingCharacters(in: .whitespaces)
+        guard !typed.isEmpty else { return 1 }
+        var pages = 0
+        for figure in typed {
+            guard let value = figure.wholeNumberValue, value < 10, pages < 100_000 else { return nil }
+            pages = pages * 10 + value
+        }
+        return pages > 0 ? pages : nil
+    }
+
+    /// A PDF isn't what it was when its pages were read. What was done to them here is for the pages it
+    /// had, by their numbers, which may be other pages' by now: nothing is made of that.
+    struct Changed: LocalizedError {
+        var name: String
+        var errorDescription: String? {
+            "\(name) has changed on the NAS since you opened it here, so nothing was saved. Look at it as it is now, and do it again."
+        }
+    }
+
     /// Today as this iPhone writes a date in figures, for a form's date box.
     static func today(_ now: Date = .now) -> String {
         now.formatted(date: .numeric, time: .omitted)
@@ -403,6 +436,30 @@ struct RenamePlan: Decodable, Sendable {
     }
 
     var skipped: Int { rows.filter { $0.error != nil }.count }
+
+    /// What came of this rename, for when the NAS's own answer was lost: told by the names the files
+    /// have `now`, which any later plan for them says. Nil when none has the name it was to get.
+    func outcome(now: RenamePlan) -> RenameDone? {
+        let names = Dictionary(now.rows.map { ($0.id, $0.from) }) { first, _ in first }
+        guard rows.contains(where: { $0.same != true && $0.to != nil && names[$0.id] == $0.to }) else { return nil }
+        var did = RenameDone(done: 0, skipped: [])
+        for row in rows where row.same != true {
+            if let name = names[row.id], name != row.from {
+                did.done += 1
+            } else {
+                did.skipped.append(RenameDone.Skip(id: row.id, reason: row.error ?? "it still has its old name"))
+            }
+        }
+        return did
+    }
+
+    /// What that rename is known by among the NAS's moves, which come newest first.
+    func batch(in moves: [Filing.Move]) -> String? {
+        moves.first { move in
+            move.undoneAt == nil && move.batch?.isEmpty == false
+                && rows.contains { $0.id == move.itemId && $0.from == move.fromPath && $0.to == move.toPath }
+        }?.batch
+    }
 }
 
 /// What a rename did, or what taking one back did.
@@ -426,9 +483,54 @@ extension OneNASClient {
     /// each drawn afresh, or a thousand files to rename.
     private static let longWork: TimeInterval = 300
 
+    /// Whether the NAS may have done what it was asked for, although this is what came of asking: it
+    /// was never heard from again, or had a fault while it was at it.
+    static func mayHaveDone(_ error: any Error) -> Bool {
+        switch error as? APIError {
+        case .unreachable, .notOneNAS: true
+        case .server(let status, _): status >= 500
+        default: false
+        }
+    }
+
+    /// What a file is at this moment, in a word that's another one after any change to it, wherever
+    /// that was made: the NAS makes it of the file's own time and size, as every web server does.
+    func pdfState(_ id: Int) async throws -> String {
+        var req = request("/api/file/\(id)")
+        // One byte of the file comes with it. Not the first: the NAS takes that for the file being
+        // opened, and says so in its log.
+        req.setValue("bytes=1-1", forHTTPHeaderField: "Range")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, http) = try await send(req)
+        // A file without that many bytes is no PDF, which is said by whatever reads its pages
+        guard http.statusCode != 416 else { return "" }
+        do { try Self.check(http, data) } catch APIError.notFound {
+            throw APIError.notFound("That file isn't there any more")       // what it says of a PDF that's gone
+        }
+        return http.value(forHTTPHeaderField: "ETag") ?? ""
+    }
+
+    /// The first of these files that isn't what its pages were read from: changed since, or gone.
+    func pdfChanged(_ files: [PdfTools.Info]) async throws -> PdfTools.Info? {
+        for file in files {
+            do {
+                if try await pdfState(file.id) != file.state { return file }
+            } catch APIError.notFound {
+                return file
+            }
+        }
+        return nil
+    }
+
     /// A PDF or a picture, with what Edit pages needs to know about it: the same request as
     /// `pdfPages(_:)`, read whole.
-    func pdfInfo(_ id: Int) async throws -> PdfTools.Info { try await get("/api/pdf/\(id)") }
+    func pdfInfo(_ id: Int) async throws -> PdfTools.Info {
+        // Asked first: a file that changes in between isn't taken for the one these pages are of
+        let state = try await pdfState(id)
+        var info: PdfTools.Info = try await get("/api/pdf/\(id)")
+        info.state = state
+        return info
+    }
 
     /// The picture of a page being put together, `width` dots across: `pdfPageURL` with the reading
     /// it belongs to, which the NAS passes over and every cache on the way tells apart.
@@ -436,10 +538,12 @@ extension OneNASClient {
         url("/api/pdf/\(leaf.item)/page/\(leaf.page)", ["w": String(min(2000, max(60, width))), "read": String(leaf.read)])
     }
 
-    /// Makes a new PDF of these pages, in the folder of the file the first of them comes from. Never
-    /// over another file: a taken name gets a number.
-    func pdfSave(_ leaves: [PdfTools.Leaf], name: String) async throws -> PdfTools.Saved {
-        try await ask("/api/pdf/save", ["pages": PdfTools.body(leaves), "name": .s(name)], within: Self.longWork)
+    /// Makes a new PDF of these pages, in `folder` or else in the folder of the file the first of them
+    /// comes from. Never over another file: a taken name gets a number.
+    func pdfSave(_ leaves: [PdfTools.Leaf], name: String, in folder: String? = nil) async throws -> PdfTools.Saved {
+        var body: [String: J] = ["pages": PdfTools.body(leaves), "name": .s(name)]
+        if let folder { body["folder"] = .s(folder) }
+        return try await ask("/api/pdf/save", .o(body), within: Self.longWork)
     }
 
     /// Puts these pages in place of a PDF. The NAS keeps the one before among its earlier versions.
@@ -460,7 +564,12 @@ extension OneNASClient {
         return found.results
     }
 
-    func pdfForm(_ id: Int) async throws -> PdfTools.Form { try await get("/api/pdf/\(id)/form") }
+    func pdfForm(_ id: Int) async throws -> PdfTools.Form {
+        let state = try await pdfState(id)
+        var form: PdfTools.Form = try await get("/api/pdf/\(id)/form")
+        form.state = state
+        return form
+    }
 
     /// Writes answers into a form, and stamps signatures on its pages. `stamps` are the marks of
     /// each page, by the page's number. With a `name` it makes a filled-in copy beside the form;

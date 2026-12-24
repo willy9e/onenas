@@ -54,6 +54,43 @@ extension PdfTools {
         return stamp(picture).map { ($0, w, h) }
     }
 
+    /// The parts of these strokes that lie on a pad of this size. A finger that runs off it is still
+    /// followed, and ink nobody saw would go on the page and make the rest of the name small.
+    static func onPad(_ strokes: [[CGPoint]], _ size: CGSize) -> [[CGPoint]] {
+        /// The part of one line between two points, from where it comes onto the pad to where it leaves it.
+        func cut(_ a: CGPoint, _ b: CGPoint) -> (CGPoint, CGPoint)? {
+            var from: CGFloat = 0, to: CGFloat = 1
+            for (start, way, most) in [(a.x, b.x - a.x, size.width), (a.y, b.y - a.y, size.height)] {
+                if way == 0 {
+                    guard start >= 0, start <= most else { return nil }
+                } else {
+                    let one = -start / way, other = (most - start) / way
+                    from = max(from, min(one, other))
+                    to = min(to, max(one, other))
+                }
+            }
+            guard from <= to else { return nil }
+            func at(_ part: CGFloat) -> CGPoint { part == 1 ? b : CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) }
+            return (at(from), at(to))
+        }
+        var all: [[CGPoint]] = []
+        for stroke in strokes {
+            guard let first = stroke.first else { continue }
+            var part: [CGPoint] = []
+            // A dot is a line from a point to itself
+            for (a, b) in zip(stroke, stroke.count == 1 ? [first] : Array(stroke.dropFirst())) {
+                guard let (from, to) = cut(a, b) else { continue }
+                if part.last != from {
+                    if !part.isEmpty { all.append(part) }
+                    part = [from]
+                }
+                if to != from { part.append(to) }
+            }
+            if !part.isEmpty { all.append(part) }
+        }
+        return all
+    }
+
     /// A signature as a picture with a clear background, cut to what was drawn with a little room
     /// around it. `ratio` is its width over its height.
     @MainActor static func signature(_ strokes: [[CGPoint]], line: CGFloat) -> (image: String, ratio: Double)? {
@@ -85,8 +122,11 @@ extension PdfTools {
     /// This account on this NAS: what a person's own things are kept under on this iPhone, so
     /// whoever signs in next isn't shown somebody else's.
     @MainActor static func account(_ session: Session) -> String {
-        "\(session.client.map { session.nasID(for: $0.base) } ?? "").\(session.config?.me.name ?? "")"
+        "\(session.client.map { session.nasID(for: $0.base) } ?? "").\(session.config.map { whose($0.me) } ?? "")"
     }
+
+    /// The NAS calls its owner "Owner", and lets an account have that name as well.
+    static func whose(_ me: Me) -> String { me.owner ? me.name : "account " + me.name }
 
     /// What a remembered signature is kept under.
     @MainActor static func signatureKey(_ session: Session) -> String { "pdf.signature." + account(session) }
@@ -101,6 +141,11 @@ extension PdfTools {
         /// How many dots across a page among others is asked for, and one that fills the screen.
         static let small = 400, sharp = 1400
 
+        /// How it stands with a page's picture: on its way, there to be seen, or not to be had.
+        enum Sight {
+            case coming, here, missed
+        }
+
         @Environment(Session.self) private var session
         var leaf: Leaf
         /// How many dots across to ask the NAS for.
@@ -108,28 +153,31 @@ extension PdfTools {
         var showsMarks = true
         /// Boxes to tint on the page, in fractions of it: a form's own, on a small picture of it.
         var tinted: [[Double]] = []
+        /// Another number asks once more for a picture that couldn't be had.
+        var again = 0
+        /// Told whether there's a page to be seen. Whoever asks says it itself when there isn't.
+        var sight: Binding<Sight>?
+        /// The picture, with the address it came from: a page that was read again has another one.
+        @State private var got: (url: URL, picture: UIImage)?
         @State private var missed = false
-        /// The page has stayed on the screen a moment. The NAS draws one page at a time, so pages
-        /// flicked past aren't asked for: the one stopped at would have to wait for them all.
-        @State private var stays = false
+        /// How often the NAS came back with the picture still to be had.
+        @State private var tries = 0
 
         var body: some View {
             let shown = leaf.shown
             let url = session.client?.pdfPictureURL(leaf, width: width)
-            let wanted = stays || url.map { Pictures.shared.cached($0) != nil } ?? false
+            let picture = picture(url)
             Color.white
                 .aspectRatio(max(shown.w, 1) / max(shown.h, 1), contentMode: .fit)
                 .overlay {
                     GeometryReader { box in
                         let side = leaf.turn % 180 != 0
-                        RemoteImage(url: wanted ? url : nil, fill: false, oneAtATime: true, missed: $missed) {
-                            // While the NAS draws the page, its small picture stands in when there is one, or the
-                            // paper stays bare. Only a page it couldn't draw says so.
-                            if let small = session.client.flatMap({ Pictures.shared.cached($0.pdfPictureURL(leaf, width: Self.small)) }) {
-                                Image(uiImage: small).resizable()
-                            } else {
+                        Group {
+                            if let picture {
+                                Image(uiImage: picture).resizable()
+                            } else if missed, sight == nil {
+                                // Only a page the NAS couldn't draw says so. The paper of one that's on its way is bare.
                                 Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(Color.black.opacity(0.35))
-                                    .opacity(missed ? 1 : 0)
                             }
                         }
                         // The picture comes unturned: it's given its own shape and turned inside the page's
@@ -144,7 +192,7 @@ extension PdfTools {
                             }
                         }
                         if showsMarks {
-                            ForEach(leaf.marks) { mark in
+                            ForEach(PdfTools.laid(leaf.marks)) { mark in
                                 MarkPicture(mark: mark)
                                     .frame(width: max(1, mark.w * box.size.width), height: max(1, mark.h * box.size.height))
                                     .offset(x: mark.x * box.size.width, y: mark.y * box.size.height)
@@ -155,11 +203,50 @@ extension PdfTools {
                 .overlay(Rectangle().strokeBorder(Theme.line))
                 .environment(\.colorScheme, .light)
                 .accessibilityHidden(true)
-                .task {
-                    try? await Task.sleep(for: .milliseconds(120))
-                    if !Task.isCancelled { stays = true }
-                }
+                .task(id: "\(again) \(tries) \(url?.absoluteString ?? "")") { await fetch(url) }
+                .onChange(of: session.away) { was, now in if was, !now, missed { tries += 1 } }
+                .onChange(of: picture != nil ? Sight.here : missed ? .missed : .coming, initial: true) { _, now in sight?.wrappedValue = now }
         }
+
+        /// What there is of the page by now: its picture, or the small one while the NAS draws that.
+        private func picture(_ url: URL?) -> UIImage? {
+            guard let url, let client = session.client else { return nil }
+            if let got, got.url == url { return got.picture }
+            return Pictures.shared.cached(url) ?? Pictures.shared.cached(client.pdfPictureURL(leaf, width: Self.small))
+        }
+
+        private func fetch(_ url: URL?) async {
+            guard let url, let client = session.client, got?.url != url else { return }
+            missed = false
+            if Pictures.shared.cached(url) == nil {
+                // The NAS draws one page at a time, so a page flicked past isn't asked for: the one stopped
+                // at would have to wait for them all
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+            }
+            for chance in 1...2 {
+                let picture = await Pictures.shared.image(url, from: client, oneAtATime: true)
+                guard !Task.isCancelled else { return }
+                if let picture { return got = (url, picture) }
+                // There's no knowing from that why there is none. A NAS that was only gone for a moment is
+                // asked once more. Of one that's still gone the rest of the app hears: it's looked for then,
+                // and this picture is asked for again when it's back.
+                guard chance == 1, !session.away else { break }
+                let isThere = (try? await Session.within(4) { try await client.health() }) != nil
+                guard !Task.isCancelled, session.client === client else { return }
+                guard isThere else {
+                    session.wentQuiet()
+                    break
+                }
+            }
+            missed = true
+        }
+    }
+
+    /// Marks in the order they come to lie on the page. The NAS blacks out first and stamps after,
+    /// whichever was put there first: what's stamped where it's black is seen, on the page and here.
+    static func laid(_ marks: [PageMark]) -> [PageMark] {
+        marks.filter { $0.kind == .black } + marks.filter { $0.kind != .black }
     }
 
     /// A mark as it will be on the page: a black box, or a stamp's picture.
@@ -229,8 +316,8 @@ extension PdfTools {
         /// where the finger went down. The next touch is told from this one by where it starts: one
         /// the system takes away (for Control Center, say) never says that it ended.
         @State private var hold: (mark: PageMark, from: CGPoint)?
-        /// The black box being drawn, and where the finger went down.
-        @State private var box: (id: UUID, from: CGPoint)?
+        /// The black box being drawn, where the finger went down, and how big the page is shown.
+        @State private var box: (id: UUID, from: CGPoint, on: CGSize)?
         /// Whether a finger is drawing one now. It goes back by itself however the touch ends.
         @GestureState private var drawing = false
         @State private var typing = false
@@ -239,6 +326,10 @@ extension PdfTools {
         @State private var asksCancel = false
         @State private var points = 14.0
         @State private var room = CGSize.zero
+        /// Whether the page can be seen. Until it can, nothing is put on it or moved about on it.
+        @State private var sight = Face.Sight.coming
+        /// How often its picture was asked for again.
+        @State private var again = 0
 
         /// The room kept around the page for the cross and the corner of a mark at its edge.
         private static let edge: CGFloat = 22
@@ -301,6 +392,7 @@ extension PdfTools {
                     }
                 }
                 .onChange(of: drawing) { _, now in if !now { settle() } }
+                .whenBack { again += 1 }
                 .sheet(isPresented: $typing) {
                     TypeSheet(points: points, details: details) { text, size in
                         points = size
@@ -315,7 +407,7 @@ extension PdfTools {
 
         private var palette: some View {
             VStack(alignment: .leading, spacing: 8) {
-                Upkeep.Flow { buttons }
+                Upkeep.Flow { buttons }.disabled(sight != .here)
                 Text(hint).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -323,7 +415,7 @@ extension PdfTools {
 
         private var hint: String {
             blacking
-                ? "Drag over what should go. When you save, this page becomes a picture, so what's underneath is really gone (and its text can't be searched)."
+                ? "Drag over what should go. Tap a box to change it. When you save, this page becomes a picture, so what's underneath is really gone (and its text can't be searched)."
                 : "Drag what you add to move it, or its corner to resize it. Tap × to take it off."
         }
 
@@ -365,23 +457,45 @@ extension PdfTools {
             let scale = max(0.01, min((room.width - 2 * Self.edge) / max(shown.w, 1), (room.height - 2 * Self.edge) / max(shown.h, 1)))
             let size = CGSize(width: shown.w * scale, height: shown.h * scale)
             ZStack(alignment: .topLeading) {
-                Face(leaf: leaf, width: Face.sharp, showsMarks: false)
+                Face(leaf: leaf, width: Face.sharp, showsMarks: false, again: again, sight: $sight)
                     .frame(width: size.width, height: size.height)
                     .contentShape(Rectangle())
                     .onTapGesture { picked = nil }
+                ForEach(PdfTools.laid(leaf.marks)) { mark in live(mark, in: size).accessibilityHidden(sight != .here) }
                 if blacking {
+                    // Over the marks: a finger is wider than a line of print, and one that means the next line
+                    // mustn't take hold of the box over this one and pull it off what it covers
                     Color.clear
                         .frame(width: size.width, height: size.height)
                         .contentShape(Rectangle())
                         .gesture(draw(in: size))
                 }
-                ForEach(leaf.marks) { mark in live(mark, in: size) }
-                if !drawing, let mark = leaf.marks.first(where: { $0.id == picked }) { handles(mark, in: size) }
+                if sight != .here {
+                    unseen.frame(width: size.width, height: size.height)
+                } else if !drawing, let mark = leaf.marks.first(where: { $0.id == picked }) {
+                    handles(mark, in: size)
+                }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             // On paper, so in the light app's colors: a dark app's accent is too pale to see on white
             .environment(\.colorScheme, .light)
             .position(x: room.width / 2, y: room.height / 2)
+        }
+
+        /// In the page's place until it can be seen: that it's on its way, or that it couldn't be had.
+        private var unseen: some View {
+            VStack(spacing: 12) {
+                if sight == .missed {
+                    Text("This page couldn't be loaded").font(.subheadline).foregroundStyle(Theme.ink).multilineTextAlignment(.center)
+                    Button("Try again") { again += 1 }.buttonStyle(.quiet).accessibilityIdentifier("pdfPageAgain")
+                } else {
+                    ProgressView()
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.white)
+            .overlay(Rectangle().strokeBorder(Theme.line))
         }
 
         /// A mark on the page, to drag about. Its edge is dashed, as the web app's, so it can be
@@ -441,7 +555,8 @@ extension PdfTools {
         }
 
         /// The cross that takes the chosen mark off, and the corner that resizes it. They sit
-        /// outside the mark's own corners, so they can be hit however small the mark is.
+        /// outside the mark's own corners, so they can be hit however small the mark is, and what
+        /// there is to hit around them reaches away from it: the mark is under a finger already.
         @ViewBuilder private func handles(_ mark: PageMark, in size: CGSize) -> some View {
             let theme = Theme.shared
             let right = (mark.x + mark.w) * size.width, top = mark.y * size.height, bottom = (mark.y + mark.h) * size.height
@@ -451,16 +566,18 @@ extension PdfTools {
                 Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(theme.accentInk)
                     .frame(width: 20, height: 20)
                     .background(theme.accent, in: Circle())
-                    .frame(width: 32, height: 32)
+                    .padding(6)
+                    .frame(width: 44, height: 44, alignment: .bottomLeading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Take it off")
             .accessibilityIdentifier("pdfPageTakeOff")
-            .position(x: right + 12, y: top - 12)
+            .position(x: right + 18, y: top - 18)
             RoundedRectangle(cornerRadius: 3, style: .continuous).fill(theme.accent)
                 .frame(width: 14, height: 14)
-                .frame(width: 32, height: 32)
+                .padding(9)
+                .frame(width: 44, height: 44, alignment: .topLeading)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .global)
@@ -483,10 +600,10 @@ extension PdfTools {
                 .accessibilityElement()
                 .accessibilityLabel("Resize")
                 .accessibilityIdentifier("pdfPageResize")
-                .position(x: right + 12, y: bottom + 12)
+                .position(x: right + 18, y: bottom + 18)
         }
 
-        /// A finger dragged over bare paper while Black out is on draws a box from where it went down.
+        /// A finger dragged over the page while Black out is on draws a box from where it went down.
         private func draw(in size: CGSize) -> some Gesture {
             DragGesture(minimumDistance: 0)
                 .updating($drawing) { _, on, _ in on = true }
@@ -505,18 +622,23 @@ extension PdfTools {
                         }
                     } else {
                         let mark = PageMark(kind: .black, x: x, y: y, w: w, h: h)
-                        box = (mark.id, drag.startLocation)
+                        box = (mark.id, drag.startLocation, size)
                         picked = nil
                         leaf.marks.append(mark)
                     }
                 }
         }
 
-        /// The finger that was drawing a black box has gone. A touch that went nowhere isn't a box.
+        /// The finger that was drawing a black box has gone. A box it drew isn't chosen: its cross and
+        /// its corner would lie on the next line, which is often what's blacked out next. A tap chooses
+        /// the mark it was meant for.
         private func settle() {
             guard let box, let mark = leaf.marks.first(where: { $0.id == box.id }) else { return }
-            if mark.w < 0.004 || mark.h < 0.002 { leaf.marks.removeAll { $0.id == box.id } } else { picked = box.id }
             self.box = nil
+            let tapped = PdfTools.isTap(mark, on: box.on)
+            guard tapped || mark.w < 0.004 || mark.h < 0.002 else { return }
+            leaf.marks.removeAll { $0.id == box.id }
+            if tapped { picked = PdfTools.mark(at: box.from, on: box.on, of: leaf.marks) }
         }
 
         private func change(_ id: UUID, _ edit: (inout PageMark) -> Void) {
@@ -545,6 +667,24 @@ extension PdfTools {
             picked = nil
             leaf.turn = (leaf.turn + 90) % 360
         }
+    }
+
+    /// Whether the finger that drew this box on a page shown at this size only meant to tap: it slides
+    /// a little then, too.
+    static func isTap(_ box: PageMark, on size: CGSize) -> Bool {
+        max(box.w * size.width, box.h * size.height) < 6
+    }
+
+    /// The mark a tap on a page shown at this size is for: the nearest within a fingertip, and the one on
+    /// top where it's on several. A box over a line of print is thinner than a finger.
+    static func mark(at point: CGPoint, on size: CGSize, of marks: [PageMark], reach: Double = 22) -> PageMark.ID? {
+        var best: (id: PageMark.ID, far: Double)?
+        for mark in laid(marks) {
+            let far = hypot(max(mark.x * size.width - point.x, 0, point.x - (mark.x + mark.w) * size.width),
+                            max(mark.y * size.height - point.y, 0, point.y - (mark.y + mark.h) * size.height))
+            if far <= best?.far ?? reach { best = (mark.id, far) }
+        }
+        return best?.id
     }
 
     /// What to type on the page, and how big: the web app's "Type on the page".
@@ -723,11 +863,15 @@ extension PdfTools {
             }
             .accessibilityElement()
             .accessibilityLabel("Draw your signature here")
+            .accessibilityValue(strokes.isEmpty ? "Empty" : "Signed")
+            .accessibilityHint("Activate it, then draw with one finger")
+            // With VoiceOver a finger explores the screen. On the pad it draws, once it's meant to.
+            .accessibilityDirectTouch(options: .requiresActivation)
             .accessibilityIdentifier("pdfSignPad")
         }
 
         private func use() {
-            guard let made = PdfTools.signature(strokes, line: line) else { return }
+            guard let made = PdfTools.signature(PdfTools.onPad(strokes, size), line: line) else { return }
             // Switched off, the one remembered before is forgotten too, as on the web
             Keychain().set(remembers ? made.image : nil, for: keep)
             done(made.image, made.ratio)
@@ -864,6 +1008,20 @@ extension PdfTools {
         var warn = false
     }
 
+    /// What the NAS is doing to a PDF, in words, by what that PDF's unsaved work is kept under. A page
+    /// that's left meanwhile, by a second tap on the tab's icon, and opened again shows it and waits for
+    /// it too: the work it finds there is on its way already. Edit pages and Fill in form share a PDF's.
+    @MainActor @Observable
+    final class Busy {
+        static let shared = Busy()
+        private var all: [String: String] = [:]
+
+        subscript(key: String) -> String? {
+            get { all[key] }
+            set { all[key] = newValue }
+        }
+    }
+
     /// A strip above the tab bar, drawn as the playing song's is: what can be done with the pages
     /// that are chosen, that the NAS is at work, what it just did. It's in sight however far the
     /// page behind it is scrolled.
@@ -918,10 +1076,10 @@ extension PdfTools {
                         }
                         Button { said = nil } label: {
                             Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                                .frame(width: 40, height: 44).contentShape(Rectangle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .padding(.trailing, -10)
+                        .padding(.trailing, -12)
                         .accessibilityLabel("Close")
                     }
                     .frame(minHeight: 48)
