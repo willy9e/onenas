@@ -1,6 +1,6 @@
 """Fixes to the off-site copies and the settings file: what's said when the storage doesn't answer, when a
 copy can't start, was cut short or found nothing to copy, and how putting a folder back went. Nothing here
-runs rclone or reaches a network: a stand-in answers in its place."""
+reaches a network, and only one test runs rclone (with a folder for its storage): a stand-in answers in its place."""
 import json
 import os
 import shutil
@@ -37,7 +37,7 @@ def cl(monkeypatch, tmp_path):
     with open(f"{NAS}/V4/Docs/a.txt", "w") as f:
         f.write("a")
     c = client(addons=())
-    assert c.put("/api/settings", json={"offsite_kind": "s3", "offsite_bucket": "b", "offsite_key_id": "K", "offsite_secret": "S",
+    assert c.put("/api/settings", json={"offsite_kind": "s3", "offsite_bucket": "b", "offsite_key_id": "a made-up key", "offsite_secret": "a made-up secret",
                                         "offsite_passphrase": "a long passphrase", "files_offsite": "V4/Docs"}).status_code == 200
     yield c
     for d in mine:
@@ -377,3 +377,55 @@ def test_none_of_the_folders_there_is_no_finished_copy(cl, storage, monkeypatch)
     assert (st["state"], st["message"]) == ("failed", why) and not _history(cl, "Copied")
     r = cl.post("/api/offsite/files/run")
     assert r.status_code == 409 and r.json()["detail"] == why and not _history(cl, "Started copying")
+
+
+# ---------------------------------------------------------------- the nights kept there
+def test_a_storage_that_cant_be_asked_isnt_one_with_no_nights(cl, monkeypatch):
+    from onenas import offsite, offsite_files
+    answer = SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    def says(code, why):
+        answer.returncode, answer.stderr = code, f"2026/12/24 15:12:06 ERROR : : error listing: {why}\n2026/12/24 15:12:07 Failed to lsf: {why}\n"
+        return cl.get("/api/offsite/files/versions")
+    monkeypatch.setattr(offsite, "_env", dict)
+    monkeypatch.setattr(offsite, "subprocess", SimpleNamespace(run=lambda cmd, **kw: answer, TimeoutExpired=subprocess.TimeoutExpired))
+    r = says(1, "InvalidAccessKeyId: The key you gave isn't one of ours")
+    assert r.status_code == 400 and r.json()["detail"].startswith("The key ID or secret isn't right")
+    r = says(1, "the storage is having a day off")
+    assert r.status_code == 400 and r.json()["detail"] == "Failed to lsf: the storage is having a day off"
+    assert offsite_files.prune() == 0               # a night's copy that went well isn't a failed one for that: old nights go another time
+    r = says(3, "directory not found")              # nothing has changed since the first copy
+    assert r.status_code == 200 and r.json() == {"nights": []}
+
+
+@pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
+def test_no_nights_yet_in_rclones_own_words(cl, monkeypatch, tmp_path):
+    from onenas import db, offsite_files
+    monkeypatch.setenv("OFFSITE_TEST_DIR", str(tmp_path / "remote"))
+    (tmp_path / "remote").mkdir()
+    for copied in (False, True):                    # nothing was ever copied; and then nothing has changed since
+        r = cl.get("/api/offsite/files/versions")
+        assert r.status_code == 200 and r.json() == {"nights": []}, (copied, r.text)
+        to = _put_back(cl, "2026-12-20")
+        went = _until(lambda: (r := (_status(cl) or {}).get("restored")) and r["to"] == to and r, 20)
+        assert went and went["error"].startswith("nothing of it was changed or deleted that night"), went
+        with db.connect() as c:
+            assert offsite_files.run(c, force=True) is True
+        time.sleep(1.1)                             # the next put-back has a place of its own
+
+
+def test_a_folder_with_nothing_kept_of_it_isnt_put_back_nor_an_error(cl, monkeypatch):
+    """The nights are those of all the folders together, so the one that's picked may have nothing of this one. Some storage says
+    that such a folder isn't there; storage by buckets knows no folders, and says that all of it was copied."""
+    from onenas import offsite
+
+    def not_there(args, timeout=0):
+        raise offsite.NotThere("Failed to copy: directory not found")
+    for rclone in (not_there, lambda args, timeout=0: ""):
+        monkeypatch.setattr(offsite, "_rclone", rclone)
+        for night, why in (("2026-12-20", "nothing of it was changed or deleted that night, so there's nothing to put back"),
+                           ("current", "there's nothing of it in the off-site copy")):
+            to = _put_back(cl, night)
+            went = _until(lambda: (r := (_status(cl) or {}).get("restored")) and r["to"] == to and r)
+            assert went and (went["ok"], went.get("error")) == (False, why)
+        time.sleep(1.1)                             # the next ones have places of their own

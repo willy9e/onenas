@@ -81,6 +81,10 @@ class Slow(Exception):
     where that may be passed over (an old copy it won't delete), not hearing from it mustn't be."""
 
 
+class NotThere(RuntimeError):
+    """The storage answered: that folder isn't there. Nothing was ever put in it, which can be as it should be."""
+
+
 def _rclone(args, timeout=3600):
     env = {**os.environ, **_env()}
     try:
@@ -90,7 +94,8 @@ def _rclone(args, timeout=3600):
         raise Slow(_too_long(timeout)) from None
     if r.returncode:
         msg = (r.stderr or r.stdout).strip().splitlines()
-        raise RuntimeError(_plain(msg[-1] if msg else "rclone failed"))
+        why = _plain(msg[-1] if msg else "rclone failed")
+        raise NotThere(why) if r.returncode == 3 or "directory not found" in why else RuntimeError(why)       # 3: rclone's own number for it
     return r.stdout
 
 
@@ -107,7 +112,7 @@ def _plain(m):
     for s in (config.OFFSITE_SECRET, config.OFFSITE_KEY_ID, config.OFFSITE_PASSPHRASE):
         if s:
             m = m.replace(s, "•••")
-    m = re.sub(r"^\S+ \S+ (ERROR|NOTICE|CRITICAL) *: *", "", m)
+    m = re.sub(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d +((ERROR|NOTICE|CRITICAL) *: *)?", "", m)
     if "SignatureDoesNotMatch" in m or "InvalidAccessKeyId" in m or "403" in m:
         return "The key ID or secret isn't right, or can't write to that bucket (" + m[:160] + ")"
     if "NoSuchBucket" in m or "404" in m:

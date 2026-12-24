@@ -186,10 +186,10 @@ def _alert(conn, text):
 
 
 def versions() -> list[str]:
-    """The nights kept there (newest first)."""
+    """The nights kept there (newest first). A storage that can't be asked raises: that isn't one with none."""
     try:
         out = offsite._rclone(["lsf", "files:versions", "--dirs-only"], timeout=600)
-    except RuntimeError:
+    except offsite.NotThere:             # nothing has changed or been deleted since the first copy
         return []
     return sorted((d.strip("/") for d in out.split() if DAY.match(d.strip("/"))), reverse=True)
 
@@ -198,7 +198,11 @@ def prune() -> int:
     """Remove nights older than FILES_OFFSITE_DAYS. Returns how many went."""
     cut = (date.today() - timedelta(days=config.FILES_OFFSITE_DAYS)).isoformat()
     n = 0
-    for d in versions():
+    try:
+        nights = versions()
+    except RuntimeError:                 # what was copied tonight is there: old nights can go another time
+        return 0
+    for d in nights:
         if d < cut:
             offsite._rclone(["purge", f"files:versions/{d}"], timeout=3600)
             n += 1
@@ -268,7 +272,7 @@ def list_versions():
         raise HTTPException(400, "Off-site copies of your files aren't set up")
     try:
         return {"nights": versions()}
-    except offsite.Slow as e:
+    except (RuntimeError, offsite.Slow) as e:
         raise HTTPException(400, str(e))
 
 
@@ -318,6 +322,11 @@ def restore(request: Request, body: dict = Body(...)):
         error = ""
         try:
             offsite._rclone(["copy", src, dest], timeout=24 * 3600)
+            if not os.path.isdir(dest):            # storage by buckets knows no folders: it has none to miss
+                raise offsite.NotThere()
+        except offsite.NotThere:
+            error = ("there's nothing of it in the off-site copy" if night == "current" else
+                     "nothing of it was changed or deleted that night, so there's nothing to put back")
         except Exception as e:
             error = str(e)[:300] or "the copy stopped"
             log.warning("putting back %s failed: %s", folder, error)
