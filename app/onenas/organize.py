@@ -177,13 +177,14 @@ def _carry(src, dst):
     try:
         os.rename(src, dst)
         return
-    except OSError:                             # another drive
-        pass
-    name, folder = os.path.basename(src), os.path.isdir(src) and not os.path.islink(src)
+    except OSError as e:                        # another drive
+        if e.errno == errno.ENAMETOOLONG:       # a copy can't have that name either
+            raise
+    folder = os.path.isdir(src) and not os.path.islink(src)
     if folder and (os.path.realpath(dst) + os.sep).startswith(os.path.realpath(src) + os.sep):
         raise OSError("can't move a folder into itself")
-    if not os.access(os.path.dirname(src), os.W_OK) or (folder and not os.access(src, os.W_OK)):
-        raise OSError(f"{name} is in a place that can only be read, so it can't be moved away")     # before hours of copying
+    if not all(os.access(d, os.W_OK | os.X_OK) for d in ([os.path.dirname(src), src] if folder else [os.path.dirname(src)])):
+        raise OSError("it's on a drive or in a folder that OneNAS may only read")       # said before hours of copying
     was = _stamps(src, folder)
     # the hidden folder goes again when this is left, with whatever is still in it
     with tempfile.TemporaryDirectory(dir=os.path.dirname(dst), prefix=".onenas-move-", ignore_cleanup_errors=True) as tmp:
@@ -193,7 +194,9 @@ def _carry(src, dst):
                 shutil.copytree(src, part, symlinks=True, copy_function=_copy)
             else:
                 _copy(src, part)
-        except shutil.Error as e:               # it goes on after a file it can't copy, and names them all: one will do
+        except _CantCopy as e:
+            raise e.args[0] from None
+        except shutil.Error as e:               # a folder or a link in it: a list of (from, to, why)
             raise OSError(e.args[0][0][2]) from None
         try:
             os.link(part, dst, follow_symlinks=False)       # its own name too, and never over something that took it meanwhile
@@ -208,10 +211,18 @@ def _carry(src, dst):
             raise why
 
 
+class _CantCopy(Exception):
+    """Ends the copying of a folder at the first file that can't be copied. After an OSError shutil.copytree goes
+    on with all the others, maybe for hours, and they'd only be taken away again."""
+
+
 def _copy(src, dst):
-    shutil.copy2(src, dst, follow_symlinks=False)
-    if os.lstat(dst).st_size != os.lstat(src).st_size:
-        raise OSError(f"{os.path.basename(src)} changed while it was being copied")
+    try:
+        shutil.copy2(src, dst, follow_symlinks=False)
+        if os.lstat(dst).st_size != os.lstat(src).st_size:
+            raise OSError(f"{os.path.basename(src)} changed while it was being copied")
+    except OSError as e:
+        raise _CantCopy(e) from None
     return dst
 
 

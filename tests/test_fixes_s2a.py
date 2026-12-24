@@ -236,12 +236,12 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
     ids = [_file(f"S2a/Here/Box/{n}", b"x" * 4000) for n in inside]
     os.makedirs(f"{_root()}/S2a/Other")
     _other_drive(monkeypatch)
-    real, copied = shutil.copyfile, []
+    real, tried = shutil.copyfile, []
 
     def room_for_one(src, dst, **kw):
-        if copied:
+        tried.append(src)
+        if len(tried) > 1:
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), os.fspath(dst))
-        copied.append(src)
         return real(src, dst, **kw)
     with monkeypatch.context() as full:
         full.setattr(shutil, "copyfile", room_for_one)
@@ -249,8 +249,9 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
     # said in a few words, not with a line for every file that didn't fit
     assert r["moved"] == 0 and len(r["errors"]) == 1 and r["errors"][0].startswith("S2a/Here/Box: [Errno 28] No space left on device")
     assert r["errors"][0].count("No space left") == 1
-    # the file that did fit isn't left there in a "Box" of its own, which a scan would list as more files
-    assert len(copied) == 1 and _names("S2a/Other") == []
+    # the file that did fit isn't left there in a "Box" of its own, which a scan would list as more files; and as
+    # nothing of it stays, the rest isn't tried after the one that didn't
+    assert len(tried) == 2 and _names("S2a/Other") == []
     assert _names("S2a/Here/Box") == ["Sub", *inside]
     _scan()
     assert _indexed("S2a/%") == [f"S2a/Here/Box/{n}" for n in inside]
@@ -260,11 +261,27 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
         for what in ({"folders": ["S2a/Here/Box"]}, {"item_ids": ids[:1]}):
             r = cl.post("/api/fs/move", json={**what, "to": "S2a/Other"}).json()
             assert r["moved"] == 0 and len(r["errors"]) == 1 and _names("S2a/Other") == []
+    # nor without the links in it, which an exFAT drive can't have
+    os.symlink("a.txt", f"{_root()}/S2a/Here/Box/link")
+    with monkeypatch.context() as m:
+        m.setattr(os, "symlink", lambda *a, **kw: (_ for _ in ()).throw(OSError(errno.EPERM, os.strerror(errno.EPERM))))
+        r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
+        assert r == {"moved": 0, "errors": ["S2a/Here/Box: [Errno 1] Operation not permitted"]} and _names("S2a/Other") == []
+    os.remove(f"{_root()}/S2a/Here/Box/link")
     assert _names("S2a/Here/Box") == ["Sub", *inside]
     # with room again a second try brings the folder under its own name (not as "Box (2)"), with what's known of its files
     assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
     assert _names("S2a/Other") == ["Box", "Box/Sub", *(f"Box/{n}" for n in inside)] and _names("S2a/Here") == []
     assert [cl.get(f"/api/items/{i}").json()["path"] for i in ids] == [f"S2a/Other/Box/{n}" for n in inside]
+    # a name that disk doesn't take isn't tried with a copy, which would need the same one
+    with monkeypatch.context() as m:
+        m.setattr(os, "rename", lambda src, dst, **kw: (_ for _ in ()).throw(OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), src)))
+        try:
+            organize._carry(f"{_root()}/S2a/Other/Box/a.txt", f"{_root()}/S2a/Here/b.txt")
+            assert False, "the disk said no, so this must say so"
+        except OSError as e:
+            assert e.errno == errno.ENAMETOOLONG
+    assert _names("S2a/Here") == [] and "Box/a.txt" in _names("S2a/Other")
     # a folder that has the other drive inside it isn't copied into itself, over and over
     try:
         organize._carry(f"{_root()}/S2a", f"{_root()}/S2a/Other/S2a")
@@ -303,13 +320,15 @@ def test_a_move_that_cant_take_the_original_away_leaves_one_copy_not_two(monkeyp
             assert r["moved"] == 0 and "Permission denied" in r["errors"][0]
         assert _names("S2a") == before          # nothing of it is in S2a/Here, and nothing has left S2a/Other
     assert copied
-    # where it's plain beforehand that nothing can be taken away, nothing is copied for it either
-    copied.clear()
-    monkeypatch.setattr(os, "access", lambda path, mode, **kw: access(path, mode, **kw)
-                        and not (mode & os.W_OK and (os.path.realpath(path) + os.sep).startswith(other + os.sep)))
-    for r in tries():
-        assert r["moved"] == 0 and "can only be read" in r["errors"][0]
-    assert copied == [] and _names("S2a") == before
+    # where it's plain beforehand that nothing can be taken away, nothing is copied for it either: from a drive
+    # that can only be read (the file and the folder), or from a folder that's like that by itself (only the folder)
+    for only_read, refused in ((other, 2), (f"{other}/Box", 1)):
+        copied.clear()
+        monkeypatch.setattr(os, "access", lambda path, mode, **kw: access(path, mode, **kw)
+                            and not (mode & os.W_OK and (os.path.realpath(path) + os.sep).startswith(only_read + os.sep)))
+        for r in tries()[-refused:]:
+            assert r["moved"] == 0 and "it's on a drive or in a folder that OneNAS may only read" in r["errors"][0]
+        assert [os.path.basename(f) for f in copied] == ["report.pdf"] * (2 - refused) and _names("S2a") == before
 
 
 def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatch):
