@@ -100,6 +100,22 @@ struct CardEmpty: View {
     }
 }
 
+/// The filled round mark at the end of a row that goes on with something: what a tap on the row does.
+/// It keeps its size as the text grows. The words need the room more, and its symbol would outgrow it.
+struct GoDot: View {
+    var icon: String
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.subheadline)
+            .dynamicTypeSize(.large)
+            .foregroundStyle(Theme.shared.accentInk)
+            .frame(width: 38, height: 38)
+            .background(Theme.shared.accent, in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
 /// How full something is: the web app's thin bar. It turns to the warning color when nearly full.
 struct Meter: View {
     /// From 0 to 1.

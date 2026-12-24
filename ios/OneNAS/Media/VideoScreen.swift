@@ -1329,10 +1329,12 @@ extension Watching {
     final class Remote {
         private var targets: [(command: MPRemoteCommand, token: Any)] = []
         private var others: [(command: MPRemoteCommand, was: Bool)] = []
+        private var steps: [(command: MPSkipIntervalCommand, was: [NSNumber])] = []
 
         func take(for deck: Deck) {
             guard targets.isEmpty else { return }
             let center = MPRemoteCommandCenter.shared()
+            steps = [center.skipBackwardCommand, center.skipForwardCommand].map { ($0, $0.preferredIntervals) }
             center.skipBackwardCommand.preferredIntervals = [10]
             center.skipForwardCommand.preferredIntervals = [30]
             targets = [
@@ -1344,16 +1346,18 @@ extension Watching {
                 Self.target(center.changePlaybackPositionCommand, deck) { deck, seconds in deck.jump(to: seconds) },
             ]
             // The music's "next" and "previous" would take the two skips' places on the lock screen
-            others = [center.nextTrackCommand, center.previousTrackCommand].map { ($0, $0.isEnabled) }
-            for other in others { other.command.isEnabled = false }
+            others = [center.nextTrackCommand, center.previousTrackCommand, center.skipBackwardCommand, center.skipForwardCommand].map { ($0, $0.isEnabled) }
+            for other in others { other.command.isEnabled = other.command is MPSkipIntervalCommand }
         }
 
         /// Only its own targets, by what `addTarget` gave for each: the music's stay.
         func giveBack() {
             for target in targets { target.command.removeTarget(target.token) }
             for other in others { other.command.isEnabled = other.was }
+            for step in steps { step.command.preferredIntervals = step.was }
             targets = []
             others = []
+            steps = []
         }
 
         /// The system calls from whatever thread it likes, so the work is handed to the main one.

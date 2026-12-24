@@ -14,6 +14,8 @@ struct MusicView: View {
     @State private var artists: Loaded<[Artist]> = .waiting
     @State private var songs: Loaded<[Item]> = .waiting
     @State private var playlists: Loaded<[Playlist]> = .waiting
+    /// Podcasts and other long recordings that were left part-way.
+    @State private var left: [PartWay] = []
     @State private var artist: Artist?
     @State private var playlist: Playlist?
     @State private var naming = false
@@ -29,6 +31,8 @@ struct MusicView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 MusicTabs(tab: $tab)
+                // Over the albums and the newest of them, as on the web, but not over what a search found
+                if !left.isEmpty, tab == .recent || (tab == .albums && query.isEmpty) { ListeningShelf(left: left) }
                 switch tab {
                 case .albums: MusicPane(state: albums, retry: { await load(.albums) }) { albumsPane($0) }
                 case .recent: MusicPane(state: recent, retry: { await load(.recent) }) { recentPane($0) }
@@ -43,7 +47,10 @@ struct MusicView: View {
             .frame(maxWidth: 1180)
             .frame(maxWidth: .infinity)
         }
-        .refreshable { await load(tab) }
+        .refreshable {
+            await load(tab)
+            await lookForLeft()
+        }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Music")
         // In view from the start, as the web's box is: left to itself the field hides until the page is pulled down
@@ -100,6 +107,8 @@ struct MusicView: View {
             }
             await load(tab)
         }
+        // Again each time the NAS has been told how far one has got
+        .task(id: MusicPlayer.shared.heard) { await lookForLeft() }
     }
 
     // ---------------------------------------------------------------- the lists
@@ -207,6 +216,11 @@ struct MusicView: View {
         case .songs: await session.load($songs) { try await $0.songs(matching: q) }
         case .playlists: await session.load($playlists) { try await $0.playlists() }
         }
+    }
+
+    /// Nothing is said when it doesn't come: the lists under it say what's wrong with the NAS.
+    private func lookForLeft() async {
+        if let client = session.client, let now = try? await client.leftPartWay() { left = now }
     }
 
     private func makePlaylist() {

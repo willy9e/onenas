@@ -326,12 +326,12 @@ struct PlayButtons: View {
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
         layout {
-            Button { start(tracks) } label: {
+            Button { start(mixed: false) } label: {
                 Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .buttonStyle(.primary)
             .accessibilityIdentifier(play)
-            Button { start(tracks.shuffled()) } label: {
+            Button { start(mixed: true) } label: {
                 Label("Shuffle", systemImage: "shuffle").font(.body.weight(.semibold)).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .buttonStyle(.bordered)
@@ -344,8 +344,8 @@ struct PlayButtons: View {
         .disabled(tracks.isEmpty)
     }
 
-    private func start(_ songs: [Item]) {
-        if let client = session.client { MusicPlayer.shared.play(songs, at: 0, from: client) }
+    private func start(mixed: Bool) {
+        if let client = session.client { MusicPlayer.shared.play(tracks, at: 0, from: client, mixed: mixed) }
     }
 }
 

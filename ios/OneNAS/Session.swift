@@ -20,6 +20,7 @@ final class Session {
         didSet {
             Formats.shared.follow(config)
             Offline.shared.belong(to: config?.me, by: client?.token)
+            MusicPlayer.shared.picksUp = config?.option("music.resume")?.flag ?? true
             // The searches kept on this iPhone are one account's: another that signs in here
             // (the session ran out, or was ended from the web) doesn't find them
             if let account { RecentSearches.belong(to: account) }

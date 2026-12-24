@@ -34,6 +34,49 @@ final class MusicTests: XCTestCase {
         XCTAssertNil(MusicPlayer.seconds("about an hour"))
     }
 
+    func testWhichRecordingsKeepTheirPlace() {
+        func track(_ name: String, genre: String? = nil) -> Item { Item(id: 1, path: "x/\(name)", name: name, genre: genre) }
+        XCTAssertTrue(Listening.isLong(track("Small Hours at Sea.M4B"), 0))
+        XCTAssertTrue(Listening.isLong(track("ep12.mp3", genre: "Podcast"), 60))
+        XCTAssertTrue(Listening.isLong(track("talk.mp3", genre: "Spoken Word"), 60))
+        XCTAssertTrue(Listening.isLong(track("concert.flac", genre: "Classical"), 20 * 60))
+        XCTAssertFalse(Listening.isLong(track("song.mp3", genre: "Rock"), 19 * 60 + 59))
+        XCTAssertFalse(Listening.isLong(track("song.mp3"), 0))
+    }
+
+    func testAStepBackOrOn() {
+        XCTAssertEqual(Listening.skip(30, from: 10, of: 90), 40)
+        XCTAssertEqual(Listening.skip(-15, from: 10, of: 90), 0)
+        XCTAssertNil(Listening.skip(30, from: 70, of: 90))          // on to the next part
+        XCTAssertEqual(Listening.skip(30, from: 70, of: 0), 100)    // how long it runs isn't known yet
+        // A speed that was never kept, or isn't offered, is the usual one
+        XCTAssertEqual(Listening.speed(0), 1)
+        XCTAssertEqual(Listening.speed(1.5), 1.5)
+        XCTAssertEqual(Listening.speed(3), 1)
+    }
+
+    func testMixingKeepsTheSongThatsOn() {
+        let songs = (1...30).map { Item(id: $0, path: "m/\($0).mp3", name: "\($0).mp3") }
+        let mixed = Listening.mixed(songs, from: 11)
+        XCTAssertEqual(mixed.first?.id, 12)
+        XCTAssertEqual(mixed.count, 30)
+        XCTAssertEqual(Set(mixed.map(\.id)), Set(1...30))
+        XCTAssertNotEqual(mixed.dropFirst().map(\.id), songs.map(\.id).filter { $0 != 12 })
+    }
+
+    /// "Continue listening", from the NAS's own reply.
+    func testWhatWasLeftPartWay() throws {
+        let reply = Data(#"[{"id": 4035, "path": "Audiobooks/Small Hours at Sea.m4b", "name": "Small Hours at Sea.m4b", "ext": ".m4b", "artist": "Jonah Reyes", "album": "Small Hours at Sea", "title": null, "track_artist": "Jonah Reyes", "track": null, "length": "3:00", "year": "2021", "genre": null, "position": 45.5, "duration": 4545.5}, {"id": 7, "path": "a.mp3", "name": "a.mp3", "ext": ".mp3", "position": 720, "duration": null}]"#.utf8)
+        let left: [PartWay] = try OneNASClient.decode(reply)
+        XCTAssertEqual(left[0].track.songName, "Small Hours at Sea")
+        XCTAssertEqual(left[0].share ?? 0, 0.01, accuracy: 0.001)
+        XCTAssertEqual(left[0].timeLeft, "1 h 15 min left")
+        XCTAssertEqual(left[0].who, "Jonah Reyes")
+        XCTAssertNil(left[1].share)
+        XCTAssertEqual(left[1].timeLeft, "at 12 min")
+        XCTAssertNil(left[1].who)
+    }
+
     /// Not music, but opened from the same place as an audiobook: a book, for an account kept to some folders.
     func testWhichBooksAreReadHere() {
         func book(_ ext: String) -> LibFile { LibFile(id: 1, title: "T", name: "f\(ext)", path: "x/f\(ext)", ext: ext, position: 0, done: false) }

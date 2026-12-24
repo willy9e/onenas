@@ -392,13 +392,16 @@ extension Watching {
     }
 
     /// The system's AirPlay button, white over the picture and the accent while a TV is showing it.
+    /// For sound alone it offers the speakers first, and takes the page's own ink.
     struct RoutePicker: UIViewRepresentable {
+        var video = true
+
         func makeUIView(context: Context) -> AVRoutePickerView {
             let view = AVRoutePickerView()
             view.backgroundColor = .clear
-            view.tintColor = .white
+            view.tintColor = video ? .white : UIColor(Theme.muted)
             view.activeTintColor = UIColor(Theme.shared.accent)
-            view.prioritizesVideoDevices = true
+            view.prioritizesVideoDevices = video
             return view
         }
 

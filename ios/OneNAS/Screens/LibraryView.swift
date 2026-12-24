@@ -289,12 +289,7 @@ struct GoingRow: View {
             }
             // A book has no bar to stretch the row: the words take the room, so every row's button lines up
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: going.kind == "book" ? "book.fill" : "play.fill")
-                .font(.subheadline)
-                .foregroundStyle(Theme.shared.accentInk)
-                .frame(width: 38, height: 38)
-                .background(Theme.shared.accent, in: Circle())
-                .accessibilityHidden(true)
+            GoDot(icon: going.kind == "book" ? "book.fill" : "play.fill")
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

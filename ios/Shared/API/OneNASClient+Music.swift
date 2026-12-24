@@ -48,6 +48,21 @@ extension OneNASClient {
     /// The playlist only: its songs stay where they are.
     func deletePlaylist(_ id: Int) async throws { try await act("/api/music/playlists/\(id)", method: "DELETE") }
 
+    /// The long recordings (podcasts, lectures) that were left part-way, the last one first.
+    func leftPartWay() async throws -> [PartWay] { try await get("/api/music/continue") }
+
+    /// Where a long recording was left, in seconds.
+    func listeningPlace(_ id: Int) async throws -> Double {
+        let kept: Place = try await get("/api/music/position/\(id)")
+        return kept.position
+    }
+
+    /// Keeps how far a long recording has got. Within half a minute of its end the NAS takes it as
+    /// finished, and forgets the place.
+    func keepListening(_ id: Int, at position: Double, of length: Double) async throws {
+        try await act("/api/music/position/\(id)", method: "PUT", ["position": .d(position), "duration": .d(length)])
+    }
+
     /// Has OneNAS suggest where the audio files outside the music folder belong. The suggestions
     /// wait in Review, and nothing moves until they're approved there. Returns how many it made.
     func findWhereMusicBelongs() async throws -> Int {
@@ -73,6 +88,36 @@ struct PlaylistDetail: Codable, Sendable {
     var id: Int
     var name: String
     var tracks: [Item]
+}
+
+/// A long recording that was left part-way, and where.
+struct PartWay: Decodable, Sendable, Identifiable, Hashable {
+    var track: Item
+    /// In seconds, as is how long it runs, when that's known.
+    var position: Double
+    var duration: Double?
+
+    var id: Int { track.id }
+
+    private enum CodingKeys: String, CodingKey { case position, duration }
+
+    init(track: Item, position: Double, duration: Double?) {
+        self.track = track
+        self.position = position
+        self.duration = duration
+    }
+
+    init(from decoder: Decoder) throws {
+        track = try Item(from: decoder)
+        let more = try decoder.container(keyedBy: CodingKeys.self)
+        position = try more.decode(Double.self, forKey: .position)
+        duration = try more.decodeIfPresent(Double.self, forKey: .duration)
+    }
+}
+
+/// Where one was left, as the NAS answers when asked about it alone.
+private struct Place: Decodable {
+    var position: Double
 }
 
 /// What OneNAS answers when a playlist is made.

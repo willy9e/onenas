@@ -2,8 +2,8 @@ import AVFoundation
 import MediaPlayer
 import SwiftUI
 
-/// The music that's playing: one queue for the whole app, which keeps going in the background and
-/// answers the lock screen's and headphones' buttons.
+/// The music that's playing, or an audiobook: one queue for the whole app, which keeps going in the
+/// background and answers the lock screen's and headphones' buttons.
 @MainActor @Observable
 final class MusicPlayer {
     static let shared = MusicPlayer()
@@ -16,9 +16,17 @@ final class MusicPlayer {
     private(set) var artwork: UIImage?
     /// Why the current song isn't playing, when it can't.
     private(set) var problem: String?
-    /// Goes up each time the NAS has been told how far an audiobook has got, for a page that shows
-    /// the book to know that it can load again.
+    /// Goes up each time the NAS has been told how far an audiobook or another long recording has got,
+    /// for a page that shows it to know that it can load again.
     private(set) var heard = 0
+    /// The queue plays in a mixed order. Turned off, it goes back to the list's own.
+    private(set) var isShuffled = false
+    /// The queue is an audiobook's parts, and the NAS keeps the place in it.
+    private(set) var isBook = false
+    /// How fast books are read, kept on this iPhone from one to the next. Music is played as it was made.
+    private(set) var speed = Listening.speed(UserDefaults.standard.double(forKey: "book.speed"))
+    /// When it stops by itself, while the sleep timer is set.
+    private(set) var stopsAt: Date?
 
     var current: Item? { queue.indices.contains(index) ? queue[index] : nil }
     var hasNext: Bool { index + 1 < queue.count }
@@ -28,27 +36,82 @@ final class MusicPlayer {
     @ObservationIgnored private var ready = false
     /// A film is on screen: the lock screen and the headphones' buttons are its, not the music's.
     @ObservationIgnored private(set) var isAside = false
-    /// The queue is an audiobook's parts, and the NAS keeps the place in it.
-    @ObservationIgnored private(set) var isBook = false
+    /// A long recording goes on from where it was left: the web's "When you come back", for this account.
+    @ObservationIgnored var picksUp = true
+    /// The list in its own order, for when the mixing is turned off.
+    @ObservationIgnored private var inOrder: [Item] = []
+    @ObservationIgnored private var stopping: Task<Void, Never>?
+    /// This recording's place is settled or has been asked for, and the asking that's still on its way.
+    /// Until that's back nothing is kept, or a few seconds from the start would take the place of an hour.
+    @ObservationIgnored private var hasAsked = false
+    @ObservationIgnored private var asking: UUID?
     /// These watch the song for going wrong, and the player for starting and stopping.
     @ObservationIgnored private var watching: NSKeyValueObservation?
     @ObservationIgnored private var following: NSKeyValueObservation?
     /// The seek that hasn't landed yet. Until it does, the player still tells the old time.
     @ObservationIgnored private var seeking: UUID?
-    /// When a book's place was last kept, and the last word to the NAS about it.
+    /// When the place was last kept, and the last word to the NAS about it.
     @ObservationIgnored private var kept = Date.now
     @ObservationIgnored private var telling: Task<Void, Never>?
 
-    /// Plays these from the one at `start`. An audiobook says so, and where in that part to begin:
-    /// how far it gets is then kept on the NAS.
-    func play(_ tracks: [Item], at start: Int, from client: OneNASClient, asBook: Bool = false, place: Double = 0) {
+    /// Plays these from the one at `start`, or all of them mixed. An audiobook says so, and where in
+    /// that part to begin: how far it gets is then kept on the NAS.
+    func play(_ tracks: [Item], at start: Int, from client: OneNASClient, asBook: Bool = false, place: Double = 0, mixed: Bool = false) {
         guard tracks.indices.contains(start) else { return }
         setUp()
         keepPlace()
         self.client = client
+        // The sleep timer's button is a book's, and so is the timer
+        if !asBook { sleep(in: nil) }
         isBook = asBook
-        queue = tracks
-        load(start, at: place)
+        player.defaultRate = Float(rate)
+        tellSkips()
+        inOrder = tracks
+        isShuffled = mixed
+        queue = mixed ? tracks.shuffled() : tracks
+        load(mixed ? 0 : start, at: place)
+    }
+
+    /// Mixes what comes after the song that's on, or puts the list back in its own order. The song
+    /// itself goes on either way.
+    func shuffle(_ on: Bool) {
+        guard on != isShuffled, let current else { return }
+        isShuffled = on
+        if on {
+            inOrder = queue
+            queue = Listening.mixed(queue, from: index)
+            index = 0
+        } else {
+            queue = inOrder
+            index = inOrder.firstIndex { $0.id == current.id } ?? 0
+        }
+    }
+
+    /// How fast it goes: a book's own speed, and music as it was made.
+    private var rate: Double { isBook ? speed : 1 }
+
+    func choose(speed: Double) {
+        self.speed = speed
+        UserDefaults.standard.set(speed, forKey: "book.speed")
+        guard isBook else { return }
+        player.defaultRate = Float(speed)
+        if player.timeControlStatus != .paused { player.rate = Float(speed) }
+        tellLockScreen()
+    }
+
+    /// Stops what's playing in so many minutes, or doesn't after all.
+    func sleep(in minutes: Int?) {
+        stopping?.cancel()
+        let end = minutes.map { Date.now + Double($0) * 60 }
+        stopsAt = end
+        stopping = end.map { end in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(end.timeIntervalSinceNow))
+                guard !Task.isCancelled, let self, stopsAt == end else { return }
+                stopsAt = nil
+                pause()
+            }
+        }
     }
 
     /// The same NAS is at another address now: what's asked of it from here on goes there. The song
@@ -112,7 +175,17 @@ final class MusicPlayer {
         if position > 3 || index == 0 { seek(to: 0) } else { load(index - 1) }
     }
 
+    /// A book's own two buttons: a little back, a little on. Past a part's end while it plays, the next
+    /// one begins.
+    func skip(_ seconds: Double) {
+        if let to = Listening.skip(seconds, from: position, of: duration) { return seek(to: to) }
+        isPlaying ? ended() : seek(to: max(0, duration - 1))
+    }
+
     func seek(to seconds: Double) {
+        // Whoever moves it has chosen the place: the kept one isn't asked for any more, nor waited for
+        hasAsked = true
+        asking = nil
         let this = UUID()
         seeking = this
         position = seconds
@@ -131,10 +204,14 @@ final class MusicPlayer {
     /// At sign-out, and when the player is closed.
     func stop() {
         keepPlace()
+        sleep(in: nil)
         player.pause()
         player.replaceCurrentItem(with: nil)
         client = nil
         isBook = false
+        isShuffled = false
+        inOrder = []
+        asking = nil
         queue = []
         index = 0
         isPlaying = false
@@ -157,6 +234,8 @@ final class MusicPlayer {
         artwork = nil
         problem = nil
         kept = .now
+        asking = nil
+        hasAsked = false
         // A song that's kept on this iPhone plays from here, whether or not the NAS is there
         let item = AVPlayerItem(asset: client.asset(Offline.shared.file(for: track) ?? client.fileURL(track.id), type: track.type))
         watching = item.observe(\.status) { [weak self] item, _ in
@@ -165,13 +244,30 @@ final class MusicPlayer {
             Task { @MainActor in self?.failed(item, words) }
         }
         player.replaceCurrentItem(with: item)
-        if place > 0 { seek(to: place) }
+        if place > 0 { seek(to: place) } else { pickUp() }
         resume()
+        // A book has a cover of its own, which may be a picture beside its parts
+        let picture = isBook ? client.libraryCoverURL(track.id) : client.thumbURL(track.id, large: true)
         Task {
-            let cover = await Pictures.shared.image(client.thumbURL(track.id, large: true), from: client)
+            let cover = await Pictures.shared.image(picture, from: client)
             guard player.currentItem === item else { return }
             artwork = cover
             tellLockScreen()
+        }
+    }
+
+    /// A long recording that was left part-way goes on from there, as on the web. It starts meanwhile:
+    /// a NAS that doesn't answer only means that it begins at the beginning.
+    private func pickUp() {
+        guard !isBook, picksUp, !hasAsked, let client, let track = current, Listening.isLong(track, duration) else { return }
+        hasAsked = true
+        let this = UUID()
+        asking = this
+        Task {
+            let place = try? await Session.within(10) { try await client.listeningPlace(track.id) }
+            guard asking == this else { return }
+            asking = nil
+            if let place, place > 5 { seek(to: place) }
         }
     }
 
@@ -184,8 +280,9 @@ final class MusicPlayer {
 
     /// The song has played to its end: on to the next, or back to the start of the last, to wait there.
     private func ended() {
-        if isBook, let part = current {
-            tell { try await $0.markSeen([part.id], done: true) }
+        if let part = current, isBook || Listening.isLong(part, duration) {
+            let (book, length) = (isBook, duration)
+            tell { if book { try await $0.markSeen([part.id], done: true) } else { try await $0.keepListening(part.id, at: length, of: length) } }
             position = 0            // it's finished: there's no place in it to keep
         }
         if hasNext {
@@ -196,13 +293,13 @@ final class MusicPlayer {
         }
     }
 
-    /// How far a book has got, for the NAS to keep: it's picked up from there next time, here or in a
-    /// browser, as a film is.
+    /// How far a book or a long recording has got, for the NAS to keep: it's picked up from there next
+    /// time, here or in a browser, as a film is.
     private func keepPlace() {
-        guard isBook, let part = current, position > 1 else { return }
+        guard let part = current, position > 1, asking == nil, isBook || Listening.isLong(part, duration) else { return }
         kept = .now
-        let (at, length) = (position, duration)
-        tell { try await $0.progress(part.id, position: at, duration: length) }
+        let (book, at, length) = (isBook, position, duration)
+        tell { if book { try await $0.progress(part.id, position: at, duration: length) } else { try await $0.keepListening(part.id, at: at, of: length) } }
     }
 
     /// One thing at a time and in order, so what's said last is what the NAS keeps. Each is given ten
@@ -247,10 +344,28 @@ final class MusicPlayer {
         remote.togglePlayPauseCommand.addTarget { [weak self] _ in Self.answer(self) { $0.toggle() } }
         remote.nextTrackCommand.addTarget { [weak self] _ in Self.answer(self) { $0.next() } }
         remote.previousTrackCommand.addTarget { [weak self] _ in Self.answer(self) { $0.previous() } }
+        remote.skipForwardCommand.addTarget { [weak self] event in
+            let by = (event as? MPSkipIntervalCommandEvent)?.interval ?? Listening.ahead
+            return Self.answer(self) { $0.skip(by) }
+        }
+        remote.skipBackwardCommand.addTarget { [weak self] event in
+            let by = (event as? MPSkipIntervalCommandEvent)?.interval ?? Listening.back
+            return Self.answer(self) { $0.skip(-by) }
+        }
         remote.changePlaybackPositionCommand.addTarget { [weak self] event in
             let to = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime ?? 0
             return Self.answer(self) { $0.seek(to: to) }
         }
+    }
+
+    /// The lock screen has one button at each side of Play: a book's go a little back and a little on,
+    /// music's to the song before and the next.
+    private func tellSkips() {
+        let remote = MPRemoteCommandCenter.shared()
+        remote.skipBackwardCommand.preferredIntervals = [NSNumber(value: Listening.back)]
+        remote.skipForwardCommand.preferredIntervals = [NSNumber(value: Listening.ahead)]
+        for command in [remote.skipBackwardCommand, remote.skipForwardCommand] { command.isEnabled = isBook }
+        for command in [remote.previousTrackCommand, remote.nextTrackCommand] { command.isEnabled = !isBook }
     }
 
     /// One of the system's buttons, from whatever thread it calls on: done unless a film has the floor.
@@ -273,6 +388,7 @@ final class MusicPlayer {
         if length.isFinite, length > 0, length != duration {
             duration = length
             tellLockScreen()
+            pickUp()                // only now is it known to be a long one, if its tags don't say
         }
         if isPlaying, Date.now.timeIntervalSince(kept) > 15 { keepPlace() }
     }
@@ -282,7 +398,8 @@ final class MusicPlayer {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: t.displayName,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: rate,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
         ]
         if let a = t.trackArtist ?? t.artist { info[MPMediaItemPropertyArtist] = a }
         if let a = t.album { info[MPMediaItemPropertyAlbumTitle] = a }
@@ -336,7 +453,7 @@ struct MiniPlayer: View {
             HStack(spacing: 0) {
                 Button { showing = true } label: {
                     HStack(spacing: 12) {
-                        Cover(image: music.artwork, size: 38)
+                        Cover(image: music.artwork, size: 38, icon: music.isBook ? "headphones" : "music.note")
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.songName).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                             if let p = music.problem {
@@ -354,11 +471,18 @@ struct MiniPlayer: View {
                     Image(systemName: music.isPlaying ? "pause.fill" : "play.fill").font(.title3).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(music.isPlaying ? "Pause" : "Play")
-                Button { music.next() } label: {
-                    Image(systemName: "forward.fill").font(.body).frame(width: 38, height: 44)
+                if music.isBook {
+                    Button { music.skip(Listening.ahead) } label: {
+                        Image(systemName: "goforward.30").font(.title3).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Ahead 30 seconds")
+                } else {
+                    Button { music.next() } label: {
+                        Image(systemName: "forward.fill").font(.body).frame(width: 38, height: 44)
+                    }
+                    .disabled(!music.hasNext)
+                    .accessibilityLabel("Next song")
                 }
-                .disabled(!music.hasNext)
-                .accessibilityLabel("Next song")
             }
             .buttonStyle(GlyphButton())
             .foregroundStyle(Theme.ink)
@@ -402,6 +526,7 @@ struct Cover: View {
     var image: UIImage?
     /// The square's side. Nil takes the room it's given.
     var size: CGFloat?
+    var icon = "music.note"
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: min(16, (size ?? 360) * 0.2), style: .continuous)
@@ -411,7 +536,7 @@ struct Cover: View {
                 if let image {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
                 } else {
-                    Image(systemName: "music.note").resizable().scaledToFit().scaleEffect(0.3).foregroundStyle(Theme.muted)
+                    Image(systemName: icon).resizable().scaledToFit().scaleEffect(0.3).foregroundStyle(Theme.muted)
                 }
             }
             .frame(width: size, height: size)
@@ -454,11 +579,12 @@ struct NowPlaying: View {
             GeometryReader { box in
                 ScrollView {
                     NowPlayingLayout {
-                        Cover(image: music.artwork)
+                        Cover(image: music.artwork, icon: music.isBook ? "headphones" : "music.note")
                         VStack(spacing: 18) {
                             words
                             Scrubber()
                             Transport()
+                            if music.isBook { BookButtons() }
                         }
                     }
                     .padding(.horizontal, 28)
@@ -477,8 +603,10 @@ struct NowPlaying: View {
         Image(systemName: name)
             .font(.body.weight(.semibold))
             .foregroundStyle(Theme.ink)
-            .frame(width: 44, height: 44)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     @ViewBuilder
@@ -535,15 +663,33 @@ private struct Scrubber: View {
     }
 }
 
-/// Back, play or pause, and on. Play is the one filled thing on the sheet.
+/// Back, play or pause, and on. Play is the one filled thing on the sheet. Music has the web's Shuffle
+/// at the start of the row, and where the sound goes at its end; a book goes a little back or on beside
+/// Play, and from part to part at the ends.
 private struct Transport: View {
     var body: some View {
         let music = MusicPlayer.shared
-        HStack(spacing: 28) {
-            Button { music.previous() } label: {
-                Image(systemName: "backward.fill").font(.system(size: 24)).frame(width: 56, height: 56)
+        HStack(spacing: 0) {
+            if music.isBook {
+                step("backward.end.fill", size: 18, "Previous part") { music.previous() }
+                Spacer(minLength: 0)
+                step("gobackward.15", "Back 15 seconds") { music.skip(-Listening.back) }
+            } else {
+                Button { music.shuffle(!music.isShuffled) } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(music.isShuffled ? Theme.shared.accent : Theme.muted)
+                        .frame(width: 48, height: 48)
+                        .background(music.isShuffled ? Theme.shared.soft : .clear, in: Circle())
+                }
+                .disabled(music.queue.count < 2)
+                .accessibilityLabel("Shuffle")
+                .accessibilityAddTraits(.isToggle)
+                .accessibilityValue(music.isShuffled ? "On" : "Off")
+                Spacer(minLength: 0)
+                step("backward.fill", "Previous song") { music.previous() }
             }
-            .accessibilityLabel("Previous song")
+            Spacer(minLength: 0)
             Button { music.toggle() } label: {
                 Image(systemName: music.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 26))
@@ -552,14 +698,25 @@ private struct Transport: View {
                     .background(Theme.shared.accent, in: Circle())
             }
             .accessibilityLabel(music.isPlaying ? "Pause" : "Play")
-            Button { music.next() } label: {
-                Image(systemName: "forward.fill").font(.system(size: 24)).frame(width: 56, height: 56)
+            Spacer(minLength: 0)
+            if music.isBook {
+                step("goforward.30", "Ahead 30 seconds") { music.skip(Listening.ahead) }
+                Spacer(minLength: 0)
+                step("forward.end.fill", size: 18, "Next part") { music.next() }.disabled(!music.hasNext)
+            } else {
+                step("forward.fill", "Next song") { music.next() }.disabled(!music.hasNext)
+                Spacer(minLength: 0)
+                Watching.RoutePicker(video: false).frame(width: 48, height: 48).accessibilityLabel("Play on another speaker")
             }
-            .disabled(!music.hasNext)
-            .accessibilityLabel("Next song")
         }
+        .frame(maxWidth: 360)
         .buttonStyle(GlyphButton())
         .foregroundStyle(Theme.ink)
+    }
+
+    private func step(_ icon: String, size: CGFloat = 24, _ words: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) { Image(systemName: icon).font(.system(size: size)).frame(width: 52, height: 56) }
+            .accessibilityLabel(words)
     }
 }
 
