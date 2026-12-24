@@ -302,7 +302,7 @@ def album_file(aid: int, item_id: int, request: Request, download: bool = False)
     full = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(full):
         raise HTTPException(404)
-    risky = os.path.splitext(it["name"])[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+    risky = delivery.runs_as_page(it["name"])
     return delivery.file_reply(request, full, filename=it["name"], content_disposition_type="attachment" if (download or risky) else "inline",
                                headers={"X-Content-Type-Options": "nosniff"})
 

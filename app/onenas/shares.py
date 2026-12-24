@@ -14,7 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import accounts, activity, config, db, organize, sensitive, thumbs
+from . import accounts, activity, config, db, delivery, organize, sensitive, thumbs
 
 router = APIRouter()
 MAX_DAYS = 365
@@ -247,7 +247,7 @@ def share_file(token: str, item_id: int, request: Request, download: bool = Fals
     full = os.path.realpath(os.path.join(root, row["path"]))
     if not full.startswith(root + os.sep) or not os.path.isfile(full):
         raise HTTPException(404)
-    risky = os.path.splitext(row["name"])[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+    risky = delivery.runs_as_page(row["name"])
     return FileResponse(full, filename=row["name"], content_disposition_type="attachment" if (download or risky) else "inline",
                         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 

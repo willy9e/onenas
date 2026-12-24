@@ -14,7 +14,7 @@ import time
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, auth, config, db, organize
+from . import accounts, activity, auth, config, db, delivery, organize
 
 router = APIRouter()
 OPEN_FOR = 10 * 60
@@ -179,7 +179,7 @@ def locked_file(request: Request, path: str = Query(..., max_length=4000), downl
         rel, full = _inside(c, request, path)
     if not os.path.isfile(full):
         raise HTTPException(404, "not found")
-    risky = os.path.splitext(full)[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+    risky = delivery.runs_as_page(full)
     activity.log("download", f"Opened {rel} (locked)", request, dedupe=600)
     return FileResponse(full, filename=os.path.basename(full), media_type=mimetypes.guess_type(full)[0] or "application/octet-stream",
                         content_disposition_type="attachment" if (download or risky) else "inline",

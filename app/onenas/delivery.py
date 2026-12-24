@@ -7,12 +7,14 @@
   of its contents (/static/app.js?v=3f2a…). A request that carries ?v= may be kept by the browser
   for a year; the next update changes the hash, so the browser fetches the new file then.
 
-And how a person's own files are sent (file_reply): kept by the browser, but not shown without asking.
+And how a person's own files are sent: kept by the browser, but not shown without asking (file_reply), and
+only ever saved, never shown, when the browser would run them as a page of OneNAS (runs_as_page).
 """
 from __future__ import annotations
 
 import gzip
 import hashlib
+import mimetypes
 import os
 import re
 import threading
@@ -65,6 +67,19 @@ def page(p: Path) -> str:
     with _lock:
         _pages[key] = html
     return html
+
+
+RUN_ENDS = (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+RUN_TYPES = re.compile(r"text/(html|xsl)|(text|application)/(x-)?javascript|.*[/+]xml")
+
+
+def runs_as_page(name: str) -> bool:
+    """Would a browser show a file of this name as a page, and run the scripts in it? On OneNAS's own site they could
+    do all that whoever opens it may, so such a file is sent to be saved (Content-Disposition: attachment). It goes
+    by what the browser is told too, not only by the ending: that's worked out from the whole name (mimetypes, as
+    FileResponse does it), which makes page.html.gz a web page and drawing.svgz a picture that can hold scripts,
+    whether they're really compressed or not."""
+    return os.path.splitext(name)[1].lower() in RUN_ENDS or bool(RUN_TYPES.fullmatch(mimetypes.guess_type(name)[0] or ""))
 
 
 def file_reply(request: Request, path: str, **kw: Any) -> Response:

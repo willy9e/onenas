@@ -765,4 +765,7 @@ def comic_page(item_id: int, n: int):
         if not 0 <= n < len(pages):
             raise HTTPException(404)
         data = _read(z, pages[n])
-    return Response(data, media_type=mimetypes.guess_type(pages[n])[0] or "image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+    # Sent as what its ending says, which is what made it a page (_comic_pages). Asked of the whole name, "aa:x.svg?2.jpg"
+    # is an address to mimetypes, and a picture that can hold scripts (delivery.runs_as_page).
+    kind = mimetypes.guess_type("x" + os.path.splitext(pages[n])[1])[0] or "image/jpeg"
+    return Response(data, media_type=kind, headers={"Cache-Control": "private, max-age=3600"})

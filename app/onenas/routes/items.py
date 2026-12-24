@@ -214,7 +214,7 @@ def _nas_file(item_id):
 def open_file(item_id: int, request: Request, download: bool = False):
     full, name = _nas_file(item_id)
     # Never render HTML/SVG from the share inline: they could run scripts in OneNAS's page
-    risky = os.path.splitext(name)[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
+    risky = delivery.runs_as_page(name)
     return delivery.file_reply(request, full, filename=name,
                                content_disposition_type="attachment" if (download or risky) else "inline",
                                headers={"X-Content-Type-Options": "nosniff"})
