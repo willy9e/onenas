@@ -3,7 +3,7 @@
 import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
 import { api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
 import { pref } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 const browseLink = (p: string) => `#/browse/${p.split("/").map(encodeURIComponent).join("/")}`;
 const A: { page?: AlbumPage; shown: number; users?: { id: number; name: string }[] } = { shown: 0 };
@@ -21,7 +21,8 @@ const albumCard = (a: AlbumCard) => `<a class="albumcard" href="#/albums/${a.id}
 
 export async function viewAlbums(_p: unknown, rest?: string) {
   if (rest) return viewAlbum(Number(rest));
-  const list = await api<AlbumCard[]>("/api/albums");
+  const here = onPage("albums"), list = await api<AlbumCard[]>("/api/albums");
+  if (!here()) return;
   const mine = list.filter(a => a.mine), shared = list.filter(a => !a.mine);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Albums</h2><span class="right row"><button class="sm primary" data-act="albumNew">${icon("plus")} New album</button><button class="sm" data-act="albumNewSmart">${icon("search")} New smart album</button></span></div>
     <p class="muted small">Pick photos and files for an album from Photos, Search or Browse (Select, then Add to album), or make a smart album: a search that keeps itself up to date ("receipts this year", "Anna at the beach"). Share an album with the other accounts on this NAS.</p>
@@ -41,8 +42,9 @@ function tileFor(a: AlbumPage["album"], it: Item) {
 }
 
 async function viewAlbum(id: number, more = false) {
-  const off = more ? A.shown : 0;
+  const here = onPage("albums"), off = more ? A.shown : 0;
   const d = await api<AlbumPage>(`/api/albums/${id}?offset=${off}&limit=200`);
+  if (!here()) return;
   if (!more) { A.page = d; A.shown = 0; } else if (A.page) A.page.items.push(...d.items);
   A.shown += d.items.length;
   const a = d.album, p = A.page ?? d;
@@ -129,7 +131,9 @@ export async function saveSmart(params: Record<string, string>) {
 }
 
 export async function viewShared() {
-  const d = await api<SharedPage>("/api/shared"); A.users = d.users;
+  const here = onPage("shared"), d = await api<SharedPage>("/api/shared");
+  if (!here()) return;
+  A.users = d.users;
   const byPath = new Map<string, string[]>();
   for (const m of d.mine) byPath.set(m.path, [...(byPath.get(m.path) ?? []), m.user_name ?? ""]);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Shared</h2></div>

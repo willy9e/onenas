@@ -3,13 +3,15 @@
 // anything already on the NAS skipped.
 import type { Actions, ImportState } from "./types";
 import { $$, api, esc, fmtBytes, guard, icon, toast } from "./dom";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 export async function viewImport() {
+  const here = onPage("import");
   clearTimeout(timer);
   const d = S.imp = await api<ImportState>("/api/import");
+  if (!here()) return;
   const st = d.status, running = st?.state === "running";
   const pct = st && st.total ? Math.min(100, st.done / st.total * 100) : 0;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Import from Google or iCloud</h2></div>

@@ -1,10 +1,12 @@
 // Add-ons (in the menu, and a setup step): features only some people need, added or removed here.
 import type { Actions, Addons } from "./types";
 import { api, esc, guard, icon, toast } from "./dom";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 export async function viewAddons() {
+  const here = onPage("addons");
   await loadAddonsList();
+  if (!here()) return;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Add-ons</h2></div><div id="xbox" style="max-width:820px">${addonsHTML()}</div>`;
 }
 

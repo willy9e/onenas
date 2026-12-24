@@ -3,7 +3,7 @@
 // What was kept is cleared when nobody is signed in any more (signed-out.ts).
 import type { Actions, Item } from "./types";
 import { esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 const FILES = "onenas-offline";
 const LIST = "/offline/list.json";
@@ -55,9 +55,10 @@ async function forget(id: number) {
 }
 
 export async function viewOffline() {
-  const k = await list(), online = navigator.onLine;
+  const here = onPage("offline"), k = await list(), online = navigator.onLine;
   let used = "";
   try { const e = await navigator.storage?.estimate(); if (e?.usage) used = ` · ${fmtBytes(e.usage)} used on this device`; } catch { /* not told */ }
+  if (!here()) return;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Offline</h2><span class="muted small">${online ? "Connected" : "No connection right now"}${used}</span></div>
     ${!offlineReady() ? `<div class="card" style="padding:14px">This browser can only keep files when OneNAS is opened over HTTPS (the Remote access add-on sets that up), or added to the home screen from there.</div>` : ""}
     <p class="muted small">Files kept here open without a connection, on this device only (each phone or computer keeps its own). Choose Keep offline in a file's details, or select several. The emergency binder (if you use it) is kept too, as it was the last time you opened it.</p>

@@ -3,7 +3,7 @@
 import type { Actions, Automation, Reminder } from "./types";
 import { $, $maybe, api, debounce, errText, esc, field, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { ensureFolderList } from "./search";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 let list: Automation[] = [];
 const WHERE: Record<string, string> = { any: "name, folder or text", name: "name", path: "folder path", text: "text" };
@@ -17,7 +17,9 @@ function sentence(a: Pick<Automation, "match" | "actions">) {
 }
 
 export async function viewAutomations() {
-  list = await api<Automation[]>("/api/automations");
+  const here = onPage("automations"), now = await api<Automation[]>("/api/automations");
+  if (!here()) return;
+  list = now;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Automations</h2><span class="right"><button class="primary" data-act="auNew">New automation</button></span></div>
     <p class="muted small">When a file arrives, OneNAS does these by itself, once its text has been read. Unlike filing rules, they don't wait for the AI. Moves are in History, where you can undo them.</p>
     ${list.map((a, i) => `<div class="card"><div class="row wrap"><button class="toggle ${a.enabled ? "on" : ""}" data-act="auToggle" data-i="${i}" aria-label="${a.enabled ? "Turn off" : "Turn on"}"></button><b class="grow auname">${esc(a.name)}</b>

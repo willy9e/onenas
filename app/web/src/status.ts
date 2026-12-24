@@ -6,11 +6,12 @@ import type { Actions, Backups, DriveHealth, Intake, Move, Stats } from "./types
 import { KIND_LABEL, api, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { parseHash, renderNav, renderSideFoot } from "./router";
 import { viewSettingsGroup } from "./settings";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { hiddenPart, pref } from "./prefs";
 
 export async function viewHistory() {
-  const rows = await api<Move[]>(`/api/moves?days=${pref("history.days")}`);
+  const here = onPage("history"), rows = await api<Move[]>(`/api/moves?days=${pref("history.days")}`);
+  if (!here()) return;
   // a bulk rename shows as one row that can be undone at once
   const seen = new Set<string>(), list: (Move & { group?: Move[]; open?: number })[] = [];
   for (const m of rows) {
@@ -31,11 +32,12 @@ export async function viewHistory() {
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
 export async function viewStatus() {
   clearTimeout(statusTimer);
-  const every = pref("status.refresh");
+  const here = onPage("status"), every = pref("status.refresh");
   if (every) statusTimer = setTimeout(() => { if (parseHash().route === "status" && !document.hidden) guard(viewStatus); }, Math.max(15, every) * 1000);
   const [s, ib, bk, hl, ig] = await Promise.all([api<Stats>("/api/stats"), api<Intake>("/api/intake").catch(() => null), api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null),
     api<Integrity>("/api/integrity").catch(() => null)]);
   const stor = await api<Storage>("/api/storage").catch(() => null);
+  if (!here()) return;
   const by = Object.fromEntries(s.status.map(x => [x.status, x.n]));
   const total = s.status.reduce((t: number, x) => t + x.n, 0), bytes = Number(s.totals.bytes);
   const maxK = Math.max(1, ...s.kinds.map(k => Number(k.bytes)));

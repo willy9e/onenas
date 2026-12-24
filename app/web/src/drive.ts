@@ -2,7 +2,7 @@
 // and every reading it reports (Status → click a drive)
 import type { Actions, DriveDay, DriveDetail } from "./types";
 import { api, esc, fmtBytes, fmtDate, fmtDateTime, guard, toast } from "./dom";
-import { view } from "./state";
+import { onPage, view } from "./state";
 
 const ST: Record<string, [string, string]> = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
 let cur: DriveDetail | null = null;
@@ -29,7 +29,10 @@ function trend(rows: DriveDay[], k: "reallocated" | "pending" | "uncorrectable")
 }
 
 export async function viewDrive(_p: unknown, key?: string) {
-  const d = cur = await api<DriveDetail>(`/api/drives/${encodeURIComponent(key ?? "")}`), r = d.readings, h = d.history;
+  const here = onPage("drives");
+  const d = await api<DriveDetail>(`/api/drives/${encodeURIComponent(key ?? "")}`), r = d.readings, h = d.history;
+  if (!here()) return;
+  cur = d;
   const field = { "Reallocated sectors": "reallocated", "Sectors waiting to be reallocated": "pending", "Unreadable sectors": "uncorrectable", "Uncorrectable errors": "uncorrectable" } as const;
   const nums: [string, string][] = [
     ["Temperature", r.temp != null ? `${r.temp}°C${d.temp_min != null && d.temp_max != null ? ` <span class="muted small">(${d.temp_min}–${d.temp_max}°C over its life)</span>` : ""}` : "–"],

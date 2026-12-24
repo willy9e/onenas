@@ -7,14 +7,16 @@ import { go, meRole, parseHash, render } from "./router";
 import { pref, setPrefs } from "./prefs";
 import type { PrefValues } from "./prefs-types";
 import { askPassword, canShare } from "./security";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 export async function viewBrowse(params: Params, rest?: string) {
   const path = rest || "";
   const sort = params.sort || pref("browse.sort");
   S.layout = pref("browse.layout");
   if (path && (S.locked || []).some(f => path === f || path.startsWith(f + "/"))) return viewLocked(path);
+  const here = onPage("browse");
   const d = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(path)}&sort=${sort}${pref("browse.hidden") ? "&hidden=1" : ""}`);
+  if (!here()) return;
   S.results = d.files; S.browsePath = path;
   const sizes = pref("browse.sizes"), drives = new Set(!path && pref("browse.drives") === "group" ? S.cfg.drives ?? [] : []);
   const folderHTML = (f: BrowseResult["folders"][number]) => {
@@ -89,9 +91,11 @@ export async function pickFolder(title: string, start = ""): Promise<string | nu
 }
 
 export async function viewLocked(path: string) {
+  const here = onPage("browse");
   let d: LockedList;
   try { d = await api<LockedList>(`/api/locked/list?path=${encodeURIComponent(path)}`); }
   catch (e) {
+    if (!here()) return;
     view().innerHTML = `<div class="lockgate">${icon("lock")}<h2>${esc(path.split("/").pop())} is locked</h2>
       <p class="muted">Enter your password to open locked folders in this browser for 10 minutes. What's inside isn't indexed, searched or shared.</p>
       <form id="lkf" class="row" style="justify-content:center"><input type="password" id="lkpw" autocomplete="current-password" placeholder="Password" style="max-width:260px"><button class="primary">Open</button></form></div>`;
@@ -99,6 +103,7 @@ export async function viewLocked(path: string) {
     $("#lkf").onsubmit = ev => { ev.preventDefault(); guard(async () => { await api("/api/locked/open", { method: "POST", body: { password: $<HTMLInputElement>("#lkpw").value } }); viewLocked(path); }); };
     return;
   }
+  if (!here()) return;
   const parts = path.split("/");
   const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) => `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
   const url = (f: LockedFile) => `/api/locked/file?path=${encodeURIComponent(f.path)}`;

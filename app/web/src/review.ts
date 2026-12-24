@@ -5,7 +5,7 @@ import { thumbHTML } from "./items";
 import { renderNav } from "./router";
 import { ensureFolderList } from "./search";
 import { pref } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 export const RV_BY: Record<string, string> = { to: "Where they'd go", from: "Where they are now", category: "Category" };
 
@@ -17,9 +17,10 @@ export const rvTabs = (tab: string, n: number | null) => `<div class="tabs rvtab
 export const RV_STATUS: Record<string, string> = { approved: "Approved", rejected: "Rejected", failed: "Failed" };
 
 export async function viewReviewHistory() {
-  const h = S.rvh ??= { status: "", q: "", rows: [], offset: 0 };
+  const here = onPage("review"), h = S.rvh ??= { status: "", q: "", rows: [], offset: 0 };
   const sel = !h.offset || !h.sel ? (h.sel = new Set<number>()) : h.sel;
   const d = await api<{ rows: HistoryRow[]; counts: Record<string, number>; total: number }>(`/api/suggestions/history?status=${h.status}&q=${encodeURIComponent(h.q || "")}&limit=100&offset=${h.offset}`);
+  if (!here()) return;
   h.rows = h.offset ? h.rows.concat(d.rows) : d.rows;
   h.total = d.total;
   const c = d.counts, all = Object.values(c).reduce((t, n) => t + n, 0);
@@ -116,10 +117,11 @@ const rvAllOf = (n: number) => `${n > 1 && n <= RV_MOST ? "all " : ""}${rvSome(n
 export async function viewReview() {
   if (!rvStarted) { rvStarted = true; S.rv = { ...S.rv, by: pref("review.group") }; }
     if (S.rv.tab === "history") return viewReviewHistory();
-  const q = rvQS(), asked = { by: S.rv.by, ...rvFilt() };
+  const here = onPage("review"), q = rvQS(), asked = { by: S.rv.by, ...rvFilt() };
   const [g, rows, views] = await Promise.all([api<SuggestionGroups>(`/api/suggestions/groups?${q}`),
     api<QueueRow[]>(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?${rvQS(false)}&limit=${pref("review.batch")}`),
     S.rvViews ? Promise.resolve(S.rvViews) : api<ReviewView[]>("/api/review/views")]);
+  if (!here()) return;
   S.rvViews = views;
   S.pending = g.total; renderNav("review");
   rvDrawn = { ...asked, upto: g.newest };
@@ -172,7 +174,8 @@ function keepIndex(g: DupeGroup) {
 const KEEP_LABEL: Record<string, string> = { organized: "the copy in a tidy folder", oldest: "the oldest copy", newest: "the newest copy", largest: "the oldest copy" };
 
 export async function viewDupes() {
-  const d0 = await api<Duplicates>("/api/duplicates?limit=100");
+  const here = onPage("dupes"), d0 = await api<Duplicates>("/api/duplicates?limit=100");
+  if (!here()) return;
   const ex = pref("dupes.exclude").map(f => f.replace(/^\/+|\/+$/g, "") + "/");
   const groups = d0.groups.map(g => ({ ...g, files: g.files.filter(f => !ex.some(e => f.path.startsWith(e))) })).filter(g => g.files.length > 1).map(g => ({ ...g, copies: g.files.length }));
   const d = { ...d0, groups };
@@ -230,7 +233,8 @@ export async function resolveGroup(hash: string, keep = Number($<HTMLInputElemen
 }
 
 export async function viewRules() {
-  const rows = await api<Rule[]>("/api/rules");
+  const here = onPage("rules"), rows = await api<Rule[]>("/api/rules");
+  if (!here()) return;
   const desc = (r: Rule) => {
     const what = r.match_type === "ext" ? `extension is ${esc(r.pattern)}` : `${({ any: "name, path or text", name: "name", path: "path", text: "text" } as Record<string, string>)[r.field] ?? r.field} ${r.match_type === "regex" ? "matches" : "contains"} <b>${esc(r.pattern)}</b>`;
     const then = [r.set_category && `category <b>${esc(r.set_category)}</b>`, r.add_tags.length && `tags ${r.add_tags.map(t => "#" + esc(t)).join(" ")}`, r.target_folder && `file into <b>${esc(r.target_folder)}</b>`].filter(Boolean).join(", ");

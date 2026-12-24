@@ -3,7 +3,7 @@ import type { Actions, Item, Params } from "./types";
 import { $, api, esc, fmtDate, guard, icon, toast } from "./dom";
 import { DUE_LEADS, pref, setPrefs } from "./prefs";
 import { dueChip, money, thumbHTML } from "./items";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 /** A Coming up entry, or a dated document (add-ons list theirs the same way) */
 export type DueRow = Pick<Item, "title" | "name" | "correspondent" | "amount" | "expires" | "kind" | "ext"> & {
@@ -50,7 +50,9 @@ export function calendarHTML(events: Due[]) {
 export async function viewDeadlines(params: Params) {
   const days = Number(params.days || pref("due.days"));
   const hide = new Set(pref("due.hidden_sources")), keep = (r: Due) => !hide.has(r.source);
+  const here = onPage("deadlines");
   const [rows0, cal0] = await Promise.all([api<Due[]>("/api/deadlines?days=" + days), api<Due[]>("/api/deadlines?days=730&past=365")]);
+  if (!here()) return;
   const rows = rows0.filter(keep), cal = cal0.filter(keep), calFirst = (params.view || pref("due.view")) === "calendar";
   [...rows, ...cal].forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
   S.calEvents = cal;

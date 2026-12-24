@@ -2,7 +2,7 @@
 // running and healthy, its CPU and memory, whether a newer image is out, a restart button and its log.
 import type { Actions, App, AppLog, Apps } from "./types";
 import { $, api, esc, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { pref } from "./prefs";
 
 const ago = (s: number | null) => s == null ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`;
@@ -37,7 +37,8 @@ function row(a: App) {
 }
 
 export async function viewApps() {
-  const d = S.apps = await api<Apps>("/api/apps");
+  const here = onPage("apps"), d = S.apps = await api<Apps>("/api/apps");
+  if (!here()) return;
   const pins = pref("apps.pins").map(x => x.toLowerCase());
   const pinned = (a: App) => pins.includes(a.name.toLowerCase()) || pins.includes((a.service || "").toLowerCase());
   const list = d.apps.filter(a => !(pref("apps.hide_stopped") && a.state !== "running" && !d.problems.includes(a.name)) && !(pref("apps.hide_onenas") && a.built_here && /onenas/i.test(a.project + a.name)));

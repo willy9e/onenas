@@ -8,7 +8,7 @@ import { followOffsite } from "./offfiles";
 import { SET_SUB, STEP_LABEL, V, WZ, viewSettings, wzCollect } from "./settings";
 import { wireDrag } from "./menu-settings";
 import { signedOut } from "./signed-out";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { saveDrivesIfChanged } from "./storage";
 
 export const ACT_KINDS: [kinds: string, label: string][] = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
@@ -68,8 +68,9 @@ export function showCodes(codes: string[]) {
 }
 
 export async function viewMe() {
-  const me = await api<Me>("/api/me");
+  const here = onPage("me"), me = await api<Me>("/api/me");
   S.pk = await api<PasskeyState>("/api/passkeys").catch(() => undefined);
+  if (!here()) return;
   const what = me.owner ? "the owner" : me.folders.length ? `${(ROLE_LABEL[me.role] ?? me.role).toLowerCase()}, in ${me.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : (ROLE_LABEL[me.role] ?? me.role).toLowerCase();
   // Settings is the owner's. Anyone else finds their own menu and the options for every page here, as Settings has them.
   S.prefTarget = null;

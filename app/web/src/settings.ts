@@ -9,7 +9,7 @@ import { alertsHTML, cloudHTML, connectHTML, failed } from "./connections";
 import { $, $$, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { addonsHTML, loadAddonsList } from "./addons-page";
 import { loadMove, moveHTML } from "./movein";
 import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
@@ -69,13 +69,16 @@ export const isSet = (k: SettingKey): boolean => { const v: unknown = need(S.st,
 
 export async function viewSettings(params: Params, rest?: string) {
   if (parseHash().route === "settings") return viewSettingsGroup(rest, params);
+  const here = onPage("setup");
   S.st = await api<SettingsState>("/api/settings");
+  if (!here()) return;
   const wizard = parseHash().route === "setup";
   S.step = rest || "welcome";
   if (S.step === "updates") S.upd = await api<UpdateState>("/api/updates");
   if (S.step === "addons") await loadAddonsList();
   if (S.step === "drives") await loadStorage();
   if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api<ConnectionsState>("/api/connections");
+  if (!here()) return;
   const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
   const i = Math.max(0, steps.findIndex(s => s[0] === S.step));
   const base = wizard ? "setup" : "settings";
@@ -111,6 +114,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (rest === "addons") { location.hash = "#/addons"; return; }      // moved to its own page
   const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
   S.step = gk; S.wizard = false;
+  const here = onPage("settings");
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
   if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
   if (parts.includes("drives")) loads.push(loadStorage());
@@ -135,6 +139,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("safety")) loads.push(api<VersionsSummary>("/api/versions").then(v => { S.verSum = v; }).catch(() => { S.verSum = null; }));
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
+  if (!here()) return;
   const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people", "menu", "pages"].includes(gk);
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>

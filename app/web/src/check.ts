@@ -3,14 +3,16 @@
 import type { Actions, CheckRow, SelfCheck } from "./types";
 import { $$, $maybe, api, copyText, errText, esc, fmtDateTime, guard, icon, toast } from "./dom";
 import { parseHash } from "./router";
-import { view } from "./state";
+import { onPage, view } from "./state";
 
 const SAY: Record<string, [label: string, mark: string]> = { ok: ["Works", "✓"], warn: ["Look at this", "!"], fail: ["Doesn't work", "×"], off: ["Not set up", "–"] };
 const DO: Record<string, string> = { dbCompact: "Compact" };           // a check whose fix is a button here, not a page to open
 let d: SelfCheck | null = null, running = "", stop = false;
 
 export async function viewCheck() {
+  const here = onPage("check");
   d = await api<SelfCheck>("/api/selfcheck");
+  if (!here()) return;
   draw();
 }
 

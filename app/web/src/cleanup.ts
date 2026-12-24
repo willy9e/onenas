@@ -2,13 +2,15 @@
 import type { Actions, CleanupPlan } from "./types";
 import { $, $$, api, esc, fmtBytes, fmtDate, guard, toast } from "./dom";
 import { comparing } from "./review";
-import { view } from "./state";
+import { onPage, view } from "./state";
 
 let plan: CleanupPlan | null = null;
 const picked = new Set<number>();
 
 export async function viewCleanup() {
-  plan = await api<CleanupPlan>("/api/cleanup"); picked.clear();
+  const here = onPage("cleanup"), now = await api<CleanupPlan>("/api/cleanup");
+  if (!here()) return;
+  plan = now; picked.clear();
   draw();
 }
 

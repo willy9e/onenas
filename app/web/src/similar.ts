@@ -1,7 +1,7 @@
 import type { Actions, SimilarGroup } from "./types";
 import { api, esc, fmtBytes, guard, need, toast } from "./dom";
 import { pref } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 // A sensitive photo is blurred for an account that blurs them, as in Photos: the first tap shows it, the next picks it
 const shot = (p: SimilarGroup["photos"][number]) => {
@@ -10,7 +10,9 @@ const shot = (p: SimilarGroup["photos"][number]) => {
 };
 
 export async function viewSimilar() {
-  const d = await api<{ groups: SimilarGroup[]; total: number; still_checking: number }>("/api/similar?limit=60"); S.sim = d.groups;
+  const here = onPage("similar"), d = await api<{ groups: SimilarGroup[]; total: number; still_checking: number }>("/api/similar?limit=60");
+  if (!here()) return;
+  S.sim = d.groups;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Similar photos</h2><span class="muted small">${d.total} group${d.total === 1 ? "" : "s"}${d.still_checking ? ` · still looking at ${d.still_checking.toLocaleString()} photos` : ""}</span></div>
     <p class="muted small">Bursts and near-copies (not just identical files). The sharpest is marked; keeping it moves the others to the Trash, where you can put them back. Nothing happens unless you choose.${S.cfg.immich ? " Immich drops moved photos on its next scan." : ""}</p>
     ${d.groups.length ? d.groups.map((g, gi) => `<div class="card simg" style="padding:12px;margin-bottom:12px"><div class="row"><b class="small">${g.photos.length} photos</b><span class="muted small">· frees ${fmtBytes(g.bytes_saved)}</span>

@@ -2,7 +2,7 @@ import type { Actions, Analytics, FoundBackup, SqlNum } from "./types";
 import { $, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, toast } from "./dom";
 import { parseHash, renderNav } from "./router";
 import { hiddenPart } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 // Charts follow one rule set: single-hue ranked bars, a segmented bar for "what's using the space"
 // (fixed color per group), values in text ink beside the marks, hover tooltips, and a table view.
@@ -73,9 +73,12 @@ export const BACKUP_ICON: Record<string, string> = { "Time Machine": "🕘", "Wi
 const INSTALLERS = ".dmg,.pkg,.exe,.msi,.iso,.appimage,.deb,.rpm";
 
 export async function viewAnalytics() {
+  const here = onPage("analytics");
+  if (!here()) return;
   renderNav("analytics");
   view().innerHTML = `<div class="empty">Crunching numbers…</div>`;
   const a = await api<Analytics>("/api/analytics");
+  if (!here()) return;
   const ix = a.index, v = a.volume, t = ix.totals;
   const disk = v && v.disk;
   const hero = disk ? (() => { const used = pct(disk.used, disk.total);

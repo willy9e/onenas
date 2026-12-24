@@ -4,7 +4,7 @@ import { pref } from "./prefs";
 import { itemsHTML, layoutButtons, thumbHTML } from "./items";
 import { nasTile, photoTile } from "./photos";
 import { go, setParams } from "./router";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 export const FILTER_KEYS = ["kind", "doc_type", "correspondent", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max"];
 
@@ -132,8 +132,10 @@ export function renderActiveFilters() {
 }
 
 export async function loadResults(reset: boolean) {
+  const here = onPage("search");
   const p = { ...withDefaults(S.params), limit: pref("search.limit"), offset: reset ? 0 : S.results.length };
   const data = await api<SearchResult>("/api/search?" + qs(p));
+  if (!here()) return;
   S.results = reset ? data.results : S.results.concat(data.results);
   S.total = data.total;
   $("#total").textContent = `${S.total.toLocaleString()} ${S.total === 1 ? "file" : "files"}`;
@@ -144,10 +146,12 @@ export async function loadResults(reset: boolean) {
 }
 
 export async function loadFacets() {
+  const here = onPage("search");
   // Counted for the search as it's run: with this account's defaults, and within one person's photos
   const p = Object.fromEntries(Object.entries(withDefaults(S.params)).filter(([k]) => ["q", "exact", "not_kind", "not_category", "person", "sensitive"].includes(k) || FILTER_KEYS.includes(k)));
   // No lists when the search is refused, but the boxes are there, with what was typed in them to put right
   const f = await api<Facets>("/api/facets?" + qs(p)).catch((): Facets => ({ kind: [], category: [], doc_type: [], correspondent: [], tag: [], year: [] }));
+  if (!here()) return;
   const P = S.params, has = (k: string, v: string) => csvValues(P[k]).includes(v);
   const list = (key: string, rows: FacetRow[], label: string) => rows.length ? `<div class="facet"><h5>${label}</h5>${rows.map(r =>
     `<div class="fv ${has(key, String(r.v)) ? "on" : ""}" data-act="facet" data-k="${key}" data-v="${esc(r.v)}">${esc(key === "kind" ? (KIND_LABEL[r.v] || r.v) : key === "category" && r.v === "__none__" ? "Uncategorized" : r.v)}<span class="n">${r.n.toLocaleString()}</span></div>`).join("")}</div>` : "";
@@ -167,7 +171,8 @@ export async function loadFacets() {
 }
 
 export async function loadPhotoStrip(q: string) {
-  const r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q)).catch(() => null);
+  const here = onPage("search"), r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q)).catch(() => null);
+  if (!here()) return;
   if (!r || !r.results || !r.results.length) return;
   $("#photostrip").innerHTML = `<h3>Photos in Immich</h3><div class="pgrid" style="margin-bottom:14px">${r.results.slice(0, 12).map(photoTile).join("")}</div><h3>Files</h3>`;
   S.photoList = r.results;
@@ -175,7 +180,8 @@ export async function loadPhotoStrip(q: string) {
 
 /** Photos on the NAS that look like the words (pictures.py), above the files */
 export async function loadPictureStrip(q: string) {
-  const r = await api<PictureHits>(`/api/pictures/search?limit=12&q=${encodeURIComponent(q)}`).catch(() => null), box = $("#picstrip");
+  const here = onPage("search"), r = await api<PictureHits>(`/api/pictures/search?limit=12&q=${encodeURIComponent(q)}`).catch(() => null), box = $("#picstrip");
+  if (!here()) return;
   if (!r?.items.length || !box) return;
   box.innerHTML = `<a class="hhead" href="#/photos?q=${encodeURIComponent(q)}"><h3>Photos that look like this</h3>${icon("arrow")}</a><div class="pgrid" style="margin-bottom:14px">${r.items.map(nasTile).join("")}</div>`;
 }

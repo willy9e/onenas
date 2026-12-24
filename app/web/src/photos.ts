@@ -1,11 +1,11 @@
 import type { Actions, MapFile, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch, PictureHits, PictureState } from "./types";
 import { $, $maybe, api, errText, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, ls } from "./dom";
 import { go, meRole, render, renderNav } from "./router";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { pref } from "./prefs";
 
 export async function viewPhotos(params: Params) {
-  const kind = params.kind || "";             // "photos" | "videos" | "" (both)
+  const here = onPage("photos", "videos"), kind = params.kind || "";             // "photos" | "videos" | "" (both)
   const together = S.cfg.media_tabs === "together";
   const what = kind === "videos" ? "videos" : kind === "photos" ? "photos" : "photos and videos";
   const base = kind === "videos" && !together ? "videos" : "photos";
@@ -26,6 +26,7 @@ export async function viewPhotos(params: Params) {
   if (nas) {
     if (!q) return nasTimeline(kind, what);
     const r = await api<PictureHits>(`/api/pictures/search?limit=200&kind=${kind}&q=${encodeURIComponent(q)}`);
+    if (!here()) return;
     $("#pbody").innerHTML = r.items.length ? `<div class="pgrid">${r.items.map(nasTile).join("")}</div>` : `<div class="empty">No ${what} look like that. Try simpler words, like the main thing in the picture.</div>`;
     return;
   }
@@ -33,6 +34,7 @@ export async function viewPhotos(params: Params) {
   const k = kind ? "&kind=" + kind : "";
   if (q) {
     const r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q) + k);
+    if (!here()) return;
     const seenQ = new Set<string>();
     S.photoList = (r.results || []).filter(a => { const key = a.checksum || a.id; if (seenQ.has(key) || !showIt(a)) return false; seenQ.add(key); return true; });
     $("#pbody").innerHTML = S.photoList.length ? `<div class="pgrid">${S.photoList.map(photoTile).join("")}</div>` : `<div class="empty">${esc(r.error || `No ${what} matched.`)}</div>`;
@@ -43,6 +45,7 @@ export async function viewPhotos(params: Params) {
   const load = async () => {
     if (loading || done) return; loading = true;
     const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`).catch((e): PhotoPage => ({ enabled: true, items: [], next: null, error: errText(e) }));
+    if (!here()) return;
     if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
     for (const a of r.items) {
       // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once
@@ -63,6 +66,7 @@ export async function viewPhotos(params: Params) {
     loading = false;
   };
   await load();
+  if (!here()) return;
   const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && load(), { rootMargin: "800px" });
   io.observe($("#psent"));
   S.cleanup = () => io.disconnect();
@@ -149,6 +153,7 @@ export function loadMapLib() {
 }
 
 export async function viewMap(params: Params) {
+  const here = onPage("map");
   renderNav("map");
   const show = params.show || pref("map.show");
   view().innerHTML = `<div class="toolbar wrap"><h2 style="margin:0">Map</h2>
@@ -157,8 +162,8 @@ export async function viewMap(params: Params) {
     <div id="map" class="mapbox"><div class="empty">Loading map…</div></div>`;
   let pts: MapPoints;
   try { [, pts] = await Promise.all([loadMapLib(), api<MapPoints>("/api/map/points")]); }
-  catch (e) { $("#map").innerHTML = `<div class="empty">${esc(errText(e))}</div>`; return; }
-  if (!$("#map")) return;
+  catch (e) { if (here()) $("#map").innerHTML = `<div class="empty">${esc(errText(e))}</div>`; return; }
+  if (!here()) return;
   $("#map").innerHTML = "";
   const map = L.map("map", { worldCopyJump: true, zoomControl: !isPhone() });
   const layer = pref("map.layer");

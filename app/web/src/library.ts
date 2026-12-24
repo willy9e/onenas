@@ -7,7 +7,7 @@ import { openPlayer } from "./player";
 import { openReader, readable } from "./reader";
 import { pref } from "./prefs";
 import { meRole, parseHash, render } from "./router";
-import { view } from "./state";
+import { onPage, view } from "./state";
 
 type Tab = "movies" | "shows" | "books" | "audiobooks";
 const TABS: [Tab, string, string][] = [["movies", "Movies", "film"], ["shows", "TV shows", "tv"], ["books", "Books", "book"], ["audiobooks", "Audiobooks", "headphones"]];
@@ -43,9 +43,11 @@ export async function viewLibrary(params: Params, rest?: string) {
   const [t0, id] = (rest || "").split("/"), t = t0 || (pref("library.tab") === "home" ? "all" : pref("library.tab"));
   const tab = TABS.find(x => x[0] === t)?.[0];
   if (tab && Number(id)) return viewOne(tab, Number(id));
+  const here = onPage("library");
   const head = (right = "") => `<div class="toolbar"><h2 style="margin:0">Library</h2><span class="right row">${right}</span></div>`;
   if (!tab) {
     const d = await api<Library>("/api/library");
+    if (!here()) return;
     going = d.going;
     const any = Object.values(d.counts).some(Boolean);
     view().innerHTML = `${head()}${any ? tabsHTML("all", d.counts) : ""}${goingHTML(d.going)}
@@ -57,6 +59,7 @@ export async function viewLibrary(params: Params, rest?: string) {
   }
   const q = params.q || "", sort = params.sort || pref("library.sort"), genre = params.genre || "";
   const d = await api<LibList>(`/api/library/${tab}/list?q=${encodeURIComponent(q)}&sort=${sort}&genre=${encodeURIComponent(genre)}`);
+  if (!here()) return;
   const sorts: [string, string][] = [["title", "Title"], ["added", "Newest here"], ["year", "Year"], ...(tab === "books" || tab === "audiobooks" ? [["author", "Author"] as [string, string]] : [["rating", "Rating"] as [string, string]])];
   view().innerHTML = `${head(`<input type="search" id="libq" placeholder="Search ${TABS.find(x => x[0] === tab)?.[1].toLowerCase()}…" value="${esc(q)}" aria-label="Search" style="max-width:220px">
       ${d.genres.length ? `<select id="libg" aria-label="Genre"><option value="">Every genre</option>${d.genres.map(g => `<option ${g === genre ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>` : ""}
@@ -79,8 +82,9 @@ const emptyHTML = (tab?: Tab) => {
 
 // ---------------------------------------------------------------- one movie, show or book
 async function viewOne(tab: Tab, id: number) {
-  const d = one = await api<LibOne>(`/api/library/${tab}/one?id=${id}`);
-  if (parseHash().route !== "library") return;
+  const here = onPage("library"), d = await api<LibOne>(`/api/library/${tab}/one?id=${id}`);
+  if (!here()) return;
+  one = d;
   const nxt = d.files.find(f => f.id === d.next) ?? d.files[0], started = nxt && nxt.position > 0;
   const facts = [d.year, tab === "shows" ? `${d.n} episode${d.n === 1 ? "" : "s"}` : tab === "audiobooks" && d.n > 1 ? `${d.n} parts` : "", d.duration && tab !== "shows" ? hms(d.duration) : "",
     d.rating ? `★ ${d.rating.toFixed(1)}` : "", d.genres.join(", "), tab === "movies" ? nxt?.resolution : ""].filter(Boolean).join(" · ");

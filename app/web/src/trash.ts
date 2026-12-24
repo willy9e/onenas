@@ -2,12 +2,14 @@ import type { Actions, PutBack, TrashEntry, TrashList } from "./types";
 import { $$, api, esc, fmtBytes, fmtDate, guard, icon, need, toast } from "./dom";
 import { meRole } from "./router";
 import { pref } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 let total = 0;   // how many things are in the Trash: the page lists the newest 5,000 only
 
 export async function viewTrash() {
-  const d = await api<TrashList>("/api/trash"); S.trash = d.items; S.trashSel = new Set(); total = d.total;
+  const here = onPage("trash"), d = await api<TrashList>("/api/trash");
+  if (!here()) return;
+  S.trash = d.items; S.trashSel = new Set(); total = d.total;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Trash</h2><span class="muted small">${d.total.toLocaleString()} item${d.total === 1 ? "" : "s"} · ${fmtBytes(d.bytes)}</span>
       <span class="right row">${d.items.length ? `<button class="sm" data-act="trRestoreSel" disabled>Put back</button>${meRole() === "owner" ? `<button class="sm" data-act="trDelSel" disabled>Delete for good</button><button class="sm" data-act="trEmpty">Empty Trash</button>` : ""}` : ""}</span></div>
     <p class="muted small">Things you deleted, duplicates set aside, and originals OneNAS replaced. ${d.days ? `Each is deleted for good ${d.days} days after it came in (change it in Settings → Rules).` : "Nothing is deleted automatically (Settings → Rules)."}</p>

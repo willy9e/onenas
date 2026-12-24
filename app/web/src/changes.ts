@@ -2,7 +2,7 @@
 import type { Actions, Changes, Params } from "./types";
 import { api, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { go, meRole, render } from "./router";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 const KINDS: [string, string][] = [["", "Everything"], ["added", "Added"], ["changed", "Changed"], ["deleted", "Gone"], ["moved", "Moved"]];
 const WORD: Record<string, string> = { added: "added", changed: "changed", deleted: "gone", moved: "moved" };
@@ -14,7 +14,9 @@ export const holdHTML = (h: Changes["hold"]) => !h ? "" : `<div class="card note
 
 export async function viewChanges(params: Params) {
   const days = Number(params.days) || 7, kind = params.kind || "", folder = params.folder || "";
+  const here = onPage("changes");
   const d = await api<Changes>(`/api/changes?days=${days}&kind=${kind}&folder=${encodeURIComponent(folder)}`);
+  if (!here()) return;
   const n = (x: { added: number; changed: number; deleted: number; moved: number }) => (["added", "changed", "deleted", "moved"] as const).filter(k => x[k]).map(k => `<span class="chip ${k === "deleted" ? "due" : ""}">${x[k].toLocaleString()} ${WORD[k]}</span>`).join("");
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">What changed</h2>
       <select data-act="chDays" aria-label="Period">${[1, 7, 30, 90].map(v => `<option value="${v}" ${v === days ? "selected" : ""}>${v === 1 ? "Today" : `Last ${v} days`}</option>`).join("")}</select>

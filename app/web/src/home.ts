@@ -9,7 +9,7 @@ import { api, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
 import { renderNav, sidebarData } from "./router";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { optsButton, pref } from "./prefs";
 
 /** A card on Home (add-ons use it for theirs) */
@@ -23,12 +23,14 @@ function lockedHTML(files: { id: number; name: string; path: string }[]) {
 }
 
 export async function viewHome() {
-  const hide = new Set(pref("home.hidden")), nRecent = pref("home.recent"), dueDays = pref("due.days");
+  const here = onPage("home"), hide = new Set(pref("home.hidden")), nRecent = pref("home.recent"), dueDays = pref("due.days");
   const [side, g, due, recent, addonCards, health] = await Promise.all([sidebarData(), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): Pick<SuggestionGroups, "total" | "groups"> => ({ total: 0, groups: [] })),
     api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []), nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
     hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden")), api<DriveHealth>("/api/drives").catch(() => null)]);
   const [ig, lockedPdfs] = await Promise.all([api<Integrity>("/api/integrity").catch(() => null),
     canManage() ? api<{ files: { id: number; name: string; path: string }[] }>("/api/locked-pdfs").then(r => r.files).catch(() => []) : Promise.resolve([])]);
+  const hold = S.cfg.move_waiting || S.cfg.hold ? (await api<Changes>("/api/changes?days=1&limit=1").catch(() => null))?.hold ?? null : null;
+  if (!here()) return;
   S.pending = g.total; renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
@@ -56,7 +58,7 @@ export async function viewHome() {
   const order = [...pref("home.cards").filter(c => c in cards), ...Object.keys(cards).filter(c => !pref("home.cards").includes(c))].filter(c => !hide.has(c) && !(c === "recent" && !nRecent));
   const grid = order.filter(c => c !== "recent").map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
   view().innerHTML = `<div class="home">${pref("home.greeting") ? `<div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span><span class="right">${optsButton("home")}</span></div>` : `<div class="toolbar"><span class="right">${optsButton("home")}</span></div>`}
-    ${S.cfg.move_waiting || S.cfg.hold ? holdHTML((await api<Changes>("/api/changes?days=1&limit=1").catch(() => null))?.hold ?? null) : ""}
+    ${holdHTML(hold)}
     ${lockedHTML(lockedPdfs)}
     <div class="hgrid">${grid}</div>${wide}
     ${pref("home.tip") && pref("ui.shortcuts") ? `<p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p>` : ""}</div>`;

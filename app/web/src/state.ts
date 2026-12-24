@@ -126,3 +126,11 @@ export const S: State = {
 };
 
 export const view = () => $("#view");
+
+let page = "", opened = 0;
+/** render() says which page it opens (router.ts) */
+export const opening = (name: string) => { page = name; opened++; };
+/** For a page that asks the NAS for something before it draws. Called first, with the page's own name; what comes back says,
+ *  once the answers are in, whether that page is still the one that's open. Drawn without asking, a page left while it
+ *  loaded covers the one opened since, and what it leaves in S belongs to another page than the one on the screen. */
+export const onPage = (...names: string[]) => { const n = opened; return () => n === opened && names.includes(page); };

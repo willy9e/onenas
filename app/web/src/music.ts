@@ -5,7 +5,7 @@ import { A } from "./events";
 import { refreshPending } from "./main";
 import { render } from "./router";
 import { pref } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 export const MU_TABS: [tab: string, label: string][] = [["albums", "Albums"], ["recent", "Recently added"], ["artists", "Artists"], ["songs", "Songs"], ["playlists", "Playlists"]];
 
@@ -30,12 +30,14 @@ export function continueHTML(c: Item[]) {
 export const coverHTML = (id: number | null | undefined, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>` : `<span class="mucover ${cls}">${icon("music")}</span>`;
 
 export async function viewMusic(params: Params) {
+  const here = onPage("music");
   const tab = params.tab || ({ tracks: "songs" } as Record<string, string>)[pref("music.tab")] || pref("music.tab"), q = params.q || "", artist = params.artist, album = params.album;
   const head = (n: string) => `<div class="toolbar"><h2 style="margin:0">Music</h2>${n}
       <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" aria-label="Search music" style="max-width:260px">
       <button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button></div>`;
   if (params.playlist) {
     const pl = await api<PlaylistDetail>(`/api/music/playlists/${Number(params.playlist)}`), t = pl.tracks;
+    if (!here()) return;
     S.muList = t; S.muPl = pl;
     view().innerHTML = `${head("")}<a class="small" href="#/music?tab=playlists">‹ Playlists</a>
       <div class="mualbum">${coverHTML(t[0] && t[0].id, "big")}<div><div class="muted small">Playlist</div><h2 style="margin:4px 0">${esc(pl.name)}</h2>
@@ -46,6 +48,7 @@ export async function viewMusic(params: Params) {
   }
   if (tab === "playlists") {
     const pls = await api<Playlist[]>("/api/music/playlists");
+    if (!here()) return;
     view().innerHTML = `${head("")}${muTabs(tab, q)}<div class="row" style="margin-bottom:12px"><button class="sm primary" data-act="plNew">New playlist</button></div>
       ${pls.length ? `<div class="mugrid">${pls.map(p => `<a href="#/music?playlist=${p.id}" class="mucard">${coverHTML(p.cover)}<b>${esc(p.name)}</b><span class="muted small">${p.n} song${p.n === 1 ? "" : "s"}</span></a>`).join("")}</div>`
         : `<div class="empty">No playlists yet. Make one here, or press + next to any song.</div>`}`;
@@ -53,11 +56,13 @@ export async function viewMusic(params: Params) {
   }
   if (tab === "recent") {
     const [rec, cont] = await Promise.all([api<Album[]>("/api/music/recent?limit=48"), api<Item[]>("/api/music/continue")]);
+    if (!here()) return;
     view().innerHTML = `${head("")}${muTabs(tab, q)}${continueHTML(cont)}${rec.length ? `<h3 style="margin:18px 0 10px">Newest albums</h3>${albumCards(rec)}` : muEmpty("")}`;
     return;
   }
   if (album !== undefined) {
     const t = await api<Item[]>(`/api/music/tracks?artist=${encodeURIComponent(artist || "")}&album=${encodeURIComponent(album)}`);
+    if (!here()) return;
     S.muList = t;
     const year = t.find(x => x.year)?.year;
     view().innerHTML = `${head("")}<a class="small" href="#/music${artist ? `?tab=albums&artist=${encodeURIComponent(artist)}` : ""}">‹ ${artist ? esc(artist) : "Albums"}</a>
@@ -69,12 +74,14 @@ export async function viewMusic(params: Params) {
   }
   if (tab === "songs") {
     const t = await api<Item[]>(`/api/music/tracks?q=${encodeURIComponent(q)}&limit=1000`);
+    if (!here()) return;
     S.muList = t;
     view().innerHTML = `${head(`<span class="muted small">${t.length.toLocaleString()} song${t.length === 1 ? "" : "s"}${t.length === 1000 ? " (first 1,000)" : ""}</span>`)}${muTabs(tab, q)}${t.length ? `<div class="row" style="margin-bottom:12px">${playBtns(t.length)}</div>${tracksHTML(t, true, false)}` : muEmpty(q)}`;
     return;
   }
   if (tab === "artists" && !artist) {
     const a = await api<Artist[]>(`/api/music/artists?q=${encodeURIComponent(q)}`);
+    if (!here()) return;
     view().innerHTML = `${head(`<span class="muted small">${a.length.toLocaleString()} artist${a.length === 1 ? "" : "s"}</span>`)}${muTabs(tab, q)}
       ${a.length ? `<div class="list">${a.map(x => `<a class="it" href="#/music?tab=albums&artist=${encodeURIComponent(x.artist)}"><div class="tn">${coverHTML(x.cover)}</div><div class="grow"><div class="name">${esc(x.artist)}</div>
         <div class="path">${x.albums} album${x.albums === 1 ? "" : "s"} · ${x.n} song${x.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>` : muEmpty(q)}`;
@@ -82,6 +89,7 @@ export async function viewMusic(params: Params) {
   }
   const [d, cont] = await Promise.all([api<{ albums: Album[]; tracks: number; artists: number }>(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`),
     artist || q ? [] : api<Item[]>("/api/music/continue")]);
+  if (!here()) return;
   view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} song${d.tracks === 1 ? "" : "s"} · ${d.artists.toLocaleString()} artist${d.artists === 1 ? "" : "s"}</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
     ${continueHTML(cont)}${d.albums.length ? albumCards(d.albums) : muEmpty(q)}`;
 }

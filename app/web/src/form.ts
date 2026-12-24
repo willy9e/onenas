@@ -6,7 +6,7 @@ import { $, $$, $maybe, api, dirOf, errText, esc, guard, icon, toast } from "./d
 import { signature } from "./pdf";
 import { optsButton, pref } from "./prefs";
 import { openPreview } from "./preview";
-import { view } from "./state";
+import { onPage, view } from "./state";
 
 interface Stamp { page: number; image: string; x: number; y: number; w: number; h: number }
 interface Draft { form: PdfForm; values: Map<string, string>; stamps: Stamp[] }
@@ -16,8 +16,9 @@ let D: Draft | null = null, list = false, last: string | null = null, placing: {
 export async function viewForm(_: Params, rest?: string) {
   const id = Number(rest);
   if (!id) { view().innerHTML = `<div class="empty">Open a PDF form's details and press <b>Fill in form</b>.</div>`; return; }
-  D = drafts.get(id) ?? null;
-  if (!D) { D = { form: await api<PdfForm>(`/api/pdf/${id}/form`), values: new Map(), stamps: [] }; drafts.set(id, D); }
+  const here = onPage("form"), kept = drafts.get(id), form = kept?.form ?? await api<PdfForm>(`/api/pdf/${id}/form`);
+  if (!here()) return;
+  D = kept ?? { form, values: new Map(), stamps: [] }; drafts.set(id, D);
   list = matchMedia("(max-width:700px)").matches; last = null; placing = null;
   draw();
 }

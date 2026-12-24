@@ -3,7 +3,7 @@ import type { Actions, FaceInPhoto, People, PersonPage } from "./types";
 import { $maybe, api, esc, guard, icon, toast } from "./dom";
 import { canManage } from "./browse";
 import { nasTile } from "./photos";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 const P: { list?: People; page?: PersonPage; shown: number } = { shown: 0 };
 const face = (id: number | null, cls = "") => id ? `<img class="facepic ${cls}" src="/api/faces/${id}/thumb" alt="" loading="lazy" decoding="async">` : `<span class="facepic none ${cls}">${icon("users")}</span>`;
@@ -12,7 +12,9 @@ const label = (name: string | null | undefined) => name ? esc(name) : `<span cla
 export async function viewPeople(params: { hidden?: string; all?: string }, rest?: string) {
   if (rest) return viewPerson(Number(rest));
   const hidden = params.hidden === "1", all = params.all === "1";
+  const here = onPage("people");
   const d = P.list = await api<People>(`/api/people?hidden=${hidden ? 1 : 0}&all=${all ? 1 : 0}`);
+  if (!here()) return;
   const named = d.people.filter(p => p.name), unnamed = d.people.filter(p => !p.name);
   const card = (p: People["people"][number]) => `<a class="personcard${p.hidden ? " dim" : ""}" href="#/people/${p.id}">${face(p.cover)}<b>${label(p.name)}</b><span class="muted small">${p.photos.toLocaleString()} photo${p.photos === 1 ? "" : "s"}</span></a>`;
   const note = !d.available ? `<div class="card" style="padding:14px">This OneNAS doesn't have the face models. They come with the Docker image; update OneNAS (Settings → Updates) to get them.</div>`
@@ -29,8 +31,9 @@ export async function viewPeople(params: { hidden?: string; all?: string }, rest
 }
 
 async function viewPerson(id: number, more = false) {
-  const off = more ? P.shown : 0;
+  const here = onPage("people"), off = more ? P.shown : 0;
   const d = await api<PersonPage>(`/api/people/${id}?offset=${off}&limit=200`);
+  if (!here()) return;
   if (!more) { P.page = d; P.shown = 0; }
   else if (P.page) P.page.photos.push(...d.photos);
   P.shown += d.photos.length;

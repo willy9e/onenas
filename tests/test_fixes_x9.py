@@ -2,6 +2,7 @@
 what only a browser runs is pinned here by reading its source (as test_fixes_w2.py does), and whatever it leans on
 at the NAS is run for real."""
 import os
+import re
 
 import pytest
 
@@ -110,3 +111,51 @@ def test_a_save_from_the_menu_page_leaves_the_pages_page_alone():
     # everything that draws it again is on the Menu page, so nothing on Pages waits for it
     assert 'el.dataset.pref && el.closest("#ws-menu")' in form
     assert "pages: () => pagesWrapHTML(pagesHTML() + lockSensitiveHTML())" in _src("settings.ts")
+
+
+# ---------------------------------------------------------------- a page that's left while it loads
+def _views():
+    """Every function that draws a page, or a part of one, once the NAS has answered: its file and its lines."""
+    found = {}
+    for name in sorted(os.listdir(os.path.join(ROOT, "app", "web", "src"))):
+        for m in re.finditer(r"^(?:export )?async function (view\w+|load(?:Results|Facets|PhotoStrip|PictureStrip))\(.*?^}",
+                             _src(name) if name.endswith(".ts") else "", re.S | re.M):
+            found[m[1]] = (name, m[0].splitlines())
+    return found
+
+
+def test_a_page_left_while_it_loads_isnt_drawn_over_the_next_one():
+    """Going on to another page before the first one's answers were in, the first was drawn all the same, over the one
+    opened since, and stayed there: Home under the Map's address, one folder under another's name (where files dropped
+    on it then went), an earlier search's files under the words of the next. Hardly any page asked whether it was still the one open."""
+    draws, late = re.compile(r'(?:view\(\)|\$\("#\w+"\))\.innerHTML =|^\s+draw\(\)'), []
+    asks = re.compile(r'if \(!here\(\)\) return|if \(here\(\)\)|if \(!await addFile\(id\)\) return|parseHash\(\)\.route !== "tasks"\) return')
+    for name, (file, lines) in _views().items():
+        asked = True
+        for line in lines:
+            if draws.search(line) and not asks.search(line) and (not asked or "await " in line):
+                late.append(f"{file} {name}")
+                break
+            asked = bool(asks.search(line)) or (asked and "await " not in line)
+    assert late == []
+    assert "if (!here()) return false;" in _part(_src("pdf.ts"), "async function addFile(", "\n}")     # one PDF's pages aren't put with another's
+
+
+def test_a_page_asks_under_the_name_the_menu_opens_it_by():
+    """A page that asked under another name than its own would never be drawn at all."""
+    web = _src("router.ts")
+    table, routes, asks = _part(web, "const pages:", "\n"), {}, {}
+    for route, fn in re.findall(r"(\w+): (?:\(p: Params\) => )?(view\w+)", table):
+        routes.setdefault(fn, set()).add(route)
+    parts = {"viewAlbum": "viewAlbums", "viewPerson": "viewPeople", "viewOne": "viewLibrary", "viewLocked": "viewBrowse",
+             "viewReviewHistory": "viewReview", "viewSettingsGroup": "viewSettings", "loadResults": "viewSearch",
+             "loadFacets": "viewSearch", "loadPhotoStrip": "viewSearch", "loadPictureStrip": "viewSearch"}
+    for name, (_, lines) in _views().items():
+        for names in re.findall(r"onPage\(([^)]*)\)", "\n".join(lines)):
+            asks.setdefault(parts.get(name, name), set()).update(re.findall(r'"(\w+)"', names))
+    assert len(asks) > 30
+    assert asks == {fn: routes[fn] for fn in asks}
+    # render() says which page it opens before that page starts to load, and does nothing more for one that was left
+    draw = _part(web, "export async function render() {", "\n}\n")
+    at = [draw.index(x) for x in ("opening(name);", "await guard(() => fn(params, rest));", "if (!here())", "addOptsButton(route);", "openPreview(")]
+    assert at == sorted(at)

@@ -4,7 +4,7 @@ import type { Actions, Item, Params, PdfInfo, SearchResult } from "./types";
 import { $, $$, $maybe, api, dirOf, esc, guard, icon, ls, need, toast } from "./dom";
 import { go } from "./router";
 import { chipsHTML } from "./form";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
 interface Page { item: number; page: number; turn: number; marks: Mark[]; w: number; h: number; key: number }
@@ -15,14 +15,17 @@ export async function viewPdf(_: Params, rest?: string) {
   const ids = (rest || "").split(",").map(Number).filter(Boolean);
   if (!ids.length) { view().innerHTML = `<div class="empty">Open a PDF's details and press <b>Edit pages</b>, or select several PDFs and pictures and press <b>Combine into a PDF</b>.</div>`; return; }
   files = []; pages = []; sel = new Set(); changed = ids.length > 1;
-  for (const id of ids) await addFile(id);
+  for (const id of ids) if (!await addFile(id)) return;
   draw();
 }
 
+/** A file's pages, after those that are here. False when the page was left while they were read: the list is another PDF's by then. */
 async function addFile(id: number) {
-  const f = await api<PdfInfo>(`/api/pdf/${id}`);
+  const here = onPage("pdf"), f = await api<PdfInfo>(`/api/pdf/${id}`);
+  if (!here()) return false;
   if (!files.some(x => x.id === f.id)) files.push(f);
   pages.push(...f.pages.map(([w, h], page): Page => ({ item: f.id, page, turn: 0, marks: [], w, h, key: nextKey++ })));
+  return true;
 }
 
 const shown = (p: Page) => p.turn % 180 ? { w: p.h, h: p.w } : { w: p.w, h: p.h };
@@ -200,7 +203,7 @@ function pickFile(): Promise<number | null> {
 export const actions = {
   pdOpen: el => go("pdf", {}, el.dataset.id ?? ""),
   pdSel: () => { const ids = [...S.sel]; go("pdf", {}, ids.join(",")); },
-  pdAdd: () => guard(async () => { const id = await pickFile(); if (id) { await addFile(id); changed = true; redraw(); } }),
+  pdAdd: () => guard(async () => { const id = await pickFile(); if (id && await addFile(id)) { changed = true; redraw(); } }),
   pdAll: () => { sel = sel.size === pages.length ? new Set() : new Set(pages.map(p => p.key)); redraw(); },
   pdTurn: () => { const l = picked(); if (l.some(p => p.marks.length) && !confirm("Turn these pages? What you added to them comes off.")) return; l.forEach(p => { p.turn = (p.turn + 90) % 360; p.marks = []; }); changed = true; redraw(); },
   pdDrop: () => { pages = pages.filter(p => !sel.has(p.key)); sel.clear(); changed = true; redraw(); },
