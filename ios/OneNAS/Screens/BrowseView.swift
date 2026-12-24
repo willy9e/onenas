@@ -282,9 +282,12 @@ struct BrowseView: View {
     /// in the web's order.
     private var viewMenu: some View {
         Menu {
-            Button("Select", systemImage: "checkmark.circle") { select() }
-                .disabled(files.isEmpty)
-                .accessibilityIdentifier("browseSelect")
+            // In a section of its own: beside the picker below, VoiceOver was told it's "selected"
+            Section {
+                Button("Select", systemImage: "checkmark.circle") { select() }
+                    .disabled(files.isEmpty)
+                    .accessibilityIdentifier("browseSelect")
+            }
             Picker("Show as", selection: $layout) {
                 Label("List", systemImage: "list.bullet").tag(BrowseLayout.list)
                 Label("Grid", systemImage: "square.grid.2x2").tag(BrowseLayout.grid)

@@ -211,9 +211,12 @@ struct SearchView: View {
     /// How the results are shown, and what the web's bar over them does with the search itself.
     private func viewMenu(_ search: FullSearch) -> some View {
         Menu {
-            Button("Select", systemImage: "checkmark.circle") { picks.start() }
-                .disabled(results.value?.results.isEmpty != false)
-                .accessibilityIdentifier("searchSelect")
+            // In a section of its own: beside the picker below, VoiceOver was told it's "selected"
+            Section {
+                Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                    .disabled(results.value?.results.isEmpty != false)
+                    .accessibilityIdentifier("searchSelect")
+            }
             Picker("Show as", selection: $layout) {
                 Label("List", systemImage: "list.bullet").tag(BrowseLayout.list)
                 Label("Grid", systemImage: "square.grid.2x2").tag(BrowseLayout.grid)
