@@ -407,10 +407,17 @@ def get_import():
         # has written how it ended, so "running" with the lock free is what a restart of OneNAS in the
         # middle left behind. Nothing ever changed it: the page said Importing for ever, Stop did nothing
         # and the exports stayed hidden, so it couldn't be started again.
-        if st and st.get("state") == "running" and not _lock.locked():
-            st["state"] = "failed"
-            st["message"] = "Stopped when OneNAS restarted. Import again to go on: what's already here is skipped."
-            _save(c, st)
+        if st and st.get("state") == "running" and _lock.acquire(blocking=False):
+            try:
+                # Read again now that none can be running: one that ended since the first look has written
+                # how, and that stays.
+                st = status(c)
+                if st and st.get("state") == "running":
+                    st["state"] = "failed"
+                    st["message"] = "Stopped when OneNAS restarted. Import again to go on: what's already here is skipped."
+                    _save(c, st)
+            finally:
+                _lock.release()
         return {"candidates": candidates(c), "status": st}
 
 
@@ -433,7 +440,7 @@ def start(request: Request, body: dict = Body(...)):
     srcs = list(dict.fromkeys(srcs))      # one named twice would only be unpacked twice
     if not srcs:
         raise HTTPException(400, "Choose an export")
-    if not _lock.acquire(blocking=False):
+    if not _lock.acquire(timeout=1):      # not at once: get_import holds it too, for a moment, to look at what a restart left
         raise HTTPException(409, "An import is already running")
     # For the Tasks page and the activity log, where dozens of names don't fit a line
     named = ", ".join(srcs) if len(srcs) <= 3 else f"{srcs[0]} and {len(srcs) - 1:,} more"

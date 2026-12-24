@@ -232,6 +232,35 @@ def test_an_import_cut_short_by_a_restart_says_so_and_can_go_again(imp):
     assert _tree(["Photos", "Imports"]) == there
 
 
+def test_an_import_that_ends_while_its_state_is_read_stays_done(imp, monkeypatch):
+    """The state was read first and looked at after. An import that ended between the two had written
+    "done", and "Stopped when OneNAS restarted" was written over it for good."""
+    from onenas import importer
+    c = imp
+    with zipfile.ZipFile(os.path.join(NAS, "S6a", "takeout-20261201T000000Z-001.zip"), "w") as zf:
+        zf.writestr("Takeout/Drive/a.txt", b"a")
+    st = _run(c, ["S6a/takeout-20261201T000000Z-001.zip"])
+    assert st["state"] == "done", st
+    real, looks = importer.status, []
+
+    def status(conn):
+        looks.append(1)
+        now = real(conn)
+        return {**now, "state": "running", "message": "Importing"} if len(looks) == 1 else now      # the first look: a moment before it ended
+    monkeypatch.setattr(importer, "status", status)
+    assert c.get("/api/import").json()["status"] == st
+    monkeypatch.setattr(importer, "status", real)
+    assert c.get("/api/import").json()["status"] == st
+    # one that starts just as the state is being looked at isn't told that another is running...
+    assert importer._lock.acquire(blocking=False)
+    threading.Timer(0.2, importer._lock.release).start()
+    assert _run(c, ["S6a/takeout-20261201T000000Z-001.zip"])["state"] == "done"
+    # ...and while another really is, it still is told so
+    with importer._lock:
+        r = c.post("/api/import", json={"paths": ["S6a/takeout-20261201T000000Z-001.zip"]})
+        assert r.status_code == 409 and r.json()["detail"] == "An import is already running", r.text
+
+
 def _exif(when):
     from PIL import Image
     ex = Image.Exif()
