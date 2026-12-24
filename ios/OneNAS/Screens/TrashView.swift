@@ -119,9 +119,12 @@ struct TrashView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if session.canEdit {
-                    Button("Select", systemImage: "checkmark.circle") { picks.start() }
-                        .disabled(free.isEmpty)
-                        .accessibilityIdentifier("trashSelect")
+                    // In a section of its own: at the top of the menu itself VoiceOver is told it's "selected"
+                    Section {
+                        Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                            .disabled(free.isEmpty)
+                            .accessibilityIdentifier("trashSelect")
+                    }
                 }
                 Section {
                     if owner { Toggle("Ask before emptying the Trash", isOn: $asks) }

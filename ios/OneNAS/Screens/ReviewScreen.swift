@@ -275,9 +275,12 @@ struct ReviewScreen: View {
     private var menu: some View {
         Menu {
             if session.canEdit {
-                Button("Select", systemImage: "checkmark.circle") { picks.start() }
-                    .disabled(ids.isEmpty)
-                    .accessibilityIdentifier("reviewSelect")
+                // In a section of its own: at the top of the menu itself VoiceOver is told it's "selected"
+                Section {
+                    Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                        .disabled(ids.isEmpty)
+                        .accessibilityIdentifier("reviewSelect")
+                }
                 if group == nil, filter.isFiltered {
                     if let view = views.value?.first(where: { $0.filter == filter }) {
                         Button("Delete this view…", systemImage: "trash", role: .destructive) { (unwanted, deleting) = (view, true) }.tint(.red)

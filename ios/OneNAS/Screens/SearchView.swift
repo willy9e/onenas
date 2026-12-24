@@ -785,7 +785,8 @@ struct SearchView: View {
 
     @ViewBuilder
     private func fileMenu(_ item: Item) -> some View {
-        Button("Select", systemImage: "checkmark.circle") { picks.start(with: item.id) }
+        // In a section of its own: at the top of the menu itself VoiceOver is told it's "selected"
+        Section { Button("Select", systemImage: "checkmark.circle") { picks.start(with: item.id) } }
         Button("Go to its folder", systemImage: "folder") { router.push(.folder(item.folder)) }
     }
 

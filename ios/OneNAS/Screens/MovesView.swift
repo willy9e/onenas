@@ -111,9 +111,12 @@ struct MovesView: View {
     private func menu(_ free: [Filing.Moved]) -> some View {
         Menu {
             if session.canEdit {
-                Button("Select", systemImage: "checkmark.circle") { picks.start() }
-                    .disabled(free.isEmpty || underway.isBusy)
-                    .accessibilityIdentifier("movesSelect")
+                // In a section of its own, as in the other pages' menus: without one VoiceOver is told it's "selected"
+                Section {
+                    Button("Select", systemImage: "checkmark.circle") { picks.start() }
+                        .disabled(free.isEmpty || underway.isBusy)
+                        .accessibilityIdentifier("movesSelect")
+                }
             }
             Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("history")) }
         } label: {

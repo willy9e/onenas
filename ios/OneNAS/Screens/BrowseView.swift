@@ -625,7 +625,8 @@ struct BrowseView: View {
 
     @ViewBuilder
     private func fileMenu(_ item: Item) -> some View {
-        Button("Select", systemImage: "checkmark.circle") { select(item.id) }
+        // In a section of its own: at the top of the menu itself VoiceOver is told it's "selected"
+        Section { Button("Select", systemImage: "checkmark.circle") { select(item.id) } }
         if session.canEdit {
             Button("Rename", systemImage: "pencil") { newName = item.name; naming = .file(item) }
             Button("Move", systemImage: "folder") { moving = .file(item) }
