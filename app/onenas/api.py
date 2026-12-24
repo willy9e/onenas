@@ -44,6 +44,7 @@ from . import (
     library,
     locked,
     meaning,
+    memo,
     movein,
     music,
     offsite,
@@ -221,6 +222,9 @@ def _mind_reader() -> None:
 # What a page sends by itself while you watch or listen: no reason for the background loops to look again
 NO_WAKE = ("/api/login", "/api/logout", "/api/play/", "/api/library/progress", "/api/library/seen", "/api/music/position", "/api/prefs", "/api/ask", "/api/selfcheck")
 QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status")   # what an open tab asks on its own
+# Of what a page sends by itself, what moves, removes or marks no file: the Map's kept list stays good
+# through these (memo.touched). Ask isn't among them: what it's asked to do can move files.
+NO_TOUCH = ("/api/play/", "/api/library/progress", "/api/library/seen", "/api/music/position", "/api/prefs")
 
 
 def _to_record(request, path):
@@ -279,6 +283,8 @@ class Guard:
 
         async def out(msg):
             if msg["type"] == "http.response.start":
+                if user is not None and scope["method"] not in SAFE_METHODS and path.startswith("/api/") and not path.startswith(NO_TOUCH):
+                    memo.touched()                   # ...and now it has been changed: the Map's list from before isn't shown again
                 h = MutableHeaders(raw=msg["headers"])
                 if FILE_PATH.match(path) or SHARE_FILE.match(path) or path == "/api/locked/file" or path.startswith("/office/"):
                     # The preview drawer shows PDFs in a frame on OneNAS's own page. Other sites still can't.

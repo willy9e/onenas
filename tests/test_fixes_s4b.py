@@ -356,3 +356,46 @@ def test_a_rule_made_from_review_is_not_cut_to_fit(cl, nas):
         assert cl.get(f"/api/suggestions/{sid}/rule?folder=S4b/Bills").json()["rule"]["pattern"] == "S" * 200
         made = cl.post(f"/api/suggestions/{sid}/rule", json={"folder": "S4b/Bills"})
         assert made.status_code == 200 and rules_made() == 1
+
+
+# ---------------------------------------------------------------- the Map's kept list
+@pytest.fixture()
+def kept(monkeypatch):
+    """What memo.py keeps is on, as on a NAS (the tests run without it), and starts empty."""
+    from onenas import memo
+    monkeypatch.setenv("ONENAS_MEMO", "1")
+    memo.forget()
+    yield
+    memo.forget()
+
+
+def test_the_map_drops_a_pin_as_soon_as_someone_changes_its_file(cl, nas, kept):
+    from onenas import db
+    os.makedirs(os.path.join(nas, "S4b/Elsewhere"), exist_ok=True)
+    a, b, d, e = (_file(f"S4b/Map/{n}.jpg", _jpeg(), meta=PLACE) for n in "abde")
+    pins = lambda: set(_points(cl)[1])                      # noqa: E731
+    assert pins() == {a, b, d, e}                           # worked out, and kept from here on
+    # trashed: off the Map at once, not up to five minutes later
+    assert cl.post("/api/fs/trash", json={"item_ids": [a]}).json()["trashed"] == 1
+    assert pins() == {b, d, e}
+    # moved: under its new folder at once
+    assert cl.post("/api/fs/move", json={"item_ids": [b], "to": "S4b/Elsewhere"}).json()["moved"] == 1
+    assert _points(cl)[1][b]["folder"] == "S4b/Elsewhere"
+    # marked sensitive, for an account that hides those
+    assert cl.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert pins() == {b, d, e}
+    assert cl.post(f"/api/items/{d}/sensitive", json={"on": True}).status_code == 200
+    assert pins() == {b, e}
+    # what changes behind the web's back, as the worker's filing does, can still wait: that keeps the Map quick to open
+    with db.connect() as c:
+        c.execute("UPDATE items SET meta = '{}' WHERE id = %s", (e,))
+    assert pins() == {b, e}
+    # what a page sends by itself, or a look that changes nothing, isn't someone changing a file
+    assert cl.put("/api/prefs", json={"menu.groups": False}).status_code == 200 and cl.get("/api/albums").status_code == 200
+    assert pins() == {b, e}
+    # a change that was refused isn't one either
+    assert cl.post("/api/fs/trash", json={}, headers={"origin": "https://elsewhere.example"}).status_code == 403
+    assert pins() == {b, e}
+    # the next thing anyone changes through the web has the Map look again
+    assert cl.post("/api/fs/folder", json={"path": "S4b", "name": "New"}).status_code == 200
+    assert pins() == {b}

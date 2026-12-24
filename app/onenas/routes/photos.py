@@ -86,8 +86,10 @@ def map_points():
             error = f"Couldn't get map data from Immich ({type(e).__name__})"
     with conn() as c:
         # Worked out once and kept until files change (or five minutes after), already written out: with
-        # tens of thousands of photos, finding them and writing them out is the slow part of opening the Map
-        files, text = memo.get(c, ("map", hide, immich.enabled(), sensitive.sql()), lambda: _map_files(c), stale=300)
+        # tens of thousands of photos, finding them and writing them out is the slow part of opening the Map.
+        # The five minutes are for what the worker files meanwhile. A photo someone has just trashed, moved or
+        # marked through the web is not to show where it was (own).
+        files, text = memo.get(c, ("map", hide, immich.enabled(), sensitive.sql()), lambda: _map_files(c), stale=300, own=True)
     if not accounts.is_owner():                     # an account with its own folders sees only what's in them
         text = json.dumps([{k: v for k, v in f.items() if k != "path"} for f in accounts.visible(files)], separators=(",", ":"))
     return Response(f'{{"immich": {marks}, "files": {text}, "immich_error": {json.dumps(error)}}}', media_type="application/json")
