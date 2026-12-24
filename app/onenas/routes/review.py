@@ -205,10 +205,37 @@ def rule_create(sid: int, body: dict = Body(default={})):
                            RETURNING id""", rule).fetchone()["id"]
         rules.invalidate()
         where, params = rules.sql_where(rule)
-        moved = c.execute(f"""UPDATE suggestions SET to_path = %s || '/' || regexp_replace(to_path, '^.*/', ''),
-                                     reason = %s, confidence = 1.0
-                              WHERE status = 'pending' AND item_id IN (SELECT id FROM items WHERE {where})""",
-                          (rule["target_folder"], f"Rule: {rule['name']}", *params)).rowcount
+        ids = [r["id"] for r in c.execute(f"""SELECT id FROM suggestions WHERE status = 'pending'
+                                               AND item_id IN (SELECT id FROM items WHERE {where}) ORDER BY id""", params)]
+        # One that the rule sends somewhere else is put there as a new suggestion, under a number of its own,
+        # instead of being changed where it stands: a Review page read before the rule still has the old
+        # number, and approving that must not move the file to a place the page never showed. The one the
+        # rule was made from keeps its number (its card is where the folder was chosen), and so does one that
+        # goes there anyway. One that's being approved or rejected at this very moment is left to that: the
+        # lock is organize's, taken for a few hundred at a time, as the database has room for only so many.
+        moved = 0
+        for i in range(0, len(ids), 500):
+            moved += c.execute(f"""
+                WITH hit AS MATERIALIZED (
+                    SELECT id, %(folder)s || '/' || regexp_replace(to_path, '^.*/', '') AS dest
+                    FROM suggestions WHERE id = ANY(%(ids)s) AND status = 'pending'
+                ), free AS MATERIALIZED (
+                    SELECT id, dest FROM hit WHERE pg_try_advisory_xact_lock({organize.DECIDING}, (id %% 2147483648)::int)
+                ), kept AS (
+                    UPDATE suggestions s SET to_path = f.dest, reason = %(why)s, confidence = 1.0 FROM free f
+                    WHERE s.id = f.id AND s.status = 'pending' AND (s.to_path = f.dest OR s.id = %(sid)s)
+                    RETURNING s.id
+                ), old AS (
+                    DELETE FROM suggestions s USING free f
+                    WHERE s.id = f.id AND s.status = 'pending' AND s.to_path <> f.dest AND s.id <> %(sid)s
+                    RETURNING s.item_id, s.from_path, f.dest, s.created_at
+                ), new AS (
+                    INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence, created_at)
+                    SELECT item_id, from_path, dest, %(why)s, 1.0, created_at FROM old
+                    RETURNING id
+                )
+                SELECT (SELECT count(*) FROM kept) + (SELECT count(*) FROM new) AS n""",
+                {"folder": rule["target_folder"], "ids": ids[i:i + 500], "why": f"Rule: {rule['name']}", "sid": sid}).fetchone()["n"]
     return {"id": rid, "name": rule["name"], "retargeted": moved}
 
 
