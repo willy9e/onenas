@@ -105,11 +105,12 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where}
                 GROUP BY 1 ORDER BY n DESC, key LIMIT 200""", params).fetchall()
-        # all that fit, also those in groups past the 200 sent: what "Approve all" takes (bulk, below)
-        matching = c.execute(f"SELECT count(*) AS n FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}",
-                             params).fetchone()["n"]
+        # all that fit, also those in groups past the 200 sent: what "Approve all" takes (bulk, below), and the
+        # newest of them, for it to stop at
+        fit = c.execute(f"SELECT count(*) AS n, max(s.id) AS newest FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}",
+                        params).fetchone()
         total = c.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
-    return {"total": total, "matching": matching, "groups": groups}
+    return {"total": total, "matching": fit["n"], "newest": fit["newest"], "groups": groups}
 
 
 # ---------------------------------------------------------------- saved Review views
@@ -271,7 +272,8 @@ def reject(sid: int):
 
 @router.post("/api/suggestions/bulk")
 def bulk(body: dict = Body(...)):
-    """Approve or reject the given ids, or a whole group: {"group": {"by", "key", "min_conf"}}."""
+    """Approve or reject the given ids, or a whole group: {"group": {"by", "key", "min_conf"}}. With "upto" (the
+    groups' `newest`), only what was waiting when they were counted: files go on coming in while Review is open."""
     action, ids = body.get("action"), body.get("ids") or []
     if action not in ("approve", "reject"):
         raise HTTPException(400, "action must be approve or reject")
@@ -287,6 +289,12 @@ def bulk(body: dict = Body(...)):
                 raise HTTPException(400, "pick a group")
             where, params = _group_filter(g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf,
                                           {k: g.get(k) for k in ("max_conf", "kind", "src", "q")})
+            if g.get("upto") is not None:
+                try:
+                    params.append(int(g["upto"]))
+                except (TypeError, ValueError, OverflowError):
+                    raise HTTPException(400, "bad upto")
+                where += " AND s.id <= %s"
             ids = [r["id"] for r in c.execute(
                 f"SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where} "
                 "ORDER BY s.confidence DESC LIMIT 5000", params)]

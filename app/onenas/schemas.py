@@ -276,6 +276,7 @@ class SuggestionGroup(TypedDict):
 class SuggestionGroups(TypedDict):
     total: int
     matching: int       # how many fit the filters, also in groups past the 200 sent
+    newest: int | None  # the last of those to come in: sent back as `upto`, a press takes only what was counted
     groups: list[SuggestionGroup]
 
 

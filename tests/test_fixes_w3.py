@@ -178,7 +178,7 @@ def test_review_counts_all_that_fit_not_only_the_groups_it_sends(cl):
     sure = {"min_conf": 0.9, "max_conf": 1, "kind": "document", "src": "W3/in", "q": "f1"}
     assert cl.get("/api/suggestions/groups", params={"by": "from", **sure}).json()["matching"] == 3
     assert cl.get("/api/suggestions/groups", params={"by": "to", "kind": "image"}).json()["matching"] == 1
-    assert cl.get("/api/suggestions/groups", params={"by": "to", "q": "nothing like it"}).json() == {"total": 205, "matching": 0, "groups": []}
+    assert cl.get("/api/suggestions/groups", params={"by": "to", "q": "nothing like it"}).json() == {"total": 205, "matching": 0, "newest": None, "groups": []}
     assert _approve_all(cl, **sure) == 3
     assert cl.get("/api/suggestions/groups", params={"by": "to"}).json()["matching"] == 202
     assert _approve_all(cl) == 202
@@ -205,6 +205,37 @@ def test_approve_all_says_so_when_one_press_cannot_take_them_all(cl):
     assert cl.get("/api/suggestions/groups", params={"by": "from"}).json()["matching"] == most + 2
     assert _approve_all(cl) == most
     assert [round(s["confidence"], 1) for s in cl.get("/api/suggestions").json()] == [0.3, 0.3]     # the least sure are left
+
+
+def test_a_press_takes_only_what_the_page_counted(cl):
+    """Files go on being read while Review is open. One that came in after the page was drawn isn't in the number
+    its buttons say, so they mustn't take it: it waits for the next look."""
+    _waiting(3)
+    page = cl.get("/api/suggestions/groups", params={"by": "from"}).json()
+    assert (page["matching"], [x["n"] for x in page["groups"]]) == (3, [3])
+    _waiting(2, conf=0.9, first=10)                                  # surer than the others, and they'd go first
+    group = {"by": "from", "key": "W3/in", "upto": page["newest"]}
+    r = cl.post("/api/suggestions/bulk", json={"action": "reject", "group": {**group, "min_conf": 0.9}}).json()
+    assert r["done"] == []                                           # a group's own button, of what's surer: only the new ones are
+    assert _approve_all(cl, upto=page["newest"]) == 3
+    assert cl.get("/api/suggestions/groups", params={"by": "from"}).json()["matching"] == 2
+    assert cl.post("/api/suggestions/bulk", json={"action": "reject", "group": {**group, "upto": "last"}}).status_code == 400
+    assert _approve_all(cl) == 2                                     # the iPhone app doesn't say up to where: all that's waiting
+
+
+def test_review_buttons_take_what_the_page_was_drawn_from():
+    """They used to send the filters as they were at the press. Pressed while a changed filter was still loading,
+    "Approve all 5" asked about 5 files and moved every one that was waiting."""
+    js = _page("review.ts")
+    draw = js[js.index("export async function viewReview()"):js.index("export async function viewDupes()")]
+    asked = re.search(r"(\w+) = \{ by: S\.rv\.by, \.\.\.rvFilt\(\) \}", draw[:draw.index("await ")])         # noted before the answer comes
+    assert asked and f"rvDrawn = {{ ...{asked[1]}, upto: g.newest }}" in draw
+    for press, end in (("rvGroup:", "rvEverything:"), ("rvEverything:", "rvOne:")):
+        body = js[js.index(press):js.index(end)]
+        assert "...need(rvDrawn" in body and "rvFilt()" not in body and "S.rv.by," not in body
+    # and with more files in a group than one press takes, its button says what it takes and its question both
+    assert re.search(r'data-act="rvGroup" data-v="approve"[^>]*>Approve \$\{Math\.min\(x\.n, RV_MOST\)\.toLocaleString\(\)\}<', draw)
+    assert "rvSome(n)" in js[js.index("rvGroup:"):js.index("rvEverything:")]
 
 
 # ---------------------------------------------------------------- Music: a song after an audiobook is a song again
