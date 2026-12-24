@@ -41,3 +41,51 @@ def test_the_password_is_asked_for_in_a_password_box():
     # the answer comes later now: a caller that doesn't wait for it would send no password at all
     calls = [m[1] for f in ("security.ts", "browse.ts") for m in re.finditer(r"(.{6})\baskPassword\(", _src(f))]
     assert len(calls) == 10 and sorted(set(calls)) == ["await ", "ction "], calls
+
+
+# ---------------------------------------------------------------- a browser that isn't signed in any more
+def _second_browser():
+    """The owner, signed in once more: another browser."""
+    from fastapi.testclient import TestClient
+    from conftest import TEST_PASSWORD
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    return t
+
+
+def test_a_browser_signed_out_from_elsewhere_forgets_what_it_kept(cl):
+    """Only a browser's own Sign out emptied the files it kept offline and its copy of the binder. One that was
+    signed out from somewhere else, or whose sign-in ran out, went on opening them with no connection."""
+    # The two ways the NAS itself says "nobody is signed in here", which the web now acts on
+    other = _second_browser()
+    assert other.get("/api/auth/state").json()["signed_in"] is True and other.get("/api/config").status_code == 200
+    there = next(s["id"] for s in cl.get("/api/security").json()["sessions"] if not s["current"])
+    assert cl.post(f"/api/security/sessions/{there}/end").json() == {"ended": 1}      # signed out from this one
+    r = other.get("/api/config")                    # the app, still open there, asks for anything
+    assert r.status_code == 401 and r.json()["needs_password"] is False
+    r = other.get("/", follow_redirects=False)      # or it is opened afresh: sent to the sign-in page,
+    assert r.status_code == 307 and r.headers["location"] == "/login"
+    r = other.get("/api/auth/state")                # which asks who is signed in
+    assert r.status_code == 200 and r.json()["signed_in"] is False
+    assert cl.get("/api/auth/state").json()["signed_in"] is True
+
+    # Any request that is turned away: forget, then the sign-in page. Only on the NAS's own answer (it says
+    # needs_password), not on a 401 from something in front of the NAS that wants a sign-in of its own.
+    out = _src("signed-out.ts")
+    assert not re.search(r"^import\b", out, re.M)            # the sign-in page is a small bundle of its own
+    assert '"onenas-offline"' in out and '"onenas-pages-v1"' in out and 'postMessage("signed-out")' in out
+    turned = _part(out, "export async function toSignIn(", "\n}")
+    assert 'typeof d?.needs_password === "boolean"' in turned and "await signedOut()" in turned
+    assert "if (r.status === 401) { await toSignIn(r);" in _src("dom.ts")
+    assert "if (r.status === 401) { await toSignIn(r);" in _src("ask.ts")
+    # The sign-in page: only when the NAS answered and said so, never when it couldn't be reached
+    login = _src("login.ts")
+    assert "else if (r.ok && st.signed_in === false) await signedOut();" in login
+    assert "signedOut" not in login[login.index("} catch { /* shown as a sign-in"):]
+    # Sign out itself still does
+    assert 'await api("/api/logout", { method: "POST" }); await signedOut();' in _src("security.ts")
+    # The page is fetched without following the NAS's "go to the sign-in page": a followed one can't be handed
+    # to a page load (the browser showed an error), and the sign-in page was kept as if it were the app
+    assert 'networkFirst(new Request("/", { redirect: "manual" }), SHELL)' in cl.get("/sw.js").text

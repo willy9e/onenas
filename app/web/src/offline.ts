@@ -1,5 +1,6 @@
 // Offline: files kept on this phone or computer for when there's no connection (static/sw.js
 // serves them then). The list of kept files lives in the browser's own storage, next to them.
+// What was kept is cleared when nobody is signed in any more (signed-out.ts).
 import type { Actions, Item } from "./types";
 import { esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { S, view } from "./state";
@@ -61,12 +62,6 @@ export async function viewOffline() {
         <a class="grow" href="/api/file/${x.id}" target="_blank" rel="noopener">${esc(x.name)}</a><span class="muted small">${x.size ? fmtBytes(x.size) + " · " : ""}kept ${fmtDateTime(x.at)}</span>
         <button class="sm ghost" data-act="offlineForget" data-id="${x.id}">Remove</button></div>`).join("")}</div>`
       : `<div class="empty">Nothing kept offline on this device yet.</div>`}`;
-}
-
-/** Signing out also clears what was kept on this device */
-export async function clearOffline() {
-  try { await caches.delete(FILES); await caches.delete("onenas-pages-v1"); } catch { /* none */ }
-  navigator.serviceWorker?.controller?.postMessage("signed-out");
 }
 
 export const actions = {

@@ -6,6 +6,7 @@ import { money } from "./items";
 import { go, meRole, parseHash } from "./router";
 import { S, view } from "./state";
 import { pref } from "./prefs";
+import { toSignIn } from "./signed-out";
 
 S.chat = [];
 // Ask's options: keep the conversation in this browser between visits
@@ -118,7 +119,7 @@ export async function sendAsk(text: string) {
   S.chat.push(a); S.asking = true; renderChat();
   try {
     const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history, folder: S.askFolder || undefined, length: pref("ask.length") }) });
-    if (r.status === 401) { location.href = "/login"; return; }
+    if (r.status === 401) { await toSignIn(r); return; }
     if (!r.ok) a.error = ((await r.json().catch(() => ({}))) as { detail?: string }).detail || r.statusText;
     else {
       const rd = need(r.body, "The answer").getReader(), dec = new TextDecoder(); let buf = "";

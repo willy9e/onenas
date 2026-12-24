@@ -1,6 +1,7 @@
 // The sign-in page (login.html): sign in, make the first password, two-step codes, passkeys, and password reset by email.
 // Kept apart from the app so it loads fast and works before anyone is signed in.
 import { b64u, unb64u } from "./b64";
+import { signedOut } from "./signed-out";
 import type { RequestOptionsJSON } from "./types";
 
 /** /api/auth/state */
@@ -21,7 +22,14 @@ const postJSON = (url: string, body?: unknown) =>
 
 (async function () {
   let st: AuthState = {}, creating = false;
-  try { st = (await (await fetch("/api/auth/state")).json()) as AuthState; creating = !!st.needs_password; if (st.signed_in) location.href = "/"; } catch { /* shown as a sign-in */ }
+  try {
+    const r = await fetch("/api/auth/state");
+    st = (await r.json()) as AuthState; creating = !!st.needs_password;
+    if (st.signed_in) location.href = "/";
+    // The NAS itself says nobody is signed in here (signed out from somewhere else, or the sign-in ran out):
+    // this browser forgets what it kept. Not when the NAS can't be reached, or answers anything else.
+    else if (r.ok && st.signed_in === false) await signedOut();
+  } catch { /* shown as a sign-in */ }
   if (!creating && st.accounts) el("namebox").hidden = false;
   let resetting = false, sent = false;
   const go = el<HTMLButtonElement>("go");

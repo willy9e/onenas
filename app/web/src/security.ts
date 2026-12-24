@@ -5,7 +5,7 @@ import { b64u, unb64u } from "./b64";
 import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
 import { V, WZ, viewSettings, wzCollect } from "./settings";
-import { clearOffline } from "./offline";
+import { signedOut } from "./signed-out";
 import { S, view } from "./state";
 import { saveDrivesIfChanged } from "./storage";
 
@@ -252,7 +252,7 @@ export const actions = {
   }),
   wzLater: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); go("home"); }),
   wzFinish: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); toast("Scanning started"); go("status"); }),
-  signOut: () => guard(async () => { await api("/api/logout", { method: "POST" }); await clearOffline(); location.href = "/login"; }),
+  signOut: () => guard(async () => { await api("/api/logout", { method: "POST" }); await signedOut(); location.href = "/login"; }),
   pwChange: () => guard(async () => {
     const p0 = $<HTMLInputElement>("#pw0").value, p1 = $<HTMLInputElement>("#pw1").value, p2 = $<HTMLInputElement>("#pw2").value;
     if (!p0) throw new Error("Enter your current password");

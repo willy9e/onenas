@@ -1,0 +1,19 @@
+// What a browser forgets once nobody is signed in on it: after Sign out here, after being signed out from
+// somewhere else, and after a sign-in that ran out. This file uses nothing else of the app, so the sign-in
+// page (a small bundle of its own) can use it too.
+
+/** Forget what this browser kept for whoever was signed in: the files kept offline, and the last copies of
+ *  the binder and the settings (static/sw.js would go on serving them when there's no connection). */
+export async function signedOut() {
+  try { await caches.delete("onenas-offline"); await caches.delete("onenas-pages-v1"); } catch { /* none, or not over HTTPS */ }
+  navigator.serviceWorker?.controller?.postMessage("signed-out");
+}
+
+/** A request was turned away (401): on to the sign-in page. The NAS's own answer says needs_password, yes or no
+ *  (api.py's Guard), and then this browser forgets first. Something in front of the NAS that wants a sign-in of
+ *  its own doesn't say it: whoever is signed in to OneNAS still is, and nothing is forgotten. */
+export async function toSignIn(r: Response) {
+  const d = (await r.json().catch(() => null)) as { needs_password?: unknown } | null;
+  if (typeof d?.needs_password === "boolean") await signedOut();
+  location.href = "/login";
+}

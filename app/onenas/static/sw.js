@@ -43,8 +43,10 @@ self.addEventListener("fetch", e => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
   const p = url.pathname;
-  // The page itself: the newest when online, the kept one when not
-  if (req.mode === "navigate" && (p === "/" || p === "/index.html")) { e.respondWith(networkFirst(new Request("/"), SHELL)); return; }
+  // The page itself: the newest when online, the kept one when not. When nobody is signed in the NAS answers
+  // "go to the sign-in page": that is passed on as it is (redirect: "manual") for the browser to follow. One
+  // followed here can't be handed to a page load, and would be kept as if the sign-in page were the app.
+  if (req.mode === "navigate" && (p === "/" || p === "/index.html")) { e.respondWith(networkFirst(new Request("/", { redirect: "manual" }), SHELL)); return; }
   // Scripts and styles named by their contents (?v=…) never change: keep them
   if ((p.startsWith("/static/") || (p.startsWith("/addons/") && p.endsWith("/web.js"))) && url.searchParams.has("v")) { e.respondWith(cacheFirst(req)); return; }
   if (p.startsWith("/static/fonts/") || p.startsWith("/static/brand/")) { e.respondWith(cacheFirst(req)); return; }

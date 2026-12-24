@@ -1,5 +1,6 @@
 // Element lookups. $ is for elements the page always has once it's drawn (a missing one is a bug, as
 import { XICONS } from "./addons";
+import { toSignIn } from "./signed-out";
 // before); $maybe is for ones that may not be there, and makes the caller check.
 export const $ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E => r.querySelector(s) as E;
 export const $maybe = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E | null => r.querySelector<E>(s);
@@ -53,7 +54,7 @@ export interface ApiOpts { method?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
 export async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
   const body = opts.body === undefined ? undefined : typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
   const r = await fetch(path, { method: opts.method ?? "GET", headers: { "Content-Type": "application/json", ...opts.headers }, ...(body === undefined ? {} : { body }) });
-  if (r.status === 401) { location.href = "/login"; throw new Error("Please sign in"); }
+  if (r.status === 401) { await toSignIn(r); throw new Error("Please sign in"); }
   if (!r.ok) { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { /* not JSON */ } throw new Error(m); }
   return (await r.json()) as T;
 }
