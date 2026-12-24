@@ -6,9 +6,10 @@ Each file is unpacked into place: photos and videos into Photos/Imported/<Google
 organized there, everything else into Imports/Google <product> (Google Mail, Google Keep…) or
 Imports/iCloud. A file already on the NAS (the same contents anywhere) is skipped, so albums that
 repeat a photo, or a second export, add nothing twice. Photo dates come from the export's own
-records (Google's .json beside each photo, which can be in another part of an export that came in
-several; iCloud's "Photo Details.csv"), then the photo's EXIF, then the date in the archive, and
-are set as the file's date, which is what OneNAS and most photo apps sort by.
+records (Google's .json beside each photo, or iCloud's "Photo Details.csv", which can be in another
+part of an export that came in several), then the photo's EXIF, then the date in the archive, and are
+set as the file's date, which is what OneNAS and most photo apps sort by. The clip of a Live Photo
+goes by its photo.
 
 The exports themselves are left where they are; delete them when you're happy with the result.
 Runs in the background; its progress is on the Import page.
@@ -41,7 +42,10 @@ MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".t
 SKIP = re.compile(r"(^|/)(archive_browser\.html|print-subscriptions\.json|shared_album_comments\.json|user-generated-memory-titles\.json|"
                   r"metadata(\(\d+\))?\.json|\.DS_Store|Thumbs\.db)$|\.json$", re.I)
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
-PART = re.compile(r"^(.+)-\d{3}(\.zip|\.tgz|\.tar\.gz|\.tar)$", re.I)
+PARTS = (re.compile(r"^(.+)-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…-001.zip, or the folder it was unpacked into
+         re.compile(r"^(.*icloud[^/]* )\d+( [^/\d]+ \d+\.zip)$", re.I))                   # iCloud Photos Part 1 of 3.zip
+RECORD = re.compile(r"^(.+?)(\(\d+\))?\.json$", re.I)
+STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")      # a Live Photo's two halves (routes/common.py pairs them)
 
 
 class Entry:
@@ -154,45 +158,59 @@ def _place(path: str, kind: str, when: float | None) -> str:
 
 
 def google_dates(entries: list[Entry]) -> dict[str, float]:
-    """photo path → when it was taken, from the .json Google writes beside each photo."""
+    """photo path → when it was taken, from the .json Google writes beside each photo. That one is called
+    after the photo, "IMG_1.jpg.supplemental-metadata.json" (in older exports "IMG_1.jpg.json"), but cut to
+    46 characters before the ".json": "….png.supplemental-me.json" and "….jpeg..json" are records too."""
     out = {}
     for e in entries:
-        if not e.path.lower().endswith(".json") or e.size > 200_000:
+        m = RECORD.match(e.path)
+        if not m or e.size > 200_000:
             continue
         try:
             with e.open() as f:
-                d = json.load(f)
-        except Exception:
+                at = float(json.load(f)["photoTakenTime"]["timestamp"])
+            datetime.fromtimestamp(at)
+        except Exception:            # another .json of the export's, or a date that makes no sense
             continue
-        ts = ((d.get("photoTakenTime") or {}).get("timestamp")) if isinstance(d, dict) else None
-        if not ts:
-            continue
-        base = re.sub(r"(\.supplemental-metadata|\.supplemental-meta\w*|\.suppl\w*)?(\(\d+\))?\.json$", "", e.path, flags=re.I)
-        out[base] = float(ts)
-        num = re.search(r"\((\d+)\)\.json$", e.path)
-        if num:        # "IMG_1.jpg(1).json" belongs to "IMG_1(1).jpg"
-            stem, ext = os.path.splitext(base)
-            out[f"{stem}({num.group(1)}){ext}"] = float(ts)
+        name, tail = posixpath.splitext(m[1])
+        if not ".supplemental-metadata".startswith(tail.lower()):
+            name = m[1]
+        if m[2]:        # "IMG_1.jpg(1).json" belongs to "IMG_1(1).jpg", and says nothing about "IMG_1.jpg"
+            stem, ext = posixpath.splitext(name)
+            name = f"{stem}{m[2]}{ext}"
+        out[name] = at
     return out
 
 
-def _photo_date(by_name: dict[str, float], e: Entry) -> float | None:
-    if e.path in by_name:
-        return by_name[e.path]
-    # Google cuts long names to 46 characters in the .json's name: the longest record the photo's path
-    # begins with. Found by shortening the path, not by going through the records: with every part of a
-    # big export read together there are hundreds of thousands of them.
-    for n in range(len(e.path) - 1, 39, -1):
-        if e.path[:n] in by_name:
-            return by_name[e.path[:n]]
+def _photo_date(by_name: dict[str, float], path: str) -> float | None:
+    if path in by_name:
+        return by_name[path]
+    stem, ext = posixpath.splitext(path)
+    if stem in by_name:              # it came to Google without an extension, and its record has none either
+        return by_name[stem]
+    if ext.lower() in CLIP:          # a Live Photo has one record, the photo's
+        for still in (stem + x for e in STILL for x in (e, e.upper())):
+            if still in by_name:
+                return by_name[still]
+    # Google cuts long names to 46 characters in the .json's name: the longest record the photo's name
+    # begins with (a long one: "IMG_1" isn't the record of IMG_10.jpg). Found by shortening the path, not
+    # by going through the records: with every part of a big export read together there are hundreds of
+    # thousands of them.
+    folder = len(path) - len(posixpath.basename(path))
+    for n in range(len(path) - 1, folder, -1):
+        if len(path[folder:n].encode()) < 40:
+            break
+        if path[:n] in by_name:
+            return by_name[path[:n]]
     return None
 
 
 def _export(src: str) -> str | None:
-    """Which export an archive is a part of. A big Takeout comes as takeout-…-001.zip, -002.zip and so
-    on: its path without the part's number. None for one that isn't a part."""
-    m = PART.match(src)
-    return f"{m[1]}{m[2].lower()}" if m else None
+    """Which export an archive is a part of. A big Takeout comes as takeout-…-001.zip, -002.zip and so on
+    (some may be unpacked already), iCloud's as … Part 1 of 3.zip: its path without the part's number.
+    None for one that isn't a part."""
+    m = next((m for p in PARTS if (m := p.match(src))), None)
+    return "".join(m.groups()) if m else None
 
 
 ICLOUD_FORMATS = ("%A %B %d,%Y %I:%M %p %Z", "%A %B %d,%Y %I:%M %p", "%B %d,%Y %I:%M %p %Z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ")
@@ -218,6 +236,26 @@ def icloud_dates(entries: list[Entry]) -> dict[str, float]:
         except Exception:
             continue
     return out
+
+
+def _dates(entries: list[Entry], kind: str) -> dict[str, float]:
+    """An export's own records of when its photos were taken: by the photo's path from Google, by its name
+    alone from iCloud."""
+    return google_dates(entries) if kind == "google" else icloud_dates(entries) if kind == "icloud" else {}
+
+
+def _recorded(path: str, kind: str, dates: dict[str, float], others: dict[str, float]) -> float | None:
+    """When a photo was taken: from the records in its own archive (dates), or in the other parts of the
+    export (others). Those of iCloud's other parts aren't used yet: they have only names, which on an
+    iPhone come round again, so the date in the photo goes before them."""
+    if kind == "icloud":
+        return _photo_date(dates, posixpath.basename(path))
+    return _photo_date(dates, path) or _photo_date(others, path)
+
+
+def _half(dest: str, of: tuple[str, ...]) -> bool:
+    """Is this one of a Live Photo's two halves (STILL or CLIP), going by where it's bound for?"""
+    return dest.startswith("Photos/Imported/") and dest.lower().endswith(of)
 
 
 def exif_date(path: str) -> float | None:
@@ -277,9 +315,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         return True
 
     try:
-        # A big Google export comes in parts, and the record of a photo's date is often in another part
-        # than the photo. So the records of every part of such an export are read before any of it is
-        # unpacked. (Of that export only: two people's exports, picked together, hold the same paths.)
+        # A big export comes in parts, and the record of a photo's date is often in another part than the
+        # photo. So the records of every part of such an export are read before any of it is unpacked.
+        # (Of that export only: two people's exports, picked together, hold the same paths.)
         parts: dict[str, list[str]] = {}
         for src in sources:
             if key := _export(src):
@@ -297,10 +335,13 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 try:
                     entries, close = _open(os.path.join(root, src))
                     try:
-                        own[src] = google_dates(entries) if kind_of([e.path for e in entries]) == "google" else {}
+                        own[src] = _dates(entries, kind_of([e.path for e in entries]))
                     finally:
                         close()
-                    shared.setdefault(key, {}).update(own[src])
+                    all_parts = shared.setdefault(key, {})
+                    for name, at in own[src].items():
+                        if all_parts.setdefault(name, at) != at:
+                            all_parts[name] = 0.0        # two photos of that name: neither's date, for a photo in a third part
                 except Exception as ex:          # one that can't be read fails the import when its turn comes, as before
                     log.info("couldn't read the dates in %s: %s", src, ex)
         for src in sources:
@@ -310,10 +351,19 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 kind = kind_of([e.path for e in entries])
                 dates = own.get(src)
                 if dates is None:
-                    dates = google_dates(entries) if kind == "google" else {}
+                    dates = _dates(entries, kind)
                 others = shared.get(_export(src) or "", {})
-                icloud = icloud_dates(entries) if kind == "icloud" else {}
                 todo = [(e, t) for e in entries if (t := target(e.path, kind, None))]
+                # A Live Photo is a photo and a short clip of the same name, and OneNAS plays it when the two are
+                # in one folder. The clip has no date that's read here, so one without a record goes by its
+                # photo's, and after it. (live: their path without the extension → that date, once it's known)
+                photos = {posixpath.splitext(e.path)[0] for e, t in todo if _half(t, STILL)}
+                live: dict[str, float | None] = {}
+                for e, t in todo:
+                    stem = posixpath.splitext(e.path)[0]
+                    if _half(t, CLIP) and stem in photos and not _recorded(e.path, kind, dates, others):
+                        live[stem] = None
+                todo.sort(key=lambda x: _half(x[1], CLIP) and posixpath.splitext(x[0].path)[0] in live)
                 need = sum(e.size for e, _ in todo)
                 free = shutil.disk_usage(root).free
                 if need + (1 << 30) > free:
@@ -325,7 +375,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         _save(conn, st)
                         if stopped():
                             return st
-                    when = _photo_date(dates, e) or _photo_date(others, e) or icloud.get(posixpath.basename(e.path))
+                    stem = posixpath.splitext(e.path)[0]
+                    when = _recorded(e.path, kind, dates, others) or (live.get(stem) if _half(plain, CLIP) else None)
                     media = os.path.splitext(plain)[1].lower() in MEDIA
                     tmp = ""
                     try:
@@ -342,10 +393,12 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             shutil.copyfileobj(fi, fo, 1 << 20)
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
-                        if media and not when and h not in have:
-                            when = exif_date(tmp)
+                        if media and not when and (h not in have or stem in live):
+                            when = exif_date(tmp) or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" else None)
                             if undated:
                                 dest_rel = _place(e.path, kind, when or e.when)
+                        if stem in live and _half(plain, STILL):
+                            live[stem] = when or live[stem]
                         if h in have or _here(os.path.join(root, dest_rel), size, h):
                             os.unlink(tmp)
                             have.add(h)

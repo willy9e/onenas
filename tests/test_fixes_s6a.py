@@ -357,6 +357,138 @@ def test_an_iphone_photo_goes_by_the_date_inside_it(imp):
     assert abs(os.path.getmtime(os.path.join(NAS, "Photos/Imported/iCloud/2017/03/IMG_0004.HEIC")) - datetime(2017, 3, 4, 5, 6, 7).timestamp()) < 2
 
 
+def _pack(name, files):
+    with zipfile.ZipFile(os.path.join(NAS, "S6a", name), "w") as zf:
+        for path, body in files.items():
+            zf.writestr(path, body)
+    return f"S6a/{name}"
+
+
+def _record(at):
+    return json.dumps({"photoTakenTime": {"timestamp": str(int(at.timestamp()))}})
+
+
+def _record_name(photo, nth=0):
+    """What Google calls a photo's record: the photo's name and ".supplemental-metadata", cut to 46
+    characters, and a number when it's the second photo of that name."""
+    return f"{photo}.supplemental-metadata"[:46] + (f"({nth})" if nth else "") + ".json"
+
+
+def test_a_photos_record_is_found_wherever_google_cut_its_name(imp):
+    """A photo whose name has 25 characters or more has a record like "….png.supplemental-me.json" or
+    "….jpeg..json". Not all of those were known, so screenshots, WhatsApp's photos and many of a Pixel's
+    landed in the export's month, with the record of their date beside them."""
+    folder, files, want = "Takeout/Google Photos/Photos from 2019", {}, []
+    for n in range(12, 60):                                        # a name of every length, each with a month of its own
+        name, at = f"{n}_{'x' * (n - 7)}.jpg", datetime(1980 + n % 40, 1 + n % 12, 15, 12)
+        assert len(name) == n
+        files[f"{folder}/{name[:-4]}.mp4"] = b"clip %d" % n         # a Live Photo's clip, which has no record of its own
+        files[f"{folder}/{name}"] = _jpeg() + b"%d" % n
+        files[f"{folder}/{_record_name(name)}"] = _record(at)
+        want += [f"Photos/Imported/Google/{at:%Y/%m}/{name}", f"Photos/Imported/Google/{at:%Y/%m}/{name[:-4]}.mp4"]
+    files[f"{folder}/20190704"] = b""                              # one that came to Google without an extension: its record has none either
+    files[f"{folder}/20190704.jpg"] = _jpeg() + b"no extension"
+    files[f"{folder}/20190704.supplemental-metadata.json"] = _record(datetime(2019, 7, 4, 12))
+    files[f"{folder}/2019070412.jpg"] = _jpeg(exif=_exif("2018:05:06 07:08:09"))     # begins with that one's name, but it isn't its record
+    want += ["Photos/Imported/Google/2019/07/20190704.jpg", "Photos/Imported/Google/2018/05/2019070412.jpg"]
+    st = _run(imp, [_pack("takeout-20261201T000000Z-001.zip", files)])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree(["Photos"]) == sorted(want)
+    assert st["dated"] == len(want)
+
+
+def test_the_second_photo_of_a_name_has_a_record_of_its_own(imp):
+    """"IMG_0001.jpg.supplemental-metadata(1).json" is the record of "IMG_0001(1).jpg". It was taken for
+    IMG_0001.jpg's as well, and whichever of the two was read last dated that one."""
+    files, g = {}, "Photos/Imported/Google"
+    for year, order in ((2019, 1), (2020, -1)):                    # whichever comes first in the archive
+        folder = f"Takeout/Google Photos/Photos from {year}"
+        records = [(_record_name("IMG_0001.jpg", nth), datetime(year, month, 4, 12)) for nth, month in ((0, 7), (1, 11))]
+        files.update({f"{folder}/{name}": _record(at) for name, at in records[::order]})
+        files[f"{folder}/IMG_0001.jpg"] = _jpeg() + b"%d, the first" % year
+        files[f"{folder}/IMG_0001(1).jpg"] = _jpeg() + b"%d, the second" % year
+    # the first one's record is missing: the second's isn't about it, and the date is in the photo
+    files["Takeout/Google Photos/Photos from 2020/IMG_0002.jpg"] = _jpeg(exif=_exif("2018:05:06 07:08:09"))
+    files["Takeout/Google Photos/Photos from 2020/" + _record_name("IMG_0002.jpg", 1)] = _record(datetime(2020, 9, 9, 12))
+    # and one that makes no sense isn't used, and doesn't stop the import
+    files["Takeout/Google Photos/Photos from 2020/IMG_0003.jpg"] = _jpeg((1, 2, 3), exif=_exif("2018:05:06 07:08:09"))
+    files["Takeout/Google Photos/Photos from 2020/" + _record_name("IMG_0003.jpg")] = json.dumps({"photoTakenTime": {"timestamp": "yesterday"}})
+    st = _run(imp, [_pack("takeout-20261201T000000Z-001.zip", files)])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree(["Photos"]) == [f"{g}/2018/05/IMG_0002.jpg", f"{g}/2018/05/IMG_0003.jpg", f"{g}/2019/07/IMG_0001.jpg", f"{g}/2019/11/IMG_0001(1).jpg",
+                                 f"{g}/2020/07/IMG_0001.jpg", f"{g}/2020/11/IMG_0001(1).jpg"]
+
+
+def test_a_live_photo_and_its_clip_stay_together(imp):
+    """A Live Photo is a photo and a short clip of the same name, and OneNAS plays it when the two are in
+    one folder. Only the photo has a record, or a date in it: it went to the month it was taken, and the
+    clip to the export's month, where it was a video of its own."""
+    from onenas import db, extract
+    c, year = imp, "Takeout/Google Photos/Photos from 2019"
+    july, november = datetime(2019, 7, 4, 12), datetime(2019, 11, 20, 12)
+    google = [
+        _pack("takeout-20261201T000000Z-001.zip", {
+            f"{year}/IMG_0001.MP4": b"clip 1", f"{year}/IMG_0001.HEIC": _jpeg() + b"1", f"{year}/{_record_name('IMG_0001.HEIC')}": _record(july),
+            f"{year}/IMG_0001(1).MP4": b"clip 2", f"{year}/IMG_0001(1).HEIC": _jpeg() + b"2", f"{year}/{_record_name('IMG_0001.HEIC', 1)}": _record(november),
+            f"{year}/IMG_0002.MP4": b"clip 3",                     # the photo and its record are in the other part
+            f"{year}/IMG_0009.MP4": b"a video of its own"}),
+        _pack("takeout-20261201T000000Z-002.zip", {f"{year}/IMG_0002.HEIC": _jpeg() + b"3", f"{year}/{_record_name('IMG_0002.HEIC')}": _record(november)})]
+    icloud = _pack("iCloud Photos Part 1 of 1.zip", {              # no record of either, and the clip comes first
+        "iCloud Photos Part 1 of 1/Photos/IMG_0004.MOV": b"clip 4", "iCloud Photos Part 1 of 1/Photos/IMG_0004.JPG": _jpeg(exif=_exif("2018:05:06 07:08:09")),
+        "iCloud Photos Part 1 of 1/Photos/IMG_0004.PNG": _jpeg((9, 9, 9), exif=_exif("2015:01:02 03:04:05"))})      # another picture, that isn't the clip's
+    st = _run(c, [*google, icloud])
+    assert st["state"] == "done" and not st["errors"], st
+    now, g, i = datetime.now().strftime("%Y/%m"), "Photos/Imported/Google", "Photos/Imported/iCloud"
+    want = sorted([f"{g}/2019/07/IMG_0001.HEIC", f"{g}/2019/07/IMG_0001.MP4", f"{g}/2019/11/IMG_0001(1).HEIC", f"{g}/2019/11/IMG_0001(1).MP4",
+                   f"{g}/2019/11/IMG_0002.HEIC", f"{g}/2019/11/IMG_0002.MP4", f"{g}/{now}/IMG_0009.MP4", f"{i}/2018/05/IMG_0004.JPG", f"{i}/2018/05/IMG_0004.MOV",
+                   f"{i}/2015/01/IMG_0004.PNG"])
+    assert _tree(["Photos"]) == want
+    assert os.path.getmtime(os.path.join(NAS, i, "2018/05/IMG_0004.MOV")) == os.path.getmtime(os.path.join(NAS, i, "2018/05/IMG_0004.JPG"))
+    # an import that stopped between the two: the photo is on the NAS and in the index, and the clip still goes beside it
+    os.unlink(os.path.join(NAS, i, "2018/05/IMG_0004.MOV"))
+    jpg = os.path.join(NAS, i, "2018/05/IMG_0004.JPG")
+    with db.connect() as conn:
+        conn.execute("INSERT INTO items (path, name, size, status, hash) VALUES (%s, 'IMG_0004.JPG', %s, 'done', %s)",
+                     (f"{i}/2018/05/IMG_0004.JPG", os.path.getsize(jpg), extract.file_hash(jpg, os.path.getsize(jpg))))
+    st = _run(c, [icloud])
+    assert (st["imported"], st["duplicates"]) == (1, 2) and _tree(["Photos"]) == want
+
+
+def test_the_parts_of_an_export_share_their_dates_whatever_their_shape(imp):
+    """Only archives named like Google's were taken for the parts of one export: not the folders they were
+    unpacked into, and not iCloud's, whose list of dates can be in another part too."""
+    c, year = imp, "Takeout/Google Photos/Photos from 2019"
+    # Google's: two parts unpacked, each into a folder named after it, and one still as it came
+    for part, name, body in (("001", "IMG_0001.jpg", _jpeg()), ("002", _record_name("IMG_0001.jpg"), _record(datetime(2019, 7, 4, 12)).encode()),
+                             ("002", _record_name("IMG_0002.jpg"), _record(datetime(2019, 11, 20, 12)).encode())):
+        folder = os.path.join(NAS, "S6a", f"takeout-20261201T000000Z-{part}", year)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, name), "wb") as f:
+            f.write(body)
+    st = _run(c, [_pack("takeout-20261201T000000Z-003.zip", {f"{year}/IMG_0002.jpg": _jpeg((1, 200, 3))}),
+                  "S6a/takeout-20261201T000000Z-001/Takeout", "S6a/takeout-20261201T000000Z-002/Takeout"])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree(["Photos"]) == ["Photos/Imported/Google/2019/07/IMG_0001.jpg", "Photos/Imported/Google/2019/11/IMG_0002.jpg"]
+    # iCloud's list has the photos' names only, and an iPhone's names come round again
+    row = lambda name, when: f'{name},abc,no,no,no,"{when} 9:15 AM GMT",1,\n'
+    head = "imgName,fileChecksum,favorite,hidden,deleted,originalCreationDate,viewCount,importDate\n"
+    part = lambda n: f"iCloud Photos Part {n} of 3/Photos"
+    icloud = [
+        _pack("iCloud Photos Part 1 of 3.zip", {f"{part(1)}/IMG_0005.PNG": _jpeg() + b"5", f"{part(1)}/IMG_0006.PNG": _jpeg() + b"6", f"{part(1)}/IMG_0008.MOV": b"8",
+                                                f"{part(1)}/IMG_0007.JPG": _jpeg(exif=_exif("2018:05:06 07:08:09"))}),
+        _pack("iCloud Photos Part 2 of 3.zip", {f"{part(2)}/Photo Details.csv": head + row("IMG_0005.PNG", "Saturday March 2,2024") + row("IMG_0006.PNG", "Saturday March 2,2024")
+                                                + row("IMG_0007.JPG", "Saturday March 2,2024") + row("IMG_0008.MOV", "Saturday March 2,2024")}),
+        _pack("iCloud Photos Part 3 of 3.zip", {f"{part(3)}/Photo Details.csv": head + row("IMG_0006.PNG", "Friday July 5,2019"), f"{part(3)}/IMG_0006.PNG": _jpeg() + b"another 6"})]
+    st = _run(c, icloud)
+    assert st["state"] == "done" and not st["errors"], st
+    now, i = datetime.now().strftime("%Y/%m"), "Photos/Imported/iCloud"
+    assert _tree(["Photos/Imported/iCloud"]) == sorted([
+        f"{i}/2024/03/IMG_0005.PNG", f"{i}/2024/03/IMG_0008.MOV",  # by the list in another part
+        f"{i}/2018/05/IMG_0007.JPG",                               # by the date in the photo: the list may mean another of that name
+        f"{i}/2019/07/IMG_0006.PNG",                               # by the list beside it
+        f"{i}/{now}/IMG_0006.PNG"])                                # two of that name, with two dates: neither is taken for it
+
+
 # ---------------------------------------------------------------- Apps
 @pytest.fixture()
 def apps_dir(tmp_path, monkeypatch):
