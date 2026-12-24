@@ -376,6 +376,110 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue(back)
     }
 
+    /// What the pages laid out after the web app's ask the NAS for the first time: each reply has
+    /// to decode, a decision goes through Review's History and back, and a playlist is made,
+    /// changed and deleted.
+    func testWhatTheNewPagesAskFor() async throws {
+        let c = try await client()
+
+        // Review: one folder's worth, as Home's Review card opens it
+        let groups = try await c.suggestionGroups()
+        let waiting = try await c.suggestions().filter { $0.status == "pending" }
+        if let group = groups.groups.first {
+            let rows = try await c.suggestions(limit: 500, group: group.key ?? "")
+            XCTAssertEqual(rows.filter { $0.status == "pending" }.count, group.n, "\(group)")
+        }
+        // A decision shows in History, and taking it back puts the suggestion in Review again
+        if let one = waiting.first {
+            try await c.reject(one.id)
+            let rejected = try await c.decisions(status: "rejected")
+            let decided = try XCTUnwrap(rejected.rows.first { $0.id == one.id })
+            XCTAssertEqual(decided.status, "rejected")
+            XCTAssertEqual(decided.fromPath, one.fromPath)
+            XCTAssertEqual(decided.itemId, one.itemId)
+            XCTAssertNotNil(decided.decidedAt)
+            XCTAssertEqual(decided.canUndo, true)
+            XCTAssertGreaterThan(rejected.counts["rejected"] ?? 0, 0)
+            XCTAssertGreaterThan(rejected.total, 0)
+            try await c.undoDecision(one.id)
+            let again = try await c.suggestions()
+            XCTAssertTrue(again.contains { $0.id == one.id && $0.status == "pending" })
+        }
+        let every = try await c.decisions()
+        XCTAssertEqual(every.total, every.counts.values.reduce(0, +))
+
+        // What changed, by day and by folder, and kept to one kind or one folder
+        let changed = try await c.changes(days: 30)
+        XCTAssertGreaterThan(changed.total, 0)
+        XCTAssertFalse(changed.days.isEmpty)
+        XCTAssertFalse(changed.folders.isEmpty)
+        XCTAssertFalse(changed.events.isEmpty)
+        XCTAssertNotNil(changed.events.first?.at)
+        let added = try await c.changes(days: 30, kind: "added")
+        XCTAssertFalse(added.events.isEmpty)
+        XCTAssertTrue(added.events.allSatisfy { $0.kind == "added" })
+        XCTAssertEqual(added.total, changed.total)              // the total counts every kind
+        let bills = try await c.changes(days: 30, folder: "Bills")
+        XCTAssertTrue(bills.events.allSatisfy { $0.path.hasPrefix("Bills/") || ($0.toPath ?? "").hasPrefix("Bills/") })
+
+        // The log, kept to a kind, to words, and a page further on
+        let signIns = try await c.activity(limit: 3, kind: "signin")
+        XCTAssertFalse(signIns.rows.isEmpty)
+        XCTAssertTrue(signIns.rows.allSatisfy { $0.kind == "signin" })
+        XCTAssertNotNil(signIns.failed7D)
+        let worded = try await c.activity(limit: 3, q: "Signed in")
+        XCTAssertTrue(worded.rows.allSatisfy { $0.detail.localizedCaseInsensitiveContains("signed in") })
+        let older = try await c.activity(limit: 3, kind: "signin", offset: 1)
+        XCTAssertEqual(older.rows.first?.id, signIns.rows.dropFirst().first?.id)
+
+        // Music: artists, every song, its search, and a playlist from making to deleting
+        let artists = try await c.artists()
+        XCTAssertTrue(artists.contains { $0.artist == "Mira Vale" && $0.n == 4 && $0.albums == 1 })
+        let found = try await c.artists(matching: "mira")
+        XCTAssertEqual(found.map(\.artist), ["Mira Vale"])
+        let songs = try await c.songs()
+        XCTAssertEqual(songs.count, 12)
+        let hers = try await c.albums(matching: "", artist: "Mira Vale")
+        XCTAssertEqual(hers.albums.count, 1)
+        let two = Array(songs.prefix(2).map(\.id))
+        let name = "Test list \(UUID().uuidString.prefix(6))"
+        let made = try await c.newPlaylist(name, songs: [two[0]])
+        addTeardownBlock { try? await c.deletePlaylist(made) }
+        let firstTime = try await c.addToPlaylist(made, songs: two)
+        XCTAssertEqual(firstTime, 1)                            // the one already on it isn't added twice
+        var list = try await c.playlist(made)
+        XCTAssertEqual(list.name, name)
+        XCTAssertEqual(list.tracks.map(\.id), two)
+        try await c.arrangePlaylist(made, songs: two.reversed())
+        try await c.renamePlaylist(made, to: name + " 2")
+        list = try await c.playlist(made)
+        XCTAssertEqual(list.tracks.map(\.id), two.reversed())
+        XCTAssertEqual(list.name, name + " 2")
+        let lists = try await c.playlists()
+        XCTAssertTrue(lists.contains { $0.id == made })
+        try await c.deletePlaylist(made)
+        let after = try await c.playlists()
+        XCTAssertFalse(after.contains { $0.id == made })
+
+        // A file's own page: the file, and what only that page is told
+        let electric = try await c.search(SearchQuery(text: "electric"))
+        let bill = try XCTUnwrap(electric.results.first { $0.name.contains("Northwind") })
+        let page = try await c.itemPage(bill.id)
+        XCTAssertEqual(page.item.id, bill.id)
+        XCTAssertEqual(page.item.path, bill.path)
+        XCTAssertGreaterThan(page.extras.textLen ?? 0, 0)
+        XCTAssertGreaterThanOrEqual(page.extras.versions, 0)
+
+        // Settings: this account's phones, the private links, and the weekly email as it would read
+        let phones = try await c.phones()
+        XCTAssertTrue(phones.devices.allSatisfy { !$0.name.isEmpty })
+        let links = try await c.connections()
+        XCTAssertEqual(links.calendarUrl?.hasSuffix(".ics"), true)
+        XCTAssertEqual(links.haYaml?.isEmpty, false)
+        let weekly = try await c.weeklyEmail()
+        XCTAssertFalse(weekly.text.isEmpty)
+    }
+
     /// What the NAS gives an account that isn't the owner's. The app shows each account the pages
     /// the web app would (Page.isOpen), and Home asks only for what it will be given.
     func testWhatOtherAccountsAreGiven() async throws {
