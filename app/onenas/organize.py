@@ -138,30 +138,97 @@ def _move(src_rel, dst_rel):
     return os.path.relpath(dst, root)
 
 
+# What a disk answers when it doesn't let a file go: it can only be read, it isn't ours to delete from, or the
+# file is in use. After any other error (a network drive that stopped answering) it may be gone all the same.
+REFUSED = (errno.EROFS, errno.EACCES, errno.EPERM, errno.EBUSY, errno.ETXTBSY)
+
+
 def _carry(src, dst):
-    """Move a file or a folder, also to another drive, where it has to be copied. Each file is copied
-    under a hidden name beside its new place (one beginning .onenas-, which scans skip) and gets its
-    own name only when all of it is there: a copy that stops half way (the drive full or unplugged, a
-    read error) leaves no cut-off piece that looks like the file. The original goes only after that,
-    and stays as it was when anything fails."""
-    shutil.move(src, dst, copy_function=_copy_whole)
-
-
-def _copy_whole(src, dst):
+    """Move a file or a folder, also to another drive, where it has to be copied. The copy is made under a
+    hidden name beside its new place (one beginning .onenas-, which scans skip) and gets its own name in one
+    step, when all of it is there: one that stops half way (the drive full or unplugged, a read error)
+    leaves nothing that looks like the file, or like the folder with a part of its files. The original goes
+    only after that. If it can't go, the copy goes instead: a move that fails leaves everything as it was,
+    and not one copy more with every try."""
+    try:
+        os.rename(src, dst)
+        return
+    except OSError:                             # another drive
+        pass
+    name, folder = os.path.basename(src), os.path.isdir(src) and not os.path.islink(src)
+    if folder and (os.path.realpath(dst) + os.sep).startswith(os.path.realpath(src) + os.sep):
+        raise OSError("can't move a folder into itself")
+    if not os.access(os.path.dirname(src), os.W_OK) or (folder and not os.access(src, os.W_OK)):
+        raise OSError(f"{name} is in a place that can only be read, so it can't be moved away")     # before hours of copying
+    was = _stamps(src, folder)
     # the hidden folder goes again when this is left, with whatever is still in it
     with tempfile.TemporaryDirectory(dir=os.path.dirname(dst), prefix=".onenas-move-", ignore_cleanup_errors=True) as tmp:
         part = os.path.join(tmp, os.path.basename(dst))
-        shutil.copy2(src, part)
-        if os.path.getsize(part) != os.path.getsize(src):
-            raise OSError(f"{os.path.basename(src)} changed while it was being copied")
         try:
-            os.link(part, dst)              # its own name too, and never over something that took it meanwhile
+            if folder:
+                shutil.copytree(src, part, symlinks=True, copy_function=_copy)
+            else:
+                _copy(src, part)
+        except shutil.Error as e:               # it goes on after a file it can't copy, and names them all: one will do
+            raise OSError(e.args[0][0][2]) from None
+        try:
+            os.link(part, dst, follow_symlinks=False)       # its own name too, and never over something that took it meanwhile
         except OSError as e:
-            # anything but "that name is taken": a drive where a file can't have a second name
+            # anything but "that name is taken": a folder, or a drive where a file can't have a second name
             if isinstance(e, FileExistsError) or os.path.lexists(dst):
                 raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst) from None
             os.rename(part, dst)
+        why = _take_away(src, folder, was)
+        if why:
+            os.rename(dst, os.path.join(tmp, "back"))
+            raise why
+
+
+def _copy(src, dst):
+    shutil.copy2(src, dst, follow_symlinks=False)
+    if os.lstat(dst).st_size != os.lstat(src).st_size:
+        raise OSError(f"{os.path.basename(src)} changed while it was being copied")
     return dst
+
+
+def _stamps(path, folder):
+    """The size and date of a file, or of every file and link in a folder."""
+    files = [path] if not folder else [os.path.join(d, n) for d, dirs, names in os.walk(path)
+                                       for n in [*names, *(x for x in dirs if os.path.islink(os.path.join(d, x)))]]
+    return {f: (st.st_size, st.st_mtime) for f in files for st in [os.lstat(f)]}
+
+
+def _take_away(src, folder, was):
+    """Take the original away once its copy has its place: only the files that are in the copy, and as they are
+    there. What was saved into a folder or changed while the rest was being copied stays where it is.
+    Returns why, when nothing could be taken away and the original is as it was."""
+    went, changed = False, None
+    for f, (size, date) in was.items():
+        try:
+            st = os.lstat(f)
+            if st.st_size != size or abs(st.st_mtime - date) >= 2:      # some drives keep dates to two seconds
+                changed = changed or OSError(f"{os.path.basename(f)} changed while it was being copied")
+                continue
+            os.unlink(f)
+        except FileNotFoundError:               # somebody else took it away meanwhile
+            pass
+        except OSError as e:
+            if e.errno in REFUSED:
+                if went:
+                    continue
+                return e
+            if went:
+                break
+            raise
+        went = True
+    if changed and not went:
+        return changed
+    for d, _, _ in os.walk(src, topdown=False) if folder else ():
+        try:
+            os.rmdir(d)
+        except OSError:                         # what stayed is in it
+            pass
+    return None
 
 
 # Each suggestion has a lock of its own in the database while it's being approved or rejected. It's the

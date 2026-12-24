@@ -203,10 +203,10 @@ def test_a_move_to_another_drive_that_stops_half_way_leaves_no_cut_off_file(monk
         assert _names("S2a/Other") == []
         assert open(f"{_root()}/S2a/Here/report.pdf", "rb").read() == body
         assert cl.get(f"/api/items/{i}").json()["path"] == "S2a/Here/report.pdf"
-        # a folder moved whole: no file of it is left cut off either
+        # a folder moved whole: nothing of it is left there either
         r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
         assert r["moved"] == 0 and r["errors"]
-        assert not [n for n in _names("S2a/Other") if n.endswith(".txt") or ".onenas-" in n]
+        assert _names("S2a/Other") == []
         assert _names("S2a/Here/Box") == ["Sub", "Sub/b.txt", "a.txt"]
         # the original of a scan that's kept on the main drive
         _file("S2a/Other/scan.pdf", body)
@@ -223,6 +223,139 @@ def test_a_move_to_another_drive_that_stops_half_way_leaves_no_cut_off_file(monk
     assert cl.get(f"/api/items/{i}").json()["path"] == "S2a/Other/report.pdf"
     assert intake._keep_original("S2a/Other/scan.pdf") == "_originals/S2a/Other/scan.pdf"
     assert _names("_originals/S2a/Other") == ["scan.pdf"] and not os.path.exists(f"{_root()}/S2a/Other/scan.pdf")
+    # on one drive it's the very same file, with its owner and all, and no copy of it
+    _file("S2a/Here/scan.pdf", body); same = os.stat(f"{_root()}/S2a/Here/scan.pdf").st_ino
+    assert intake._keep_original("S2a/Here/scan.pdf") == "_originals/S2a/Here/scan.pdf"
+    assert os.stat(f"{_root()}/_originals/S2a/Here/scan.pdf").st_ino == same
+
+
+def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch):
+    from onenas import organize
+    cl = _fresh()
+    inside = ["Sub/c.txt", "a.txt", "b.txt"]
+    ids = [_file(f"S2a/Here/Box/{n}", b"x" * 4000) for n in inside]
+    os.makedirs(f"{_root()}/S2a/Other")
+    _other_drive(monkeypatch)
+    real, copied = shutil.copyfile, []
+
+    def room_for_one(src, dst, **kw):
+        if copied:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), os.fspath(dst))
+        copied.append(src)
+        return real(src, dst, **kw)
+    with monkeypatch.context() as full:
+        full.setattr(shutil, "copyfile", room_for_one)
+        r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
+    # said in a few words, not with a line for every file that didn't fit
+    assert r["moved"] == 0 and len(r["errors"]) == 1 and r["errors"][0].startswith("S2a/Here/Box: [Errno 28] No space left on device")
+    assert r["errors"][0].count("No space left") == 1
+    # the file that did fit isn't left there in a "Box" of its own, which a scan would list as more files
+    assert len(copied) == 1 and _names("S2a/Other") == []
+    assert _names("S2a/Here/Box") == ["Sub", *inside]
+    _scan()
+    assert _indexed("S2a/%") == [f"S2a/Here/Box/{n}" for n in inside]
+    # nor when a drive just stops giving in the middle of a file, without a word
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "copyfile", lambda src, dst, **kw: open(dst, "wb").write(open(src, "rb").read()[:10]))
+        for what in ({"folders": ["S2a/Here/Box"]}, {"item_ids": ids[:1]}):
+            r = cl.post("/api/fs/move", json={**what, "to": "S2a/Other"}).json()
+            assert r["moved"] == 0 and len(r["errors"]) == 1 and _names("S2a/Other") == []
+    assert _names("S2a/Here/Box") == ["Sub", *inside]
+    # with room again a second try brings the folder under its own name (not as "Box (2)"), with what's known of its files
+    assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
+    assert _names("S2a/Other") == ["Box", "Box/Sub", *(f"Box/{n}" for n in inside)] and _names("S2a/Here") == []
+    assert [cl.get(f"/api/items/{i}").json()["path"] for i in ids] == [f"S2a/Other/Box/{n}" for n in inside]
+    # a folder that has the other drive inside it isn't copied into itself, over and over
+    try:
+        organize._carry(f"{_root()}/S2a", f"{_root()}/S2a/Other/S2a")
+        assert False, "there's no end to that, so this must say so"
+    except OSError as e:
+        assert str(e) == "can't move a folder into itself"
+    assert os.listdir(f"{_root()}/S2a/Other") == ["Box"]
+
+
+def test_a_move_that_cant_take_the_original_away_leaves_one_copy_not_two(monkeypatch):
+    """A drive that can only be read, or a network drive whose account may not delete: copying from it works."""
+    cl = _fresh()
+    i = _file("S2a/Other/report.pdf", b"report"); _file("S2a/Other/Box/a.txt"); _file("S2a/Other/Box/Sub/b.txt")
+    os.makedirs(f"{_root()}/S2a/Here")
+    before = _names("S2a")
+    _other_drive(monkeypatch)
+
+    def tries():
+        return [cl.post("/api/fs/move", json={**what, "to": "S2a/Here"}).json() for what in ({"item_ids": [i]}, {"folders": ["S2a/Other/Box"]})]
+    other, access, unlink, copyfile, copied = os.path.realpath(f"{_root()}/S2a/Other"), os.access, os.unlink, shutil.copyfile, []
+
+    def no_unlink(path, *, dir_fd=None):
+        # a folder is emptied by names that are looked up from the open folder
+        where = os.stat(os.path.dirname(path) if dir_fd is None else dir_fd)
+        if any(os.path.samestat(where, os.stat(d)) for d, _, _ in os.walk(other)):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return unlink(path, dir_fd=dir_fd)
+
+    def noted(src, dst, **kw):
+        copied.append(src)
+        return copyfile(src, dst, **kw)
+    monkeypatch.setattr(os, "unlink", no_unlink)
+    monkeypatch.setattr(shutil, "copyfile", noted)
+    for _ in range(2):                          # asked a second time it's no different
+        for r in tries():
+            assert r["moved"] == 0 and "Permission denied" in r["errors"][0]
+        assert _names("S2a") == before          # nothing of it is in S2a/Here, and nothing has left S2a/Other
+    assert copied
+    # where it's plain beforehand that nothing can be taken away, nothing is copied for it either
+    copied.clear()
+    monkeypatch.setattr(os, "access", lambda path, mode, **kw: access(path, mode, **kw)
+                        and not (mode & os.W_OK and (os.path.realpath(path) + os.sep).startswith(other + os.sep)))
+    for r in tries():
+        assert r["moved"] == 0 and "can only be read" in r["errors"][0]
+    assert copied == [] and _names("S2a") == before
+
+
+def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatch):
+    from onenas import organize
+    cl = _fresh()
+    ids = [_file(f"S2a/Here/Camera/{n}.jpg", n.encode() * 100) for n in "abc"]
+    os.makedirs(f"{_root()}/S2a/Here/Camera/Empty"); os.symlink("a.jpg", f"{_root()}/S2a/Here/Camera/link")
+    os.makedirs(f"{_root()}/S2a/Other")
+    _other_drive(monkeypatch)
+    real, camera, copied = shutil.copyfile, f"{_root()}/S2a/Here/Camera", []
+
+    def meanwhile(src, dst, **kw):
+        copied.append(os.path.basename(src))
+        if len(copied) == 3:                    # with the last one to go a phone sends a photo, and the first is edited
+            open(f"{camera}/new.jpg", "wb").write(b"new")
+            open(f"{camera}/{copied[0]}", "wb").write(b"edited")
+        return real(src, dst, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "copyfile", meanwhile)
+        r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Camera"], "to": "S2a/Other"}).json()
+    assert r == {"moved": 1, "errors": []}
+    assert _names("S2a/Other/Camera") == ["Empty", "a.jpg", "b.jpg", "c.jpg", "link"]
+    assert [cl.get(f"/api/items/{i}").json()["path"] for i in ids] == [f"S2a/Other/Camera/{n}.jpg" for n in "abc"]
+    # what isn't in the copy stays where it was saved, and only that
+    assert _names("S2a/Here/Camera") == sorted([copied[0], "new.jpg"]) and open(f"{camera}/{copied[0]}").read() == "edited"
+
+    # one file by itself isn't moved as it was before the change
+    i = _file("S2a/Here/letter.txt", b"dear mum")
+
+    def edited(src, dst, **kw):
+        done = real(src, dst, **kw)
+        open(src, "wb").write(b"dear dad"); os.utime(src, (1, 1))
+        return done
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "copyfile", edited)
+        r = cl.post("/api/fs/move", json={"item_ids": [i], "to": "S2a/Other"}).json()
+    assert r["moved"] == 0 and "letter.txt changed while it was being copied" in r["errors"][0]
+    assert open(f"{_root()}/S2a/Here/letter.txt").read() == "dear dad" and "letter.txt" not in _names("S2a/Other")
+    # and a folder with nothing in it is moved like any other
+    os.makedirs(f"{_root()}/S2a/Here/Nothing/In it")
+    assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Nothing"], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
+    assert _names("S2a/Other/Nothing") == ["In it"] and not os.path.exists(f"{_root()}/S2a/Here/Nothing")
+    # and a link as the link it is, not as one more name for the file it leads to
+    os.symlink(f"{_root()}/S2a/Here/letter.txt", f"{_root()}/S2a/Here/shortcut")
+    organize._carry(f"{_root()}/S2a/Here/shortcut", f"{_root()}/S2a/Other/shortcut")
+    assert os.path.islink(f"{_root()}/S2a/Other/shortcut") and not os.path.lexists(f"{_root()}/S2a/Here/shortcut")
 
 
 def test_a_file_copied_to_another_drive_never_lands_on_one_that_took_its_name(monkeypatch):
@@ -463,11 +596,10 @@ def test_undo_moves_a_folder_between_drives_too(monkeypatch):
         _fills_up(full)
         r = cl.post(f"/api/moves/{move}/undo")
         assert r.status_code == 409 and "No space left" in r.json()["detail"]
-    # all of it is still in the Trash, no cut-off file is where it was going, and the move can still be undone
+    # all of it is still in the Trash, nothing is where it was going, and the move can still be undone
     assert _names("_to_delete/S2a/Other/Box") == ["Sub", "Sub/b.bin", "a.bin"]
-    assert not [n for n in _names("S2a/Other") if n.endswith(".bin") or ".onenas-" in n]
+    assert _names("S2a/Other") == []
     assert _move_from(cl, "S2a/Other/Box")["id"] == move
-    shutil.rmtree(f"{_root()}/S2a/Other/Box", ignore_errors=True)                    # the empty folders the copy had made
     assert cl.post(f"/api/moves/{move}/undo").json() == {"path": "S2a/Other/Box"}
     assert _names("S2a/Other/Box") == ["Sub", "Sub/b.bin", "a.bin"] and _in_trash(cl) == {}
     assert open(f"{_root()}/S2a/Other/Box/Sub/b.bin", "rb").read() == body
