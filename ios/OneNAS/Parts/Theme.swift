@@ -84,6 +84,13 @@ final class Theme {
     static let field = Color(light: 0xf4f4f2, dark: 0x1f1f23)
     static let warn = Color(light: 0xb4432a, dark: 0xf08a6c)
 
+    // How something is doing, where a page has to say so (a drive, a backup, a check): the web's
+    // --st-good, --st-warning, --st-serious and --st-critical, the same in light and dark.
+    static let good = Color(hex: 0x0aac23)
+    static let caution = Color(hex: 0xfbb315)
+    static let serious = Color(hex: 0xf18a59)
+    static let critical = Color(hex: 0xdc3c3d)
+
     // ---------------------------------------------------------------- the web app's rule for accents
 
     /// Any color works as an accent: this keeps its hue, sets its lightness for the mode and caps
