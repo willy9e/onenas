@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.11 - 2026-12-23
+
 ### Fixed
 - **Photo search on the graphics chip said "The chip couldn't be tried … Input channels C is not equal to
   kernel channels".** The test's made-up pictures were the wrong shape (224 colors instead of 3), in a line
