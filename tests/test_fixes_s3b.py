@@ -774,6 +774,25 @@ def test_an_editor_gets_no_link_to_a_picture_the_owner_hides_from_them_nor_a_pdf
         assert r.status_code == 200, (r.request.url, r.text)
 
 
+def test_an_editor_cant_move_a_picture_the_owner_hides_from_them_nor_put_it_in_the_trash(cl):
+    """Moved, it would be named in History. Out of the Trash again it would be a new file to OneNAS, without its mark."""
+    pic, other = _picture("S3b/Shots/night.jpg", sensitive=True), _picture("S3b/Shots/day.jpg")
+    _folder("S3b/Open")
+    teen = _made_to_hide(cl, "Teen", "editor")
+    never = teen.post("/api/fs/move", json={"item_ids": [987654], "to": "S3b/Open"}).json()
+    assert teen.post("/api/fs/move", json={"item_ids": [pic], "to": "S3b/Open"}).json() == never == {"moved": 0, "errors": []}
+    assert teen.post("/api/fs/trash", json={"item_ids": [pic]}).json() == {"trashed": 0, "errors": []}
+    assert _there("S3b/Shots/night.jpg") and _rows("SELECT 1 FROM moves") == []
+    assert teen.post("/api/fs/move", json={"item_ids": [pic, other], "to": "S3b/Open"}).json() == {"moved": 1, "errors": []}
+    assert _there("S3b/Shots/night.jpg") and _there("S3b/Open/day.jpg")
+    # who hides them by choice has the page of one just marked still open, with these buttons on it
+    _account(cl, "Mom")
+    mom = _signin("Mom")
+    assert mom.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert mom.post("/api/fs/move", json={"item_ids": [pic], "to": "S3b/Open"}).json()["moved"] == 1
+    assert mom.post("/api/fs/trash", json={"item_ids": [pic]}).json()["trashed"] == 1
+
+
 def test_who_hides_them_by_choice_keeps_the_page_a_picture_is_marked_on(cl):
     """The iPhone app reads a file's page again right after a picture was marked there: "not found" would have it say
     that the file isn't on the NAS any more. And that page is where the mark is taken back."""
