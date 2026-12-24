@@ -15,6 +15,7 @@ from .. import (
     config,
     db,
     addons,
+    memo,
     notify,
     sensitive,
     thumbs,
@@ -141,16 +142,20 @@ def _ui():
         return {"ui": prefs.defaults(), "ui_locked": {}, "drives": []}
 
 
-_COUNTS: tuple[float, tuple] = (0.0, ())
+_COUNTS: tuple[int, float, tuple] = (-1, 0.0, ())      # the files' change counter, when, and the counts
 
 
 def _counts(c) -> tuple:
     """Files by status, category and kind, and the totals: one pass over a small index
-    (items_counts_idx) instead of four over the table, kept for 20 seconds (every open page
-    asks each minute)."""
+    (items_counts_idx) instead of four over the table. Every open page asks each minute, so they're
+    kept: until a file is added, changed or removed (memo.py's counter), and for 20 seconds at most.
+    That counter moves a moment before the change it counts can be seen, so a count taken in between
+    would be kept as if it were right; the 20 seconds are how long that could last."""
     global _COUNTS
-    if _COUNTS[1] and time.monotonic() - _COUNTS[0] < 20 and not os.environ.get("ONENAS_TESTS"):
-        return _COUNTS[1]
+    ver = memo.items_version(c)     # read before counting: what changes meanwhile is counted next time
+    kept_ver, when, kept = _COUNTS
+    if kept and ver >= 0 and ver == kept_ver and time.monotonic() - when < 20 and not os.environ.get("ONENAS_TESTS"):
+        return kept
     st: dict[str, int] = {}
     cat: dict[str, int] = {}
     kind: dict[str | None, list[int]] = {}
@@ -169,7 +174,7 @@ def _counts(c) -> tuple:
            [{"category": k, "n": v} for k, v in sorted(cat.items(), key=lambda kv: -kv[1])],
            [{"kind": k, "n": v[0], "bytes": v[1]} for k, v in sorted(kind.items(), key=lambda kv: -kv[1][1])],
            {"n": total[0], "bytes": total[1]})
-    _COUNTS = (time.monotonic(), out)
+    _COUNTS = (ver, time.monotonic(), out)
     return out
 
 

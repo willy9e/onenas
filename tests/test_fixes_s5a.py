@@ -123,6 +123,30 @@ def test_largest_files_and_biggest_folders_leave_out_other_peoples_folders(cl, m
     assert largest(bob) == [huge, ours] and largest(ann) == [nude, ours, mine]
 
 
+def test_home_counts_follow_the_files(cl, monkeypatch):
+    from onenas import db
+    from onenas.routes import status
+    monkeypatch.delenv("ONENAS_TESTS", raising=False)       # the counts are kept, as they are on a NAS
+    totals = lambda: cl.get("/api/stats").json()["totals"]
+    _file("S5a/one.txt")
+    totals()                                                # kept from here (or from a test before this one)
+    _file("S5a/two.txt", b"four")
+    assert _one("SELECT count(*) AS n FROM items")["n"] == 2
+    t = totals()
+    assert t["n"] == 2 and int(t["bytes"]) == 5             # it stayed one short for 20 seconds
+    with db.connect() as c:
+        c.execute("DELETE FROM items WHERE path = 'S5a/one.txt'")
+    assert totals()["n"] == 1 and {k["kind"]: k["n"] for k in cl.get("/api/stats").json()["kinds"]} == {"document": 1}
+    # while nothing changes they aren't counted again on every ask (each open page asks once a minute)...
+    kept = status._COUNTS
+    assert totals()["n"] == 1 and status._COUNTS is kept
+    # ...but for 20 seconds at most: a count taken while a change was being written (99 here) doesn't stay
+    monkeypatch.setattr(status, "_COUNTS", (kept[0], kept[1] - 21, (*kept[2][:3], {"n": 99, "bytes": 0})))
+    assert totals()["n"] == 1
+    monkeypatch.setattr(status, "_COUNTS", (kept[0], kept[1] - 19, (*kept[2][:3], {"n": 99, "bytes": 0})))
+    assert totals()["n"] == 99
+
+
 # ---------------------------------------------------------------- what a phone's key sends
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01 and the rest of a picture"
 
