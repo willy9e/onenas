@@ -9,9 +9,11 @@ struct ConnectView: View {
     @FocusState private var typing: Bool
 
     var body: some View {
-        NavigationStack {
-            CardForm {
-                Section {
+        Door {
+            VStack(alignment: .leading, spacing: 16) {
+                DoorField(label: "Your OneNAS's address",
+                          hint: "The address you open OneNAS at in a browser, at home or over Tailscale.",
+                          focused: typing, focus: { typing = true }) {
                     TextField("192.168.1.10:8484", text: $address)
                         .keyboardType(.URL)
                         .textContentType(.URL)
@@ -21,36 +23,19 @@ struct ConnectView: View {
                         .focused($typing)
                         .onSubmit { Task { await check() } }
                         .accessibilityIdentifier("address")
-                } header: {
-                    Text("Your OneNAS's address")
-                } footer: {
-                    Text("The address you open OneNAS at in a browser, at home or over Tailscale.")
                 }
-
-                Section {
-                    Button {
-                        Task { await check() }
-                    } label: {
-                        HStack {
-                            Text("Connect")
-                            Spacer()
-                            if checking { ProgressView() }
-                        }
-                    }
+                if let problem {
+                    DoorNote(icon: "exclamationmark.triangle.fill", text: problem)
+                        .accessibilityIdentifier("problem")
+                }
+                DoorButton(title: "Connect", busy: checking) { Task { await check() } }
                     .disabled(checking || address.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityIdentifier("connect")
-                }
-
-                if let problem {
-                    Section {
-                        Label(problem, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("problem")
-                    }
-                }
             }
-            .navigationTitle("OneNAS")
+            .card(padding: 20)
         }
+        // The card grows by a line when there's a problem to tell: the page makes room, not a jump.
+        .animation(.snappy(duration: 0.25), value: problem)
         .onAppear { if address.isEmpty { address = session.address } }
     }
 

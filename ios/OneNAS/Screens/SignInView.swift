@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// Password, a name when the NAS has more than one account, and the two-step code when it asks.
+/// The web app's sign-in card, field for field and in its words.
 struct SignInView: View {
     @Environment(Session.self) private var session
     @State private var name = ""
@@ -13,12 +14,14 @@ struct SignInView: View {
 
     enum Field { case name, password, code }
 
+    private var asksName: Bool { session.auth?.accounts == true }
+
     var body: some View {
-        NavigationStack {
-            CardForm {
-                Section {
-                    if session.auth?.accounts == true {
-                        TextField("Name (leave empty for the owner)", text: $name)
+        Door(line: "Sign in to \(session.host)") {
+            VStack(alignment: .leading, spacing: 16) {
+                if asksName {
+                    DoorField(label: "Name (leave empty if you're the owner)", focused: focus == .name, focus: { focus = .name }) {
+                        TextField("", text: $name)
                             .textContentType(.username)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -27,69 +30,60 @@ struct SignInView: View {
                             .onSubmit { focus = .password }
                             .accessibilityIdentifier("name")
                     }
-                    SecureField("Password", text: $password)
+                }
+                DoorField(label: "Password", focused: focus == .password, focus: { focus = .password }) {
+                    SecureField("", text: $password)
                         .textContentType(.password)
                         .focused($focus, equals: .password)
                         .submitLabel(.go)
                         .onSubmit { Task { await go() } }
                         .accessibilityIdentifier("password")
-                    if wantsCode {
-                        TextField("6-digit code or a recovery code", text: $code)
+                }
+                if wantsCode {
+                    DoorField(label: "Code from your authenticator app",
+                              hint: "Lost your phone? Type one of your recovery codes instead.",
+                              focused: focus == .code, focus: { focus = .code }) {
+                        TextField("123456", text: $code)
                             .textContentType(.oneTimeCode)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .monospacedDigit()
                             .focused($focus, equals: .code)
                             .submitLabel(.go)
                             .onSubmit { Task { await go() } }
                             .accessibilityIdentifier("code")
-                    }
-                } header: {
-                    Text("Sign in to \(session.host)")
-                } footer: {
-                    if wantsCode {
-                        Text("Enter the code from your authenticator app.")
+                            // go() sends typing here as it asks for the field, which can be a moment
+                            // before there is one. Asked again once the field is really there.
+                            .onAppear { focus = .code }
                     }
                 }
 
                 if session.warnsAboutHTTP {
-                    Section {
-                        Label("This address isn't on your home network and doesn't use https, so your password could be read on the way. Tailscale or https keeps it private.",
-                              systemImage: "lock.open.trianglebadge.exclamationmark")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                    }
+                    DoorNote(icon: "lock.open.trianglebadge.exclamationmark",
+                             text: "This address isn't on your home network and doesn't use https, so your password could be read on the way. Tailscale or https keeps it private.",
+                             standing: true)
+                }
+                if let words = problem ?? session.notice {
+                    // What went wrong is trouble; why the app is back at this screen is only news.
+                    DoorNote(icon: problem == nil ? "info.circle" : "exclamationmark.triangle.fill", text: words, warns: problem != nil)
+                        .accessibilityIdentifier("problem")
                 }
 
-                Section {
-                    Button {
-                        Task { await go() }
-                    } label: {
-                        HStack {
-                            Text("Sign in")
-                            Spacer()
-                            if busy { ProgressView() }
-                        }
-                    }
+                // The password was right and only the code is being asked: the web says "Verify" then.
+                DoorButton(title: wantsCode ? "Verify" : "Sign in", busy: busy) { Task { await go() } }
                     .disabled(busy || password.isEmpty || (wantsCode && code.isEmpty))
                     .accessibilityIdentifier("signin")
-                }
-
-                if let words = problem ?? session.notice {
-                    Section {
-                        Label(words, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(problem == nil ? Color.secondary : Color.red)
-                            .accessibilityIdentifier("problem")
-                    }
-                }
-
-                Section {
-                    Button("Use a different address") { session.changeServer() }
-                        .font(.footnote)
-                }
             }
-            .navigationTitle("OneNAS")
+            .card(padding: 20)
+
+            Button("Use a different address") { session.changeServer() }
+                .buttonStyle(.doorLink)
         }
-        .onAppear { focus = session.auth?.accounts == true ? .name : .password }
+        // A field or a note that comes or goes changes the card's height: the page makes room for it.
+        .animation(.snappy(duration: 0.25), value: asksName)
+        .animation(.snappy(duration: 0.25), value: wantsCode)
+        .animation(.snappy(duration: 0.25), value: problem ?? session.notice)
+        .onAppear { focus = asksName ? .name : .password }
         .task {
             // The app may have last asked before it was signed in, or never: a NAS with several
             // accounts needs the name field, and it only says so here.

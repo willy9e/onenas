@@ -7,41 +7,67 @@ struct ReachView: View {
     var trying: Bool
     @State private var readdressing = false
     @State private var asking = false
+    @Environment(\.verticalSizeClass) private var vertical
 
     var body: some View {
-        NavigationStack {
-            CardList {
-                Section {
-                    if trying {
-                        HStack(spacing: 12) {
-                            ProgressView()
-                            Text("Looking for your OneNAS at \(session.shortAddress)…")
-                        }
-                    } else {
-                        Label("Your OneNAS at \(session.shortAddress) isn't answering.", systemImage: "wifi.exclamationmark")
-                    }
-                } footer: {
-                    if !trying {
-                        Text("It may be off, or this iPhone may be away from home without Tailscale, or the NAS's address may have changed.")
-                    }
-                }
-                .accessibilityIdentifier("reach")
-
-                Section {
-                    if !trying {
-                        Button("Try again", systemImage: "arrow.clockwise") { Task { await session.check() } }
-                    }
-                    Button("Change the address", systemImage: "pencil") { readdressing = true }
-                    Button(Offline.shared.items.isEmpty ? "Open the app anyway" : "Open the files kept on this iPhone",
-                           systemImage: "arrow.down.circle") { session.carryOn() }
-                    Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { asking = true }
-                }
+        Door {
+            // Both are laid out and one shows, so the card is the same size looking as not: nothing
+            // on the page moves when the looking gives up, or when "Try again" starts it over.
+            ZStack {
+                answer
+                    .opacity(trying ? 0 : 1)
+                    .disabled(trying)
+                    .allowsHitTesting(!trying)
+                    .accessibilityHidden(trying)
+                if trying { looking }
             }
-            .navigationTitle("OneNAS")
+            .card(padding: 20)
+
+            // One under another, or side by side on a phone held on its side, where it's height
+            // that is short. The same buttons either way, so turning doesn't close what one opened.
+            let choices = vertical == .compact ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            choices {
+                Button("Change the address") { readdressing = true }
+                Button(Offline.shared.items.isEmpty ? "Open the app anyway" : "Open the files kept on this iPhone") { session.carryOn() }
+                Button("Sign out", role: .destructive) { asking = true }
+                    // Asked from the button itself, so on a wide screen the question points at it.
+                    .confirmationDialog("Sign out of OneNAS on this iPhone?", isPresented: $asking, titleVisibility: .visible) {
+                        Button("Sign out", role: .destructive) { Task { await session.signOut() } }
+                    }
+            }
+            .buttonStyle(.doorLink)
         }
         .sheet(isPresented: $readdressing) { AddressEditor() }
-        .confirmationDialog("Sign out of OneNAS on this iPhone?", isPresented: $asking, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { Task { await session.signOut() } }
+    }
+
+    private var looking: some View {
+        VStack(spacing: 12) {
+            ProgressView().accessibilityHidden(true)        // the words say it
+            Text("Looking for your OneNAS at \(session.shortAddress)…")
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("reach")
+        }
+    }
+
+    private var answer: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                IconTile(icon: "wifi.exclamationmark", color: Theme.warn)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your OneNAS at \(session.shortAddress) isn't answering.")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Theme.ink)
+                    Text("It may be off, or this iPhone may be away from home without Tailscale, or the NAS's address may have changed.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("reach")
+            }
+            DoorButton(title: "Try again") { Task { await session.check() } }
         }
     }
 }
@@ -54,30 +80,38 @@ struct AddressEditor: View {
     @State private var checking = false
     @State private var problem: String?
     @State private var work: Task<Void, Never>?
+    @FocusState private var typing: Bool
 
     var body: some View {
         NavigationStack {
-            CardForm {
-                Section {
-                    TextField("192.168.1.10:8484", text: $address)
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.go)
-                        .onSubmit { save() }
-                        .accessibilityIdentifier("newAddress")
-                } header: {
-                    Text("Your OneNAS's address")
-                } footer: {
-                    Text("If it's the same OneNAS at a new address you stay signed in. A different OneNAS asks for its password. Files kept on this iPhone come along.")
-                }
-                if let problem {
-                    Section {
-                        Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    DoorField(label: "Your OneNAS's address",
+                              hint: "If it's the same OneNAS at a new address you stay signed in. A different OneNAS asks for its password. Files kept on this iPhone come along.",
+                              focused: typing, focus: { typing = true }) {
+                        TextField("192.168.1.10:8484", text: $address)
+                            .keyboardType(.URL)
+                            .textContentType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.go)
+                            .focused($typing)
+                            .onSubmit { save() }
+                            .accessibilityIdentifier("newAddress")
+                    }
+                    if let problem {
+                        DoorNote(icon: "exclamationmark.triangle.fill", text: problem)
                     }
                 }
+                .card(padding: 20)
+                // The same width as the card this address was first typed into.
+                .frame(maxWidth: 420)
+                .padding(16)
+                .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Theme.bg.ignoresSafeArea())
+            .animation(.snappy(duration: 0.25), value: problem)
             .navigationTitle("NAS address")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
