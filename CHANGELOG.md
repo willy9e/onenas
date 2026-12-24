@@ -5,6 +5,13 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **Photo search on the graphics chip said "The chip couldn't be tried … the graph is not acyclic".** The
+  chip was given the small, 8-bit version of the model, which Intel's graphics chips can't run. It now gets
+  the full version of the same model (a 350 MB download, once, checked like the others). If you already
+  turned the chip on, OneNAS downloads it by itself after the update and then measures the chip; photos are
+  learned on the processor meanwhile. Turning the chip off removes it.
+
 ## 0.23.9 - 2026-12-23
 
 ### Fixed

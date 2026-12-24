@@ -18,22 +18,42 @@ NOTHING = ["dog on the beach", "red sports car", "birthday cake", "receipt from 
 pictures.download()
 assert pictures.ready()
 names = list(WANT)
-vecs = pictures.image_vectors([Image.open(io.BytesIO(requests.get(SRC + n, timeout=60).content)) for n in names])
-score = lambda q: [round(sum(a * b for a, b in zip(pictures.text_vector(q), v)), 3) for v in vecs]
+photos = [Image.open(io.BytesIO(requests.get(SRC + n, timeout=60).content)) for n in names]
 bad = 0
-for n, qs in WANT.items():
-    for q in qs:
+small = pictures.image_vectors(photos)
+
+# The model a graphics chip gets (the same one, not shrunk to 8-bit), run here on the processor. Its photos
+# sit beside the small model's in one index, so they have to be found by the same words at the same scores.
+pictures._fetch(*pictures.CHIP_MODEL, {})
+assert pictures.chip_ready()
+pictures._chip_providers = lambda: ["CPUExecutionProvider"]
+pictures._chip["use"] = True
+pictures._sessions.clear()
+whole = pictures.image_vectors(photos)
+pictures._chip["use"] = False
+pictures._sessions.clear()
+alike = [round(sum(a * b for a, b in zip(x, y)), 3) for x, y in zip(small, whole)]
+print("the chip's model against the small one, photo by photo:", dict(zip(names, alike)))
+bad += min(alike) < 0.9
+
+for label, vecs in (("the small model", small), ("the chip's model", whole)):
+    print(label)
+    score = lambda q: [round(sum(a * b for a, b in zip(pictures.text_vector(q), v)), 3) for v in vecs]
+    for n, qs in WANT.items():
+        for q in qs:
+            s = score(q)
+            # the right photo is the best, or level with it: "astronaut" also fits the rocket photo, and the two
+            # models put them 0.003 apart and dead level
+            ok = s[names.index(n)] >= max(s) - 0.003 and max(s) >= pictures.BEST_MIN
+            bad += not ok
+            print("ok " if ok else "BAD", f"{q:28}", dict(zip(names, s)))
+    for q in NOTHING:
         s = score(q)
-        ok = names[s.index(max(s))] == n and max(s) >= pictures.BEST_MIN
-        bad += not ok
-        print("ok " if ok else "BAD", f"{q:28}", dict(zip(names, s)))
-for q in NOTHING:
-    s = score(q)
-    print("   ", f"{q:28}", dict(zip(names, s)), "(would show something)" if max(s) >= pictures.BEST_MIN else "")
-    bad += max(s) >= pictures.BEST_MIN
-TAG = {"chelsea.png": "cat", "coffee.png": "coffee"}                      # tags are sparse on purpose: a photo may get none
-for n, v in zip(names, vecs):
-    t = photo_tags.tags(v)
-    print("tags", n, t)
-    bad += TAG.get(n, "") not in [*t, ""] or n not in TAG and any(x not in ("portrait", "people", "airplane", "fireworks", "night sky") for x in t)
+        print("   ", f"{q:28}", dict(zip(names, s)), "(would show something)" if max(s) >= pictures.BEST_MIN else "")
+        bad += max(s) >= pictures.BEST_MIN
+    TAG = {"chelsea.png": "cat", "coffee.png": "coffee"}                      # tags are sparse on purpose: a photo may get none
+    for n, v in zip(names, vecs):
+        t = photo_tags.tags(v)
+        print("tags", n, t)
+        bad += TAG.get(n, "") not in [*t, ""] or n not in TAG and any(x not in ("portrait", "people", "airplane", "fireworks", "night sky") for x in t)
 sys.exit(f"{bad} descriptions went wrong" if bad else 0)

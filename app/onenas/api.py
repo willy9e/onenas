@@ -86,6 +86,7 @@ async def lifespan(app):
         tasks.start("web")                   # what's being worked on, for the Tasks page
         tasks.OFTEN.append(_mind_reader)
         tasks.RESTS.append(addons.catch_up)      # an add-on that couldn't be fetched at start: again, until it's here
+        tasks.RESTS.append(pictures.chip_model)  # the graphics chip's model, when the chip is on and it isn't here
         files.start()                        # empty the Trash of old things
         accounts.ensure_homes()              # a private folder for each account
         with db.connect() as c:
