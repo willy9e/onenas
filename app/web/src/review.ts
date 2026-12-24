@@ -1,5 +1,5 @@
 import { hasAddon } from "./addons";
-import type { Actions, BulkResult, DupeGroup, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
+import type { Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
 import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast } from "./dom";
 import { thumbHTML } from "./items";
 import { renderNav } from "./router";
@@ -117,7 +117,7 @@ export async function viewReview() {
   if (!rvStarted) { rvStarted = true; S.rv = { ...S.rv, by: pref("review.group") }; }
     if (S.rv.tab === "history") return viewReviewHistory();
   const q = rvQS(), asked = { by: S.rv.by, ...rvFilt() };
-  const [g, rows, views] = await Promise.all([api<SuggestionGroups & { matching: number; newest: number | null }>(`/api/suggestions/groups?${q}`),
+  const [g, rows, views] = await Promise.all([api<SuggestionGroups>(`/api/suggestions/groups?${q}`),
     api<QueueRow[]>(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?${rvQS(false)}&limit=${pref("review.batch")}`),
     S.rvViews ? Promise.resolve(S.rvViews) : api<ReviewView[]>("/api/review/views")]);
   S.rvViews = views;
@@ -172,7 +172,7 @@ function keepIndex(g: DupeGroup) {
 const KEEP_LABEL: Record<string, string> = { organized: "the copy in a tidy folder", oldest: "the oldest copy", newest: "the newest copy", largest: "the oldest copy" };
 
 export async function viewDupes() {
-  const d0 = await api<{ groups: DupeGroup[]; total_groups: number; total_wasted: number; trash_days: number }>("/api/duplicates?limit=100");
+  const d0 = await api<Duplicates>("/api/duplicates?limit=100");
   const ex = pref("dupes.exclude").map(f => f.replace(/^\/+|\/+$/g, "") + "/");
   const groups = d0.groups.map(g => ({ ...g, files: g.files.filter(f => !ex.some(e => f.path.startsWith(e))) })).filter(g => g.files.length > 1).map(g => ({ ...g, copies: g.files.length }));
   const d = { ...d0, groups };

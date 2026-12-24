@@ -290,6 +290,7 @@ export interface SuggestionGroup {
 export interface SuggestionGroups {
   total: number;
   matching: number;
+  newest: number | null;
   groups: SuggestionGroup[];
 }
 
