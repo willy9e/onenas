@@ -222,37 +222,16 @@ final class MenuOptionsTests: XCTestCase {
         XCTAssertEqual(MenuView.count(.review, nil, nil), 0)
     }
 
-    func testASavedSearchOpensAsItWasSaved() throws {
-        let saved: [MenuSearch] = try OneNASClient.decode(Data("""
-            [{"id": 1, "name": "Bills", "params": {"q": "water bill", "doc_type": "bill", "tag": "home,2024", "sort": "oldest"}, "watch": true, "watch_last_id": 9},
-             {"id": 2, "name": "Photos", "params": {"kind": "image", "folder": "Trips/Rome", "person": "7"}},
-             {"id": 3, "name": "Old", "params": {"q": "R&D 50%", "date_from": "2020-01-01"}},
-             {"id": 4, "name": "Two kinds", "params": {"kind": "pdf,image", "q": "tax"}}]
-            """.utf8))
-        let bills = try XCTUnwrap(saved[0].query())
-        XCTAssertEqual(bills.text, "water bill")
-        XCTAssertEqual(bills.docType, "bill")
-        XCTAssertEqual(bills.tags, ["home", "2024"])
-        XCTAssertEqual(bills.sort, .oldest)
-        XCTAssertEqual(saved[0].watch, true)
-        // With no words there's nothing to match best
-        let photos = try XCTUnwrap(saved[1].query())
-        XCTAssertEqual([photos.kind, photos.folder], ["image", "Trips/Rome"])
-        XCTAssertEqual(photos.person, 7)
-        XCTAssertEqual(photos.sort, .newest)
-        XCTAssertEqual(saved[1].query(sort: .name)?.sort, .name, "The account's own choice")
-        // What the Search page here can't be narrowed by opens as the web app has it
-        XCTAssertNil(saved[2].query())
-        XCTAssertEqual(saved[2].webRoute, "search?date_from=2020-01-01&q=R%26D 50%25")
-        XCTAssertNil(saved[3].query())
-        XCTAssertEqual(saved[3].webRoute, "search?kind=pdf,image&q=tax")
-    }
-
-    func testTheBellSaysWhatComesOfIt() {
-        XCTAssertEqual(MenuView.words(for: "Bills", on: false, sends: true, owner: true), "Alerts off for this search")
-        XCTAssertEqual(MenuView.words(for: "Bills", on: true, sends: true, owner: false), "You'll get an alert when something new matches “Bills”")
-        XCTAssertTrue(MenuView.words(for: "Bills", on: true, sends: false, owner: true).hasSuffix("Turn on Alerts to get it"))
-        XCTAssertTrue(MenuView.words(for: "Bills", on: true, sends: false, owner: false).contains("this NAS's owner"))
+    /// The Menu's saved searches are the Search page's, and so is a link of the NAS's to a search.
+    func testALinkToASearchOpensHere() {
+        guard case .asking(let search, nil) = Route.link("#/search?q=R%26D+50%25&date_from=2020-01-01&kind=pdf,image", title: "") else { return XCTFail("It's a page here") }
+        XCTAssertEqual(search.text, "R&D 50%")
+        XCTAssertEqual(search.from, "2020-01-01")
+        XCTAssertEqual(SearchFilter.kind.values(in: search.base), ["pdf", "image"])
+        // With nothing to look for it's the web app's page still, and so is the one that opens a file
+        for link in ["#/search?sort=newest", "#/search?q=a&open=7", "#/search"] {
+            guard case .web = Route.link(link, title: "") else { XCTFail(link); continue }
+        }
     }
 
     // ---------------------------------------------------------------- another account's options

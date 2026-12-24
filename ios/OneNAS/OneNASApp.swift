@@ -196,6 +196,8 @@ enum Route: Hashable {
     /// What a file was on the days the NAS kept a copy of it.
     case versions(Item)
     case search(SearchQuery)
+    /// A search with all that its page can ask for, under the name it was saved by when it has one.
+    case asking(FullSearch, name: String? = nil)
     case settings
     /// One page of the NAS's settings, by the web app's name for it: "backups", "immich".
     case setting(String)
@@ -267,6 +269,7 @@ extension View {
                 case .item(let item): ItemView(item: item)
                 case .versions(let item): VersionsView(item: item)
                 case .search(let q): SearchView(start: q)
+                case .asking(let search, let name): SearchView(asking: search, named: name)
                 case .settings: SettingsView()
                 case .setting(let name): SettingPageView(name: name)
                 case .options(let name): if let section = Options.section(name) { OptionsPage(section: section) }

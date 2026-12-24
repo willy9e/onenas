@@ -11,11 +11,11 @@ struct MenuView: View {
     /// The pages this account hid are shown as well.
     @State private var showsHidden = false
     @AccountOption("menu.saved") private var savedGo: SavedGo
-    @State private var searches: Loaded<[MenuSearch]> = .waiting
+    @State private var searches: Loaded<[SavedSearch]> = .waiting
     @State private var round = Round()
     /// The saved searches something is being done with.
     @State private var busy: Set<Int> = []
-    @State private var removing: MenuSearch?
+    @State private var removing: SavedSearch?
     @State private var said: Said?
     @State private var problem: String?
 
@@ -163,21 +163,21 @@ struct MenuView: View {
         }
     }
 
-    private func row(_ search: MenuSearch) -> some View {
-        let watched = search.watch == true, change = watched ? "Stop alerts for new matches" : "Alert me when something new matches"
-        return NavigationLink(value: route(to: search)) {
+    private func row(_ search: SavedSearch) -> some View {
+        let alerts = session.canEdit && search.canAlert
+        return NavigationLink(value: Route.asking(search.search, name: search.name)) {
             HStack(spacing: 8) {
                 SettingsLabel(title: search.name, icon: "star")
                 Spacer(minLength: 0)
-                if session.canEdit { bell(search, watched) }
+                if alerts { bell(search) }
             }
         }
-        .accessibilityValue(watched ? "Alerts on for new matches" : "")
+        .accessibilityValue(search.watch ? "Alerts on for new matches" : "")
         .accessibilityIdentifier("menuSearch-\(search.id)")
-        .accessibilityActions { if session.canEdit { Button(change) { watch(search) } } }
+        .accessibilityActions { if alerts { Button(search.bell.words) { watch(search) } } }
         .contextMenu {
             if session.canEdit {
-                Button(change, systemImage: watched ? "bell.slash" : "bell") { watch(search) }
+                if alerts { Button(search.bell.words, systemImage: search.bell.icon) { watch(search) } }
                 Button("Delete", systemImage: "trash", role: .destructive) { removing = search }.tint(.red)
             }
         }
@@ -193,13 +193,13 @@ struct MenuView: View {
     }
 
     /// The web's bell. With VoiceOver it's one of the row's actions.
-    private func bell(_ search: MenuSearch, _ watched: Bool) -> some View {
+    private func bell(_ search: SavedSearch) -> some View {
         Button { watch(search) } label: {
             ZStack {
                 if busy.contains(search.id) {
                     ProgressView().controlSize(.small)
                 } else {
-                    Image(systemName: watched ? "bell.fill" : "bell").foregroundStyle(watched ? Theme.shared.accent : Theme.muted)
+                    Image(systemName: search.watch ? "bell.fill" : "bell").foregroundStyle(search.watch ? Theme.shared.accent : Theme.muted)
                 }
             }
             .frame(minWidth: 44, minHeight: 44)
@@ -210,37 +210,16 @@ struct MenuView: View {
         .accessibilityHidden(true)
     }
 
-    /// The Search page, looking for the same. One that's narrowed by what that page doesn't have
-    /// opens as the web app shows it.
-    private func route(to search: MenuSearch) -> Route {
-        let sort: String = session.option("search.sort")
-        return search.query(sort: SearchQuery.Sort(rawValue: sort) ?? .relevance).map(Route.search) ?? .web(route: search.webRoute, title: search.name)
+    private func watch(_ search: SavedSearch) {
+        change(search) { said = try await $0.ring(search, owner: session.config?.me.owner == true) }
     }
 
-    private func watch(_ search: MenuSearch) {
-        let on = search.watch != true
-        change(search) { client in
-            try await client.watch(search, on)
-            let sends = on ? (try? await client.sendsAlerts()) ?? true : true
-            let owner = session.config?.me.owner == true
-            said = Said(Self.words(for: search.name, on: on, sends: sends, owner: owner),
-                        link: on && !sends && owner ? "Alerts" : "", to: on && !sends && owner ? .setting("alerts") : nil)
-        }
-    }
-
-    /// The web's words for it, less the way to the setting: that's a link here, for whoever has it.
-    nonisolated static func words(for name: String, on: Bool, sends: Bool, owner: Bool) -> String {
-        guard on else { return "Alerts off for this search" }
-        let what = "You'll get an alert when something new matches “\(name)”"
-        return sends ? what : owner ? what + ". Turn on Alerts to get it" : what + ", once this NAS's owner has turned on Alerts"
-    }
-
-    private func remove(_ search: MenuSearch) {
-        change(search) { try await $0.remove(search) }
+    private func remove(_ search: SavedSearch) {
+        change(search) { try await $0.deleteSaved(search.id) }
     }
 
     /// Does something with a saved search, and has the list say how it is then.
-    private func change(_ search: MenuSearch, _ work: @escaping (OneNASClient) async throws -> Void) {
+    private func change(_ search: SavedSearch, _ work: @escaping (OneNASClient) async throws -> Void) {
         guard busy.insert(search.id).inserted else { return }
         Task {
             if let wrong = await session.attempt(work) { problem = wrong }
@@ -268,7 +247,7 @@ struct MenuView: View {
 
     private func loadSearches() async {
         guard savedGo != .hide, !isLimited else { return }
-        await session.load($searches, round: $round) { try await $0.menuSearches() }
+        await session.load($searches, round: $round) { try await $0.savedSearches() }
     }
 }
 

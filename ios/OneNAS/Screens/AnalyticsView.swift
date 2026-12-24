@@ -311,7 +311,7 @@ struct AnalyticsView: View {
         var title: String
         var note: String
         /// A search that shows them.
-        var search: SearchQuery?
+        var search: FullSearch?
         /// The page for it, with the words that lead there.
         var page: (title: String, to: Route)?
 
@@ -326,16 +326,23 @@ struct AnalyticsView: View {
             Idea(bytes: c?.duplicates?.size ?? 0, title: "Duplicate files", note: "\(count(c?.duplicates, "extra copy", "extra copies")) of files you already have",
                  page: ("Review duplicates", Page.dupes.route)),
             Idea(bytes: a.volume?.recycle?.whole ?? 0, title: "Recycle bin", note: "Files deleted over the network but still taking space"),
-            // This app's search can't be kept to a file's ending yet, so the web app's shows these
+            // The NAS looks for one ending at a time, so no search shows these. The old ones among them
+            // are listed where they can go
             Idea(bytes: c?.installers?.size ?? 0, title: "Installers and disk images", note: count(c?.installers, ".dmg, .exe, .iso or similar file", ".dmg, .exe, .iso and similar files"),
-                 page: ("Show them", .web(route: "search?ext=.dmg,.pkg,.exe,.msi,.iso", title: "Installers"))),
+                 page: ("Show the old ones", Page.cleanup.route)),
             Idea(bytes: c?.bigVideos?.size ?? 0, title: "Large videos (over 1 GB)", note: count(c?.bigVideos, "video", "videos"),
-                 search: SearchQuery(kind: "video", sort: .largest)),
-            Idea(bytes: c?.old?.size ?? 0, title: "Not changed in 5+ years", note: "\(count(c?.old, "file: a good candidate", "files: good candidates")) for an archive drive"),
+                 search: FullSearch(saved: ["kind": "video", "size_min": "1024", "sort": "largest"])),
+            Idea(bytes: c?.old?.size ?? 0, title: "Not changed in 5+ years", note: "\(count(c?.old, "file: a good candidate", "files: good candidates")) for an archive drive",
+                 search: FullSearch(saved: ["date_to": Self.years(5, before: .now), "sort": "largest"])),
             Idea(bytes: a.volume?.thumbCache?.whole ?? 0, title: "Thumbnail caches", note: "Made by the NAS's own apps; safe, rebuilt if removed"),
         ]
         .filter { $0.bytes > 0 }
         .sorted { $0.bytes > $1.bytes }
+    }
+
+    /// The day it was some years ago, as the NAS writes one.
+    nonisolated static func years(_ years: Int, before day: Date) -> String {
+        Dates.dayText(Calendar(identifier: .gregorian).date(byAdding: .year, value: -years, to: day) ?? day)
     }
 
     @ViewBuilder
@@ -349,7 +356,7 @@ struct AnalyticsView: View {
                 Upkeep.Lines(leading: true) {
                     ForEach(ideas) { idea in
                         if let search = idea.search {
-                            NavigationLink(value: Route.search(search)) { ideaRow(idea, leads: true) }
+                            NavigationLink(value: Route.asking(search)) { ideaRow(idea, leads: true) }
                                 .buttonStyle(.plain)
                         } else {
                             ideaRow(idea, leads: false)

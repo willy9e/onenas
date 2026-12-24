@@ -11,6 +11,9 @@ enum SearchWords {
     /// "Mira's photos": one person's, who may not have been given a name yet.
     static func photos(of name: String) -> String { name.isEmpty ? "Photos of one person" : "\(name)'s photos" }
 
+    /// The same for a search that was saved on the web, with more than one person picked there.
+    static let photosOfSeveral = "Photos of these people"
+
     static func sort(_ sort: SearchQuery.Sort) -> String {
         switch sort {
         case .relevance: "Best match"
@@ -22,18 +25,26 @@ enum SearchWords {
         }
     }
 
+    static func mode(_ mode: SearchMode) -> String {
+        switch mode {
+        case .hybrid: "Smart + keyword"
+        case .keyword: "Keyword"
+        case .semantic: "Smart only"
+        }
+    }
 }
 
-/// The filters the web's search page has beside File type. The NAS counts the files each value
-/// would leave, in the same reply as the kinds.
+/// The filters of the web's search page that are picked from a list. The NAS counts the files each
+/// value would leave.
 enum SearchFilter: CaseIterable, Hashable, Sendable {
     /// Who is in the photo comes from their own page, with no list of them to pick from here.
-    case person, docType, correspondent, category, tag, folder
+    case person, kind, docType, correspondent, category, tag, folder
 
     /// The web's heading for it.
     var title: String {
         switch self {
         case .person: "Person"
+        case .kind: "File type"
         case .docType: "Document type"
         case .correspondent: "From"
         case .category: "Category"
@@ -45,6 +56,7 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
     func value(in query: SearchQuery) -> String {
         switch self {
         case .person: query.person.map(String.init) ?? ""
+        case .kind: query.kind
         case .docType: query.docType
         case .correspondent: query.correspondent
         case .category: query.category
@@ -53,21 +65,40 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// The values in force. Only tags can be several at once: a file has to carry them all.
+    /// The values in force. All but a folder and a person can be several at once: a file is of any
+    /// one of the kinds, senders and so on, but has to carry every tag. They stand one after another
+    /// with commas between them. A sender with a comma of its own ("Acme, Inc.") has a space after
+    /// it, and stays in one piece.
     func values(in query: SearchQuery) -> [String] {
-        self == .tag ? query.tags : [value(in: query)].filter { !$0.isEmpty }
+        let all = value(in: query)
+        switch self {
+        case .person, .folder: return all.isEmpty ? [] : [all]
+        case .tag: return query.tags
+        case .kind, .docType, .correspondent, .category:
+            return all.split(separator: ",", omittingEmptySubsequences: false).reduce(into: [String]()) { list, part in
+                if part.hasPrefix(" "), let last = list.popLast() { list.append("\(last),\(part)") } else { list.append(String(part)) }
+            }
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        }
     }
 
-    /// Takes one value off: that tag, or the filter's only value.
-    func remove(_ value: String, from query: inout SearchQuery) {
-        if self == .tag { query.tags.removeAll { $0 == value } } else { set("", in: &query) }
+    /// Takes one value off. The others stay.
+    func remove(_ value: String, from query: inout SearchQuery) { set(values(in: query).filter { $0 != value }, in: &query) }
+
+    /// Picks a value beside the ones in force, or takes it off again.
+    func toggle(_ value: String, in query: inout SearchQuery) {
+        let now = values(in: query)
+        if now.contains(value) { remove(value, from: &query) } else { set(now + [value], in: &query) }
     }
+
+    private func set(_ values: [String], in query: inout SearchQuery) { set(values.joined(separator: ","), in: &query) }
 
     func set(_ value: String, in query: inout SearchQuery) {
         switch self {
         case .person:
             query.person = Int(value)
             if query.person == nil { query.personName = "" }
+        case .kind: query.kind = value
         case .docType: query.docType = value
         case .correspondent: query.correspondent = value
         case .category: query.category = value
@@ -79,6 +110,7 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
     /// The values there are to pick from, most files first. Folders and people aren't counted.
     func rows(in facets: Facets) -> [FacetRow] {
         switch self {
+        case .kind: facets.kind
         case .docType: facets.docType
         case .correspondent: facets.correspondent
         case .category: facets.category
@@ -89,7 +121,11 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
 
     /// A value in a list of them. Files with no category are "Uncategorized", as on the web.
     func name(_ value: String) -> String {
-        self == .category && value == "__none__" ? "Uncategorized" : value
+        switch self {
+        case .kind: SearchWords.kind(value)
+        case .category where value == "__none__": "Uncategorized"
+        default: value
+        }
     }
 
     /// A value on the chip that shows it's in force, in the web's words: "From Acme", "#bills".
@@ -99,18 +135,16 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
         case .correspondent: "From \(value)"
         case .tag: "#\(value)"
         case .folder: "In \(value)"
-        case .docType, .category: name(value)
+        case .kind, .docType, .category: name(value)
         }
     }
 }
 
-/// The last few searches, kept on this iPhone as the web app keeps them in each browser.
+/// The last few searches, kept on this iPhone as the web app keeps them in each browser. Whether
+/// they're kept, and shown, is the account's option "search.history".
 enum RecentSearches {
     /// The web app's own name for the list.
     static let key = "recentSearches"
-    /// The web's switch for remembering them. Nothing in the app turns it off yet: it's read so
-    /// that a setting only has to write it.
-    static let switchKey = "search.history"
     static let most = 10
 
     /// The list with `words` first, and there once, however they were capitalized before.
@@ -118,16 +152,12 @@ enum RecentSearches {
         Array(([words] + list.filter { $0.caseInsensitiveCompare(words) != .orderedSame }).prefix(most))
     }
 
-    /// The searches kept on this iPhone, newest first. None when remembering them is off.
-    static func kept(in defaults: UserDefaults = .standard) -> [String] {
-        guard defaults.object(forKey: switchKey) as? Bool ?? true else { return [] }
-        return defaults.stringArray(forKey: key) ?? []
-    }
+    /// The searches kept on this iPhone, newest first.
+    static func kept(in defaults: UserDefaults = .standard) -> [String] { defaults.stringArray(forKey: key) ?? [] }
 
-    /// Keeps a search, unless remembering them is off, and gives the list as it is now.
+    /// Keeps a search, and gives the list as it is now.
     static func keep(_ words: String, in defaults: UserDefaults = .standard) -> [String] {
-        guard defaults.object(forKey: switchKey) as? Bool ?? true else { return [] }
-        let list = adding(words, to: defaults.stringArray(forKey: key) ?? [])
+        let list = adding(words, to: kept(in: defaults))
         defaults.set(list, forKey: key)
         return list
     }
@@ -156,12 +186,15 @@ enum RecentSearches {
 /// Something to tap, as a chip: a filter with how many files it would leave, a search made
 /// before. One that's in force is filled with the accent, as the web app marks its filters.
 struct SearchChip: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var text: String
     var icon: String?
     var count: Int?
     var on = false
     /// A cross after the words: tapping takes it away.
     var removes = false
+    /// Arrows after the words: tapping opens what there is to choose from.
+    var opens = false
 
     var body: some View {
         let theme = Theme.shared
@@ -171,10 +204,13 @@ struct SearchChip: View {
             // Set apart by its weight alone: fainter, it was too faint to read on the chip's own tint
             if let count { Text(count.formatted()).fontWeight(.regular).monospacedDigit() }
             if removes { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
+            if opens { Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)) }
         }
         .font(.subheadline.weight(.medium))
-        .lineLimit(1)
+        // On one line, but for the largest type: a sender's name would lose most of itself there
+        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
         .padding(.horizontal, 12)
+        .padding(.vertical, 5)
         .frame(minHeight: 34)
         .foregroundStyle(on ? theme.accentInk : theme.accent)
         .background(on ? theme.accent : theme.soft, in: Capsule())
@@ -185,6 +221,28 @@ struct SearchChip: View {
     }
 }
 
+/// What takes a row of chips away, at its end: only its words, as tall as the chips are.
+struct ClearChip: View {
+    var title: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.shared.accent)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 34)
+                // As the chips beside it: the gap around it takes the tap too
+                .padding(.horizontal, 4).padding(.vertical, 5)
+                .contentShape(Rectangle())
+                .padding(.horizontal, -4).padding(.vertical, -5)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // MARK: - A file among search results
 
 /// A file among search results, as the web app's list shows one: its name, where it is, what
@@ -192,6 +250,8 @@ struct SearchChip: View {
 struct ResultRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var item: Item
+    /// The words that matched, under it: the account's option "search.snippets".
+    var snippets = true
 
     /// A run of a snippet: plain, or words that matched the search.
     struct Piece: Equatable, Sendable {
@@ -211,7 +271,7 @@ struct ResultRow: View {
                     Text(summary).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(compact ? 1 : 3).padding(.top, 1)
                 }
                 if !compact {
-                    if let snippet = item.snippet, !snippet.isEmpty {
+                    if snippets, let snippet = item.snippet, !snippet.isEmpty {
                         matched(snippet).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3)
                     }
                     if hasChips { chips.padding(.top, 4) }
