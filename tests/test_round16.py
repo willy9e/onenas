@@ -341,6 +341,7 @@ def test_apps_restart_and_logs(apps_dir):
     assert c.post("/api/apps/bad%20name/restart").status_code == 400
     assert c.post("/api/apps/tailscale/restart").status_code == 200
     assert json.loads((tmp / "apps-request.json").read_text())["action"] == "restart"
+    (tmp / "apps-request.json").unlink()                           # the updater took it: the next one waits for that
     assert c.post("/api/apps/immich_server/logs").status_code == 200
     assert c.get("/api/apps/immich_server/logs").json() == {"ready": False, "text": "", "at": None}
     (tmp / "apps" / "logs").mkdir()

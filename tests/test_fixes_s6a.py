@@ -1,13 +1,15 @@
 """Faults found by reading and using OneNAS, in importing, first set-up and the other apps on the NAS
 (importer.py, setup.py, apps.py): one test for each, which failed before its fix."""
+import json
 import os
 import shutil
+import threading
 import time
 import zipfile
 
 import pytest
 
-from conftest import client, reset_db
+from conftest import TEST_PASSWORD, client, reset_db
 
 GOOD = "Correct-Horse-42-Battery"
 NAS = "/tmp/nas2"
@@ -139,3 +141,74 @@ def test_import_takes_every_export_ticked(imp):
     for bad in (5, {"a": 1}, "S6a/takeout-20261201T000000Z-001.zip", None):
         r = c.post("/api/import", json={"paths": bad})
         assert r.status_code == 400 and r.json()["detail"] == "Choose an export", r.text
+
+
+# ---------------------------------------------------------------- Apps
+@pytest.fixture()
+def apps_dir(tmp_path, monkeypatch):
+    reset_db()
+    from onenas import apps
+    monkeypatch.setattr(apps, "STATE_DIR", str(tmp_path))
+    (tmp_path / "apps").mkdir()
+    (tmp_path / "updater-alive").write_text(str(int(time.time())))
+    cs = [{"name": name, "image": f"example/{name}:latest", "image_id": "sha256:aaa", "state": "running", "health": None,
+           "started": "2026-12-20T10:00:00Z", "restarts": 0, "exit_code": 0, "project": "", "service": "", "ports": {}}
+          for name in ("immich_server", "tailscale")]
+    (tmp_path / "apps" / "containers.jsonl").write_text("\n".join(json.dumps(x) for x in cs))
+    return client(addons=()), tmp_path
+
+
+def test_a_second_request_waits_for_the_first_to_be_taken(apps_dir, monkeypatch):
+    """The updater takes one request file in each turn of its loop. A restart, then another restart or a log
+    asked for before that, replaced the first: it was never done, though the page had said Restarting."""
+    from onenas import apps
+    c, tmp = apps_dir
+    req = tmp / "apps-request.json"
+    asked = lambda: {k: v for k, v in json.loads(req.read_text()).items() if k != "at"}
+    monkeypatch.setattr(apps, "WAIT", 0.3)
+    assert c.post("/api/apps/tailscale/restart").status_code == 200
+    # the updater hasn't taken it: the next one is told so, and the first is still there to be done
+    r = c.post("/api/apps/immich_server/logs")
+    assert r.status_code == 409 and "still busy" in r.json()["detail"], r.text
+    assert c.post("/api/apps/immich_server/restart").status_code == 409
+    assert asked() == {"action": "restart", "name": "tailscale"}
+    said = [a["detail"] for a in c.get("/api/activity").json()["rows"] if a["detail"].startswith("Restarted the app")]
+    assert said == ["Restarted the app tailscale"]                 # nothing is said of a restart that wasn't asked for
+    # the updater takes the first while the second waits: both are done, one after the other
+    monkeypatch.setattr(apps, "WAIT", 5.0)
+    taken = []
+    def take():
+        taken.append(asked())
+        req.unlink()
+    t = threading.Timer(0.4, take)
+    t.start()
+    try:
+        assert c.post("/api/apps/immich_server/logs").status_code == 200
+    finally:
+        t.join()
+    assert taken == [{"action": "restart", "name": "tailscale"}] and asked() == {"action": "logs", "name": "immich_server"}
+    # two asked for at the same moment, both waiting for that one to go: one is written, and the other
+    # waits for it in turn (here nobody takes it, so it's told the updater is busy) rather than write over it
+    monkeypatch.setattr(apps, "WAIT", 1.5)
+    codes = {}
+    def post(name, browser):
+        codes[name] = browser.post(f"/api/apps/{name}/restart").status_code
+    both = []
+    for name in ("tailscale", "immich_server"):
+        browser = _tc()                                            # a browser each, as two people would have
+        assert browser.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+        both.append(threading.Thread(target=post, args=(name, browser)))
+    t = threading.Timer(0.5, req.unlink)
+    for x in (t, *both):
+        x.start()
+    for x in (t, *both):
+        x.join()
+    assert sorted(codes.values()) == [200, 409], codes
+    assert asked() == {"action": "restart", "name": next(n for n, code in codes.items() if code == 200)}
+    # (what keeps them apart: while one request is being written, another waits its turn)
+    req.unlink()
+    monkeypatch.setattr(apps, "WAIT", 0.3)
+    with apps._asking:
+        assert c.post("/api/apps/tailscale/restart").status_code == 409
+    assert not req.exists()
+    assert c.post("/api/apps/tailscale/restart").status_code == 200
