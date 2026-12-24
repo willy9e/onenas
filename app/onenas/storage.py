@@ -26,6 +26,11 @@ STATE_DIR = os.environ.get("STATE_DIR", "/state")
 SYSTEM = re.compile(r"^/(proc|sys|dev|run|boot|etc|usr|bin|sbin|lib|lib64|opt|tmp|var|snap|rom|overlay|root|home/root)(/|$)")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$")
 MOST = 16              # volumes besides the main folder
+# Where a volume can be for the updater to mount it: the test in updater.sh's drives_apply. It leaves out any other
+# without a word, so one of those mustn't get on the list: it would show as added and "not connected" for ever.
+MOUNTABLE = re.compile(r"^/[A-Za-z0-9/ ._@-]+$")
+ODD_PATH = ("its path has characters other than the letters A to Z, numbers, spaces and . _ @ -. "
+            "Mount it under a plainer name on the NAS, then look again")
 LEVELS = {"raid0": "RAID 0 (striped, no redundancy)", "raid1": "RAID 1 (mirror)", "raid4": "RAID 4", "raid5": "RAID 5",
           "raid6": "RAID 6", "raid10": "RAID 10", "linear": "Linear (joined, no redundancy)", "single": "Single",
           "dup": "DUP (two copies on one drive)", "raid1c3": "RAID 1 (three copies)", "raid1c4": "RAID 1 (four copies)"}
@@ -223,6 +228,8 @@ def overview(conn=None) -> dict[str, Any]:
             v["indexed"], v["how"] = "main", "The main folder is on this volume" if mp != main else "The main folder"
         elif mp in added:
             v["indexed"], v["how"] = "added", f"Indexed as the folder “{added[mp]}”"
+            if not MOUNTABLE.fullmatch(mp):
+                v["how"] = f"On the list as the folder “{added[mp]}”, but OneNAS can't mount it: {ODD_PATH}"
         else:
             v["indexed"], v["how"] = "no", "Not indexed"
         if v["main_inside"] and v["indexed"] in ("no", "added"):
@@ -475,6 +482,8 @@ def set_drives(request: Request, body: dict = Body(...)):
             path, name = str(d.get("path") or ""), str(d.get("name") or "").strip()
             if path not in can and path not in away:
                 raise HTTPException(400, f"{path or 'That'} isn't a volume OneNAS can add")
+            if not MOUNTABLE.fullmatch(path):
+                raise HTTPException(400, f"OneNAS can't mount {path}: {ODD_PATH}")
             if name != away.get(path, name):
                 raise HTTPException(400, f"{path} isn't connected right now. Connect it before giving its folder another name")
             if not NAME.match(name) or name.lower() in ("users", "imports", "photos") or name.startswith("_"):

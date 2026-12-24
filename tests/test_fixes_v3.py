@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from conftest import client, reset_db
+from conftest import ROOT, client, reset_db
 
 T7 = "/mnt/@usb/sdc1"
 
@@ -60,6 +60,28 @@ def _indexed():
     from onenas import db
     with db.connect() as c:
         return {r["path"]: r["tags"] for r in c.execute("SELECT path, tags FROM items ORDER BY path")}
+
+
+@pytest.fixture()
+def updater(nas, tmp_path):
+    """updater.sh, run once over this NAS's state folder with a pretend Docker (and a socket, so it thinks it has
+    one). `says`: what Docker complains about when it's to start OneNAS again; nothing, and it does."""
+    import socket
+    import subprocess
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "app").mkdir()
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text('#!/bin/sh\ncase "$*" in *" up "*) [ -z "$SAYS" ] || { printf "%s\\n" "$SAYS" >&2; exit 1; } ;; esac\n')
+    docker.chmod(0o755)
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(tmp_path / "sock"))
+
+    def run(says=""):
+        subprocess.run(["sh", os.path.join(ROOT, "updater", "updater.sh")], check=True, timeout=60,
+                       env={**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "APP": str(tmp_path / "app"), "ST": _state(""), "HOME": str(tmp_path),
+                            "ONCE": "1", "DOCKER_SOCK": str(tmp_path / "sock"), "REFRESH_HOUR": "none", "SAYS": says})
+    yield run
+    s.close()
 
 
 # ---------------------------------------------------------------- the list of volumes
@@ -141,6 +163,49 @@ def test_a_list_that_isnt_one_changes_nothing(nas):
     assert _on_the_list(nas) == [(T7, "T7")] and list(_indexed()) == ["T7/a.jpg"]
     assert nas.post("/api/storage/drives", json={"drives": []}).status_code == 200          # an empty one is a choice
     assert _on_the_list(nas) == []
+
+
+def _mounts():
+    """What the updater has Docker mount in OneNAS's containers."""
+    with open(_state("drives.compose.yml")) as f:
+        return [v["source"] for v in json.load(f)["services"]["web"]["volumes"]]
+
+
+def test_a_volume_the_updater_wont_mount_is_refused_with_the_reason(nas, updater):
+    from onenas import db, storage
+    odd, plain = "/mnt/usb/Photos (2024)", "/mnt/usb/My films"
+    _mounted(odd, plain)
+    assert {odd, plain} <= {v["path"] for v in nas.get("/api/storage").json()["volumes"]}
+    r = _choose(nas, (odd, "Photos 2024"))
+    assert r.status_code == 400 and r.json()["detail"].startswith(f"OneNAS can't mount {odd}: its path has characters other than"), r.text
+    assert _on_the_list(nas) == [] and not os.path.exists(_state("drives.json"))
+    assert _choose(nas, (plain, "Films")).status_code == 200                                # a space is nothing special
+    updater()
+    assert _mounts() == [plain]
+    # one that's on the list from before OneNAS refused them: the updater leaves it out, and the page says why it isn't there
+    both = [{"path": odd, "name": "Photos 2024"}, {"path": plain, "name": "Films"}]
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps(both))
+    storage.request_apply(both)
+    updater()
+    assert _mounts() == [plain]
+    st = nas.get("/api/storage").json()
+    how = {v["path"]: v["how"] for v in st["volumes"]}
+    assert st["pending"] is False and "OneNAS can't mount it: its path has characters other than" in how[odd]
+    assert how[plain] == "Indexed as the folder “Films”"
+    # unplugged as well, it can't be kept on the list, but it can be taken off
+    _mounted(plain)
+    assert _choose(nas, (odd, "Photos 2024"), (plain, "Films")).json()["detail"].startswith(f"OneNAS can't mount {odd}: ")
+    assert _choose(nas, (plain, "Films")).status_code == 200
+
+
+def test_the_nas_and_the_updater_agree_on_what_can_be_mounted(nas, updater):
+    from onenas import storage
+    paths = [f"/mnt/a{chr(c)}b" for c in range(32, 127)] + ["/mnt/é", "/mnt/Müller", "/mnt/写真", "/mnt/a\u00a0b", "/mnt/a\tb", "/a", "/", "mnt/a"]
+    storage.request_apply([{"path": p, "name": f"n{i}"} for i, p in enumerate(paths)])
+    updater()
+    assert _mounts() == [p for p in paths if storage.MOUNTABLE.fullmatch(p)]
+    assert "/mnt/a b" in _mounts() and "/mnt/a(b" not in _mounts() and "/mnt/a$b" not in _mounts()
 
 
 # ---------------------------------------------------------------- cloud drives
