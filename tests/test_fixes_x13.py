@@ -127,3 +127,66 @@ def test_a_hidden_folder_in_somebodys_unpacked_drive_comes_along(imp):
     assert st["state"] == "done" and not st["errors"], st
     assert _tree("Photos", "Imports") == ["Imports/Google Drive/vault/.obsidian/app.json", "Imports/Google Drive/vault/.obsidian/plugins/x/main.js",
                                           "Imports/Google Drive/vault/note.md", "Imports/iCloud Drive/.git/config", "Imports/iCloud Drive/a.txt"]
+
+
+def _read():
+    """What the worker does in the hours after files arrive: found by a scan, and known by their contents."""
+    from onenas import db, extract, scanner
+    with db.connect() as conn:
+        scanner.scan(conn)
+        for r in conn.execute("SELECT id, path, size FROM items WHERE hash IS NULL").fetchall():
+            conn.execute("UPDATE items SET hash = %s, status = 'done' WHERE id = %s", (extract.file_hash(os.path.join(NAS, r["path"]), r["size"]), r["id"]))
+
+
+def test_an_unpacked_export_is_imported_also_when_its_been_read(imp):
+    """It's on the page once a scan has found it. When its files had been read as well, each was "already on the
+    NAS": in the export itself. Nothing was imported, and who then deleted the export, as the page says, had lost it."""
+    c, want = imp, ["Imports/Google Drive/a.txt", "Imports/Google Drive/b.txt", "Photos/Imported/Google/2019/07/IMG_0001.PNG"]
+    export = {"Drive/a.txt": "a", "Drive/b.txt": "b", "Google Photos/Photos from 2019/IMG_0001.PNG": _jpeg(),
+              "Google Photos/Photos from 2019/IMG_0001.PNG.json": _record(datetime(2019, 7, 4, 12))}
+    _unpack("Takeout", export)
+    _read()
+    offered = [x["path"] for x in c.get("/api/import").json()["candidates"]]
+    assert offered == ["X13/Takeout"]
+    st = _run(c, offered)
+    assert st["state"] == "done" and (st["imported"], st["duplicates"]) == (3, 0) and _tree("Photos", "Imports") == want, st
+    # again, before and after what it brought has been read: nothing is there twice
+    for _ in range(2):
+        st = _run(c, offered)
+        assert (st["imported"], st["duplicates"]) == (0, 3) and _tree("Photos", "Imports") == want, st
+        _read()
+    # a file that's somewhere else on the NAS too really is on the NAS already
+    _unpack("Papers", {"b as well.txt": "b"})
+    shutil.rmtree(os.path.join(NAS, "Imports"))
+    _read()
+    st = _run(c, offered)
+    assert (st["imported"], st["duplicates"]) == (1, 2) and _tree("Imports") == ["Imports/Google Drive/a.txt"], st
+    assert "1 were" not in st["message"] and "2 were already on the NAS;" in st["message"], st
+
+
+def test_what_an_unpacked_copy_has_is_still_imported_from_the_archive(imp):
+    """The archive picked, and what somebody unpacked from it by hand lying beside it, or in the Trash."""
+    c = imp
+    _unpack("by hand/Takeout 2", {"Drive/a.txt": "a"})
+    _unpack("../_to_delete/X13/Takeout", {"Drive/b.txt": "b"})
+    _read()
+    st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", {"Takeout/Drive/a.txt": "a", "Takeout/Drive/b.txt": "b"})])
+    assert (st["state"], st["imported"]) == ("done", 2) and _tree("Imports") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/b.txt"], st
+
+
+def test_a_folder_of_ones_own_isnt_copied_but_the_page_says_where_its_files_are(imp):
+    """Not an export of Google's or Apple's, picked all the same: its files are on the NAS, in that folder."""
+    c = imp
+    _unpack("Papers", {"a.txt": "a", "b.txt": "b"})
+    _unpack("Downloads", {"letter.txt": "c"})                      # and one with archives in it: it's picked for those
+    archive = _pack("Downloads/takeout-20261201T000000Z-001.zip", {"Takeout/Drive/d.txt": "d"})
+    _unpack("iCloud Photos", {"IMG_0001.PNG": _jpeg()})
+    _unpack("Elsewhere", {"b.txt": "b"})
+    _read()
+    st = _run(c, ["X13/Papers"])
+    assert (st["state"], st["imported"], st["duplicates"]) == ("done", 0, 2) and _tree("Photos", "Imports") == [], st
+    assert st["message"] == "Imported 0 files; 2 were already on the NAS (1 of them only in the folder you picked: keep that)"
+    st = _run(c, ["X13/Downloads"])
+    assert sorted(st["sources"]) == ["X13/Downloads", archive] and _tree("Photos", "Imports") == ["Imports/Google Drive/d.txt"], st
+    st = _run(c, ["X13/iCloud Photos"])                            # one that Apple's download makes
+    assert st["message"] == "Imported 1 files; 0 were already on the NAS", st

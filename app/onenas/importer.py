@@ -49,6 +49,8 @@ LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db)$", re.I)      # what a Mac an
 DRIVE = re.compile(r"(^|/)(icloud ?)?drive(/|$)", re.I)           # in somebody's Google Drive or iCloud Drive
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
 EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google and Apple call an export's archives, in lower case (for Postgres too)
+UNPACKED = r"(^|/)Takeout( [0-9]+)?/"        # in a folder one was unpacked into (for Postgres)
+INTO = ("Imports/", "Photos/Imported/")      # the folders an import fills
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
          re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
          re.compile(r"^(.*icloud[^/]* )\d+( [^/\d]+ \d+\.zip)$", re.I))                   # iCloud Photos Part 1 of 3.zip
@@ -182,7 +184,7 @@ def _stays(path: str, dest_rel: str) -> bool:
     such a name; an archive made to do harm has. So the name is checked, and then the place itself."""
     if ".." in path.replace("\\", "/").split("/"):
         return False
-    return ".." not in dest_rel.split("/") and dest_rel.startswith(("Imports/", "Photos/Imported/"))
+    return ".." not in dest_rel.split("/") and dest_rel.startswith(INTO)
 
 
 def _place(path: str, kind: str, when: float | None) -> str:
@@ -338,6 +340,15 @@ def _here(full: str, size: int, h: str) -> bool:
     return False
 
 
+def _present(conn, picked: list[str]) -> set[str]:
+    """What's on the NAS already, by its contents: a file that is one of these isn't imported. An unpacked export
+    is read like any folder, and then all of it was "already on the NAS", in the export itself: nothing was
+    imported, and who deleted the export after that, as the page says to, had lost it. So what's only in an
+    unpacked export (UNPACKED) or in one of the picked folders isn't among them."""
+    return {r["hash"] for r in conn.execute(f"""SELECT hash FROM items WHERE hash IS NOT NULL AND (path LIKE 'Imports/%%' OR path !~ '{UNPACKED}')
+                                                AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) AS f WHERE starts_with(path, f || '/'))""", (picked,))}
+
+
 def _begun(sources: list[str]) -> dict[str, Any]:
     return {"state": "running", "sources": sources, "done": 0, "total": 0, "imported": 0, "duplicates": 0, "dated": 0,
             "bytes": 0, "errors": [], "folders": [], "message": "Reading the exports"}
@@ -347,9 +358,12 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     """Import each export (paths relative to the NAS). Returns the final status."""
     root = config.DATA_ROOT
     st = _begun(sources)
-    have = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL")}
+    # The unpacked exports among them. Not a folder that was picked for the archives in it, or that an import fills
+    unpacked = [s for s in sources if os.path.isdir(os.path.join(root, s)) and not _archives(os.path.join(root, s))
+                and not any(f"{s}/".startswith(d) or d.startswith(f"{s}/") for d in INTO)]
+    have = _present(conn, unpacked)
     folders: set[str] = set()
-    failed = left_out = 0
+    failed = left_out = stay = 0
 
     def stopped() -> bool:
         if not db.get_state(conn, "import_cancel"):
@@ -399,6 +413,11 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 others = shared.get(_export(src) or "", {})
                 todo = [(e, t) for e in entries if (t := target(e.path, kind, None))]
                 left_out += sum(_own(e.path, kind) for e in entries)
+                # A folder that's no export of Google's or Apple's: its files are on the NAS as they are. They aren't
+                # copied, and the page says that they are only in there.
+                there: set[str] = set()
+                if src in unpacked and kind == "other":
+                    there = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL AND starts_with(path, %s)", (f"{src}/",))} - have
                 # A Live Photo is a photo and a short clip of the same name, and OneNAS plays it when the two are
                 # in one folder. The clip has no date that's read here, so one without a record goes by its
                 # photo's, and after it. (live: their path without the extension → that date, once it's known)
@@ -444,9 +463,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                                 dest_rel = _place(e.path, kind, when or e.when)
                         if stem in live and _half(plain, STILL):
                             live[stem] = when or live[stem]
-                        if h in have or _here(os.path.join(root, dest_rel), size, h):
+                        if h in have or h in there or _here(os.path.join(root, dest_rel), size, h):
                             os.unlink(tmp)
                             have.add(h)
+                            stay += h in there
                             st["duplicates"] += 1
                         else:
                             dest = organize._unique(os.path.join(root, dest_rel))
@@ -473,6 +493,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         st["state"] = "done"
         st["folders"] = sorted(folders)
         st["message"] = f"Imported {st['imported']:,} files; {st['duplicates']:,} were already on the NAS"
+        if stay:
+            st["message"] += f" ({stay:,} of them only in the folder you picked: keep that)"
         if left_out:
             st["message"] += f"; {left_out:,} of Google's own records (of the photos, the albums and the export) were left out"
         if failed > len(st["errors"]):       # the page counts the ones that are listed, and "50" was all it ever said
