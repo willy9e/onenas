@@ -249,17 +249,19 @@ def resolve_duplicates(body: dict = Body(...)):
 def folder_pairs(limit: int = Query(40, ge=1, le=200)):
     """Pairs of folders holding the same files (a backup copied twice, a phone's photos imported
     into two places, the same files on two drives): how many they share, how much space that is,
-    and whether one is entirely inside the other."""
+    and whether one is entirely inside the other. Not the folders the account said never count (backups)."""
+    from .. import prefs, similar
     from .search import PARENT
     with conn() as c:
+        never = tuple(prefs.effective(c)["dupes.exclude"])
         hashes = [h for h, _, _ in memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))]
         if not hashes:
             return {"pairs": []}
         sc, sp = accounts.scope_sql()
         hide = _hide()                   # pictures the account hides don't count, here or in the folders' totals
-        rows = memo.get(c, ("dupe-folders", sc, tuple(map(str, sp)), hide, limit), lambda: [dict(r) for r in c.execute(f"""
+        rows = memo.get(c, ("dupe-folders", sc, tuple(map(str, sp)), hide, never, limit), lambda: [dict(r) for r in c.execute(f"""
             WITH f AS (SELECT hash, {PARENT} AS folder, max(size) AS size FROM items
-                       WHERE hash = ANY(%s) AND size > 0{sc}{hide}{undamaged()} GROUP BY 1, 2)
+                       WHERE hash = ANY(%s) AND size > 0{sc}{hide}{undamaged()}{similar._excluded_sql(never)} GROUP BY 1, 2)
             SELECT a.folder AS a, b.folder AS b, count(*) AS files, sum(a.size)::bigint AS bytes
             FROM f a JOIN f b ON a.hash = b.hash AND a.folder < b.folder
             GROUP BY 1, 2 ORDER BY 4 DESC LIMIT %s""", [hashes, *sp, limit])])

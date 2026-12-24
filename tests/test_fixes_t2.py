@@ -611,3 +611,89 @@ def test_folders_of_a_drive_without_numbers_all_stay(cl, monkeypatch, tmp_path):
     _nas_with(monkeypatch, tmp_path, ("Usb",), ("Usb/Trip", "Usb"), "Usb/Trip/x.txt", "Usb/y.txt")
     with db.connect() as c:
         assert scanner.scan(c) == 2 and _indexed(c) == {"Usb/Trip/x.txt", "Usb/y.txt"} and scanner.main_twice(c) == set()
+
+
+# ---------------------------------------------------------------- the clean-up goes by Duplicates' options
+def _options(cl, **o):
+    assert cl.put("/api/prefs", json={"dupes." + k: v for k, v in o.items()}).status_code == 200
+
+
+@pytest.fixture()
+def kept(monkeypatch):
+    """The lists are kept until a file changes, as they are for real. An option that's changed is no file."""
+    from onenas import memo
+    memo.forget()
+    monkeypatch.setenv("ONENAS_MEMO", "1")
+
+
+ODD = ("Backups", "50% off", "100%s sure", "a_b", "Dad's", "back\\slash")
+
+
+@pytest.mark.parametrize("folder", ODD)
+def test_folders_that_never_count_are_left_out_of_the_clean_up(cl, kept, folder):
+    backup, papers, desk = f"T2/{folder}/deed.pdf", "T2/Docs/Family papers/deed.pdf", "T2/Docs/Family papers/Old desk/deed.pdf"
+    ids = {r: _real_file(r, b"%PDF the deed") for r in (backup, papers)}
+    pairs = lambda: [{p["a"], p["b"]} for p in cl.get("/api/duplicates/folders").json()["pairs"]]
+    assert _listed(cl) == {"duplicates": [papers]}                  # the copy with the shortest path stays, and that's the backup's
+    assert pairs() == [{os.path.dirname(backup), os.path.dirname(papers)}]
+    # marked as never counting, the backup is no copy to clear, and not the one for whose sake the deed goes: there's one deed
+    _options(cl, exclude=[f"/T2/{folder}/"])
+    assert _listed(cl) == {}
+    assert pairs() == [], "Duplicates still offers to clear one of the two folders for the other"
+    r = _clear(cl, *ids.values())                                   # ticked on a page that was opened before
+    assert r["trashed"] == 0 and _there(*ids) == list(ids)
+    assert len(r["errors"]) == 2 and all("isn't on this list any more" in e for e in r["errors"])
+    # with one more beside it there's an extra copy: that one, and it goes
+    ids[desk] = _real_file(desk, b"%PDF the deed")
+    assert _listed(cl) == {"duplicates": [desk]} and pairs() == [{os.path.dirname(papers), os.path.dirname(desk)}]
+    r = _clear(cl, ids[desk])
+    assert r["trashed"] == 1 and r["errors"] == [] and _there(*ids) == [backup, papers]
+    # a folder that's only called something like it does count
+    near = folder.translate(str.maketrans("%_'\\", "xxxx"))
+    if near != folder:
+        _real_file(f"T2/{near}/deed.pdf", b"%PDF the deed")
+        assert _listed(cl) == {"duplicates": [papers]}
+
+
+@pytest.mark.parametrize("folder", ODD)
+def test_folders_that_never_count_are_left_out_of_similar_photos(cl, kept, folder):
+    # the same folders, however they're called, on Similar photos and in the clean-up's part of those
+    _shot(f"T2/{folder}/1.jpg", b"\xff\xd8 one", 0, 0b1111, 300), _shot("T2/P/1.jpg", b"\xff\xd8 two", 1, 0b1110, 100)
+    shown = lambda: [sorted(p["path"] for p in g["photos"]) for g in cl.get("/api/similar").json()["groups"]]
+    assert shown() == [sorted([f"T2/{folder}/1.jpg", "T2/P/1.jpg"])] and _listed(cl) == {"similar": ["T2/P/1.jpg"]}
+    _options(cl, exclude=[f"T2/{folder}"])
+    assert shown() == [] and _listed(cl) == {}
+
+
+def test_similar_photos_in_the_clean_up_are_as_strict_as_you_chose(cl, kept):
+    look = 1 << 60
+    first = _shot("T2/P/1.jpg", b"\xff\xd8 one", 0, look, 300)
+    eight = _shot("T2/P/2.jpg", b"\xff\xd8 two", 1, look | 0xFF, 200)                     # 8 of the 64 bits are different
+    twelve = _shot("T2/P/3.jpg", b"\xff\xd8 three", 2, look | 0xFFF << 20, 100)           # 12 are
+    alike = lambda: _listed(cl).get("similar", [])
+    page = lambda: sorted(p["path"] for g in cl.get("/api/similar").json()["groups"] for p in g["photos"] if p["id"] != g["best"])
+    for strict, listed in (("normal", ["T2/P/2.jpg"]), ("strict", []), ("loose", ["T2/P/2.jpg", "T2/P/3.jpg"]), ("normal", ["T2/P/2.jpg"])):
+        _options(cl, strict=strict)
+        assert alike() == page() == listed, strict                              # the same as Similar photos shows
+    # and what's ticked goes by it too
+    r = _clear(cl, twelve)
+    assert r["trashed"] == 0 and "isn't on this list any more" in r["errors"][0]
+    _options(cl, strict="loose")
+    assert _clear(cl, twelve)["trashed"] == 1
+    # the best one is in a folder that never counts: then the other is one of a kind
+    best = _shot("T2/Backups/2.jpg", b"\xff\xd8 two, not made smaller", 1, look | 0xFF, 900)
+    assert alike() == ["T2/P/1.jpg", "T2/P/2.jpg"]
+    _options(cl, exclude=["T2/Backups", "T2/P"])
+    assert alike() == page() == []
+    _options(cl, exclude=["T2/Backups"])
+    assert alike() == page() == ["T2/P/2.jpg"]
+    r = _clear(cl, first, eight, best)
+    assert r["trashed"] == 1 and _there("T2/P/1.jpg", "T2/P/2.jpg", "T2/Backups/2.jpg") == ["T2/P/1.jpg", "T2/Backups/2.jpg"]
+
+
+def test_what_isnt_there_for_being_a_copy_is_listed_from_those_folders_too(cl, kept):
+    # they never count as copies: an old installer in one is an old installer all the same
+    old = _real_file("T2/Backups/setup.exe", b"MZ an old installer", days_old=200)
+    _options(cl, exclude=["T2/Backups"])
+    assert _listed(cl) == {"installers": ["T2/Backups/setup.exe"]}
+    assert _clear(cl, old)["trashed"] == 1 and _trashed() == ["T2/Backups/setup.exe"]

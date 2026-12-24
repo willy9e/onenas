@@ -9,7 +9,7 @@ Nothing is removed unless you choose to; the others go to the Trash, where they 
 If Immich shows these photos from the NAS, it drops the ones moved to the Trash on its next scan."""
 import math
 import os
-from typing import Any, Collection
+from typing import Any, Collection, Sequence
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
@@ -95,16 +95,18 @@ def _hide() -> str:
 STRICT_BITS = {"loose": 14, "normal": None, "strict": 5}       # Similar photos' options (None: MAX_BITS)
 
 
-def _excluded_sql(folders: list[str]) -> str:
+def _excluded_sql(folders: Sequence[str]) -> str:
+    """ " AND not in one of these folders" (Duplicates' option for the ones that never count), for a query that's
+    run with values for its places: its percent signs are doubled."""
     out = ""
     for f in folders[:50]:
-        f = f.strip().strip("/").replace("'", "''").replace("%", "\\%").replace("_", "\\_")
+        f = f.strip().strip("/").replace("\\", "\\\\").replace("'", "''").replace("%", "\\%%").replace("_", "\\_")
         if f:
             out += f" AND path NOT LIKE '{f}/%%'"
     return out
 
 
-def groups(conn, limit: int | None = 200, strict: str = "normal", exclude: list[str] | None = None, without: Collection[int] = ()):
+def groups(conn, limit: int | None = 200, strict: str = "normal", exclude: Sequence[str] = (), without: Collection[int] = ()):
     """The groups of photos that are alike, the most space to save first, and how many there are. A photo the bit-rot
     check found damaged is in none: it was looked at before that, and could be the one that's called the best.
     `without`: photos (by id) that aren't looked at."""
@@ -113,7 +115,7 @@ def groups(conn, limit: int | None = 200, strict: str = "normal", exclude: list[
                                   extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
                                        THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
                            FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
-                             AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + undamaged() + _excluded_sql(exclude or []) + " ORDER BY t").fetchall()
+                             AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + undamaged() + _excluded_sql(exclude) + " ORDER BY t", ()).fetchall()
     rows = [r for r in rows if r["id"] not in without]
     max_bits = STRICT_BITS.get(strict) or MAX_BITS
     parent = {r["id"]: r["id"] for r in rows}

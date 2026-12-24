@@ -39,7 +39,18 @@ ALONE = (
 )
 
 
-def _extra_copies(conn, hashes: list[str], damaged: bool = False) -> list[Any]:
+How = tuple[str, tuple[str, ...]]
+
+
+def _how(conn) -> How:
+    """Duplicates' options, which this list goes by too: how much alike photos have to be, and the folders that
+    never count (backups): what's in those is no copy to clear, and not one for whose sake another is cleared."""
+    from . import prefs
+    p = prefs.effective(conn)
+    return p["dupes.strict"], tuple(p["dupes.exclude"])
+
+
+def _extra_copies(conn, hashes: list[str], never: tuple[str, ...], damaged: bool = False) -> list[Any]:
     """Of the files with each of these checksums, all but the one that's kept: the oldest-named copy (shortest
     path, then first seen). A file the bit-rot check found damaged is neither, unless those are to be counted too."""
     from . import sensitive
@@ -48,21 +59,22 @@ def _extra_copies(conn, hashes: list[str], damaged: bool = False) -> list[Any]:
         return []
     return conn.execute(f"""SELECT {COLS} FROM (
               SELECT *, row_number() OVER (PARTITION BY hash ORDER BY length(path), id) AS n, count(*) OVER (PARTITION BY hash) AS c
-              FROM items WHERE hash = ANY(%s) AND size > 0 AND {_not_trash()}{"" if damaged else undamaged()}) d
+              FROM items WHERE hash = ANY(%s) AND size > 0 AND {_not_trash()}{similar._excluded_sql(never)}{"" if damaged else undamaged()}) d
               WHERE c > 1 AND n > 1{sensitive.sql()} ORDER BY size DESC""", (hashes,)).fetchall()
 
 
-def _copies_and_alike(conn, limit: int | None = 200) -> tuple[list[Any], list[dict[str, Any]]]:
+def _copies_and_alike(conn, how: How, limit: int | None = 200) -> tuple[list[Any], list[dict[str, Any]]]:
     """The extra copies there are, and the groups of similar photos. The extra copies are left out of the groups:
     of a photo that's there twice, one could be the best of its group and the other an extra copy, and between
     the two sections every one of them was listed."""
     from .routes.duplicates import dupe_hashes
-    extra = [r for r in _extra_copies(conn, [h for h, _, _ in memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))])
+    strict, never = how
+    extra = [r for r in _extra_copies(conn, [h for h, _, _ in memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))], never)
              if not config.in_library(r["path"])]
-    return extra, similar.groups(conn, limit, without={r["id"] for r in extra})[0]
+    return extra, similar.groups(conn, limit, strict, never, without={r["id"] for r in extra})[0]
 
 
-def plan(conn) -> dict[str, Any]:
+def plan(conn, how: How) -> dict[str, Any]:
     from . import sensitive
     groups = []
     hide = sensitive.sql()              # an owner who hides sensitive pictures isn't shown their names here either
@@ -72,7 +84,7 @@ def plan(conn) -> dict[str, Any]:
         if rows:
             groups.append({"key": key, "label": label, "why": why, "files": len(rows),
                            "bytes": int(sum(r["size"] or 0 for r in rows)), "kept": kept, "items": rows[:SHOW]})
-    extra, alike = _copies_and_alike(conn)
+    extra, alike = _copies_and_alike(conn, how)
     add("duplicates", "Extra copies", "Files exactly the same as another; one copy of each is kept.", extra)
     # Similar photos: all but the best of each group
     sim_ids = [p["id"] for g in alike for p in g["photos"] if p["id"] != g["best"]]
@@ -89,9 +101,10 @@ def plan(conn) -> dict[str, Any]:
 def get_plan():
     from . import sensitive
     with db.connect() as c:
-        # kept until files change. The plan without the pictures the owner hides is another plan: one worked
-        # out before the owner chose to hide them mustn't be what's sent after.
-        return memo.get(c, ("cleanup-plan", sensitive.hiding()), lambda: plan(c))
+        # kept until files change. The plan without the pictures the owner hides is another plan, and so is one
+        # by other options: one worked out before the owner chose those mustn't be what's sent after.
+        how = _how(c)
+        return memo.get(c, ("cleanup-plan", sensitive.hiding(), how), lambda: plan(c, how))
 
 
 def _alone(conn, ids: list[int]) -> set[int]:
@@ -101,7 +114,7 @@ def _alone(conn, ids: list[int]) -> set[int]:
                                           (ids, *(a for x in ALONE for a in x.args)))}
 
 
-def _like(conn, asked: list[Any]) -> tuple[dict[int, list[Any]], set[int]]:
+def _like(conn, asked: list[Any], how: How) -> tuple[dict[int, list[Any]], set[int]]:
     """For each of these files, the files of which one is to be left when it goes, itself among them: those with its
     checksum and, for a photo, its group of similar photos with the copies of those. And which photos are the best
     of their group."""
@@ -109,13 +122,13 @@ def _like(conn, asked: list[Any]) -> tuple[dict[int, list[Any]], set[int]]:
 
     def add(which: str, keys) -> None:
         rows.update((r["id"], r) for r in conn.execute(
-            f"SELECT id, path, size, mtime, hash FROM items WHERE size > 0 AND {_not_trash()} AND {which} = ANY(%s)", (sorted(keys),)))
+            f"SELECT id, path, size, mtime, hash FROM items WHERE size > 0 AND {_not_trash()}{similar._excluded_sql(how[1])} AND {which} = ANY(%s)", (sorted(keys),)))
     add("hash", {r["hash"] for r in asked if r["hash"]})
     alike: list[list[int]] = []
     best: set[int] = set()
     if any(r["kind"] == "image" and r["phash"] for r in asked):
         near = {r["id"] for r in asked} | set(rows)
-        for g in _copies_and_alike(conn, None)[1]:
+        for g in _copies_and_alike(conn, how, None)[1]:
             ids = [p["id"] for p in g["photos"]]
             if not near.isdisjoint(ids):
                 alike.append(ids)
@@ -151,9 +164,10 @@ def trash(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         asked = {r["id"]: r for r in c.execute("SELECT id, path, size, mtime, hash, kind, phash FROM items WHERE id = ANY(%s)", (ids,))
                  if not config.in_library(r["path"])}
+        how = _how(c)
         alone = _alone(c, list(asked))
-        extra = {r["id"] for r in _extra_copies(c, sorted({r["hash"] for r in asked.values() if r["hash"]}), damaged=True)}
-        like, best = _like(c, list(asked.values()))
+        extra = {r["id"] for r in _extra_copies(c, sorted({r["hash"] for r in asked.values() if r["hash"]}), how[1], damaged=True)}
+        like, best = _like(c, list(asked.values()), how)
         aside = Aside(c)
         going = set(asked)              # until one turns out to be the last of its kind
         # The one the plan would keep comes first: when all of its kind were ticked that one stays, and the rest can go
