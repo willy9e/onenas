@@ -14,6 +14,7 @@ Folders inside any of them can be left out (the exclude_folders setting).
 import json
 import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -497,6 +498,12 @@ def refresh():
     return {"ok": True}
 
 
+# One choice of volumes at a time (the web app is one process). The files of one that's taken off can take minutes to
+# leave the index: a choice made meanwhile waits for that, or OneNAS would be started again in the middle of it, and
+# the updater could be left with the older list of the two.
+_choosing = threading.Lock()
+
+
 @router.post("/api/storage/drives")
 def set_drives(request: Request, body: dict = Body(...)):
     """body: {drives: [{path, name}]} — the volumes besides the main folder to index, as a whole list."""
@@ -507,7 +514,7 @@ def set_drives(request: Request, body: dict = Body(...)):
     if len(asked) > MOST:                  # the ones past it, left out without a word, would count as taken off the list
         n = len(asked) - MOST
         raise HTTPException(400, f"OneNAS indexes up to {MOST} volumes besides the main folder. Untick {n} volume{'s' if n != 1 else ''}.")
-    with db.connect() as c:
+    with _choosing, db.connect() as c:
         info = overview(c)
         can = {v["path"]: v for v in info["volumes"] if v["indexed"] in ("no", "added")}
         # On the list, and not on the NAS right now (unplugged, not mounted yet after a restart): it can stay.
@@ -548,15 +555,13 @@ def set_drives(request: Request, body: dict = Body(...)):
             from . import setup
             setup._save(c, "exclude_folders", sorted(set(config.EXCLUDE_FOLDERS) | twice))
             setup._reload(c)
-        on = {d["name"] for d in want}
-        gone = before - on
-        off = sorted((gone | set(removed(c))) - on)
+        off = sorted((before | set(removed(c))) - {d["name"] for d in want})
         with c.transaction():              # before its files go, which can take a while: a scan that's under way goes by it
             db.set_state(c, "drives", json.dumps(want))
             db.set_state(c, "drives_removed", json.dumps(off))
-        for name in gone:                  # they leave the index now, not as deletions on the next scan
+        for name in off:                   # they leave the index now, not as deletions on the next scan, and with them what a failed try left
             forget(c, name)
-    request_apply(want)
+        request_apply(want)
     activity.log("settings", "Indexed volumes: " + (", ".join(f"{d['name']} ({d['path']})" for d in want) or "only the main folder"), request)
     return {"ok": True, "pending": True}
 

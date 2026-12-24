@@ -2,6 +2,7 @@
 drives it copies onto the NAS (cloud.py)."""
 import json
 import os
+import threading
 import time
 
 import pytest
@@ -340,6 +341,33 @@ def test_a_volume_taken_off_the_list_isnt_read_in_again_while_its_still_mounted(
     with open(os.path.join(drive.top, "a.txt"), "w") as f:
         f.write("x")
     assert drive.scan() == 2 and drive.known() == ["T7/a.txt", "keep.txt"]
+
+
+def test_a_choice_made_while_a_volumes_files_are_leaving_waits_for_that(nas, drive, monkeypatch):
+    """They can take minutes to leave the index, longer than an app waits for its answer: Save is pressed again, perhaps
+    with another volume ticked. OneNAS is started again when they're all out, and with the last choice."""
+    from onenas import storage
+    films = "/mnt/@usb/sde1"
+    _mounted(T7, films)
+    left, answers, again = [], [], []
+    forget, request_apply = storage.forget, storage.request_apply
+
+    def slowly(c, name):
+        if not again:
+            again.append(threading.Thread(target=lambda: answers.append(_choose(nas, (films, "Films")).status_code)))
+            again[0].start()
+            again[0].join(1)
+        forget(c, name)
+
+    def restart(drives):
+        left.append(drive.known())                                      # what a restart at this moment would find in the index
+        request_apply(drives)
+    monkeypatch.setattr(storage, "forget", slowly)
+    monkeypatch.setattr(storage, "request_apply", restart)
+    assert _choose(nas).status_code == 200
+    again[0].join()
+    assert answers == [200] and left == [["keep.txt"], ["keep.txt"]]
+    assert _on_the_list(nas) == [(films, "Films")] and json.load(open(_state("drives.json")))["drives"] == [{"path": films, "name": "Films"}]
 
 
 @pytest.mark.parametrize("sub", [None, "T7"])                           # on a big volume there's nothing else in most batches
