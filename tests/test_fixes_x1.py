@@ -274,3 +274,50 @@ def test_of_two_folders_that_are_now_one_each_file_keeps_its_tags(cl):
         r = cl.post("/api/move/folder", json={"pairs": [{"from": f"X1/{folder}", "to": "X1/All"} for folder in order]})
         assert r.status_code == 200, r.text
         assert _index() == {"X1/All/a.jpg": (ids["One", "a"], ["One"]), "X1/All/b.jpg": (ids["Two", "b"], ["Two"])}
+
+
+@pytest.fixture()
+def passed_by(cl, monkeypatch):
+    """Folders on this NAS that scans never go into, each with the file a.jpg in it."""
+    from onenas import config, db
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["X1 left out"])
+    with db.connect() as c:
+        db.set_state(c, "locked_folders", json.dumps(["X1 locked"]))
+        db.set_state(c, "drives_removed", json.dumps(["X1 volume"]))
+    top = ["X1 left out", "X1 locked", "X1 volume", "X1 Library.photoslibrary", "X1 link"]
+    rels = [*top, "_to_delete/X1", "_originals/X1", "X1 left out/inside", "X1 link/inside", "X1/docker", "X1/node_modules/deep", "X1/@eaDir"]
+    for rel in rels:
+        if rel == "X1 link":
+            os.makedirs(f"{NAS}/X1/real")
+            os.symlink("X1/real", f"{NAS}/{rel}")
+        _on_disk(f"{rel}/a.jpg", 3, THEN)
+    yield rels
+    os.unlink(f"{NAS}/X1 link")
+    for rel in ("X1 left out", "X1 locked", "X1 volume", "X1 Library.photoslibrary", "_to_delete/X1", "_originals/X1"):
+        shutil.rmtree(f"{NAS}/{rel}")
+
+
+def test_a_folder_that_scans_pass_by_isnt_where_the_files_are_now(cl, passed_by):
+    """The Trash and the like were in the list to choose from, and the next scan forgot the files that were said to be there."""
+    from onenas import db, scanner
+    ids = {"X1/Photos/a.jpg": (_known("X1/Photos/a.jpg", 3, THEN, "mine"), ["mine"])}
+    with db.connect() as c:
+        known = {os.path.relpath(full, NAS) for full, _ in scanner.walk(NAS, {"X1 left out", "X1 locked", "X1 volume"})}
+        assert not [rel for rel in passed_by if f"{rel}/a.jpg" in known]
+    here = cl.get("/api/move").json()["here"]
+    assert "X1" in here and not {rel.split("/")[0] for rel in passed_by if not rel.startswith("X1/")} & set(here), here
+    for rel in passed_by:
+        for body in ({"from": "X1/Photos", "to": rel}, {"pairs": [{"from": "X1/Photos", "to": rel}]}):
+            r = cl.post("/api/move/folder", json=body)
+            assert r.status_code == 400 and f"doesn't look in {rel}," in r.json()["detail"], (rel, r.text)
+        assert _index() == ids
+    _on_disk("X1/Pictures/a.jpg", 3, THEN)
+    assert cl.post("/api/move/folder", json={"from": "X1/Photos", "to": "X1/Pictures"}).status_code == 200
+
+
+def test_files_behind_a_link_dont_count_as_here(cl, passed_by):
+    """A scan doesn't follow links, so it would forget the files behind one, and "They're here" said they were."""
+    _known("X1 link/a.jpg", 3, THEN, "mine")
+    d = cl.get("/api/move").json()
+    assert d["folders"] == [{"folder": "X1 link", "files": 1, "found": 0}] and d["found"] == 0, d
+    assert cl.post("/api/move/ready", json={}).status_code == 409

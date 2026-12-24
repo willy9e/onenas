@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import posixpath
 import secrets
 import shutil
 import tempfile
@@ -27,7 +28,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, backups, changes, config, db, files, organize
+from . import accounts, activity, backups, changes, config, db, files, locked, organize, scanner, storage
 
 log = logging.getLogger("onenas.movein")
 router = APIRouter()
@@ -131,8 +132,22 @@ def _sample(conn, folder: str) -> list[str]:
 
 
 def _here(paths: list[str]) -> int:
-    """How many of these are on this NAS."""
-    return sum(os.path.isfile(os.path.join(config.DATA_ROOT, p)) for p in paths)
+    """How many of these are on this NAS. Not what's behind a link: a scan doesn't follow those, and would forget it."""
+    root = os.path.realpath(config.DATA_ROOT)
+    return sum(os.path.isfile(p) and os.path.realpath(p) == p for p in (os.path.join(root, p) for p in paths))
+
+
+def _scanned(conn, folders: list[str]) -> list[str]:
+    """Those of these folders that scans go into (scanner.walk). They pass by the Trash, the NAS's own folders, app
+    libraries, what's locked or left out in Settings, and links: files said to be in there would be forgotten."""
+    vols = {d["name"] for d in storage.configured(conn)}
+    out = {*locked.folders(conn), *config.EXCLUDE_FOLDERS, *storage.removed(conn)}
+
+    def passed_by(rel: str) -> bool:
+        above, name = posixpath.split(rel)
+        return (rel in out or scanner.excluded(name) or config.library_dir(name) or scanner.system_here(above, name, vols)
+                or os.path.islink(os.path.join(config.DATA_ROOT, rel)) or (above != "" and passed_by(above)))
+    return [f for f in folders if not passed_by(f)]
 
 
 def _folders(conn) -> list[dict[str, Any]]:
@@ -156,15 +171,15 @@ def _found(fs: list[dict[str, Any]], empty: int = 0) -> int:
 def info():
     _owner()
     bk = backups.info()
+    here: list[str] = []
     with db.connect() as c:
         w = waiting(c)
         fs = _folders(c) if w else []
-    here = []
-    if w:
-        try:
-            here = sorted(d for d in os.listdir(config.DATA_ROOT) if not d.startswith((".", "@", "#")) and os.path.isdir(os.path.join(config.DATA_ROOT, d)))[:200]
-        except OSError:
-            pass
+        if w:
+            try:
+                here = _scanned(c, sorted(d for d in os.listdir(config.DATA_ROOT) if not d.startswith((".", "@", "#")) and os.path.isdir(os.path.join(config.DATA_ROOT, d))))[:200]
+            except OSError:
+                pass
     return {"online": bk["online"], "backups": bk["files"], "status": status(), "waiting": w, "folders": fs,
             "found": _found(fs), "here": here,
             "uploaded": os.path.isfile(_p("restore/upload.dump")), "data_root": config.DATA_ROOT}
@@ -301,6 +316,9 @@ def folder(request: Request, body: dict = Body(...)):
             # One at a time: a second telling waits here for the first to be done, and then sees what that one did
             if not c.execute("SELECT 1 FROM state WHERE key = 'move_waiting' AND value = '1' FOR UPDATE").fetchone():
                 raise HTTPException(409, "This is only for right after a restore")
+            for _, new in pairs:
+                if not _scanned(c, [new]):
+                    raise HTTPException(400, f"OneNAS doesn't look in {new}, so it would forget the files there, with their tags. Put them in another folder on this NAS, and say that one.")
             taken = [old for n, (old, _) in enumerate(pairs) if any(_in(old, to) or _in(to, old) for m, (_, to) in enumerate(pairs) if m != n)]
             # Told again (the button pressed twice, another device, an answer that got lost and the same sent once
             # more), two folders that changed places would change back, and in a chain of new names the files that
