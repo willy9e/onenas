@@ -410,8 +410,10 @@ struct CardColumns: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         for (view, frame) in zip(subviews, frames(subviews, in: bounds.width)) {
+            // Given no height, as it was measured: a stack that's given one shares it out evenly, and a name
+            // in it loses a line to the longer words under it
             view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
-                       proposal: ProposedViewSize(width: frame.width, height: frame.height))
+                       proposal: ProposedViewSize(width: frame.width, height: nil))
         }
     }
 
