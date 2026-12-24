@@ -108,6 +108,7 @@ export function tracksHTML(t: Item[], showAlbum: boolean, inPl: boolean) {
 // The player stays at the bottom while you move around OneNAS
 export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: number }) {
   const x = list[i]; if (!x) return;
+  leaveOff();
   // Next, Previous and the end of a track hand back the list that's playing; anything else starts another one
   const was = S.player, same = was?.queue === list;
   const player: PlayerState = S.player = { ...(was || {}), queue: list, i, cur: x };
@@ -137,8 +138,10 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
       const p = S.player; if (!p || !p.cur) return;
       p.long = p.book || isLong(p.cur, a0.duration);
       if (p.book) { if (p.resumeAt) a0.currentTime = p.resumeAt; p.resumeAt = null; a0.playbackRate = Number(ls("bookrate")) || 1; return; }
-      if (p.long && p.resumeAt == null && pref("music.resume")) api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
-      else if (p.resumeAt) a0.currentTime = p.resumeAt;
+      if (p.long && p.resumeAt == null && pref("music.resume")) {
+        p.long = false;            // no place to keep until the NAS has said where it was left: 0:00 would go over that
+        api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {}).finally(() => { p.long = true; });
+      } else if (p.resumeAt) a0.currentTime = p.resumeAt;
       p.resumeAt = null;
     });
   }
@@ -165,6 +168,13 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
 export const LONG_GENRES = /audiobook|podcast|spoken|lecture|speech/i;
 
 export const isLong = (x: Item, dur: number) => /\.m4b$/i.test(x.name || "") || LONG_GENRES.test(x.genre || "") || dur >= 20 * 60;
+
+/** Another file is about to play: the place in the one playing until now is kept, as Pause keeps it. The audio itself says
+ *  nothing when it's handed another file. One that has just ended is kept as finished already */
+function leaveOff() {
+  const au = $maybe<HTMLAudioElement>("#player audio");
+  if (au && !au.ended) savePos(false);
+}
 
 export function savePos(done: boolean) {
   const p = S.player, au = $maybe<HTMLAudioElement>("#player audio"); if (!p || !p.cur || !au || !p.long) return;

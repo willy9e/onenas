@@ -171,3 +171,19 @@ def test_photos_that_could_not_be_fetched_are_not_taken_for_the_end():
     grow = _between(js, "async function byPages(", "\n}\n")
     said = grow[grow.index("errText("):]
     assert "couldn't be loaded" in said and "Try again" in said and re.search(r"\.onclick = \(\) => \{[^}]*more\(\);? \}", said)
+
+
+# ---------------------------------------------------------------- Music and books: the place in what was playing
+def test_starting_another_file_keeps_the_place_in_the_one_playing():
+    """The audio says "pause" when it's paused and "ended" when it ends, and nothing when it's handed another file: a song
+    started from an audiobook lost what was heard of the book since its place was last kept, up to 15 seconds."""
+    js = _page("music.ts")
+    play = _between(js, "export function playQueue(", "// Audiobooks, podcasts and other long audio")
+    assert "leaveOff();" in play[:play.index("S.player = {")]              # while the player still knows what was playing
+    leave = _between(js, "function leaveOff(", "\n}\n")
+    assert re.search(r"!au\.ended\b.*savePos\(false\)", leave)               # not after its end: that has just been kept as finished
+    # A long track's place comes from the NAS after it has loaded. Until then there is none to keep: it would be 0:00,
+    # over the place it was left at
+    loaded = _between(js, 'addEventListener("loadedmetadata"', "\n    });")
+    ask = loaded.index("/api/music/position/")
+    assert loaded.rfind("p.long = false;", 0, ask) > loaded.index("p.long = p.book || ") and ".finally(() => { p.long = true; })" in loaded[ask:]
