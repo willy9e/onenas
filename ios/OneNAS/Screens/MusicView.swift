@@ -46,7 +46,8 @@ struct MusicView: View {
         .refreshable { await load(tab) }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Music")
-        .searchable(text: $text, prompt: "Search music")
+        // In view from the start, as the web's box is: left to itself the field hides until the page is pulled down
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search music")
         .toolbar {
             // Filing is the owner's: the NAS refuses anyone else
             if session.config?.me.owner != false {

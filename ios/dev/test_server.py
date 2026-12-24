@@ -326,6 +326,12 @@ def index():
     c.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, %s, 0.93)",
               (s["id"], s["path"], "Documents/Health/Lakeside Dental invoice.pdf", "An invoice from a dentist"))
     db.set_state(c, "analytics_volume", json.dumps({"disk": {"used": 7_400_000_000_000, "total": 16_000_000_000_000}}))
+    # albums: two made by hand and one that fills itself from a search
+    photos = [r["id"] for r in c.execute("SELECT id FROM items WHERE path LIKE 'Photos/%%' AND kind = 'image' ORDER BY path LIMIT 9")]
+    for name, ids, smart in (("Summer hikes", photos[:6], None), ("Sunsets", photos[6:9], None), ("Home paperwork", [], {"category": "Home", "kind": "pdf"})):
+        aid = c.execute("INSERT INTO albums (name, owner, smart) VALUES (%s, 'owner', %s) RETURNING id", (name, Jsonb(smart) if smart else None)).fetchone()["id"]
+        for i in ids:
+            c.execute("INSERT INTO album_items (album_id, item_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (aid, i))
     print("indexed", c.execute("SELECT count(*) AS n FROM items").fetchone()["n"], "files;", datetime.now(timezone.utc).isoformat())
 
     def keep_up():                              # the worker's part: new files show up soon after they're sent

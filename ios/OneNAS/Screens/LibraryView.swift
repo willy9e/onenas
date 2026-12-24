@@ -353,7 +353,7 @@ struct LibraryListView: View {
             .refreshable { await load() }
         }
         .navigationTitle(tab.title)
-        .searchable(text: $text, prompt: "Search \(tab.title.lowercased())")
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(tab.title.lowercased())")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if tab.tab == "movies" || tab.tab == "shows" {

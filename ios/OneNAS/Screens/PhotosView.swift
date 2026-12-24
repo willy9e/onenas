@@ -655,7 +655,7 @@ private struct PhotoSearchBox: ViewModifier {
 
     func body(content: Content) -> some View {
         if on {
-            content.searchable(text: $text, prompt: prompt)
+            content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
         } else {
             content
         }
