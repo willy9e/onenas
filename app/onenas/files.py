@@ -378,24 +378,34 @@ def list_trash():
 
 @router.post("/api/trash/restore")
 def restore(request: Request, body: dict = Body(...)):
-    """Put things back where they were (a taken name gets (2))."""
+    """Put things back where they were (a taken name gets (2)). One that can't be put back doesn't stop the
+    others: it's named in "errors", as a move's are. Only when none could be is the answer the first one's error."""
     paths = [str(p) for p in (body.get("paths") or [])][:2000]
-    done, back = 0, []
+    back: list[str] = []
+    errors: list[str] = []
+    first: HTTPException | OSError | None = None
     with db.connect() as c:
         for p in paths:
-            rel, full = _in_trash(p)
-            m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
-            orig = organize.safe_rel(m["from_path"]) if m else rel[len(TRASH) + 1:]
-            dst = organize._unique(os.path.join(_root(), orig))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            _mv(full, dst)
-            _drop_empty(full)
-            c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
-            back.append(os.path.relpath(dst, _root()))
-            done += 1
-        _rescan(c)
-    activity.log("move", f"Put back {done} item{'s' if done != 1 else ''} from the Trash", request)
-    return {"restored": done, "paths": back}
+            try:
+                rel, full = _in_trash(p)
+                m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
+                orig = (organize.safe_rel(m["from_path"]) if m else None) or rel[len(TRASH) + 1:]
+                dst = organize._unique(os.path.join(_root(), orig))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                _mv(full, dst)
+                _drop_empty(full)
+                c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
+                back.append(os.path.relpath(dst, _root()))
+            except (HTTPException, OSError) as e:
+                first = first or e
+                errors.append(f"{p}: {getattr(e, 'detail', e)}")
+        if back:
+            _rescan(c)
+    if first is not None and not back:
+        raise first
+    if back:
+        activity.log("move", f"Put back {len(back)} item{'s' if len(back) != 1 else ''} from the Trash", request)
+    return {"restored": len(back), "paths": back, "errors": errors[:20]}
 
 
 def _delete(full):

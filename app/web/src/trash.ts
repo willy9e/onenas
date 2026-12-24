@@ -1,4 +1,4 @@
-import type { Actions, TrashEntry } from "./types";
+import type { Actions, PutBack, TrashEntry } from "./types";
 import { $$, api, esc, fmtBytes, fmtDate, guard, icon, need, toast } from "./dom";
 import { meRole } from "./router";
 import { pref } from "./prefs";
@@ -22,8 +22,9 @@ export function trButtons() { const n = S.trashSel.size; $$<HTMLButtonElement>('
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   trPick: (el, e) => { e.stopPropagation(); const i = Number(el.dataset.i); el.checked ? S.trashSel.add(i) : S.trashSel.delete(i); trButtons(); },
-  trRestore: (el, e) => guard(async () => { e.preventDefault(); const r = await api<{ paths: string[]; restored: number }>("/api/trash/restore", { method: "POST", body: { paths: [need(S.trash[Number(el.dataset.i)]).path] } }); toast(`Put back in ${r.paths[0]}`, 3500); viewTrash(); }),
-  trRestoreSel: () => guard(async () => { const r = await api<{ paths: string[]; restored: number }>("/api/trash/restore", { method: "POST", body: { paths: trPaths() } }); toast(`Put back ${r.restored}`); viewTrash(); }),
+  trRestore: (el, e) => guard(async () => { e.preventDefault(); const r = await api<PutBack>("/api/trash/restore", { method: "POST", body: { paths: [need(S.trash[Number(el.dataset.i)]).path] } }); toast(`Put back in ${r.paths[0]}`, 3500); viewTrash(); }),
+  trRestoreSel: () => guard(async () => { const paths = trPaths(), r = await api<PutBack>("/api/trash/restore", { method: "POST", body: { paths } }), left = paths.length - r.restored;
+    toast(`Put back ${r.restored}${left > 0 ? `; ${left} couldn't be put back` : ""}`, left > 0 ? 4000 : undefined); viewTrash(); }),
   trDelSel: () => guard(async () => { const n = S.trashSel.size; if (!confirm(`Delete ${n} item${n === 1 ? "" : "s"} for good? This can't be undone.`)) return;
     const r = await api<{ deleted: number; bytes: number }>("/api/trash/delete", { method: "POST", body: { paths: trPaths() } }); toast(`Deleted ${r.deleted} (${fmtBytes(r.bytes)})`); viewTrash(); }),
   trEmpty: () => guard(async () => { if (pref("trash.confirm") && !confirm(`Empty the Trash? Everything in it (${S.trash.length} item${S.trash.length === 1 ? "" : "s"}) is deleted for good. This can't be undone.`)) return;

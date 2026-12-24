@@ -315,3 +315,55 @@ def test_uploads_and_versions_put_back_get_the_rights_of_where_they_are(cl, monk
     intake.match_owner(mine, os.path.join(_root(), "Private"))
     assert _mode("Private/b.txt") == 0o640
     assert cl.post("/api/fs/upload?path=Private&name=c.txt", content=b"x").status_code == 200 and _mode("Private/c.txt") == 0o640
+
+
+# ---------------------------------------------------------------- the Trash
+def _trash(cl, *ids, folders=()):
+    r = cl.post("/api/fs/trash", json={"item_ids": list(ids), "folders": list(folders)}).json()
+    assert r == {"trashed": len(ids) + len(folders), "errors": []}, r
+
+
+def test_putting_several_back_goes_on_past_one_that_cant_be(cl):
+    """Put back stopped at the first one that was gone from the Trash: those before it were back without a word,
+    the rest stayed in the Trash, and the only answer was "It's not in the Trash any more"."""
+    from onenas import db
+    ids = [_file(f"R/{n}.txt") for n in "abcd"]
+    _trash(cl, *ids)
+    os.unlink(os.path.join(_root(), "_to_delete/R/b.txt"))             # deleted for good meanwhile, on another screen
+    _write("R/c.txt/now a folder.txt")                                    # where c.txt was, a folder is now: it gets (2)
+    with db.connect() as c:
+        db.set_state(c, "scan_requested", "")
+    asked = [f"_to_delete/R/{n}.txt" for n in "abcd"]
+    r = cl.post("/api/trash/restore", json={"paths": asked})
+    assert r.status_code == 200, r.text
+    r = r.json()
+    assert r["restored"] == 3 and r["paths"] == ["R/a.txt", "R/c (2).txt", "R/d.txt"]
+    assert r["errors"] == ["_to_delete/R/b.txt: It's not in the Trash any more"]
+    assert all(os.path.isfile(os.path.join(_root(), p)) for p in r["paths"])
+    assert os.listdir(os.path.join(_root(), "_to_delete")) == []          # nothing is left in it
+    with db.connect() as c:
+        assert db.get_state(c, "scan_requested") == "1"                   # the ones put back are read again
+    said = [a["detail"] for a in cl.get("/api/activity").json()["rows"]]
+    assert "Put back 3 items from the Trash" in said
+
+    # one whose old place can't be made again is told too, and stays in the Trash
+    e, f = _file("S/sub/e.txt"), _file("S/f.txt")
+    _trash(cl, e, f)
+    os.rmdir(os.path.join(_root(), "S/sub"))
+    _write("S/sub")                                                       # a file where the folder was
+    r = cl.post("/api/trash/restore", json={"paths": ["_to_delete/S/sub/e.txt", "../../etc/passwd", "_to_delete/S/f.txt"]}).json()
+    assert r["restored"] == 1 and r["paths"] == ["S/f.txt"] and len(r["errors"]) == 2
+    assert r["errors"][0].startswith("_to_delete/S/sub/e.txt: ") and r["errors"][1] == "../../etc/passwd: That isn't in the Trash"
+    assert os.path.isfile(os.path.join(_root(), "_to_delete/S/sub/e.txt"))
+
+    # when nothing at all could be put back the answer is the one it always was
+    with db.connect() as c:
+        db.set_state(c, "scan_requested", "")
+    gone = cl.post("/api/trash/restore", json={"paths": ["_to_delete/R/b.txt"]})
+    assert gone.status_code == 404 and gone.json()["detail"] == "It's not in the Trash any more"
+    assert cl.post("/api/trash/restore", json={"paths": ["../../etc/passwd", "_to_delete/R/b.txt"]}).status_code == 400
+    assert cl.post("/api/trash/restore", json={"paths": []}).json() == {"restored": 0, "paths": [], "errors": []}
+    with db.connect() as c:
+        assert db.get_state(c, "scan_requested") != "1"
+    said = [a["detail"] for a in cl.get("/api/activity").json()["rows"] if a["detail"].startswith("Put back")]
+    assert sorted(said) == ["Put back 1 item from the Trash", "Put back 3 items from the Trash"]       # nothing about none

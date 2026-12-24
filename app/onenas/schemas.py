@@ -162,6 +162,13 @@ class Uploaded(TypedDict):
     id: int | None                  # None: a file OneNAS doesn't index (.DS_Store, a folder that's left out)
 
 
+class PutBack(TypedDict):
+    """What was put back from the Trash (POST /api/trash/restore)."""
+    restored: int
+    paths: list[str]                # where each is now: a taken name got (2)
+    errors: list[str]               # "path: why" for those that couldn't be put back, the first 20
+
+
 class SavedSearch(TypedDict):
     id: int
     name: str
@@ -1704,6 +1711,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/facets"): Facets,
     ("GET", "/api/browse"): BrowseResult,
     ("POST", "/api/fs/upload"): Uploaded,
+    ("POST", "/api/trash/restore"): PutBack,
     ("GET", "/api/saved"): list[SavedSearch],
     ("GET", "/api/items/{item_id}"): Item,
     ("PATCH", "/api/items/{item_id}"): Item,

@@ -181,6 +181,13 @@ export interface Uploaded {
   id: number | null;
 }
 
+/** What was put back from the Trash (POST /api/trash/restore). */
+export interface PutBack {
+  restored: number;
+  paths: string[];
+  errors: string[];
+}
+
 export interface SavedSearch {
   id: number;
   name: string;
