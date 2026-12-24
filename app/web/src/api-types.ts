@@ -181,6 +181,25 @@ export interface Uploaded {
   id: number | null;
 }
 
+export interface TrashEntry {
+  path: string;
+  from: string;
+  folder: boolean;
+  files?: number;
+  bytes: number;
+  at: string;
+  empties?: string;
+}
+
+/** The Trash page (GET /api/trash). */
+export interface TrashList {
+  items: TrashEntry[];
+  bytes: number;
+  days: number;
+  total: number;
+  more: number;
+}
+
 /** What was put back from the Trash (POST /api/trash/restore). */
 export interface PutBack {
   restored: number;

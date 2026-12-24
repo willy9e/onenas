@@ -6,13 +6,14 @@ they were, and empties itself after Trash days (Settings → Rules; 0 keeps ever
 by hand asks first. Every move is recorded, so History can undo it too."""
 import contextlib
 import errno
+import heapq
 import os
 import posixpath
 import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterator
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
@@ -21,6 +22,7 @@ from . import accounts, activity, config, db, locked, organize, scanner, tasks
 router = APIRouter()
 TRASH = organize.QUARANTINE
 MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
+SHOWN = 5000                                     # the Trash page lists this many things, the newest
 BAD_NAME = set('\\/:*?"<>|')
 TOO_LONG = "That name is too long. Use a shorter one."
 
@@ -339,12 +341,12 @@ def _when(full):
         return time.time()
 
 
-def trash_entries(limit=5000):
-    """Top-level things in the Trash: files, and folders that went in whole (with their size)."""
+def _entries() -> Iterator[dict[str, Any]]:
+    """Every top-level thing in the Trash, in no order: files, and folders that went in whole (with their size).
+    "at" is when it came in, still as a number."""
     root = _trash_root()
-    out: list[dict[str, Any]] = []
     if not os.path.isdir(root):
-        return out
+        return
     moved = {}
     with db.connect() as c:
         for r in c.execute("SELECT DISTINCT ON (to_path) to_path, from_path FROM moves WHERE to_path LIKE %s ORDER BY to_path, id DESC",
@@ -364,7 +366,7 @@ def trash_entries(limit=5000):
                             b += os.path.getsize(os.path.join(dp, f))
                         except OSError:
                             pass
-                out.append({"path": rel, "from": moved[rel], "folder": True, "files": n, "bytes": b, "at": _when(full)})
+                yield {"path": rel, "from": moved[rel], "folder": True, "files": n, "bytes": b, "at": _when(full)}
                 dirnames.remove(d)
         for f in filenames:
             full = os.path.join(dirpath, f)
@@ -373,15 +375,44 @@ def trash_entries(limit=5000):
                 size = os.path.getsize(full)
             except OSError:
                 continue
-            out.append({"path": rel, "from": moved.get(rel, rel[len(TRASH) + 1:]), "folder": False, "bytes": size, "at": _when(full)})
-            if len(out) >= limit:
-                break
-    out.sort(key=lambda e: e["at"], reverse=True)
-    for e in out:
-        e["at"] = datetime.fromtimestamp(e["at"], timezone.utc).isoformat(timespec="seconds")
-        if config.TRASH_DAYS:
-            e["empties"] = datetime.fromtimestamp(_when(os.path.join(_root(), e["path"])) + config.TRASH_DAYS * 86400, timezone.utc).isoformat(timespec="seconds")
-    return out
+            yield {"path": rel, "from": moved.get(rel, rel[len(TRASH) + 1:]), "folder": False, "bytes": size, "at": _when(full)}
+
+
+def _dated(e: dict[str, Any]) -> dict[str, Any]:
+    """An entry as it's listed: when it came in, and when it will be emptied, as times."""
+    at = e["at"]
+    e["at"] = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
+    if config.TRASH_DAYS:
+        e["empties"] = datetime.fromtimestamp(at + config.TRASH_DAYS * 86400, timezone.utc).isoformat(timespec="seconds")
+    return e
+
+
+def trash_entries() -> list[dict[str, Any]]:
+    """Everything in the Trash, newest first."""
+    return [_dated(e) for e in sorted(_entries(), key=lambda e: e["at"], reverse=True)]
+
+
+def trash_newest() -> tuple[list[dict[str, Any]], int, int]:
+    """The newest SHOWN things in the Trash, and of everything in it the number and the size. A list cut
+    anywhere else would leave out what was deleted last, the thing most likely to be looked for."""
+    total = size = 0
+
+    def counted():
+        nonlocal total, size
+        for e in _entries():
+            total += 1
+            size += e["bytes"]
+            yield e
+    newest = heapq.nlargest(SHOWN, counted(), key=lambda e: e["at"])
+    return [_dated(e) for e in newest], total, size
+
+
+def trash_size() -> tuple[int, int]:
+    """How many things are in the Trash, and how many bytes."""
+    n = size = 0
+    for e in _entries():
+        n, size = n + 1, size + e["bytes"]
+    return n, size
 
 
 def _in_trash(rel):
@@ -407,8 +438,9 @@ def _drop_empty(path):
 
 @router.get("/api/trash")
 def list_trash():
-    items = trash_entries()
-    return {"items": items, "bytes": sum(e["bytes"] for e in items), "days": config.TRASH_DAYS}
+    """The newest SHOWN things. "bytes" and "total" are of everything in the Trash; "more" says how many aren't listed."""
+    items, total, size = trash_newest()
+    return {"items": items, "bytes": size, "days": config.TRASH_DAYS, "total": total, "more": total - len(items)}
 
 
 @router.post("/api/trash/restore")
@@ -457,8 +489,7 @@ def delete_forever(request: Request, body: dict = Body(...)):
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can empty the Trash")
     if body.get("all"):
-        entries = trash_entries(limit=1_000_000)
-        paths = [e["path"] for e in entries]
+        paths = [e["path"] for e in trash_entries()]
     else:
         paths = [str(p) for p in (body.get("paths") or [])][:5000]
     n, size = 0, 0
@@ -484,7 +515,7 @@ def empty_old(conn=None):
             return 0
     cutoff = time.time() - config.TRASH_DAYS * 86400
     n = 0
-    for e in trash_entries(limit=1_000_000):
+    for e in trash_entries():
         full = os.path.join(_root(), e["path"])
         if _when(full) < cutoff:
             try:

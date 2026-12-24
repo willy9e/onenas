@@ -162,6 +162,26 @@ class Uploaded(TypedDict):
     id: int | None                  # None: a file OneNAS doesn't index (.DS_Store, a folder that's left out)
 
 
+TrashEntry = TypedDict("TrashEntry", {
+    "path": str,                    # where it is in the Trash: "_to_delete/Docs/a.txt"
+    "from": str,                    # where it was
+    "folder": bool,                 # a folder that went in whole: one entry
+    "files": NotRequired[int],      # how many are in such a folder
+    "bytes": int,
+    "at": ISOTime,                  # when it came in
+    "empties": NotRequired[ISOTime],    # when it's deleted for good; absent when nothing is (Trash days 0)
+})
+
+
+class TrashList(TypedDict):
+    """The Trash page (GET /api/trash)."""
+    items: list[TrashEntry]         # the newest 5,000 at most, newest first
+    bytes: int                      # of everything in the Trash, listed or not
+    days: int                       # Trash days: 0 keeps everything
+    total: int                      # how many things are in the Trash
+    more: int                       # of those, how many `items` leaves out
+
+
 class PutBack(TypedDict):
     """What was put back from the Trash (POST /api/trash/restore)."""
     restored: int
@@ -1711,6 +1731,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/facets"): Facets,
     ("GET", "/api/browse"): BrowseResult,
     ("POST", "/api/fs/upload"): Uploaded,
+    ("GET", "/api/trash"): TrashList,
     ("POST", "/api/trash/restore"): PutBack,
     ("GET", "/api/saved"): list[SavedSearch],
     ("GET", "/api/items/{item_id}"): Item,

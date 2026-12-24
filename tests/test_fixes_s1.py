@@ -3,6 +3,7 @@ import errno
 import os
 import shutil
 import stat
+import time
 
 import pytest
 
@@ -427,3 +428,33 @@ def test_a_name_too_long_for_the_disk_is_refused_with_words(cl, monkeypatch):
     to = organize.build_target({"name": "a.pdf"}, {"suggested_folder": "L", "suggested_name": "\u9577" * 200})
     assert to == "L/" + "\u9577" * 78 + ".pdf" and len(os.path.basename(to).encode()) <= 240
     assert organize.build_target({"name": "a.pdf"}, {"suggested_folder": "L", "suggested_name": "Lease 2026"}) == "L/Lease 2026.pdf"
+
+
+def test_the_trash_lists_the_newest_and_counts_everything(cl, monkeypatch):
+    """The Trash page listed some 5,000 things, not the newest ones, and didn't say that more were there: its
+    count and size were of what it listed, while Empty Trash asked about that number and deleted everything."""
+    from onenas import files
+    for i in range(12):
+        _write(f"_to_delete/T/d{i % 4}/f{i:02d}.txt", b"x" * (i + 1))             # twelve things in four folders, 78 bytes
+    _trash(cl, folders=[os.path.dirname(os.path.dirname(os.path.relpath(_write("W/in/a.txt", b"12345"), _root())))])
+    day = time.time() - 86400
+
+    def when(full):                     # f00 came in first, f11 last, and the folder W after them all
+        name = os.path.basename(full)
+        return day + (int(name[1:3]) if name.startswith("f") else 50)
+    monkeypatch.setattr(files, "_when", when)
+    monkeypatch.setattr(files, "SHOWN", 5, raising=False)
+    t = cl.get("/api/trash").json()
+    assert [e["path"] for e in t["items"]] == ["_to_delete/W"] + [f"_to_delete/T/d{i % 4}/f{i:02d}.txt" for i in (11, 10, 9, 8)]
+    assert t["items"][0]["folder"] and t["items"][0]["files"] == 1 and t["items"][0]["from"] == "W" and not t["items"][1]["folder"]
+    assert t["items"][1]["from"] == "T/d3/f11.txt" and t["items"][1]["bytes"] == 12
+    assert t["items"][0]["at"] > t["items"][1]["at"] and t["items"][0]["empties"] > t["items"][0]["at"]
+    assert (t["total"], t["more"], t["bytes"], t["days"]) == (13, 8, 83, 30)
+    assert cl.get("/api/cleanup").json()["trash"] == {"files": 13, "bytes": 83}
+    # everything is listed when there's room for it, and "all" is all
+    monkeypatch.setattr(files, "SHOWN", 5000)
+    t = cl.get("/api/trash").json()
+    assert len(t["items"]) == 13 and (t["total"], t["more"], t["bytes"]) == (13, 0, 83)
+    assert [e["path"] for e in files.trash_entries()] == [e["path"] for e in t["items"]]
+    assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 13, "bytes": 83}
+    assert cl.get("/api/trash").json() == {"items": [], "bytes": 0, "days": 30, "total": 0, "more": 0}

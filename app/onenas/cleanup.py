@@ -49,9 +49,9 @@ def plan(conn) -> dict[str, Any]:
     junk = conn.execute(f"SELECT {COLS} FROM items WHERE (name = ANY(%s) OR name LIKE '.\\_%%') AND {nt} ORDER BY size DESC",
                         (list(JUNK_NAMES),)).fetchall()
     add("junk", "Leftover system files", "Thumbs.db, .DS_Store and similar files computers leave behind.", junk)
-    trash = files.trash_entries(limit=5000)
+    things, size = files.trash_size()                # all of it, not what its page lists
     return {"groups": groups, "bytes": sum(g["bytes"] for g in groups),
-            "trash": {"files": len(trash), "bytes": int(sum(t.get("bytes") or 0 for t in trash))}, "trash_days": config.TRASH_DAYS}
+            "trash": {"files": things, "bytes": size}, "trash_days": config.TRASH_DAYS}
 
 
 @router.get("/api/cleanup")

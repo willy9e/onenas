@@ -1,14 +1,17 @@
-import type { Actions, PutBack, TrashEntry } from "./types";
+import type { Actions, PutBack, TrashEntry, TrashList } from "./types";
 import { $$, api, esc, fmtBytes, fmtDate, guard, icon, need, toast } from "./dom";
 import { meRole } from "./router";
 import { pref } from "./prefs";
 import { S, view } from "./state";
 
+let total = 0;   // how many things are in the Trash: the page lists the newest 5,000 only
+
 export async function viewTrash() {
-  const d = await api<{ items: TrashEntry[]; bytes: number; days: number }>("/api/trash"); S.trash = d.items; S.trashSel = new Set();
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Trash</h2><span class="muted small">${d.items.length.toLocaleString()} item${d.items.length === 1 ? "" : "s"} · ${fmtBytes(d.bytes)}</span>
+  const d = await api<TrashList>("/api/trash"); S.trash = d.items; S.trashSel = new Set(); total = d.total;
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Trash</h2><span class="muted small">${d.total.toLocaleString()} item${d.total === 1 ? "" : "s"} · ${fmtBytes(d.bytes)}</span>
       <span class="right row">${d.items.length ? `<button class="sm" data-act="trRestoreSel" disabled>Put back</button>${meRole() === "owner" ? `<button class="sm" data-act="trDelSel" disabled>Delete for good</button><button class="sm" data-act="trEmpty">Empty Trash</button>` : ""}` : ""}</span></div>
     <p class="muted small">Things you deleted, duplicates set aside, and originals OneNAS replaced. ${d.days ? `Each is deleted for good ${d.days} days after it came in (change it in Settings → Rules).` : "Nothing is deleted automatically (Settings → Rules)."}</p>
+    ${d.more ? `<p class="muted small">Showing the newest ${d.items.length.toLocaleString()}; ${d.more.toLocaleString()} more ${d.more === 1 ? "is" : "are"} in the Trash too.</p>` : ""}
     ${d.items.length ? `<div class="list">${d.items.map((e: TrashEntry, i: number) => `<label class="it trit"><input type="checkbox" data-act="trPick" data-i="${i}"><div class="tn"><span class="tnicon">${icon(e.folder ? "folder" : "file")}</span></div>
       <div class="grow"><div class="name">${esc(e.from.split("/").pop())}${e.folder ? ` <span class="muted small">· folder, ${e.files} file${e.files === 1 ? "" : "s"}</span>` : ""}</div>
       <div class="path">was in ${esc(e.from.split("/").slice(0, -1).join("/") || "the top folder")} · ${fmtBytes(e.bytes)} · ${fmtDate(e.at)}${e.empties ? ` · deleted ${fmtDate(e.empties)}` : ""}</div></div>
@@ -27,6 +30,6 @@ export const actions = {
     toast(`Put back ${r.restored}${left > 0 ? `; ${left} couldn't be put back` : ""}`, left > 0 ? 4000 : undefined); viewTrash(); }),
   trDelSel: () => guard(async () => { const n = S.trashSel.size; if (!confirm(`Delete ${n} item${n === 1 ? "" : "s"} for good? This can't be undone.`)) return;
     const r = await api<{ deleted: number; bytes: number }>("/api/trash/delete", { method: "POST", body: { paths: trPaths() } }); toast(`Deleted ${r.deleted} (${fmtBytes(r.bytes)})`); viewTrash(); }),
-  trEmpty: () => guard(async () => { if (pref("trash.confirm") && !confirm(`Empty the Trash? Everything in it (${S.trash.length} item${S.trash.length === 1 ? "" : "s"}) is deleted for good. This can't be undone.`)) return;
+  trEmpty: () => guard(async () => { if (pref("trash.confirm") && !confirm(`Empty the Trash? Everything in it (${total.toLocaleString()} item${total === 1 ? "" : "s"}) is deleted for good. This can't be undone.`)) return;
     const r = await api<{ deleted: number; bytes: number }>("/api/trash/delete", { method: "POST", body: { all: true } }); toast(`Emptied: ${fmtBytes(r.bytes)} freed`); viewTrash(); }),
 } satisfies Actions;
