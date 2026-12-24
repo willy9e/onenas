@@ -1,9 +1,27 @@
 import SwiftUI
 
-/// Password, a name when the NAS has more than one account, and the two-step code when it asks.
-/// The web app's sign-in card, field for field and in its words.
+/// The NAS's door. A OneNAS that has no password yet wants one made before anything else, and who
+/// forgot theirs makes a new one; for everybody else there's the sign-in card.
 struct SignInView: View {
     @Environment(Session.self) private var session
+    @State private var forgot = false
+
+    var body: some View {
+        if session.auth?.needsPassword == true {
+            FirstPasswordDoor()
+        } else if forgot {
+            ForgotPasswordDoor { forgot = false }
+        } else {
+            SignInDoor { forgot = true }
+        }
+    }
+}
+
+/// Password, a name when the NAS has more than one account, and the two-step code when it asks.
+/// The web app's sign-in card, field for field and in its words.
+private struct SignInDoor: View {
+    @Environment(Session.self) private var session
+    var forgot: () -> Void
     @State private var name = ""
     @State private var password = ""
     @State private var code = ""
@@ -64,11 +82,7 @@ struct SignInView: View {
                     }
                 }
 
-                if session.warnsAboutHTTP {
-                    DoorNote(icon: "lock.open.trianglebadge.exclamationmark",
-                             text: "This address isn't on your home network and doesn't use https, so your password could be read on the way. Tailscale or https keeps it private.",
-                             standing: true)
-                }
+                if session.warnsAboutHTTP { InTheClearNote() }
                 if let words = problem ?? session.notice {
                     // What went wrong is trouble; why the app is back at this screen is only news.
                     DoorNote(icon: problem == nil ? "info.circle" : "exclamationmark.triangle.fill", text: words, warns: problem != nil)
@@ -82,8 +96,12 @@ struct SignInView: View {
             }
             .card(padding: 20)
 
-            Button("Use a different address") { session.changeServer() }
-                .buttonStyle(.doorLink)
+            VStack(spacing: 0) {
+                // The code is only asked for once the password was right
+                if !wantsCode { Button("Forgot password?", action: forgot).accessibilityIdentifier("forgot") }
+                Button("Use a different address") { session.changeServer() }
+            }
+            .buttonStyle(.doorLink)
         }
         // A field or a note that comes or goes changes the card's height: the page makes room for it.
         .animation(.snappy(duration: 0.25), value: asksName)
@@ -132,5 +150,14 @@ struct SignInView: View {
         } catch {
             problem = error.localizedDescription
         }
+    }
+}
+
+/// Before a password is typed for an address where it could be read on the way.
+struct InTheClearNote: View {
+    var body: some View {
+        DoorNote(icon: "lock.open.trianglebadge.exclamationmark",
+                 text: "This address isn't on your home network and doesn't use https, so your password could be read on the way. Tailscale or https keeps it private.",
+                 standing: true)
     }
 }

@@ -4,7 +4,10 @@ import SwiftUI
 /// every song, and the playlists made in OneNAS.
 struct MusicView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router: Router?
     @AccountOption("music.tab") private var opensOn: MusicTab
+    /// Whether audio without an artist or an album counts as music. The NAS goes by it in the lists.
+    @AccountOption("music.recordings") private var recordings: Bool
     /// The list that's shown, once another was tapped.
     @State private var tapped: MusicTab?
     @State private var text = ""
@@ -35,7 +38,7 @@ struct MusicView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                MusicTabs(tab: Binding(get: { tab }, set: { tab = $0 }))
+                WordTabs(tabs: MusicTab.allCases, tab: Binding(get: { tab }, set: { tab = $0 })) { $0.title }
                 // Over the albums and the newest of them, as on the web, but not over what a search found
                 if !left.isEmpty, tab == .recent || (tab == .albums && query.isEmpty) { ListeningShelf(left: left) }
                 switch tab {
@@ -59,23 +62,8 @@ struct MusicView: View {
         // In view from the start, as the web's box is: left to itself the field hides until the page is pulled down
         .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search music")
         .toolbar {
-            // Filing is the owner's: the NAS refuses anyone else
-            if session.config?.me.owner != false {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if filing {
-                        ProgressView()
-                    } else {
-                        Menu {
-                            Button { file() } label: {
-                                Label("Find where music belongs", systemImage: "wand.and.stars")
-                                Text("Suggests where audio files outside your music folder belong")
-                            }
-                        } label: {
-                            Label("More", systemImage: "ellipsis.circle")
-                        }
-                        .accessibilityIdentifier("musicMore")
-                    }
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                if filing { ProgressView() } else { more }
             }
         }
         .opens($artist) { one in Pushed { ArtistView(artist: one.artist) } }
@@ -97,7 +85,8 @@ struct MusicView: View {
             // Search looks through albums, artists and songs: typing anywhere else shows the albums it finds
             if !query.isEmpty, !tab.searches { tab = .albums }
         }
-        .task(id: "\(tab.rawValue) \(query)") {
+        .onChange(of: recordings) { (albums, artists, songs) = (.waiting, .waiting, .waiting) }
+        .task(id: "\(tab.rawValue) \(recordings) \(query)") {
             if query != asked {
                 // A moment for the typing to stop, so each letter isn't its own question to the NAS
                 try? await Task.sleep(for: .milliseconds(300))
@@ -117,6 +106,23 @@ struct MusicView: View {
     private func refresh() async {
         await load(tab)
         await lookForLeft()
+    }
+
+    private var more: some View {
+        Menu {
+            Toggle("Recordings and voice memos", isOn: $recordings)
+            // Filing is the owner's: the NAS refuses anyone else
+            if session.config?.me.owner != false {
+                Button { file() } label: {
+                    Label("Find where music belongs", systemImage: "wand.and.stars")
+                    Text("Suggests where audio files outside your music folder belong")
+                }
+            }
+            Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("music")) }
+        } label: {
+            Label("More", systemImage: "ellipsis.circle")
+        }
+        .accessibilityIdentifier("musicMore")
     }
 
     // ---------------------------------------------------------------- the lists

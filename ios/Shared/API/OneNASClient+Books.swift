@@ -1,6 +1,19 @@
 import Foundation
 
-// Reading books: what the web app's reader asks the NAS for.
+// The Library's first page and its places, and reading books: what the web app's reader asks the NAS for.
+
+/// The Library's first page, and whether its posters come from TMDB, which wants that said.
+struct LibraryFront: Decodable, Sendable {
+    var library: Library
+    var tmdb: Bool
+
+    private enum CodingKeys: String, CodingKey { case tmdb }
+
+    init(from decoder: Decoder) throws {
+        library = try Library(from: decoder)
+        tmdb = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(Bool.self, forKey: .tmdb) ?? false
+    }
+}
 
 /// An EPUB as the NAS lays it out for reading: its chapters in order, how big each one is, and
 /// its table of contents.
@@ -31,6 +44,12 @@ struct PdfPages: Decodable, Sendable {
 }
 
 extension OneNASClient {
+    func libraryFront() async throws -> LibraryFront { try await get("/api/library") }
+
+    /// Has the NAS forget where a film, an episode or a book was left: it's no longer something this
+    /// person is in the middle of.
+    func forgetPlace(_ id: Int) async throws { try await act("/api/library/progress/\(id)", method: "PUT", ["forget": .b(true)]) }
+
     func epub(_ id: Int) async throws -> EpubBook { try await get("/api/library/epub/\(id)") }
 
     func pdfPages(_ id: Int) async throws -> PdfPages { try await get("/api/pdf/\(id)") }

@@ -61,25 +61,31 @@ extension Item {
 
 // MARK: - The tabs
 
-/// The web app's underlined tabs: quiet words in a row, the chosen one in ink with the accent under
-/// it. Five don't fit across an iPhone held upright, so the row scrolls sideways there, as the web's
-/// does on a phone, and fades out at that edge while there's more of it.
-struct MusicTabs: View {
-    @Binding var tab: MusicTab
+/// The room at each side of a tab's name.
+private let tabRoom: CGFloat = 9
+
+/// The web app's underlined tabs, on Music and in the Library: quiet words in a row, the chosen one in
+/// ink with the accent under it. Five don't fit across an iPhone held upright, so the row scrolls
+/// sideways there, as the web's does on a phone, and fades out at that edge while there's more of it.
+struct WordTabs<Tab: Hashable>: View {
+    var tabs: [Tab]
+    @Binding var tab: Tab
     /// How far the page's padding is: the row runs through it to the screen's edges, as a strip of
     /// tiles does, and starts level with the rest.
     var bleed: CGFloat = 16
+    /// How many there are behind a tab, where that's known: small, after its name.
+    var count: (Tab) -> Int? = { _ in nil }
+    var title: (Tab) -> String
     /// Some of the last tab's name is past the screen's edge.
     @State private var goesOn = false
-    /// The room at each side of a tab's name.
-    private static let room: CGFloat = 9
 
     var body: some View {
+        let edge = bleed + tabRoom
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
                 // Close together, so that at the usual text size the last one begins before the screen's edge
                 HStack(spacing: 0) {
-                    ForEach(MusicTab.allCases) { one in
+                    ForEach(tabs, id: \.self) { one in
                         Button { tab = one } label: { label(one) }
                             .buttonStyle(.plain)
                             .id(one)
@@ -90,7 +96,7 @@ struct MusicTabs: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityAddTraits(.isTabBar)
             }
-            .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxX < $0.contentSize.width - bleed - Self.room } action: { _, more in goesOn = more }
+            .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxX < $0.contentSize.width - edge } action: { _, more in goesOn = more }
             // Wider than the space between two tabs, so there's always a letter for it to fade
             .mask {
                 HStack(spacing: 0) {
@@ -108,16 +114,21 @@ struct MusicTabs: View {
         .padding(.horizontal, -bleed)
     }
 
-    private func label(_ one: MusicTab) -> some View {
+    private func label(_ one: Tab) -> some View {
         let on = one == tab
-        return ZStack {
-            // The bold word holds the width, so choosing a tab doesn't nudge the others along
-            Text(one.title).fontWeight(.semibold).hidden()
-            Text(one.title).fontWeight(on ? .semibold : .regular).foregroundStyle(on ? Theme.ink : Theme.muted)
+        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+            ZStack {
+                // The bold word holds the width, so choosing a tab doesn't nudge the others along
+                Text(title(one)).fontWeight(.semibold).hidden()
+                Text(title(one)).fontWeight(on ? .semibold : .regular).foregroundStyle(on ? Theme.ink : Theme.muted)
+            }
+            if let count = count(one) {
+                Text(count.formatted()).font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
+            }
         }
         .font(.subheadline)
         .lineLimit(1)
-        .padding(.horizontal, Self.room)
+        .padding(.horizontal, tabRoom)
         .frame(minHeight: 44)
         .overlay(alignment: .bottom) {
             Rectangle().fill(on ? Theme.shared.accent : Color.clear).frame(height: 2)

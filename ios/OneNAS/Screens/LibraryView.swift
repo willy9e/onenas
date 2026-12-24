@@ -1,73 +1,307 @@
 import SwiftUI
 
-/// Movies, shows, books, audiobooks and music, by title rather than by file: a shelf for each.
+/// What the Library shows: all of it, or one shelf. Each goes by the name the web app keeps its own
+/// "open on" choice under.
+enum LibraryTab: String, CaseIterable, Identifiable, OptionValue {
+    case home, movies, shows, books, audiobooks
+
+    static let shelves: [LibraryTab] = [.movies, .shows, .books, .audiobooks]
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: "All"
+        case .movies: "Movies"
+        case .shows: "TV shows"
+        case .books: "Books"
+        case .audiobooks: "Audiobooks"
+        }
+    }
+
+    /// Over the newest of a shelf, on the first page.
+    var newest: String { self == .shows ? "New in TV" : "New in \(title)" }
+
+    var icon: String {
+        switch self {
+        case .home: "books.vertical"
+        case .movies: "film"
+        case .shows: "tv"
+        case .books: "book"
+        case .audiobooks: "headphones"
+        }
+    }
+
+    /// What stands in the search field.
+    var search: String {
+        switch self {
+        case .home: "Search the Library"
+        case .shows: "Search TV shows"
+        default: "Search \(title.lowercased())"
+        }
+    }
+}
+
+/// Movies, shows, books, audiobooks and music, by title rather than by file: what's new on each shelf,
+/// or one shelf whole, to look through by name, genre or how new. It opens on the one the account's
+/// options say.
 struct LibraryView: View {
     @Environment(Session.self) private var session
-    @State private var library: Loaded<Shelves> = .waiting
-    /// Bigger type gets wider covers, as on a shelf's own page: under a narrow one a name is cut to
-    /// a few letters.
+    @Environment(Router.self) private var router: Router?
+    /// One shelf on a page of its own. Nil is the Library itself, with a tab for each.
+    var shelf: LibTab?
+    @AccountOption("library.tab") private var opensOn: LibraryTab
+    /// One order for every shelf, as the web app keeps one.
+    @AccountOption("library.sort") private var saved: String
+    /// The shelf that's shown, once another was tapped.
+    @State private var tapped: LibraryTab?
+    /// An order that's only for this visit.
+    @State private var picked: String?
+    @State private var text = ""
+    @State private var genre = ""
+    @State private var front: Loaded<Front> = .waiting
+    @State private var found: Loaded<Found> = .waiting
+    @State private var list: Loaded<LibList> = .waiting
+    @State private var round = Round()
+    @State private var said: Said?
+    /// Bigger type gets wider covers: under a narrow one a name is cut to a few letters.
     @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
     @ScaledMetric(relativeTo: .subheadline) private var albumWidth: CGFloat = 120
 
-    struct Shelves {
+    /// The first page: what's new, and the newest albums.
+    private struct Front {
         var library: Library
+        var showsTMDB: Bool
         var albums: [Album]
     }
 
-    static let tabs = [("movies", "Movies", "film"), ("shows", "Shows", "tv"), ("books", "Books", "book"), ("audiobooks", "Audiobooks", "headphones")]
+    /// What has the words that were typed, on every shelf.
+    private struct Found {
+        var cards: [LibraryTab: [LibCard]]
+        var albums: [Album]
+
+        var isEmpty: Bool { albums.isEmpty && cards.values.allSatisfy(\.isEmpty) }
+    }
+
+    init(shelf: LibTab? = nil) {
+        self.shelf = shelf
+        _picked = State(initialValue: shelf?.sort)
+    }
+
+    private var tab: LibraryTab { shelf.flatMap { LibraryTab(rawValue: $0.tab) } ?? tapped ?? opensOn }
+    /// The words as the NAS takes them: a hundred letters at the most.
+    private var query: String { String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)) }
+    private var sort: String { LibraryListView.order(picked: picked, saved: saved, on: tab.rawValue) }
+    /// The owner can hide Music, and an account kept to some folders doesn't have it.
+    private var hasMusic: Bool { Page.music.isOffered(by: session.config) }
 
     var body: some View {
-        LoadedView(state: library, retry: load) { shelves in
-            let lib = shelves.library
-            // The owner can hide Music, and an account kept to some folders doesn't have it.
-            let albums = Page.music.isOffered(by: session.config) ? shelves.albums : []
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if !lib.going.isEmpty {
-                        TitledCard(title: "Carry on") { GoingShelf(going: lib.going) }
-                    }
-                    ForEach(Self.tabs, id: \.0) { tab in
-                        let count = Self.count(tab.0, in: lib)
-                        if count > 0 {
-                            TitledCard(title: tab.1, note: count.formatted(), to: LibTab(tab: tab.0, title: tab.1)) {
-                                Strip(bleed: 16) {
-                                    ForEach(lib.recent[tab.0] ?? []) { card in
-                                        NavigationLink(value: LibRef(tab: tab.0, id: card.id, title: card.title ?? "")) { LibPoster(card: card, width: min(coverWidth, LibPoster.widest)) }
-                                            .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                            .accessibilityIdentifier("shelf-\(tab.0)")
-                        }
-                    }
-                    if !albums.isEmpty {
-                        TitledCard(title: "Music", to: Page.music.route) {
-                            Strip(bleed: 16) {
-                                ForEach(albums, id: \.self) { album in
-                                    NavigationLink(value: album) { AlbumCard(album: album).lineLimit(1).frame(width: min(albumWidth, LibPoster.widest)) }
-                                        .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("shelf-music")
-                    }
-                    if lib.counts.movies + lib.counts.shows + lib.counts.books + lib.counts.audiobooks == 0, albums.isEmpty {
-                        EmptyNote(icon: "books.vertical", title: "Nothing in the Library yet",
-                                  text: "Movies, shows, books, audiobooks and music on your NAS show up here once OneNAS has looked at them.")
-                            .padding(.top, 32)
-                    }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if shelf == nil, showsTabs {
+                    WordTabs(tabs: LibraryTab.allCases, tab: Binding(get: { tab }, set: { tapped = $0 }), count: count) { $0.title }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
+                if tab != .home {
+                    LoadedPart(state: list, retry: load) { shelfPane($0) }
+                } else if query.isEmpty {
+                    LoadedPart(state: front, retry: load) { frontPane($0) }
+                } else {
+                    LoadedPart(state: found, retry: load) { foundPane($0) }
+                }
             }
-            .refreshable { await load() }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 1180)
+            .frame(maxWidth: .infinity)
         }
+        .refreshable { await load() }
+        .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
-        .navigationTitle("Library")
-        .task { await load() }
+        .navigationTitle(shelf?.title ?? "Library")
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: tab.search)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if tab == .movies || tab == .shows {
+                    Button("Surprise me", systemImage: "shuffle", action: surprise).disabled(list.value?.items.isEmpty != false)
+                }
+                if tab == .home {
+                    Button("Library options", systemImage: "slider.horizontal.3") { router?.push(.options("library")) }
+                } else {
+                    orders
+                }
+            }
+        }
+        .said($said)
+        .onChange(of: tab) { (list, genre, picked) = (.waiting, "", nil) }
+        // What an earlier search found isn't shown for a moment under the next one's words
+        .onChange(of: query.isEmpty) { found = .waiting }
+        .task(id: [tab.rawValue, query, sort, genre]) {
+            // A moment for the typing to stop, so each letter isn't its own question to the NAS
+            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            if !Task.isCancelled { await load() }
+        }
+    }
+
+    // ---------------------------------------------------------------- the first page
+
+    /// A Library with nothing in it says so, and has no use for tabs. One that hasn't been heard of
+    /// yet does: they'd push the page down when they came.
+    private var showsTabs: Bool { tab != .home || front.value.map { !$0.library.counts.isEmpty } ?? true }
+
+    /// How many there are on a shelf, once the first page has said.
+    private func count(_ tab: LibraryTab) -> Int? {
+        guard tab != .home, let n = front.value.map({ Self.count(tab.rawValue, in: $0.library) }), n > 0 else { return nil }
+        return n
+    }
+
+    @ViewBuilder private func frontPane(_ front: Front) -> some View {
+        let lib = front.library
+        let albums = hasMusic ? front.albums : []
+        if !lib.going.isEmpty {
+            TitledCard(title: "Carry on") { GoingShelf(going: lib.going, changed: load) }
+        }
+        ForEach(LibraryTab.shelves) { shelf in
+            let new = lib.recent[shelf.rawValue] ?? []
+            if !new.isEmpty {
+                // On to all of them, the newest first
+                TitledCard(title: shelf.newest, to: LibTab(tab: shelf.rawValue, title: shelf.title, sort: "added")) { covers(new, of: shelf) }
+                    .accessibilityIdentifier("shelf-\(shelf.rawValue)")
+            }
+        }
+        if !albums.isEmpty {
+            records("New in Music", albums).accessibilityIdentifier("shelf-music")
+        }
+        if lib.counts.isEmpty, albums.isEmpty { nothingYet }
+        if lib.waiting > 0 { note(Self.waiting(lib.waiting)) }
+        if front.showsTMDB, !lib.counts.isEmpty {
+            // TMDB's own words, which it asks to have wherever its pictures are shown
+            note("Some posters and descriptions come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.")
+        }
+    }
+
+    /// A strip of a shelf's covers, on its card.
+    private func covers(_ cards: [LibCard], of shelf: LibraryTab) -> some View {
+        Strip(bleed: 16) {
+            ForEach(cards) { card in
+                NavigationLink(value: LibRef(tab: shelf.rawValue, id: card.id, title: card.title ?? "")) {
+                    LibPoster(card: card, width: min(coverWidth, LibPoster.widest))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func records(_ title: String, _ albums: [Album]) -> some View {
+        TitledCard(title: title, to: Page.music.route) {
+            Strip(bleed: 16) {
+                ForEach(albums, id: \.self) { album in
+                    NavigationLink(value: album) { AlbumCard(album: album).lineLimit(1).frame(width: min(albumWidth, LibPoster.widest)) }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func note(_ words: String) -> some View {
+        Text(words).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+    }
+
+    nonisolated static func waiting(_ files: Int) -> String {
+        "\(files.formatted()) more file\(files == 1 ? " is" : "s are") being sorted. They show up here as they're done."
+    }
+
+    /// Everything that has the words, a card for each shelf that has any.
+    @ViewBuilder private func foundPane(_ found: Found) -> some View {
+        if found.isEmpty {
+            EmptyNote(icon: "magnifyingglass", title: "Nothing matches", text: "Try another name.")
+        }
+        ForEach(LibraryTab.shelves) { shelf in
+            if let cards = found.cards[shelf], !cards.isEmpty {
+                TitledCard(title: shelf.title, note: cards.count.formatted()) { covers(cards, of: shelf) }
+            }
+        }
+        if !found.albums.isEmpty { records("Music", found.albums) }
+    }
+
+    // ---------------------------------------------------------------- one shelf
+
+    @ViewBuilder private func shelfPane(_ list: LibList) -> some View {
+        if !list.genres.isEmpty { genres(list.genres) }
+        if !list.items.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: min(coverWidth, LibPoster.widest)), spacing: 12, alignment: .top)], spacing: 18) {
+                ForEach(list.items) { card in
+                    NavigationLink(value: LibRef(tab: tab.rawValue, id: card.id, title: card.title ?? "")) { LibPoster(card: card) }
+                        .buttonStyle(.plain)
+                }
+            }
+        } else if !query.isEmpty || !genre.isEmpty {
+            EmptyNote(icon: "magnifyingglass", title: "Nothing matches", text: "Try another name\(genre.isEmpty ? "" : " or another genre").")
+        } else {
+            nothingYet
+        }
+    }
+
+    private func genres(_ all: [String]) -> some View {
+        Strip(bleed: 16, reach: 5) {
+            ForEach([""] + all, id: \.self) { name in
+                Button { genre = name } label: { SearchChip(text: name.isEmpty ? "Every genre" : name, on: genre == name) }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(genre == name ? .isSelected : [])
+            }
+        }
+    }
+
+    private var nothingYet: some View {
+        EmptyNote(icon: tab.icon, title: "Nothing here yet",
+                  text: tab == .home ? "Files in folders named Movies, TV Shows, Books or Audiobooks show up here by themselves."
+                                     : "Files in a folder named \(LibraryListView.folder(for: tab.rawValue)) show up here by themselves.") {
+            if session.config?.me.owner == true { TextLink("Use other folders", to: .setting("library")) }
+        }
+    }
+
+    private var orders: some View {
+        Menu("Sort", systemImage: "arrow.up.arrow.down") {
+            Picker("Sort by", selection: Binding(get: { sort }, set: order)) {
+                ForEach(LibraryListView.sorts(for: tab.rawValue), id: \.key) { Text($0.name).tag($0.key) }
+            }
+            Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("library")) }
+        }
+    }
+
+    private func order(by key: String) {
+        if LibraryListView.isKept(key) { (saved, picked) = (key, nil) } else { picked = key }
+    }
+
+    /// The web's "Surprise me": one that hasn't been watched yet, picked for you.
+    private func surprise() {
+        guard let card = list.value?.items.filter({ $0.seen < $0.n }).randomElement() else { return said = Said("Everything here is watched") }
+        router?.push(LibRef(tab: tab.rawValue, id: card.id, title: card.title ?? ""))
+    }
+
+    // ---------------------------------------------------------------- asking the NAS
+
+    private func load() async {
+        let (tab, query, sort, genre, hasMusic) = (tab.rawValue, query, sort, genre, hasMusic)
+        if self.tab != .home {
+            await session.load($list, round: $round) { try await $0.libraryList(tab, q: query, sort: sort, genre: genre) }
+        } else if query.isEmpty {
+            await session.load($front, round: $round) { c in
+                async let library = c.libraryFront()
+                async let albums = try? hasMusic ? c.recentAlbums(limit: 12) : []
+                return try await Front(library: library.library, showsTMDB: library.tmdb, albums: albums ?? [])
+            }
+        } else {
+            await session.load($found, round: $round) { c in
+                async let movies = c.libraryList("movies", q: query)
+                async let shows = c.libraryList("shows", q: query)
+                async let books = c.libraryList("books", q: query)
+                async let audiobooks = c.libraryList("audiobooks", q: query)
+                async let albums = try? hasMusic ? c.albums(matching: query).albums : []
+                return try await Found(cards: [.movies: movies.items, .shows: shows.items, .books: books.items, .audiobooks: audiobooks.items],
+                                       albums: albums ?? [])
+            }
+        }
     }
 
     nonisolated static func count(_ tab: String, in lib: Library) -> Int {
@@ -87,17 +321,47 @@ struct LibraryView: View {
         default: "books"
         }
     }
+}
 
-    private func load() async {
-        await session.load($library) { c in
-            async let library = c.library()
-            async let albums = try? c.recentAlbums(limit: 12)
-            return try await Shelves(library: library, albums: albums ?? [])
+extension Library.Counts {
+    var isEmpty: Bool { movies + shows + books + audiobooks == 0 }
+}
+
+/// One shelf on a page of its own, as the first page's headings open it.
+struct LibraryListView: View {
+    var tab: LibTab
+
+    var body: some View { LibraryView(shelf: tab) }
+
+    /// The ways to order a shelf: the web app's, with an author for what's written and a rating for what's filmed.
+    nonisolated static func sorts(for tab: String) -> [(key: String, name: String)] {
+        [("title", "Title"), ("added", "Newest here"), ("year", "Year"),
+         tab == "books" || tab == "audiobooks" ? ("author", "Author") : ("rating", "Rating")]
+    }
+
+    /// Whether the account's option holds this order: the same for every shelf, so not the author or
+    /// the rating, which only some have. Those are for the visit.
+    nonisolated static func isKept(_ sort: String) -> Bool { ["title", "added", "year"].contains(sort) }
+
+    /// The order a shelf is shown in: what was picked on this visit, or else the account's option.
+    /// One this shelf doesn't have ("Author" means nothing to a shelf of films) is passed over.
+    nonisolated static func order(picked: String?, saved: String, on tab: String) -> String {
+        let all = sorts(for: tab).map(\.key)
+        return [picked, saved].compactMap { $0 }.first(where: all.contains) ?? "title"
+    }
+
+    nonisolated static func folder(for tab: String) -> String {
+        switch tab {
+        case "movies": "Movies"
+        case "shows": "TV Shows"
+        case "books": "Books"
+        default: "Audiobooks"
         }
     }
 }
 
-struct LibTab: Hashable { var tab: String; var title: String }
+/// A shelf to open on a page of its own, in an order of its own when the way there promised one.
+struct LibTab: Hashable { var tab: String; var title: String; var sort: String? = nil }
 struct LibRef: Hashable { var tab: String; var id: Int; var title: String }
 
 extension LibCard {
@@ -201,27 +465,6 @@ struct LibPoster: View {
     }
 }
 
-/// What was left part-way: a row each while there are one or two, a strip of covers once there are more.
-struct GoingShelf: View {
-    var going: [LibGoing]
-
-    var body: some View {
-        if going.count <= 2 {
-            VStack(spacing: 12) {
-                ForEach(going) { one in
-                    NavigationLink(value: one.ref) { GoingRow(going: one) }.buttonStyle(.plain)
-                }
-            }
-        } else {
-            Strip(bleed: 16) {
-                ForEach(going) { one in
-                    NavigationLink(value: one.ref) { GoingTile(going: one) }.buttonStyle(.plain)
-                }
-            }
-        }
-    }
-}
-
 extension LibGoing {
     var ref: LibRef { LibRef(tab: LibraryView.tab(for: kind), id: id, title: series ?? title) }
 
@@ -258,182 +501,6 @@ extension LibGoing {
     }
 }
 
-/// A film, episode or book that was left part-way: its cover, how far along, and what's left.
-struct GoingTile: View {
-    var going: LibGoing
-    /// Wider for bigger type, as the shelves' covers are.
-    @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
-
-    var body: some View {
-        let width = min(coverWidth, LibPoster.widest)
-        VStack(alignment: .leading, spacing: 4) {
-            GoingCover(going: going, width: width)
-            Text(going.series ?? going.title).font(.caption.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
-            if let left = going.timeLeft {
-                Text(left).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
-            }
-        }
-        .frame(width: width, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// The same, with room for its name beside it.
-struct GoingRow: View {
-    var going: LibGoing
-
-    var body: some View {
-        HStack(spacing: 14) {
-            GoingCover(going: going, width: 60, bar: false)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(going.series ?? going.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
-                if let detail = going.detail { Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1) }
-                if let share = going.share, share > 0 { Meter(share: share, warns: false).padding(.top, 2) }
-                if let left = going.timeLeft { Text(left).font(.caption).foregroundStyle(Theme.muted) }
-            }
-            // A book has no bar to stretch the row: the words take the room, so every row's button lines up
-            .frame(maxWidth: .infinity, alignment: .leading)
-            GoDot(icon: going.kind == "book" ? "book.fill" : "play.fill")
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Carries on")
-    }
-}
-
-private struct GoingCover: View {
-    @Environment(Session.self) private var session
-    var going: LibGoing
-    var width: CGFloat
-    var bar = true
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: width > 80 ? 10 : 8, style: .continuous)
-        RemoteImage(url: session.client?.libraryCoverURL(going.id), oneAtATime: going.kind == "book") { CoverBlank(icon: going.icon, big: width > 80) }
-            .frame(width: width, height: going.kind == "audiobook" ? width : width * 1.5)
-            .overlay(alignment: .bottom) {
-                if bar, let share = going.share, share > 0 {
-                    Meter(share: share, warns: false).padding(6)
-                }
-            }
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
-            .accessibilityHidden(true)
-    }
-}
-
 extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
-}
-
-/// Every movie, show, book or audiobook: covers to look through, by name, genre or how new.
-struct LibraryListView: View {
-    @Environment(Session.self) private var session
-    @Environment(Router.self) private var router
-    var tab: LibTab
-    @State private var list: Loaded<LibList> = .waiting
-    @State private var text = ""
-    @State private var genre = ""
-    /// One choice for every shelf, as the web app keeps one.
-    @AccountOption("library.sort") private var saved: String
-    /// Bigger type gets wider covers, so a name still has room under its own.
-    @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
-
-    var body: some View {
-        LoadedView(state: list, retry: load) { list in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if !list.genres.isEmpty { genres(list.genres) }
-                    if list.items.isEmpty {
-                        empty.frame(maxWidth: .infinity).padding(.top, 40)
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(coverWidth, LibPoster.widest)), spacing: 12, alignment: .top)], spacing: 18) {
-                            ForEach(list.items) { card in
-                                NavigationLink(value: LibRef(tab: tab.tab, id: card.id, title: card.title ?? "")) { LibPoster(card: card) }
-                                    .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
-            }
-            .refreshable { await load() }
-        }
-        .navigationTitle(tab.title)
-        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(tab.title.lowercased())")
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if tab.tab == "movies" || tab.tab == "shows" {
-                    Button("Surprise me", systemImage: "shuffle", action: surprise)
-                        .disabled(unseen.isEmpty)
-                }
-                Menu("Sort", systemImage: "arrow.up.arrow.down") {
-                    Picker("Sort by", selection: Binding(get: { sort }, set: { saved = $0 })) {
-                        ForEach(Self.sorts(for: tab.tab), id: \.key) { Text($0.name).tag($0.key) }
-                    }
-                }
-            }
-        }
-        .task(id: [text, sort, genre]) {
-            try? await Task.sleep(for: .milliseconds(text.isEmpty ? 0 : 300))
-            if !Task.isCancelled { await load() }
-        }
-    }
-
-    /// The ways to order a shelf: the web app's, with an author for what's written and a rating for what's filmed.
-    nonisolated static func sorts(for tab: String) -> [(key: String, name: String)] {
-        [("title", "Title"), ("added", "Newest here"), ("year", "Year"),
-         tab == "books" || tab == "audiobooks" ? ("author", "Author") : ("rating", "Rating")]
-    }
-
-    /// The saved order, when this shelf has it: "Author" means nothing to a shelf of films.
-    private var sort: String {
-        Self.sorts(for: tab.tab).contains { $0.key == saved } ? saved : "title"
-    }
-
-    private var unseen: [LibCard] { (list.value?.items ?? []).filter { $0.seen < $0.n } }
-
-    /// The web's "Surprise me": one that hasn't been watched yet, picked for you.
-    private func surprise() {
-        guard let card = unseen.randomElement() else { return }
-        router.push(LibRef(tab: tab.tab, id: card.id, title: card.title ?? ""))
-    }
-
-    private func genres(_ all: [String]) -> some View {
-        Strip(bleed: 16, reach: 5) {
-            ForEach([""] + all, id: \.self) { name in
-                Button { genre = name } label: { SearchChip(text: name.isEmpty ? "Every genre" : name, on: genre == name) }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(genre == name ? .isSelected : [])
-            }
-        }
-    }
-
-    @ViewBuilder private var empty: some View {
-        if !text.isEmpty || !genre.isEmpty {
-            EmptyNote(icon: "magnifyingglass", title: "Nothing matches", text: "Try another name\(genre.isEmpty ? "" : " or another genre").")
-        } else {
-            EmptyNote(icon: LibraryView.tabs.first { $0.0 == tab.tab }?.2 ?? "books.vertical", title: "Nothing here yet",
-                      text: "Files in a folder named \(Self.folder(for: tab.tab)) show up here by themselves.")
-        }
-    }
-
-    nonisolated static func folder(for tab: String) -> String {
-        switch tab {
-        case "movies": "Movies"
-        case "shows": "TV Shows"
-        case "books": "Books"
-        default: "Audiobooks"
-        }
-    }
-
-    private func load() async {
-        let (text, sort, genre) = (text, sort, genre)
-        await session.load($list) { try await $0.libraryList(tab.tab, q: text, sort: sort, genre: genre) }
-    }
 }
