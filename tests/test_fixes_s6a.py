@@ -143,6 +143,52 @@ def test_import_takes_every_export_ticked(imp):
         assert r.status_code == 400 and r.json()["detail"] == "Choose an export", r.text
 
 
+def _jpeg(color=(200, 10, 10), **save):
+    from io import BytesIO
+    from PIL import Image
+    b = BytesIO()
+    Image.new("RGB", (8, 8), color).save(b, "JPEG", **save)
+    return b.getvalue()
+
+
+def _tree(top):
+    return sorted(os.path.relpath(os.path.join(dp, n), NAS) for t in top for dp, _, names in os.walk(os.path.join(NAS, t)) for n in names)
+
+
+def test_an_import_cut_short_by_a_restart_says_so_and_can_go_again(imp):
+    """The import is a thread of the web app and writes "running" in the database. After a restart in the
+    middle nothing ever changed that: the page said Importing for ever, Stop did nothing, the exports stayed hidden."""
+    from onenas import db, importer
+    c = imp
+    with zipfile.ZipFile(os.path.join(NAS, "S6a", "takeout-20261201T000000Z-001.zip"), "w") as zf:
+        zf.writestr("Takeout/Google Photos/Album A/IMG_0001.jpg", _jpeg())
+        zf.writestr("Takeout/Google Photos/Album B/IMG_0001.jpg", _jpeg((10, 200, 10)))     # another photo of the same name
+        zf.writestr("Takeout/Drive/Taxes/2025 return.pdf", b"%PDF-1.4 tax")
+    st = _run(c, ["S6a/takeout-20261201T000000Z-001.zip"])
+    assert st["state"] == "done" and st["imported"] == 3, st
+    there = _tree(["Photos", "Imports"])
+    assert len(there) == 3 and any(p.endswith("IMG_0001 (2).jpg") for p in there)
+    # as a restart leaves it: "running" written down, and no import alive to change it
+    stuck = {**st, "state": "running", "done": 2, "imported": 2, "message": "Importing S6a/takeout-20261201T000000Z-001.zip"}
+    with db.connect() as conn:
+        db.set_state(conn, "import_status", json.dumps(stuck))
+    assert importer._lock.acquire(blocking=False)                  # while one really is running, that's the truth
+    try:
+        assert c.get("/api/import").json()["status"] == stuck
+    finally:
+        importer._lock.release()
+    now = c.get("/api/import").json()["status"]
+    assert now["state"] == "failed" and "restarted" in now["message"], now
+    same = lambda d: {k: v for k, v in d.items() if k not in ("state", "message", "at")}
+    assert same(now) == same(stuck)
+    assert c.get("/api/import").json()["status"] == now            # written down, not only said
+    # "Import again to go on: what's already here is skipped", also what the worker hasn't read yet
+    # (nothing here has been scanned): the same file at the same place isn't brought a second time
+    st = _run(c, ["S6a/takeout-20261201T000000Z-001.zip"])
+    assert st["state"] == "done" and (st["imported"], st["duplicates"]) == (0, 3), st
+    assert _tree(["Photos", "Imports"]) == there
+
+
 # ---------------------------------------------------------------- Apps
 @pytest.fixture()
 def apps_dir(tmp_path, monkeypatch):

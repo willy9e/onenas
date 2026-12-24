@@ -225,6 +225,21 @@ def _save(conn, st: dict[str, Any]) -> None:
     db.set_state(conn, "import_status", json.dumps(st))
 
 
+def _here(full: str, size: int, h: str) -> bool:
+    """Is this very file at its place already, under its name or a numbered copy of it ("name (2).jpg",
+    as organize._unique names them)? The list of what's on the NAS only has the files the worker has
+    read, and after a big import that takes it hours. An import started again before then (after Stop,
+    a full disk, or a restart of OneNAS in the middle) brought each of those files a second time."""
+    base, ext = os.path.splitext(full)
+    p, n = full, 1
+    while os.path.exists(p):
+        if os.path.isfile(p) and os.path.getsize(p) == size and extract.file_hash(p, size) == h:
+            return True
+        n += 1
+        p = f"{base} ({n}){ext}"
+    return False
+
+
 def run(conn, sources: list[str]) -> dict[str, Any]:
     """Import each export (paths relative to the NAS). Returns the final status."""
     root = config.DATA_ROOT
@@ -268,9 +283,11 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         tmp = dest + ".onenas-import"
                         with e.open() as fi, open(tmp, "wb") as fo:
                             shutil.copyfileobj(fi, fo, 1 << 20)
-                        h = extract.file_hash(tmp, os.path.getsize(tmp))
-                        if h in have:
+                        size = os.path.getsize(tmp)
+                        h = extract.file_hash(tmp, size)
+                        if h in have or _here(os.path.join(root, dest_rel), size, h):
                             os.unlink(tmp)
+                            have.add(h)
                             st["duplicates"] += 1
                         else:
                             os.replace(tmp, dest)
@@ -324,7 +341,16 @@ def candidates(conn) -> list[dict[str, Any]]:
 @router.get("/api/import")
 def get_import():
     with db.connect() as c:
-        return {"candidates": candidates(c), "status": status(c)}
+        st = status(c)
+        # An import is a thread of this process. It holds _lock from before it writes "running" until it
+        # has written how it ended, so "running" with the lock free is what a restart of OneNAS in the
+        # middle left behind. Nothing ever changed it: the page said Importing for ever, Stop did nothing
+        # and the exports stayed hidden, so it couldn't be started again.
+        if st and st.get("state") == "running" and not _lock.locked():
+            st["state"] = "failed"
+            st["message"] = "Stopped when OneNAS restarted. Import again to go on: what's already here is skipped."
+            _save(c, st)
+        return {"candidates": candidates(c), "status": st}
 
 
 @router.post("/api/import")
