@@ -315,7 +315,7 @@ struct DuplicatesView: View {
         let keep = kept(copies), rest = copies.group.files.map(\.id).filter { $0 != keep }
         busy.insert(copies.id)
         var result: DuplicateResult?
-        let failed = await session.attempt { result = try await $0.resolveDuplicates(keep: keep, remove: rest) }
+        let failed = await session.attempt { result = try await $0.resolveDuplicates(keep: keep, remove: rest, size: copies.group.size) }
         busy.remove(copies.id)
         // When none would move the set stays, to be tried again
         if let result, !result.moved.isEmpty || result.failed.isEmpty, var now = found.value {

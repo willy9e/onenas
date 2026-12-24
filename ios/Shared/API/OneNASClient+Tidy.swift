@@ -25,8 +25,12 @@ extension OneNASClient {
         return (sets, from, to)
     }
     /// Keeps one copy and sends the others to the Trash. The NAS checks that each really is a copy
-    /// of the one kept, and says which ones it wouldn't move.
-    func resolveDuplicates(keep: Int, remove: [Int]) async throws -> DuplicateResult {
+    /// of the one kept, and says which ones it wouldn't move. `size` is how big each of them is.
+    func resolveDuplicates(keep: Int, remove: [Int], size: Int64) async throws -> DuplicateResult {
+        guard try await stays(keep, size: size) else {
+            await lookAgain()
+            throw APIError.notFound("The copy to keep has changed or isn't there any more, so the others stay where they are.")
+        }
         do {
             return try await patiently("/api/duplicates/resolve", body: ["keep_id": .i(keep), "remove_ids": .ints(remove)])
         } catch APIError.notFound {
@@ -37,7 +41,15 @@ extension OneNASClient {
     func duplicateFolders() async throws -> DuplicateFolders { try await patiently("/api/duplicates/folders") }
     /// Sends the files in one folder that another also has to the Trash. "" is the top folder.
     func resolveDuplicateFolders(keep: String, remove: String) async throws -> DuplicateResult {
-        try await patiently("/api/duplicates/folders/resolve", body: ["keep": .s(keep), "remove": .s(remove)])
+        async let going = browse(remove), staying = browse(keep)
+        // Copies are the same size: none of the others is why a file goes
+        let sizes = Set(try await going.files.compactMap(\.size))
+        let copies = try await staying.files.filter { $0.size.map(sizes.contains) == true }
+        guard try await each(copies, isSo: { try await self.stays($0.id, size: $0.size) }).allSatisfy({ $0 }) else {
+            await lookAgain()
+            throw APIError.notFound("Some files in \(keep.isEmpty ? "the top folder" : "“\(keep)”") have changed or aren't there any more, so nothing was moved.")
+        }
+        return try await patiently("/api/duplicates/folders/resolve", body: ["keep": .s(keep), "remove": .s(remove)])
     }
 
     // Similar photos
@@ -47,16 +59,11 @@ extension OneNASClient {
     }
     /// Keeps one photo and sends the others to the Trash. Gives back how many went: the NAS passes
     /// over one it can't move without saying so. It takes 200 at a time, and a long burst has more.
-    ///
-    /// Nor does the NAS look whether the one to keep is still there. It may have gone since the page
-    /// was read, on another device or from its own page here, and then the others are all there is
-    /// of that shot. So it's asked for first, and without it nothing goes.
     func keepSimilar(_ keep: Int, remove: [Int]) async throws -> Int {
         var trashed = 0
         for start in stride(from: 0, to: remove.count, by: 200) {
-            do {
-                _ = try await item(keep)
-            } catch APIError.notFound {
+            guard try await stays(keep) else {
+                await lookAgain()
                 throw APIError.notFound("The photo to keep isn't there any more, so the others stay where they are.")
             }
             let some = Array(remove[start..<min(start + 200, remove.count)])
@@ -72,6 +79,72 @@ extension OneNASClient {
     /// Sends files from the plan to the Trash. The NAS takes up to 5,000 at a time. The owner's.
     func cleanupTrash(_ ids: [Int]) async throws -> CleanupResult {
         try await patiently("/api/cleanup/trash", body: ["ids": .ints(ids)])
+    }
+    /// The files among those `going` that would leave nothing behind: the plan lists them for being
+    /// copies, or for another photo that's sharper, and nothing that stays of their set is there any
+    /// more. One that's listed for what it is itself, an old installer say, may go all the same.
+    func lastOnes(among going: [Int], of plan: CleanupPlan) async throws -> Set<Int> {
+        let reasons = plan.reasons, all = Set(going)
+        var sets: [[(id: Int, size: Int64?)]] = []
+        var copies = all.filter { reasons[$0]?.contains("duplicates") == true && reasons[$0]?.isSubset(of: ["duplicates", "similar"]) == true }
+        var offset = 0
+        while !copies.isEmpty {
+            let some = try await duplicates(limit: 500, offset: offset)
+            for set in some.groups where !copies.isDisjoint(with: set.files.map(\.id)) {
+                sets.append(set.files.map { ($0.id, set.size) })
+                copies.subtract(set.files.map(\.id))
+            }
+            offset += 500
+            if offset >= some.totalGroups { break }
+        }
+        let alike = all.filter { reasons[$0] == ["similar"] }
+        if !alike.isEmpty {
+            sets += try await similarPhotos(limit: 500).groups.map { $0.photos.map { ($0.id, nil) } }.filter { !alike.isDisjoint(with: $0.map(\.id)) }
+        }
+        let answers = try await each(sets) { set in
+            for file in set where !all.contains(file.id) {
+                if try await self.stays(file.id, size: file.size) { return true }
+            }
+            return false
+        }
+        let last = zip(sets, answers).filter { !$1 }.flatMap { $0.0.map(\.id) }
+        if !last.isEmpty { await lookAgain() }
+        return all.intersection(last)
+    }
+
+    // Before anything goes
+    /// Whether a file that's to be kept really is there, as big as it was. The NAS sets the others
+    /// aside by its list, and that may be an hour old: with this one deleted over the network since,
+    /// they'd be all there is.
+    private func stays(_ id: Int, size: Int64? = nil) async throws -> Bool {
+        do {
+            guard let file = try await fileItself(id) else { return false }
+            guard let size, let range = file.value(forHTTPHeaderField: "Content-Range"),
+                  let now = range.split(separator: "/").last.flatMap({ Int64($0) }) else { return true }
+            return now == size
+        } catch APIError.notFound {
+            return false
+        }
+    }
+    /// Has the NAS go through its folders now, so that its list is right the next time it's read. It
+    /// does that for the owner only; for anyone else it's done within the hour.
+    private func lookAgain() async { try? await act("/api/scan") }
+    /// Asks the same of many, eight at a time, and gives the answers in their order.
+    private func each<T: Sendable>(_ things: [T], isSo: @escaping @Sendable (T) async throws -> Bool) async throws -> [Bool] {
+        try await withThrowingTaskGroup(of: (Int, Bool).self) { group in
+            var answers = [Bool](repeating: false, count: things.count), next = 0
+            func ask() {
+                guard next < things.count else { return }
+                group.addTask { [next] in (next, try await isSo(things[next])) }
+                next += 1
+            }
+            for _ in 0..<8 { ask() }
+            while let (place, answer) = try await group.next() {
+                answers[place] = answer
+                ask()
+            }
+            return answers
+        }
     }
 
     /// Which pictures to blur on these pages. What they're sent doesn't say which are sensitive, so

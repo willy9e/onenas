@@ -496,18 +496,12 @@ extension OneNASClient {
     /// What a file is at this moment, in a word that's another one after any change to it, wherever
     /// that was made: the NAS makes it of the file's own time and size, as every web server does.
     func pdfState(_ id: Int) async throws -> String {
-        var req = request("/api/file/\(id)")
-        // One byte of the file comes with it. Not the first: the NAS takes that for the file being
-        // opened, and says so in its log.
-        req.setValue("bytes=1-1", forHTTPHeaderField: "Range")
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, http) = try await send(req)
-        // A file without that many bytes is no PDF, which is said by whatever reads its pages
-        guard http.statusCode != 416 else { return "" }
-        do { try Self.check(http, data) } catch APIError.notFound {
+        do {
+            // An empty file is no PDF, which is said by whatever reads its pages
+            return try await fileItself(id)?.value(forHTTPHeaderField: "ETag") ?? ""
+        } catch APIError.notFound {
             throw APIError.notFound("That file isn't there any more")       // what it says of a PDF that's gone
         }
-        return http.value(forHTTPHeaderField: "ETag") ?? ""
     }
 
     /// The first of these files that isn't what its pages were read from: changed since, or gone.

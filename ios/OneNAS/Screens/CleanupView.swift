@@ -187,8 +187,10 @@ struct CleanupView: View {
                 while !waiting.isEmpty {
                     let now = try await client.cleanupPlan()
                     let lots = Tidy.lots(of: waiting, shown: seen, now: now)
-                    if !lots.next.isEmpty { done.add(try await client.cleanupTrash(lots.next), of: lots.next.count) }
-                    done.passed += waiting.count - lots.next.count - lots.later.count
+                    let last = try await client.lastOnes(among: lots.next, of: now)
+                    let next = lots.next.filter { !last.contains($0) }
+                    if !next.isEmpty { done.add(try await client.cleanupTrash(next), of: next.count) }
+                    done.passed += waiting.count - next.count - lots.later.count
                     picked.subtract(Set(waiting).subtracting(lots.later))
                     waiting = lots.later
                     seen = now

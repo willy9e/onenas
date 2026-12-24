@@ -164,6 +164,34 @@ final class OneNASClient: Sendable {
         return data
     }
 
+    /// What the NAS says of a file itself, which it opens on its drives for this: how big it is, and a
+    /// mark that's another one after any change to it. All else it says of a file comes from its list,
+    /// and one deleted or changed over the network stays in that as it was until the NAS next goes
+    /// through its folders, up to an hour later. Nil: there's hardly anything in it.
+    func fileItself(_ id: Int) async throws -> HTTPURLResponse? {
+        var req = authorized(fileURL(id))
+        // One byte of it, and not the first: the NAS takes that for the file being opened, and says so
+        // in its log.
+        req.setValue("bytes=1-1", forHTTPHeaderField: "Range")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        do {
+            let (bytes, reply) = try await session.bytes(for: req)
+            // Something on the way may not know of parts, and send all of it
+            defer { bytes.task.cancel() }
+            guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
+            guard http.statusCode != 416 else { return nil }
+            if !(200..<300).contains(http.statusCode) {
+                var why = Data()
+                for try await byte in bytes.prefix(1 << 12) { why.append(byte) }
+                try Self.check(http, why)
+            }
+            return http
+        } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            throw APIError.unreachable(Self.words(for: e))
+        }
+    }
+
     /// Fetches to a temporary file, which the caller moves to where it should live.
     func download(_ url: URL, expecting size: Int64? = nil, into folder: URL? = nil, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
         do {
