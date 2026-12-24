@@ -438,12 +438,15 @@ struct ItemRow: View {
 struct ItemTile: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var item: Item
+    /// While files are being picked the mark for that is where the one for a Live Photo is.
+    var picks = false
 
     var body: some View {
         // Few letters of very large type fit across a tile, and there's room under it
         let large = typeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: 6) {
             ItemThumb(item: item, size: nil)
+                .overlay(alignment: .topLeading) { if item.liveId != nil, !picks { LiveMark().dynamicTypeSize(...DynamicTypeSize.accessibility1) } }
             Text(item.displayName).font(.caption).foregroundStyle(Theme.ink).lineLimit(large ? 3 : 2).multilineTextAlignment(.leading)
             Text([item.type.isEmpty ? nil : item.type.uppercased(), Words.size(item.size)].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(Theme.muted).lineLimit(large ? 2 : 1)

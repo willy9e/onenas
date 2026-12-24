@@ -72,18 +72,12 @@ struct SearchPicking: ViewModifier {
     @Binding var problem: String?
     /// Reads the list again, after a change.
     var reload: () async -> Void
-    @State private var asking: Asking?
+    @State private var asking: FilesExtra.BulkAsk?
+    /// Details filled in for some files that the NAS hasn't taken yet: nobody should have to type them twice.
+    @State private var unsaved: (files: Set<Int>, details: FilesExtra.BulkDetails)?
     @State private var trashing = false
     @State private var tagging: FilesExtra.BulkTagging?
     @State private var tag = ""
-
-    /// What's to be done with the selected files, waiting for the answer to where.
-    private struct Asking: Identifiable {
-        let id = UUID()
-        /// The folder to move them to, and otherwise the album to put them in.
-        var moves: Bool
-        var files: [Item]
-    }
 
     /// The ones that can be picked: not those that are on their way somewhere already.
     private var free: [Item] { files.filter { !picks.isOnItsWay($0, on: session.client) } }
@@ -114,13 +108,18 @@ struct SearchPicking: ViewModifier {
                 Text($0.question)
             }
             .sheet(item: $asking) { ask in
-                if ask.moves {
+                switch ask.what {
+                case .move:
                     FolderPicker(title: "Move \(FilesExtra.files(ask.files.count)) to", action: "Move here") { move(ask.files, to: $0) }
-                } else {
+                case .album:
                     AlbumChooser(items: ask.files.map(\.id)) { words in
                         said = Said(words)
                         picks.stop()
                     }
+                case .details:
+                    FilesExtra.BulkDetailsSheet(files: ask.files, details: ask.details) { edit(ask.files, $0) }
+                case .copies:
+                    FilesExtra.BulkCopiesSheet(files: ask.files, shared: picks.stop)
                 }
             }
     }
@@ -144,16 +143,21 @@ struct SearchPicking: ViewModifier {
         let chosen = chosen
         return FilesExtra.BulkBar {
             if session.canEdit {
-                FilesExtra.BulkButton(title: "Move", icon: "folder") { asking = Asking(moves: true, files: chosen) }
+                FilesExtra.BulkButton(title: "Move", icon: "folder") { ask(.move) }
                     .accessibilityIdentifier("searchBulkMove")
             }
-            FilesExtra.BulkButton(title: "Album", icon: "rectangle.stack.badge.plus", says: "Add to album") { asking = Asking(moves: false, files: chosen) }
+            FilesExtra.BulkButton(title: "Album", icon: "rectangle.stack.badge.plus", says: "Add to album") { ask(.album) }
                 .accessibilityIdentifier("searchBulkAlbum")
             FilesExtra.BulkButton(title: "Keep", icon: "arrow.down.circle", says: "Keep on this iPhone") {
                 FilesExtra.BulkKeeper.shared.keep(chosen, with: session)
                 picks.stop()
             }
             .accessibilityIdentifier("searchBulkKeep")
+            // For an account that may do more, it's in More
+            if !session.canEdit {
+                FilesExtra.BulkButton(title: "Share", icon: "square.and.arrow.up", says: "Share or save copies") { ask(.copies) }
+                    .accessibilityIdentifier("searchBulkShare")
+            }
             if session.canEdit {
                 FilesExtra.BulkButton(title: "Trash", icon: "trash", says: "Move to Trash", warns: true) { trashing = true }
                     .accessibilityIdentifier("searchBulkTrash")
@@ -162,35 +166,39 @@ struct SearchPicking: ViewModifier {
                     } message: {
                         Text(chosen.count == 1 ? "You can put it back from the Trash." : "You can put them back from the Trash.")
                     }
-                more(chosen)
+                FilesExtra.BulkMore(files: chosen, wish: wished).accessibilityIdentifier("searchBulkMore")
             }
         }
         .disabled(chosen.isEmpty || chosen.contains { picks.isOnItsWay($0, on: session.client) })
     }
 
-    /// The rest of the web's bulk bar.
-    private func more(_ chosen: [Item]) -> some View {
-        Menu {
-            Button("Add tag", systemImage: "tag") { tag = ""; tagging = .add }
-            Button("Remove tag", systemImage: "tag.slash") { tag = ""; tagging = .remove }
-            Menu("Set category", systemImage: "square.grid.2x2") {
-                Button("(none)") { edit(.category("")) }
-                ForEach(session.config?.categories ?? [], id: \.self) { name in
-                    Button(name) { edit(.category(name)) }
-                }
-            }
-            Button("Rename…", systemImage: "pencil") {
-                picks.sentToRename = chosen
-                router.push(.rename(chosen))
-            }
-            if FilesExtra.arePages(chosen) {
-                Button(chosen.count > 1 ? "Combine into a PDF" : "Edit pages", systemImage: "doc.on.doc") { router.push(.pdfPages(chosen)) }
-            }
-        } label: {
-            FilesExtra.BulkLabel(title: "More", icon: "ellipsis.circle")
+    /// Puts up a sheet about the files that are selected now.
+    private func ask(_ what: FilesExtra.BulkAsk.What) {
+        let chosen = chosen
+        guard !chosen.isEmpty else { return }
+        asking = FilesExtra.BulkAsk(what: what, files: chosen)
+        if let unsaved, unsaved.files.isSuperset(of: chosen.map(\.id)) { asking?.details = unsaved.details }
+    }
+
+    /// What was picked from the bar's More.
+    private func wished(_ wish: FilesExtra.BulkWish) {
+        switch wish {
+        case .tag(let way): (tag, tagging) = ("", way)
+        case .category(let name): edit(.category(name))
+        case .details: ask(.details)
+        case .copies: ask(.copies)
+        case .rename:
+            picks.sentToRename = chosen
+            router.push(.rename(chosen))
+        case .pages: router.push(.pdfPages(chosen))
+        case .sensitive(let pictures, let on):
+            let mode = session.config?.sensitiveMode ?? .blur
+            change(pictures, "Updating \(FilesExtra.files(pictures.count))…") { client, ids in try await FilesExtra.mark(ids, sensitive: on, mode, on: client) }
+        case .searchable(let pdfs):
+            change(pdfs, "Queuing \(FilesExtra.files(pdfs.count))…") { client, ids in try await FilesExtra.makeSearchable(ids, on: client) }
+        case .vision(let pages):
+            change(pages, "Queuing \(FilesExtra.files(pages.count))…") { client, ids in try await FilesExtra.readWithAI(ids, on: client) }
         }
-        .accessibilityLabel("More for the selected files")
-        .accessibilityIdentifier("searchBulkMore")
     }
 
     // ---------------------------------------------------------------- changing them
@@ -211,6 +219,15 @@ struct SearchPicking: ViewModifier {
         change(chosen, "Updating \(FilesExtra.files(chosen.count))…") { client, ids in
             let updated = try await client.bulkEdit(ids, what)
             return FilesExtra.BulkResult(words: "Updated \(FilesExtra.files(updated))")
+        }
+    }
+
+    private func edit(_ items: [Item], _ details: FilesExtra.BulkDetails) {
+        unsaved = (Set(items.map(\.id)), details)
+        change(items, "Updating \(FilesExtra.files(items.count))…") { client, ids in
+            let result = try await FilesExtra.edit(ids, details, on: client)
+            if result.why == nil { unsaved = nil }
+            return result
         }
     }
 
@@ -241,6 +258,7 @@ struct SearchPicking: ViewModifier {
                 if let result {
                     if let why = result.why {
                         problem = "\(result.words). \(why)"
+                        if let left = result.left { picks.putAway(ids.filter { !left.contains($0) }) }
                     } else {
                         said = result.page.map { Said(result.words, see: $0, me: session.config?.me) } ?? Said(result.words)
                         picks.putAway(ids)

@@ -88,10 +88,11 @@ struct SearchFiltersSheet: View {
                     .disabled(asked == nil)
                     .accessibilityIdentifier("searchFiltersDone")
                 }
-                ToolbarItem(placement: .bottomBar) {
-                    Button("Clear all") { clear() }
-                        .disabled(!isNarrowed)
-                        .accessibilityIdentifier("searchFiltersClear")
+                if isNarrowed {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button("Clear all") { clear() }
+                            .accessibilityIdentifier("searchFiltersClear")
+                    }
                 }
                 // The number pad has no key that says it's done
                 ToolbarItemGroup(placement: .keyboard) {
@@ -100,7 +101,7 @@ struct SearchFiltersSheet: View {
                 }
             }
             .sheet(isPresented: $choosingFolder) { FolderPicker(title: "Folder") { draft.folder = $0 } }
-            .task(id: Counting(params: asked?.facetParams(by: ways), returns: session.returns)) { await count() }
+            .task(id: Counting(params: toCount?.facetParams(by: ways), returns: session.returns)) { await count() }
             .task { await findFolders() }
         }
         // Pulled down by mistake, what was picked would be gone
@@ -116,6 +117,10 @@ struct SearchFiltersSheet: View {
         search.folder = Narrowing.folder(typed: search.folder, among: folders)
         return search
     }
+
+    /// What the counts are for. Not while a folder is being typed: half its name leaves no files, and all
+    /// the lists over the field would go, and it with them.
+    private var toCount: FullSearch? { typing == .folder ? nil : asked }
 
     private var isNarrowed: Bool { asked.map { !Narrowing.all(in: $0).isEmpty } ?? true }
 
@@ -350,7 +355,7 @@ struct SearchFiltersSheet: View {
     /// Asks what each filter would leave of the search as it is now. Not at every letter or tap: once
     /// there's a pause. What was counted before stays until the answer comes.
     private func count() async {
-        guard let search = asked, let c = session.client else { return }
+        guard let search = toCount, let c = session.client else { return }
         let params = search.facetParams(by: ways)
         guard params != countedFor else { return }
         guard !search.isAboutPeople, session.config?.me.isLimited != true else { return counts = .unknown }

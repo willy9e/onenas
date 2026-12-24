@@ -262,8 +262,12 @@ final class PeopleMapTests: XCTestCase {
 
     func testASmartAlbumAboutSomebodyOpensAsASearch() {
         XCTAssertEqual(PhotoAlbumView.rules(["person": "3"]), ["person: someone"])
-        XCTAssertEqual(PhotoAlbumView.search(for: ["person": "3", "kind": "image"])?.person, 3)
-        XCTAssertNil(PhotoAlbumView.search(for: ["person": "3,5"]))
-        XCTAssertNil(PhotoAlbumView.search(for: ["ext": ".jpg"]))
+        let one = PhotoAlbumView.search(for: ["person": "3", "kind": "image"])
+        XCTAssertEqual(one.person, 3)
+        XCTAssertEqual(one.sort, .newest)                   // as the album has them, whatever the account's option
+        XCTAssertTrue(PhotoAlbumView.search(for: ["person": "3,5"]).isAboutSeveral)
+        let days = PhotoAlbumView.search(for: ["ext": ".jpg", "dateFrom": "2026-06-01", "sort": "name"])
+        XCTAssertEqual([days.ext, days.from], ["jpg", "2026-06-01"])
+        XCTAssertEqual(days.sort, .name)
     }
 }

@@ -99,7 +99,6 @@ extension OneNASClient {
         return back.paths ?? []
     }
     func deleteForever(_ paths: [String]) async throws { try await act("/api/trash/delete", ["paths": .strings(paths)], within: Self.movingFiles) }
-    func emptyTrash() async throws { try await act("/api/trash/delete", ["all": true], within: Self.movingFiles) }
 
     // Tasks
     func tasks() async throws -> Tasks { try await get("/api/tasks") }

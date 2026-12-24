@@ -41,7 +41,11 @@ struct SearchView: View {
     @State private var filtering: Filtering?
     /// Filters picked before there was a search: it opens once their sheet is gone.
     @State private var wanted: FullSearch?
-    @State private var keeping: Keeping?
+    /// A search that's about to be kept, waiting for its name.
+    @State private var keeping: FullSearch?
+    /// A search that's becoming an album, and the album once it's made: it's opened, as on the web.
+    @State private var saving: AlbumSheet?
+    @State private var made: FileAlbum?
     @State private var name = ""
     @State private var said: Said?
     @State private var problem: String?
@@ -106,6 +110,8 @@ struct SearchView: View {
                     }
                 }
             }
+            .sheet(item: $saving) { AlbumSheets(sheet: $0) { album, _ in made = album } }
+            .opens($made) { $0 }
             // The Search tab keeps its field showing: iOS would tuck it under the title until the page
             // is pulled down, and a search page with nowhere to type reads as broken. So does the list of
             // one person's photos, which is opened to search among them, and a saved search, whose words
@@ -216,16 +222,13 @@ struct SearchView: View {
                 if session.canEdit, !search.saved.isEmpty {
                     Button("Save this search…", systemImage: "star") {
                         name = search.text
-                        keeping = .search(search)
+                        keeping = search
                     }
                     .accessibilityIdentifier("searchSave")
                 }
-                if let smart = search.smart {
-                    Button("Save as a smart album…", systemImage: "rectangle.stack") {
-                        name = search.text
-                        keeping = .album(search, smart)
-                    }
-                    .accessibilityIdentifier("searchSaveAlbum")
+                if search.smart != nil {
+                    Button("Save as a smart album…", systemImage: "rectangle.stack") { saving = .new(from: search) }
+                        .accessibilityIdentifier("searchSaveAlbum")
                 }
             }
             Section {
@@ -239,24 +242,17 @@ struct SearchView: View {
         .accessibilityIdentifier("searchView")
     }
 
-    /// Keeps the search, as one to come back to or as an album. The album is opened, as on the web.
-    private func keep(_ what: Keeping) {
+    /// Keeps the search on the NAS, to come back to.
+    private func keep(_ search: FullSearch) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         Task {
-            switch what {
-            case .search(let search):
-                var done = false
-                problem = await session.attempt {
-                    try await $0.save(search, as: name)
-                    done = true
-                }
-                if done { said = Said("Saved") }
-            case .album(_, let smart):
-                var made: Int?
-                problem = await session.attempt { made = try await $0.newSmartAlbum(name, of: smart) }
-                if let made { router.push(FileAlbum(id: made, name: name, smart: true, files: 0, mine: true)) }
+            var done = false
+            problem = await session.attempt {
+                try await $0.save(search, as: name)
+                done = true
             }
+            if done { said = Said("Saved") }
         }
     }
 
@@ -760,7 +756,7 @@ struct SearchView: View {
                         if picks.isOn {
                             let on = picks.ids.contains(item.id)
                             Button { picks.toggle(item.id) } label: {
-                                ItemTile(item: item)
+                                ItemTile(item: item, picks: true)
                                     .overlay(alignment: .topLeading) { PickMark(picked: on ? .yes : .no, overPicture: true).padding(6) }
                             }
                             .accessibilityAddTraits(on ? .isSelected : [])

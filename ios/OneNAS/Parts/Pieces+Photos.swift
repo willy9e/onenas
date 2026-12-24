@@ -65,7 +65,7 @@ struct PhotoTile: View {
                 // The tile doesn't grow with the type: past a point these words would only be cut off
                 Color.clear
                     .overlay { if veiled, picture != nil { veil } }
-                    .overlay(alignment: .topLeading) { if live, !veiled, !held { liveMark } }
+                    .overlay(alignment: .topLeading) { if live, !veiled, !held { LiveMark() } }
                     .overlay(alignment: .bottomTrailing) { if video, !held { videoMark } }
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
@@ -97,17 +97,6 @@ struct PhotoTile: View {
                 .background(.black.opacity(0.45))
             }
         }
-    }
-
-    private var liveMark: some View {
-        Text("LIVE")
-            .font(.caption2.weight(.bold))
-            .tracking(0.6)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1)
-            .background(.black.opacity(0.5), in: Capsule())
-            .padding(6)
     }
 
     private var videoMark: some View {

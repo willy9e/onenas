@@ -64,6 +64,89 @@ private extension APIError {
     var isGone: Bool { if case .notFound = self { true } else { false } }
 }
 
+// MARK: - The rest of the bar
+
+extension FilesExtra {
+    /// What was picked from the bar's More, for all the selected files or for those it names.
+    enum BulkWish {
+        case tag(BulkTagging), category(String), details, copies, rename, pages
+        case sensitive([Item], Bool), searchable([Item]), vision([Item])
+    }
+
+    /// The rest of the web's bulk bar, and what a file's page can do that's as good for many: the same over a
+    /// folder and over what a search found.
+    struct BulkMore: View {
+        @Environment(Session.self) private var session
+        /// The selected ones.
+        var files: [Item]
+        var wish: (BulkWish) -> Void
+        @State private var asksToRead = false
+
+        var body: some View {
+            let isOwner = session.config?.me.owner == true
+            let pictures = files.filter { $0.kind == "image" || $0.kind == "video" }
+            let pdfs = files.filter { $0.type == "pdf" }, pages = files.filter { $0.kind == "pdf" || $0.kind == "image" }
+            Menu {
+                Button("Add tag", systemImage: "tag") { wish(.tag(.add)) }
+                Button("Remove tag", systemImage: "tag.slash") { wish(.tag(.remove)) }
+                Menu("Set category", systemImage: "square.grid.2x2") {
+                    Button("(none)") { wish(.category("")) }
+                    ForEach(session.config?.categories ?? [], id: \.self) { name in
+                        Button(name) { wish(.category(name)) }
+                    }
+                }
+                Button("Edit details…", systemImage: "square.and.pencil") { wish(.details) }
+                Section {
+                    Button("Share or save copies", systemImage: "square.and.arrow.up") { wish(.copies) }
+                    Button("Rename…", systemImage: "pencil") { wish(.rename) }
+                    if FilesExtra.arePages(files) {
+                        Button(files.count > 1 ? "Combine into a PDF" : "Edit pages", systemImage: "doc.on.doc") { wish(.pages) }
+                    }
+                }
+                Section {
+                    if !pictures.isEmpty {
+                        let on = !pictures.allSatisfy { $0.sensitive == true }
+                        Button(words(on ? "Mark as sensitive" : "Not sensitive", pictures), systemImage: on ? "eye.slash" : "eye") { wish(.sensitive(pictures, on)) }
+                    }
+                    if isOwner, !pdfs.isEmpty {
+                        Button(words("Make searchable", pdfs), systemImage: "doc.text.magnifyingglass") { wish(.searchable(pdfs)) }
+                    }
+                    if isOwner, !pages.isEmpty, session.config?.has(addon: "ai") == true {
+                        Button(words("Read with AI vision", pages), systemImage: "text.viewfinder") { asksToRead = true }
+                    }
+                }
+            } label: {
+                BulkLabel(title: "More", icon: "ellipsis.circle")
+            }
+            .accessibilityLabel("More for the selected files")
+            .confirmationDialog("Read \(FilesExtra.files(pages.count)) with AI vision?", isPresented: $asksToRead, titleVisibility: .visible) {
+                Button("Read with AI vision") { wish(.vision(pages)) }
+            } message: {
+                Text(pages.count == 1 ? "The AI looks at each page of it." : "The AI looks at each page, one file after another. Many can take it a while.")
+            }
+        }
+
+        /// What's for some of the selected files only says for how many.
+        private func words(_ title: String, _ some: [Item]) -> String {
+            some.count == files.count ? title : "\(title) (\(some.count.formatted()) of \(files.count.formatted()))"
+        }
+    }
+
+    @MainActor static func mark(_ ids: [Int], sensitive: Bool, _ mode: SensitiveMode, on client: OneNASClient) async throws -> BulkResult {
+        let came = try await each(ids) { try await client.markSensitive(item: $0, on: sensitive) }
+        return BulkResult(words: marked(came.done, sensitive: sensitive, mode), why: came.why, left: came.left)
+    }
+
+    @MainActor static func makeSearchable(_ ids: [Int], on client: OneNASClient) async throws -> BulkResult {
+        queued(try await each(ids) { try await client.makeSearchable(item: $0) },
+               one: "It'll be a searchable PDF in a minute or two.", then: "OneNAS makes them searchable one after another.")
+    }
+
+    @MainActor static func readWithAI(_ ids: [Int], on client: OneNASClient) async throws -> BulkResult {
+        queued(try await each(ids) { try await client.readWithAI(item: $0) }, one: "The AI will read it next.", then: "The AI will read them next.")
+    }
+}
+
 // MARK: - The details of many files
 
 extension FilesExtra {
@@ -172,6 +255,7 @@ extension FilesExtra {
                                 }
                             }
                             .padding(.vertical, 4)
+                            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                         }
                         TextField("Add a tag", text: $newTag)
                             .textInputAutocapitalization(.never)
@@ -253,7 +337,7 @@ extension FilesExtra {
                         Text(day.wrappedValue.map { $0 == .off ? "(none)" : "This day" } ?? "Leave as is")
                         Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).accessibilityHidden(true)
                     }
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(Theme.shared.accent)
                 }
                 .foregroundStyle(Theme.ink)
                 .contentShape(Rectangle())
@@ -261,6 +345,7 @@ extension FilesExtra {
             if case .on(let date) = day.wrappedValue {
                 DatePicker(name, selection: Binding(get: { date }, set: { day.wrappedValue = .on($0) }), in: Self.days, displayedComponents: .date)
                     .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
 

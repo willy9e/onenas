@@ -75,10 +75,7 @@ struct AlbumRule: Equatable, Sendable {
 
     /// A search, kept as an album: the web's "Save as smart album". One in no order that was chosen, which
     /// has the best match first, becomes an album with the newest first, as it does there.
-    init(_ search: SearchQuery) {
-        self.init(search.filterParams)
-        if search.sort != .relevance { order = Order(rawValue: search.sort.rawValue) ?? .newest }
-    }
+    init(_ search: FullSearch) { self.init(search.smart ?? [:]) }
 
     /// As the NAS takes it: only the parts that say something.
     var sent: [String: String] {

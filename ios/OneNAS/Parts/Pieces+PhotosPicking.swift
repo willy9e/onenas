@@ -586,10 +586,7 @@ private struct ShareFiles: UIViewControllerRepresentable {
     var files: [URL]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        let sheet = UIActivityViewController(activityItems: files, applicationActivities: nil)
-        // iOS ends an app that puts a picture in Photos without having said what for
-        if Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") == nil { sheet.excludedActivityTypes = [.saveToCameraRoll] }
-        return sheet
+        UIActivityViewController(activityItems: files, applicationActivities: nil)
     }
 
     func updateUIViewController(_ sheet: UIActivityViewController, context: Context) {}

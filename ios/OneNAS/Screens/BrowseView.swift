@@ -37,7 +37,6 @@ struct BrowseView: View {
     /// The files as they were when Rename was opened on them, until it's known what came of it.
     @State private var sentToRename: [Item] = []
     @State private var asking: FilesExtra.BulkAsk?
-    @State private var asksToRead = false
     /// Details filled in for some files that the NAS hasn't taken yet: nobody should have to type them twice.
     @State private var unsaved: (files: Set<Int>, details: FilesExtra.BulkDetails)?
     @State private var trashingPicked = false
@@ -353,62 +352,28 @@ struct BrowseView: View {
                     } message: {
                         Text(picked.count == 1 ? "You can put it back from the Trash." : "You can put them back from the Trash.")
                     }
-                more
+                FilesExtra.BulkMore(files: chosen, wish: wished).accessibilityIdentifier("browseBulkMore")
             }
         }
         .disabled(picked.isEmpty || held.contains { !$0.files.isDisjoint(with: picked) })
     }
 
-    /// The rest of the web's bulk bar, and what a file's page can do that's as good for many.
-    private var more: some View {
-        let all = chosen
-        let pictures = all.filter { $0.kind == "image" || $0.kind == "video" }
-        let pdfs = all.filter { $0.type == "pdf" }, pages = all.filter { $0.kind == "pdf" || $0.kind == "image" }
-        // What's for some of the selected files only says for how many
-        func words(_ title: String, _ some: [Item]) -> String {
-            some.count == all.count ? title : "\(title) (\(some.count.formatted()) of \(all.count.formatted()))"
-        }
-        return Menu {
-            Button("Add tag", systemImage: "tag") { tag = ""; tagging = .add }
-            Button("Remove tag", systemImage: "tag.slash") { tag = ""; tagging = .remove }
-            Menu("Set category", systemImage: "square.grid.2x2") {
-                Button("(none)") { edit(.category("")) }
-                ForEach(session.config?.categories ?? [], id: \.self) { name in
-                    Button(name) { edit(.category(name)) }
-                }
-            }
-            Button("Edit details…", systemImage: "square.and.pencil") { ask(.details) }
-            Section {
-                Button("Share or save copies", systemImage: "square.and.arrow.up") { ask(.copies) }
-                Button("Rename…", systemImage: "pencil") {
-                    sentToRename = all
-                    router.push(.rename(all))
-                }
-                if FilesExtra.arePages(all) {
-                    Button(all.count > 1 ? "Combine into a PDF" : "Edit pages", systemImage: "doc.on.doc") { router.push(.pdfPages(all)) }
-                }
-            }
-            Section {
-                if !pictures.isEmpty {
-                    let on = !pictures.allSatisfy { $0.sensitive == true }
-                    Button(words(on ? "Mark as sensitive" : "Not sensitive", pictures), systemImage: on ? "eye.slash" : "eye") { mark(pictures, sensitive: on) }
-                }
-                if isOwner, !pdfs.isEmpty {
-                    Button(words("Make searchable", pdfs), systemImage: "doc.text.magnifyingglass") { makeSearchable(pdfs) }
-                }
-                if isOwner, !pages.isEmpty, session.config?.has(addon: "ai") == true {
-                    Button(words("Read with AI vision", pages), systemImage: "text.viewfinder") { asksToRead = true }
-                }
-            }
-        } label: {
-            FilesExtra.BulkLabel(title: "More", icon: "ellipsis.circle")
-        }
-        .accessibilityLabel("More for the selected files")
-        .accessibilityIdentifier("browseBulkMore")
-        .confirmationDialog("Read \(FilesExtra.files(pages.count)) with AI vision?", isPresented: $asksToRead, titleVisibility: .visible) {
-            Button("Read with AI vision") { readWithAI(pages) }
-        } message: {
-            Text(pages.count == 1 ? "The AI looks at each page of it." : "The AI looks at each page, one file after another. Many can take it a while.")
+    /// What was picked from the bar's More.
+    private func wished(_ wish: FilesExtra.BulkWish) {
+        switch wish {
+        case .tag(let way): (tag, tagging) = ("", way)
+        case .category(let name): edit(.category(name))
+        case .details: ask(.details)
+        case .copies: ask(.copies)
+        case .rename:
+            sentToRename = chosen
+            router.push(.rename(chosen))
+        case .pages: router.push(.pdfPages(chosen))
+        case .sensitive(let pictures, let on): mark(pictures, sensitive: on)
+        case .searchable(let pdfs):
+            change(pdfs, "Queuing \(FilesExtra.files(pdfs.count))…") { client, ids in try await FilesExtra.makeSearchable(ids, on: client) }
+        case .vision(let pages):
+            change(pages, "Queuing \(FilesExtra.files(pages.count))…") { client, ids in try await FilesExtra.readWithAI(ids, on: client) }
         }
     }
 
@@ -913,22 +878,7 @@ struct BrowseView: View {
     private func mark(_ items: [Item], sensitive: Bool) {
         let mode = session.config?.sensitiveMode ?? .blur
         change(items, "Updating \(FilesExtra.files(items.count))…") { client, ids in
-            let came = try await FilesExtra.each(ids) { try await client.markSensitive(item: $0, on: sensitive) }
-            return FilesExtra.BulkResult(words: FilesExtra.marked(came.done, sensitive: sensitive, mode), why: came.why, left: came.left)
-        }
-    }
-
-    private func makeSearchable(_ items: [Item]) {
-        change(items, "Queuing \(FilesExtra.files(items.count))…") { client, ids in
-            FilesExtra.queued(try await FilesExtra.each(ids) { try await client.makeSearchable(item: $0) },
-                              one: "It'll be a searchable PDF in a minute or two.", then: "OneNAS makes them searchable one after another.")
-        }
-    }
-
-    private func readWithAI(_ items: [Item]) {
-        change(items, "Queuing \(FilesExtra.files(items.count))…") { client, ids in
-            FilesExtra.queued(try await FilesExtra.each(ids) { try await client.readWithAI(item: $0) },
-                              one: "The AI will read it next.", then: "The AI will read them next.")
+            try await FilesExtra.mark(ids, sensitive: sensitive, mode, on: client)
         }
     }
 

@@ -352,13 +352,6 @@ extension OneNASClient {
     func watch(saved id: Int, on: Bool) async throws { try await act("/api/saved/\(id)/watch", method: "PUT", ["on": .b(on)]) }
     func deleteSaved(_ id: Int) async throws { try await act("/api/saved/\(id)", method: "DELETE") }
 
-    /// Makes an album that keeps itself up to date with what a search finds, and gives its number.
-    func newSmartAlbum(_ name: String, of smart: [String: String]) async throws -> Int {
-        struct Made: Decodable { var id: Int }
-        let made: Made = try await ask("/api/albums", ["name": .s(name), "smart": .o(smart.mapValues(J.s))])
-        return made.id
-    }
-
     /// Whether the NAS has a way to send alerts at all. Nil when it doesn't say.
     func sendsAlerts() async throws -> Bool? {
         struct Said: Decodable { var alerts: Bool? }

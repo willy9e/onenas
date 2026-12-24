@@ -358,49 +358,19 @@ struct SavedSearchesCard: View {
     }
 }
 
-/// What a search is about to be kept as, waiting for its name.
-enum Keeping: Identifiable {
-    case search(FullSearch)
-    /// An album that fills itself with what the search finds.
-    case album(FullSearch, [String: String])
-
-    var id: String {
-        switch self {
-        case .search: "search"
-        case .album: "album"
-        }
-    }
-
-    /// The web's questions.
-    var question: String {
-        switch self {
-        case .search: "Name this search:"
-        case .album: "Name this smart album:"
-        }
-    }
-
-    var explains: String {
-        switch self {
-        case .search: "It goes under Saved searches, where the other accounts on this OneNAS see it too."
-        case .album(let search, _):
-            "An album that keeps itself up to date." + (search.losesSizeInAlbum ? " It can't go by size: files of any size will be in it." : "")
-        }
-    }
-}
-
 /// The box a name is typed in for a search that's kept.
 struct KeepingBox: ViewModifier {
-    @Binding var keeping: Keeping?
+    @Binding var keeping: FullSearch?
     @Binding var name: String
-    var keep: (Keeping) -> Void
+    var keep: (FullSearch) -> Void
 
     func body(content: Content) -> some View {
-        content.alert(keeping?.question ?? "", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }), presenting: keeping) { what in
+        content.alert("Name this search:", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }), presenting: keeping) { search in
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
-            Button("Save") { keep(what) }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text($0.explains)
+            Button("Save") { keep(search) }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: { _ in
+            Text("It goes under Saved searches, where the other accounts on this OneNAS see it too.")
         }
     }
 }

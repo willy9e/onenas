@@ -5,7 +5,7 @@ import SwiftUI
 /// Which of them is up, from the list of albums, from the album itself or from a search that's to be kept
 /// as one.
 enum AlbumSheet: Identifiable {
-    case new(from: SearchQuery? = nil), rule(FileAlbum), share(FileAlbum)
+    case new(from: FullSearch? = nil), rule(FileAlbum), share(FileAlbum)
 
     var id: String {
         switch self {
@@ -23,7 +23,7 @@ struct AlbumSheets: View {
 
     var body: some View {
         switch sheet {
-        case .new(let search): SmartAlbumForm(new: search.map(AlbumRule.init) ?? AlbumRule(), named: search?.text ?? "") { done($0, nil) }
+        case .new(let search): SmartAlbumForm(from: search) { done($0, nil) }
         case .rule(let album): SmartAlbumForm(editing: album) { done($0, "Saved") }
         case .share(let album): AlbumShareSheet(album: album) { done(album, $0) }.presentationDetents([.medium, .large])
         }
@@ -155,6 +155,8 @@ struct SmartAlbumForm: View {
     @Environment(\.dismiss) private var dismiss
     /// The one that's changed. Nil makes a new one.
     var album: FileAlbum?
+    /// The search it's made from asks for a size, which no album can go by.
+    private var losesSize = false
     /// Given the album as it is now.
     var saved: (FileAlbum) -> Void
     /// What the form opened with: Cancel asks when it differs.
@@ -176,8 +178,9 @@ struct SmartAlbumForm: View {
 
     /// A new one. It can start from a search that was made, with its words for a name: the web's "Save as
     /// smart album".
-    init(new rule: AlbumRule, named name: String, saved: @escaping (FileAlbum) -> Void) {
-        let draft = Draft(name: name, rule: rule)
+    init(from search: FullSearch? = nil, saved: @escaping (FileAlbum) -> Void) {
+        let draft = Draft(name: search?.text ?? "", rule: search.map(AlbumRule.init) ?? AlbumRule())
+        losesSize = search?.losesSizeInAlbum == true
         self.saved = saved
         _was = State(initialValue: .here(draft))
         _draft = State(initialValue: draft)
@@ -226,6 +229,8 @@ struct SmartAlbumForm: View {
             } footer: {
                 if draft.rule.isTooLong {
                     Text("There's more here than the NAS keeps. Choose fewer, or use shorter words.").foregroundStyle(Theme.warn)
+                } else if losesSize {
+                    Text("An album can't go by size: files of any size will be in it.")
                 }
             }
             Section {

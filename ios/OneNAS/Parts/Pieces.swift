@@ -679,7 +679,7 @@ struct DashedChip: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            if let icon { Image(systemName: icon).imageScale(.small) }
+            if let icon { Image(systemName: icon).imageScale(.small).accessibilityHidden(true) }
             Text(text)
         }
         .foregroundStyle(Theme.muted)

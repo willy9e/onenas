@@ -356,17 +356,15 @@ struct PhotoAlbumView: View {
                 Flow(spacing: 6, lineSpacing: 6) {
                     Text("Smart album:").font(.footnote).foregroundStyle(Theme.muted)
                     ForEach(Array(Self.rules(smart, people: people).enumerated()), id: \.offset) { Chip(text: $0.element) }
-                    if let query = Self.search(for: smart) {
-                        NavigationLink(value: Route.search(query)) {
-                            Text("Open as a search")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(Theme.shared.accent)
-                                .padding(.vertical, 13)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.vertical, -10)            // as tall as the chips it follows, with more to tap
+                    NavigationLink(value: Route.asking(Self.search(for: smart))) {
+                        Text("Open as a search")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.shared.accent)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, -10)            // as tall as the chips it follows, with more to tap
                     if page.album.mine {
                         Button { sheet = .rule(now) } label: {
                             Text("Edit")
@@ -552,27 +550,12 @@ struct PhotoAlbumView: View {
         return out
     }
 
-    /// The same search on the Search page, when that page can ask everything the album asks. It
-    /// can't ask for a kind of file by its ending, for dates, or for two people at once.
-    nonisolated static func search(for smart: [String: String]) -> SearchQuery? {
-        var query = SearchQuery()
-        for (key, value) in smart where !value.isEmpty {
-            switch key {
-            case "q": query.text = value
-            case "kind": query.kind = value
-            case "category": query.category = value
-            case "tag": query.tag = value
-            case "folder": query.folder = value
-            case "doc_type", "docType": query.docType = value
-            case "correspondent": query.correspondent = value
-            case "person":
-                guard let person = Int(value) else { return nil }
-                query.person = person
-            case "sort": query.sort = SearchQuery.Sort(rawValue: value) ?? query.sort
-            default: return nil
-            }
-        }
-        return query
+    /// The same search on the Search page. In the album's own order: an album that names none has the
+    /// newest first, where a search would go by the account's option.
+    nonisolated static func search(for smart: [String: String]) -> FullSearch {
+        var search = FullSearch(saved: smart)
+        if search.sort == nil { search.sort = .newest }
+        return search
     }
 
     // ---------------------------------------------------------------- fetching and changing

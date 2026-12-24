@@ -212,10 +212,13 @@ final class PhotosMoreTests: XCTestCase {
     }
 
     func testASearchBecomesAnAlbum() {
-        let rule = AlbumRule(SearchQuery(text: "beach", kind: "image", tag: "trip,2026", person: 3))
-        XCTAssertEqual(rule.sent, ["q": "beach", "kind": "image", "tag": "trip,2026", "person": "3", "sort": "newest"])
-        XCTAssertEqual(AlbumRule(SearchQuery(text: "beach", sort: .largest)).order, .largest)
-        XCTAssertTrue(AlbumRule(SearchQuery()).isEmpty)
+        var search = FullSearch(SearchQuery(text: "beach", kind: "image", tag: "trip,2026", person: 3))
+        XCTAssertEqual(AlbumRule(search).sent, ["q": "beach", "kind": "image", "tag": "trip,2026", "person": "3", "sort": "newest"])
+        (search.ext, search.from, search.least) = ("jpg", "2026-06-01", "5")
+        let rule = AlbumRule(search)
+        XCTAssertEqual(rule.sent, ["q": "beach", "kind": "image", "tag": "trip,2026", "person": "3", "ext": "jpg", "date_from": "2026-06-01", "sort": "newest"])
+        XCTAssertEqual(AlbumRule(FullSearch(SearchQuery(text: "beach", sort: .largest))).order, .largest)
+        XCTAssertTrue(AlbumRule(FullSearch()).isEmpty)
     }
 
     func testARuleIsSaidInWords() {

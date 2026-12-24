@@ -54,8 +54,8 @@ extension Options {
             Field(key: "scan.color", label: "Look", kind: .pick([
                 Choice("bw", "Clean black and white"), Choice("gray", "Grayscale"), Choice("color", "Color, as photographed")])),
             Field(key: "scan.review", label: "Suggest where a scan goes, in Review", help: "Off leaves it in the scans folder.", kind: .flag),
-            Field(key: "scan.enhance", label: "Find the page's edges and flatten it", help: "The iPhone's scanner always does.", kind: .flag, onlyWeb: true),
-            Field(key: "scan.multipage", label: "Offer to add another page", help: "The iPhone's scanner always does.", kind: .flag, onlyWeb: true),
+            Field(key: "scan.enhance", label: "Find the page's edges and flatten it", help: "For photos you choose. The iPhone's scanner always does.", kind: .flag),
+            Field(key: "scan.multipage", label: "Offer to add another page", help: "Off saves a scan right away, without looking it over.", kind: .flag),
         ]),
         Section(id: "photos", title: "Photos & videos", icon: "photo", fields: [
             Field(key: "photos.sensitive", label: "Photos with nudity or sexual content",
@@ -68,7 +68,7 @@ extension Options {
             Field(key: "photos.live", label: "Play Live Photos' motion", kind: .flag),
             Field(key: "photos.exclude", label: "Folders to leave out of Photos", kind: .folders),
             Field(key: "photos.tile", label: "Tile size", help: "This iPhone has its own, in Photos' View menu.", kind: .number("pixels"), onlyWeb: true),
-            Field(key: "photos.autoplay", label: "Play a preview of videos when you point at them", kind: .flag, onlyWeb: true),
+            Field(key: "photos.autoplay", label: "Play a preview of videos when you point at them", help: "In this app, while you hold one.", kind: .flag),
         ], also: ["videos"]),
         Section(id: "map", title: "Map", icon: "map", fields: [
             Field(key: "map.layer", label: "Map style", kind: .pick([Choice("street", "Streets"), Choice("satellite", "Satellite"), Choice("dark", "Dark")])),

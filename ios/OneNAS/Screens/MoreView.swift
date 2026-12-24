@@ -155,7 +155,7 @@ struct PageView: View {
 
     var body: some View {
         switch page {
-        case .files: BrowseView(path: "")
+        case .files: BrowseView(path: "", starts: true)
         case .photos: PhotosView()
         case .library: LibraryView()
         case .music: MusicView()
