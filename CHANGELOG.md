@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.14 - 2026-12-24
+
 ### Faster
 - A picture the AI finds no words in is finished there. It was asked a second question, what the file is,
   with only the name to go on.
