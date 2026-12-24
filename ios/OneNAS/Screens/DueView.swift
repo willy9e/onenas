@@ -94,7 +94,7 @@ struct DueView: View {
                     }
                     leadTimes
                 }
-                .pulledDown { await refresh() }
+                .pulledDown { await load() }
                 .onChange(of: picked) { _, day in
                     // What falls on the day opens under the calendar, which can be below the edge
                     // of the screen: once it's laid out, the page moves as far as it takes to show it
@@ -272,13 +272,6 @@ struct DueView: View {
         }
     }
 
-    /// Pulled down to refresh: as loading the page again in a browser, which reads this account's
-    /// options again along with the dates.
-    private func refresh() async {
-        // On its own, so it isn't called off with the pull
-        Task { await session.refreshConfig() }
-        await load()
-    }
 }
 
 /// Asks for a number of days to look ahead, for one that isn't among the choices.

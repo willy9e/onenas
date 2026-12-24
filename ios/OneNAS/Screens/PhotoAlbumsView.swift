@@ -66,12 +66,7 @@ struct PhotoAlbumsView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .pulledDown {
-                // As loading the page again in a browser: this account's options are read again too,
-                // and with them what's to be done with a sensitive picture on a cover
-                Task { await session.refreshConfig() }
-                await load()
-            }
+            .pulledDown { await load() }
         }
         .navigationTitle("Albums")
         // Every account may make albums of its own, as on the web: the NAS keeps them apart
@@ -263,9 +258,7 @@ struct PhotoAlbumView: View {
                 .frame(maxWidth: .infinity)
             }
             .pulledDown {
-                // As in Photos: this account's options are read again with the album, and a
-                // picture tapped to show goes back to blurred
-                Task { await session.refreshConfig() }
+                // As in Photos, a picture tapped to show goes back to blurred
                 await load()
                 shown = []
             }

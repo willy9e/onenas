@@ -231,9 +231,7 @@ struct PersonView: View {
                 .frame(maxWidth: .infinity)
             }
             .pulledDown {
-                // As in Photos: this account's options are read again too, and a picture tapped to show goes
-                // back to blurred
-                Task { await session.refreshConfig() }
+                // As in Photos, a picture tapped to show goes back to blurred
                 await load()
                 shown = []
             }

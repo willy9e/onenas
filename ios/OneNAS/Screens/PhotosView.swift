@@ -665,16 +665,13 @@ struct PhotosView: View {
         nearEnd = true
     }
 
-    /// Pulled down to refresh: as loading the page again in a browser, which reads this account's
-    /// options again along with its pictures. One changed on the web, or by the owner, counts from here.
+    /// Pulled down to refresh: what's shown is looked for or read again, and what was tapped to show is
+    /// blurred again.
     private func refresh() async {
         shown = []
         pulls += 1
-        // Each asked on its own, so neither is called off with the pull if the page, which has
-        // just changed, is drawn again before they answer
-        Task { await session.refreshConfig() }
         // While pictures are being picked, those further down stay: they may be among them
-        await Task { if found != nil { await search() } else { await renew(over: !picks.on) } }.value
+        if found != nil { await search() } else { await renew(over: !picks.on) }
     }
 
     private func search() async {
