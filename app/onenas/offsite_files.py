@@ -35,28 +35,22 @@ CHECK_FILES = 3
 CHECK_MAX = 20 * 1024 * 1024
 
 
-def _empty(path: str) -> bool:
-    try:
-        return not os.listdir(path)
-    except OSError:
-        return True
-
-
 def folders() -> list[str]:
-    """The chosen folders that are there. An added drive that's unplugged leaves its folder behind with nothing in it:
-    that one isn't there either, or its copy would be cleared out as if every file on it had been deleted."""
+    """The chosen folders that are there. One on an added drive that isn't connected, or that was taken off the list, is not,
+    whatever is in the folder the drive leaves behind (nothing, a .DS_Store, a file sent to it meanwhile): its copy would be
+    cleared out as if every file on it had been deleted. Scans leave the same ones out."""
     root = os.path.realpath(config.DATA_ROOT)
     out = []
     for f in config.FILES_OFFSITE:
         full = os.path.realpath(os.path.join(root, f))
         if full.startswith(root + os.sep) and os.path.isdir(full):
             out.append(os.path.relpath(full, root))
-    if empty := {f for f in out if _empty(os.path.join(root, f))}:
-        from . import storage
-        with db.connect() as c:
-            empty &= set(storage.offline(c))        # any other folder with nothing in it was emptied by somebody
-        return [f for f in out if f not in empty]
-    return out
+    if not out:
+        return []
+    from . import storage
+    with db.connect() as c:
+        away = {*storage.offline(c), *storage.removed(c)}
+    return [f for f in out if f.split(os.sep)[0] not in away]
 
 
 def _none_there() -> str:
@@ -125,6 +119,25 @@ def _held(conn) -> str | None:
     return said
 
 
+def _copied(f: str, today: str) -> bool:
+    """Copy one folder there. False when it isn't on the NAS (any more): its copy stays as it is. Something that can't be
+    read is tried again, three times in all. rclone would do that by itself, but not look whether the folder is still there,
+    and a stick that was pulled out can read as an empty folder: the next try would clear out its copy."""
+    tries = 3
+    while f in folders():
+        try:
+            offsite._rclone(["sync", os.path.join(config.DATA_ROOT, f), f"files:current/{f}",
+                             "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
+                             "--exclude", "_to_delete/**", "--retries", "1"], timeout=24 * 3600)
+            return True
+        except RuntimeError as e:
+            tries -= 1
+            if not tries:
+                raise
+            log.info("copying %s off-site: %s", f, e)
+    return False
+
+
 def run(conn, force=False) -> bool | None:
     """Copy the chosen folders there (nightly, or now). True when done, False when it failed."""
     if not configured():
@@ -145,16 +158,13 @@ def run(conn, force=False) -> bool | None:
         fs = folders()
         t0 = time.time()
         for i, f in enumerate(fs):
-            if f not in folders():       # the ones before it can take hours, and its drive went in the meantime
-                continue
             _status(conn, state="running", message=f"Copying {f} ({i + 1} of {len(fs)})", folders=fs)
             from . import tasks
             with tasks.running("offsite", f):
-                offsite._rclone(["sync", os.path.join(config.DATA_ROOT, f), f"files:current/{f}",
-                                 "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
-                                 "--exclude", "_to_delete/**"], timeout=24 * 3600)
-            tasks.done("offsite", 1)
-            done.append(f)
+                there = _copied(f, today)
+            if there:                    # the ones before it can take hours, and its drive went in the meantime, or while it was copied
+                tasks.done("offsite", 1)
+                done.append(f)
         if not done:                     # not a copy that went well: nothing of yours went there tonight
             raise RuntimeError(_none_there())
         gone = prune()

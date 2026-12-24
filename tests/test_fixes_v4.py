@@ -397,9 +397,12 @@ def test_an_added_drive_that_isnt_there_keeps_its_copy(cl, monkeypatch):
     """Its folder is, with nothing in it: copying that cleared the drive out of the copy there, as if everything on it had
     been deleted, and the page said "Copied 2 folders"."""
     from onenas import config, db, offsite, offsite_files
-    disk, sent, goes_during = f"{NAS}/V4Disk", [], None
+    disk, sent, goes_during, mounted, real = f"{NAS}/V4Disk", [], None, False, os.path.ismount
+    monkeypatch.setattr(os.path, "ismount", lambda p: mounted if str(p) == disk else real(p))
 
     def plugged_in(yes):
+        nonlocal mounted
+        mounted = yes
         shutil.rmtree(disk, ignore_errors=True)
         os.makedirs(f"{disk}/Film" if yes else disk)
 

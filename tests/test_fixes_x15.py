@@ -6,6 +6,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,10 +20,11 @@ DUMP = "onenas-2026-12-20_0300.dump"
 class Rclone:
     """Stands in for rclone (offsite._rclone), with a folder for the storage. It does what the copies ask of it, by the rules
     in rclone's manual: a pattern counts at any depth, and only at the top of what's copied when it starts with a slash; what
-    a pattern leaves out stays there as it is; links aren't followed; a file that's replaced or gone moves to --backup-dir."""
+    a pattern leaves out stays there as it is; links aren't followed; a file that's replaced or gone moves to --backup-dir; and
+    after an error it begins again, --retries times in all (three, unless OneNAS asks for something else)."""
 
     def __init__(self, top):
-        self.top, self.asked, self.meanwhile = str(top), [], lambda args: None
+        self.top, self.asked, self.real, self.meanwhile = str(top), [], None, lambda args: None
 
     def path(self, remote):
         name, _, rest = remote.partition(":")
@@ -34,14 +37,22 @@ class Rclone:
 
     def __call__(self, args, timeout=3600):
         self.asked.append((args, timeout))
-        self.meanwhile(args)
-        what, *rest = args
+        for left in reversed(range(int(args[args.index("--retries") + 1]) if "--retries" in args else 3)):
+            try:
+                self.meanwhile(args)
+                return self._does(*args)
+            except RuntimeError:
+                if not left:
+                    raise
+
+    def _does(self, what, *rest):
+        rest = list(rest)
         plain, opts = [], {"--exclude": []}
         while rest:
             a = rest.pop(0)
             if a == "--exclude":
                 opts[a].append(self._rule(rest.pop(0)))
-            elif a in ("--backup-dir", "--files-from"):
+            elif a in ("--backup-dir", "--files-from", "--retries"):
                 opts[a] = rest.pop(0)
             elif not a.startswith("--"):
                 plain.append(a)
@@ -106,6 +117,7 @@ def there(tmp_path, monkeypatch):
     from onenas import offsite
     (tmp_path / "there").mkdir()
     stands_in = Rclone(tmp_path / "there")
+    stands_in.real = offsite._rclone
     monkeypatch.setattr(offsite, "_rclone", stands_in)
     return stands_in
 
@@ -155,6 +167,32 @@ def _night(cl):
 
 
 # ---------------------------------------------------------------- an added volume, and whether it's there
+class Volume:
+    """X15Disk: a volume that's on the list (added in Drives & folders), with one film on it."""
+
+    def __init__(self, monkeypatch):
+        from onenas import config, db
+        self.top, self.mounted, real = os.path.join(config.DATA_ROOT, "X15Disk"), True, os.path.ismount
+        monkeypatch.setattr(os.path, "ismount", lambda p: self.mounted if str(p) == self.top else real(p))
+        with db.connect() as c:
+            db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "X15Disk"}]))
+        self.comes()
+
+    def comes(self):
+        shutil.rmtree(self.top, ignore_errors=True)
+        _file("X15Disk/Film/a.mkv")
+        _file("X15Disk/Photos/b.jpg")
+        self.mounted = True
+
+    def goes(self, *left):
+        """It's unplugged. What's left is the main folder's own folder it was mounted on, and whatever is in that."""
+        shutil.rmtree(self.top)
+        os.makedirs(self.top)
+        for rel in left:
+            _file(f"X15Disk/{rel}", "put there meanwhile")
+        self.mounted = False
+
+
 def test_a_volume_that_the_main_folder_is_a_part_of_is_there(cl, monkeypatch, tmp_path):
     """OpenMediaVault shares a folder by mounting it once more at /export, and a NAS's /home can be a part of /volume2: with such a
     main folder, the volume it's a part of can be added too. Both are one filesystem then, and os.path.ismount() goes by the
@@ -201,3 +239,78 @@ def test_a_volume_that_the_main_folder_is_a_part_of_is_there(cl, monkeypatch, tm
         mounted(False)
         storage.tidy_removed(c)
         assert storage.removed(c) == []
+
+
+def test_an_added_drive_that_isnt_there_keeps_its_copy_whatever_its_folder_holds(cl, there, monkeypatch):
+    """Only a folder with nothing in it was taken for a drive that isn't there. A .DS_Store is enough to make it another, or a file
+    sent to it meanwhile: the copy of everything on the drive then went to that night's deleted files, which go after 30 days."""
+    from onenas import db
+    disk = Volume(monkeypatch)
+    _choose(cl, "X15/Docs", "X15Disk", "X15Disk/Photos")
+    went, page = _night(cl)
+    all_of_it = ["X15/Docs/a.txt", "X15Disk/Film/a.mkv", "X15Disk/Photos/b.jpg"]
+    assert went and page["missing"] == [] and there.has() == all_of_it
+    disk.goes(".DS_Store", "Photos/sent from a phone.jpg")
+    went, page = _night(cl)
+    assert there.has() == all_of_it and there.has("files:versions") == []
+    assert went and page["missing"] == ["X15Disk", "X15Disk/Photos"] and page["status"]["message"].startswith("Copied 1 of 3 folders in ")
+    # it's back: copied as before, and what was deleted on it goes with the night's deleted files
+    disk.comes()
+    os.unlink(f"{NAS}/X15Disk/Film/a.mkv")
+    went, page = _night(cl)
+    assert went and page["missing"] == [] and there.has() == [all_of_it[0], all_of_it[2]]
+    assert [f.split("/", 1)[1] for f in there.has("files:versions")] == ["X15Disk/Film/a.mkv"]
+    # taken off the list while it's still chosen here: until OneNAS has tidied up after it, its folder is there with nothing in it
+    disk.goes()
+    with db.connect() as c:
+        db.set_state(c, "drives", "[]")
+        db.set_state(c, "drives_removed", json.dumps(["X15Disk"]))
+    went, page = _night(cl)
+    assert went and page["missing"] == ["X15Disk", "X15Disk/Photos"] and there.has() == [all_of_it[0], all_of_it[2]]
+
+
+def test_a_stick_that_goes_while_its_copied_keeps_its_copy(cl, there, monkeypatch):
+    """rclone deletes nothing there after an error, but then it began again by itself. A stick formatted as FAT that's pulled out reads
+    as an empty folder, without an error: the second try cleared out its copy, and the page said that it was copied."""
+    disk, tries = Volume(monkeypatch), []
+    _choose(cl, "X15Disk", "X15/Docs")
+    assert _night(cl)[0]
+    all_of_it = there.has()
+
+    def pulled_out(args):
+        if args[0] == "sync" and args[2] == "files:current/X15Disk":
+            tries.append(args)
+            if len(tries) == 1:
+                disk.goes()
+                raise RuntimeError("read /data/X15Disk/Film/a.mkv: input/output error")
+    there.meanwhile = pulled_out
+    _file("X15/Docs/new.txt")
+    went, page = _night(cl)
+    assert there.has() == sorted([*all_of_it, "X15/Docs/new.txt"]) and there.has("files:versions") == []
+    assert went and page["missing"] == ["X15Disk"] and page["status"]["message"].startswith("Copied 1 of 2 folders in ")
+    # something that couldn't be read for a moment is still tried again, three times in all
+    disk.comes()
+    fails = [2]
+
+    def for_a_moment(args):
+        if args[0] == "sync" and fails[0]:
+            fails[0] -= 1
+            raise RuntimeError("can't copy - source file is being updated")
+    there.meanwhile = for_a_moment
+    assert _night(cl)[0] and fails == [0]
+    fails[0] = 3
+    went, page = _night(cl)
+    assert went is False and fails == [0] and page["status"]["message"] == "can't copy - source file is being updated"
+
+
+def test_one_try_at_a_time_is_what_rclone_is_asked_for(cl, there, monkeypatch):
+    """The test above goes by --retries: so it has to be in the command that's run, once, and three tries stay the rule for all else."""
+    from onenas import offsite
+    ran = []
+    monkeypatch.setattr(offsite, "_env", dict)
+    monkeypatch.setattr(offsite, "subprocess", SimpleNamespace(TimeoutExpired=subprocess.TimeoutExpired, run=lambda cmd, **kw: ran.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr="")))
+    assert _night(cl)[0]
+    for args, timeout in there.asked:
+        there.real(args, timeout)
+    tries = {cmd[1]: [cmd[i + 1] for i, a in enumerate(cmd) if a == "--retries"] for cmd in ran}
+    assert tries == {"sync": ["1"], "lsf": ["3"], "hashsum": ["3"]}

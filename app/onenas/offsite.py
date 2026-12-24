@@ -90,8 +90,9 @@ class NotThere(RuntimeError):
 
 def _rclone(args, timeout=3600):
     env = {**os.environ, **_env()}
+    tries = [] if "--retries" in args else ["--retries", "3"]
     try:
-        r = subprocess.run(["rclone", *args, "--retries", "3", "--low-level-retries", "5", "--stats", "0"],
+        r = subprocess.run(["rclone", *args, *tries, "--low-level-retries", "5", "--stats", "0"],
                            capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise Slow(_too_long(timeout)) from None
