@@ -514,6 +514,12 @@ def test_what_waits_says_which_hold_it_waits_for(cl):
         changes.release(c)
         changes.hold(c, "60 files changed or disappeared in the last hour")
     assert said() == ["On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."] * 2
+    # that takes hundreds of them, and names like these only a few: "a lot changed" would sound like your own tidying up
+    with db.connect() as c:
+        changes.release(c)
+        c.execute("INSERT INTO file_events (kind, path) SELECT 'changed', 'V4/' || g || '.docx.locked' FROM generate_series(1, 5) g")
+        assert changes.watch(c)
+    assert said() == ["On hold: files got names that ransomware uses. Say it's fine on What changed, and it carries on."] * 2
 
 
 def test_a_hold_thats_lifted_isnt_on_the_page_any_more(cl):

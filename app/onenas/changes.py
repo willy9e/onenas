@@ -26,6 +26,7 @@ KEEP_DAYS = 90
 RANSOM = re.compile(r"\.(locked|encrypted|enc|crypt|crypted|crypto|locky|cerber|wncry|wcry|ryk|ransom|pay2key|djvu|lockbit)$|"
                     r"(how[_ -]?to[_ -]?(decrypt|restore|recover)|readme[_ -]?(decrypt|restore|for[_ -]?decrypt)|decrypt[_ -]?instructions|restore[_ -]?files)",
                     re.I)
+ODD_NAMES = "files got names ransomware uses"        # in what's said of such a hold, by which waits() knows it
 
 
 def record_scan(conn, start, gone) -> None:
@@ -58,7 +59,8 @@ def waits(h: dict[str, Any]) -> str:
     """For the pages of what waits for a hold (held()): why it's there, and the way on."""
     if h.get("by") == "move":
         return "On hold until you've said your files are here, after the restore: press Finish the move on Home."
-    why = "you put it on hold yourself" if h.get("by") == "owner" else "a lot of files changed at once"
+    why = ("you put it on hold yourself" if h.get("by") == "owner" else
+           "files got names that ransomware uses" if ODD_NAMES in (h.get("text") or "") else "a lot of files changed at once")
     return f"On hold: {why}. Say it's fine on What changed, and it carries on."
 
 
@@ -87,7 +89,7 @@ def watch(conn) -> str | None:
                                                ORDER BY id DESC LIMIT 5000""", (ok_at,)) if RANSOM.search(x["path"])]
     text = None
     if len(odd) >= 5:
-        text = f"{len(odd)} files got names ransomware uses in the last hour (like {odd[0]}). Check that computer, and don't let your backups overwrite the good copies."
+        text = f"{len(odd)} {ODD_NAMES} in the last hour (like {odd[0]}). Check that computer, and don't let your backups overwrite the good copies."
     elif r["n"] >= config.MASS_CHANGE:
         text = f"{r['n']} files changed or disappeared in the last hour ({r['gone']} gone). If you didn't do this, it could be ransomware or a sync gone wrong."
     if not text:
