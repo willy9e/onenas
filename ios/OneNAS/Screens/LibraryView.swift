@@ -87,12 +87,14 @@ struct LibPoster: View {
             }
             .frame(width: width, height: width * 1.5)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())          // a filled picture is wider than its frame; a tap outside isn't this poster's
             .accessibilityHidden(true)
             Text(card.title ?? "Untitled").font(.caption).lineLimit(2)
             Text([card.author, card.year.map(String.init), card.n > 1 ? "\(card.seen) of \(card.n)" : (card.seen > 0 ? "Seen" : nil)].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(width: width, alignment: .leading)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
