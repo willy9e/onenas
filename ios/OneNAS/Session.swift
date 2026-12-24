@@ -256,6 +256,7 @@ final class Session {
         SharedStore().sending = nil
         MusicPlayer.shared.stop()
         Pictures.shared.clear()
+        RecentSearches.forget()         // whoever signs in next on this iPhone doesn't see what was looked for
         keychain.set(nil, for: Self.tokenKey)
         unshareSignIn()
         config = nil
@@ -271,6 +272,7 @@ final class Session {
     /// Back to the address screen.
     func changeServer() {
         SharedStore().sending = nil
+        RecentSearches.forget()
         keychain.set(nil, for: Self.tokenKey)
         unshareSignIn()
         client?.token = nil

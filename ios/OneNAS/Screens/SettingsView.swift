@@ -31,14 +31,14 @@ struct SettingsView: View {
             }
 
             Section {
-                NavigationLink { AppearanceView() } label: { Label("Appearance", systemImage: "paintpalette") }
+                NavigationLink { AppearanceView() } label: { SettingsLabel(title: "Appearance", icon: "paintpalette") }
                     .accessibilityIdentifier("appearance")
-                NavigationLink { HomeCardsView() } label: { Label("Home", systemImage: "house") }
+                NavigationLink { HomeCardsView() } label: { SettingsLabel(title: "Home", icon: "house") }
                     .accessibilityIdentifier("customizeHome")
-                NavigationLink { TabsView() } label: { Label("Tabs", systemImage: "dock.rectangle") }
+                NavigationLink { TabsView() } label: { SettingsLabel(title: "Tabs", icon: "dock.rectangle") }
                     .accessibilityIdentifier("customizeTabs")
-                Toggle(isOn: $prefs.grid) { Label("Files as a grid", systemImage: "square.grid.2x2") }
-                Toggle(isOn: $prefs.compact) { Label("Compact rows", systemImage: "rectangle.compress.vertical") }
+                Toggle(isOn: $prefs.grid) { SettingsLabel(title: "Files as a grid", icon: "square.grid.2x2") }
+                Toggle(isOn: $prefs.compact) { SettingsLabel(title: "Compact rows", icon: "rectangle.compress.vertical") }
             } header: {
                 Text("Look and layout")
             } footer: {
