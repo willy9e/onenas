@@ -124,9 +124,12 @@ async def send(request: Request, name: str = Query("", max_length=200)):
         body = pieces()
     ext = EXT.get(ctype) or mimetypes.guess_extension(ctype or "") or ""
     base = re.sub(r"[\r\n\t]+", " ", name).strip()
+    # A name made up here ends in the time's seconds, ".05", which is no ending: it always gets one.
+    # A name the sender gave gets one only when it has none.
+    bare = not base or not re.search(r"\.[A-Za-z0-9]{1,5}$", base)
     if not base:
         base = f"{'Note' if ctype == 'text/plain' else 'From ' + d['name']} {datetime.now():%Y-%m-%d %H.%M.%S}"
-    if ext and not re.search(r"\.[A-Za-z0-9]{1,5}$", base):
+    if ext and bare:
         base += ext
     fname = files._name(base.replace("/", "-"))
     size, (fd, tmp) = 0, tempfile.mkstemp(dir=full, prefix=".onenas-upload-")

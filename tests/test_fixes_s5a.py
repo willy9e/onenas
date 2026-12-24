@@ -1,6 +1,7 @@
 """Fixes to the status page's numbers and to what a phone's key sends: what the lists on Home and
 Analytics name to an account that isn't the owner."""
 import os
+import re
 import shutil
 
 import pytest
@@ -47,6 +48,20 @@ def _signin(name):
     return t
 
 
+def _one(sql, *a):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute(sql, a).fetchone()
+
+
+def _phone(cl, folder="S5a/Phone"):
+    """A browser that isn't signed in, and the header of a key that sends into `folder`."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    d = cl.post("/api/phone", json={"name": "Tyler's iPhone", "folder": folder}).json()
+    return TestClient(api.app), {"Authorization": "Bearer " + d["key"]}
+
+
 def _people(cl):
     """Ann, who may file things, and Bob, who may only look: each with a home folder of their own."""
     assert cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).status_code == 200
@@ -90,3 +105,25 @@ def test_largest_files_and_biggest_folders_leave_out_other_peoples_folders(cl, m
     bid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Bob")
     assert cl.put(f"/api/accounts/{bid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
     assert largest(bob) == [huge, ours] and largest(ann) == [nude, ours, mine]
+
+
+# ---------------------------------------------------------------- what a phone's key sends
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01 and the rest of a picture"
+
+
+def test_a_send_without_a_name_gets_its_ending(cl):
+    a, h = _phone(cl)
+    note = a.post("/api/send", content=b"milk, eggs", headers={**h, "Content-Type": "text/plain"}).json()["name"]
+    assert note.startswith("Note ") and note.endswith(".txt"), note           # it ended in the seconds, ".05"
+    assert _one("SELECT ext FROM items WHERE name = %s", note)["ext"] == ".txt"
+    assert open(f"{NAS}/S5a/Phone/{note}", "rb").read() == b"milk, eggs"
+    pic = a.post("/api/send", content=JPEG, headers={**h, "Content-Type": "image/jpeg"}).json()["name"]
+    assert pic.startswith("From Tyler's iPhone ") and pic.endswith(".jpg"), pic
+    typed = a.post("/api/send", files={"text": (None, "what the Shortcut sends for words alone")}, headers=h).json()["name"]
+    assert typed.startswith("Note ") and typed.endswith(".txt"), typed
+    odd = a.post("/api/send", content=b"?", headers={**h, "Content-Type": "application/x-nobody-knows"}).json()["name"]
+    assert re.fullmatch(r"From Tyler's iPhone \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d", odd), odd      # no ending is known for that type
+    # a name the sender gave is kept as it is, and still gets an ending only when it has none
+    sent = lambda name, kind: a.post("/api/send", params={"name": name}, content=JPEG, headers={**h, "Content-Type": kind}).json()["name"]
+    assert sent("IMG_1", "image/jpeg") == "IMG_1.jpg" and sent("IMG_2.JPG", "image/jpeg") == "IMG_2.JPG"
+    assert sent("Holiday 10.30.05", "image/jpeg") == "Holiday 10.30.05" and sent("report.final", "application/pdf") == "report.final"
