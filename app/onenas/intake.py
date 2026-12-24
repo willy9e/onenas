@@ -51,7 +51,13 @@ def match_owner(path, ref):
     so you can still edit and delete them over SMB."""
     try:
         st = os.stat(ref)
+    except OSError:
+        return
+    try:
         os.chown(path, st.st_uid, st.st_gid)
+    except OSError:
+        pass                    # not running as root (PUID is set): the owner stays, the permissions still go on
+    try:
         mode = st.st_mode & 0o777
         if os.path.isdir(ref):
             mode &= 0o666

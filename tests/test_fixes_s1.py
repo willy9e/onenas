@@ -1,6 +1,8 @@
 """Moving, renaming, uploading and trashing files (files.py): what a scan must not forget, and the Trash."""
+import errno
 import os
 import shutil
+import stat
 
 import pytest
 
@@ -42,6 +44,20 @@ def _file(rel, body=b"x", **cols):
         cols = {"status": "done", **cols}
         c.execute(f"UPDATE items SET {', '.join(k + ' = %s' for k in cols)} WHERE id = %s", [*cols.values(), i])
     return i
+
+
+def _doc(rel, body):
+    """A document as a scan and the reader leave it: in the index with its checksum. Its id."""
+    from onenas import db, extract, scanner
+    full = _write(rel, body)
+    with db.connect() as c:
+        i = scanner.index_one(c, rel)
+        c.execute("UPDATE items SET status = 'done', hash = %s WHERE id = %s", (extract.file_hash(full, os.path.getsize(full)), i))
+    return i
+
+
+def _mode(rel):
+    return stat.S_IMODE(os.stat(os.path.join(_root(), rel)).st_mode)
 
 
 def _ids(c):
@@ -265,3 +281,37 @@ def test_files_and_folders_can_be_moved_to_the_top(cl):
     # and what OneNAS names its own working files can't be carried anywhere else either
     os.makedirs(os.path.join(_root(), "Else"))
     assert cl.post("/api/fs/move", json={"folders": ["In/.onenas-versions"], "to": "Else"}).json()["errors"]
+
+
+# ---------------------------------------------------------------- whose a new file is
+def test_uploads_and_versions_put_back_get_the_rights_of_where_they_are(cl, monkeypatch):
+    """Both were left as their temporary file was made: for the user OneNAS runs as and nobody else, so the
+    NAS's own file sharing and other apps could be refused them."""
+    from onenas import db, intake, versions
+    for folder, rights, want in (("Private", 0o750, 0o640), ("Shared", 0o775, 0o664), ("Usual", 0o755, 0o644)):
+        os.makedirs(os.path.join(_root(), folder))
+        os.chmod(os.path.join(_root(), folder), rights)
+        assert cl.post(f"/api/fs/upload?path={folder}&name=a.txt", content=b"x").status_code == 200
+        assert _mode(f"{folder}/a.txt") == want, f"an upload into a folder with {rights:o} came out as {_mode(f'{folder}/a.txt'):o}"
+
+    # an earlier version that is put back keeps the rights the file had
+    for body in (b"%PDF version one", b"%PDF version two, a longer one"):
+        doc = _doc("Usual/lease.pdf", body)
+        with db.connect() as c:
+            assert versions.run_batch(c) == 1
+    os.chmod(os.path.join(_root(), "Usual/lease.pdf"), 0o664)
+    old = [v["id"] for v in cl.get(f"/api/items/{doc}/versions").json() if not v["current"]]
+    assert cl.post(f"/api/items/{doc}/versions/{old[0]}/restore").json()["ok"]
+    with open(os.path.join(_root(), "Usual/lease.pdf"), "rb") as f:
+        assert f.read() == b"%PDF version one"
+    assert _mode("Usual/lease.pdf") == 0o664
+
+    # Where OneNAS doesn't run as root it can't hand a file to the folder's owner. The rights are set all the same.
+    def not_root(*a, **k):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+    monkeypatch.setattr(os, "chown", not_root)
+    mine = _write("Private/b.txt")
+    os.chmod(mine, 0o600)
+    intake.match_owner(mine, os.path.join(_root(), "Private"))
+    assert _mode("Private/b.txt") == 0o640
+    assert cl.post("/api/fs/upload?path=Private&name=c.txt", content=b"x").status_code == 200 and _mode("Private/c.txt") == 0o640

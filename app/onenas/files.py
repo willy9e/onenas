@@ -268,6 +268,10 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
                     raise HTTPException(413, "That file is bigger than 20 GB")
                 out.write(chunk)
         dest = organize._unique(os.path.join(full, fname))
+        # The temporary file was made for the user OneNAS runs as and nobody else. It gets its folder's owner
+        # and permissions, so it opens over the NAS's own file sharing and in other apps too.
+        from . import intake
+        intake.match_owner(tmp, full)
         os.replace(tmp, dest)
     except BaseException:
         try:

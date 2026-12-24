@@ -165,6 +165,8 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-restore-")
     with os.fdopen(fd, "wb") as out, open(src, "rb") as s:
         shutil.copyfileobj(s, out, 1024 * 1024)
+    from . import intake
+    intake.match_owner(tmp, full if os.path.exists(full) else os.path.dirname(full))    # the owner and permissions the file had
     os.replace(tmp, full)
     st = os.stat(full)
     conn.execute("UPDATE items SET hash = %s, size = %s, mtime = %s, status = 'new' WHERE id = %s",
