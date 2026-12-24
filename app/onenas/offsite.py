@@ -146,17 +146,20 @@ def _just_restored(conn):
     return (changes.held(conn) or {}).get("by") == "move"
 
 
-def send(conn, force=False):
-    """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there."""
-    if not configured():
+def _to_send(conn, force=False):
+    """The backup that would go now: the newest, unless it has gone already (force: that one again). Else None."""
+    if not configured() or _just_restored(conn):
         return None
     newest = local_backups()[:1]
-    if not newest:
+    if not newest or (not force and db.get_state(conn, "offsite_last") == newest[0]):
         return None
-    dump = newest[0]
-    if not force and db.get_state(conn, "offsite_last") == dump:
-        return None
-    if _just_restored(conn) or not _lock.acquire(blocking=False):
+    return newest[0]
+
+
+def send(conn, force=False):
+    """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there."""
+    dump = _to_send(conn, force)
+    if not dump or not _lock.acquire(blocking=False):
         return None
     try:
         _status(conn, state="running", message=f"Sending {dump}", file=dump)
@@ -207,19 +210,44 @@ def prune():
     return min(len(there), keep)
 
 
+def settle(conn):
+    """Whoever sends a backup holds the lock from before it says "running" until it has said how that went. With
+    the lock free, "running" is what a restart (an update, a power cut) left behind: say that it was cut short."""
+    if (status(conn) or {}).get("state") != "running" or not _lock.acquire(blocking=False):
+        return
+    try:
+        s = status(conn) or {}               # asked again: one that was just ending has said so by now
+        if s.get("state") == "running":
+            again = " OneNAS tries again within minutes." if _to_send(conn) else ""
+            _status(conn, **{**s, "state": "failed", "message": f"Sending {s.get('file') or 'a backup'} was cut short when OneNAS restarted.{again}"})
+    finally:
+        _lock.release()
+
+
 def start(every=900):
+    from . import offsite_files
+
+    def look(c):
+        config.refresh(c)
+        settle(c)
+        offsite_files.settle(c)
+
     def loop():
         time.sleep(60)
         while True:
             try:
                 with db.connect() as c:
-                    config.refresh(c)
+                    look(c)                           # here too: a database that restarted cuts them short as well
                     send(c)
-                    from . import offsite_files
                     offsite_files.run(c)              # your chosen folders, nightly
             except Exception as e:
                 log.info("off-site check failed: %s", e)
             time.sleep(every)
+    try:
+        with db.connect() as c:
+            look(c)                                   # at once, not in a minute: nothing is being copied yet
+    except Exception as e:
+        log.info("off-site check failed: %s", e)
     threading.Thread(target=loop, name="offsite", daemon=True).start()
 
 

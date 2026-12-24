@@ -7,6 +7,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
+import psycopg
 import pytest
 
 from conftest import client, reset_db
@@ -118,3 +119,67 @@ def test_send_now_and_copy_now_say_when_they_cant_start(cl, monkeypatch):
         changes.hold(c, "60 files changed or disappeared in the last hour")
     assert cl.post(copy).status_code == 409 and cl.post(send).json() == {"ok": True}
     assert _until(lambda: len(ran) == 3) and ran[-1] == ("backup", True)
+
+
+# ---------------------------------------------------------------- cut short by a restart
+def test_a_copy_cut_short_by_a_restart_isnt_shown_as_under_way(cl, monkeypatch):
+    from onenas import changes, db, offsite, offsite_files
+    monkeypatch.setattr(offsite, "threading", SimpleNamespace(Thread=lambda **kw: SimpleNamespace(start=lambda: None)))    # start() without its loop
+    pages = lambda: [cl.get(u).json()["status"] for u in ("/api/offsite", "/api/offsite/files")]
+
+    def restarted(backup="running", files="running"):
+        """What the last run of OneNAS wrote down, and then OneNAS starts."""
+        with db.connect() as c:
+            offsite._status(c, state=backup, message=f"Sending {DUMP}", file=DUMP)
+            offsite_files._status(c, state=files, message="Copying V4/Docs (1 of 1)", folders=["V4/Docs"])
+        was = pages()
+        offsite.start()
+        return was, pages()
+
+    _, (backup, files) = restarted()
+    assert backup["state"] == files["state"] == "failed" and backup["file"] == DUMP and files["folders"] == ["V4/Docs"]
+    cut = [f"Sending {DUMP} was cut short when OneNAS restarted.", "The copy was cut short when OneNAS restarted."]
+    assert backup["message"] == cut[0] + " OneNAS tries again within minutes."
+    assert files["message"] == cut[1] + " It goes on at night, or when you press Copy now."
+    # one that had gone before and was sent again by hand isn't sent again by itself
+    with db.connect() as c:
+        db.set_state(c, "offsite_last", DUMP)
+    assert restarted()[1][0]["message"] == cut[0]
+    # nor does anything go by itself after a restore, whose database may say "running" from the old NAS
+    with db.connect() as c:
+        db.set_state(c, "offsite_last", None)
+        changes.hold(c, "Waiting for you to say your files are here, after a restore.", by="move")
+    assert [s["message"] for s in restarted()[1]] == cut
+    # what isn't under way stays as it was, time included; and so does one that really is
+    was, now = restarted("done", "held")
+    assert now == was
+    with offsite._lock, offsite_files._lock:
+        was, now = restarted()
+        assert now == was and now[0]["state"] == "running"
+
+
+def test_a_copy_whose_database_went_away_isnt_shown_as_under_way(cl, monkeypatch):
+    """Its last word is lost with the connection, and by day nothing starts anew: the loop's next look says it's over."""
+    from onenas import db, offsite, offsite_files
+
+    class Enough(Exception):
+        pass
+    loops, naps = [], []
+
+    def sleep(seconds):                         # the loop's first nap ends at once, and its second ends the loop
+        naps.append(seconds)
+        if len(naps) > 1:
+            raise Enough
+    monkeypatch.setattr(offsite, "threading", SimpleNamespace(Thread=lambda target, **kw: SimpleNamespace(start=lambda: loops.append(target))))
+    offsite.start()
+    with db.connect() as mine, db.connect() as other:
+        monkeypatch.setattr(offsite, "_rclone", lambda *a, **kw: other.execute("SELECT pg_terminate_backend(%s)", (mine.info.backend_pid,)))
+        with pytest.raises(psycopg.OperationalError):
+            offsite_files.run(mine, force=True)
+    assert cl.get("/api/offsite/files").json()["status"]["state"] == "running" and not offsite_files._lock.locked()
+    monkeypatch.setattr(offsite, "time", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(offsite, "send", lambda c: None)
+    monkeypatch.setattr(offsite_files, "run", lambda c: None)
+    with pytest.raises(Enough):
+        loops[0]()
+    assert cl.get("/api/offsite/files").json()["status"]["state"] == "failed"

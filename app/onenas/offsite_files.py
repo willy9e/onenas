@@ -143,6 +143,20 @@ def run(conn, force=False) -> bool | None:
         _lock.release()
 
 
+def settle(conn):
+    """A "running" that nobody is at any more, left by a restart: say so (as offsite.settle does for backups)."""
+    if (status(conn) or {}).get("state") != "running" or not _lock.acquire(blocking=False):
+        return
+    try:
+        s = status(conn) or {}               # asked again: one that was just ending has said so by now
+        if s.get("state") == "running":
+            from . import changes
+            again = " It goes on at night, or when you press Copy now." if configured() and not changes.held(conn) else ""
+            _status(conn, **{**s, "state": "failed", "message": f"The copy was cut short when OneNAS restarted.{again}"})
+    finally:
+        _lock.release()
+
+
 def _alert(conn, text):
     try:
         from . import notify
