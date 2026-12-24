@@ -385,6 +385,48 @@ def test_undoing_an_ask_change_keeps_what_was_done_by_hand_since(cl):
     assert "m.applied.done - r.undone" in web and "changed since and stay" in web
 
 
+def test_two_ask_changes_undone_leave_no_mark(cl):
+    """A tag, then a category, then both undone: the files stayed marked as edited by hand for good, so the AI and
+    the rules passed them over from then on. The second change counted as something done since the first."""
+    from onenas import db
+
+    def now(*ids):
+        with db.connect() as c:
+            rows = {r["id"]: r for r in c.execute("SELECT id, tags, category, locked, updated_at FROM items WHERE id = ANY(%s)", (list(ids),))}
+        return [(rows[i]["tags"], rows[i]["category"], rows[i]["locked"]) for i in ids], [rows[i]["updated_at"] for i in ids]
+
+    def ask(text):
+        p = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+        return cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json()
+
+    def undo(r):
+        u = cl.post(f"/api/ask/actions/{r['action_id']}/undo")
+        assert u.status_code == 200, u.text
+        return u.json()["undone"]
+
+    cols = dict(correspondent="State Farm", text_content="State Farm policy", tags=["old"], category="Home")
+    plain, before, between, after = ids = [_file(f"W1/In/{n}.pdf", **cols) for n in ("plain", "before", "between", "after")]
+    with db.connect() as c:
+        c.execute("UPDATE items SET locked = true WHERE id = %s", (before,))
+    as_it_was, stamps = now(*ids)
+    tag = ask("tag everything from State Farm as insurance")
+    assert cl.patch(f"/api/items/{between}", json={"title": "Policy"}).status_code == 200                # by hand, between the two
+    cat = ask("set the category of everything from State Farm to Insurance")
+    assert tag["done"] == cat["done"] == 4 and now(*ids)[0] == [(["old", "insurance"], "Insurance", True)] * 4
+    assert undo(cat) == 4
+    assert now(*ids)[0] == [(["old", "insurance"], "Home", True)] * 4                                    # the tag's own mark is still there
+    assert cl.patch(f"/api/items/{after}", json={"title": "Policy"}).status_code == 200
+    assert undo(tag) == 4
+    # nobody edited `plain`: it's as it was, and the AI may see to it again. The others are their person's
+    assert now(*ids)[0] == [(["old"], "Home", locked) for locked in (False, True, True, True)]
+    assert now(plain, before)[0] == as_it_was[:2] and now(plain, before)[1] == stamps[:2]
+    # a change made before OneNAS kept the files' stamps is undone as well
+    tag = ask("tag everything from State Farm as insurance")
+    with db.connect() as c:
+        c.execute("UPDATE ask_actions SET items = (SELECT jsonb_agg(x - 'stamp') FROM jsonb_array_elements(items) x) WHERE id = %s", (tag["action_id"],))
+    assert undo(tag) == 4 and now(*ids)[0] == [(["old"], "Home", locked) for locked in (False, True, True, True)]
+
+
 # ---------------------------------------------------------------- Ask, when the AI gives no answer
 def _ask(c, q="When is the Duke Energy bill due?"):
     r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}]})

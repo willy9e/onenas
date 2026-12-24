@@ -209,7 +209,7 @@ def apply(request: Request, body: dict = Body(...)):
         else:
             col = "tags" if p["kind"] == "tag" else "category"
             for x in changes:
-                old = c.execute("SELECT tags, category, locked FROM items WHERE id = %s", (x["id"],)).fetchone()
+                old = c.execute("SELECT tags, category, locked, updated_at FROM items WHERE id = %s", (x["id"],)).fetchone()
                 if not old:
                     continue
                 if p["kind"] == "tag":
@@ -217,7 +217,7 @@ def apply(request: Request, body: dict = Body(...)):
                               (target, x["id"]))
                 else:
                     c.execute("UPDATE items SET category = %s, locked = true, updated_at = now() WHERE id = %s", (target, x["id"]))
-                before.append({"id": x["id"], "path": x["path"], col: old[col], "locked": old["locked"]})
+                before.append({"id": x["id"], "path": x["path"], col: old[col], "locked": old["locked"], "stamp": old["updated_at"].isoformat()})
                 done += 1
         aid = None
         if done:
@@ -250,16 +250,19 @@ def undo(aid: int, request: Request):
             # Only what the change did goes back: the one tag it added (the rest of the list may have been
             # changed by hand since), the category it replaced. The mark that keeps the AI from overwriting
             # a hand-edited file goes back to what it was only on a file nothing has touched since: the
-            # change stamped each file, and was written down itself just after.
-            mark = "locked = CASE WHEN updated_at <= %s THEN %s ELSE locked END"
+            # change stamped each file, and was written down itself just after. The stamp goes back with
+            # it, so that a change made before this one, undone next, finds its files as it left them.
+            mark = ("locked = CASE WHEN updated_at <= %s THEN %s ELSE locked END, "
+                    "updated_at = CASE WHEN updated_at <= %s THEN coalesce(%s::timestamptz, updated_at) ELSE updated_at END")
             items = a["items"] if isinstance(a["items"], list) else json.loads(a["items"])
             for x in items:
+                was = (a["created_at"], bool(x.get("locked")), a["created_at"], x.get("stamp"))
                 if a["kind"] == "tag":
                     cur = c.execute(f"UPDATE items SET tags = array_remove(tags, %s), {mark} WHERE id = %s AND tags @> ARRAY[%s]::text[]",
-                                    (a["target"], a["created_at"], bool(x.get("locked")), x["id"], a["target"]))
+                                    (a["target"], *was, x["id"], a["target"]))
                 else:
                     cur = c.execute(f"UPDATE items SET category = %s, {mark} WHERE id = %s AND category IS NOT DISTINCT FROM %s",
-                                    (x.get("category"), a["created_at"], bool(x.get("locked")), x["id"], a["target"]))
+                                    (x.get("category"), *was, x["id"], a["target"]))
                 n += cur.rowcount
         if not skipped:
             c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
