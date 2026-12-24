@@ -59,6 +59,15 @@ def status() -> dict[str, Any] | None:
         return None
 
 
+def _say(st: dict[str, Any]) -> None:
+    """Write the restore's status, as a new file put in the old one's place: the old one is often the
+    backup service's own, which the pages can't write into when they run as another user (PUID)."""
+    tmp = _p("restore-status.json.tmp2")
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, _p("restore-status.json"))
+
+
 def _finish() -> None:
     """The database has just changed under us: bring its tables up to this version, load its settings."""
     st = status()
@@ -69,10 +78,7 @@ def _finish() -> None:
         config.invalidate()
         config.refresh(c, max_age=0)
     st["state"] = "done"
-    tmp = _p("restore-status.json.tmp2")
-    with open(tmp, "w") as f:
-        json.dump(st, f)
-    os.replace(tmp, _p("restore-status.json"))
+    _say(st)
     log.info("restored: %s", st.get("message"))
 
 
@@ -213,8 +219,7 @@ def restore(request: Request, body: dict = Body(...)):
         raise HTTPException(404, "That backup isn't there any more")
     if (status() or {}).get("state") == "running":
         raise HTTPException(409, "A restore is already running")
-    with open(_p("restore-status.json"), "w") as f:
-        json.dump({"state": "running", "message": "Waiting for the backup service", "items": 0}, f)
+    _say({"state": "running", "message": "Waiting for the backup service", "items": 0, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     with open(_p("restore-request"), "w") as f:
         f.write(what)
     activity.log("security", "Undid a restore" if what == "undo" else "Started restoring a backup", request)

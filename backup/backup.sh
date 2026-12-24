@@ -139,8 +139,25 @@ SQL
     dropdb --if-exists --force "$new" 2>/dev/null
     rstatus failed "Couldn't put it in place, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return 1
   fi
-  rm -rf "$ST/restore"
+  # Said before the file that was sent is cleared away, which can take a moment for a big one: stopped
+  # in between, the backup would be in place and nothing would say so.
   rstatus swapped "Restored" "$n"
+  rm -rf "$ST/restore"
+}
+
+# When this service starts, nothing is being restored. A "running" left behind is a restore that was cut
+# short (the NAS restarted, or this service was rebuilt): say so, or the page waits for it for ever with
+# its buttons off, and every new restore is refused. One that was asked for and not begun still has its
+# request, and the first turn of the loop takes it.
+cut_short() {
+  [ ! -f "$ST/restore-request" ] && grep -Eq '"state": ?"running"' "$ST/restore-status.json" 2>/dev/null || return 0
+  # Up to the moment the two change places a restore only works next to what's here. After that, whether
+  # they did change can't be told from here, so it isn't said.
+  case "$(cat "$ST/restore-status.json")" in
+    *'"message":"Putting back what was here before"'*) rstatus failed "Going back was interrupted when the backup service restarted." ;;
+    *'"message":"Changing places"'*) rstatus failed "The restore was interrupted when the backup service restarted. Start it again." ;;
+    *) rstatus failed "The restore was interrupted when the backup service restarted, so nothing was changed. Start it again." ;;
+  esac
 }
 
 verify_due() {  # true when the last check is VERIFY_DAYS or more ago
@@ -150,6 +167,7 @@ verify_due() {  # true when the last check is VERIFY_DAYS or more ago
   [ $(( ($(date +%s) - then) / 86400 )) -ge "$VERIFY_DAYS" ]
 }
 
+cut_short
 while true; do
   date -u +%s > "$ST/backup-alive"
   if [ -f "$ST/backup-request" ]; then

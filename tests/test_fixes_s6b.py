@@ -1,15 +1,20 @@
 """Fixes to moving to a new NAS, accounts and the backup script: two accounts never get one private folder,
-and two backup files sent at once don't mix."""
+two backup files sent at once don't mix, and a restore that was cut short says so."""
 import asyncio
+import calendar
+import json
 import os
 import shutil
+import subprocess
+import time
 
 import pytest
 
-from conftest import client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 NAS = "/tmp/nas2"
+SCRIPT = os.path.join(ROOT, "backup", "backup.sh")
 
 
 @pytest.fixture()
@@ -142,3 +147,71 @@ def test_a_sender_that_went_away_doesnt_hold_the_place(cl, monkeypatch, tmp_path
     asyncio.run(one_goes_quiet())
     assert kept.read_bytes() == b"PGDMP bbbb" and parts() == []
     assert cl.put("/api/move/upload", content=b"PGDMP cccc").json() == {"ok": True, "bytes": 10}
+
+
+# ---------------------------------------------------------------- the backup service (backup/backup.sh)
+def _service(tmp_path, **kw):
+    """What the backup service is started with, here: a made-up pg_dump, its folders under tmp_path, one turn."""
+    bin_ = tmp_path / "bin"; bin_.mkdir(exist_ok=True)
+    (bin_ / "pg_dump").write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && { echo dump > "$2"; }; shift; done\n')
+    (bin_ / "pg_dump").chmod(0o755)
+    (tmp_path / "st").mkdir(exist_ok=True)
+    return dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", OUT=str(tmp_path / "out"), ST=str(tmp_path / "st"),
+                ENVF="/nonexistent", ONCE="1", BACKUP_HOUR="0", BACKUP_VERIFY_DAYS="0", **kw)
+
+
+def _starts(env):
+    subprocess.run(["sh", SCRIPT], env=env, check=True, timeout=30)
+    try:
+        return json.load(open(os.path.join(env["ST"], "restore-status.json")))
+    except FileNotFoundError:
+        return None
+
+
+def test_a_restore_cut_short_says_so_when_the_service_starts(tmp_path):
+    env, st = _service(tmp_path), tmp_path / "st" / "restore-status.json"
+    assert _starts(env) is None                                    # nothing was being restored: nothing to say
+    # as the page leaves it while it waits, and as the service writes it while it restores
+    for left in (json.dumps({"state": "running", "message": "Waiting for the backup service", "items": 0}),
+                 '{"state":"running","message":"Restoring next to what\'s here now","items":0,"at":"2026-12-01T03:00:00Z"}'):
+        st.write_text(left)
+        now = _starts(env)
+        assert now["state"] == "failed" and "interrupted" in now["message"] and "nothing was changed" in now["message"], now
+        assert now["items"] == 0 and now["at"].endswith("Z")
+    # it stopped while the two were changing places: whether they did can't be told from here
+    for moving in ("Changing places", "Putting back what was here before"):
+        st.write_text('{"state":"running","message":"%s","items":3,"at":"2026-12-01T03:00:00Z"}' % moving)
+        now = _starts(env)
+        assert now["state"] == "failed" and "interrupted" in now["message"] and "nothing was changed" not in now["message"], now
+    # one that ended is left as it is
+    for ended in ("done", "failed", "swapped"):
+        st.write_text('{"state":"%s","message":"Restored","items":3,"at":"2026-12-01T03:00:00Z"}' % ended)
+        assert _starts(env) == {"state": ended, "message": "Restored", "items": 3, "at": "2026-12-01T03:00:00Z"}
+    # asked for and not begun isn't cut short: the first turn takes it, and what it says stands
+    st.write_text(json.dumps({"state": "running", "message": "Waiting for the backup service", "items": 0}))
+    (tmp_path / "st" / "restore-request").write_text("onenas-2026-01-01_0300.dump")
+    now = _starts(dict(env, PGDATABASE="x"))
+    assert now["state"] == "failed" and now["message"] == "The backup file isn't there." and not (tmp_path / "st" / "restore-request").exists()
+
+
+def test_after_a_restore_was_cut_short_it_can_be_started_again(cl, monkeypatch, tmp_path):
+    from onenas import backups
+    env = _service(tmp_path)
+    monkeypatch.setattr(backups, "STATE_DIR", env["ST"])
+    monkeypatch.setattr(backups, "BACKUP_DIR", env["OUT"])
+    st = tmp_path / "st" / "restore-status.json"
+    assert cl.put("/api/move/upload", content=b"PGDMP all of it").json()["ok"]
+    (tmp_path / "st" / "backup-alive").write_text(str(int(time.time())))
+    ask = lambda: cl.post("/api/move/restore", json={"file": "upload", "password": TEST_PASSWORD})
+    assert ask().json() == {"ok": True}
+    was = json.loads(st.read_text())
+    assert was["state"] == "running" and abs(time.time() - calendar.timegm(time.strptime(was["at"], "%Y-%m-%dT%H:%M:%SZ"))) < 60
+    (tmp_path / "st" / "restore-request").unlink()                 # the service took it, and then the NAS restarted
+    assert ask().status_code == 409 and cl.get("/api/move").json()["status"]["state"] == "running"
+    assert _starts(env)["state"] == "failed"
+    now = cl.get("/api/move").json()
+    assert now["online"] and now["status"]["state"] == "failed" and "interrupted" in now["status"]["message"]
+    # what the service writes isn't the pages' to write over when they run as another user: they put a new file in its place
+    st.chmod(0o444)
+    assert ask().json() == {"ok": True} and (tmp_path / "st" / "restore-request").read_text() == "upload"
+    assert json.loads(st.read_text())["state"] == "running" and not list((tmp_path / "st").glob("restore-status.json.*"))
