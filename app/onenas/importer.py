@@ -9,7 +9,8 @@ repeat a photo, or a second export, add nothing twice. Photo dates come from the
 records (Google's .json beside each photo, or iCloud's "Photo Details.csv", which can be in another
 part of an export that came in several), then the photo's EXIF, then the date in the archive, and are
 set as the file's date, which is what OneNAS and most photo apps sort by. The clip of a Live Photo
-goes by its photo.
+goes by its photo. Those records of Google's own are all that's left out of an export (OWN), and the result says how
+many: a .json in Drive is somebody's file like any other.
 
 The exports themselves are left where they are; delete them when you're happy with the result.
 Runs in the background; its progress is on the Import page.
@@ -32,15 +33,20 @@ from typing import IO, Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db, extract, organize
+from . import accounts, activity, config, db, extract, organize, scanner
 
 log = logging.getLogger("onenas.importer")
 router = APIRouter()
 _lock = threading.Lock()
 MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".dng", ".raw", ".cr2", ".nef", ".arw",
          ".mp4", ".mov", ".m4v", ".avi", ".3gp", ".mkv", ".webm", ".mts"}
-SKIP = re.compile(r"(^|/)(archive_browser\.html|print-subscriptions\.json|shared_album_comments\.json|user-generated-memory-titles\.json|"
-                  r"metadata(\(\d+\))?\.json|\.DS_Store|Thumbs\.db)$|\.json$", re.I)
+# What Google adds to its export for itself: in Google Photos a .json beside each photo (google_dates reads those),
+# one for each album and a few for all of them, and at the top a page that lists what's in the archive. Only there.
+# Every .json used to be left out, and who deleted the export had lost those in Drive, which are somebody's own
+# (also in a folder of theirs that's called Google Photos), and the chats, tasks and places Google gives in no other form.
+OWN = re.compile(r"^(?:(?!(?:icloud ?)?drive/)[^/]*/)*(?:google (?:photos|fotos)/.*\.json|takeout(?: \d+)?/archive_browser\.html)$", re.I)
+LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db)$", re.I)      # what a Mac and Windows leave in the folders they've shown
+DRIVE = re.compile(r"(^|/)(icloud ?)?drive(/|$)", re.I)           # in somebody's Google Drive or iCloud Drive
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
 EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google and Apple call an export's archives, in lower case (for Postgres too)
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
@@ -103,7 +109,10 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
     def opener(p: str) -> Callable[[], IO[bytes]]:
         return lambda: open(p, "rb")
     for dp, dirs, names in os.walk(full):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        # A drive keeps its own index and what was deleted in hidden folders. In somebody's Drive one is theirs
+        # (.obsidian, .git) and comes along, as it does from the archive; what the NAS makes in every folder (@eaDir) doesn't.
+        theirs = DRIVE.search(os.path.join(top, os.path.relpath(dp, full)))
+        dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and (theirs or not d.startswith("."))]
         for n in names:
             if dp == full and n in others:
                 continue
@@ -131,10 +140,15 @@ def kind_of(paths: list[str]) -> str:
     return "other"
 
 
+def _own(path: str, kind: str) -> bool:
+    """Is this one of the files Google adds to its export for itself (OWN)?"""
+    return kind == "google" and bool(OWN.match(path.replace("\\", "/").lstrip("/")))
+
+
 def target(path: str, kind: str, when: float | None) -> str | None:
     """Where a file in the export goes on the NAS, or None to leave it out (the export's own records)."""
     p = path.replace("\\", "/").lstrip("/")
-    if SKIP.search(p):
+    if LITTER.search(p) or _own(path, kind):
         return None
     name = posixpath.basename(p)
     ext = os.path.splitext(name)[1].lower()
@@ -335,7 +349,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     st = _begun(sources)
     have = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL")}
     folders: set[str] = set()
-    failed = 0
+    failed = left_out = 0
 
     def stopped() -> bool:
         if not db.get_state(conn, "import_cancel"):
@@ -384,6 +398,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     dates = _dates(entries, kind)
                 others = shared.get(_export(src) or "", {})
                 todo = [(e, t) for e in entries if (t := target(e.path, kind, None))]
+                left_out += sum(_own(e.path, kind) for e in entries)
                 # A Live Photo is a photo and a short clip of the same name, and OneNAS plays it when the two are
                 # in one folder. The clip has no date that's read here, so one without a record goes by its
                 # photo's, and after it. (live: their path without the extension → that date, once it's known)
@@ -458,6 +473,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         st["state"] = "done"
         st["folders"] = sorted(folders)
         st["message"] = f"Imported {st['imported']:,} files; {st['duplicates']:,} were already on the NAS"
+        if left_out:
+            st["message"] += f"; {left_out:,} of Google's own records (of the photos, the albums and the export) were left out"
         if failed > len(st["errors"]):       # the page counts the ones that are listed, and "50" was all it ever said
             st["message"] += f"; {failed:,} couldn't be imported (the first {len(st['errors'])} are listed)"
         db.set_state(conn, "scan_requested", "1")
