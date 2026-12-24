@@ -152,7 +152,7 @@ def _raw(src, out, size=SIZE):
 
 
 # PDFium can't be used from two threads at once: two pages asked for together took the whole server
-# down. Every call into it, here and in pdf_tools, from opening the file to closing it, holds this.
+# down. Every call into it, here, in pdf_tools and in pdf_password, from opening the file to closing it, holds this.
 pdfium_lock = threading.Lock()
 
 
