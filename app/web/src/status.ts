@@ -14,6 +14,7 @@ export async function viewHistory() {
   if (!here()) return;
   // a bulk rename shows as one row that can be undone at once
   const seen = new Set<string>(), list: (Move & { group?: Move[]; open?: number })[] = [];
+  const cut = rows.length >= MOST ? rows[rows.length - 1].batch : null;       // this one may go on where the list ends
   for (const m of rows) {
     if (!m.batch) { list.push(m); continue; }
     if (seen.has(m.batch)) continue;
@@ -21,19 +22,23 @@ export async function viewHistory() {
     const all = rows.filter(x => x.batch === m.batch);
     list.push({ ...m, group: all, open: all.filter(x => !x.undone_at).length });
   }
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">History</h2><span class="right"><a class="btn sm" href="#/changes">What changed on the NAS</a></span></div>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map(m => m.group ? batchRow(m, m.group, m.open ?? 0) : `
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">History</h2><span class="right"><a class="btn sm" href="#/changes">What changed on the NAS</a></span></div>${list.length ? `<div class="card" style="overflow:auto"><table><tr><th>When</th><th>From</th><th>To</th><th></th></tr>${list.map(m => m.group ? batchRow(m, m.group, m.open ?? 0, m.batch === cut) : `
     <tr><td class="small">${fmtDateTime(m.moved_at)}</td><td class="small">${esc(m.from_path)}</td><td class="small">${esc(m.to_path)}</td>
     <td>${m.undone_at ? '<span class="muted small">undone</span>' : `<button class="sm" data-act="undo" data-id="${m.id}">Undo</button>`}</td></tr>`).join("")}</table></div>` : `<div class="empty">No files moved yet.</div>`}`;
 }
 
-/** Files renamed or moved in one go: by Rename, or by asking ("move all 2024 bills to Taxes"). Renamed ones stayed in their folders. */
-function batchRow(m: Move, all: Move[], open: number) {
+/** How many moves the NAS gives at most when it isn't asked for a number (routes/review.py) */
+const MOST = 300;
+
+/** Files renamed or moved in one go: by Rename, or by asking ("move all 2024 bills to Taxes"). Renamed ones stayed in their
+ *  folders. Undo takes them all back, so with `cut`, when there may be more than the page got, it names no number. */
+function batchRow(m: Move, all: Move[], open: number, cut: boolean) {
   const moved = all.some(x => dirOf(x.from_path) !== dirOf(x.to_path));
   const name = (p: string) => esc(p.split("/").pop()), place = (p: string) => esc(dirOf(p) || "the top folder");
   return `
-    <tr><td class="small">${fmtDateTime(m.moved_at)}</td><td class="small" colspan="2"><b>${moved ? "Moved" : "Renamed"} ${all.length.toLocaleString()} file${all.length === 1 ? "" : "s"}</b>, e.g. ${name(m.from_path)} → ${moved ? place(m.to_path) : name(m.to_path)}
-      <details class="small"><summary class="muted">show all</summary>${all.map(x => `<div>${esc(x.from_path)} → ${moved ? esc(x.to_path) : name(x.to_path)}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
-    <td>${open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${open}"${moved ? ' data-moved="1"' : ""}>Undo${open > 1 ? ` all ${open.toLocaleString()}` : ""}</button>` : '<span class="muted small">undone</span>'}</td></tr>`;
+    <tr><td class="small">${fmtDateTime(m.moved_at)}</td><td class="small" colspan="2"><b>${moved ? "Moved" : "Renamed"} ${all.length.toLocaleString()} file${all.length === 1 ? "" : "s"}${cut ? " or more" : ""}</b>, e.g. ${name(m.from_path)} → ${moved ? place(m.to_path) : name(m.to_path)}
+      <details class="small"><summary class="muted">show ${cut ? all.length.toLocaleString() : "all"}</summary>${all.map(x => `<div>${esc(x.from_path)} → ${moved ? esc(x.to_path) : name(x.to_path)}${x.undone_at ? ' <span class="muted">(undone)</span>' : ""}</div>`).join("")}</details></td>
+    <td>${open ? `<button class="sm" data-act="undoBatch" data-b="${esc(m.batch)}" data-n="${cut ? "" : open}"${moved ? ' data-moved="1"' : ""}>Undo${cut ? " all" : open > 1 ? ` all ${open.toLocaleString()}` : ""}</button>` : '<span class="muted small">undone</span>'}</td></tr>`;
 }
 
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -125,9 +130,9 @@ export const actions = {
   healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 45000); }),
   backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 8000); }),
   undoBatch: el => guard(async () => {
-    const n = Number(el.dataset.n), one = n === 1, moved = !!el.dataset.moved;
+    const n = Number(el.dataset.n), one = n === 1, moved = !!el.dataset.moved;       // no number (0): more than the page knows of
     const back = moved ? (one ? "where it was" : "where they were") : one ? "to its old name" : "to their old names";
-    if (!confirm(`Put the ${one ? "" : `${n.toLocaleString()} `}${moved ? "moved" : "renamed"} file${one ? "" : "s"} back ${back}?`)) return;
+    if (!confirm(`Put ${n ? "the " : "all the "}${n > 1 ? `${n.toLocaleString()} ` : ""}${moved ? "moved" : "renamed"} file${one ? "" : "s"} back ${back}?`)) return;
     const r = await api<{ done: number; skipped: { id: number; reason: string }[] }>(`/api/moves/batch/${encodeURIComponent(el.dataset.b ?? "")}/undo`, { method: "POST" });
     toast(`${r.done.toLocaleString()} back ${moved ? "where they were" : "to their old names"}${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5000); viewHistory();
   }),

@@ -262,3 +262,21 @@ def test_history_doesnt_call_a_move_a_rename():
     ask, done = undo[:undo.index("await api")], undo[undo.index("toast("):]
     assert re.search(r'const back = moved \? [^;]*"where they were"[^;]*"to their old names";', ask) and "back ${back}?" in ask
     assert 'back ${moved ? "where they were" : "to their old names"}' in done
+
+
+def test_history_doesnt_give_a_number_it_cant_know(cl):
+    """The page gets the newest 300 moves. Of 305 files renamed in one go it said "Renamed 300 files" and offered "Undo all 300",
+    and Undo takes all of them back."""
+    from onenas import db
+    with db.connect() as c:
+        for i in range(305):
+            c.execute("INSERT INTO moves (from_path, to_path, batch) VALUES (%s, %s, 'rename-x10')", (f"X10/{i}.txt", f"X10/{i} b.txt"))
+    got = cl.get("/api/moves", params={"days": 90}).json()                 # as the page asks
+    js = _page("status.ts")
+    most = re.search(r"^const (\w+) = (\d+);", js, re.M)
+    assert most and len(got) == int(most[2]) == 300
+    page, row = _between(js, "export async function viewHistory()", "\n}\n"), _between(js, "function batchRow(", "\n}\n")
+    # one that reaches the end of a full list may go on after it, as in the iPhone app
+    assert f"const cut = rows.length >= {most[1]} ? rows[rows.length - 1].batch : null;" in page and "m.batch === cut" in page
+    assert '${cut ? " or more" : ""}' in row and re.search(r'>Undo\$\{[^<]*cut[^<]*</button>', row) and 'data-n="${cut ? "" : open}"' in row
+    assert '"all the "' in _between(js, "  undoBatch:", "await api")
