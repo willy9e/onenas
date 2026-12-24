@@ -4,8 +4,10 @@ import { $, $maybe, api, esc, fmtDate, guard, icon, need, toast } from "./dom";
 import { S, view } from "./state";
 import { pref, scanName } from "./prefs";
 
-/** The scan in progress (one is started when there isn't one) */
-export const scanState = (): ScanState => S.scan ??= { pages: [], cur: -1, color: false, look: pref("scan.color"), name: scanName() };
+/** The scan in progress (one is started when there isn't one). It has a name once somebody typed one. Until then the box
+ *  is filled in from Scan's options as it's drawn: the next scan is started as soon as one is saved, so in an app that
+ *  stays open a {date} filled in here would be the day of the scan before. */
+export const scanState = (): ScanState => S.scan ??= { pages: [], cur: -1, color: false, look: pref("scan.color") };
 
 export async function viewScan() {
   scanState();
@@ -31,7 +33,7 @@ export function scanRender() {
     <div class="row wrap scanbtns"><button class="sm" data-act="scanRot">↻ Turn</button><button class="sm" data-act="scanDel">Remove page</button>
       <span class="right row"><button class="sm" data-act="scanCam">${icon("camera")} Add a page</button></span></div>
     <div class="scanstrip">${sc.pages.map((q, i) => `<button class="${i === sc.cur ? "on" : ""}" data-act="scanGo" data-i="${i}"><img src="/api/capture/page/${q.id}" alt="" style="transform:rotate(${q.rotate || 0}deg)"><span>${i + 1}</span></button>`).join("")}</div>
-    <div class="card scansave"><div class="grid2"><div class="field"><label>Name</label><input id="scanName" value="${esc(sc.name || "")}" placeholder="Scan ${fmtDate(Date.now())}"></div>
+    <div class="card scansave"><div class="grid2"><div class="field"><label>Name</label><input id="scanName" value="${esc(sc.name ?? scanName())}" placeholder="Scan ${fmtDate(Date.now())}"></div>
       <div class="field"><label>Look</label><select id="scanColor">${[["bw", "Clean black and white (best for text)"], ["gray", "Grayscale"], ["color", "Color, as photographed"]].map(([v, l]) => `<option value="${v}" ${sc.look === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
       <div class="row"><span class="muted small">${sc.pages.length} page${sc.pages.length === 1 ? "" : "s"}</span><button class="primary right" data-act="scanSave">Save PDF</button></div></div>`;
   scanDrag();
@@ -72,7 +74,7 @@ async function saveScan(el: HTMLInputElement | HTMLButtonElement | null) {
   const sc = scanState(); if (el) { el.disabled = true; el.textContent = "Saving…"; }
   try {
     const r = await api<{ pages: number; path: string; inbox: boolean }>("/api/capture/save", { method: "POST", body: { pages: sc.pages.map(p => ({ id: p.id, corners: p.corners, rotate: p.rotate || 0 })),
-      name: ($maybe<HTMLInputElement>("#scanName")?.value ?? sc.name ?? "").trim(), look: $maybe<HTMLSelectElement>("#scanColor")?.value ?? sc.look,
+      name: ($maybe<HTMLInputElement>("#scanName")?.value ?? sc.name ?? scanName()).trim(), look: $maybe<HTMLSelectElement>("#scanColor")?.value ?? sc.look,
       folder: pref("scan.folder") || undefined, review: pref("scan.review") } });
     S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000); viewScan();
   } finally { if (el?.isConnected) { el.disabled = false; el.textContent = "Save PDF"; } }
