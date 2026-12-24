@@ -397,10 +397,9 @@ final class OneNASClient: Sendable {
     /// `within` is for what the NAS answers only once it's done, see `act` in OneNASClient+Pages.
     func call<T: Decodable>(_ path: String, method: String, json: some Encodable, within seconds: TimeInterval? = nil) async throws -> T {
         var req = request(path, method: method)
-        if let seconds { req.timeoutInterval = seconds }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try Self.encoder.encode(json)
-        let (data, http) = try await send(req)
+        let (data, http) = if let seconds { try await sendAndWait(req, atMost: seconds) } else { try await send(req) }
         try Self.check(http, data)
         return try Self.decode(data)
     }
@@ -412,19 +411,67 @@ final class OneNASClient: Sendable {
 
     func send(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
         do {
-            let (data, reply): (Data, URLResponse)
-            switch upload {
-            case .data(let d): (data, reply) = try await session.upload(for: req, from: d)
-            case .file(let f): (data, reply) = try await session.upload(for: req, fromFile: f)
-            case nil: (data, reply) = try await session.data(for: req)
-            }
-            guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
-            return (data, http)
+            return try await exchange(req, upload: upload)
         } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }
             throw APIError.unreachable(Self.words(for: e))
         }
     }
+
+    private func exchange(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
+        let (data, reply): (Data, URLResponse)
+        switch upload {
+        case .data(let d): (data, reply) = try await session.upload(for: req, from: d)
+        case .file(let f): (data, reply) = try await session.upload(for: req, fromFile: f)
+        case nil: (data, reply) = try await session.data(for: req)
+        }
+        guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
+        return (data, http)
+    }
+
+    /// `send`, for what the NAS only answers for once all of it is done: a thousand files moved one by
+    /// one, from one drive to another by copying them. The half minute every other request is given
+    /// would give up on work that's going well, and the NAS would go on with it all the same. While
+    /// it's at it, it's asked now and then whether it's still there, which it answers at once: one
+    /// that has been switched off, or left behind, is given up on within the minute.
+    func sendAndWait(_ req: URLRequest, atMost seconds: TimeInterval, asking every: Duration = .seconds(15)) async throws -> (Data, HTTPURLResponse) {
+        var req = req
+        req.timeoutInterval = seconds           // a request's own limit counts for more than the session's
+        let work = req
+        return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse).self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                do {
+                    return try await self.exchange(work)
+                } catch let e as URLError {
+                    switch e.code {
+                    case .cancelled: throw CancellationError()
+                    case .timedOut, .networkConnectionLost: throw Self.leftAtIt
+                    default: throw APIError.unreachable(Self.words(for: e))
+                    }
+                }
+            }
+            group.addTask {
+                var silent = 0
+                while silent < 2 {
+                    try await Task.sleep(for: every)
+                    silent = await self.isThere() ? 0 : silent + 1
+                }
+                throw Self.leftAtIt
+            }
+            guard let first = try await group.next() else { throw CancellationError() }
+            return first
+        }
+    }
+
+    private func isThere() async -> Bool {
+        var req = URLRequest(url: url("/api/health"))
+        req.timeoutInterval = 10
+        return (try? await exchange(req))?.1.statusCode == 200
+    }
+
+    /// The NAS had been asked and wasn't heard again: it may do it all the same.
+    private static let leftAtIt = APIError.unreachable("OneNAS took too long to answer. It may still be working on it, so look again in a while.")
 
     private static func words(for e: URLError) -> String {
         switch e.code {

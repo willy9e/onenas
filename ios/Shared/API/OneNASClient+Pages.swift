@@ -32,9 +32,8 @@ enum J: Encodable, Equatable, Sendable, ExpressibleByStringLiteral, ExpressibleB
 extension OneNASClient {
     /// A change whose reply doesn't matter beyond "it worked".
     ///
-    /// `within` is for work the NAS only answers for once all of it is done: a thousand files moved
-    /// one by one, from one drive to another by copying them. The half minute every other request is
-    /// given would give up on work that's going well, and the NAS would go on with it all the same.
+    /// `within` is for work the NAS only answers for once all of it is done: how long it may take,
+    /// see `sendAndWait`. Everything else is given half a minute.
     func act(_ path: String, method: String = "POST", _ body: J = [:], within seconds: TimeInterval? = nil) async throws {
         _ = try await reply(to: path, method, body, seconds)
     }
@@ -46,10 +45,9 @@ extension OneNASClient {
 
     private func reply(to path: String, _ method: String, _ body: J, _ seconds: TimeInterval?) async throws -> Data {
         var req = request(path, method: method)
-        if let seconds { req.timeoutInterval = seconds }        // a request's own limit counts for more than the session's
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(body)
-        let (data, http) = try await send(req)
+        let (data, http) = if let seconds { try await sendAndWait(req, atMost: seconds) } else { try await send(req) }
         try Self.check(http, data)
         return data
     }

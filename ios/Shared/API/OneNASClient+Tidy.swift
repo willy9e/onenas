@@ -75,12 +75,11 @@ extension OneNASClient {
     /// a minute would give up on work that is going well. With a body it's a change; without, a read.
     private func patiently<T: Decodable>(_ path: String, _ params: [String: String] = [:], body: J? = nil) async throws -> T {
         var req = request(path, params, method: body == nil ? "GET" : "POST")
-        req.timeoutInterval = body == nil ? 120 : 600
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
         }
-        let (data, http) = try await send(req)
+        let (data, http) = try await sendAndWait(req, atMost: body == nil ? 300 : Self.movingFiles)
         try Self.check(http, data)
         return try Self.decode(data)
     }

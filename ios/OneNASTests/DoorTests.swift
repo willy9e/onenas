@@ -132,4 +132,55 @@ final class DoorTests: XCTestCase {
         round.takeBack(third)
         XCTAssertTrue(round.isLast(fourth))
     }
+
+    // ---------------------------------------------------------------- work that takes its time
+
+    /// A NAS that needs a moment for its work and says meanwhile that it's there, until it's gone.
+    private final class Working: URLProtocol, @unchecked Sendable {
+        static let gone = Locked(false)
+        static let knocks = Locked(0)
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            let knock = request.url?.path == "/api/health"
+            if knock { Self.knocks.value += 1 }
+            guard !Self.gone.value else { return }              // never answered
+            DispatchQueue.global().asyncAfter(deadline: .now() + (knock ? 0 : 0.5)) { [self] in
+                guard let url = request.url,
+                      let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil) else { return }
+                client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data("{}".utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+    }
+
+    private func working(gone: Bool, limit: TimeInterval) -> (OneNASClient, URLRequest) {
+        Working.gone.value = gone
+        Working.knocks.value = 0
+        let setup = OneNASClient.configuration()
+        setup.protocolClasses = [Working.self]
+        setup.timeoutIntervalForRequest = limit
+        let client = OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
+        return (client, URLRequest(url: URL(string: "http://nas:8484/api/fs/move")!))
+    }
+
+    func testLongWorkIsWaitedForWhileTheNASIsThere() async throws {
+        let (client, move) = working(gone: false, limit: 30)
+        let (_, reply) = try await client.sendAndWait(move, atMost: 60, asking: .milliseconds(50))
+        XCTAssertEqual(reply.statusCode, 200)
+        XCTAssertGreaterThan(Working.knocks.value, 2)
+    }
+
+    func testLongWorkIsGivenUpOnceTheNASIsGone() async throws {
+        let (client, move) = working(gone: true, limit: 30)
+        let from = Date()
+        let refused = await problem { _ = try await client.sendAndWait(move, atMost: 2, asking: .milliseconds(50)) }
+        guard case .unreachable(let words) = refused else { return XCTFail("\(String(describing: refused))") }
+        XCTAssertTrue(words.contains("may still be working on it"), words)      // it had been asked by then
+        XCTAssertLessThan(Date().timeIntervalSince(from), 5)
+    }
 }

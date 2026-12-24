@@ -63,6 +63,8 @@ extension Session {
     /// Runs a change (rename, trash…). Returns what went wrong, in words, or nil.
     func attempt(_ work: (OneNASClient) async throws -> Void) async -> String? {
         guard let client else { return nil }
+        let hold = Hold()
+        defer { hold.end() }
         do {
             try await findNAS()
             try await work(client)
@@ -76,6 +78,23 @@ extension Session {
             if case APIError.unreachable = error, self.client === client { wentQuiet() }
             return error.localizedDescription
         }
+    }
+}
+
+/// Asks iOS for a little longer when the app is left while an answer, or word of a change, is on its
+/// way: about half a minute, which is often enough to find it there on coming back.
+@MainActor
+final class Hold {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask(withName: "Waiting for OneNAS") { [weak self] in self?.end() }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

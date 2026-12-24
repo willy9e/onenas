@@ -41,10 +41,9 @@ extension OneNASClient {
         if let audio { body["audio"] = .i(audio) }
         if let replaces { body["replaces"] = .s(replaces) }
         var req = request("/api/play/\(id)/start", method: "POST")
-        req.timeoutInterval = 130
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(J.o(body))
-        let (data, http) = try await send(req)
+        let (data, http) = try await sendAndWait(req, atMost: 130)
         try Self.check(http, data)
         return try Self.decode(data)
     }
@@ -53,9 +52,7 @@ extension OneNASClient {
     /// `PlayInfo.subs`' ids. A track kept inside the file is read out of it the first time it's
     /// asked for, which takes a while on a long film, so this waits too.
     func videoSubtitles(_ id: Int, _ key: String) async throws -> String {
-        var req = request("/api/play/\(id)/subs/\(key)")
-        req.timeoutInterval = 300
-        let (data, http) = try await send(req)
+        let (data, http) = try await sendAndWait(request("/api/play/\(id)/subs/\(key)"), atMost: 300)
         try Self.check(http, data)
         return String(decoding: data, as: UTF8.self)
     }

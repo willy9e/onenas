@@ -217,11 +217,7 @@ extension Asking {
 
         private func change(_ exchange: Exchange, in session: Session, _ work: (OneNASClient) async throws -> Void) async -> String? {
             exchange.working = true
-            let hold = Hold()
-            defer {
-                exchange.working = false
-                hold.end()
-            }
+            defer { exchange.working = false }
             return await session.attempt { client in
                 try await reach(client, in: session)
                 do { try await work(client) } catch APIError.unreachable(let why) {
@@ -230,23 +226,6 @@ extension Asking {
                     throw APIError.unreachable("\(why) The files may have been changed all the same.")
                 }
             }
-        }
-    }
-
-    /// Asks iOS for a little longer when the app is left while an answer, or word of a change, is on its
-    /// way: about half a minute, which is often enough to find it there on coming back.
-    @MainActor
-    private final class Hold {
-        private var id = UIBackgroundTaskIdentifier.invalid
-
-        init() {
-            id = UIApplication.shared.beginBackgroundTask(withName: "Ask") { [weak self] in self?.end() }
-        }
-
-        func end() {
-            guard id != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(id)
-            id = .invalid
         }
     }
 
