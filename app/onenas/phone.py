@@ -86,7 +86,7 @@ def add(request: Request, body: dict = Body(...)):
         if (u["role"] != "editor" or u.get("folders")) and not (folder == home or folder.startswith(home + "/")):
             raise HTTPException(403, "Your account can send into your own folder")
     if _is_another(asked.strip("/"), folder):
-        raise HTTPException(400, "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Rename it, or pick another folder.")
+        raise HTTPException(400, "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Pick another, or rename it in your NAS's own file manager first.")
     with db.connect() as c:
         files._guard(c, folder + "/x")
         if c.execute("SELECT count(*) AS n FROM device_keys WHERE who = %s", (_who(),)).fetchone()["n"] >= 20:

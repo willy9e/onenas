@@ -210,7 +210,8 @@ def test_no_key_is_made_for_another_folder_than_the_one_asked_for(cl):
 
 def test_a_folder_whose_name_would_be_tidied_gets_no_key_for_a_twin(cl):
     """The key for a folder really called "Odd " was made for "Odd", which the first file sent then made beside it."""
-    odd = "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Rename it, or pick another folder."
+    odd = ("Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. "
+           "Pick another, or rename it in your NAS's own file manager first.")          # Browse can't rename such a folder
     for name in ("Odd ", "Wide\u3000", "a\\b"):
         os.makedirs(f"{NAS}/V1/{name}")
         for _ in ("without the other one", "with it beside"):
