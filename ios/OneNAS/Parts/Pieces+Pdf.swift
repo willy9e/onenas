@@ -410,7 +410,7 @@ extension PdfTools {
 
         private var palette: some View {
             VStack(alignment: .leading, spacing: 8) {
-                Upkeep.Flow { buttons }.disabled(sight != .here)
+                Flow { buttons }.disabled(sight != .here)
                 Text(hint).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -783,7 +783,7 @@ extension PdfTools {
                             }
                             .tint(Theme.shared.accent)
                             .accessibilityIdentifier("pdfSignRemember")
-                            Upkeep.Flow {
+                            Flow {
                                 if saved != nil {
                                     Button("Use my saved one", action: useSaved)
                                         .buttonStyle(.quiet).accessibilityIdentifier("pdfSignSaved")
@@ -906,7 +906,7 @@ extension PdfTools {
                     HStack(spacing: 8) { chips }.padding(.horizontal, 16).padding(.vertical, 5)
                 }
             } else {
-                ChipFlow(spacing: 8, lineSpacing: 8) { chips }
+                Flow(spacing: 8, lineSpacing: 8) { chips }
             }
         }
 
@@ -1032,18 +1032,12 @@ extension PdfTools {
         @ViewBuilder var content: Content
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
             content
                 // It covers what's behind it, so its words stop growing where those of the bars do
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.card, in: shape)
-                .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-                .frame(maxWidth: 560)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
+                .footStrip()
         }
     }
 

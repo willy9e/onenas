@@ -50,9 +50,9 @@ struct LibraryView: View {
                         .accessibilityIdentifier("shelf-music")
                     }
                     if lib.counts.movies + lib.counts.shows + lib.counts.books + lib.counts.audiobooks == 0, shelves.albums.isEmpty {
-                        ContentUnavailableView("Nothing in the Library yet", systemImage: "books.vertical",
-                                               description: Text("Movies, shows, books, audiobooks and music on your NAS show up here once OneNAS has looked at them."))
-                            .padding(.top, 60)
+                        EmptyNote(icon: "books.vertical", title: "Nothing in the Library yet",
+                                  text: "Movies, shows, books, audiobooks and music on your NAS show up here once OneNAS has looked at them.")
+                            .padding(.top, 32)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -418,10 +418,10 @@ struct LibraryListView: View {
 
     @ViewBuilder private var empty: some View {
         if !text.isEmpty || !genre.isEmpty {
-            ContentUnavailableView("Nothing matches", systemImage: "magnifyingglass", description: Text("Try another name\(genre.isEmpty ? "" : " or another genre")."))
+            EmptyNote(icon: "magnifyingglass", title: "Nothing matches", text: "Try another name\(genre.isEmpty ? "" : " or another genre").")
         } else {
-            ContentUnavailableView("Nothing here yet", systemImage: LibraryView.tabs.first { $0.0 == tab.tab }?.2 ?? "books.vertical",
-                                   description: Text("Files in a folder named \(Self.folder(for: tab.tab)) show up here by themselves."))
+            EmptyNote(icon: LibraryView.tabs.first { $0.0 == tab.tab }?.2 ?? "books.vertical", title: "Nothing here yet",
+                      text: "Files in a folder named \(Self.folder(for: tab.tab)) show up here by themselves.")
         }
     }
 

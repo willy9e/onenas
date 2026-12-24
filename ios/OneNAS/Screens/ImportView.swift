@@ -165,7 +165,7 @@ struct ImportView: View {
         if stopping {
             Insight.Note("Stopping. It finishes the files it's on first.")
         } else {
-            Insight.TextButton("Stop") { stopNow() }
+            TextButton("Stop") { stopNow() }
                 .accessibilityHint("What was imported stays")
                 .accessibilityIdentifier("importStop")
         }
@@ -280,7 +280,7 @@ struct ImportView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 11)
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            Upkeep.Flow(spacing: 18, lineSpacing: 10) {
+            Flow(spacing: 18, lineSpacing: 10) {
                 Button("Import this one") { start([typed]) }
                     .buttonStyle(.quiet)
                     .disabled(typed.isEmpty || sending || started != nil)

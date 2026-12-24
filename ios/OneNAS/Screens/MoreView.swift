@@ -281,14 +281,15 @@ struct ActivityView: View {
             switch pane {
             case .changes:
                 changeChoices
-                part(changes) { changed($0) }
+                LoadedPart(state: changes, retry: load) { changed($0) }
             case .log:
                 logChoices
-                part(activity) { logged($0) }
+                LoadedPart(state: activity, retry: load) { logged($0) }
             }
         }
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await load() }
+        .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Activity")
         .toolbar {
@@ -306,21 +307,10 @@ struct ActivityView: View {
         .task(id: query) { await load() }
     }
 
-    /// One of the two lists: waiting for it, why it couldn't be had, or the list. The way to the
-    /// other list stays above it whichever it is.
-    @ViewBuilder
-    private func part<Value>(_ state: Loaded<Value>, @ViewBuilder content: (Value) -> some View) -> some View {
-        switch state {
-        case .waiting: ProgressView().frame(maxWidth: .infinity).padding(.vertical, 80)
-        case .failed(let why): Upkeep.Failed(words: why, retry: load)
-        case .here(let value): content(value)
-        }
-    }
-
     // ---------------------------------------------------------------- what changed
 
     private var changeChoices: some View {
-        Upkeep.Flow {
+        Flow {
             Upkeep.Choice(name: "Period", value: $days, options: [1, 7, 30, 90].map { ($0, $0 == 1 ? "Today" : "Last \($0) days") })
             Upkeep.Choice(name: "Kind", value: $kind,
                           options: [("", "Everything"), ("added", "Added"), ("changed", "Changed"), ("deleted", "Gone"), ("moved", "Moved")])
@@ -374,7 +364,7 @@ struct ActivityView: View {
                     if d.folders.count > 8 { Upkeep.More(total: d.folders.count, open: $allFolders) }
                 }
             }
-            Upkeep.Heading(text: "Latest")
+            SectionHeading("Latest")
             if d.events.isEmpty {
                 CardEmpty(icon: "checkmark.circle", text: "Nothing of this kind changed in this period\(folder.isEmpty ? "" : " in this folder").").card()
             } else {
@@ -419,13 +409,13 @@ struct ActivityView: View {
         return Upkeep.Notice(icon: "exclamationmark.shield", title: "Off-site copies and clean-ups are on hold.",
                              text: [hold.text, next].compactMap { $0 }.joined(separator: " "), warn: true) {
             if !moving, owner {
-                Upkeep.Flow(spacing: 16) {
+                Flow(spacing: 16) {
                     AskingButton("These changes were mine: carry on",
                                  question: "Let the off-site copy and clean-ups carry on? Files changed or deleted here will change there too.",
                                  yes: "Carry on") { self.hold(false) }
                         .buttonStyle(.primary)
                     if days != 1 {
-                        Insight.TextButton("See what changed", font: .subheadline) { days = 1 }
+                        TextButton("See what changed") { days = 1 }
                     }
                 }
             }
@@ -477,11 +467,11 @@ struct ActivityView: View {
         if failedSignIns > 0 {
             Upkeep.Notice(icon: "exclamationmark.triangle", text: "\(Upkeep.count(failedSignIns, "failed sign-in", "failed sign-ins")) in the last 7 days.", warn: true) {
                 if show != "signin_failed" {
-                    Insight.TextButton("Show them", font: .subheadline) { show = "signin_failed" }
+                    TextButton("Show them") { show = "signin_failed" }
                 }
             }
         }
-        Upkeep.Flow(spacing: 12) {
+        Flow(spacing: 12) {
             Upkeep.Choice(name: "Show", value: $show, options: Self.shows)
             if let total = activity.value?.total {
                 Text("\(Upkeep.count(total, "event", "events")) · kept for a year").font(.footnote).foregroundStyle(Theme.muted)
@@ -496,14 +486,11 @@ struct ActivityView: View {
             CardEmpty(icon: "clock", text: "Nothing yet.").card()
         } else {
             ForEach(Self.byDay(a.rows)) { day in
-                Upkeep.Heading(text: Words.day(day.id) ?? "")
+                SectionHeading(Words.day(day.id) ?? "")
                 Upkeep.Rows(items: day.rows) { row in logRow(row) }
             }
             if a.total > a.rows.count, !noOlder {
-                Button("Show older") { Task { await older() } }
-                    .buttonStyle(.bordered)
-                    .disabled(fetching)
-                    .frame(maxWidth: .infinity)
+                PagingButton(title: "Show older", busy: fetching) { Task { await older() } }
             }
         }
     }

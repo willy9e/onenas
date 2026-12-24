@@ -413,7 +413,7 @@ struct AccountsView: View {
             CardList {
                 SettingsIntro(text: "Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.")
                 if list.isEmpty {
-                    Section { SettingsEmpty(icon: "person.2", title: "Only you", text: "Add an account for someone else, with the folders they may see.") }
+                    Section { EmptyNote(icon: "person.2", title: "Only you", text: "Add an account for someone else, with the folders they may see.") }
                 } else {
                     Section {
                         ForEach(list) { account in
@@ -653,7 +653,7 @@ struct LinksView: View {
             CardList {
                 SettingsIntro(text: "Links that open one file or folder without signing in. Anyone with the link can see what it points to until it ends.")
                 if live.isEmpty {
-                    Section { SettingsEmpty(icon: "link", title: "No links yet", text: "Share a file from its page: Actions, then Share a link.") }
+                    Section { EmptyNote(icon: "link", title: "No links yet", text: "Share a file from its page: Actions, then Share a link.") }
                 } else {
                     Section {
                         ForEach(live) { link in
@@ -827,7 +827,7 @@ struct PhonesView: View {
             CardList {
                 SettingsIntro(text: "Send a photo, video or file to OneNAS from the iPhone's share menu, without opening it. Each phone gets its own key, which can only add files to one folder.")
                 if keys.devices.isEmpty {
-                    Section { SettingsEmpty(icon: "iphone", title: "No phones yet", text: "A phone shows here once it has a key to send with. This app makes its own when it signs in.") }
+                    Section { EmptyNote(icon: "iphone", title: "No phones yet", text: "A phone shows here once it has a key to send with. This app makes its own when it signs in.") }
                 } else {
                     Section {
                         ForEach(keys.devices) { phone in
@@ -902,7 +902,7 @@ struct AddonsView: View {
                 if let e = list.error, !e.isEmpty { Section { SettingsWarning(text: e) } }
                 if let pending = list.pending, !pending.isEmpty { Section { SettingsWarning(text: Self.waiting(pending)) } }
                 if list.addons.isEmpty {
-                    Section { SettingsEmpty(icon: "puzzlepiece.extension", title: "No add-ons listed", text: "Pull down to look again.") }
+                    Section { EmptyNote(icon: "puzzlepiece.extension", title: "No add-ons listed", text: "Pull down to look again.") }
                 }
                 ForEach(list.addons) { addon in
                     Section {

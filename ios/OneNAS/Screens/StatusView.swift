@@ -93,10 +93,7 @@ struct StatusView: View {
     /// How full the NAS is: the page's big number.
     private func storage(_ disk: DiskSpace) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(Words.size(disk.used) ?? "").font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
-                Text("used of \(Words.size(disk.total) ?? "")").font(.footnote).foregroundStyle(Theme.muted)
-            }
+            BigNumber(value: Words.size(disk.used) ?? "", words: "used of \(Words.size(disk.total) ?? "")")
             Meter(share: Double(disk.used) / Double(disk.total)).frame(maxWidth: 520)
         }
         .padding(.bottom, 4)
@@ -288,7 +285,7 @@ struct StatusView: View {
                 Button("Check now") {
                     slow("drives", "Reading the drives. This takes up to a minute.", after: 45) { try await $0.act("/api/drives/check") }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.quiet)
                 .disabled(asking.contains("drives"))
             }
             quiet((Upkeep.dayTime(Upkeep.moment(d.checked), inLine: true).map { "Checked \($0). " } ?? "")
@@ -354,7 +351,7 @@ struct StatusView: View {
                 if let one = said["backup"] {
                     quiet(one.words)
                 } else {
-                    Upkeep.Flow {
+                    Flow {
                         Button("Back up now") {
                             slow("backup", "Backing up. It takes a minute or so.", after: 8) { try await $0.act("/api/backups/run") }
                         }
@@ -364,7 +361,7 @@ struct StatusView: View {
                             }
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.quiet)
                     .disabled(asking.contains("backup"))
                 }
             }
@@ -529,14 +526,14 @@ struct StatusView: View {
                     ForEach(shown) { check in checkRow(check) }
                 }
             }
-            Upkeep.Flow(spacing: 16) {
+            Flow(spacing: 16) {
                 if run.isRound {
                     Button("Stop") { Upkeep.Checkup.shared.stopSoon() }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.quiet)
                         .disabled(run.stopping)
                 } else {
                     Button("Check everything") { Upkeep.Checkup.shared.start(c.checks, in: session) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.quiet)
                         .disabled(run.at != nil)
                         .accessibilityIdentifier("statusCheckEverything")
                 }
@@ -563,7 +560,7 @@ struct StatusView: View {
                                             : [check.name, verdict, check.said, check.fix.isEmpty ? "" : "\(lead) \(check.fix)"]
                                                 .filter { !$0.isEmpty }.joined(separator: ", "))
                     Spacer(minLength: 6)
-                    Insight.TextButton(check.state == nil ? "Check" : "Again", font: .footnote.weight(.medium)) {
+                    TextButton(check.state == nil ? "Check" : "Again", small: true) {
                         Upkeep.Checkup.shared.start([check], in: session)
                     }
                     .disabled(run.at != nil)
@@ -580,7 +577,7 @@ struct StatusView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityHidden(true)
                 if !busy, let to = Self.way(from: check) {
-                    Insight.PageLink(title: check.state == "off" ? "Set it up" : "Open", to: to)
+                    TextLink(check.state == "off" ? "Set it up" : "Open", to: to, small: true)
                         .accessibilityLabel("\(check.state == "off" ? "Set up" : "Open where to fix"): \(check.name)")
                 }
             }
@@ -658,7 +655,7 @@ struct StatusView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: "arrow.down.circle").foregroundStyle(Theme.shared.accent).accessibilityHidden(true)
                             Text("\(u.latest) is out.").font(.subheadline).foregroundStyle(Theme.ink)
-                            Insight.PageLink(title: "What's new, and update", to: .setting("updates"))
+                            TextLink("What's new, and update", to: .setting("updates"), small: true)
                         }
                     } else if !u.latest.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -670,7 +667,7 @@ struct StatusView: View {
                     if !u.error.isEmpty { trouble(u.error) }
                 }
                 Button(asking.contains("updates") ? "Checking…" : "Check for updates") { lookForUpdates() }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.quiet)
                     .disabled(asking.contains("updates"))
             }
         }

@@ -825,7 +825,7 @@ extension Asking {
                         FileLink(id: file.id, path: file.path, title: file.title) { row(file) }
                     }
                     if files.count > few {
-                        TextButton(title: all ? "Show fewer" : "Show all \(files.count.formatted())") { withAnimation(.snappy) { all.toggle() } }
+                        TextButton(all ? "Show fewer" : "Show all \(files.count.formatted())") { withAnimation(.snappy) { all.toggle() } }
                             .padding(.vertical, 8)
                     }
                 }
@@ -881,7 +881,7 @@ extension Asking {
                         .accessibilityIdentifier("askTotal")
                         let years = Asking.byYear(totals)
                         if years.count > 1 {
-                            Upkeep.Flow(spacing: 6, lineSpacing: 6) {
+                            Flow(spacing: 6, lineSpacing: 6) {
                                 ForEach(years, id: \.year) { OutlineChip(text: "\($0.year): \(Words.money($0.sum) ?? "")") }
                             }
                         }
@@ -994,10 +994,10 @@ extension Asking {
                     Text("Stopped.").font(.footnote).foregroundStyle(Theme.muted)
                 }
                 if last, !exchange.waiting, exchange.trouble != nil || exchange.stopped {
-                    Upkeep.Flow(spacing: 18) {
-                        TextButton(title: "Ask again") { talk.askAgain(exchange, in: session) }.accessibilityIdentifier("askAgain")
+                    Flow(spacing: 18) {
+                        TextButton("Ask again") { talk.askAgain(exchange, in: session) }.accessibilityIdentifier("askAgain")
                         if exchange.aiFailed, session.config?.me.owner == true {
-                            TextLink(title: "Open the AI's settings", to: .setting("aiaddon")).accessibilityIdentifier("askAI")
+                            TextLink("Open the AI's settings", to: .setting("aiaddon")).accessibilityIdentifier("askAI")
                         }
                     }
                 }
@@ -1008,37 +1008,6 @@ extension Asking {
 
         private func copy(_ words: String) -> some View {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = words }
-        }
-    }
-
-    /// A quiet choice inside a card: words in the accent, easier to hit than they look.
-    struct TextButton: View {
-        var title: String
-        var action: () -> Void
-
-        var body: some View {
-            Button(action: action) { TextLabel(title: title) }.buttonStyle(.plain).padding(.vertical, -10)
-        }
-    }
-
-    /// The same, for a way to another page.
-    struct TextLink: View {
-        var title: String
-        var to: Route
-
-        var body: some View {
-            NavigationLink(value: to) { TextLabel(title: title) }.buttonStyle(.plain).padding(.vertical, -10)
-        }
-    }
-
-    private struct TextLabel: View {
-        var title: String
-
-        var body: some View {
-            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.shared.accent)
-                .padding(.vertical, 12)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
         }
     }
 
@@ -1091,7 +1060,7 @@ extension Asking {
             .fixedSize(horizontal: false, vertical: true)
             files
             VStack(alignment: .leading, spacing: 8) {
-                Upkeep.Flow(spacing: 18) {
+                Flow(spacing: 18) {
                     Button(exchange.working ? "Working…" : "\(verb) \(plan.count.formatted())") {
                         Task { problem = await talk.apply(exchange, in: session) }
                     }
@@ -1099,7 +1068,7 @@ extension Asking {
                     .disabled(exchange.working)
                     .accessibilityIdentifier("askApply")
                     if !exchange.working {
-                        TextButton(title: "Cancel") { withAnimation(.snappy) { talk.remove(exchange) } }.accessibilityIdentifier("askCancel")
+                        TextButton("Cancel") { withAnimation(.snappy) { talk.remove(exchange) } }.accessibilityIdentifier("askCancel")
                     }
                 }
                 Text(plan.kind == "move" ? "You can undo it here or in History." : "You can undo it here.")
@@ -1122,7 +1091,7 @@ extension Asking {
                 }
                 if plan.items.count > few {
                     let more = rest > 0 ? "Show the first \(plan.items.count.formatted())" : "Show all \(plan.items.count.formatted())"
-                    TextButton(title: all ? "Show fewer" : more) { withAnimation(.snappy) { all.toggle() } }.padding(.top, 10)
+                    TextButton(all ? "Show fewer" : more) { withAnimation(.snappy) { all.toggle() } }.padding(.top, 10)
                 }
             }
         }
@@ -1165,7 +1134,7 @@ extension Asking {
                 .disabled(exchange.working)
                 .accessibilityIdentifier("askLook")
             } else if moves {
-                TextLink(title: "Open History", to: .page(.moves))
+                TextLink("Open History", to: .page(.moves))
             }
         }
 
@@ -1181,7 +1150,7 @@ extension Asking {
             }
             .fixedSize(horizontal: false, vertical: true)
             if exchange.canUndo {
-                TextButton(title: exchange.working ? "Working…" : exchange.putBack == nil ? "Undo" : "Undo the rest") {
+                TextButton(exchange.working ? "Working…" : exchange.putBack == nil ? "Undo" : "Undo the rest") {
                     Task { problem = await talk.undo(exchange, in: session) }
                 }
                 .disabled(exchange.working)

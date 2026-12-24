@@ -47,7 +47,7 @@ struct VersionsView: View {
                 Section {
                     ForEach(all) { version in row(version) }
                     if all.isEmpty {
-                        SettingsEmpty(icon: "clock.arrow.circlepath", title: "No earlier versions",
+                        EmptyNote(icon: "clock.arrow.circlepath", title: "No earlier versions",
                                       text: "A copy is kept each time a document is saved, when that's on in NAS settings, under Backups.")
                     }
                 } header: {

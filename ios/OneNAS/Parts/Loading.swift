@@ -172,6 +172,28 @@ private struct WhenBack: ViewModifier {
     }
 }
 
+/// A list on a page whose other parts (its tabs, a heading, the way to another list) stay where they
+/// are meanwhile: the list, or the spinner or what went wrong in its place. The page itself asks for
+/// `catchesUp`.
+struct LoadedPart<Value, Content: View>: View {
+    var state: Loaded<Value>
+    var retry: () async -> Void
+    @ViewBuilder var content: (Value) -> Content
+
+    var body: some View {
+        if let value = state.value {
+            content(value)
+        } else {
+            LoadedView(state: state, retry: retry) { _ in EmptyView() }.padding(.top, 40)
+        }
+    }
+}
+
+extension View {
+    /// For a page that isn't inside a `LoadedView`: loads it again when it has fallen behind.
+    func catchesUp(_ load: @escaping () async -> Void) -> some View { modifier(CatchUp(isOn: true, load: load)) }
+}
+
 /// Loads what's on the screen again when it has fallen behind. The screens out of sight load anyway
 /// when they're come back to.
 private struct CatchUp: ViewModifier {
@@ -199,7 +221,6 @@ struct BehindBar: View {
 
     var body: some View {
         if session.away, session.isBehind, session.saying == 0 {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
             HStack(spacing: 10) {
                 Image(systemName: "wifi.exclamationmark").foregroundStyle(Theme.warn).accessibilityHidden(true)
                 Text(Self.words)
@@ -208,11 +229,7 @@ struct BehindBar: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
-            .background(Theme.card, in: shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12).padding(.bottom, 6)
+            .footStrip()
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("behind")
             .aloud(Self.words)

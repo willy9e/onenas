@@ -58,21 +58,16 @@ struct AddonPagesView: View {
 
     @ViewBuilder private func empty(othersHave: Bool) -> some View {
         if isOwner {
-            VStack(spacing: 0) {
-                SettingsEmpty(icon: "puzzlepiece.extension", title: "No add-ons yet",
-                              text: "OneNAS keeps to what everyone needs: files, photos, music, search and backups. Add-ons add pages for particular jobs, like rentals or taxes. They're in Settings, under NAS settings, Add-ons.")
+            EmptyNote(icon: "puzzlepiece.extension", title: "No add-ons yet",
+                      text: "OneNAS keeps to what everyone needs: files, photos, music, search and backups. Add-ons add pages for particular jobs, like rentals or taxes. They're in Settings, under NAS settings, Add-ons.") {
                 PageLink { AddonsView() } label: { Text("Choose add-ons") }
                     .buttonStyle(.primary)
                     .accessibilityIdentifier("addonPagesChoose")
             }
-            .frame(maxWidth: 420)
-            .frame(maxWidth: .infinity)
         } else {
-            SettingsEmpty(icon: "puzzlepiece.extension", title: othersHave ? "Nothing here for your account" : "No add-ons",
+            EmptyNote(icon: "puzzlepiece.extension", title: othersHave ? "Nothing here for your account" : "No add-ons",
                           text: othersHave ? "This NAS has add-ons, and their pages are the owner's."
                               : "Add-ons add pages for particular jobs, like rentals or taxes. The owner of this NAS adds them.")
-                .frame(maxWidth: 420)
-                .frame(maxWidth: .infinity)
         }
     }
 

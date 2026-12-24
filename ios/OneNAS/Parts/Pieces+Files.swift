@@ -196,21 +196,6 @@ extension FilesExtra {
     }
 }
 
-// MARK: - Strips at the foot of a page
-
-private extension View {
-    /// The strip the playing song and the files being sent have above the tab bar: a card with a
-    /// hairline edge, no wider than reads well.
-    func footStrip() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return background(Theme.card, in: shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12).padding(.bottom, 6)
-    }
-}
-
 // MARK: - Changes the NAS is still at
 
 extension FilesExtra {
@@ -286,26 +271,6 @@ extension FilesExtra {
 // MARK: - Selecting many
 
 extension FilesExtra {
-    /// The mark on a file while files are being selected: a ring, filled with a tick once the
-    /// file is picked.
-    struct BulkMark: View {
-        var on: Bool
-        /// It lies on a picture (a grid's tile), and gets a backing so it shows on any picture.
-        var overPicture = false
-
-        var body: some View {
-            let ring = overPicture ? Theme.ink.opacity(0.55) : Theme.muted.opacity(0.7)
-            Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 22))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(on ? Theme.shared.accentInk : ring, on ? Theme.shared.accent : ring)
-                .background {
-                    if overPicture { Circle().fill(Theme.card.opacity(0.85)).padding(1) }
-                }
-                .accessibilityHidden(true)
-        }
-    }
-
     /// The bar that stands above the tab bar while files are being selected, holding what can be
     /// done with them: the web app's bulk bar, as a strip like the playing song's. What goes on it
     /// is a `BulkButton`, or a menu whose label is a `BulkLabel`; they share the bar's width.
@@ -581,7 +546,7 @@ extension FilesExtra {
         }
 
         var body: some View {
-            Upkeep.Flow(spacing: 6, lineSpacing: 0) {
+            Flow(spacing: 6, lineSpacing: 0) {
                 ForEach(Self.above(path)) { step in
                     HStack(spacing: 6) {
                         Button { open(step.path) } label: {
@@ -630,7 +595,7 @@ extension FilesExtra {
                         }
                         if shared.users.isEmpty {
                             Section {
-                                SettingsEmpty(icon: "person.2", title: "No other accounts yet",
+                                EmptyNote(icon: "person.2", title: "No other accounts yet",
                                               text: "There are no other accounts on this NAS yet. The owner adds them in NAS settings, under People & sharing.")
                             }
                         } else {
@@ -640,7 +605,7 @@ extension FilesExtra {
                                         row(account, detail: "Sees this folder already") { Image(systemName: "checkmark").foregroundStyle(Theme.muted).accessibilityHidden(true) }
                                             .accessibilityElement(children: .combine)
                                     } else {
-                                        Button { pick(account.id) } label: { row(account) { BulkMark(on: chosen.contains(account.id)) } }
+                                        Button { pick(account.id) } label: { row(account) { PickMark(picked: chosen.contains(account.id) ? .yes : .no) } }
                                             .accessibilityAddTraits(chosen.contains(account.id) ? .isSelected : [])
                                     }
                                 }

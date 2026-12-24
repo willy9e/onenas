@@ -28,7 +28,7 @@ struct RulesView: View {
                 Text("Rules run before the AI and win over it. Moves still wait in Review.")
                     .font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                 if list.isEmpty {
-                    Filing.Empty(icon: "list.bullet.rectangle", title: "No rules yet",
+                    EmptyNote(icon: "list.bullet.rectangle", title: "No rules yet",
                                  text: "Example: if the text contains “electric company”, file into Bills/Utilities and tag #utility.") {
                         if owner {
                             Button("New rule") { editing = .blank }

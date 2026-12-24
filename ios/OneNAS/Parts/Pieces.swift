@@ -287,10 +287,11 @@ extension TitledCard where Link == Route {
     }
 }
 
-/// Chips side by side that go on to the next line when the room runs out: the web's `flex-wrap`.
+/// Chips or buttons side by side that go on to the next line when the room runs out: the web's
+/// `flex-wrap`. Each line is centered on its tallest piece, and all of it is only as wide as what's in it.
 struct Flow: Layout {
-    var spacing: CGFloat = 6
-    var lineSpacing: CGFloat = 5
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let lines = lines(of: subviews, in: proposal.width ?? .infinity)
@@ -478,5 +479,251 @@ extension Binding {
     func isAbout<Thing: Identifiable & Sendable>(_ one: Thing) -> Binding<Bool> where Value == Thing?, Thing.ID: Sendable {
         let id = one.id
         return Binding<Bool>(get: { wrappedValue?.id == id }, set: { if !$0 { wrappedValue = nil } })
+    }
+}
+
+// MARK: - What the pages have in common
+
+/// What a page or a list says when it has nothing to show: an icon, a few words, a line under them,
+/// and what can be done about it. In a list it stands on the page and not on a card.
+struct EmptyNote<Actions: View>: View {
+    var icon: String
+    var title: String
+    var text: String?
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 10) {
+                IconTile(icon: icon, size: 52)
+                Text(title).font(.headline).foregroundStyle(Theme.ink)
+                if let text { Text(text).font(.subheadline).foregroundStyle(Theme.muted) }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            actions
+        }
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+}
+
+extension EmptyNote where Actions == EmptyView {
+    init(icon: String, title: String, text: String? = nil) {
+        self.init(icon: icon, title: title, text: text) { EmptyView() }
+    }
+}
+
+/// The number a page is about, large, and what it counts under it.
+struct BigNumber: View {
+    var value: String
+    var words: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(value).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
+            Text(words).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The name of what's under it, above a card: quiet, as the web app's section names are.
+struct SectionHeading: View {
+    var text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.muted)
+            .padding(.horizontal, 4)
+            .padding(.top, 6)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A name, and what it comes to at the other end of the line. With the largest type the amount goes
+/// under the name: beside it there would be no room left to read what it's the amount of.
+struct NameAndAmount<Name: View, Amount: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var spacing: CGFloat = 8
+    @ViewBuilder var name: Name
+    @ViewBuilder var amount: Amount
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: spacing))
+        layout {
+            name.frame(maxWidth: .infinity, alignment: .leading)
+            amount.layoutPriority(1)
+        }
+    }
+}
+
+/// The button at the foot of a list that goes on: "Show more", with a wheel beside it while the rest
+/// is fetched.
+struct PagingButton: View {
+    var title = "Show more"
+    var busy: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.quiet)
+            .disabled(busy)
+            // Beside the button, which stays where it is
+            .overlay(alignment: .trailing) {
+                if busy { ProgressView().controlSize(.small).offset(x: 32) }
+            }
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// Something to do that isn't the point of the page: its words in the accent, no box round them. A
+/// line of small type is too little to hit, so a finger may land above or below it. `small` is for
+/// the foot of a card and beside footnotes.
+struct TextButton: View {
+    var title: String
+    var small: Bool
+    var action: () -> Void
+
+    init(_ title: String, small: Bool = false, action: @escaping () -> Void) {
+        (self.title, self.small, self.action) = (title, small, action)
+    }
+
+    var body: some View {
+        Button(action: action) { TextLabel(title: title, small: small) }
+            .buttonStyle(.borderless)
+            .tint(Theme.shared.accent)
+            .padding(.vertical, -12)
+    }
+}
+
+/// The same, for a way to another page.
+struct TextLink: View {
+    var title: String
+    var to: Route
+    var small: Bool
+
+    init(_ title: String, to: Route, small: Bool = false) { (self.title, self.to, self.small) = (title, to, small) }
+
+    var body: some View {
+        NavigationLink(value: to) { TextLabel(title: title, small: small).foregroundStyle(Theme.shared.accent) }
+            .buttonStyle(.borderless)
+            .padding(.vertical, -12)
+    }
+}
+
+private struct TextLabel: View {
+    var title: String
+    var small: Bool
+
+    var body: some View {
+        Text(title)
+            .font((small ? Font.footnote : .subheadline).weight(.medium))
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+    }
+}
+
+/// A chip with a dashed edge: something said beside the chips that count or can be tapped.
+struct DashedChip: View {
+    var text: String
+    var icon: String?
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let icon { Image(systemName: icon).imageScale(.small) }
+            Text(text)
+        }
+        .font(.caption.weight(.medium))
+        .lineLimit(1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .foregroundStyle(Theme.muted)
+        .overlay(Capsule().strokeBorder(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+    }
+}
+
+/// The mark on something that can be picked: a circle, filled in the accent once it is.
+struct PickMark: View {
+    enum Picked: Sendable {
+        case no, yes
+        /// Some of what it stands for is picked, and some isn't.
+        case some
+    }
+    var picked: Picked
+    /// One of several, where picking another lets go of this one: the web's round buttons.
+    var oneOnly = false
+    /// It lies on a picture (a grid's tile), and gets a backing so it shows on any picture.
+    var overPicture = false
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.title3)
+            .foregroundStyle(picked != .no ? Theme.shared.accent : overPicture ? Theme.ink.opacity(0.55) : Theme.muted)
+            .background {
+                if overPicture { Circle().fill(Theme.card.opacity(0.85)).padding(1) }
+            }
+            .frame(minWidth: 24)
+            .accessibilityHidden(true)
+    }
+
+    private var icon: String {
+        switch picked {
+        case .no: "circle"
+        case .some: "minus.circle.fill"
+        case .yes: oneOnly ? "largecircle.fill.circle" : "checkmark.circle.fill"
+        }
+    }
+}
+
+extension View {
+    /// The strip the playing song and the files being sent have above the tab bar: a card with a
+    /// hairline edge, no wider than reads well.
+    func footStrip() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return background(Theme.card, in: shape)
+            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12).padding(.bottom, 6)
+    }
+
+    /// The well something is typed in: the app's field color, with the accent around the one being
+    /// typed in. The well is taller than its words; with `tap`, a tap anywhere in it starts the typing.
+    func typingWell(on: Bool, height: CGFloat = 44, tap: (() -> Void)? = nil) -> some View {
+        modifier(TypingWell(on: on, height: height, tap: tap))
+    }
+}
+
+private struct TypingWell: ViewModifier {
+    var on: Bool
+    var height: CGFloat
+    var tap: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        content
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
+            .background {
+                // The tap is for a finger. VoiceOver has the field itself to go to.
+                if let tap {
+                    shape.fill(Theme.field).onTapGesture(perform: tap).accessibilityHidden(true)
+                } else {
+                    shape.fill(Theme.field)
+                }
+            }
+            .overlay { shape.strokeBorder(on ? Theme.shared.accent : Theme.line, lineWidth: on ? 1.5 : 1).allowsHitTesting(false) }
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.12), value: on)
     }
 }

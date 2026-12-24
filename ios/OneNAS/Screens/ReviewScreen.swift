@@ -48,7 +48,7 @@ struct ReviewScreen: View {
                     if group == nil, let groups = review.groups, !groups.groups.isEmpty { groupsCard(groups, review) }
                     if !review.rows.isEmpty {
                         let most = group == nil ? total : waiting(in: group ?? "", review)
-                        Upkeep.Heading(text: most > review.rows.count ? "Most confident first (top \(review.rows.count.formatted()))" : "Most confident first")
+                        SectionHeading(most > review.rows.count ? "Most confident first (top \(review.rows.count.formatted()))" : "Most confident first")
                         // One card to a suggestion, side by side where there's room: each is its own decision.
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
                             ForEach(review.rows) { row in
@@ -94,21 +94,16 @@ struct ReviewScreen: View {
     // ---------------------------------------------------------------- the headings
 
     private var nothing: some View {
-        ContentUnavailableView("Nothing to review", systemImage: "checkmark.circle",
-                               description: Text(group == nil ? "When OneNAS isn't sure where a file belongs, it asks here."
-                                                              : "Nothing is waiting to go to this folder now."))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 60)
+        EmptyNote(icon: "checkmark.circle", title: "Nothing to review",
+                  text: group == nil ? "When OneNAS isn't sure where a file belongs, it asks here."
+                                     : "Nothing is waiting to go to this folder now.")
+            .padding(.vertical, 32)
     }
 
     /// Everything that's waiting: the number, the web app's promise, and one button for all of it.
     private func header(_ total: Int, _ review: Review) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(total.formatted()).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
-                Text(total == 1 ? "filing suggestion waiting" : "filing suggestions waiting")
-                    .font(.footnote).foregroundStyle(Theme.muted)
-            }
+            BigNumber(value: total.formatted(), words: total == 1 ? "filing suggestion waiting" : "filing suggestions waiting")
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("reviewTotal")
@@ -116,7 +111,7 @@ struct ReviewScreen: View {
                 .font(.footnote).foregroundStyle(Theme.muted)
             if session.canEdit, total > 1 {
                 button("Approve all \(total.formatted())", asks: .everything(total), about: review)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.quiet)
                     .disabled(underway.isBusy)
                     .accessibilityIdentifier("reviewApproveAll")
             }
@@ -145,7 +140,7 @@ struct ReviewScreen: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             if session.canEdit {
-                Upkeep.Flow(spacing: 8, lineSpacing: 0) {
+                Flow(spacing: 8, lineSpacing: 0) {
                     button("Approve \(n.formatted())", asks: .folder(key, n: n, approve: true), about: review)
                         .buttonStyle(.primary)
                     button("Reject", asks: .folder(key, n: n, approve: false), about: review)
@@ -214,18 +209,17 @@ struct ReviewScreen: View {
             }
             .buttonStyle(.plain)
             if session.canEdit {
-                Upkeep.Flow(spacing: 6, lineSpacing: 0) {
+                Flow(spacing: 6, lineSpacing: 0) {
                     button("Approve \(one.n.formatted())", asks: .folder(key, n: one.n, approve: true), about: review)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.quiet)
                     button("Reject", asks: .folder(key, n: one.n, approve: false), about: review)
                         .buttonStyle(.doorLink)
                         .opacity(underway.isBusy ? 0.45 : 1)
                 }
                 .font(.subheadline)
-                .controlSize(.small)
                 .disabled(underway.isBusy)
                 // The finger's room around Reject is taken from the spacing around the row
-                .padding(.vertical, -7)
+                .padding(.vertical, -2)
             }
         }
     }
@@ -368,7 +362,7 @@ private struct SuggestionCard: View {
             if canEdit {
                 // The plain words keep a finger's room around them, the last one's in the card's edge:
                 // so all three fit on one line of a small iPhone. Approve dims by itself.
-                Upkeep.Flow(spacing: 4, lineSpacing: 0) {
+                Flow(spacing: 4, lineSpacing: 0) {
                     Button("Approve", action: approve).buttonStyle(.primary)
                     Group {
                         Button("Somewhere else", action: elsewhere)
@@ -481,10 +475,7 @@ private struct ReviewHistoryView: View {
                         DecisionRow(row: row, canEdit: session.canEdit, busy: underway.holds(row.id, asOf: shown.asOf)) { undo(row) }
                     }
                     if shown.more {
-                        Button("Show more") { Task { await older() } }
-                            .buttonStyle(.bordered)
-                            .disabled(fetching)
-                            .frame(maxWidth: .infinity)
+                        PagingButton(busy: fetching) { Task { await older() } }
                     }
                 }
             }
@@ -556,7 +547,7 @@ private struct DecisionRow: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text(Upkeep.name(path)).foregroundStyle(Theme.ink).lineLimit(2)
-                Upkeep.Flow(spacing: 6, lineSpacing: 4) {
+                Flow(spacing: 6, lineSpacing: 4) {
                     ToneChip(text: Self.word(row.status), tone: row.status == "failed" ? .over : .quiet)
                     if let when = Upkeep.dayTime(row.decidedAt) {
                         Text(when).font(.footnote).foregroundStyle(Theme.muted)

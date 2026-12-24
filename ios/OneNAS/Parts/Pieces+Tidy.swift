@@ -17,10 +17,7 @@ extension Tidy {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(value).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
-                    Text(words).font(.footnote).foregroundStyle(Theme.muted)
-                }
+                BigNumber(value: value, words: words)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
                 Text(note).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
@@ -33,33 +30,6 @@ extension Tidy {
         }
     }
 
-    /// The mark in front of something that can be picked: a circle, filled in the accent once it is.
-    struct Tick: View {
-        enum Picked: Sendable {
-            case no, yes
-            /// Some of what it stands for is picked, and some isn't.
-            case some
-        }
-        var picked: Picked
-        /// One of several, where picking another lets go of this one: the web's round buttons.
-        var oneOnly = false
-
-        var body: some View {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(picked == .no ? Theme.muted : Theme.shared.accent)
-                .frame(minWidth: 24)
-                .accessibilityHidden(true)
-        }
-
-        private var icon: String {
-            switch picked {
-            case .no: "circle"
-            case .some: "minus.circle.fill"
-            case .yes: oneOnly ? "largecircle.fill.circle" : "checkmark.circle.fill"
-            }
-        }
-    }
 
     /// The way to a file's own page from a row whose tap does something else.
     struct Look: View {
@@ -89,17 +59,12 @@ extension Tidy {
         var ask: () -> Void
 
         var body: some View {
-            ContentUnavailableView {
-                Label(title, systemImage: icon)
-            } description: {
-                Text(text)
-            } actions: {
+            EmptyNote(icon: icon, title: title, text: text) {
                 Button(button, action: ask)
                     .buttonStyle(.quiet)
                     .accessibilityIdentifier("tidyFurther")
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 60)
+            .padding(.vertical, 32)
             .whenBack(ask)
         }
     }

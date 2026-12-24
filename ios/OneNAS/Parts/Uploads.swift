@@ -189,8 +189,6 @@ struct UploadBar: View {
     var body: some View {
         let uploads = Uploads.shared
         if let words = uploads.summary {
-            // The same strip as the playing song's, which it sits above
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
             HStack(spacing: 10) {
                 if uploads.busy {
                     ProgressView(value: Double(uploads.done), total: Double(max(uploads.total, 1)))
@@ -207,11 +205,7 @@ struct UploadBar: View {
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, uploads.busy ? 12 : 3)
-            .background(Theme.card, in: shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12).padding(.bottom, 6)
+            .footStrip()
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("uploads")
         }

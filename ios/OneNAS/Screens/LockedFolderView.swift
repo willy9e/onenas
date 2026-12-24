@@ -115,13 +115,7 @@ struct LockedFolderView: View {
             if !listing.files.isEmpty {
                 Upkeep.Rows(items: listing.files, inset: 70) { file in row(file) }
             } else if listing.folders.isEmpty {
-                VStack(spacing: 10) {
-                    IconTile(icon: "folder", size: 52)
-                    Text("Nothing here.").font(.headline).foregroundStyle(Theme.ink)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
-                .accessibilityElement(children: .combine)
+                EmptyNote(icon: "folder", title: "Nothing here")
             }
         }
         .refreshable { await load() }

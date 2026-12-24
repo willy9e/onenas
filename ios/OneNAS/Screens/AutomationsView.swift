@@ -59,7 +59,7 @@ struct AutomationsView: View {
 
     /// With none made yet: the web app's three ideas, each of which opens the form filled in.
     private var ideas: some View {
-        Filing.Empty(icon: "wand.and.stars", title: "None yet", text: "Some ideas:") {
+        EmptyNote(icon: "wand.and.stars", title: "None yet", text: "Some ideas:") {
             VStack(spacing: 10) {
                 ForEach(Filing.Automation.ideas, id: \.name) { idea in
                     Button { editing = idea } label: {

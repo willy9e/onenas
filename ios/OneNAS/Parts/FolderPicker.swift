@@ -41,8 +41,7 @@ private struct FolderLevel: View {
     private var name: String { (path as NSString).lastPathComponent }
 
     var body: some View {
-        states
-            .background(Theme.bg.ignoresSafeArea())
+        LoadedView(state: folders, retry: load, onItsOwn: true) { list($0) }
             .navigationTitle(path.isEmpty ? title : name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -66,46 +65,28 @@ private struct FolderLevel: View {
                         await load()
                     }
                 }
+                .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            .alert("That didn't work", isPresented: .constant(problem != nil)) {
-                Button("OK") { problem = nil }
-            } message: {
-                Text(problem ?? "")
-            }
+            .problem($problem)
             .task { await load() }
     }
 
-    /// Waiting, the folders, or why not. Its own, and not LoadedView's: the ways out that offers
-    /// lead to pages this sheet can't open.
-    @ViewBuilder private var states: some View {
-        switch folders {
-        case .waiting:
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed(let words):
-            ContentUnavailableView {
-                Label("Couldn't load this", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(words)
-            } actions: {
-                Button("Try again") { Task { await load() } }
-            }
-        case .here(let all):
-            let open = all.filter { !hidden.contains(child($0.name)) && $0.locked != true }
-            CardList {
-                if open.isEmpty {
-                    Section {
-                        SettingsEmpty(icon: "folder", title: "No folders in here",
-                                      text: path.isEmpty ? "Folders you make in Files show up here."
-                                          : "Tap \(action) to use \(name)\(session.canEdit ? ", or make a new folder inside it" : "").")
+    private func list(_ all: [BrowseFolder]) -> some View {
+        let open = all.filter { !hidden.contains(child($0.name)) && $0.locked != true }
+        return CardList {
+            if open.isEmpty {
+                Section {
+                    EmptyNote(icon: "folder", title: "No folders in here",
+                              text: path.isEmpty ? "Folders you make in Files show up here."
+                                  : "Tap \(action) to use \(name)\(session.canEdit ? ", or make a new folder inside it" : "").")
+                }
+            } else {
+                Section {
+                    ForEach(open, id: \.name) { folder in
+                        NavigationLink(value: child(folder.name)) { row(folder) }
                     }
-                } else {
-                    Section {
-                        ForEach(open, id: \.name) { folder in
-                            NavigationLink(value: child(folder.name)) { row(folder) }
-                        }
-                    } footer: {
-                        Text(path.isEmpty ? "Open the folder you want, then tap \(action)." : "Tap \(action) to use \(name), or open a folder inside it.")
-                    }
+                } footer: {
+                    Text(path.isEmpty ? "Open the folder you want, then tap \(action)." : "Tap \(action) to use \(name), or open a folder inside it.")
                 }
             }
         }

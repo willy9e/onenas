@@ -111,20 +111,11 @@ struct SearchView: View {
         }
     }
 
-    private func heading(_ words: String) -> some View {
-        Text(words)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(Theme.muted)
-            .padding(.horizontal, 4)
-            .padding(.top, 6)
-            .accessibilityAddTraits(.isHeader)
-    }
-
     // ---------------------------------------------------------------- before a search
 
     @ViewBuilder
     private var landing: some View {
-        SearchEmpty(icon: "magnifyingglass", title: "Search your NAS",
+        EmptyNote(icon: "magnifyingglass", title: "Search your NAS",
                     text: "Words in a document, a name, a sender, or what a file is about.")
             // With nothing to come under it (no search made yet, by an account that isn't given
             // the counts), it sits further down the page, where the eye lands
@@ -136,7 +127,7 @@ struct SearchView: View {
     /// The web's "Recent" line: the last searches as chips, and a way to forget them.
     private var recentCard: some View {
         TitledCard(title: "Recent searches") {
-            ChipFlow(spacing: 8, lineSpacing: 8) {
+            Flow(spacing: 8, lineSpacing: 8) {
                 ForEach(recent, id: \.self) { words in
                     Button { search(for: words) } label: { SearchChip(text: words) }
                         .buttonStyle(.plain)
@@ -235,7 +226,7 @@ struct SearchView: View {
         let typed = text.trimmingCharacters(in: .whitespaces)
         let elsewhere = leads(in: offered)
         if !offered.files.isEmpty {
-            heading("Files")
+            SectionHeading("Files")
             SearchCard {
                 ForEach(offered.files) { item in
                     NavigationLink(value: Route.item(item)) {
@@ -247,7 +238,7 @@ struct SearchView: View {
             }
         }
         if !elsewhere.isEmpty {
-            heading("Folders and more")
+            SectionHeading("Folders and more")
             SearchCard {
                 ForEach(elsewhere) { lead in
                     NavigationLink(value: lead.route) { line(lead.icon, lead.words, note: lead.note) }
@@ -257,7 +248,7 @@ struct SearchView: View {
             }
         }
         if offered.files.isEmpty && elsewhere.isEmpty {
-            SearchEmpty(icon: "magnifyingglass", title: "Nothing matches yet",
+            EmptyNote(icon: "magnifyingglass", title: "Nothing matches yet",
                         text: "Press Search on the keyboard to search everything.")
         }
         SearchCard {
@@ -309,7 +300,7 @@ struct SearchView: View {
             SoftNote(icon: "info.circle") { Text(note) }
         }
         if found.results.isEmpty {
-            SearchEmpty(icon: "magnifyingglass", title: "No matches", text: "Try fewer filters or different words.")
+            EmptyNote(icon: "magnifyingglass", title: "No matches", text: "Try fewer filters or different words.")
         } else {
             files(found, query)
         }

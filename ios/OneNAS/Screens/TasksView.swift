@@ -142,14 +142,14 @@ struct TasksView: View {
                     .accessibilityIdentifier("carryOn")
                 }
             } else {
-                Upkeep.Flow {
+                Flow {
                     Button("Pause for an hour") {
                         control(["pause": 60]) { $0.paused = true; $0.pausedUntil = Date.now.timeIntervalSince1970 + 3600 }
                     }
                     Button("Until morning") { control(["pause": "morning"]) { $0.paused = true; $0.pausedUntil = nil } }
                     Button("Until I say") { control(["pause": "on"]) { $0.paused = true; $0.pausedUntil = nil } }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.quiet)
             }
             Upkeep.Lines(leading: true) {
                 rule("Runs") {
@@ -172,7 +172,7 @@ struct TasksView: View {
                     if let words = note("scan") {
                         Text(words).font(.subheadline).foregroundStyle(Theme.muted)
                     } else {
-                        Insight.TextButton("Look for new files now", font: .subheadline) { start("scan") { try await $0.scanNow() } }
+                        TextButton("Look for new files now") { start("scan") { try await $0.scanNow() } }
                     }
                 }
             }
@@ -346,7 +346,7 @@ private struct TaskLine: View {
             .accessibilityLabel("When \(task.name) runs")
             .accessibilityValue(Self.modeWord(mode))
         } else if let start, asked == nil, task.state != "running" {
-            Insight.TextButton(start.name, font: .footnote.weight(.medium), action: start.action)
+            TextButton(start.name, small: true, action: start.action)
         }
     }
 

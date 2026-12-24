@@ -1022,7 +1022,7 @@ extension WebPages {
                     .accessibilityLabel(one ? "Don't keep it" : "Don't keep them")
                     .accessibilityIdentifier("webPageDropFiles")
                 }
-                Upkeep.Flow(spacing: 10) {
+                Flow(spacing: 10) {
                     Button("Save to Files", action: save).buttonStyle(.primary).accessibilityIdentifier("webPageSaveFiles")
                     if one { Button("Look at it", action: look).buttonStyle(.quiet) }
                 }

@@ -157,59 +157,6 @@ enum RecentSearches {
 
 // MARK: - Chips
 
-/// Chips one after another, on as many lines as they need: the web's `.chips`.
-struct ChipFlow: Layout {
-    var spacing: CGFloat = 6
-    var lineSpacing: CGFloat = 6
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let lines = arrange(subviews, in: proposal.width ?? .infinity)
-        return CGSize(width: lines.width, height: lines.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        // Wrapped at the width that was offered, as it was measured. Wrapping at the width it then
-        // reported (its widest line) can differ by a rounding hair, and move that line's last chip
-        // down onto a line nobody left room for.
-        for (view, frame) in zip(subviews, arrange(subviews, in: proposal.width ?? .infinity).frames) {
-            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
-                       proposal: ProposedViewSize(width: frame.width, height: frame.height))
-        }
-    }
-
-    private func arrange(_ subviews: Subviews, in width: CGFloat) -> (frames: [CGRect], width: CGFloat, height: CGFloat) {
-        var frames: [CGRect] = [], line: [Int] = [], talls: [CGFloat] = [0]
-        var x: CGFloat = 0, widest: CGFloat = 0
-        for view in subviews {
-            var size = view.sizeThatFits(.unspecified)
-            // One longer than a whole line is held to the line: its words are cut short, not pushed off the card
-            if size.width > width {
-                size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
-                size.width = min(size.width, width)
-            }
-            if x > 0, x + size.width > width {
-                x = 0
-                talls.append(0)
-            }
-            frames.append(CGRect(x: x, y: 0, width: size.width, height: size.height))
-            line.append(talls.count - 1)
-            talls[talls.count - 1] = max(talls[talls.count - 1], size.height)
-            x += size.width + spacing
-            widest = max(widest, x - spacing)
-        }
-        // Each line is as tall as its tallest chip, with the others centered on it
-        var tops: [CGFloat] = [], top: CGFloat = 0
-        for tall in talls {
-            tops.append(top)
-            top += tall + lineSpacing
-        }
-        for i in frames.indices {
-            frames[i].origin.y = tops[line[i]] + (talls[line[i]] - frames[i].height) / 2
-        }
-        return (frames, widest, frames.isEmpty ? 0 : top - lineSpacing)
-    }
-}
-
 /// Something to tap, as a chip: a filter with how many files it would leave, a search made
 /// before. One that's in force is filled with the accent, as the web app marks its filters.
 struct SearchChip: View {
@@ -326,13 +273,14 @@ struct ResultRow: View {
     /// The web's chips, in its order: the kind of document, an amount, a date coming up, the
     /// category, up to six tags, and a mark on a file whose details were set by hand.
     private var chips: some View {
-        ChipFlow {
+        Flow(spacing: 6, lineSpacing: 6) {
             if let type = item.docType, !type.isEmpty { OutlineChip(text: type) }
             if let amount = Words.money(item.amount) { OutlineChip(text: amount) }
             if let expires = item.expires { DueChip(expires: expires, daysLeft: Words.daysUntil(expires)) }
             if let category = item.category, !category.isEmpty { CategoryChip(text: category) }
             ForEach(Array((item.tags ?? []).prefix(6)), id: \.self) { Chip(text: $0) }
-            if item.locked == true { EditedChip() }
+            // Its details were set by hand, so OneNAS leaves them as they are
+            if item.locked == true { DashedChip(text: "edited", icon: "lock.fill").accessibilityLabel("Details edited by you") }
         }
     }
 }
@@ -353,24 +301,6 @@ private struct CategoryChip: View {
     }
 }
 
-/// "edited": the file's details were set by hand, so OneNAS leaves them as they are.
-private struct EditedChip: View {
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "lock.fill").imageScale(.small)
-            Text("edited")
-        }
-        .font(.caption.weight(.medium))
-        .lineLimit(1)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
-        .foregroundStyle(Theme.muted)
-        .overlay(Capsule().strokeBorder(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Details edited by you")
-    }
-}
-
 // MARK: - Cards and what goes on them
 
 /// Rows on one card that runs from edge to edge, as Files draws a folder's files.
@@ -382,26 +312,6 @@ struct SearchCard<Content: View>: View {
         VStack(spacing: 0) { content }
             .background(Theme.card, in: shape)
             .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-    }
-}
-
-/// What a page says when it has nothing to list: an icon, a few words, and a line under them.
-struct SearchEmpty: View {
-    var icon: String
-    var title: String
-    var text: String
-
-    var body: some View {
-        VStack(spacing: 10) {
-            IconTile(icon: icon, size: 52)
-            Text(title).font(.headline).foregroundStyle(Theme.ink)
-            Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: 420)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-        .accessibilityElement(children: .combine)
     }
 }
 

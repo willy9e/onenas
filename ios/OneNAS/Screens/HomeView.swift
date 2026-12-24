@@ -170,11 +170,8 @@ struct HomeView: View {
         TitledCard(title: "Review", to: Page.review.route) {
             if review.total > 0 {
                 NavigationLink(value: Page.review.route) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(review.total.formatted()).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
-                        Text(review.total == 1 ? "filing suggestion waiting" : "filing suggestions waiting")
-                            .font(.footnote).foregroundStyle(Theme.muted)
-                    }
+                    BigNumber(value: review.total.formatted(),
+                              words: review.total == 1 ? "filing suggestion waiting" : "filing suggestions waiting")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)

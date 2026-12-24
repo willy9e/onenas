@@ -86,8 +86,7 @@ struct NasAppsView: View {
 
     private func header(_ a: Insight.Apps) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(a.apps.count.formatted()).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
-            Text(a.apps.count == 1 ? "container on this NAS" : "containers on this NAS").font(.footnote).foregroundStyle(Theme.muted)
+            BigNumber(value: a.apps.count.formatted(), words: a.apps.count == 1 ? "container on this NAS" : "containers on this NAS")
             if asked != nil {
                 Text("Refreshing…").font(.footnote).foregroundStyle(Theme.muted).padding(.top, 4)
             }
@@ -251,7 +250,7 @@ struct AppDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Upkeep.StandingMark(standing: Insight.standing(one.app))
-                Upkeep.Flow(spacing: 6, lineSpacing: 6) { Insight.StateChips(app: one.app) }
+                Flow(spacing: 6, lineSpacing: 6) { Insight.StateChips(app: one.app) }
             }
         }
         .padding(.horizontal, 4)
@@ -333,7 +332,7 @@ struct AppDetailView: View {
             switch log {
             case .closed:
                 Insight.Note("The last 300 lines it wrote.")
-                Insight.TextButton("Show the log") { logAsked = .now }
+                TextButton("Show the log") { logAsked = .now }
                     .disabled(restarting)
                     .accessibilityIdentifier("appDetailLogs")
             case .asking:
@@ -344,7 +343,7 @@ struct AppDetailView: View {
                 .accessibilityElement(children: .combine)
             case .late:
                 Insight.Note("The log didn't arrive. Is the updater service running?")
-                Insight.TextButton("Try again") { logAsked = .now }
+                TextButton("Try again") { logAsked = .now }
                     .disabled(restarting)
             case .here(let text, let at):
                 if let read = Upkeep.dayTime(at, inLine: true) { Insight.Note("As it was \(read), the newest lines last.") }
@@ -406,7 +405,7 @@ struct AppDetailView: View {
                 if !restarting, let missed, !Self.hasRestarted(one.app, read: read, since: missed) {
                     Text(Self.notYet(one.app)).font(.footnote).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
                 }
-                Insight.TextButton("Restart") { confirming = true }
+                TextButton("Restart") { confirming = true }
                     .disabled(restarting || logAsked != nil)
                     .accessibilityIdentifier("appDetailRestart")
                     .confirmationDialog("Restart \(one.app.name)? It stops for a few seconds.", isPresented: $confirming, titleVisibility: .visible) {

@@ -201,7 +201,7 @@ struct StoragePoolsView: View {
                 }
                 Insight.Note(Self.line(pool))
                 if let members = pool.drives, !members.isEmpty {
-                    Upkeep.Flow(spacing: 6, lineSpacing: 6) {
+                    Flow(spacing: 6, lineSpacing: 6) {
                         ForEach(Array(members.enumerated()), id: \.offset) { _, member in chip(member) }
                     }
                 }
@@ -304,13 +304,13 @@ struct StoragePoolsView: View {
                     Insight.Note(showsSystem
                         ? "These hold the NAS's own system, not your files: \(system.prefix(6).map(\.path).joined(separator: ", "))\(system.count > 6 ? "…" : ""). Leave them alone unless you know you need one."
                         : "\(Upkeep.count(system.count, "system volume", "system volumes")) not shown: \(system.count == 1 ? "it holds" : "they hold") the NAS's own system, not your files.")
-                    Insight.TextButton(showsSystem ? "Hide them again" : "Show them in the list anyway") { withAnimation(.snappy) { showsSystem.toggle() } }
+                    TextButton(showsSystem ? "Hide them again" : "Show them in the list anyway") { withAnimation(.snappy) { showsSystem.toggle() } }
                         .accessibilityIdentifier("storageSystem")
                 }
                 .padding(.top, 6)
             }
             // Another choice restarts OneNAS, so it stays with the web app's page and its warnings
-            Insight.PageLink(title: "Choose which volumes are indexed", to: .web(route: "settings/drives", title: "Drives and volumes"))
+            TextLink("Choose which volumes are indexed", to: .web(route: "settings/drives", title: "Drives and volumes"), small: true)
         }
     }
 
@@ -342,14 +342,14 @@ struct StoragePoolsView: View {
 
     private func footer(_ s: Insight.Storage) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Upkeep.Flow(spacing: 18, lineSpacing: 14) {
+            Flow(spacing: 18, lineSpacing: 14) {
                 if asked != nil {
                     Insight.Note("Looking at the drives…")
                 } else {
-                    Insight.TextButton("Look again") { lookAgain() }
+                    TextButton("Look again") { lookAgain() }
                         .accessibilityIdentifier("storageLookAgain")
                 }
-                Insight.TextButton("Copy details") { copyDetails() }
+                TextButton("Copy details") { copyDetails() }
                     .accessibilityHint("For a bug report when a volume is missing or looks wrong: mount points, device names and sizes. No file names.")
                     .accessibilityIdentifier("storageCopyDetails")
             }
@@ -369,7 +369,7 @@ struct StoragePoolsView: View {
             if asked != nil {
                 Insight.Note("Looking at the drives…")
             } else {
-                Insight.TextButton("Check again") { lookAgain() }
+                TextButton("Check again") { lookAgain() }
                     .accessibilityIdentifier("storageLookAgain")
             }
         }

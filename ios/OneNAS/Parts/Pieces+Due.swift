@@ -249,7 +249,7 @@ extension DuePieces {
                         if !details.isEmpty {
                             Text(details).font(.footnote).foregroundStyle(Theme.muted).lineLimit(lines).multilineTextAlignment(.leading)
                         }
-                        Flow(spacing: 6) {
+                        Flow(spacing: 6, lineSpacing: 5) {
                             DueChip(expires: entry.expires, daysLeft: left)
                             // The chip that counts days names no date; the one that names it needs no second
                             if (0...60).contains(left) { DayChip(day: entry.expires) }
@@ -278,13 +278,7 @@ extension DuePieces {
         var day: Date
 
         var body: some View {
-            Text(DueChip.date(day))
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .foregroundStyle(Theme.muted)
-                .overlay(Capsule().strokeBorder(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+            DashedChip(text: DueChip.date(day))
                 // The chip beside it is read out with the date in full
                 .accessibilityHidden(true)
         }

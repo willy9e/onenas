@@ -222,7 +222,7 @@ struct AskView: View {
     private var welcome: some View {
         let examples = Asking.examples.filter { mayChange || !$0.changes }
         return VStack(spacing: 14) {
-            SearchEmpty(icon: "questionmark.bubble", title: "Ask your files",
+            EmptyNote(icon: "questionmark.bubble", title: "Ask your files",
                         text: "Answers come only from your own indexed files, with links to the sources.")
                 .padding(.vertical, -10)
             SearchCard {
@@ -251,7 +251,7 @@ struct AskView: View {
             }
             if session.canEdit, let made = talk.made, let plan = made.plan {
                 VStack(alignment: .leading, spacing: 8) {
-                    Upkeep.Heading(text: "The last change you asked for")
+                    SectionHeading("The last change you asked for")
                     Asking.Proposal(talk: talk, exchange: made, plan: plan, problem: $problem).card(padding: 14)
                 }
                 .accessibilityElement(children: .contain)
@@ -282,7 +282,7 @@ struct AskView: View {
     }
 
     private func empty(_ title: String, _ text: String) -> some View {
-        SearchEmpty(icon: "questionmark.bubble", title: title, text: text).padding(.horizontal, 16)
+        EmptyNote(icon: "questionmark.bubble", title: title, text: text).padding(.horizontal, 16)
     }
 }
 

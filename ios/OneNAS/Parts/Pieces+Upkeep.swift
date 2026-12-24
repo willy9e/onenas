@@ -19,6 +19,9 @@ enum Upkeep {
     /// The folder a path is in; "" at the top.
     static func folder(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
 
+    /// A folder as it's named in a line about a file: the top of the NAS has no name of its own.
+    static func place(_ folder: String) -> String { folder.isEmpty ? "Top folder" : folder }
+
     /// A file's ending with its dot, as OneNAS sends it (".pdf"), for a file known only by its path.
     static func ending(_ path: String) -> String? {
         let ext = (path as NSString).pathExtension.lowercased()
@@ -174,50 +177,6 @@ extension Upkeep {
                     .frame(maxWidth: most)
                     .frame(maxWidth: .infinity)
             }
-        }
-    }
-
-    /// Buttons or chips in a row that carries on onto the next line when they don't fit: a phone
-    /// held upright gets two lines where a wide screen gets one. Each line is centered on its
-    /// tallest piece, and the row is only as wide as what's in it.
-    struct Flow: Layout {
-        var spacing: CGFloat = 8
-        var lineSpacing: CGFloat = 8
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            let all = frames(subviews, in: proposal.width ?? .infinity)
-            return CGSize(width: all.map(\.maxX).max() ?? 0, height: all.map(\.maxY).max() ?? 0)
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            for (view, frame) in zip(subviews, frames(subviews, in: bounds.width)) {
-                view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
-                           proposal: ProposedViewSize(frame.size))
-            }
-        }
-
-        private func frames(_ subviews: Subviews, in width: CGFloat) -> [CGRect] {
-            var all: [CGRect] = []
-            var line: [Int] = []
-            var x: CGFloat = 0, y: CGFloat = 0
-            func endLine() {
-                let tall = line.map { all[$0].height }.max() ?? 0
-                for i in line { all[i].origin.y = y + (tall - all[i].height) / 2 }
-                y += tall + lineSpacing
-                x = 0
-                line = []
-            }
-            for view in subviews {
-                var size = view.sizeThatFits(.unspecified)
-                // Wider than a whole line: it gets the line, and wraps or shortens itself
-                if size.width > width { size = view.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-                if !line.isEmpty, x + size.width > width + 0.5 { endLine() }
-                line.append(all.count)
-                all.append(CGRect(x: x, y: y, width: size.width, height: size.height))
-                x += size.width + spacing
-            }
-            endLine()
-            return all
         }
     }
 
@@ -378,20 +337,6 @@ extension Upkeep {
         }
     }
 
-    /// The name of what's under it, above a card: quiet, as the web app's section names are.
-    struct Heading: View {
-        var text: String
-
-        var body: some View {
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.muted)
-                .padding(.horizontal, 4)
-                .padding(.top, 6)
-                .accessibilityAddTraits(.isHeader)
-        }
-    }
-
     /// Something to know before reading on, on a panel of its own, with what can be done about it
     /// under the words. `warn` when it's trouble.
     struct Notice<Actions: View>: View {
@@ -501,30 +446,12 @@ extension Upkeep {
         @Binding var open: Bool
 
         var body: some View {
-            Insight.TextButton(open ? "Show fewer" : "Show all \(total.formatted())", font: .footnote.weight(.medium)) {
+            TextButton(open ? "Show fewer" : "Show all \(total.formatted())", small: true) {
                 withAnimation(.snappy) { open.toggle() }
             }
         }
     }
 
-    /// A part of a page that couldn't be had, with a way to ask again: for a page whose parts
-    /// load on their own, where one failing mustn't hide the way to the others. It asks again by
-    /// itself when a NAS that wasn't answering is back.
-    struct Failed: View {
-        var words: String
-        var retry: () async -> Void
-
-        var body: some View {
-            ContentUnavailableView {
-                Label("Couldn't load this", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(words)
-            } actions: {
-                Button("Try again") { Task { await retry() } }
-            }
-            .whenBack { Task { await retry() } }
-        }
-    }
 }
 
 extension Upkeep.Notice where Actions == EmptyView {

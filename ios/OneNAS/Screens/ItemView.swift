@@ -561,7 +561,7 @@ struct ItemView: View {
 
     /// Tags as the web's chips. Each leads to the files that carry it.
     private func chips(_ tags: [String]) -> some View {
-        ChipFlow(spacing: 6, lineSpacing: 0) {
+        Flow(spacing: 6, lineSpacing: 0) {
             ForEach(tags, id: \.self) { tag in
                 NavigationLink(value: Route.search(SearchQuery(tag: tag, sort: .newest))) {
                     Chip(text: tag).padding(.vertical, 5).contentShape(Rectangle())

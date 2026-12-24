@@ -34,11 +34,11 @@ struct MusicView: View {
                 // Over the albums and the newest of them, as on the web, but not over what a search found
                 if !left.isEmpty, tab == .recent || (tab == .albums && query.isEmpty) { ListeningShelf(left: left) }
                 switch tab {
-                case .albums: MusicPane(state: albums, retry: { await load(.albums) }) { albumsPane($0) }
-                case .recent: MusicPane(state: recent, retry: { await load(.recent) }) { recentPane($0) }
-                case .artists: MusicPane(state: artists, retry: { await load(.artists) }) { artistsPane($0) }
-                case .songs: MusicPane(state: songs, retry: { await load(.songs) }) { songsPane($0) }
-                case .playlists: MusicPane(state: playlists, retry: { await load(.playlists) }) { playlistsPane($0) }
+                case .albums: LoadedPart(state: albums, retry: { await load(.albums) }) { albumsPane($0) }
+                case .recent: LoadedPart(state: recent, retry: { await load(.recent) }) { recentPane($0) }
+                case .artists: LoadedPart(state: artists, retry: { await load(.artists) }) { artistsPane($0) }
+                case .songs: LoadedPart(state: songs, retry: { await load(.songs) }) { songsPane($0) }
+                case .playlists: LoadedPart(state: playlists, retry: { await load(.playlists) }) { playlistsPane($0) }
                 }
             }
             .padding(.horizontal, 16)
@@ -47,10 +47,8 @@ struct MusicView: View {
             .frame(maxWidth: 1180)
             .frame(maxWidth: .infinity)
         }
-        .refreshable {
-            await load(tab)
-            await lookForLeft()
-        }
+        .refreshable { await refresh() }
+        .catchesUp(refresh)
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Music")
         // In view from the start, as the web's box is: left to itself the field hides until the page is pulled down
@@ -111,6 +109,11 @@ struct MusicView: View {
         .task(id: MusicPlayer.shared.heard) { await lookForLeft() }
     }
 
+    private func refresh() async {
+        await load(tab)
+        await lookForLeft()
+    }
+
     // ---------------------------------------------------------------- the lists
 
     /// The web's small grey line beside the page's name: how much there is.
@@ -121,7 +124,7 @@ struct MusicView: View {
     @ViewBuilder
     private func albumsPane(_ found: Albums) -> some View {
         if found.albums.isEmpty {
-            MusicEmpty(searching: !query.isEmpty)
+            EmptyNote(musicSearching: !query.isEmpty)
         } else {
             note("\(MusicWords.count(found.tracks, "song")) · \(MusicWords.count(found.artists, "artist"))")
             MusicGrid(albums: found.albums)
@@ -131,12 +134,9 @@ struct MusicView: View {
     @ViewBuilder
     private func recentPane(_ found: [Album]) -> some View {
         if found.isEmpty {
-            MusicEmpty(searching: false)
+            EmptyNote(musicSearching: false)
         } else {
-            Text("Newest albums")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.muted)
-                .accessibilityAddTraits(.isHeader)
+            SectionHeading("Newest albums")
             MusicGrid(albums: found)
         }
     }
@@ -144,7 +144,7 @@ struct MusicView: View {
     @ViewBuilder
     private func artistsPane(_ found: [Artist]) -> some View {
         if found.isEmpty {
-            MusicEmpty(searching: !query.isEmpty)
+            EmptyNote(musicSearching: !query.isEmpty)
         } else {
             note(MusicWords.count(found.count, "artist"))
             let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -174,7 +174,7 @@ struct MusicView: View {
     @ViewBuilder
     private func songsPane(_ found: [Item]) -> some View {
         if found.isEmpty {
-            MusicEmpty(searching: !query.isEmpty)
+            EmptyNote(musicSearching: !query.isEmpty)
         } else {
             note(MusicWords.count(found.count, "song") + (found.count == 1000 ? " (first 1,000)" : ""))
             PlayButtons(tracks: found, play: "playsongs", shuffle: "shufflesongs")
@@ -191,7 +191,7 @@ struct MusicView: View {
                 .accessibilityIdentifier("newplaylist")
         }
         if found.isEmpty {
-            MusicEmpty(icon: "music.note.list", title: "No playlists yet",
+            EmptyNote(icon: "music.note.list", title: "No playlists yet",
                        text: session.canEdit ? "Make one here, or choose “Add to a playlist” beside any song." : "Playlists made in OneNAS show up here.")
         } else {
             LazyVGrid(columns: MusicGrid.columns, spacing: 18) {
@@ -303,9 +303,9 @@ struct AlbumView: View {
                     .accessibilityHint("Shows this artist's albums")
                     Text(about).font(.footnote).foregroundStyle(Theme.muted)
                 }
-                MusicPane(state: tracks, retry: load) { tracks in
+                LoadedPart(state: tracks, retry: load) { tracks in
                     if tracks.isEmpty {
-                        MusicEmpty(title: "No songs here now", text: "This album's files may have been moved or renamed.")
+                        EmptyNote(icon: "music.note", title: "No songs here now", text: "This album's files may have been moved or renamed.")
                     } else {
                         TrackList(tracks: tracks)
                     }
@@ -320,6 +320,7 @@ struct AlbumView: View {
         }
         .titleOnceScrolled(name)
         .refreshable { await load() }
+        .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
         .task { await load() }
     }
@@ -386,7 +387,7 @@ struct ArtistView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if found.albums.isEmpty {
-                        MusicEmpty(title: "No albums here now", text: "This artist's files may have been moved or renamed.")
+                        EmptyNote(icon: "music.note", title: "No albums here now", text: "This artist's files may have been moved or renamed.")
                     } else {
                         Text("\(MusicWords.count(found.albums.count, "album")) · \(MusicWords.count(found.albums.reduce(0) { $0 + $1.n }, "song"))")
                             .font(.footnote).foregroundStyle(Theme.muted)
@@ -442,9 +443,9 @@ struct PlaylistView: View {
                     Text(MusicWords.count(loaded == nil ? playlist.n : songs.count, "song"))
                         .font(.subheadline).foregroundStyle(Theme.muted)
                 }
-                MusicPane(state: detail, retry: load) { found in
+                LoadedPart(state: detail, retry: load) { found in
                     if found.tracks.isEmpty {
-                        MusicEmpty(icon: "music.note.list", title: "This playlist is empty",
+                        EmptyNote(icon: "music.note.list", title: "This playlist is empty",
                                    text: session.canEdit ? "Add songs with “Add to a playlist” beside any song." : nil)
                     } else {
                         TrackList(tracks: found.tracks, numbers: .place, showsAlbum: true, arrange: session.canEdit ? { arrange($0) } : nil)
@@ -459,6 +460,7 @@ struct PlaylistView: View {
         }
         .titleOnceScrolled(name)
         .refreshable { await load() }
+        .catchesUp(load)
         .background(Theme.bg.ignoresSafeArea())
         .toolbar {
             // Renaming and deleting are for the owner and editors, as the NAS has it

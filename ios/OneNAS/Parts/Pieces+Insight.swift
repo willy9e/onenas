@@ -253,7 +253,7 @@ extension Insight {
 
         var body: some View {
             let restarts = app.app.restarts ?? 0
-            Upkeep.Flow(spacing: 14, lineSpacing: 5) {
+            Flow(spacing: 14, lineSpacing: 5) {
                 if let up = app.app.upSeconds { fact("clock", Upkeep.upFor(up)) }
                 if restarts > 0 { fact("arrow.clockwise", Upkeep.count(restarts, "restart", "restarts"), warns: restarts > 5) }
                 if let cpu = app.cpu { fact("cpu", Insight.cpu(cpu)) }
@@ -659,57 +659,11 @@ extension Insight {
         }
     }
 
-    /// Something to do that isn't the point of the page: its words in the accent, no box round
-    /// them. A line of small type is too little to hit, so a finger may land above or below it.
-    struct TextButton: View {
-        var title: String
-        var font: Font
-        var action: () -> Void
-
-        init(_ title: String, font: Font = .subheadline.weight(.medium), action: @escaping () -> Void) {
-            self.title = title
-            self.font = font
-            self.action = action
-        }
-
-        var body: some View {
-            Button(action: action) {
-                Text(title).font(font).multilineTextAlignment(.leading)
-                    .padding(.vertical, 12).contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .tint(Theme.shared.accent)
-            .padding(.vertical, -12)
-        }
-    }
-
     /// The NAS was asked to go and look at something again, and a page is waiting to see that it has.
     struct Asked: Equatable {
         var at: Date = .now
         /// When what's on the page was read. Once the NAS gives another time, it's the newer reading.
         var before: String?
-    }
-}
-
-// MARK: - Out to the web app
-
-extension Insight {
-    /// The way to another page from the middle of a card: its name in the accent.
-    struct PageLink: View {
-        var title: String
-        var to: Route
-
-        var body: some View {
-            NavigationLink(value: to) {
-                Text(title)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.shared.accent)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .padding(.vertical, -12)
-        }
     }
 }
 

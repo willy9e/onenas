@@ -421,7 +421,7 @@ struct BrowseView: View {
             let on = picked.contains(item.id)
             Button { pick(item.id) } label: {
                 HStack(spacing: 12) {
-                    FilesExtra.BulkMark(on: on)
+                    PickMark(picked: on ? .yes : .no)
                     ItemRow(item: item, chips: true)
                     Spacer(minLength: 0)
                 }
@@ -440,11 +440,11 @@ struct BrowseView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if hasHead { head }
                 ForEach(groups(here.folders)) { group in
-                    if let title = group.title { heading(title) }
+                    if let title = group.title { SectionHeading(title) }
                     LazyVStack(spacing: 10) { folderRows(group.folders, in: min(across, 1180) - edge * 2) }
                 }
                 if !here.files.isEmpty {
-                    if !here.folders.isEmpty, showsSizes { heading(FilesExtra.files(here.files.count)) }
+                    if !here.folders.isEmpty, showsSizes { SectionHeading(FilesExtra.files(here.files.count)) }
                     grid(here.files)
                     if here.files.count >= 3000 {
                         Text(Self.cutOff).font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
@@ -461,14 +461,6 @@ struct BrowseView: View {
     }
 
     private static let cutOff = "Showing the first 3,000 files. Search to find the rest."
-
-    /// What a part of the grid is, in the words a list has as its section's header.
-    private func heading(_ words: String) -> some View {
-        Text(words)
-            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-            .padding(.horizontal, 4).padding(.top, 6)
-            .accessibilityAddTraits(.isHeader)
-    }
 
     // What stands over the folders. At the top of the NAS it's the web's other tabs of this page:
     // Shared, and what's kept on this device. A few folders down it's the way back up.
@@ -496,7 +488,7 @@ struct BrowseView: View {
 
     /// A folder with nothing in it: the web's words, and what can be done about it from here.
     private var nothing: some View {
-        SettingsEmpty(icon: "folder", title: "Nothing here yet",
+        EmptyNote(icon: "folder", title: "Nothing here yet",
                       text: session.canEdit && !path.isEmpty ? "Tap + to add photos, files or a scan." : "Files show here once OneNAS has indexed them.")
     }
 
@@ -615,7 +607,7 @@ struct BrowseView: View {
                     let on = picked.contains(item.id)
                     Button { pick(item.id) } label: {
                         ItemTile(item: item)
-                            .overlay(alignment: .topLeading) { FilesExtra.BulkMark(on: on, overPicture: true).padding(6) }
+                            .overlay(alignment: .topLeading) { PickMark(picked: on ? .yes : .no, overPicture: true).padding(6) }
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])

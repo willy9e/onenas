@@ -94,7 +94,7 @@ struct RenameView: View {
             Text("Files stay in their folders and keep their extension. Tap to add:")
                 .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             if let tokens = (plan ?? sent?.plan)?.tokens.map(RenamePlan.list) {
-                ChipFlow(spacing: 8, lineSpacing: 8) {
+                Flow(spacing: 8, lineSpacing: 8) {
                     ForEach(tokens) { token in
                         Button { insert(token) } label: { SearchChip(text: "{\(token.name)}") }
                             .buttonStyle(.plain)
@@ -126,7 +126,7 @@ struct RenameView: View {
             CardDivider()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Or start from:").font(.footnote).foregroundStyle(Theme.muted)
-                Upkeep.Flow(spacing: 20, lineSpacing: 0) {
+                Flow(spacing: 20, lineSpacing: 0) {
                     ForEach(RenamePlan.presets, id: \.self) { preset in
                         Button {
                             cursor = nil

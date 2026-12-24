@@ -334,8 +334,7 @@ struct PlayButtons: View {
             Button { start(mixed: true) } label: {
                 Label("Shuffle", systemImage: "shuffle").font(.body.weight(.semibold)).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.roundedRectangle(radius: 10))
+            .buttonStyle(.quiet)
             .accessibilityIdentifier(shuffle)
         }
         // As tall as the taller of the two, whichever that is at this text size
@@ -520,24 +519,7 @@ struct PlaylistChooser: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                switch playlists {
-                case .waiting:
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .here(let playlists):
-                    list(playlists)
-                case .failed(let words):
-                    // The app's own "couldn't load this", less its ways out: they lead nowhere from a sheet
-                    ContentUnavailableView {
-                        Label("Couldn't load this", systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(words)
-                    } actions: {
-                        Button("Try again") { Task { await load() } }
-                    }
-                }
-            }
-            .background(Theme.bg.ignoresSafeArea())
+            LoadedView(state: playlists, retry: load, onItsOwn: true) { list($0) }
             .navigationTitle("Add to a playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -626,53 +608,15 @@ struct PlaylistChooser: View {
     }
 }
 
-// MARK: - Not here yet, and nothing to show
+// MARK: - Nothing to show
 
-/// A list on a Music page, or the spinner or the reason in its place. The page around it (its tabs,
-/// an album's heading) stays where it is while the list is on its way.
-struct MusicPane<Value, Content: View>: View {
-    var state: Loaded<Value>
-    var retry: () async -> Void
-    @ViewBuilder var content: (Value) -> Content
-
-    var body: some View {
-        if let value = state.value {
-            content(value)
-        } else {
-            // The app's own "couldn't load this", with its ways out
-            LoadedView(state: state, retry: retry) { _ in EmptyView() }
-                .padding(.top, 40)
-        }
-    }
-}
-
-/// What a Music page says when it has nothing to show: a quiet icon, what's so, and what to do about it.
-struct MusicEmpty: View {
-    var icon = "music.note"
-    var title: String
-    var text: String?
-
-    var body: some View {
-        VStack(spacing: 10) {
-            IconTile(icon: icon, size: 52, color: Theme.muted)
-            Text(title).font(.headline).foregroundStyle(Theme.ink)
-            if let text { Text(text).font(.subheadline).foregroundStyle(Theme.muted) }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: 440)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 44)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-extension MusicEmpty {
+extension EmptyNote where Actions == EmptyView {
     /// No songs at all, or none that match what was typed: the web app's two sentences.
-    init(searching: Bool) {
+    init(musicSearching searching: Bool) {
         if searching {
             self.init(icon: "magnifyingglass", title: "Nothing matches")
         } else {
-            self.init(title: "No music yet",
+            self.init(icon: "music.note", title: "No music yet",
                       text: "OneNAS shows audio files here as it finds them (MP3, M4A, FLAC, WAV and more), sorted by the artist and album in their tags.")
         }
     }

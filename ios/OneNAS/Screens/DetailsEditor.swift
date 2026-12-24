@@ -76,7 +76,7 @@ struct DetailsEditor: View {
                 }
                 Section {
                     if !tags.isEmpty {
-                        ChipFlow(spacing: 8, lineSpacing: 8) {
+                        Flow(spacing: 8, lineSpacing: 8) {
                             ForEach(tags, id: \.self) { tag in
                                 Button { tags.removeAll { $0 == tag } } label: { SearchChip(text: tag, removes: true) }
                                     .buttonStyle(.plain)

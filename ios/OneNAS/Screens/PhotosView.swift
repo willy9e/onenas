@@ -375,7 +375,7 @@ struct PhotosView: View {
         } else if next != nil {
             ProgressView().frame(maxWidth: .infinity).padding(30)
         } else if shots.isEmpty {
-            nothing.frame(maxWidth: .infinity).padding(.top, 40)
+            nothing.padding(.horizontal, 16).padding(.top, 12)
         }
     }
 
@@ -394,16 +394,15 @@ struct PhotosView: View {
         if list.isEmpty, !searching {
             Group {
                 if let searchNote {
-                    ContentUnavailableView("Couldn't search", systemImage: "wifi.exclamationmark", description: Text(searchNote))
+                    EmptyNote(icon: "wifi.exclamationmark", title: "Couldn't search", text: searchNote)
                 } else if nas {
-                    ContentUnavailableView("No \(what) look like that", systemImage: "magnifyingglass",
-                                           description: Text("Try simpler words, like the main thing in the picture."))
+                    EmptyNote(icon: "magnifyingglass", title: "No \(what) look like that", text: "Try simpler words, like the main thing in the picture.")
                 } else {
-                    ContentUnavailableView("No \(what) matched", systemImage: "magnifyingglass")
+                    EmptyNote(icon: "magnifyingglass", title: "No \(what) matched")
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 40)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
         }
         LazyVGrid(columns: columns, spacing: PhotoTile.gap) {
             ForEach(list) { cell($0, searching: true) }
@@ -446,19 +445,14 @@ struct PhotosView: View {
     /// What the page says when there's nothing to show, in the web's words for each case.
     @ViewBuilder private var nothing: some View {
         if !nas, !immich {
-            ContentUnavailableView {
-                Label("Immich isn't connected", systemImage: "photo.on.rectangle")
-            } description: {
-                Text("Add it in OneNAS in a browser (Settings, then Immich), or show the pictures in the NAS's own folders.")
-            } actions: {
-                Button("Show the NAS's own folders") { sourceChoice = "nas" }
+            EmptyNote(icon: "photo.on.rectangle", title: "Immich isn't connected",
+                      text: "Add it in OneNAS in a browser (Settings, then Immich), or show the pictures in the NAS's own folders.") {
+                Button("Show the NAS's own folders") { sourceChoice = "nas" }.buttonStyle(.quiet)
             }
         } else if nas {
-            ContentUnavailableView("No \(what) found", systemImage: "photo.on.rectangle",
-                                   description: Text("Pictures and videos in the NAS's folders show up here."))
+            EmptyNote(icon: "photo.on.rectangle", title: "No \(what) found", text: "Pictures and videos in the NAS's folders show up here.")
         } else {
-            ContentUnavailableView("No \(what) yet", systemImage: "photo.on.rectangle",
-                                   description: Text("Has Immich finished scanning your library?"))
+            EmptyNote(icon: "photo.on.rectangle", title: "No \(what) yet", text: "Has Immich finished scanning your library?")
         }
     }
 

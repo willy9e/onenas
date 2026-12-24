@@ -41,10 +41,9 @@ struct CleanupView: View {
                 top(plan)
                 if let outcome { said(outcome) }
                 if plan.groups.isEmpty {
-                    ContentUnavailableView("Nothing obvious to clear", systemImage: "checkmark.circle",
-                                           description: Text("Duplicates, similar photos, old installers and big old videos show here when there are some."))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
+                    EmptyNote(icon: "checkmark.circle", title: "Nothing obvious to clear",
+                              text: "Duplicates, similar photos, old installers and big old videos show here when there are some.")
+                        .padding(.vertical, 12)
                 } else {
                     ForEach(plan.groups) { group in
                         CleanupSection(group: group, picked: $picked, open: isOpen(group, in: plan))
@@ -91,7 +90,7 @@ struct CleanupView: View {
     private func top(_ plan: CleanupPlan) -> some View {
         Tidy.Top(value: Words.size(plan.bytes) ?? "0 B", words: "could be freed",
                  note: "Tick what to clear. It goes to the Trash, not deleted: you can put it back for \(plan.trashDays > 0 ? Upkeep.count(plan.trashDays, "day", "days") : "as long as you keep it there"). Nothing here is chosen for you.") {
-            Upkeep.Flow(spacing: 20, lineSpacing: 0) {
+            Flow(spacing: 20, lineSpacing: 0) {
                 leads("Trash (\(Words.size(plan.trash.bytes) ?? "0 B"))", to: .trash).accessibilityIdentifier("cleanupTrashLink")
                 leads(Page.analytics.title, to: .analytics)
             }
@@ -136,9 +135,7 @@ struct CleanupView: View {
     }
 
     /// At the foot of the page while something is ticked: how much, and the button that moves it.
-    /// The same strip as the playing song's, which it sits above.
     private func bar(_ files: [Item], days: Int) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let count = Upkeep.count(files.count, "file", "files")
         let size = Words.size(files.reduce(Int64(0)) { $0 + ($1.size ?? 0) }) ?? "0 B"
         return HStack(spacing: 12) {
@@ -167,12 +164,7 @@ struct CleanupView: View {
         .padding(.leading, 14)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
-        .background(Theme.card, in: shape)
-        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-        .frame(maxWidth: 560)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .footStrip()
     }
 
     /// Sends what's ticked to the Trash. The plan is read again just before, and once more before
@@ -245,7 +237,7 @@ private struct CleanupSection: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Button { all(ticked < group.items.count) } label: {
-                    Tidy.Tick(picked: ticked == 0 ? .no : ticked == group.items.count ? .yes : .some)
+                    PickMark(picked: ticked == 0 ? .no : ticked == group.items.count ? .yes : .some)
                         .padding(.horizontal, 10)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -305,7 +297,7 @@ private struct CleanupSection: View {
         return HStack(spacing: 4) {
             Button { if on { picked.remove(item.id) } else { picked.insert(item.id) } } label: {
                 HStack(spacing: 10) {
-                    Tidy.Tick(picked: on ? .yes : .no)
+                    PickMark(picked: on ? .yes : .no)
                     ItemThumb(item: item, size: 40)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).foregroundStyle(Theme.ink).lineLimit(2).truncationMode(.middle)

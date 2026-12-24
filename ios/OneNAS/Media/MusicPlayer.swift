@@ -450,7 +450,6 @@ struct MiniPlayer: View {
     var body: some View {
         let music = MusicPlayer.shared
         if let track = music.current {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
             HStack(spacing: 0) {
                 Button { showing = true } label: {
                     HStack(spacing: 12) {
@@ -491,12 +490,7 @@ struct MiniPlayer: View {
             // No taller than a row at any text size: on its side an iPhone has little height to give
             .frame(height: 50)
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-            .background(Theme.card, in: shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-            // With room to spare (the tab bar at the side, a folding iPhone opened) it stays a strip, in the middle
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12).padding(.bottom, 6)
+            .footStrip()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("miniplayer")
             .sheet(isPresented: $showing, onDismiss: closed) { NowPlaying(closes: $closes) }

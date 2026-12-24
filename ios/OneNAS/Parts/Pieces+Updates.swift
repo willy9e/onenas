@@ -330,7 +330,7 @@ enum UpdatePieces {
                         .tint(failed ? Theme.critical : Theme.shared.accent)
                         .accessibilityHidden(true)
                 }
-                Upkeep.Flow(spacing: 14, lineSpacing: 6) {
+                Flow(spacing: 14, lineSpacing: 6) {
                     ForEach(Updates.Progress.Stage.allCases, id: \.self) { step($0, at: progress.stage) }
                 }
                 if failed {

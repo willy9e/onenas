@@ -76,24 +76,13 @@ struct DoorField<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             // The field itself carries these words for VoiceOver, so they're read once.
             Text(label).font(.footnote).foregroundStyle(Theme.muted).accessibilityHidden(true)
             content
                 .foregroundStyle(Theme.ink)
                 .accessibilityLabel(label)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 48)       // as tall as the button under it
-                .background {
-                    // The tap is for a finger. VoiceOver has the field itself to go to.
-                    shape.fill(Theme.field).onTapGesture(perform: focus).accessibilityHidden(true)
-                }
-                .overlay {
-                    shape.strokeBorder(focused ? Theme.shared.accent : Theme.line, lineWidth: focused ? 1.5 : 1)
-                        .allowsHitTesting(false)
-                }
-                .animation(.easeOut(duration: 0.12), value: focused)
+                .typingWell(on: focused, height: 48, tap: focus)       // as tall as the button under it
             if let hint {
                 Text(hint).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }

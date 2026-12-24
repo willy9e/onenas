@@ -539,7 +539,7 @@ extension Filing {
         @ViewBuilder var content: Content
 
         var body: some View {
-            Upkeep.Flow(spacing: 0, lineSpacing: 0) {
+            Flow(spacing: 0, lineSpacing: 0) {
                 content.opacity(busy ? 0.45 : 1)
                 if busy { ProgressView().controlSize(.small).padding(.leading, 10) }
             }
@@ -549,31 +549,6 @@ extension Filing {
             // for that room at the edges, so the words line up with the rest of the card.
             .padding(.leading, -10)
             .padding(.vertical, -10)
-        }
-    }
-
-    /// What a list says when there's nothing in it, with what can be done about that under the
-    /// words: SearchEmpty with room for a button.
-    struct Empty<Actions: View>: View {
-        var icon: String
-        var title: String
-        var text: String
-        @ViewBuilder var actions: Actions
-
-        var body: some View {
-            VStack(spacing: 14) {
-                VStack(spacing: 10) {
-                    IconTile(icon: icon, size: 52)
-                    Text(title).font(.headline).foregroundStyle(Theme.ink).multilineTextAlignment(.center)
-                    Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
-                actions
-            }
-            .frame(maxWidth: 420)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 28)
         }
     }
 }
@@ -812,7 +787,7 @@ extension Filing {
                     CardList {
                         Section {
                             if list.isEmpty {
-                                SettingsEmpty(icon: "bell", title: "No reminders for this file",
+                                EmptyNote(icon: "bell", title: "No reminders for this file",
                                               text: session.canEdit ? "Be reminded on a day you pick, or some days before the file ends."
                                                                     : "Reminders set for this file show here.")
                             }

@@ -78,7 +78,7 @@ struct DriveView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text(d.drive.name).font(.title2.weight(.semibold)).foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Upkeep.Flow {
+            Flow {
                 HStack(spacing: 8) {
                     Upkeep.StandingMark(standing: StatusView.standing(drive: d.drive.status))
                     if let tone = health.tone { ToneChip(text: health.words, tone: tone) } else { Chip(text: health.words) }
@@ -284,7 +284,7 @@ struct DriveView: View {
             }
             if let testSaid { Insight.Note(testSaid) }
             if owner, d.canTest {
-                Insight.TextButton(d.testRunning ? "Testing…" : "Run a short self-test") { test() }
+                TextButton(d.testRunning ? "Testing…" : "Run a short self-test") { test() }
                     .disabled(d.testRunning || testSaid != nil)
                     .accessibilityIdentifier("driveTest")
             }
@@ -342,7 +342,7 @@ struct DriveView: View {
                 Text(a.raw).font(.footnote).monospacedDigit().foregroundStyle(Theme.ink)
                     .multilineTextAlignment(.trailing)
             }
-            Upkeep.Flow(spacing: 8, lineSpacing: 4) {
+            Flow(spacing: 8, lineSpacing: 4) {
                 Insight.Note(Self.scores(a))
                 // The web app says these two with a color alone; here the color has words
                 if a.failing == true {
@@ -371,12 +371,12 @@ struct DriveView: View {
     // ---------------------------------------------------------------- when it was read
 
     private func footer(_ d: Insight.DriveDetail) -> some View {
-        Upkeep.Flow(spacing: 14) {
+        Flow(spacing: 14) {
             Insight.Note((Upkeep.dayTime(Upkeep.moment(d.checked), inLine: true).map { "Read \($0). " } ?? "") + "Read once an hour.")
             if asked != nil {
                 Insight.Note("Reading the drives. This takes up to a minute.")
             } else if owner {
-                Insight.TextButton("Read it now") { readNow() }
+                TextButton("Read it now") { readNow() }
                     .accessibilityIdentifier("driveReadNow")
             }
         }

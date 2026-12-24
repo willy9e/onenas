@@ -150,7 +150,7 @@ struct AnalyticsView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Self.spoken(used: used, total: total, free: free))
-            Upkeep.Flow(spacing: 14) {
+            Flow(spacing: 14) {
                 if let words = running ? "Measuring now…" : Self.measured(volume) { Insight.Note(words) }
                 if owner { measureButton("Measure again", running: running) }
             }
@@ -186,7 +186,7 @@ struct AnalyticsView: View {
     }
 
     private func measureButton(_ title: String, running: Bool) -> some View {
-        Insight.TextButton(title) { measure() }
+        TextButton(title) { measure() }
             .disabled(running)
             .accessibilityIdentifier("analyticsMeasure")
     }
@@ -337,7 +337,7 @@ struct AnalyticsView: View {
         if !ideas.isEmpty {
             TitledCard(title: "Where you could free space") {
                 Insight.Note("Nothing is deleted from here; this just points the way.")
-                Insight.PageLink(title: "Make a clean-up plan", to: Page.cleanup.route)
+                TextLink("Make a clean-up plan", to: Page.cleanup.route, small: true)
                     .accessibilityIdentifier("analyticsCleanupPlan")
                 Upkeep.Lines(leading: true) {
                     ForEach(ideas) { idea in
@@ -362,7 +362,7 @@ struct AnalyticsView: View {
                     if leads { Text("Show them").font(.footnote.weight(.medium)).foregroundStyle(Theme.shared.accent) }
                 }
                 .accessibilityElement(children: .combine)
-                if let page = idea.page { Insight.PageLink(title: page.title, to: page.to) }
+                if let page = idea.page { TextLink(page.title, to: page.to, small: true) }
             }
             Spacer(minLength: 8)
             Text(Words.size(idea.bytes) ?? "").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.ink)

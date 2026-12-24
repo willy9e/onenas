@@ -294,24 +294,3 @@ struct SettingsPageRow: View {
         NavigationLink(value: page.route) { SettingsLabel(title: page.title, icon: page.icon, detail: detail) }
     }
 }
-
-/// A list's empty state as a row: an icon and a friendly line, on the page and not on a card.
-struct SettingsEmpty: View {
-    var icon: String
-    var title: String
-    var text: String
-
-    var body: some View {
-        VStack(spacing: 10) {
-            IconTile(icon: icon, size: 52)
-            Text(title).font(.headline).foregroundStyle(Theme.ink).multilineTextAlignment(.center)
-            Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .accessibilityElement(children: .combine)
-    }
-}

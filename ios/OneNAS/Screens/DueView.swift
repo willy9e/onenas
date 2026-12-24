@@ -85,7 +85,7 @@ struct DueView: View {
                     if showing == .calendar { monthCard(all) }
                     list(rows, emptied: rows.isEmpty && !inPeriod.isEmpty)
                     if showing == .list {
-                        Upkeep.Heading(text: "Calendar")
+                        SectionHeading("Calendar")
                         monthCard(all)
                     }
                     leadTimes
@@ -114,7 +114,7 @@ struct DueView: View {
     /// The web toolbar's two choices: how far ahead the list looks, and which of the list and the
     /// calendar comes first. On one line where they fit.
     private var choices: some View {
-        Upkeep.Flow(spacing: 10, lineSpacing: 10) {
+        Flow(spacing: 10, lineSpacing: 10) {
             Upkeep.Choice(name: "Range", value: Binding(get: { period }, set: { daysChoice = $0 }),
                           options: Set(Self.ranges + [period]).sorted().map { (value: $0, label: Self.range($0)) })
                 .accessibilityIdentifier("dueRange")
@@ -187,7 +187,7 @@ struct DueView: View {
             ForEach(Stretch.allCases) { stretch in
                 let group = rows.filter { Stretch.of(daysLeft: $0.left) == stretch }
                 if !group.isEmpty {
-                    Upkeep.Heading(text: stretch.title)
+                    SectionHeading(stretch.title)
                     Upkeep.Rows(items: group, inset: 70) { entry in
                         DuePieces.Way(entry: entry) { opens in
                             DuePieces.Row(entry: entry, opens: opens).cardRow()

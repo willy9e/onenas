@@ -23,10 +23,9 @@ struct PhotoAlbumsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if albums.isEmpty {
-                        ContentUnavailableView("No albums yet", systemImage: "rectangle.stack",
-                                               description: Text("Make one here, then add photos and files to it from a file's page."))
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
+                        EmptyNote(icon: "rectangle.stack", title: "No albums yet",
+                                  text: "Make one here, then add photos and files to it from a file's page.")
+                            .padding(.top, 32)
                     } else {
                         // The web's line under its heading, saying what's true on the iPhone
                         Text("Add photos and files to an album from a file's page. Smart albums (searches that keep themselves up to date) and sharing an album with the other accounts on this NAS are set up in OneNAS in a browser.")
@@ -40,12 +39,7 @@ struct PhotoAlbumsView: View {
                             grid(mine)
                         }
                         if !shared.isEmpty {
-                            Text("Shared with you")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Theme.muted)
-                                .padding(.horizontal, 4)
-                                .padding(.top, 6)
-                                .accessibilityAddTraits(.isHeader)
+                            SectionHeading("Shared with you")
                             grid(shared)
                         }
                     }
@@ -292,7 +286,7 @@ struct PhotoAlbumView: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.muted)
             if let smart = page.album.smart {
-                ChipFlow(spacing: 6) {
+                Flow(spacing: 6, lineSpacing: 6) {
                     Text("Smart album:").font(.footnote).foregroundStyle(Theme.muted)
                     ForEach(Array(Self.rules(smart).enumerated()), id: \.offset) { Chip(text: $0.element) }
                     if let query = Self.search(for: smart) {
@@ -315,22 +309,16 @@ struct PhotoAlbumView: View {
 
     @ViewBuilder private func nothing(_ page: AlbumPage) -> some View {
         if page.album.smart != nil {
-            ContentUnavailableView("Nothing matches this search yet", systemImage: "magnifyingglass")
-                .frame(maxWidth: .infinity)
-                .padding(.top, 50)
+            EmptyNote(icon: "magnifyingglass", title: "Nothing matches this search yet").padding(.top, 22)
         } else {
-            ContentUnavailableView("Nothing in this album yet", systemImage: "rectangle.stack",
-                                   description: Text("Open a file and choose Add to album."))
-                .frame(maxWidth: .infinity)
-                .padding(.top, 50)
+            EmptyNote(icon: "rectangle.stack", title: "Nothing in this album yet", text: "Open a file and choose Add to album.")
+                .padding(.top, 22)
         }
     }
 
     private func showMore(_ page: AlbumPage) -> some View {
         VStack(spacing: 8) {
-            Button("Show more") { Task { await fetchMore() } }
-                .buttonStyle(.bordered)
-                .disabled(fetchingMore)
+            PagingButton(busy: fetchingMore) { Task { await fetchMore() } }
             Text("Showing \(page.items.count.formatted()) of \(page.total.formatted())").font(.footnote).foregroundStyle(Theme.muted)
         }
         .frame(maxWidth: .infinity)

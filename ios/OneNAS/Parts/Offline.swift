@@ -469,7 +469,7 @@ struct OfflineView: View {
         CardList {
             if list.isEmpty {
                 Section {
-                    SettingsEmpty(icon: "arrow.down.circle", title: "Nothing kept on this iPhone",
+                    EmptyNote(icon: "arrow.down.circle", title: "Nothing kept on this iPhone",
                                   text: "Open a file and turn on Keep on this iPhone to have it with no connection.")
                 }
                 Section {
@@ -477,12 +477,8 @@ struct OfflineView: View {
                 }
             } else {
                 Section {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(Words.size(offline.bytes) ?? "").font(.largeTitle.weight(.semibold)).foregroundStyle(Theme.ink)
-                        Text(list.count == 1 ? "1 file kept here, to open with no connection"
-                                             : "\(list.count.formatted()) files kept here, to open with no connection")
-                            .font(.subheadline).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    }
+                    BigNumber(value: Words.size(offline.bytes) ?? "",
+                              words: "\(Upkeep.count(list.count, "file", "files")) kept here, to open with no connection")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)

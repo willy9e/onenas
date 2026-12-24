@@ -125,7 +125,7 @@ struct LibraryOneView: View {
                             .accessibilityLabel(Self.spoken(facts))
                     }
                     if !one.genres.isEmpty {
-                        Flow(spacing: 6) {
+                        Flow(spacing: 6, lineSpacing: 5) {
                             ForEach(one.genres.prefix(4), id: \.self) { Chip(text: $0) }
                         }
                         .padding(.top, 4)

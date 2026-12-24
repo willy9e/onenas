@@ -60,6 +60,10 @@ final class Theme {
     /// Fainter still, for chips. The web app's --chip.
     var chip: Color { tint(0.08) }
 
+    /// The accent under words that iOS itself draws in white, on a swiped row: the darker one of the
+    /// light look, in both looks.
+    var underWhite: Color { Color(hex: Self.tame(pick, dark: false)) }
+
     private func tint(_ share: Double) -> Color {
         Color(light: Self.mix(Self.tame(pick, dark: false), into: Self.cardLight, share: share),
               dark: Self.mix(Self.tame(pick, dark: true), into: Self.cardDark, share: share))
@@ -77,11 +81,11 @@ final class Theme {
     /// Cards and list rows.
     static let card = Color(light: cardLight, dark: cardDark)
     static let ink = Color(light: 0x18181b, dark: 0xededf0)
-    static let muted = Color(light: 0x6b6b73, dark: 0x8e8e98)
+    static let muted = Color(light: 0x6b6b73, dark: 0x8e8e98, strongLight: 0x4e4e55, strongDark: 0xb4b4bd)
     /// Hairlines and card edges.
-    static let line = Color(light: 0xe6e6e3, dark: 0x27272c)
+    static let line = Color(light: 0xe6e6e3, dark: 0x27272c, strongLight: 0x666663, strongDark: 0x848489)
     /// Fields and wells set into a card.
-    static let field = Color(light: 0xf4f4f2, dark: 0x1f1f23)
+    static let field = Color(light: 0xf4f4f2, dark: 0x1f1f23, strongLight: 0xe4e4e0, strongDark: 0x323238)
     static let warn = Color(light: 0xb4432a, dark: 0xf08a6c)
 
     // How something is doing, where a page has to say so (a drive, a backup, a check): the web's
@@ -148,9 +152,14 @@ extension Color {
         self.init(.sRGB, red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
     }
 
-    /// One color for light and another for dark; it follows whichever is showing.
-    init(light: UInt32, dark: UInt32) {
-        self.init(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+    /// One color for light and another for dark; it follows whichever is showing. The strong ones
+    /// are for somebody who has turned on Increase Contrast.
+    init(light: UInt32, dark: UInt32, strongLight: UInt32? = nil, strongDark: UInt32? = nil) {
+        self.init(uiColor: UIColor {
+            let strong = $0.accessibilityContrast == .high
+            return $0.userInterfaceStyle == .dark ? UIColor(hex: strong ? strongDark ?? dark : dark)
+                                                  : UIColor(hex: strong ? strongLight ?? light : light)
+        })
     }
 
     /// 0xRRGGBB of this color as it is right now (for the color picker).
@@ -240,7 +249,7 @@ struct CardList<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        List { Group { content }.listRowBackground(Theme.card) }
+        List { Group { content }.listRowBackground(Theme.card).listRowSeparatorTint(Theme.line) }
             .themedList()
             .contentMargins(.top, 10, for: .scrollContent)
             .readableWidth()
@@ -252,7 +261,7 @@ struct CardForm<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        Form { Group { content }.listRowBackground(Theme.card) }
+        Form { Group { content }.listRowBackground(Theme.card).listRowSeparatorTint(Theme.line) }
             .themedList()
             .contentMargins(.top, 10, for: .scrollContent)
             .readableWidth()
@@ -294,21 +303,25 @@ extension View {
     }
 }
 
-/// The plain button beside the filled one: the web's default button, a hairline edge on a card's color.
+/// The plain button beside the filled one: the web's default button, a hairline edge on a card's
+/// color. With `.controlSize(.small)` it's the web's small one, for the end of a row.
 struct QuietButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.controlSize) private var controlSize
     @ScaledMetric(relativeTo: .body) private var height = 40.0
+    @ScaledMetric(relativeTo: .footnote) private var smallHeight = 30.0
 
     func makeBody(configuration: Configuration) -> some View {
+        let small = controlSize == .small || controlSize == .mini
         configuration.label
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(minHeight: height)
+            .font((small ? Font.footnote : .subheadline).weight(.medium))
+            .padding(.horizontal, small ? 10 : 14)
+            .padding(.vertical, small ? 5 : 8)
+            .frame(minHeight: small ? smallHeight : height)
             .foregroundStyle(Theme.ink)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
-            .contentShape(Rectangle().inset(by: -2))
+            .contentShape(Rectangle().inset(by: small ? -7 : -2))
             .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
     }
 }

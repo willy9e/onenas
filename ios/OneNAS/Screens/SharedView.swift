@@ -83,7 +83,7 @@ struct SharedView: View {
                             }
                             .buttonStyle(.plain)
                             // One share for each account: as many buttons as fit side by side
-                            Upkeep.Flow(spacing: 18, lineSpacing: 0) {
+                            Flow(spacing: 18, lineSpacing: 0) {
                                 ForEach(group.shares) { share in
                                     Button { stop(share) } label: {
                                         Text("Stop (\(share.userName ?? "account"))")

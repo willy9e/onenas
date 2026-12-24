@@ -41,8 +41,10 @@ struct PdfPagesView: View {
     var body: some View {
         Group {
             if items.isEmpty {
-                ContentUnavailableView("No pages here", systemImage: "doc.on.doc",
-                                       description: Text("Open a PDF's details and press Edit pages, or select several PDFs and pictures and press Combine into a PDF."))
+                EmptyNote(icon: "doc.on.doc", title: "No pages here",
+                          text: "Open a PDF's details and press Edit pages, or select several PDFs and pictures and press Combine into a PDF.")
+                    .padding(.horizontal, 16)
+                    .frame(maxHeight: .infinity)
                     .background(Theme.bg.ignoresSafeArea())
             } else {
                 LoadedView(state: opened, retry: load, catchesUp: false) { _ in
@@ -96,7 +98,7 @@ struct PdfPagesView: View {
                 .font(.title3.weight(.semibold)).foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Upkeep.Flow {
+            Flow {
                 Text(Upkeep.count(stack.pages.count, "page", "pages")).font(.subheadline).foregroundStyle(Theme.muted)
                     .frame(minHeight: 22)           // the chip's: nothing under it moves when that comes
                     .accessibilityIdentifier("pdfPagesCount")
@@ -132,7 +134,7 @@ struct PdfPagesView: View {
 
     private var tools: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Upkeep.Flow {
+            Flow {
                 Button { adding = true } label: { Label("Add pages…", systemImage: "plus") }
                     .buttonStyle(.quiet).accessibilityIdentifier("pdfPagesAdd")
                 Button(stack.allChosen ? "Select none" : "Select all") { stack.chooseAll(!stack.allChosen) }
@@ -203,7 +205,7 @@ struct PdfPagesView: View {
                         Spacer(minLength: 8)
                         selectNone
                     }
-                    Upkeep.Flow(spacing: 18, lineSpacing: 0) { acts }
+                    Flow(spacing: 18, lineSpacing: 0) { acts }
                 }
             }
             .font(.subheadline.weight(.medium))

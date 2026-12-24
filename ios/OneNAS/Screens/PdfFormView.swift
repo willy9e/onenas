@@ -154,12 +154,11 @@ struct PdfFormView: View {
     // ---------------------------------------------------------------- the page
 
     private var nothing: some View {
-        ContentUnavailableView {
-            Label("This PDF has no boxes to fill in", systemImage: "checklist")
-        } actions: {
-            NavigationLink("Type on its pages instead") { PdfPagesView(item: item) }
+        EmptyNote(icon: "checklist", title: "This PDF has no boxes to fill in", text: nil) {
+            NavigationLink("Type on its pages instead", value: Route.pdfPages([item]))
                 .buttonStyle(.quiet).accessibilityIdentifier("pdfFormPages")
         }
+        .frame(maxHeight: .infinity)
     }
 
     private func content(_ form: PdfTools.Form) -> some View {
@@ -209,7 +208,7 @@ struct PdfFormView: View {
                 .font(.title3.weight(.semibold)).foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Upkeep.Flow {
+            Flow {
                 Text(Upkeep.count(form.open.count, "box", "boxes") + (empty > 0 ? ", \(empty.formatted()) needed \(empty == 1 ? "one is" : "ones are") empty" : ""))
                     .font(.subheadline).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -234,7 +233,7 @@ struct PdfFormView: View {
             .pickerStyle(.segmented)
             .frame(maxWidth: 420)
             .accessibilityIdentifier("pdfFormShows")
-            Upkeep.Flow {
+            Flow {
                 Button { mine(form) } label: { Label("Use my details", systemImage: "person.text.rectangle") }
                     .buttonStyle(.quiet).accessibilityIdentifier("pdfFormMine")
                 Button {
@@ -323,7 +322,7 @@ struct PdfFormView: View {
         LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(form.pages.indices, id: \.self) { page in
                 VStack(alignment: .leading, spacing: 8) {
-                    if form.pages.count > 1 { Upkeep.Heading(text: "Page \(page + 1)") }
+                    if form.pages.count > 1 { SectionHeading("Page \(page + 1)") }
                     PdfTools.FormPage(form: form, page: page, read: read, answers: answers) { act($0, page: page, of: form) }
                         // While a signature waits for its page, VoiceOver finds the pages and not their boxes
                         .accessibilityHidden(placing != nil)
@@ -755,7 +754,7 @@ extension PdfTools {
                 }
             }
             .padding(.vertical, field.multiline ? 10 : 0)
-            .modifier(PdfWell(on: isFocused) { focus.wrappedValue = field.name })
+            .typingWell(on: isFocused) { focus.wrappedValue = field.name }
         }
 
         private var keys: UIKeyboardType {
@@ -784,7 +783,7 @@ extension PdfTools {
                     Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
                 }
                 .padding(.vertical, 10)
-                .modifier(PdfWell())
+                .typingWell(on: false)
             }
             .accessibilityLabel(spoken)
             .accessibilityValue(value.isEmpty ? "Empty" : field.shown(value))
@@ -793,7 +792,7 @@ extension PdfTools {
 
         /// One of several, as chips. The chosen one tapped again is taken back.
         private var ticks: some View {
-            ChipFlow(spacing: 8, lineSpacing: 8) {
+            Flow(spacing: 8, lineSpacing: 8) {
                 ForEach(Array(field.ticks.enumerated()), id: \.offset) { index, box in
                     let on = value == box.on
                     Button { value = on ? "" : box.on } label: { SearchChip(text: PdfTools.choiceName(box, at: index), on: on) }
@@ -924,30 +923,6 @@ extension PdfTools {
                 configuration.icon
             }
         }
-    }
-}
-
-/// The well a form's answer sits in: the app's field color, with the accent around the one being
-/// typed in.
-private struct PdfWell: ViewModifier {
-    var on = false
-    /// The well is taller than its words. A tap anywhere in it starts the typing.
-    var tap: (() -> Void)?
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        content
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background {
-                if let tap {
-                    shape.fill(Theme.field).onTapGesture(perform: tap).accessibilityHidden(true)
-                } else {
-                    shape.fill(Theme.field)
-                }
-            }
-            .overlay { shape.strokeBorder(on ? Theme.shared.accent : Theme.line, lineWidth: on ? 1.5 : 1).allowsHitTesting(false) }
-            .contentShape(Rectangle())
     }
 }
 

@@ -91,7 +91,7 @@ struct DuplicatesView: View {
                     top(found)
                     if !pairs.isEmpty { folders }
                     if !found.sets.isEmpty {
-                        if !pairs.isEmpty { Upkeep.Heading(text: "Each set of copies") }
+                        if !pairs.isEmpty { SectionHeading("Each set of copies") }
                         sets(found)
                     } else if fetching {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60)
@@ -125,9 +125,7 @@ struct DuplicatesView: View {
     // ---------------------------------------------------------------- the top
 
     private func nothing(_ title: String, _ words: String) -> some View {
-        ContentUnavailableView(title, systemImage: "doc.on.doc", description: Text(words))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 60)
+        EmptyNote(icon: "doc.on.doc", title: title, text: words).padding(.vertical, 32)
     }
 
     /// An owner who leaves no folder out: every set the NAS has counts.
@@ -196,7 +194,7 @@ struct DuplicatesView: View {
 
     /// The first two pairs, or all of them: a dozen are a long way to scroll before the first set.
     @ViewBuilder private var folders: some View {
-        Upkeep.Heading(text: "Folders with the same files")
+        SectionHeading("Folders with the same files")
         Text("Pairs of folders holding identical files, across drives too. Setting copies aside moves only the files the other folder also has to the Trash; anything only that folder has stays.")
             .font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
@@ -474,7 +472,7 @@ private struct DuplicateSetCard: View {
             if canEdit {
                 Button { pick(file.id) } label: {
                     HStack(alignment: .top, spacing: 10) {
-                        Tidy.Tick(picked: file.id == kept ? .yes : .no, oneOnly: true)
+                        PickMark(picked: file.id == kept ? .yes : .no, oneOnly: true)
                         facts(file, one)
                     }
                     .contentShape(Rectangle())
@@ -497,7 +495,7 @@ private struct DuplicateSetCard: View {
             Text(item.name).foregroundStyle(Theme.ink).lineLimit(2).truncationMode(.middle)
             // The folder is what tells copies apart: it's never cut to a line
             Text(item.folder.isEmpty ? "Top folder" : item.folder).font(.footnote).foregroundStyle(Theme.muted)
-            Flow(spacing: 8) {
+            Flow(spacing: 8, lineSpacing: 5) {
                 if let day = Words.day(file.mtime) { Text(day).font(.footnote).foregroundStyle(Theme.muted) }
                 if file.id == copies.pick.id {
                     if file.id == kept { Chip(text: copies.pick.why) } else { OutlineChip(text: copies.pick.why) }

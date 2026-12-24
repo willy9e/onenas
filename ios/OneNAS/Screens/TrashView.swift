@@ -17,9 +17,7 @@ struct TrashView: View {
         LoadedView(state: trash, retry: load) { trash in
             CardList {
                 if trash.items.isEmpty {
-                    ContentUnavailableView("The Trash is empty", systemImage: "trash",
-                                           description: Text(Self.rule(days: trash.days, owner: owner)))
-                        .listRowBackground(Color.clear)
+                    EmptyNote(icon: "trash", title: "The Trash is empty", text: Self.rule(days: trash.days, owner: owner))
                 } else {
                     Section {
                         ForEach(trash.items) { entry in
@@ -82,11 +80,8 @@ struct TrashView: View {
     /// How much is in the Trash, and the web app's words for what ends up here and when it goes.
     private func header(_ trash: TrashList) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(trash.items.count.formatted()).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
-                Text("\(trash.items.count == 1 ? "item" : "items") in the Trash · \(Words.size(trash.bytes) ?? "")")
-                    .font(.footnote).foregroundStyle(Theme.muted)
-            }
+            BigNumber(value: trash.items.count.formatted(),
+                      words: "\(trash.items.count == 1 ? "item" : "items") in the Trash · \(Words.size(trash.bytes) ?? "")")
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("trashCount")
@@ -106,8 +101,7 @@ struct TrashView: View {
             .accessibilityElement(children: .combine)
             if session.canEdit {
                 Button("Put back") { change { try await $0.restore([entry.path]) } }
-                    .font(.subheadline)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.quiet)
                     .controlSize(.small)
             }
         }

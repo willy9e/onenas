@@ -125,15 +125,14 @@ struct SimilarPhotosView: View {
     private func nothing(_ found: Found) -> some View {
         Group {
             if !found.groups.isEmpty {
-                ContentUnavailableView("That's all of them", systemImage: "checkmark.circle", description: Text("Pull down to see the ones you left again."))
+                EmptyNote(icon: "checkmark.circle", title: "That's all of them", text: "Pull down to see the ones you left again.")
             } else if let looks = looks(found) {
-                ContentUnavailableView("Still looking at your photos", systemImage: "square.on.square", description: Text("Check back in a while: \(looks) to go."))
+                EmptyNote(icon: "square.on.square", title: "Still looking at your photos", text: "Check back in a while: \(looks) to go.")
             } else {
-                ContentUnavailableView("No similar photos found", systemImage: "square.on.square", description: Text("Bursts and near-copies show here when there are some."))
+                EmptyNote(icon: "square.on.square", title: "No similar photos found", text: "Bursts and near-copies show here when there are some.")
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 60)
+        .padding(.vertical, 32)
     }
 
     // ---------------------------------------------------------------- keeping one
@@ -261,7 +260,7 @@ private struct SimilarSetCard: View {
                 }
             }
             if canEdit {
-                Upkeep.Flow(spacing: 14) {
+                Flow(spacing: 14) {
                     Button(action: keep) {
                         HStack(spacing: 8) {
                             if busy { ProgressView().controlSize(.small).tint(Theme.shared.accentInk) }
@@ -325,7 +324,7 @@ private struct SimilarTile: View {
             if let pick {
                 Button(action: pick) {
                     HStack(alignment: .top, spacing: 6) {
-                        Tidy.Tick(picked: kept ? .yes : .no, oneOnly: true)
+                        PickMark(picked: kept ? .yes : .no, oneOnly: true)
                         facts
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)

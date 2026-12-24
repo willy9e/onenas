@@ -39,7 +39,7 @@ struct MovesView: View {
     var body: some View {
         LoadedView(state: past, retry: load) { past in
             Upkeep.Scroll(most: 760) {
-                Upkeep.Flow(spacing: 14) {
+                Flow(spacing: 14) {
                     Upkeep.Choice(name: "History goes back", value: Binding(get: { days }, set: { choose($0) }), options: Filing.periods(with: days))
                         .accessibilityIdentifier("movesPeriod")
                     // The web app's button beside the page's name. What changed is the owner's page.
@@ -51,11 +51,11 @@ struct MovesView: View {
                     }
                 }
                 if past.days.isEmpty {
-                    Filing.Empty(icon: "clock.arrow.circlepath", title: days >= 3650 ? "No files moved yet" : "No files moved in the last \(Filing.period(days))",
+                    EmptyNote(icon: "clock.arrow.circlepath", title: days >= 3650 ? "No files moved yet" : "No files moved in the last \(Filing.period(days))",
                                  text: "Files that are moved or renamed show here, and can be put back.") { EmptyView() }
                 }
                 ForEach(past.days) { day in
-                    Upkeep.Heading(text: Words.day(day.id) ?? "")
+                    SectionHeading(Words.day(day.id) ?? "")
                     Upkeep.Rows(items: day.rows, inset: 70) { row in
                         MoveRecordRow(row: row, forgotten: past.forgotten, busy: underway.holds(row.id, asOf: past.asOf),
                                       undo: session.canEdit ? { undo(row) } : nil)
@@ -75,15 +75,7 @@ struct MovesView: View {
     /// The rest of the period, as far as the NAS goes in one reply.
     @ViewBuilder private func older(than past: Past) -> some View {
         if past.most < Self.all {
-            Button("Show older") { showOlder() }
-                .buttonStyle(.bordered)
-                .disabled(fetching)
-                .accessibilityIdentifier("movesOlder")
-                // Beside the button, which stays where it is
-                .overlay(alignment: .trailing) {
-                    if fetching { ProgressView().controlSize(.small).offset(x: 32) }
-                }
-                .frame(maxWidth: .infinity)
+            PagingButton(title: "Show older", busy: fetching) { showOlder() }.accessibilityIdentifier("movesOlder")
         } else {
             Text("Only the newest \(Self.all.formatted()) are listed.").font(.footnote).foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity)

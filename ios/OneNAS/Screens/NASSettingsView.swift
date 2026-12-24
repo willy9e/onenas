@@ -679,7 +679,7 @@ struct NASSettingsView: View {
         let hits = SettingHit.find(query, in: SettingHit.all.filter { session.has(addon: $0.addon) })
         if hits.isEmpty {
             Section {
-                SettingsEmpty(icon: "magnifyingglass", title: "No setting matches that",
+                EmptyNote(icon: "magnifyingglass", title: "No setting matches that",
                               text: "How this app itself looks and is laid out is in Settings, under Look and layout.")
             }
         } else {
@@ -731,7 +731,7 @@ struct SettingPageView: View {
             } else if let part = Self.part(name) {
                 SettingsForm(part: part)
             } else {
-                SettingsEmpty(icon: "gearshape", title: "No such page", text: "This page isn't in the app. The web app may have it.")
+                EmptyNote(icon: "gearshape", title: "No such page", text: "This page isn't in the app. The web app may have it.")
             }
         }
     }
@@ -956,7 +956,7 @@ struct SettingsForm: View {
     /// What stands there then: the web app's words for it, and the way to Add-ons.
     @ViewBuilder private var without: some View {
         Section {
-            SettingsEmpty(icon: "puzzlepiece.extension", title: "This needs the AI add-on",
+            EmptyNote(icon: "puzzlepiece.extension", title: "This needs the AI add-on",
                           text: "OneNAS reads common bills, receipts and statements by rules. For summaries, messy scans, better filing and Ask, add the AI add-on: it runs on this NAS or on another computer.")
         }
         Section {
