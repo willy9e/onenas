@@ -79,22 +79,74 @@ enum ScanPicture {
 
     /// Where the paper lies in a photo. Nil when no page stands out in it.
     static func edges(in file: URL) -> [CGPoint]? {
-        let page = VNDetectDocumentSegmentationRequest(), shape = VNDetectRectanglesRequest()
-        shape.minimumAspectRatio = 0.3
-        shape.minimumSize = 0.3
-        shape.quadratureTolerance = 30
-        shape.maximumObservations = 1
-        // The first knows paper when it sees it. The second only knows four straight lines, and is for
-        // where the first can't run or doesn't see any.
-        for request in [page, shape] as [VNImageBasedRequest] {
-            guard (try? VNImageRequestHandler(url: file).perform([request])) != nil,
-                  let found = (request.results as? [VNRectangleObservation])?.first, found.confidence >= 0.5 else { continue }
-            let corners = [found.topLeft, found.topRight, found.bottomRight, found.bottomLeft]
-                .map { CGPoint(x: min(1, max(0, $0.x)), y: min(1, max(0, 1 - $0.y))) }
-            // As on the NAS, what takes up less than that is a picture or a box on the page
-            if isPage(corners), share(corners) >= 0.15 { return corners }
+        // This one knows paper when it sees it, and paper is nearly always lighter than what it lies on
+        let page = shapes(VNDetectDocumentSegmentationRequest(), in: file).first
+        guard let light = Light(of: file) else { return page }
+        if let page, light.isClear(page) { return page }
+        // This one only knows four straight lines, and is for where the first can't run, doesn't see any
+        // paper, or takes something dark for it. A plank of the table has straight lines too, so the page
+        // is the largest that's lighter than what's around it.
+        let lines = VNDetectRectanglesRequest()
+        lines.minimumAspectRatio = 0.3
+        lines.minimumSize = 0.3
+        lines.quadratureTolerance = 30
+        lines.maximumObservations = 12
+        let other = shapes(lines, in: file).filter(light.isClear).max { share($0) < share($1) }
+        // On a page that is dark, something light is a picture or a box
+        if let page, let other, other.allSatisfy({ isInside($0, page) }) { return page }
+        return other ?? page
+    }
+
+    static func isInside(_ place: CGPoint, _ corners: [CGPoint]) -> Bool {
+        corners.indices.allSatisfy { i in
+            let a = corners[i], b = corners[(i + 1) % corners.count]
+            return (b.x - a.x) * (place.y - a.y) - (b.y - a.y) * (place.x - a.x) >= 0
         }
-        return nil
+    }
+
+    private static func shapes(_ request: VNImageBasedRequest, in file: URL) -> [[CGPoint]] {
+        guard (try? VNImageRequestHandler(url: file).perform([request])) != nil else { return [] }
+        return ((request.results as? [VNRectangleObservation]) ?? []).filter { $0.confidence >= 0.5 }.map { found in
+            [found.topLeft, found.topRight, found.bottomRight, found.bottomLeft].map { CGPoint(x: min(1, max(0, $0.x)), y: min(1, max(0, 1 - $0.y))) }
+        }
+        // As on the NAS, what takes up less than that is a picture or a box on the page
+        .filter { isPage($0) && share($0) >= 0.15 }
+    }
+
+    /// How light a photo is from place to place, coarsely.
+    struct Light {
+        private let width: Int, height: Int, values: [UInt8]
+
+        init?(of file: URL) {
+            guard let photo = ScanPicture.upright(file, side: 160) else { return nil }
+            let (width, height) = (photo.width, photo.height)
+            var values = [UInt8](repeating: 0, count: width * height)
+            let isDrawn = values.withUnsafeMutableBytes { room in
+                guard let sheet = CGContext(data: room.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+                sheet.draw(photo, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            guard isDrawn else { return nil }
+            (self.width, self.height, self.values) = (width, height, values)
+        }
+
+        /// Whether what's between four corners is clearly lighter than what's around it.
+        func isClear(_ corners: [CGPoint]) -> Bool { difference(corners) >= 0.08 }
+
+        /// How much lighter it is between four corners than outside them, of 1. Below 0 it's darker there.
+        func difference(_ corners: [CGPoint]) -> Double {
+            var inside = (sum: 0, count: 0), outside = (sum: 0, count: 0)
+            for row in 0..<height {
+                for column in 0..<width {
+                    let place = CGPoint(x: (Double(column) + 0.5) / Double(width), y: (Double(row) + 0.5) / Double(height))
+                    let value = Int(values[row * width + column])
+                    if isInside(place, corners) { inside = (inside.sum + value, inside.count + 1) } else { outside = (outside.sum + value, outside.count + 1) }
+                }
+            }
+            guard inside.count > 0, outside.count > 0 else { return 0 }
+            return (Double(inside.sum) / Double(inside.count) - Double(outside.sum) / Double(outside.count)) / 255
+        }
     }
 
     /// How much of the picture lies between four corners.

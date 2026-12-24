@@ -243,6 +243,44 @@ final class FilesMoreTests: XCTestCase {
         XCTAssertEqual([small.width, small.height], [75, 100])
     }
 
+    /// A sheet lying askew on a table of planks, each as straight as the sheet is.
+    func testThePageIsFoundNotAPlankOfTheTable() throws {
+        let photo = try folder().appendingPathComponent("table.jpg"), size = CGSize(width: 900, height: 1200)
+        let corners = [CGPoint(x: 0.23, y: 0.13), CGPoint(x: 0.89, y: 0.19), CGPoint(x: 0.8, y: 0.88), CGPoint(x: 0.15, y: 0.8)]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let table = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            for (number, top) in stride(from: 0, to: size.height, by: 240).enumerated() {
+                UIColor(red: number.isMultiple(of: 2) ? 0.42 : 0.3, green: 0.25, blue: 0.16, alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: top, width: size.width, height: 240))
+            }
+            let sheet = UIBezierPath()
+            for (number, corner) in corners.enumerated() {
+                let place = CGPoint(x: corner.x * size.width, y: corner.y * size.height)
+                if number == 0 { sheet.move(to: place) } else { sheet.addLine(to: place) }
+            }
+            sheet.close()
+            UIColor(white: 0.98, alpha: 1).setFill()
+            sheet.fill()
+        }
+        try XCTUnwrap(table.jpegData(compressionQuality: 0.9)).write(to: photo)
+
+        let light = try XCTUnwrap(ScanPicture.Light(of: photo))
+        XCTAssertGreaterThan(light.difference(corners), 0.5)
+        XCTAssertLessThan(light.difference([CGPoint(x: 0, y: 0.8), CGPoint(x: 1, y: 0.8), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]), 0, "A plank")
+        XCTAssertEqual(light.difference(ScanPicture.whole), 0, "There's nothing around it to be lighter than")
+        XCTAssertTrue(ScanPicture.isInside(CGPoint(x: 0.5, y: 0.5), corners))
+        XCTAssertFalse(ScanPicture.isInside(CGPoint(x: 0.2, y: 0.1), corners))
+        // More than once: the simulator's finder doesn't always say the same. No page at all is an answer
+        // too, for then the corners are put right by hand.
+        for _ in 0..<4 {
+            for (found, corner) in zip(ScanPicture.edges(in: photo) ?? corners, corners) {
+                XCTAssertEqual(found.x, corner.x, accuracy: 0.03)
+                XCTAssertEqual(found.y, corner.y, accuracy: 0.03)
+            }
+        }
+    }
+
     func testAPageIsAsWideOnPaperAsTheNASTakesItToBe() {
         XCTAssertEqual(DocumentScanner.Coordinator.dots(2550), 300)
         XCTAssertEqual(DocumentScanner.Coordinator.dots(600), 150)

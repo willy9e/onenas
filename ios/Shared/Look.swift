@@ -223,6 +223,7 @@ struct PrimaryButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let small = controlSize == .small || controlSize == .mini
         configuration.label
+            .labelStyle(OnButton(small: small))
             .font((small ? Font.footnote : .body).weight(.semibold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, small ? 12 : 16)
@@ -250,6 +251,7 @@ struct QuietButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let small = controlSize == .small || controlSize == .mini
         configuration.label
+            .labelStyle(OnButton(small: small))
             .font((small ? Font.footnote : .subheadline).weight(.medium))
             .multilineTextAlignment(.center)
             .padding(.horizontal, small ? 10 : 14)
@@ -260,6 +262,21 @@ struct QuietButton: ButtonStyle {
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
             .contentShape(Rectangle().inset(by: small ? -7 : -2))
             .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+    }
+}
+
+/// A symbol and its words on a button, side by side. Left to itself a list lays them out as one of its
+/// rows, with a column for the symbol, and in a button that's only as wide as it needs to be nothing is
+/// left for the words.
+private struct OnButton: LabelStyle {
+    var small: Bool
+    @ScaledMetric(relativeTo: .footnote) private var gap = 6.0
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: small ? gap : gap + 1) {
+            configuration.icon.accessibilityHidden(true)
+            configuration.title
+        }
     }
 }
 
