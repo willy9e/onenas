@@ -142,12 +142,32 @@ final class ServerTests: XCTestCase {
         }
         XCTAssertEqual(files.count, 2)
         let one = try XCTUnwrap(files.first { $0.name == "note & more #1.txt" })
-        let renamed = try await c.rename(item: one.id, to: "renamed.txt")
-        XCTAssertEqual(renamed.path, "\(made.path)/renamed.txt")
+        let renamed = try await c.rename(item: one.id, to: "renamed \(name).txt")
+        XCTAssertEqual(renamed.path, "\(made.path)/renamed \(name).txt")
         let moved = try await c.move(items: [one.id], to: "Empty folder")
         XCTAssertEqual(moved.moved, 1)
         let gone = try await c.trash(items: [one.id], folders: [made.path])
         XCTAssertEqual(gone.trashed, 2, "\(gone.errors)")
+        await Self.forget(name, on: c)
+    }
+
+    /// Takes what a test made out of the Trash for good, so a run leaves the NAS as it found it.
+    private static func forget(_ tag: String, on c: OneNASClient) async {
+        guard let trash = try? await c.trashList() else { return }
+        let mine = trash.items.filter { $0.from.contains(tag) || $0.path.contains(tag) }.map(\.path)
+        if !mine.isEmpty { try? await c.deleteForever(mine) }
+    }
+
+    /// The same for a file still in its folder: into the Trash once the NAS has listed it, then out of that.
+    private static func remove(_ tag: String, from folder: String, on c: OneNASClient) async {
+        for _ in 0..<20 {
+            if let files = try? await c.browse(folder).files.filter({ $0.name.contains(tag) }), !files.isEmpty {
+                _ = try? await c.trash(items: files.map(\.id))
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        await Self.forget(tag, on: c)
     }
 
     func testSendingWithADeviceKey() async throws {
@@ -158,8 +178,10 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue(key.key.hasPrefix("on_"))
         XCTAssertEqual(key.folder, "Inbox")
         // with the key alone, no session
-        let sent = try await OneNASClient(base: Self.base).send(Data("from the share sheet".utf8), name: "shared \(UUID().uuidString.prefix(6)).txt", key: key.key)
+        let tag = String(UUID().uuidString.prefix(6))
+        let sent = try await OneNASClient(base: Self.base).send(Data("from the share sheet".utf8), name: "shared \(tag).txt", key: key.key)
         XCTAssertTrue(sent.ok)
+        addTeardownBlock { await Self.remove("shared \(tag)", from: "Inbox", on: c) }
         do {
             try await OneNASClient(base: Self.base).send(Data("x".utf8), name: "x.txt", key: "on_wrong")
             XCTFail("a wrong key was taken")
@@ -374,6 +396,7 @@ final class ServerTests: XCTestCase {
             if !back { try await Task.sleep(for: .milliseconds(500)) }
         }
         XCTAssertTrue(back)
+        await Self.remove(file, from: "Empty folder", on: c)
     }
 
     /// What the pages laid out after the web app's ask the NAS for the first time: each reply has
