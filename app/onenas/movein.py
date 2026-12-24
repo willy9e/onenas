@@ -232,24 +232,63 @@ def restore(request: Request, body: dict = Body(...)):
     return {"ok": True}
 
 
+def _in(a: str, b: str) -> bool:
+    """Is folder a the folder b, or inside it?"""
+    return a == b or a.startswith(b + "/")
+
+
+def _renamed(body: dict) -> list[tuple[str, str]]:
+    """The folders that are somewhere else here, each as (where it was, where it is now): the one a
+    request names, or all the ones in its "pairs"."""
+    raw = body["pairs"] if "pairs" in body else [body]
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(400, "Say which folder it was, and where it is now")
+    if len(raw) > 200:
+        raise HTTPException(400, "That's more folders than can be told at once (200)")
+    pairs: list[tuple[str, str]] = []
+    for p in raw:
+        old, new = (organize.safe_rel(str(p.get(k) or "").strip("/")) if isinstance(p, dict) else None for k in ("from", "to"))
+        if not old or not new or old == new:
+            raise HTTPException(400, "Say which folder it was, and where it is now")
+        if not os.path.isdir(os.path.join(config.DATA_ROOT, new)):
+            raise HTTPException(400, f"There's no folder {new} on this NAS")
+        pairs.append((old, new))
+    for n, (a, _) in enumerate(pairs):
+        for b, _ in pairs[n + 1:]:
+            if a == b:
+                raise HTTPException(400, f"{a} was given two places. Say where it is once.")
+            if _in(a, b) or _in(b, a):
+                raise HTTPException(400, f"{a if _in(a, b) else b} is inside {b if _in(a, b) else a}. Say where one of the two is, not both.")
+    return pairs
+
+
 @router.post("/api/move/folder")
 def folder(request: Request, body: dict = Body(...)):
-    """A folder from the old NAS is somewhere else here: point its files (and their tags) at the new place."""
+    """A folder from the old NAS is somewhere else here: point its files (and their tags) at the new place.
+    {"from", "to"} for one, or {"pairs": [{"from", "to"}, ...]} for several, all meant by the names the
+    backup had: two folders that changed places, or a chain of new names, can only be told together."""
     _owner()
-    old, new = (organize.safe_rel(str(body.get(k) or "").strip("/")) for k in ("from", "to"))
-    if not old or not new or old == new:
-        raise HTTPException(400, "Say which folder it was, and where it is now")
-    if not os.path.isdir(os.path.join(config.DATA_ROOT, new)):
-        raise HTTPException(400, f"There's no folder {new} on this NAS")
+    pairs = _renamed(body)
     with db.connect() as c:
         if not waiting(c):
             raise HTTPException(409, "This is only for right after a restore")
         with c.transaction():
-            # where both places have the same file, the one that's already right stays
-            c.execute("""DELETE FROM items a USING items b WHERE a.path LIKE %s AND b.path = %s || substr(a.path, %s)""", (files._like(old) + "/%", new, len(old) + 1))
-            files._move_folder_rows(c, old, new)
+            # A folder that another one moves into leaves first, for a place no file has. Told one after
+            # the other, "Photos is now Pictures" put both folders' files under Pictures, and "Pictures is
+            # now Old pictures" then took them all along: one folder's tags were gone after the scan.
+            away: dict[str, str] = {}
+            for n, (old, _) in enumerate(pairs):
+                if any(_in(old, to) or _in(to, old) for m, (_, to) in enumerate(pairs) if m != n):
+                    away[old] = f"\x01{secrets.token_hex(8)}/{n}"
+                    files._move_folder_rows(c, old, away[old])
+            for old, new in pairs:
+                was = away.get(old, old)
+                # where both places have the same file, the one that's already right stays
+                c.execute("""DELETE FROM items a USING items b WHERE a.path LIKE %s AND b.path = %s || substr(a.path, %s)""", (files._like(was) + "/%", new, len(was) + 1))
+                files._move_folder_rows(c, was, new)
         fs = _folders(c)
-    activity.log("move", f"After a restore: {old} is now {new}", request)
+    for old, new in pairs:
+        activity.log("move", f"After a restore: {old} is now {new}", request)
     return {"folders": fs}
 
 

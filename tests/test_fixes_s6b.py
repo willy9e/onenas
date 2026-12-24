@@ -1,6 +1,6 @@
 """Fixes to moving to a new NAS, accounts and the backup script: two accounts never get one private folder,
-two backup files sent at once don't mix, a restore that was cut short says so, and "They're here" works at
-the 95% the page shows."""
+two backup files sent at once don't mix, a restore that was cut short says so, "They're here" works at
+the 95% the page shows, and folders that changed names among themselves keep their tags."""
 import asyncio
 import calendar
 import json
@@ -174,6 +174,75 @@ def test_at_a_shown_95_percent_the_files_are_here(cl, monkeypatch):
         db.set_state(c, "move_waiting", "1")
     monkeypatch.setattr(movein, "_folders", lambda conn: [])
     assert cl.get("/api/move").json()["found"] == 0 and cl.post("/api/move/ready", json={}).json() == {"ok": True}
+
+
+def _restored(*rows):
+    """The index as a backup brought it (path and one tag each), waiting to hear that the files are here."""
+    from onenas import db
+    with db.connect() as c:
+        c.execute("DELETE FROM items")
+        for path, tag in rows:
+            c.execute("INSERT INTO items (path, name, tags, status) VALUES (%s, %s, %s, 'done')", (path, path.rsplit("/", 1)[1], [tag]))
+        db.set_state(c, "move_waiting", "1")
+        return {r["path"]: r["id"] for r in c.execute("SELECT id, path FROM items").fetchall()}
+
+
+def _on_disk(*rels):
+    for rel in rels:
+        os.makedirs(os.path.dirname(f"{NAS}/{rel}"), exist_ok=True)
+        with open(f"{NAS}/{rel}", "wb") as f:
+            f.write(b"x")
+
+
+def _index():
+    from onenas import db
+    with db.connect() as c:
+        return {r["path"]: (r["id"], r["tags"]) for r in c.execute("SELECT id, path, tags FROM items").fetchall()}
+
+
+def test_folders_that_changed_places_keep_their_tags(cl):
+    from onenas import db, scanner
+    # the backup knew P1 and P2; on this NAS each is where the other was, and both hold a file of the same name
+    ids = _restored(("S6b/P1/a.txt", "one"), ("S6b/P1/same.txt", "one"), ("S6b/P2/b.txt", "two"), ("S6b/P2/same.txt", "two"))
+    _on_disk("S6b/P2/a.txt", "S6b/P2/same.txt", "S6b/P1/b.txt", "S6b/P1/same.txt")
+    swap = [{"from": "S6b/P1", "to": "S6b/P2"}, {"from": "S6b/P2", "to": "S6b/P1"}]
+    r = cl.post("/api/move/folder", json={"pairs": swap})
+    assert r.status_code == 200 and r.json() == {"folders": [{"folder": "S6b", "files": 4, "found": 100}]}, r.text
+    want = {"S6b/P2/a.txt": (ids["S6b/P1/a.txt"], ["one"]), "S6b/P2/same.txt": (ids["S6b/P1/same.txt"], ["one"]),
+            "S6b/P1/b.txt": (ids["S6b/P2/b.txt"], ["two"]), "S6b/P1/same.txt": (ids["S6b/P2/same.txt"], ["two"])}
+    assert _index() == want
+    with db.connect() as c:                            # and the scan that follows forgets none of them
+        scanner.scan(c, "S6b")
+    assert _index() == want
+    assert sorted(a["detail"] for a in cl.get("/api/activity?q=After a restore").json()["rows"]) == [
+        "After a restore: S6b/P1 is now S6b/P2", "After a restore: S6b/P2 is now S6b/P1"]
+
+
+def test_a_chain_of_new_names_is_right_in_any_order(cl):
+    # Photos is now Pictures, and what was Pictures is now Old pictures
+    files = (("S6b/Photos/a.jpg", "mine"), ("S6b/Photos/both.jpg", "mine"), ("S6b/Pictures/b.jpg", "theirs"), ("S6b/Pictures/both.jpg", "theirs"))
+    chain = [{"from": "S6b/Photos", "to": "S6b/Pictures"}, {"from": "S6b/Pictures", "to": "S6b/Old pictures"}]
+    _on_disk("S6b/Pictures/a.jpg", "S6b/Pictures/both.jpg", "S6b/Old pictures/b.jpg", "S6b/Old pictures/both.jpg")
+    for order in (chain, chain[::-1]):
+        ids = _restored(*files)
+        assert cl.post("/api/move/folder", json={"pairs": order}).status_code == 200
+        assert _index() == {"S6b/Pictures/a.jpg": (ids["S6b/Photos/a.jpg"], ["mine"]), "S6b/Pictures/both.jpg": (ids["S6b/Photos/both.jpg"], ["mine"]),
+                            "S6b/Old pictures/b.jpg": (ids["S6b/Pictures/b.jpg"], ["theirs"]), "S6b/Old pictures/both.jpg": (ids["S6b/Pictures/both.jpg"], ["theirs"])}
+    # a list that can't be meant changes nothing, however much of it is right
+    ids = _restored(*files)
+    before = _index()
+    for bad, why in (([chain[0], {"from": "S6b/Photos", "to": "S6b/Old pictures"}], "two places"),
+                     ([chain[0], {"from": "S6b/Photos/2020", "to": "S6b/Old pictures"}], "inside"),
+                     ([chain[0], {"from": "S6b/Pictures", "to": "S6b/Nowhere"}], "no folder S6b/Nowhere"),
+                     ([chain[0], {"from": "S6b/Pictures", "to": "S6b/Pictures"}], "where it is now"),
+                     ([chain[0], "S6b/Pictures"], "where it is now"), ([], "where it is now"), ("S6b/Photos", "where it is now")):
+        r = cl.post("/api/move/folder", json={"pairs": bad})
+        assert r.status_code == 400 and why in r.json()["detail"], (bad, r.text)
+        assert _index() == before
+    # one folder told by itself, as the iPhone app tells them, goes as it always did: what's already at the new place stays
+    r = cl.post("/api/move/folder", json={"from": "S6b/Photos", "to": "S6b/Pictures"})
+    assert r.status_code == 200 and _index() == {"S6b/Pictures/a.jpg": (ids["S6b/Photos/a.jpg"], ["mine"]), "S6b/Pictures/b.jpg": (ids["S6b/Pictures/b.jpg"], ["theirs"]),
+                                                  "S6b/Pictures/both.jpg": (ids["S6b/Pictures/both.jpg"], ["theirs"])}
 
 
 # ---------------------------------------------------------------- the backup service (backup/backup.sh)

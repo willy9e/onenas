@@ -57,7 +57,10 @@ export const actions = {
   mvUndo: () => guard(() => put("undo", "Go back to what was here?", "The backup you restored makes way for what OneNAS had before it.")),
   mvLook: () => redraw(),
   mvReady: () => guard(async () => {
-    for (const s of document.querySelectorAll<HTMLSelectElement>("#mvbox [data-was]")) if (s.value) await api("/api/move/folder", { method: "POST", body: { from: s.dataset.was, to: s.value } });
+    // Told all at once, by the names the backup had: one after the other, a chain of new names or two folders that changed places would mix their files.
+    // Then each choice goes back to "the same place": pressed again after something further on failed, they mustn't be told a second time.
+    const told = [...document.querySelectorAll<HTMLSelectElement>("#mvbox [data-was]")].filter(s => s.value);
+    if (told.length) { await api("/api/move/folder", { method: "POST", body: { pairs: told.map(s => ({ from: s.dataset.was, to: s.value })) } }); for (const s of told) s.value = ""; }
     await loadMove(); const low = (mv?.found ?? 0) < 95;
     if (low && !confirm(`Only about ${mv?.found}% of the files are here. OneNAS forgets the others, with their tags. Go on?`)) { await redraw(); return; }
     await api("/api/move/ready", { method: "POST", body: { anyway: low } }); toast("Scanning. Welcome to your new NAS.", 4000); await redraw(); render(); }),
