@@ -45,7 +45,9 @@ struct SettingsView: View {
                 Text("Kept on this iPhone. The web app's own look and layout aren't changed.")
             }
 
-            if session.canEdit {            // backing up adds files, which a look-only account can't
+            // Backing up adds files, which a look-only account can't. One that had it on before it was
+            // made look-only keeps the section, so there is somewhere to turn it off.
+            if session.canEdit || backup.isOn {
             Section {
                 Toggle(isOn: Binding(get: { backup.isOn }, set: { on in
                     if on {
