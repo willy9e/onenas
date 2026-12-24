@@ -316,3 +316,24 @@ def test_an_account_that_hides_sensitive_pictures_isnt_told_of_them(cl, monkeypa
         assert listed() == set()
     finally:
         memo.forget()
+
+
+def test_similar_photos_and_album_covers_say_which_are_marked(cl):
+    from onenas import db
+    grp = _burst("S4a/Trip")
+    plain, nude = grp["best"], next(p["id"] for p in grp["photos"] if p["id"] != grp["best"])
+    with db.connect() as c:
+        c.execute("UPDATE items SET sensitive = true WHERE id = %s", (nude,))
+    # so that a page can blur them for an account that blurs sensitive pictures (the usual option)
+    told = {p["id"]: p["sensitive"] for g in cl.get("/api/similar").json()["groups"] for p in g["photos"]}
+    assert told == {p["id"]: p["id"] == nude for p in grp["photos"]}
+    # an album's cover: its newest file, or the one chosen
+    aid = cl.post("/api/albums", json={"name": "Trip", "items": [plain]}).json()["id"]
+    card = lambda: [(a["cover"], a["cover_sensitive"]) for a in cl.get("/api/albums").json() if a["id"] == aid]
+    assert card() == [(plain, False)]
+    assert cl.put(f"/api/albums/{aid}", json={"add": [nude]}).json()["added"] == 1
+    assert card() == [(nude, True)]
+    assert cl.put(f"/api/albums/{aid}", json={"cover": plain}).status_code == 200
+    assert card() == [(plain, False)]
+    empty = cl.post("/api/albums", json={"name": "Nothing yet"}).json()["id"]
+    assert [a["cover_sensitive"] for a in cl.get("/api/albums").json() if a["id"] == empty] == [False]

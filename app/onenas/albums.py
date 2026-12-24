@@ -80,6 +80,9 @@ def list_albums():
             WHERE a.owner = %s OR EXISTS (SELECT 1 FROM album_shares s WHERE s.album_id = a.id AND s.user_id = %s)
             ORDER BY lower(a.name)""", (me(), uid if uid is not None else -1)).fetchall()
         names = _owner_names(c)
+        # which of the covers are marked, so the page can blur those for an account that blurs sensitive pictures
+        marked = {x["id"] for x in c.execute("SELECT id FROM items WHERE id = ANY(%s) AND sensitive",
+                                             ([r["cover"] or r["newest"] or 0 for r in rows],))}
     out = []
     for r in rows:
         r = dict(r)
@@ -87,6 +90,7 @@ def list_albums():
         r["shared_by"] = None if r["mine"] else names.get(r["owner"], "Someone")
         r["cover"] = r["cover"] or r.pop("newest")
         r.pop("newest", None)
+        r["cover_sensitive"] = r["cover"] in marked
         r["shared_with"] = r["shared_with"] or []
         out.append(r)
     return out

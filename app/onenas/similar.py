@@ -95,7 +95,7 @@ def _excluded_sql(folders: list[str]) -> str:
 
 
 def groups(conn, limit=200, strict: str = "normal", exclude: list[str] | None = None):
-    rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash,
+    rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash, coalesce(sensitive, false) AS sensitive,
                                   extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
                                        THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
                            FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
@@ -137,7 +137,8 @@ def groups(conn, limit=200, strict: str = "normal", exclude: list[str] | None = 
         if len(g) < 2:
             continue
         best = max(g, key=score)
-        out.append({"best": best["id"], "photos": [{k: p[k] for k in ("id", "path", "name", "sharp", "px", "size")} for p in
+        # (sensitive: so the page can blur it for an account that blurs those; one that hides them isn't sent any)
+        out.append({"best": best["id"], "photos": [{k: p[k] for k in ("id", "path", "name", "sharp", "px", "size", "sensitive")} for p in
                                                    sorted(g, key=lambda p: -score(p))],
                     "bytes_saved": sum(p["size"] or 0 for p in g if p["id"] != best["id"])})
     out.sort(key=lambda g: -g["bytes_saved"])

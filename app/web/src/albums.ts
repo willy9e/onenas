@@ -2,6 +2,7 @@
 // the accounts on this NAS (albums.py)
 import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
 import { api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
+import { pref } from "./prefs";
 import { S, view } from "./state";
 
 const browseLink = (p: string) => `#/browse/${p.split("/").map(encodeURIComponent).join("/")}`;
@@ -11,7 +12,9 @@ const SMART_LABEL: Record<string, string> = { q: "words", kind: "kind", category
 
 function cover(a: AlbumCard) {
   const src = a.cover ? (a.mine ? `/api/thumb/${a.cover}` : `/api/albums/${a.id}/thumb/${a.cover}`) : "";
-  return src ? `<img src="${src}" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : `<span class="albumicon">${icon(a.smart ? "search" : "album")}</span>`;
+  // A sensitive cover is blurred for an account that blurs them. Not with Photos' "tap to show": a tap on the card opens the album.
+  const blur = (a as { cover_sensitive?: boolean }).cover_sensitive && pref("photos.sensitive") === "blur";
+  return src ? `<img src="${src}" alt="" loading="lazy" decoding="async" onerror="this.remove()"${blur ? ' class="blurred"' : ""}>` : `<span class="albumicon">${icon(a.smart ? "search" : "album")}</span>`;
 }
 const albumCard = (a: AlbumCard) => `<a class="albumcard" href="#/albums/${a.id}"><div class="acover">${cover(a)}</div>
   <b>${esc(a.name)}</b><span class="muted small">${a.smart ? "Smart album" : `${a.files.toLocaleString()} file${a.files === 1 ? "" : "s"}`}${a.shared_by ? ` · from ${esc(a.shared_by)}` : a.shared_with.length ? ` · shared with ${esc(a.shared_with.join(", "))}` : ""}</span></a>`;

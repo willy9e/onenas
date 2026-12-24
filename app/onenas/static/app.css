@@ -758,6 +758,7 @@ html.navcompact .side .nav a .badge{position:absolute;top:0;right:4px}
 .albumcard{display:flex;flex-direction:column;gap:3px;color:inherit;text-decoration:none}
 .albumcard .acover{aspect-ratio:1;border-radius:12px;overflow:hidden;background:var(--chip);display:flex;align-items:center;justify-content:center}
 .albumcard .acover img{width:100%;height:100%;object-fit:cover}.albumcard:hover .acover{outline:2px solid var(--accent)}
+.albumcard .acover img.blurred{filter:blur(22px) saturate(.6);transform:scale(1.08)}
 .albumicon svg.i{width:38px;height:38px;color:var(--muted)}
 .albumcard b{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pgrid a .ck{position:absolute;top:6px;left:6px;z-index:3}

@@ -922,6 +922,7 @@ class AlbumCard(TypedDict):
     smart: bool
     owner: str
     cover: int | None
+    cover_sensitive: bool              # the cover is marked sensitive: blurred for an account that blurs those
     created_at: str
     others_add: bool
     files: int
