@@ -16,6 +16,9 @@ final class MusicPlayer {
     private(set) var artwork: UIImage?
     /// Why the current song isn't playing, when it can't.
     private(set) var problem: String?
+    /// Goes up each time the NAS has been told how far an audiobook has got, for a page that shows
+    /// the book to know that it can load again.
+    private(set) var heard = 0
 
     var current: Item? { queue.indices.contains(index) ? queue[index] : nil }
     var hasNext: Bool { index + 1 < queue.count }
@@ -25,14 +28,33 @@ final class MusicPlayer {
     @ObservationIgnored private var ready = false
     /// A film is on screen: the lock screen and the headphones' buttons are its, not the music's.
     @ObservationIgnored private(set) var isAside = false
+    /// The queue is an audiobook's parts, and the NAS keeps the place in it.
+    @ObservationIgnored private(set) var isBook = false
+    /// These watch the song for going wrong, and the player for starting and stopping.
     @ObservationIgnored private var watching: NSKeyValueObservation?
+    @ObservationIgnored private var following: NSKeyValueObservation?
+    /// The seek that hasn't landed yet. Until it does, the player still tells the old time.
+    @ObservationIgnored private var seeking: UUID?
+    /// When a book's place was last kept, and the last word to the NAS about it.
+    @ObservationIgnored private var kept = Date.now
+    @ObservationIgnored private var telling: Task<Void, Never>?
 
-    func play(_ tracks: [Item], at start: Int, from client: OneNASClient) {
+    /// Plays these from the one at `start`. An audiobook says so, and where in that part to begin:
+    /// how far it gets is then kept on the NAS.
+    func play(_ tracks: [Item], at start: Int, from client: OneNASClient, asBook: Bool = false, place: Double = 0) {
         guard tracks.indices.contains(start) else { return }
         setUp()
+        keepPlace()
         self.client = client
+        isBook = asBook
         queue = tracks
-        load(start, andPlay: true)
+        load(start, at: place)
+    }
+
+    /// The same NAS is at another address now: what's asked of it from here on goes there. The song
+    /// that's on carries on with what it has.
+    func use(_ client: OneNASClient) {
+        if self.client != nil { self.client = client }
     }
 
     func toggle() {
@@ -41,16 +63,27 @@ final class MusicPlayer {
 
     func pause() {
         player.pause()
-        isPlaying = false
-        tellLockScreen()
+        follow()
     }
 
     func resume() {
         guard current != nil else { return }
+        // A song that failed never plays again as it is: it's asked for afresh, from where it had got to
+        if problem != nil { return load(index, at: position) }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
         player.play()
-        isPlaying = true
+        follow()
+    }
+
+    /// Whether it's playing is the player's to say: iOS pauses it too, when the headphones come out,
+    /// another app plays something or a call comes in. A song that's waiting for the NAS isn't paused.
+    private func follow() {
+        let playing = current != nil && player.timeControlStatus != .paused
+        if playing != isPlaying {
+            isPlaying = playing
+            if !playing { keepPlace() }
+        }
         tellLockScreen()
     }
 
@@ -69,28 +102,43 @@ final class MusicPlayer {
     }
 
     func next() {
-        if hasNext { load(index + 1, andPlay: true) }
+        guard hasNext else { return }
+        keepPlace()
+        load(index + 1)
     }
 
     /// Back to the start of this song, or to the one before when it has only just begun.
     func previous() {
-        if position > 3 || index == 0 { seek(to: 0) } else { load(index - 1, andPlay: true) }
+        if position > 3 || index == 0 { seek(to: 0) } else { load(index - 1) }
     }
 
     func seek(to seconds: Double) {
+        let this = UUID()
+        seeking = this
         position = seconds
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) { [weak self] _ in
-            Task { @MainActor in self?.tellLockScreen() }
+            Task { @MainActor in
+                // A newer seek, or another song, has taken over from this one
+                guard let self, self.seeking == this else { return }
+                self.seeking = nil
+                self.tellLockScreen()
+                // Moved while it's paused: nothing else would keep a book's new place
+                if !self.isPlaying { self.keepPlace() }
+            }
         }
     }
 
-    /// At sign-out.
+    /// At sign-out, and when the player is closed.
     func stop() {
+        keepPlace()
         player.pause()
         player.replaceCurrentItem(with: nil)
+        client = nil
+        isBook = false
         queue = []
         index = 0
         isPlaying = false
+        seeking = nil
         position = 0
         duration = 0
         artwork = nil
@@ -98,50 +146,98 @@ final class MusicPlayer {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    private func load(_ i: Int, andPlay: Bool) {
+    /// Plays one of the queue, from `place` in it.
+    private func load(_ i: Int, at place: Double = 0) {
         guard let client, queue.indices.contains(i) else { return }
+        let track = queue[i]
         index = i
-        position = 0
-        duration = Self.seconds(queue[i].length) ?? 0
+        seeking = nil
+        position = place
+        duration = Self.seconds(track.length) ?? 0
         artwork = nil
         problem = nil
-        let item = AVPlayerItem(asset: client.asset(client.fileURL(queue[i].id), type: queue[i].type))
+        kept = .now
+        let item = AVPlayerItem(asset: client.asset(client.fileURL(track.id), type: track.type))
         watching = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
-            let words = item.error?.localizedDescription
-            Task { @MainActor in
-                guard let self, self.player.currentItem === item else { return }
-                self.isPlaying = false
-                self.problem = "This iPhone can't play this file." + (words.map { " (\($0))" } ?? "")
-            }
+            let words = Self.words(for: item.error)
+            Task { @MainActor in self?.failed(item, words) }
         }
         player.replaceCurrentItem(with: item)
-        if andPlay { resume() }
-        let track = queue[i]
+        if place > 0 { seek(to: place) }
+        resume()
         Task {
             let cover = await Pictures.shared.image(client.thumbURL(track.id, large: true), from: client)
-            if current?.id == track.id {
-                artwork = cover
-                tellLockScreen()
-            }
+            guard player.currentItem === item else { return }
+            artwork = cover
+            tellLockScreen()
+        }
+    }
+
+    /// The song can't go on. The player itself would wait for it for ever, so it's paused.
+    private func failed(_ item: AVPlayerItem, _ words: String) {
+        guard player.currentItem === item else { return }
+        problem = words
+        pause()
+    }
+
+    /// The song has played to its end: on to the next, or back to the start of the last, to wait there.
+    private func ended() {
+        if isBook, let part = current {
+            tell { try await $0.markSeen([part.id], done: true) }
+            position = 0            // it's finished: there's no place in it to keep
+        }
+        if hasNext {
+            next()
+        } else {
+            pause()
+            seek(to: 0)
+        }
+    }
+
+    /// How far a book has got, for the NAS to keep: it's picked up from there next time, here or in a
+    /// browser, as a film is.
+    private func keepPlace() {
+        guard isBook, let part = current, position > 1 else { return }
+        kept = .now
+        let (at, length) = (position, duration)
+        tell { try await $0.progress(part.id, position: at, duration: length) }
+    }
+
+    /// One thing at a time and in order, so what's said last is what the NAS keeps. Each is given ten
+    /// seconds, so they don't pile up behind a NAS that has gone quiet.
+    private func tell(_ what: @escaping @Sendable (OneNASClient) async throws -> Void) {
+        guard let client else { return }
+        let before = telling
+        telling = Task {
+            await before?.value
+            if (try? await Session.within(10) { try await what(client) }) != nil { heard += 1 }
         }
     }
 
     private func setUp() {
         guard !ready else { return }
         ready = true
+        // The player doesn't pause between one song and the next, or the buttons would show it
+        player.actionAtItemEnd = .none
+        following = player.observe(\.timeControlStatus) { [weak self] _, _ in
+            Task { @MainActor in self?.follow() }
+        }
         player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.position = time.seconds.isFinite ? time.seconds : 0
-                if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
-            }
+            MainActor.assumeIsolated { self?.tick(time.seconds) }
         }
         NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             let ended = note.object as? AVPlayerItem
             MainActor.assumeIsolated {
                 guard let self, ended === self.player.currentItem else { return }
-                if self.hasNext { self.next() } else { self.pause(); self.seek(to: 0) }
+                self.ended()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            let words = Self.words(for: note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)
+            MainActor.assumeIsolated {
+                if let item { self?.failed(item, words) }
             }
         }
         let remote = MPRemoteCommandCenter.shared()
@@ -166,6 +262,20 @@ final class MusicPlayer {
         return .success
     }
 
+    /// Twice a second while it plays, and when it starts, stops or jumps.
+    private func tick(_ time: Double) {
+        // Not there yet, or gone wrong: it says 0, whatever the place it was to begin at
+        guard let item = player.currentItem, item.status == .readyToPlay else { return }
+        if seeking == nil, time.isFinite { position = time }
+        // The song itself knows its length best, and only it does when its tags have none
+        let length = item.duration.seconds
+        if length.isFinite, length > 0, length != duration {
+            duration = length
+            tellLockScreen()
+        }
+        if isPlaying, Date.now.timeIntervalSince(kept) > 15 { keepPlace() }
+    }
+
     private func tellLockScreen() {
         guard let t = current, !isAside else { return }
         var info: [String: Any] = [
@@ -183,6 +293,18 @@ final class MusicPlayer {
     /// Made outside the main actor: the system asks for the picture from a thread of its own.
     private nonisolated static func cover(_ image: UIImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    /// Why a song isn't playing. A NAS that didn't answer is no fault of the file's, and Play may well
+    /// work the next time it's pressed.
+    nonisolated static func words(for error: Error?) -> String {
+        guard let error else { return "This iPhone can't play this file." }
+        switch (error as? URLError)?.code {
+        case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotFindHost, .dnsLookupFailed:
+            return "Your OneNAS isn't answering."
+        default:
+            return "This iPhone can't play this file. (\(error.localizedDescription))"
+        }
     }
 
     /// "3:45" or "1:02:03" as seconds.
@@ -385,11 +507,15 @@ struct NowPlaying: View {
 private struct Scrubber: View {
     /// Where the thumb is while it's held: the song is moved once, when it's let go.
     @State private var dragging: Double?
+    /// A finger has the thumb. VoiceOver moves it without one, and then the song goes along at once.
+    @State private var held = false
 
     var body: some View {
         let music = MusicPlayer.shared
         VStack(spacing: 2) {
-            Slider(value: Binding(get: { dragging ?? music.position }, set: { dragging = $0 }), in: 0...max(music.duration, 1)) { editing in
+            Slider(value: Binding(get: { dragging ?? music.position }, set: { if held { dragging = $0 } else { music.seek(to: $0) } }),
+                   in: 0...max(music.duration, 1)) { editing in
+                held = editing
                 if !editing, let to = dragging {
                     music.seek(to: to)
                     dragging = nil

@@ -261,13 +261,17 @@ struct AlbumView: View {
     @State private var tracks: Loaded<[Item]> = .waiting
     @State private var artistShown = false
 
+    /// The most songs the NAS gives at once. Not asked for that many, it stops at 500, and an album
+    /// that is all of someone's untagged recordings can have more.
+    private static let most = 2000
+
     private var name: String { album.album.isEmpty ? "Unknown album" : album.album }
 
     /// "2019 · 12 songs". The list of albums knows both; the songs themselves correct them once they're here.
     private var about: String {
         let songs = tracks.value
         let year = album.year ?? songs?.first { $0.year != nil }?.year?.description ?? ""
-        return [year, MusicWords.count(songs?.count ?? album.n, "song")].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [year, MusicWords.songs(songs?.count, of: album.n, most: Self.most)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -311,21 +315,30 @@ struct AlbumView: View {
     }
 
     private func load() async {
-        await session.load($tracks) { try await $0.tracks(artist: album.artist, album: album.album) }
+        await session.load($tracks) {
+            try await $0.fetch("/api/music/tracks", ["artist": album.artist, "album": album.album, "limit": String(Self.most)])
+        }
     }
 }
 
 /// One song in a list: its number, its name, how long it runs. The one that's playing is marked in the accent.
 struct TrackRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var track: Item
     /// What stands in front: its number on the album, or its place in the list.
     var number: String
     /// Say whose it is and which album it's from: for lists that mix albums.
     var showsAlbum = false
+    /// How wide the number's column is, the same on every row of the list.
+    var lead: CGFloat = 28
 
     var body: some View {
         let music = MusicPlayer.shared
         let playing = music.current?.id == track.id
+        // Big type leaves the name a few letters between the number and the length: there it runs on
+        // to more lines, and the length goes under it
+        let large = typeSize.isAccessibilitySize
+        let length = track.length?.nilIfEmpty.map { Text($0).font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted) }
         HStack(spacing: 12) {
             Group {
                 if playing {
@@ -335,17 +348,17 @@ struct TrackRow: View {
                 }
             }
             .font(.subheadline.monospacedDigit())
-            .frame(width: 28)
+            .frame(width: lead)
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.songName).foregroundStyle(playing ? Theme.shared.accent : Theme.ink).lineLimit(1)
+                Text(track.songName).foregroundStyle(playing ? Theme.shared.accent : Theme.ink).lineLimit(large ? 3 : 1)
                 if let under = MusicWords.under(track, showsAlbum: showsAlbum) {
-                    Text(under).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                    Text(under).font(.footnote).foregroundStyle(Theme.muted).lineLimit(large ? 2 : 1)
                 }
+                if large { length }
             }
+            .multilineTextAlignment(.leading)
             Spacer(minLength: 8)
-            if let length = track.length, !length.isEmpty {
-                Text(length).font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted)
-            }
+            if !large { length }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(playing ? .isSelected : [])
@@ -397,6 +410,11 @@ struct PlaylistView: View {
     /// What the list of playlists knew: its name and its cover are there before its songs are.
     var playlist: Playlist
     @State private var detail: Loaded<PlaylistDetail> = .waiting
+    /// The songs as the NAS has them, to go back to when a change doesn't get there.
+    @State private var kept: [Item] = []
+    /// The last change to their order, which the next one waits for, and how many there have been.
+    @State private var arranging: Task<Void, Never>?
+    @State private var changes = 0
     @State private var renaming = false
     @State private var newName = ""
     @State private var deleting = false
@@ -461,19 +479,38 @@ struct PlaylistView: View {
     }
 
     private func load() async {
-        await session.load($detail) { try await $0.playlist(playlist.id) }
+        let asked = changes
+        await session.load($detail) {
+            let now = try await $0.playlist(playlist.id)
+            // The songs were moved while this was on its way: what's shown is newer
+            if asked != changes { throw CancellationError() }
+            kept = now.tracks
+            return now
+        }
     }
 
-    /// Shown at once; then the NAS is told, and asked what it has.
+    /// Shown at once; then the NAS is told, and asked what it has. A change that didn't get there is
+    /// taken back, so the page isn't left showing an order the NAS doesn't have.
     private func arrange(_ songs: [Item]) {
-        if var now = detail.value {
-            now.tracks = songs
-            detail = .here(now)
-        }
-        Task {
-            problem = await session.attempt { try await $0.arrangePlaylist(playlist.id, songs: songs.map(\.id)) }
+        show(songs)
+        let mine = changes + 1, before = arranging
+        changes = mine
+        arranging = Task {
+            await before?.value
+            let words = await session.attempt { try await $0.arrangePlaylist(playlist.id, songs: songs.map(\.id)) }
+            if words == nil { kept = songs }
+            // A newer change has this one in it: what the page says and shows is up to that one
+            guard mine == changes else { return }
+            problem = words
+            if words != nil { show(kept) }
             await load()
         }
+    }
+
+    private func show(_ songs: [Item]) {
+        guard var now = detail.value else { return }
+        now.tracks = songs
+        detail = .here(now)
     }
 
     private func rename() {

@@ -32,6 +32,13 @@ enum MusicWords {
         n == 1 ? "1 \(one)" : "\(n.formatted()) \(one)s"
     }
 
+    /// How many songs an album has. The list of albums says it first, and the songs know better once
+    /// they're here, unless the NAS stopped at the most it gives: "3,210 songs (first 2,000)".
+    static func songs(_ here: Int?, of all: Int, most: Int) -> String {
+        guard let here else { return count(all, "song") }
+        return here >= most && all > here ? "\(count(all, "song")) (first \(here.formatted()))" : count(here, "song")
+    }
+
     /// A song's number on its album, from a tag that may read "3/12". Nil when its tags don't say.
     static func number(_ tag: String?) -> String? {
         guard let first = tag?.split(separator: "/").first.map(String.init), !first.isEmpty else { return nil }
@@ -60,17 +67,22 @@ extension Item {
 
 /// The web app's underlined tabs: quiet words in a row, the chosen one in ink with the accent under
 /// it. Five don't fit across an iPhone held upright, so the row scrolls sideways there, as the web's
-/// does on a phone.
+/// does on a phone, and fades out at that edge while there's more of it.
 struct MusicTabs: View {
     @Binding var tab: MusicTab
     /// How far the page's padding is: the row runs through it to the screen's edges, as a strip of
     /// tiles does, and starts level with the rest.
     var bleed: CGFloat = 16
+    /// Some of the last tab's name is past the screen's edge.
+    @State private var goesOn = false
+    /// The room at each side of a tab's name.
+    private static let room: CGFloat = 9
 
     var body: some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                // Close together, so that at the usual text size the last one begins before the screen's edge
+                HStack(spacing: 0) {
                     ForEach(MusicTab.allCases) { one in
                         Button { tab = one } label: { label(one) }
                             .buttonStyle(.plain)
@@ -81,6 +93,14 @@ struct MusicTabs: View {
                 .padding(.horizontal, bleed)
                 .accessibilityElement(children: .contain)
                 .accessibilityAddTraits(.isTabBar)
+            }
+            .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxX < $0.contentSize.width - bleed - Self.room } action: { _, more in goesOn = more }
+            // Wider than the space between two tabs, so there's always a letter for it to fade
+            .mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, goesOn ? .clear : .black], startPoint: .leading, endPoint: .trailing).frame(width: 36)
+                }
             }
             // The chosen tab may be off the edge: when Music opens on Playlists, for one
             .onChange(of: tab, initial: true) {
@@ -101,7 +121,7 @@ struct MusicTabs: View {
         }
         .font(.subheadline)
         .lineLimit(1)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Self.room)
         .frame(minHeight: 44)
         .overlay(alignment: .bottom) {
             Rectangle().fill(on ? Theme.shared.accent : Color.clear).frame(height: 2)
@@ -206,6 +226,9 @@ struct MusicHeadingLayout: Layout {
     var gap: CGFloat = 16
     /// The narrowest column the buttons share with the words.
     var roomy: CGFloat = 320
+    /// The type is at one of the accessibility sizes: in a narrow column beside the cover a name
+    /// would get a word to a line, or less, so there the words go under it.
+    var large = false
 
     /// The cover's side, and the width left beside it, on a page this wide: a little over a third
     /// goes to the cover, as the web gives it on a phone.
@@ -231,9 +254,15 @@ struct MusicHeadingLayout: Layout {
         guard subviews.count == 3 else { return subviews.map { _ in .zero } }
         let (side, column) = Self.split(width, most: most, gap: gap)
         let cover = CGRect(x: 0, y: 0, width: side, height: side)
-        let words = subviews[1].sizeThatFits(ProposedViewSize(width: column, height: nil))
         let beside = column >= roomy
+        let under = large && !beside
+        let words = subviews[1].sizeThatFits(ProposedViewSize(width: under ? width : column, height: nil))
         let buttons = subviews[2].sizeThatFits(ProposedViewSize(width: beside ? column : width, height: nil))
+        if under {
+            return [cover,
+                    CGRect(x: 0, y: side + 14, width: width, height: words.height),
+                    CGRect(x: 0, y: side + words.height + 28, width: buttons.width, height: buttons.height)]
+        }
         if beside {
             // Words that run taller than the cover start level with its top; shorter, they sit along its foot
             let top = max(0, side - words.height - 14 - buttons.height)
@@ -250,6 +279,7 @@ struct MusicHeadingLayout: Layout {
 /// The top of an album's or a playlist's page: its cover, what it is, and Play and Shuffle.
 struct MusicHeading<About: View>: View {
     @Environment(\.verticalSizeClass) private var height
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// "Album" or "Playlist".
     var kind: String
     var name: String
@@ -266,14 +296,14 @@ struct MusicHeading<About: View>: View {
 
     var body: some View {
         // An iPhone on its side is short: a smaller cover leaves the first songs in sight
-        MusicHeadingLayout(most: height == .compact ? 148 : 200) {
+        MusicHeadingLayout(most: height == .compact ? 148 : 200, large: typeSize.isAccessibilitySize) {
             MusicCover(id: cover, large: true, corner: 12, icon: icon)
             VStack(alignment: .leading, spacing: 4) {
                 Text(kind).font(.caption.weight(.medium)).foregroundStyle(Theme.muted)
                 Text(name)
                     .font(.title2.weight(.bold))
                     .foregroundStyle(Theme.ink)
-                    .lineLimit(3)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                     .minimumScaleFactor(0.8)
                     .accessibilityAddTraits(.isHeader)
                 about
@@ -284,15 +314,18 @@ struct MusicHeading<About: View>: View {
 }
 
 /// "Play" and "Shuffle" over a list of songs, as the web app has them: side by side, the same size.
+/// At the accessibility text sizes half the width would break the words, so one goes under the other.
 struct PlayButtons: View {
     @Environment(Session.self) private var session
+    @Environment(\.dynamicTypeSize) private var typeSize
     var tracks: [Item]
     /// What the two buttons go by, for the tests.
     var play = "playalbum"
     var shuffle = "shufflealbum"
 
     var body: some View {
-        HStack(spacing: 10) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
             Button { start(tracks) } label: {
                 Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -362,6 +395,10 @@ struct TrackList: View {
     var arrange: (([Item]) -> Void)?
     @State private var adding: Item?
     @State private var detail: Item?
+    /// The numbers' column grows with the text, to a point: at the largest sizes the names need the
+    /// room more, and a number of three figures still fits.
+    @ScaledMetric(relativeTo: .subheadline) private var figures: CGFloat = 28
+    private var lead: CGFloat { min(figures, 64) }
 
     /// What stands at the front of each row.
     enum Numbers {
@@ -381,7 +418,7 @@ struct TrackList: View {
             ForEach(Array(tracks.enumerated()), id: \.element.id) { i, track in
                 HStack(spacing: 0) {
                     Button { play(from: i) } label: {
-                        TrackRow(track: track, number: number(track, at: i), showsAlbum: showsAlbum)
+                        TrackRow(track: track, number: number(track, at: i), showsAlbum: showsAlbum, lead: lead)
                             .padding(.leading, 14)
                             .padding(.vertical, tight ? 7 : 10)
                             .frame(minHeight: 44)
@@ -393,7 +430,7 @@ struct TrackList: View {
                 }
                 // The web's marked row: the accent, faint, behind the song that's playing
                 .background(track.id == playing ? Theme.shared.soft : Color.clear)
-                if i < tracks.count - 1 { CardDivider(inset: 54) }
+                if i < tracks.count - 1 { CardDivider(inset: 14 + lead + 12) }
             }
         }
         .background(Theme.card)

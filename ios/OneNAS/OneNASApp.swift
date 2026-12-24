@@ -127,15 +127,30 @@ enum Route: Hashable {
     case web(route: String, title: String)
 }
 
+/// The strips above the tab bar: what's being sent, and the song that's playing. They make way for
+/// the keyboard: riding on it, they'd take the few rows there are to see while typing.
+private struct Strips: View {
+    @State private var typing = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            UploadBar()
+            MiniPlayer()
+        }
+        // Folded away rather than taken out: the open player's sheet hangs on its strip
+        .frame(height: typing ? 0 : nil)
+        .opacity(typing ? 0 : 1)
+        .allowsHitTesting(!typing)
+        .accessibilityHidden(typing)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
+    }
+}
+
 extension View {
     /// The playing song's strip, above the tab bar.
     func withMiniPlayer() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                UploadBar()
-                MiniPlayer()
-            }
-        }
+        safeAreaInset(edge: .bottom, spacing: 0) { Strips() }
     }
 
     func withRoutes() -> some View {

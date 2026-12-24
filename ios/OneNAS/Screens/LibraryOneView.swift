@@ -386,18 +386,31 @@ struct LibraryOneView: View {
             resume = from
             playing = .file(file.item)
         case "audiobooks":
+            let music = MusicPlayer.shared
+            // The part that's on carries on from where it is, which this page may not have heard yet
+            if music.isBook, music.current?.id == file.id {
+                if let start { music.seek(to: start) }
+                music.resume()
+                return
+            }
             let items = one.files.map { f -> Item in
                 var i = f.item
                 i.kind = "audio"
                 i.album = one.title
                 i.artist = one.author
+                i.length = f.duration.map(MusicPlayer.clock)
                 return i
             }
-            MusicPlayer.shared.play(items, at: one.files.firstIndex(of: file) ?? 0, from: c)
-            if from > 0 { MusicPlayer.shared.seek(to: from) }
+            music.play(items, at: one.files.firstIndex(of: file) ?? 0, from: c, asBook: true, place: from)
         default:
-            if Reading.reads(file) { reading = file } else { pushed = file.item }
+            if Self.reads(file, limited: session.config?.me.isLimited == true) { reading = file } else { pushed = file.item }
         }
+    }
+
+    /// Whether a book opens in a reader here. The NAS doesn't draw a PDF's pages for an account that's
+    /// kept to some folders (`limited`): there it opens as the file it is.
+    nonisolated static func reads(_ file: LibFile, limited: Bool) -> Bool {
+        Reading.reads(file) && !(limited && file.type == "pdf")
     }
 
     private func mark(_ ids: [Int], done: Bool) {
