@@ -100,10 +100,28 @@ export async function saveDrivesIfChanged() {
   if (!same(want, S.stor.drives)) await applyDrives(want);
 }
 
+const listed = (names: string[]) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** The question before a list that makes OneNAS forget files, or "" when it wouldn't. It goes by the folders' names: what it
+ *  knows under one that's no longer on the list is gone at once. A stick that's mounted somewhere else since it was plugged
+ *  in again keeps its files when it's added there under its old name, so nothing is asked then. The iPhone app asks the same. */
+function forgets(want: DriveChoice[]) {
+  const had = S.stor?.drives ?? [];
+  const off = had.filter(d => !want.some(w => w.path === d.path || w.name === d.name)).map(d => d.name);
+  const renamed = had.flatMap(d => want.filter(now => now.path === d.path && now.name !== d.name).map(now => ({ from: d.name, to: now.name })));
+  if (!off.length && !renamed.length) return "";
+  const one = off.length === 1;
+  return [off.length ? `Stop indexing ${listed(off)}?` : renamed.length === 1 ? `Rename ${renamed[0].from} to ${renamed[0].to}?` : `Rename ${renamed.length} folders?`,
+    off.length ? `OneNAS forgets the files on ${one ? "it" : "them"} at once: they leave search and Browse, with their tags and what else OneNAS knows about them. Nothing on the ${one ? "drive itself" : "drives themselves"} changes.` : "",
+    ...renamed.map(r => `The files on ${r.from} are read in again as ${r.to}, and their tags and what else OneNAS knew about them under the old name are lost.`)].filter(Boolean).join("\n\n");
+}
+
 async function applyDrives(want: DriveChoice[]) {
   for (const d of want) if (!d.name) throw new Error(`Give ${d.path} a folder name`);
   const risky = want.filter(d => S.stor?.volumes.some(v => v.path === d.path && v.system));
   if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and changing them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
+  const ask = forgets(want);
+  if (ask && !confirm(ask)) return;
   await api("/api/storage/drives", { method: "POST", body: { drives: want } });
   toast("Restarting OneNAS to mount the drives…", 5000);
   await loadStorage();

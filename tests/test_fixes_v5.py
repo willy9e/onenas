@@ -76,3 +76,31 @@ def test_save_leaves_the_folders_to_leave_out_when_the_drives_cant_be_read(nas):
     html = _part(_src("storage.ts"), "export function drivesHTML()", "\n}\n")
     assert "st?.exclude_folders ?? S.st?.values.exclude_folders ?? []" in html
     assert html.count("st?.exclude_folders") == 1                                             # the box and the folders to tap go by the same list
+
+
+def test_the_page_asks_before_onenas_forgets_a_volumes_files(nas):
+    """Unticking a volume, or typing another name for its folder, went through at once, and with it OneNAS forgot every
+    file under the old name, tags and all. The page asks first now, by the NAS's own rule: the folders' names."""
+    from onenas import db
+
+    def after(*drives):
+        assert nas.post("/api/storage/drives", json={"drives": [{"path": p, "name": n} for p, n in drives]}).status_code == 200
+        with db.connect() as c:
+            return [r["path"] for r in c.execute("SELECT path FROM items ORDER BY path")]
+
+    again = "/mnt/@usb/sdd1"
+    _mounted(T7, again)
+    after((T7, "T7"))
+    with db.connect() as c:
+        c.execute("INSERT INTO items (path, name, size, status, tags) VALUES ('T7/a.jpg', 'a.jpg', 1, 'done', '{family}')")
+    assert after((again, "T7")) == ["T7/a.jpg"]            # the same stick, plugged in again and mounted elsewhere: it keeps its files
+    assert after((again, "Films")) == []                   # another name: they're forgotten there and then
+
+    s = _src("storage.ts")
+    asks = _part(s, "function forgets(", "\n}\n")
+    assert "want.some(w => w.path === d.path || w.name === d.name)" in asks            # off the list: no question for the stick above
+    assert "now.name !== d.name" in asks                                              # still on it, under another name
+    assert "OneNAS forgets the files on " in asks and "are read in again as " in asks  # and it says what that means
+    send = _part(s, "async function applyDrives(", "\n}\n")
+    assert re.search(r"const (\w+) = forgets\(want\);\s+if \(\1 && !confirm\(\1\)\) return;", send)
+    assert send.index("forgets(want)") < send.index('api("/api/storage/drives"')      # before anything is sent
