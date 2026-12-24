@@ -453,3 +453,26 @@ def test_what_waits_says_which_hold_it_waits_for(cl):
         changes.release(c)
         changes.hold(c, "60 files changed or disappeared in the last hour")
     assert said() == ["On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."] * 2
+
+
+# ---------------------------------------------------------------- once it has failed
+def test_a_copy_can_start_while_the_alert_of_the_last_one_goes(cl, monkeypatch):
+    """The page says that it failed, and only then does the alert go: with no internet that takes as long as it's waited for,
+    and Send now was told that a backup is on its way."""
+    from onenas import config, db, notify, offsite, offsite_files
+    alerts = []
+
+    def no_internet(args, timeout=0):
+        raise RuntimeError("Couldn't reach the storage")
+    monkeypatch.setattr(config, "NOTIFY_EVENTS", ["backup"])
+    monkeypatch.setattr(notify, "enabled", lambda: True)
+    monkeypatch.setattr(notify, "_once", lambda *a: True)
+    monkeypatch.setattr(notify, "send", lambda title, text, *a, **kw: alerts.append((title, text, offsite._lock.locked(), offsite_files._lock.locked())))
+    monkeypatch.setattr(offsite, "_rclone", no_internet)
+    with db.connect() as c:
+        assert offsite.send(c) is False and offsite_files.run(c, force=True) is False
+        monkeypatch.setattr(offsite, "_rclone", lambda args, timeout=0: "")         # copied, and not the same when it's read back
+        assert offsite_files.run(c, force=True) is False
+    assert alerts == [("Off-site backup failed", "Couldn't reach the storage", False, False),
+                      ("Off-site copy problem", "Off-site copy of your files failed: Couldn't reach the storage", False, False),
+                      ("Off-site copy problem", "Off-site copy of your files didn't read back the same", False, False)]

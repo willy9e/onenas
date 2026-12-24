@@ -124,7 +124,7 @@ def run(conn, force=False) -> bool | None:
         changes.watch(conn)
     if _held(conn) or not _lock.acquire(blocking=False):
         return None
-    fs = folders()
+    fs, alert = folders(), ""
     try:
         if not fs:                       # not a copy that went well: nothing of yours went there tonight
             raise RuntimeError(_none_there())
@@ -146,15 +146,16 @@ def run(conn, force=False) -> bool | None:
                 folders=fs, versions_removed=gone, check=check)
         activity.log("system", f"Copied {len(fs)} folder(s) off-site", who="")
         if not check["ok"]:
-            _alert(conn, "Off-site copy of your files didn't read back the same")
-        return check["ok"]
+            alert = "Off-site copy of your files didn't read back the same"
     except Exception as e:
         _status(conn, state="failed", message=str(e)[:300], folders=fs)
         log.warning("off-site file copy failed: %s", e)
-        _alert(conn, f"Off-site copy of your files failed: {str(e)[:200]}")
-        return False
+        alert = f"Off-site copy of your files failed: {str(e)[:200]}"
     finally:
         _lock.release()
+    if alert:            # after the lock: it can take a minute, and Copy now is to start in the meantime
+        _alert(conn, alert)
+    return not alert
 
 
 def settle(conn):

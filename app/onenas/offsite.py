@@ -188,17 +188,18 @@ def send(conn, force=False):
         activity.log("system", f"Sent backup {dump} off-site", who="")
         return True
     except Exception as e:
-        _status(conn, state="failed", message=str(e)[:300], file=dump)
+        why = str(e)[:300]
+        _status(conn, state="failed", message=why, file=dump)
         log.warning("off-site backup failed: %s", e)
-        try:
-            from . import notify
-            if notify.enabled() and "backup" in config.NOTIFY_EVENTS and notify._once(conn, "offsite:fail", 24):
-                notify.send("Off-site backup failed", str(e)[:300], "#/settings/backups", "backup", "high")
-        except Exception:
-            pass
-        return False
     finally:
         _lock.release()
+    try:                 # after the lock: it can take a minute, and Send now is to start in the meantime
+        from . import notify
+        if notify.enabled() and "backup" in config.NOTIFY_EVENTS and notify._once(conn, "offsite:fail", 24):
+            notify.send("Off-site backup failed", why, "#/settings/backups", "backup", "high")
+    except Exception:
+        pass
+    return False
 
 
 def prune():
