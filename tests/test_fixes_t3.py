@@ -1,12 +1,17 @@
 """Names taken to the letter: a folder or file whose name ends with a space (or holds a backslash) is the one
 that's opened, renamed, moved, trashed, shared or locked, and never its neighbour with the tidier name. What a
-person types is still tidied (organize.safe_rel and what calls it)."""
+person types is still tidied (organize.safe_rel and what calls it).
+And numbers that aren't handed out twice when a backup is put back, or a restore undone (backup/backup.sh)."""
+import json
 import os
+import shutil
+import subprocess
 import time
+from urllib.parse import urlsplit
 
 import pytest
 
-from conftest import TEST_PASSWORD, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -307,8 +312,107 @@ def test_a_place_that_is_typed_is_still_tidied(cl):
 
 def test_the_web_keeps_a_name_from_a_list_whole():
     """A choice in a list has no name but what it says, and a browser reads that without the spaces at its ends."""
-    from conftest import ROOT
     web = lambda f: open(os.path.join(ROOT, "app", "web", "src", f), encoding="utf-8").read()
     assert '<option value="${esc(h)}">${esc(h)}</option>' in web("movein.ts")
     # the folder picker's typed path is tidied there: the NAS takes what it's sent to the letter
     assert 'replace(/\\\\/g, "/")' in web("browse.ts")
+
+
+# ---------------------------------------------------------------- the backup script: numbers aren't handed out twice
+class Nas:
+    """A small OneNAS database of its own, and the backup script working on it as it does on the NAS."""
+    def __init__(self, folder):
+        u = urlsplit(os.environ["DATABASE_URL"])
+        self.db, self.out, self.st = f"onenas_fix_{os.getpid()}", folder / "out", folder / "st"
+        self.names = (self.db, f"{self.db}_before_restore", f"{self.db}_restoring")
+        self.env = {**os.environ, "PGHOST": u.hostname, "PGPORT": str(u.port or 5432), "PGUSER": u.username, "PGPASSWORD": u.password or "", "PGDATABASE": self.db,
+                    "OUT": str(self.out), "ST": str(self.st), "ENVF": "/nonexistent", "ONCE": "1", "BACKUP_HOUR": "0", "BACKUP_VERIFY_DAYS": "0"}
+
+    def sql(self, q, db=None):
+        r = subprocess.run(["psql", "-d", db or self.db, "-v", "ON_ERROR_STOP=1", "-qAtc", q], env=self.env, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, (q, r.stderr)
+        return r.stdout.strip()
+
+    def add(self, *paths):
+        """New files. The numbers they're given."""
+        return [int(self.sql(f"INSERT INTO items (path) VALUES ('{p}') RETURNING id")) for p in paths]
+
+    def script(self, ask=None):
+        """One turn of the script, with a restore asked for or none. What it says of the restore, and what it logged."""
+        if ask:
+            (self.st / "restore-request").write_text(ask)
+        r = subprocess.run(["sh", os.path.join(ROOT, "backup", "backup.sh")], env=self.env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        f = self.st / "restore-status.json"
+        return (json.loads(f.read_text()) if f.exists() else None), r.stderr
+
+    def drop(self):
+        for d in self.names:
+            self.sql(f'DROP DATABASE IF EXISTS "{d}" WITH (FORCE)', "postgres")
+
+
+@pytest.fixture()
+def nas(tmp_path):
+    if not all(shutil.which(t) for t in ("psql", "pg_dump", "pg_restore", "createdb", "dropdb")):
+        pytest.skip("no Postgres client tools")
+    n = Nas(tmp_path)
+    server = int(n.sql("SHOW server_version_num", "postgres")) // 10000
+    tools = int(subprocess.run(["pg_dump", "--version"], capture_output=True, text=True).stdout.split()[2].split(".")[0])
+    if tools != server:                 # on the NAS the script runs in the database's own image, so they always match
+        pytest.skip(f"Postgres tools {tools} don't match the server ({server})")
+    n.drop()
+    n.sql(f'CREATE DATABASE "{n.db}"', "postgres")
+    try:
+        n.sql("""CREATE TABLE items (id bigserial PRIMARY KEY, path text);
+                 CREATE TABLE state (key text PRIMARY KEY, value text);
+                 CREATE SEQUENCE items_changes; SELECT nextval('items_changes')""")
+        assert n.add("a", "b", "c") == [1, 2, 3]
+        n.script()                      # the night's backup
+        n.dump = next(n.out.glob("onenas-*.dump")).name
+        yield n
+    finally:
+        n.drop()
+
+
+def test_a_number_a_file_had_isnt_given_to_another_after_a_restore(nas):
+    """A browser keeps a thumbnail for a week under the file's number, and links and offline files go by it too."""
+    given = nas.add("d", "e", "f", "g", "h")
+    assert given == [4, 5, 6, 7, 8]
+    nas.sql("SELECT setval('items_changes', 500)")                  # what the pages remember their totals by (memo.py)
+    nas.sql("CREATE TABLE albums (id bigserial PRIMARY KEY); INSERT INTO albums DEFAULT VALUES")      # newer than the backup
+    said, _ = nas.script(nas.dump)
+    assert (said["state"], said["items"]) == ("swapped", 3) and nas.sql("SELECT string_agg(path, '' ORDER BY id) FROM items") == "abc"
+    given += nas.add("in another order", "than before")
+    assert given[-2] > 8 and given[-1] == given[-2] + 1
+    assert given[-2] > 8 + 10_000                   # well past them: a scan may go on adding files, 2,000 at a time, until the two change places
+    assert int(nas.sql("SELECT nextval('items_changes')")) > 500
+    # and going back: what came with the restore keeps its numbers to itself too
+    nas.sql("SELECT setval('items_changes', 5000000)")
+    assert nas.script("undo")[0]["state"] == "swapped"
+    assert nas.sql("SELECT string_agg(path, '' ORDER BY id) FROM items") == "abcdefgh"
+    assert nas.add("after going back")[0] > max(given)
+    assert int(nas.sql("SELECT nextval('items_changes')")) > 5000000
+
+
+def test_a_restore_and_its_undo_go_on_when_the_numbers_cant_be_carried_over(nas):
+    """Whatever goes wrong with them is said in the log, and the two databases change places all the same."""
+    off = lambda: nas.sql(f'ALTER DATABASE "{nas.db}" WITH ALLOW_CONNECTIONS false', "postgres")
+    nas.add("d")
+    off()                               # the one here now can't be read
+    said, logged = nas.script(nas.dump)
+    assert (said["state"], said["message"], said["items"]) == ("swapped", "Restored", 3) and "numbers" in logged
+    assert nas.sql("SELECT string_agg(path, '' ORDER BY id) FROM items") == "abc"
+    off()
+    said, logged = nas.script("undo")
+    assert (said["state"], said["message"]) == ("swapped", "Back to how it was before the restore") and "numbers" in logged
+    assert nas.sql("SELECT string_agg(path, '' ORDER BY id) FROM items") == "abcd"
+
+
+def test_one_counter_that_cant_be_raised_doesnt_hold_up_the_others(nas):
+    nas.sql("CREATE SEQUENCE a_small_one MAXVALUE 50; CREATE SEQUENCE z_small_one MAXVALUE 50")
+    (nas.st / "backup-request").write_text("1")
+    nas.script()
+    nas.add("d", "e")
+    said, logged = nas.script(sorted(p.name for p in nas.out.glob("onenas-*.dump"))[-1])
+    assert said["state"] == "swapped" and "a_small_one" in logged and "z_small_one" in logged
+    assert nas.add("f")[0] > 5

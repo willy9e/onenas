@@ -86,9 +86,27 @@ rstatus() {  # rstatus STATE MESSAGE [ITEMS]
     > "$ST/restore-status.json.tmp" && put restore-status.json
 }
 
+# A backup comes with the counters of its own day, so files added after a restore got numbers that other
+# files had been given since that day, and whatever knows a file by its number (a thumbnail the browser
+# keeps for a week, an offline file, a saved link) showed the wrong one. So before database $1 takes OneNAS's
+# place, its counters go past those of the one that's there now. All of them: the pages remember their totals
+# by one too (memo.py). And by a million, because until the moment the two change places a scan may be adding
+# files, thousands a second.
+# Nothing in here may stop a restore or its undo: it runs in a shell of its own (the round brackets) and
+# never waits long. A counter that only one of the two has is passed over.
+count_on() (
+  export PGCONNECT_TIMEOUT=10 PGOPTIONS="-c statement_timeout=10s"
+  used=$(psql -d "$PGDATABASE" -qAtc "SELECT coalesce(json_object_agg(sequencename, coalesce(last_value, 0)), '{}') FROM pg_sequences WHERE schemaname = 'public'") \
+    && psql -d "$1" -qAt -v used="$used" > /dev/null <<'SQL'
+SELECT format('SELECT setval(%L, %s)', format('%I.%I', s.schemaname, s.sequencename), greatest(coalesce(s.last_value, 0), u.value::bigint) + 1000000)
+  FROM pg_sequences s JOIN json_each_text(:'used') u ON u.key = s.sequencename WHERE s.schemaname = 'public' \gexec
+SQL
+)
+
 # Put database $1 in OneNAS's place and keep the one that was there as $2. Everyone's disconnected
 # for a second; OneNAS connects again by itself.
 swap() {
+  count_on "$1" || echo "Couldn't carry over which numbers are in use, so new files may be given some that others had. The restore goes on." >&2
   psql -d postgres -qAt -v ON_ERROR_STOP=1 > /dev/null 2> "$ST/restore.log" <<SQL && return 0
 DROP DATABASE IF EXISTS "$2" WITH (FORCE);
 ALTER DATABASE "$PGDATABASE" WITH ALLOW_CONNECTIONS false;
