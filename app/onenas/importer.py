@@ -331,29 +331,37 @@ def get_import():
 def start(request: Request, body: dict = Body(...)):
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can import")
-    srcs = []
-    for p in (body.get("paths") or [])[:50]:
+    paths = body.get("paths")
+    if not isinstance(paths, list):
+        raise HTTPException(400, "Choose an export")
+    # Every one that's asked for: a big Takeout comes in dozens of parts and the page ticks them all.
+    # Only the first 50 were taken, nothing said so, and the rest looked imported like the others.
+    srcs: list[str] = []
+    for p in paths:
         rel = organize.safe_rel(str(p))
         full = os.path.join(config.DATA_ROOT, rel or "")
         if not rel or not (os.path.isdir(full) or (os.path.isfile(full) and ARCHIVE.search(rel))):
             raise HTTPException(400, f"Not an export OneNAS can read: {p}")
         srcs.append(rel)
+    srcs = list(dict.fromkeys(srcs))      # one named twice would only be unpacked twice
     if not srcs:
         raise HTTPException(400, "Choose an export")
     if not _lock.acquire(blocking=False):
         raise HTTPException(409, "An import is already running")
+    # For the Tasks page and the activity log, where dozens of names don't fit a line
+    named = ", ".join(srcs) if len(srcs) <= 3 else f"{srcs[0]} and {len(srcs) - 1:,} more"
 
     def go():
         try:
             with db.connect() as c:
                 from . import tasks
-                with tasks.running("import", ", ".join(srcs)):
+                with tasks.running("import", named):
                     run(c, srcs)
                 tasks.done("import", 1)
         finally:
             _lock.release()
     threading.Thread(target=go, daemon=True).start()
-    activity.log("system", f"Started importing {', '.join(srcs)}", request)
+    activity.log("system", f"Started importing {named}", request)
     return {"ok": True}
 
 

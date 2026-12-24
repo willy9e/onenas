@@ -116,3 +116,26 @@ def test_import_never_writes_outside_its_folders(imp):
     assert not importer._stays("Takeout/Drive/a.txt", "Users/Mom/a.txt")
     assert not importer._stays("Takeout/Drive/a.txt", "Imports/Google Drive/../../a.txt")
     assert not importer._stays("Takeout/Drive/a.txt", "")
+
+
+def test_import_takes_every_export_ticked(imp):
+    """A big Takeout comes in dozens of parts, the page ticks them all, and only the first 50 were imported:
+    nothing said so, and "delete the exports when you're happy" was the next thing it read."""
+    c = imp
+    paths = []
+    for n in range(1, 52):
+        paths.append(f"S6a/takeout-20261201T000000Z-{n:03d}.zip")
+        with zipfile.ZipFile(os.path.join(NAS, paths[-1]), "w") as zf:
+            zf.writestr(f"Takeout/Drive/f{n:02d}.txt", f"what part {n} holds".encode())      # each its own: the same twice is a duplicate
+    st = _run(c, paths + paths[:3])                                    # one named twice is imported once
+    assert st["state"] == "done", st
+    assert st["sources"] == paths
+    assert st["imported"] == 51 and os.path.isfile(os.path.join(NAS, "Imports/Google Drive/f51.txt"))
+    started = lambda: next(a["detail"] for a in c.get("/api/activity").json()["rows"] if a["detail"].startswith("Started importing"))
+    assert started() == "Started importing S6a/takeout-20261201T000000Z-001.zip and 50 more"
+    _run(c, paths[:2])                                                 # a few are still named in full
+    assert started() == f"Started importing {paths[0]}, {paths[1]}"
+    # what isn't a list of exports is told so, not answered with a crash
+    for bad in (5, {"a": 1}, "S6a/takeout-20261201T000000Z-001.zip", None):
+        r = c.post("/api/import", json={"paths": bad})
+        assert r.status_code == 400 and r.json()["detail"] == "Choose an export", r.text
