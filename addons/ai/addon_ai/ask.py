@@ -9,7 +9,7 @@ import requests
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 
-from onenas import accounts, config, db, organize, reading
+from onenas import accounts, config, db, organize, reading, sensitive
 
 from . import ollama
 
@@ -26,8 +26,10 @@ COLS = ("id, path, name, title, doc_type, correspondent, amount, doc_date, expir
 
 
 def _in(folder):
-    """SQL limiting to one folder (and below), and to what this account may see."""
+    """SQL limiting to one folder (and below), and to what this account may see: like Search, without the pictures
+    marked sensitive when it hides those (their names and summaries would be in the answer)."""
     sc, sp = accounts.scope_sql()
+    sc += sensitive.sql()
     if not folder:
         return sc, sp
     return " AND path LIKE %s" + sc, [folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%", *sp]

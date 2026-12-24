@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, files, organize
+from . import accounts, activity, config, db, files, organize, sensitive
 
 router = APIRouter()
 LIMIT = 2000
@@ -81,7 +81,7 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> l
     if not words and not years:
         return []
     sc, sp = accounts.scope_sql()
-    sql = "SELECT id, path, name, tags, category, locked FROM items WHERE path NOT LIKE '\\_to\\_delete/%%'" + sc
+    sql = "SELECT id, path, name, tags, category, locked FROM items WHERE path NOT LIKE '\\_to\\_delete/%%'" + sc + sensitive.sql()
     args: list[Any] = [*sp]
     if folder:
         sql += " AND path LIKE %s"

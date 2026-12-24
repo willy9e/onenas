@@ -114,3 +114,59 @@ def test_a_move_asked_for_goes_only_where_a_move_by_hand_does(cl, tmp_path):
     text = "move everything from State Farm into Taxes/2024"
     assert _plan(ed, text)["ids"] == [sf]
     assert _apply(ed, text, [sf])["done"] == 1 and _path(sf) == "Taxes/2024/policy.pdf"
+
+
+# ---------------------------------------------------------------- what Ask tells an account of
+def _ask(c, q, **more):
+    """A question, answered. The reply's lines, and what the stand-in for the AI was sent (None: it wasn't asked)."""
+    r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}], **more})
+    assert r.status_code == 200, r.text
+    return [json.loads(x) for x in r.text.strip().split("\n")]
+
+
+def _one(lines, key):
+    """The one line of a reply that has this in it."""
+    found = [x[key] for x in lines if key in x]
+    assert len(found) == 1, (key, lines)
+    return found[0]
+
+
+def _hear(monkeypatch):
+    """What the AI is sent with each question from here on."""
+    from addon_ai import ask
+    real, sent = ask.requests.post, []
+
+    def post(url, **kw):
+        if url.endswith("/api/chat") and kw.get("stream"):
+            sent.append(json.dumps(kw["json"], ensure_ascii=False))
+        return real(url, **kw)
+    monkeypatch.setattr(ask.requests, "post", post)
+    return sent
+
+
+def test_ask_leaves_out_what_an_account_hides(cl, monkeypatch):
+    """The name and summary of a picture marked sensitive were in the answer's sources, its total and the list of a change."""
+    vec = str([0.01 * (i % 7) for i in range(768)])              # like every question, to the stand-in AI: near in meaning
+    night = _file("Shots/night.jpg", title="Duke beach night", summary="Nobody has anything on", text_content="Duke receipt", amount=120,
+                  doc_date="2026-03-01", sensitive=True, embedding=vec)
+    bill = _file("Bills/duke.pdf", title="Duke bill", summary="A bill", text_content="Duke bill", amount=80, doc_date="2026-03-01", embedding=vec)
+    kid_id = _account(cl, "Kid"); _account(cl, "Mom"); _account(cl, "Dad")
+    assert cl.put(f"/api/accounts/{kid_id}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    kid, mom, dad = _signin("Kid"), _signin("Mom"), _signin("Dad")
+    assert mom.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200         # by its own choice: Search leaves them out too
+    sent = _hear(monkeypatch)
+    text = "tag everything from Duke as power"
+    for who, sees in ((kid, [bill]), (mom, [bill]), (dad, [night, bill]), (cl, [night, bill])):
+        # by its words, by what it means, and for a total
+        for q in ("Where is the Duke receipt?", "something with no word of it", "How much did I pay Duke?"):
+            sent.clear()
+            lines = _ask(who, q)
+            assert sorted(s["id"] for s in _one(lines, "sources")) == sorted(sees), q
+            assert ("Nobody has anything on" in sent[0], "night.jpg" in sent[0]) == (night in sees, night in sees), q
+        tot = _one(lines, "totals")
+        assert tot["n"] == len(sees) and tot["sum"] == (200 if night in sees else 80) and sorted(x["id"] for x in tot["items"]) == sorted(sees)
+        assert sorted(_plan(who, text)["ids"]) == sorted(sees)
+    # nor is one changed by its number, which is easily guessed
+    assert _apply(kid, text, [night, bill])["done"] == 1
+    assert _tags(night, bill) == {night: [], bill: ["power"]}
+    assert _apply(dad, text, [night, bill])["done"] == 1 and _tags(night) == {night: ["power"]}
