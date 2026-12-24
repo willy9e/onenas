@@ -169,7 +169,7 @@ export async function viewMap(params: Params) {
   // A sensitive photo is blurred where the account blurs them: the lists say which ones are. Its pin isn't a
   // .sens, because a click on it has to reach the map and open the pin's card. The picture there is one:
   // blurred until tapped, as in Photos.
-  const veiled = (p: object) => blurred((p as { sensitive?: boolean | null }).sensitive);
+  const veiled = (p: MapPoints["immich"][number] | MapPoints["files"][number]) => blurred(p.sensitive);
   const card = (img: string, veil: boolean) => veil ? `<span class="sens">${img}</span>` : img;
   const bounds: [number, number][] = [];
   // The NAS's own photos and videos are photos and videos here too, not files: without Immich they're all there are
