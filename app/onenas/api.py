@@ -189,7 +189,7 @@ ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
     ("POST", r"^/api/suggestions/(\d+)/undo$", "move", "Undid a Review decision (#{0})"),
     ("POST", r"^/api/suggestions/undo$", "move", "Undid Review decisions in bulk"),
     ("POST", r"^/api/moves/(\d+)/undo$", "move", "Undid a move (#{0})"),
-    ("POST", r"^/api/moves/batch/([\w-]+)/undo$", "move", "Undid a bulk rename"),
+    ("POST", r"^/api/moves/batch/([\w-]+)/undo$", "move", "Undid a bulk rename or move"),
     ("POST", r"^/api/rename/apply$", "move", "Renamed files in bulk"),
     ("POST", r"^/api/duplicates/resolve$", "delete", "Moved duplicate copies to _to_delete"),
     ("POST", r"^/api/rules$", "settings", "Made a filing rule"),

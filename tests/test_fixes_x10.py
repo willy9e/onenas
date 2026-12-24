@@ -230,3 +230,35 @@ def test_a_changes_card_has_its_buttons_back_when_it_could_not_be_made():
     off = re.search(r"const (\w+) = working\.has\(m\) \? \" disabled\" : \"\";", card)[1]
     for button in ("askApply", "askCancel"):                                             # cancelled now, it would be done without a card
         assert re.search(rf'data-act="{button}" data-i="\$\{{i\}}"\$\{{{off}\}}>', card), button
+
+
+# ---------------------------------------------------------------- History: files moved or renamed in one go
+def test_moves_made_in_one_go_say_whether_the_files_went_to_another_folder(cl):
+    """What History tells the two apart by: a bulk rename leaves each file in its folder, a move made by asking doesn't."""
+    ids = [_file(f"X10/In/duke-{m}.pdf", correspondent="Duke Energy", doc_type="bill", doc_date="2024-01-05", text_content="Duke Energy bill") for m in ("jan", "feb")]
+    assert cl.post("/api/rename/apply", json={"ids": ids, "pattern": "{name} 2024"}).json()["done"] == 2
+    text = "move all 2024 Duke bills into X10/Bills/Duke"
+    plan = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+    assert cl.post("/api/ask/apply", json={"text": text, "ids": plan["ids"]}).json()["done"] == 2
+    folders = {}
+    for m in cl.get("/api/moves").json():
+        folders.setdefault(m["batch"].split("-")[0], set()).add((os.path.dirname(m["from_path"]), os.path.dirname(m["to_path"])))
+    assert folders == {"rename": {("X10/In", "X10/In")}, "ask": {("X10/In", "X10/Bills/Duke")}}
+
+
+def test_history_doesnt_call_a_move_a_rename():
+    """"Move all 2024 bills to Taxes", asked for in Ask, stood in History as "Renamed 12 files, e.g. a.pdf → a.pdf". The folder
+    they went to was nowhere to be seen, and Undo asked about putting them "back to their old names"."""
+    js = _page("status.ts")
+    told = re.search(r"const (\w+) = all\.some\(x => dirOf\(x\.from_path\) !== dirOf\(x\.to_path\)\);", js)
+    assert told, "whatever was done in one go is called a rename"
+    row, moved = _between(js, "function batchRow(", "\n}\n"), told[1]
+    assert told[0] in row and "batchRow(" in _between(js, "export async function viewHistory()", "\n}\n")
+    assert f'${{{moved} ? "Moved" : "Renamed"}}' in row
+    assert f"→ ${{{moved} ? place(m.to_path) : name(m.to_path)}}" in row               # e.g. a.pdf → Taxes
+    assert f"→ ${{{moved} ? esc(x.to_path) : name(x.to_path)}}" in row                 # "show all": where each of them went
+    assert f"""${{{moved} ? ' data-moved="1"' : ""}}""" in row
+    undo = _between(js, "  undoBatch:", "\n  }),")
+    ask, done = undo[:undo.index("await api")], undo[undo.index("toast("):]
+    assert re.search(r'const back = moved \? [^;]*"where they were"[^;]*"to their old names";', ask) and "back ${back}?" in ask
+    assert 'back ${moved ? "where they were" : "to their old names"}' in done
