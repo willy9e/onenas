@@ -234,3 +234,42 @@ def test_best_match_and_smart_stick_when_the_search_options_say_otherwise(cl):
     assert 'export const usualMode = (p: Params) => withDefaults({ ...p, mode: "" }).mode || "hybrid";' in web
     # and both menus show what is really used (with "The exact words only": Keyword, not Smart + keyword)
     assert "(params.mode || usualMode(params)) === v" in web and "(params.sort || usualSort(params)) === k" in web
+
+
+# ---------------------------------------------------------------- "Back to the defaults"
+def _boxes():
+    """{section: the options its box lists}, read from prefs.ts's SECTIONS."""
+    src = _src("prefs.ts")
+    body = src[src.index("export const SECTIONS"):src.index("/** Which section a page's options are in */")]
+    heads = list(re.finditer(r'^  \["(\w+)", "[^"]*", \[', body, re.M))
+    return {h[1]: re.findall(r'\{ k: "([\w.]+)"', body[h.end():(heads[i + 1].start() if i + 1 < len(heads) else len(body))]) for i, h in enumerate(heads)}
+
+
+def test_back_to_the_defaults_resets_what_its_box_shows(cl):
+    """The button reset every option whose name starts like the box's: Coming up's also wiped the reminder times
+    (set on the page, not in the box), History & Trash's left "Emptying the Trash", Home's left the add-ons' cards."""
+    boxes = _boxes()
+    assert boxes["due"] == ["due.days", "due.view", "due.hidden_sources"] and "trash.confirm" in boxes["history"] and "addons.home_hidden" in boxes["home"]
+    usual = cl.get("/api/prefs").json()["defaults"]
+    mine = {"due.leads": {"passport": 270}, "due.days": 90, "trash.confirm": False, "history.days": 30, "addons.home_hidden": ["recipes"], "home.recent": 3}
+    assert cl.put("/api/prefs", json=mine).status_code == 200
+    # the old way, for one's own account: everything stored under "due." goes, the reminder times with it
+    assert cl.delete("/api/prefs", params={"section": "due"}).json()["prefs"]["due.leads"] == {}
+    assert cl.put("/api/prefs", json=mine).status_code == 200
+    # the new way, what the web now sends for each box: the box's own options, each at its usual value
+    reset = lambda box: cl.put("/api/prefs", json={k: usual[k] for k in boxes[box]})
+    got = reset("due").json()["prefs"]
+    assert got["due.days"] == usual["due.days"] == 60 and got["due.leads"] == {"passport": 270}
+    got = reset("history").json()["prefs"]
+    assert got["trash.confirm"] is True and got["history.days"] == usual["history.days"]
+    got = reset("home").json()["prefs"]
+    assert got["addons.home_hidden"] == [] and got["home.recent"] == usual["home.recent"]
+    for box, keys in boxes.items():                 # every box's usual values are ones the NAS takes
+        assert keys and reset(box).status_code == 200, box
+    # the web: no reset by the start of a name any more, for one's own account or another's
+    web = _src("prefs.ts")
+    assert "/api/prefs?section=" not in web and 'k.startsWith(sec + ".")' not in web
+    again = _part(web, "  prefReset: el => guard(async () => {", "\n  }),")
+    assert "sectionFields(sec)" in again and "PREF_DEFAULTS[f.k]" in again and "setPrefs(" in again
+    assert "S.prefTarget || !isLocked(f.k)" in again        # what the owner fixed for this account is left out, or the NAS refuses the lot
+    assert "${sectionFields(id).map(fieldHTML).join(\"\")}" in web      # the box and its button go by one list

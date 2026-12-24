@@ -225,12 +225,17 @@ export function fieldHTML(f: Field) {
   return `<div class="field"><label for="${id}">${esc(f.label)}${lock ? ' <span class="chip lock">set by the owner</span>' : ""}</label>${input}${f.help ? `<div class="small muted" style="margin-top:4px">${esc(f.help)}</div>` : ""}</div>`;
 }
 
+/** The options a section's box shows to whoever is looking (a few are the owner's alone). "Back to the defaults" resets these, no others. */
+function sectionFields(id: string): Field[] {
+  const owner = !S.cfg.me || S.cfg.me.owner;
+  return (SECTIONS.find(x => x[0] === id)?.[2] ?? []).filter(f => !f.owner || (owner && !S.prefTarget));
+}
+
 /** A section's options as form fields (they save as soon as they change) */
 export function sectionHTML(id: string) {
-  const s = SECTIONS.find(x => x[0] === id); if (!s) return "";
-  const owner = !S.cfg.me || S.cfg.me.owner;
-  return `<div class="prefsec" data-sec="${id}">${s[2].filter(f => !f.owner || (owner && !S.prefTarget)).map(fieldHTML).join("")}
-    <div class="row"><button class="sm ghost" data-act="prefReset" data-sec="${id.split(".")[0]}">Back to the defaults</button></div></div>`;
+  if (!SECTIONS.some(x => x[0] === id)) return "";
+  return `<div class="prefsec" data-sec="${id}">${sectionFields(id).map(fieldHTML).join("")}
+    <div class="row"><button class="sm ghost" data-act="prefReset" data-sec="${id}">Back to the defaults</button></div></div>`;
 }
 
 /** Settings → Pages: every page's options */
@@ -288,15 +293,13 @@ export const actions: Actions = {
   prefReset: el => guard(async () => {
     if (!confirm("Put this section's options back to the defaults?")) return;
     const sec = el.dataset.sec ?? "";
-    if (S.prefTarget) {
-      const patch = Object.fromEntries(Object.entries(PREF_DEFAULTS).filter(([k]) => k.startsWith(sec + ".")));
-      await setPrefs(patch as Partial<PrefValues>);
-    } else {
-      const r = await api<PrefsReply>(`/api/prefs?section=${encodeURIComponent(sec)}`, { method: "DELETE" });
-      S.cfg.ui = r.prefs; applyUi();
-    }
+    // Exactly the options this box shows, each saved at its usual value. Going by the start of their names took
+    // options set elsewhere with it (Coming up's reminder times) and missed ones named otherwise (Emptying the Trash).
+    // What the owner fixed for this account is left out: the NAS would refuse the lot.
+    const patch = Object.fromEntries(sectionFields(sec).filter(f => S.prefTarget || !isLocked(f.k)).map(f => [f.k, PREF_DEFAULTS[f.k]]));
+    if (Object.keys(patch).length) await setPrefs(patch as Partial<PrefValues>);
     toast("Back to the defaults");
-    const box = el.closest(".prefsec"); if (box) box.outerHTML = sectionHTML(sec === "addons" ? "home" : sec);
+    const box = el.closest(".prefsec"); if (box) box.outerHTML = sectionHTML(sec);
     if (rerender && $maybe(".optpop")) rerender();
   }),
 };
