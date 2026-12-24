@@ -221,11 +221,7 @@ enum AccountWords {
     static func what(_ me: Me) -> String { what(role: me.role, owner: me.owner, folders: me.folders ?? []) }
 
     /// A day inside a sentence: "today", "yesterday", "Dec 3".
-    static func day(_ date: Date) -> String {
-        if Calendar.current.isDateInToday(date) { return "today" }
-        if Calendar.current.isDateInYesterday(date) { return "yesterday" }
-        return Words.day(date) ?? ""
-    }
+    static func day(_ date: Date) -> String { Upkeep.day(date) ?? "" }
 }
 
 /// Something the web app's Settings has in this place that this app has no page of its own for: the

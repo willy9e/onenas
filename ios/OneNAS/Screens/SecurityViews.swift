@@ -14,8 +14,11 @@ struct SecurityView: View {
     @State private var asking: Ask?
     @State private var password = ""
     @State private var setup: TwoStepSetup?
-    @State private var codes: [String]?
+    @State private var codes: NewCodes?
     @State private var endingOthers = false
+    /// Everyone else is being signed out, one after another.
+    @State private var signingOut = false
+    @State private var said: Said?
     @State private var allSessions = false
 
     /// How many of the signed-in browsers are listed until the rest are asked for.
@@ -85,12 +88,19 @@ struct SecurityView: View {
                     }
                     if sessions.count > Self.few { Upkeep.More(total: sessions.count, open: $allSessions) }
                     if sessions.count > 1 {
-                        Button("Sign out everywhere else", role: .destructive) { endingOthers = true }
-                            .confirmationDialog("Sign out every other browser and phone?", isPresented: $endingOthers, titleVisibility: .visible) {
-                                Button("Sign out everywhere else", role: .destructive) { change { try await $0.endOtherSessions() } }
-                            } message: {
-                                Text("They'll need the password again.")
+                        Button(role: .destructive) { endingOthers = true } label: {
+                            HStack(spacing: 8) {
+                                Text("Sign out everywhere else")
+                                Spacer(minLength: 8)
+                                if signingOut { ProgressView() }
                             }
+                        }
+                        .disabled(signingOut)
+                        .confirmationDialog("Sign out every other browser and phone?", isPresented: $endingOthers, titleVisibility: .visible) {
+                            Button("Sign out everywhere else", role: .destructive) { signOutOthers() }
+                        } message: {
+                            Text("They'll need the password again.")
+                        }
                     }
                 } header: {
                     Text("Signed-in browsers")
@@ -108,6 +118,7 @@ struct SecurityView: View {
         .navigationTitle("Security")
         .navigationBarTitleDisplayMode(.inline)
         .problem($problem)
+        .said($said)
         .task { await load() }
         .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil; password = "" } })) {
             SecureField("Your NAS password", text: $password)
@@ -117,15 +128,9 @@ struct SecurityView: View {
             Text(asking?.message ?? "Type your OneNAS password to go on.")
         }
         .sheet(item: Binding(get: { setup.map(SetupSheet.init) }, set: { if $0 == nil { setup = nil } })) { sheet in
-            TwoStepSetupView(setup: sheet.setup) { made in
-                setup = nil
-                codes = made
-                Task { await load() }
-            }
+            TwoStepSetupView(setup: sheet.setup) { Task { await load() } }
         }
-        .sheet(isPresented: Binding(get: { codes != nil }, set: { if !$0 { codes = nil } })) {
-            RecoveryCodesView(codes: codes ?? [])
-        }
+        .sheet(item: $codes) { RecoveryCodesView(codes: $0.codes) }
     }
 
     /// This iPhone first, then whichever was used last.
@@ -139,6 +144,12 @@ struct SecurityView: View {
     private struct SetupSheet: Identifiable {
         var setup: TwoStepSetup
         var id: String { setup.secret }
+    }
+
+    /// Recovery codes that were just made.
+    private struct NewCodes: Identifiable {
+        let id = UUID()
+        var codes: [String]
     }
 
     /// What two-step sign-in is doing or would do, in the web app's words.
@@ -180,16 +191,48 @@ struct SecurityView: View {
         let typed = password
         password = ""
         asking = nil
+        // What comes up while the question is still going away may never be seen, and these codes are
+        // shown only this once
+        let gone = ContinuousClock.now + .milliseconds(600)
         Task {
-            problem = await session.attempt { c in
+            var start: TwoStepSetup?, made: [String]?
+            let why = await session.attempt { c in
                 switch what {
-                case .on: setup = try await c.twoStepStart(password: typed)
+                case .on: start = try await c.twoStepStart(password: typed)
                 case .off: try await c.twoStepOff(password: typed)
-                case .codes: codes = try await c.twoStepNewCodes(password: typed).recoveryCodes
+                case .codes: made = try await c.twoStepNewCodes(password: typed).recoveryCodes
                 }
             }
+            try? await Task.sleep(until: gone)
+            problem = why
+            setup = start
+            codes = made.map { NewCodes(codes: $0) }
             await load()
         }
+    }
+
+    private func signOutOthers() {
+        signingOut = true
+        Task {
+            defer { signingOut = false }
+            var out: SignedOut?
+            let why = await session.attempt { out = try await $0.endOtherSessions() }
+            problem = why ?? out.flatMap(Self.stillIn)
+            if let out, problem == nil { said = Said(Self.signedOut(out.ended)) }
+            await load()
+        }
+    }
+
+    /// "Signed out 3 other browsers and phones"
+    nonisolated static func signedOut(_ n: Int) -> String {
+        n == 0 ? "No other browser or phone was signed in" : "Signed out \(Upkeep.count(n, "other browser or phone", "other browsers and phones"))"
+    }
+
+    /// What to say when some couldn't be signed out: how many could, and why the rest couldn't.
+    nonisolated static func stillIn(_ out: SignedOut) -> String? {
+        guard out.left > 0, let why = out.why else { return nil }
+        guard out.ended > 0 else { return why }
+        return "Signed out \(out.ended.formatted()) of \((out.ended + out.left).formatted()) other browsers and phones. The rest couldn't be: \(why)"
     }
 
     private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
@@ -204,17 +247,26 @@ struct SecurityView: View {
     }
 }
 
-/// Add the NAS to an authenticator app, then type the code it shows.
+/// Add the NAS to an authenticator app, then type the code it shows. That turns it on, and the
+/// recovery codes take the place of the steps: a sheet of their own, which would have to wait for
+/// this one to close, might not come, and they are shown only once.
 struct TwoStepSetupView: View {
     var setup: TwoStepSetup
-    var done: ([String]) -> Void
+    /// It's on: the page under this has that to show.
+    var turnedOn: () -> Void
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var code = ""
+    @State private var codes: [String]?
     @State private var problem: String?
+    @State private var working = false
 
     var body: some View {
+        if let codes { RecoveryCodesView(codes: codes).aloud("Two-step sign-in is on. Save your recovery codes.") } else { steps }
+    }
+
+    private var steps: some View {
         NavigationStack {
             CardForm {
                 Section {
@@ -253,18 +305,26 @@ struct TwoStepSetupView: View {
                         .font(.title3.monospacedDigit())
                         .foregroundStyle(Theme.ink)
                         .accessibilityLabel("The 6-digit code")
-                    Button { confirm() } label: { Text("Turn on").frame(maxWidth: .infinity) }
-                        .buttonStyle(.primary)
-                        .disabled(code.count < 6)
-                        .padding(.vertical, 2)
+                    Button { confirm() } label: {
+                        HStack(spacing: 8) {
+                            if working { ProgressView().tint(Theme.shared.accentInk) }
+                            Text("Turn on")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.primary)
+                    .disabled(working || code.count < 6)
+                    .padding(.vertical, 2)
                 } header: { Text("2. Then type the 6-digit code it shows") }
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Two-step sign-in")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) } }
             .problem($problem)
         }
+        // Closed now, it would be on all the same, with codes that nobody has seen
+        .interactiveDismissDisabled(working)
     }
 
     static func qr(_ text: String) -> UIImage? {
@@ -287,10 +347,21 @@ struct TwoStepSetupView: View {
     }
 
     private func confirm() {
+        working = true
         Task {
+            defer { working = false }
             var made: [String]?
-            problem = await session.attempt { made = try await $0.twoStepConfirm(code: code).recoveryCodes }
-            if let made { done(made) }
+            var why = await session.attempt { made = try await $0.twoStepConfirm(code: code).recoveryCodes }
+            var isOn = made != nil
+            // The NAS may have turned it on before this, and its answer been lost on the way: asked once
+            // more, it says no more than that the set-up has expired
+            if why != nil, !session.away, let client = session.client, (try? await client.security())?.twofa == true {
+                isOn = true
+                why = "Two-step sign-in is on, but its recovery codes were lost on the way here. Close this, then tap New recovery codes to make others."
+            }
+            codes = made
+            problem = why
+            if isOn { turnedOn() }
         }
     }
 }
@@ -299,17 +370,19 @@ struct TwoStepSetupView: View {
 struct RecoveryCodesView: View {
     var codes: [String]
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         NavigationStack {
             CardList {
                 Section {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], spacing: 8) {
+                    // One under the other in large text: copied from the screen, a code cut short is no code
+                    LazyVGrid(columns: [type.isAccessibilitySize ? GridItem(.flexible()) : GridItem(.adaptive(minimum: 132), spacing: 8)], spacing: 8) {
                         ForEach(codes, id: \.self) { code in
                             Text(code)
                                 .font(.callout.monospaced())
                                 .foregroundStyle(Theme.ink)
-                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .lineLimit(1).minimumScaleFactor(0.5)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9).padding(.horizontal, 6)
@@ -328,8 +401,10 @@ struct RecoveryCodesView: View {
             }
             .navigationTitle("Recovery codes")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("I've saved them") { dismiss() } } }
         }
+        // A swipe down on the way to the end of the list would be the last anybody sees of them
+        .interactiveDismissDisabled()
     }
 }
 
@@ -382,7 +457,7 @@ struct PeopleSharingView: View {
         HStack(spacing: 8) {
             SettingsLabel(title: title, icon: icon, detail: detail)
             Spacer(minLength: 8)
-            if let count, count > 0 { Chip(text: "\(count)") }
+            if let count, count > 0 { Chip(text: count.formatted()) }
         }
     }
 
@@ -714,7 +789,7 @@ struct LinksView: View {
             parts.append(link.revokedAt.map { "turned off " + AccountWords.day($0) } ?? link.expiresAt.map { "ended " + AccountWords.day($0) } ?? "ended")
         }
         let views = link.views ?? 0
-        parts.append("opened \(views) time\(views == 1 ? "" : "s")")
+        parts.append("opened " + Upkeep.count(views, "time", "times"))
         if link.download == false { parts.append("view only") }
         if let by = link.createdBy, !by.isEmpty { parts.append("by \(by)") }
         if !link.path.isEmpty { parts.append(link.path) }
@@ -790,7 +865,7 @@ struct UploadLinksView: View {
     nonisolated static func detail(_ link: UploadLink) -> String {
         var parts = ["into \(link.folder)"]
         if let files = link.files, files > 0 {
-            parts.append(["\(files) file\(files == 1 ? "" : "s")", Words.size(link.bytes),
+            parts.append([Upkeep.count(files, "file", "files"), Words.size(link.bytes),
                           link.lastUsed.map { "last " + $0.formatted(date: .abbreviated, time: .shortened) }]
                 .compactMap { $0 }.joined(separator: ", "))
         } else {
@@ -872,7 +947,7 @@ struct PhonesView: View {
         var parts: [String] = []
         if let folder = phone.folder, !folder.isEmpty { parts.append("into \(folder)") }
         if let files = phone.files, files > 0 {
-            parts.append(["\(files) sent", phone.lastUsed.map { "last " + $0.formatted(date: .abbreviated, time: .shortened) }]
+            parts.append(["\(files.formatted()) sent", phone.lastUsed.map { "last " + $0.formatted(date: .abbreviated, time: .shortened) }]
                 .compactMap { $0 }.joined(separator: ", "))
         } else {
             parts.append("nothing sent yet")
@@ -891,8 +966,12 @@ struct PhonesView: View {
 struct AddonsView: View {
     @Environment(Session.self) private var session
     @State private var addons: Loaded<Addons> = .waiting
+    /// Two changes can end one right after the other.
+    @State private var round = Round()
     @State private var problem: String?
-    @State private var busy: String?
+    /// The add-ons being added or removed: the NAS takes a while over each, and another can be asked
+    /// for meanwhile.
+    @State private var busy: Set<String> = []
     @State private var removing: Addon?
 
     var body: some View {
@@ -919,7 +998,7 @@ struct AddonsView: View {
                         if addon.id == "ai", addon.installed {
                             NavigationLink(value: Route.setting("aiaddon")) { SettingsLabel(title: "Set up the AI", icon: "sparkles") }
                         }
-                        if busy == addon.id {
+                        if busy.contains(addon.id) {
                             HStack(spacing: 10) { ProgressView(); Text("Working…").foregroundStyle(Theme.muted) }
                         } else if addon.installed {
                             Button("Remove", role: .destructive) { removing = addon }
@@ -950,16 +1029,16 @@ struct AddonsView: View {
     }
 
     private func change(_ id: String, _ work: @escaping (OneNASClient) async throws -> Void) {
-        busy = id
+        busy.insert(id)
         Task {
             problem = await session.attempt(work)
-            busy = nil
             await load()
+            busy.remove(id)
             await session.refreshConfig()       // the menu has its pages, or has them no more
         }
     }
 
     private func load() async {
-        await session.load($addons) { try await $0.addons() }
+        await session.load($addons, round: $round) { try await $0.addons() }
     }
 }

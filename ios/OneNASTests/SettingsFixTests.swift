@@ -1,0 +1,250 @@
+import XCTest
+@testable import OneNAS
+
+/// What a page of the NAS's settings sends and what it keeps, and signing everyone else out. No
+/// server needed: the replies are made here.
+final class SettingsFixTests: XCTestCase {
+    /// Answers each request as it's told to, or not at all, and keeps what was asked.
+    private final class Told: URLProtocol {
+        static let answer = Locked<@Sendable (String) -> (status: Int, body: String)?>({ _ in nil })
+        static let asked = Locked<[String]>([])
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            guard let url = request.url else { return }
+            Self.asked.value.append(url.path)
+            guard let reply = Self.answer.value(url.path),
+                  let http = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+                return
+            }
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    private func nas(_ answer: @escaping @Sendable (String) -> (status: Int, body: String)?) -> OneNASClient {
+        Told.answer.value = answer
+        Told.asked.value = []
+        let setup = OneNASClient.configuration()
+        setup.protocolClasses = [Told.self]
+        return OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
+    }
+
+    // ---------------------------------------------------------------- numbers
+
+    func testATypedNumberCountsOnceItsWhole() {
+        for (typed, want) in [("30", 30), ("0", 0), ("3650", 3650), (" 45 ", 45), ("007", 7), ("٣٠", 30), ("۴۵", 45)] {
+            XCTAssertEqual(UnsavedSettings.number(typed, in: 0...3650), want, typed)
+        }
+        for typed in ["", " ", "3651", "-1", "+5", "1.5", "1,000", "30 days", "3 0", "½", "十", String(repeating: "9", count: 40)] {
+            XCTAssertNil(UnsavedSettings.number(typed, in: 0...3650), typed)
+        }
+        // Too little isn't made the least there is: it may be the first digit of more
+        XCTAssertNil(UnsavedSettings.number("4", in: 5...1440))
+        XCTAssertEqual(UnsavedSettings.number("45", in: 5...1440), 45)
+    }
+
+    /// Both digits of 30 deleted: the 3 on the way there is nothing to empty the Trash by.
+    func testAClearedNumberIsNoChangeToSend() {
+        let now = J.i(30)
+        var page = UnsavedSettings()
+        page.type("3", for: "trash_days", in: 0...3650, from: now)
+        XCTAssertEqual(page.edits, ["trash_days": 3])
+        page.type("", for: "trash_days", in: 0...3650, from: now)
+        XCTAssertEqual(page.edits, [:])
+        XCTAssertEqual(page.typed, ["trash_days": ""], "The field stays empty")
+        XCTAssertEqual(page.unfinished, ["trash_days"])
+        page.type("0", for: "trash_days", in: 0...3650, from: now)
+        XCTAssertEqual(page.send(), ["trash_days": 0])
+        XCTAssertEqual(page.unfinished, [])
+    }
+
+    func testTheNASsOwnNumberTypedAgainIsNoChange() {
+        var page = UnsavedSettings()
+        page.type("6", for: "trash_days", in: 0...3650, from: 30)
+        page.type("30", for: "trash_days", in: 0...3650, from: 30)
+        XCTAssertEqual(page.edits, [:])
+        XCTAssertEqual(page.typed, [:])
+        page.type("030", for: "trash_days", in: 0...3650, from: 30)
+        XCTAssertEqual(page.edits, [:])
+        XCTAssertEqual(page.unfinished, [])
+        // One that was set in the web app, to more than is offered here
+        page.type("288", for: "scan_interval_min", in: 5...1440, from: 2880)
+        XCTAssertEqual(page.edits, ["scan_interval_min": 288])
+        page.type("2880", for: "scan_interval_min", in: 5...1440, from: 2880)
+        XCTAssertEqual(page.edits, [:])
+        XCTAssertEqual(page.unfinished, [])
+    }
+
+    /// The least and the most there is to type are what the NAS takes, so no other number is stored.
+    func testTheRangesAreTheNASs() {
+        var ranges: [String: ClosedRange<Int>] = [:], percents: [String: ClosedRange<Int>] = [:]
+        for field in (SettingGroup.all.flatMap(\.parts) + [.reset, .homes]).flatMap(\.blocks).flatMap(\.fields) {
+            if case .number(let range) = field.kind { ranges[field.key] = range }
+            if case .percent(let range) = field.kind { percents[field.key] = range }
+        }
+        XCTAssertEqual(ranges["scan_interval_min"], 5...1440)
+        XCTAssertEqual(ranges["mail_interval_min"], 2...1440)
+        XCTAssertEqual(ranges["files_offsite_days"], 1...3650)
+        XCTAssertEqual(ranges["trash_days"], 0...3650)
+        XCTAssertEqual(percents, ["suggest_min_confidence": 50...98, "auto_file_min": 75...99])
+    }
+
+    func testAPercentageIsShownAsItIs() {
+        XCTAssertEqual(SettingsForm.percent(.d(0.73)), 73)
+        XCTAssertEqual(SettingsForm.percent(.d(0.57)), 57)
+        XCTAssertEqual(SettingsForm.percent(.d(0.98)), 98)
+        XCTAssertEqual(SettingsForm.percent(.i(1)), 100)
+        XCTAssertEqual(SettingsForm.percents(75...99, now: 90), [75, 80, 85, 90, 95, 99])
+        // What the web app's slider was left at is there to go back to
+        XCTAssertEqual(SettingsForm.percents(50...98, now: 73), [50, 55, 60, 65, 70, 73, 75, 80, 85, 90, 95, 98])
+        XCTAssertEqual(SettingsForm.percents(75...99, now: 60).first, 60)
+    }
+
+    // ---------------------------------------------------------------- saving
+
+    func testWhatIsTypedWhileSavingIsStillToBeSaved() {
+        var page = UnsavedSettings()
+        page.set("music_menu", false, from: true)
+        page.set("inbox_folder", "In", from: "Inbox")
+        page.type("60", for: "trash_days", in: 0...3650, from: 30)
+        XCTAssertEqual(page.send(), ["music_menu": false, "inbox_folder": "In", "trash_days": 60])
+        page.set("inbox_folder", "In tray", from: "Inbox")
+        page.type("", for: "backup_warn_days", in: 1...90, from: 3)
+        page.settle(with: ["music_menu": false, "inbox_folder": "In", "trash_days": 60, "backup_warn_days": 3], saved: true)
+        XCTAssertEqual(page.edits, ["inbox_folder": "In tray"])
+        XCTAssertEqual(page.typed, ["backup_warn_days": ""])
+        XCTAssertEqual(page.unfinished, ["backup_warn_days"])
+    }
+
+    /// Put back while the change is on its way: the NAS has the change by then, so it's one again.
+    func testGoingBackWhileSavingIsAChange() {
+        var page = UnsavedSettings()
+        page.type("60", for: "trash_days", in: 0...3650, from: 30)
+        page.set("music_menu", false, from: true)
+        _ = page.send()
+        page.type("30", for: "trash_days", in: 0...3650, from: 30)
+        page.set("music_menu", true, from: true)
+        page.settle(with: ["trash_days": 60, "music_menu": false], saved: true)
+        XCTAssertEqual(page.edits, ["trash_days": 30, "music_menu": true])
+        // It wasn't saved after all: then there's nothing left to change
+        _ = page.send()
+        page.settle(with: ["trash_days": 30, "music_menu": true], saved: false)
+        XCTAssertEqual(page.edits, [:])
+    }
+
+    /// The NAS stores one after another until it comes to one it can't use.
+    func testAfterARefusalOnlyWhatIsntStoredIsLeft() {
+        var page = UnsavedSettings()
+        page.set("notify_email", "ann@example.com", from: "")
+        page.set("ntfy_url", "ntfy.sh/my-nas", from: "")
+        page.set("ntfy_token", "secret", from: ["set": false])
+        page.set("photo_folders", ["Photos", " Camera ", ""], from: ["Photos"])
+        XCTAssertEqual(page.send()["photo_folders"], ["Photos", "Camera"], "Lists go without their empty lines")
+        page.settle(with: ["notify_email": "ann@example.com", "ntfy_url": "", "ntfy_token": ["set": true], "photo_folders": ["Photos", "Camera"]], saved: false)
+        // Whether a secret was stored the NAS doesn't say, so it's sent once more
+        XCTAssertEqual(page.edits, ["ntfy_url": "ntfy.sh/my-nas", "ntfy_token": "secret"])
+    }
+
+    func testAListKeepsTheLineThatIsBeingTyped() {
+        var page = UnsavedSettings()
+        page.set("categories", ["Bills", "Tax"], from: ["Bills"])
+        _ = page.send()
+        page.set("categories", ["Bills", "Tax", ""], from: ["Bills"])
+        page.settle(with: ["categories": ["Bills", "Tax"]], saved: true)
+        XCTAssertEqual(page.edits, ["categories": ["Bills", "Tax", ""]])
+    }
+
+    func testASettingTheNASRefusesGoesByTheNameItHasOnThePage() {
+        let alerts = SettingPart.alerts.blocks.flatMap(\.fields)
+        XCTAssertEqual(SettingsForm.refusal("bad value for ntfy_url", of: alerts),
+                       "OneNAS can't use what's in “ntfy topic URL”. Change it, then save again.")
+        // The first with that key is a line of small print
+        let filing = SettingPart.organize.blocks.flatMap(\.fields).reversed()
+        XCTAssertEqual(SettingsForm.refusal("bad value for exclude_patterns", of: Array(filing)),
+                       "OneNAS can't use what's in “Skip files and folders with these names, wherever they are (* wildcards ok)”. Change it, then save again.")
+        XCTAssertEqual(SettingsForm.refusal("OneNAS had a problem (500).", of: alerts), "OneNAS had a problem (500).")
+        XCTAssertEqual(SettingsForm.refusal("bad value for something_new", of: alerts), "bad value for something_new")
+    }
+
+    // ---------------------------------------------------------------- signing everyone else out
+
+    /// This iPhone and three others.
+    private static let signedIn = #"{"twofa": false, "recovery_left": 0, "sessions": ["#
+        + ["a", "b", "c", "d"].map { #"{"id": "\#(String(repeating: $0, count: 16))", "current": \#($0 == "b")}"# }.joined(separator: ", ") + "]}"
+
+    private static func end(_ letter: Character) -> String { "/api/security/sessions/\(String(repeating: letter, count: 16))/end" }
+
+    func testEveryOtherBrowserIsSignedOutByItself() async throws {
+        let client = nas { $0 == "/api/security" ? (200, Self.signedIn) : (200, #"{"ended": 1}"#) }
+        let out = try await client.endOtherSessions()
+        XCTAssertEqual(out, SignedOut(ended: 3, left: 0))
+        // Not the NAS's call for all of them, which it refuses, and not this iPhone
+        XCTAssertEqual(Told.asked.value, ["/api/security", Self.end("a"), Self.end("c"), Self.end("d")])
+    }
+
+    func testOneThatCantBeSignedOutDoesntKeepTheRestIn() async throws {
+        let client = nas { path in
+            switch path {
+            case "/api/security": (200, Self.signedIn)
+            case Self.end("a"): (500, "")
+            case Self.end("c"): (200, #"{"ended": 0}"#)         // out already
+            default: (200, #"{"ended": 1}"#)
+            }
+        }
+        let out = try await client.endOtherSessions()
+        XCTAssertEqual(out, SignedOut(ended: 1, left: 1, why: "OneNAS had a problem (500)."))
+        XCTAssertEqual(SecurityView.stillIn(out), "Signed out 1 of 2 other browsers and phones. The rest couldn't be: OneNAS had a problem (500).")
+    }
+
+    func testANASThatGoesAwayIsntAskedForEveryOne() async throws {
+        let client = nas { path in
+            switch path {
+            case "/api/security": (200, Self.signedIn)
+            case Self.end("a"): (200, #"{"ended": 1}"#)
+            default: nil
+            }
+        }
+        let out = try await client.endOtherSessions()
+        XCTAssertEqual([out.ended, out.left], [1, 2])
+        XCTAssertNotNil(out.why)
+        XCTAssertEqual(Told.asked.value.last, Self.end("c"))
+    }
+
+    /// This iPhone's own sign-in is over: that's for the sign-in page, and not a reason to give here.
+    func testASignInThatHasEndedIsSaidAsSuch() async {
+        let client = nas { $0 == "/api/security" ? (200, Self.signedIn) : (401, #"{"detail": "Not signed in"}"#) }
+        do {
+            let out = try await client.endOtherSessions()
+            XCTFail("\(out)")
+        } catch {
+            guard case APIError.notSignedIn = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(Told.asked.value.count, 2, "Nobody else is asked for after that")
+    }
+
+    func testHowSigningOutWentInWords() {
+        XCTAssertEqual(SecurityView.signedOut(1), "Signed out 1 other browser or phone")
+        XCTAssertEqual(SecurityView.signedOut(3), "Signed out 3 other browsers and phones")
+        XCTAssertEqual(SecurityView.signedOut(0), "No other browser or phone was signed in")
+        XCTAssertNil(SecurityView.stillIn(SignedOut(ended: 3, left: 0)))
+        // None of them could: why is all there is to say
+        XCTAssertEqual(SecurityView.stillIn(SignedOut(ended: 0, left: 2, why: "OneNAS had a problem (500).")), "OneNAS had a problem (500).")
+    }
+
+    // ---------------------------------------------------------------- counts
+
+    func testCountsOnLinksAreWrittenAsEverywhereElse() {
+        let link = SharedLink(id: 1, path: "Documents/Lease.pdf", views: 1204, live: true)
+        XCTAssertEqual(LinksView.detail(link), "opened \(1204.formatted()) times · Documents/Lease.pdf")
+        let upload = UploadLink(id: 1, folder: "Inbox", files: 1, live: true)
+        XCTAssertEqual(UploadLinksView.detail(upload), "into Inbox · 1 file")
+        XCTAssertEqual(PhonesView.detail(PhoneKeys.Row(id: 1, name: "Ann's", folder: "Inbox/Phone", files: 12483)), "into Inbox/Phone · \(12483.formatted()) sent")
+        XCTAssertEqual(AccountWords.day(.now), "today")
+    }
+}

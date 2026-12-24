@@ -62,8 +62,31 @@ extension OneNASClient {
 
     // Security
     func security() async throws -> Security { try await get("/api/security") }
-    func endSession(_ id: String) async throws { try await act("/api/security/sessions/\(id)/end") }
-    func endOtherSessions() async throws { try await act("/api/security/sessions/others/end") }
+    /// Signs one browser or phone out, and says how many that was: none if it was out already.
+    @discardableResult
+    func endSession(_ id: String) async throws -> Int {
+        struct Reply: Decodable { var ended: Int }
+        let reply: Reply = try await ask("/api/security/sessions/\(id)/end")
+        return reply.ended
+    }
+    /// Signs out every browser and phone but this one, each by itself: the NAS has a call for all the
+    /// others at once, but takes its "others" for the name of one of them, and refuses it.
+    func endOtherSessions() async throws -> SignedOut {
+        let others = try await security().sessions.filter { !$0.current }
+        var out = SignedOut(left: others.count)
+        for row in others {
+            do {
+                out.ended += try await endSession(row.id)
+                out.left -= 1
+            } catch let error as APIError {
+                if case .notSignedIn = error { throw error }
+                out.why = error.localizedDescription
+                // Every one after it would only wait as long for nothing
+                if case .unreachable = error { break }
+            }
+        }
+        return out
+    }
     func twoStepStart(password: String) async throws -> TwoStepSetup {
         try await ask("/api/security/2fa/start", ["password": .s(password)])
     }
@@ -85,9 +108,11 @@ extension OneNASClient {
 
     // Add-ons
     func addons() async throws -> Addons { try await get("/api/addons") }
-    func addAddon(_ id: String) async throws { try await act("/api/addons/\(id)") }
+    /// The NAS downloads an add-on before it answers, and sees to one at a time: the next waits for it.
+    private static let addonWork: TimeInterval = 300
+    func addAddon(_ id: String) async throws { try await act("/api/addons/\(id)", within: Self.addonWork) }
     func removeAddon(_ id: String, deleteData: Bool) async throws {
-        try await act("/api/addons/\(id)", method: "DELETE", ["delete_data": .b(deleteData)])
+        try await act("/api/addons/\(id)", method: "DELETE", ["delete_data": .b(deleteData)], within: Self.addonWork)
     }
 
     // Links
@@ -141,6 +166,15 @@ struct Security: Decodable, Sendable {
     var twofa: Bool
     var recoveryLeft: Int
     var sessions: [Row]
+}
+
+/// How signing out everywhere else went.
+struct SignedOut: Equatable, Sendable {
+    /// How many browsers and phones were signed out.
+    var ended = 0
+    /// How many are still signed in, and why.
+    var left = 0
+    var why: String?
 }
 
 struct TwoStepSetup: Decodable, Sendable {

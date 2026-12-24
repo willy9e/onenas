@@ -12,9 +12,10 @@ struct SettingField: Identifiable {
         case text(String = "")
         /// Many lines of free text.
         case long(String = "")
+        /// A whole number, from the least to the most the NAS takes for it.
         case number(ClosedRange<Int>)
-        /// 0 to 1 on the NAS, shown as a percentage.
-        case percent
+        /// 0 to 1 on the NAS, shown as a percentage: from the least to the most the web app offers.
+        case percent(ClosedRange<Int>)
         case toggle
         /// Yes or no on the NAS, shown as the web app's words for each.
         case either(on: String, off: String)
@@ -247,7 +248,7 @@ extension SettingPart {
                 SettingField("ocr_inbox", "Turn scans into searchable PDFs", .either(on: "Yes (original kept in _originals)", off: "No")),
                 SettingField("ocr_lang", "Language of scans", .text("eng"), more: true),
                 SettingField("auto_file", "File inbox items without asking", .either(on: "Yes, when OneNAS is sure enough", off: "No, wait for me in Review")),
-                SettingField("auto_file_min", "…when it's at least", .percent, when: ("auto_file", ["true"])),
+                SettingField("auto_file_min", "…when it's at least", .percent(75...99), when: ("auto_file", ["true"])),
             ]),
             SettingBlock("Email import", note: "Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: imap.gmail.com with an app password. iCloud: imap.mail.me.com with an app-specific password. Email is never deleted.", fields: [
                 SettingField("mail_enabled", "Import email attachments", .toggle),
@@ -261,7 +262,7 @@ extension SettingPart {
                              note: "Addresses, domains, or a word in the address. Matched against the sender's address, not their name, and only when your mail provider has verified the sender, so a fake look-alike can't get attachments in.", more: true),
                 SettingField("mail_after", "After importing an email", .choice([("read", "Mark it as read"), ("move", "Move it to a folder"), ("none", "Leave it alone")]), more: true),
                 SettingField("mail_move_to", "Folder to move it to", .text("OneNAS"), when: ("mail_after", ["move"]), more: true),
-                SettingField("mail_interval_min", "Check every (minutes)", .number(1...1440), more: true),
+                SettingField("mail_interval_min", "Check every (minutes)", .number(2...1440), more: true),
             ]),
         ])
 
@@ -329,12 +330,12 @@ extension SettingPart {
         note: "Where things go, and which folders to leave alone.", blocks: [
             SettingBlock(fields: [
                 SettingField("categories", "Categories", .list(lines: 8)),
-                SettingField("suggest_min_confidence", "Only suggest moves when it's at least", .percent),
+                SettingField("suggest_min_confidence", "Only suggest moves when it's at least", .percent(50...98)),
                 SettingField("exclude_patterns", "Skip files and folders with these names, wherever they are (* wildcards ok)", .list(),
                              note: "To leave out one particular folder, or a whole drive, use Drives & folders.", more: true),
                 SettingField("exclude_patterns", "Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, .git and node_modules folders, and Time Machine backups. Moving a file inside one would break the app.",
                              .words, more: true),
-                SettingField("scan_interval_min", "Look for new files every (minutes)", .number(1...1440), more: true),
+                SettingField("scan_interval_min", "Look for new files every (minutes)", .number(5...1440), more: true),
                 SettingField("extract_workers", "Files to read at once", .number(1...16), more: true),
                 SettingField("reader_rests", "The document reader (Tika) while there's nothing to read",
                              .either(on: "Stops, and starts again when a file needs it (saves memory; the first file waits half a minute)", off: "Always running"), more: true),
@@ -460,7 +461,7 @@ extension SettingPart {
             ]),
             SettingBlock(note: "The first copy sends everything and can take a long time; after that only what changed goes, at night. Storage companies charge for what's stored: check your plan.", fields: [
                 SettingField("files_offsite", "Folders to copy", .list("Documents\nPhotos/Family"), when: offsiteOn),
-                SettingField("files_offsite_days", "Keep earlier versions and deleted files for (days)", .number(0...3650), when: offsiteOn),
+                SettingField("files_offsite_days", "Keep earlier versions and deleted files for (days)", .number(1...3650), when: offsiteOn),
             ]),
         ],
         web: [WebOnly(title: "Copy now, or put a folder back", icon: "arrow.uturn.backward", detail: "Bring a folder back as it was on an earlier night.", page: "settings/offfiles", heading: "Off-site files")])
@@ -794,6 +795,7 @@ struct SettingGroupView: View {
 /// is on this NAS, its own password, and its passkeys (which a browser adds).
 struct MyAccountView: View {
     @Environment(Session.self) private var session
+    @State private var said: Said?
 
     var body: some View {
         let me = session.config?.me
@@ -811,7 +813,7 @@ struct MyAccountView: View {
                 .padding(.vertical, 6)
                 .accessibilityElement(children: .combine)
             }
-            PasswordSections(titled: true)
+            PasswordSections(titled: true, said: $said)
             Section {
                 InBrowserRow(title: "Passkeys", icon: "person.badge.key",
                              detail: "Sign in with Face ID, Touch ID or a security key instead of typing your password. A passkey is added in a browser, on an https address.",
@@ -821,6 +823,7 @@ struct MyAccountView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .said($said)
         .navigationTitle("Your account")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -833,13 +836,83 @@ struct MyAccountView: View {
     }
 }
 
+/// What was changed on a page of settings and isn't saved yet. The NAS hears of it with Save, and
+/// never of a number that isn't finished: a field that's empty on the way from 30 to 45 is empty, not
+/// the 3 that was left when its last digit went.
+struct UnsavedSettings {
+    /// The new value of each setting that was changed.
+    private(set) var edits: [String: J] = [:]
+    /// The number fields as they were typed in.
+    private(set) var typed: [String: String] = [:]
+    /// The number fields with something in them that can't be saved, or with nothing.
+    private(set) var unfinished: Set<String> = []
+    /// What's on its way to the NAS.
+    private var sent: [String: J] = [:]
+
+    /// A setting was given a value; `now` is the one the NAS has. Without a new one it's left as it is.
+    mutating func set(_ key: String, _ new: J?, from now: J?) {
+        // Going back to the NAS's own value is a change too while another one is on its way there
+        edits[key] = new == now && sent[key] == nil ? nil : new
+    }
+
+    /// Something was typed in a number field.
+    mutating func type(_ text: String, for key: String, in range: ClosedRange<Int>, from now: J?) {
+        unfinished.remove(key)
+        if let now, text == now.text {
+            // As the NAS has it, even if that's a number this app wouldn't take
+            typed[key] = nil
+            set(key, now, from: now)
+        } else {
+            typed[key] = text
+            let number = Self.number(text, in: range)
+            if number == nil { unfinished.insert(key) }
+            set(key, number.map(J.i), from: now)
+        }
+    }
+
+    /// What there is to send. Lists go without their empty lines, which are kept only while typing.
+    mutating func send() -> [String: J] {
+        sent = edits
+        return edits.mapValues(Self.tidied)
+    }
+
+    /// The NAS has answered, and has `now`. What it took is no longer a change, nor is what turns out
+    /// to be as it has it. What was changed after it was sent still is.
+    mutating func settle(with now: [String: J], saved: Bool) {
+        for (key, new) in edits {
+            let arrived = sent[key] == new && (saved || Self.tidied(new) == now[key])
+            if arrived || new == now[key] { edits[key] = nil }
+        }
+        sent = [:]
+        typed = typed.filter { edits[$0.key] != nil || unfinished.contains($0.key) }
+    }
+
+    /// The number that was typed, or nil when it's none that can be saved, or not yet: nothing typed,
+    /// something else among the digits, too low or too high. It's never moved into the range, which
+    /// would save a number nobody typed. Digits count in any script, as a keyboard may type them.
+    static func number(_ text: String, in range: ClosedRange<Int>) -> Int? {
+        let digits = text.trimmingCharacters(in: .whitespaces).map { $0.wholeNumberValue ?? 10 }
+        guard !digits.isEmpty, digits.allSatisfy((0...9).contains) else { return nil }
+        // Past the range it stays past it, however many digits there are
+        let number = digits.reduce(0) { $0 > range.upperBound ? $0 : $0 * 10 + $1 }
+        return range.contains(number) ? number : nil
+    }
+
+    private static func tidied(_ value: J) -> J {
+        guard case .a = value else { return value }
+        return .strings(value.list.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+}
+
 /// One part of a page of settings. Nothing is sent until Save, and only what changed.
 struct SettingsForm: View {
     var part: SettingPart
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var loaded: Loaded<NasSettings> = .waiting
-    @State private var edits: [String: J] = [:]
+    /// The page is read again on coming back to it, and after the NAS has refused a change.
+    @State private var round = Round()
+    @State private var unsaved = UnsavedSettings()
     @State private var problem: String?
     @State private var saving = false
     @State private var saved = false
@@ -851,6 +924,7 @@ struct SettingsForm: View {
     @State private var tested: Tested?
     /// The weekly email as it would read now, once it's asked for.
     @State private var weekly: String?
+    @State private var previewing = false
     @State private var mailing = false
     @State private var mailed = false
     /// OneNAS's version, and what's being done about it: the Updates page's.
@@ -898,9 +972,9 @@ struct SettingsForm: View {
         .navigationBarTitleDisplayMode(.inline)
         // With something changed and not saved, the way back is a Cancel that asks: a swipe from the
         // edge would throw the changes away without a word.
-        .navigationBarBackButtonHidden(!edits.isEmpty)
+        .navigationBarBackButtonHidden(changed)
         .toolbar {
-            if !edits.isEmpty {
+            if changed {
                 ToolbarItem(placement: .cancellationAction) {
                     AskingButton("Cancel", question: "Discard your changes?", yes: "Discard changes", role: .destructive) { dismiss() }
                         .disabled(saving)
@@ -909,7 +983,7 @@ struct SettingsForm: View {
             if !lacks {
                 ToolbarItem(placement: .confirmationAction) {
                     if saving { ProgressView() } else {
-                        Button(saved && edits.isEmpty ? "Saved" : "Save") { save() }.disabled(edits.isEmpty)
+                        Button(saved && !changed ? "Saved" : "Save") { save() }.disabled(!changed || halfTyped)
                     }
                 }
             }
@@ -928,9 +1002,11 @@ struct SettingsForm: View {
                     ForEach(fields) { lightable($0, settings) }
                     if let extra = block.extra { self.extra(extra) }
                     if !folded.isEmpty {
-                        // Folded at the end of its card, as the web app folds them.
+                        // Folded at the end of its card, as the web app folds them. Not over a number that
+                        // isn't finished: Save waits for it, and nothing in sight would say so.
                         DisclosureGroup(isExpanded: Binding(get: { more.contains(block.id) }, set: { open in
-                            if open { more.insert(block.id) } else { more.remove(block.id) }
+                            if open { more.insert(block.id) }
+                            else if !folded.contains(where: { unsaved.unfinished.contains($0.key) }) { more.remove(block.id) }
                         })) {
                             ForEach(folded) { lightable($0, settings) }
                         } label: {
@@ -975,18 +1051,32 @@ struct SettingsForm: View {
         }
     }
 
-    private func value(_ key: String, _ s: NasSettings) -> J { edits[key] ?? s.values[key] ?? .null }
+    private func value(_ key: String, _ s: NasSettings) -> J { unsaved.edits[key] ?? s.values[key] ?? .null }
 
     private func shown(_ f: SettingField, _ s: NasSettings) -> Bool {
-        guard session.has(addon: f.addon) else { return false }
+        // A NAS older than a setting doesn't have it, and refuses to be given it
+        guard s.values[f.key] != nil, session.has(addon: f.addon) else { return false }
         guard let (key, values) = f.when else { return true }
         return values.contains(value(key, s).text)
     }
 
-    private func set(_ key: String, _ new: J, _ s: NasSettings) {
+    private func set(_ key: String, _ new: J?, _ s: NasSettings) {
         saved = false
-        if s.values[key] == new { edits[key] = nil } else { edits[key] = new }
+        unsaved.set(key, new, from: s.values[key])
     }
+
+    /// The part's settings that are on the page now.
+    private var onPage: [SettingField] {
+        guard let settings = loaded.value else { return [] }
+        return part.blocks.flatMap(\.fields).filter { shown($0, settings) }
+    }
+
+    /// A number on the page can't be saved as it stands. One that another setting has hidden since
+    /// it was typed doesn't hold up the rest.
+    private var halfTyped: Bool { onPage.contains { unsaved.unfinished.contains($0.key) } }
+
+    /// Something on the page isn't as the NAS has it.
+    private var changed: Bool { !unsaved.edits.isEmpty || halfTyped }
 
     /// An example that names this NAS, as the web app's do with the address it's open at: {nas} is
     /// the NAS's name or number, {address} all of its address.
@@ -1065,26 +1155,34 @@ struct SettingsForm: View {
         case .secret:
             under(f) {
                 SecureField(now.isSet || s.values[f.key]?.isSet == true ? "Saved. Leave blank to keep it" : "Paste it here",
-                            text: Binding(get: { edits[f.key]?.text ?? "" }, set: { saved = false; edits[f.key] = $0.isEmpty ? nil : .s($0) }))
+                            text: Binding(get: { unsaved.edits[f.key]?.text ?? "" }, set: { set(f.key, $0.isEmpty ? nil : .s($0), s) }))
                     .textContentType(.password)
                     .foregroundStyle(Theme.ink)
                     .accessibilityLabel(f.label)
             }
         case .number(let range):
+            let span = "\(range.lowerBound) to \(range.upperBound)"
             under(f) {
-                TextField("\(range.lowerBound) to \(range.upperBound)", text: Binding(get: { now.text }, set: { text in
-                    if let n = Int(text) { set(f.key, .i(min(max(n, range.lowerBound), range.upperBound)), s) }
+                TextField(span, text: Binding(get: { typed(f, s) }, set: { text in
+                    // A field gives what it holds again when it's tapped or left: nothing was typed
+                    guard text != typed(f, s) else { return }
+                    saved = false
+                    unsaved.type(text, for: f.key, in: range, from: s.values[f.key])
                 }))
                 .keyboardType(.numberPad)
                 .foregroundStyle(Theme.ink)
                 .accessibilityLabel(f.label)
+                if unsaved.unfinished.contains(f.key) {
+                    let wanted = "Type a number from \(span)."
+                    Text(wanted).font(.caption).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true).aloud(wanted)
+                }
             }
-        case .percent:
-            let percent = Int((now.number * 20).rounded()) * 5
+        case .percent(let range):
+            let percent = Self.percent(now), own = s.values[f.key] ?? .null
             under(f) {
                 menu(f, showing: "\(percent)% sure") {
-                    Picker(f.label, selection: Binding(get: { percent }, set: { set(f.key, .d(Double($0) / 100), s) })) {
-                        ForEach(Array(stride(from: 50, through: 100, by: 5)), id: \.self) { Text("\($0)% sure").tag($0) }
+                    Picker(f.label, selection: Binding(get: { percent }, set: { set(f.key, $0 == Self.percent(own) ? own : .d(Double($0) / 100), s) })) {
+                        ForEach(Self.percents(range, now: Self.percent(own)), id: \.self) { Text("\($0)% sure").tag($0) }
                     }
                 }
             }
@@ -1098,7 +1196,7 @@ struct SettingsForm: View {
             }
         case .list(let hint, let tall):
             under(f, small: "One per line.") {
-                box(Binding(get: { edits[f.key].map { $0.list.joined(separator: "\n") } ?? now.list.joined(separator: "\n") },
+                box(Binding(get: { value(f.key, s).list.joined(separator: "\n") },
                             set: { text in
                     let lines = text.components(separatedBy: "\n")
                     // What's typed is kept line for line while editing; blanks go when it's saved.
@@ -1118,6 +1216,17 @@ struct SettingsForm: View {
                 }
             }
         }
+    }
+
+    /// What a number field shows: what was typed, until that's saved, or else the number.
+    private func typed(_ f: SettingField, _ s: NasSettings) -> String { unsaved.typed[f.key] ?? value(f.key, s).text }
+
+    nonisolated static func percent(_ value: J) -> Int { Int((value.number * 100).rounded()) }
+
+    /// How sure OneNAS can be told to be: every fifth percent, up to the most there is. The web app's
+    /// slider stops at every single one, so what the NAS has `now` may be between them, and is there too.
+    nonisolated static func percents(_ range: ClosedRange<Int>, now: Int) -> [Int] {
+        Set(stride(from: range.lowerBound, through: range.upperBound, by: 5)).union([range.upperBound, now]).sorted()
     }
 
     /// A setting with its name over it, as the web app's fields have theirs, and its small print under.
@@ -1179,7 +1288,14 @@ struct SettingsForm: View {
                 SettingsWarning(text: "Last error: \(error)")
             }
         case .weekly:
-            Button { preview() } label: { SettingsLabel(title: "Preview", icon: "doc.text.magnifyingglass") }
+            Button { preview() } label: {
+                HStack(spacing: 8) {
+                    SettingsLabel(title: "Preview", icon: "doc.text.magnifyingglass")
+                    Spacer(minLength: 8)
+                    if previewing { ProgressView() }
+                }
+            }
+            .disabled(previewing)
             if let weekly { well(weekly, font: .caption.monospaced()) }
             sender("Send one now", working: mailing) { sendWeekly() }
             if mailed { outcome("Sent. Check your inbox (and spam).", ok: true) }
@@ -1214,14 +1330,14 @@ struct SettingsForm: View {
     private func sender(_ title: String, working: Bool, _ send: @escaping () -> Void) -> some View {
         Button(action: send) {
             HStack(spacing: 8) {
-                SettingsLabel(title: title, icon: "paperplane", detail: edits.isEmpty ? "With what's saved here." : "Save first: it's sent with what's saved.")
+                SettingsLabel(title: title, icon: "paperplane", detail: changed ? "Save first: it's sent with what's saved." : "With what's saved here.")
                 Spacer(minLength: 8)
                 if working { ProgressView() }
             }
         }
-        .disabled(working || !edits.isEmpty)
+        .disabled(working || changed)
         // The row's own colors don't fade by themselves while it can't be tapped.
-        .opacity(edits.isEmpty ? 1 : 0.55)
+        .opacity(changed ? 0.55 : 1)
     }
 
     /// How sending went, in the NAS's words.
@@ -1276,21 +1392,49 @@ struct SettingsForm: View {
     // ---------------------------------------------------------------- saving and loading
 
     private func save() {
-        var changes = edits
-        for (key, v) in changes {
-            if case .a = v { changes[key] = .strings(v.list.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }) }
-        }
+        let client = session.client
+        let changes = unsaved.send()
         saving = true
         Task {
             defer { saving = false }
             var reply: NasSettings?
-            problem = await session.attempt { reply = try await $0.save(settings: changes) }
-            if let reply {
-                loaded = .here(reply)
-                edits = [:]
-                saved = true
+            var refused = false
+            let why = await session.attempt {
+                do {
+                    reply = try await $0.save(settings: changes)
+                } catch let error as APIError {
+                    if case .server = error { refused = true }
+                    throw error
+                }
             }
+            // Signed out, or gone to another NAS, while it was being saved
+            guard session.client === client else { return }
+            problem = why.map { Self.refusal($0, of: onPage + part.blocks.flatMap(\.fields)) }
+            if let reply {
+                _ = round.ask()         // what the page asked before this isn't to be shown over it
+                loaded = .here(reply)
+            } else if refused {
+                // The NAS stores one change after another until it comes to the one it refuses
+                await session.load($loaded, round: $round) { try await $0.nasSettings() }
+            }
+            unsaved.settle(with: loaded.value?.values ?? [:], saved: reply != nil)
+            saved = reply != nil
+            // The menu, the tabs, Photos and where uploads go follow what the settings say
+            if reply != nil || refused { Task { await session.refreshConfig() } }
         }
+    }
+
+    /// What the NAS said about a setting it couldn't use, with the name the setting has on the page
+    /// instead of its own: "bad value for ntfy_url".
+    nonisolated static func refusal(_ words: String, of fields: [SettingField]) -> String {
+        let opening = "bad value for "
+        guard words.hasPrefix(opening) else { return words }
+        let key = words.dropFirst(opening.count)
+        let field = fields.first {
+            if case .words = $0.kind { false } else { $0.key == key }
+        }
+        guard let field else { return words }
+        return "OneNAS can't use what's in “\(field.label)”. Change it, then save again."
     }
 
     private func test() {
@@ -1306,7 +1450,9 @@ struct SettingsForm: View {
     }
 
     private func preview() {
+        previewing = true
         Task {
+            defer { previewing = false }
             var reply: WeeklyEmail?
             problem = await session.attempt { reply = try await $0.weeklyEmail() }
             if let reply { weekly = reply.text }
@@ -1328,7 +1474,7 @@ struct SettingsForm: View {
     }
 
     private func load() async {
-        await session.load($loaded) { try await $0.nasSettings() }
+        await session.load($loaded, round: $round) { try await $0.nasSettings() }
         await lookAround()
     }
 
@@ -1351,8 +1497,9 @@ struct SettingsForm: View {
 struct PasswordSections: View {
     /// Says "Password" over the fields, where the page's own name doesn't.
     var titled = false
+    /// The page says at its foot that it's done, and what that did to the other browsers.
+    @Binding var said: Said?
     @Environment(Session.self) private var session
-    @Environment(\.dismiss) private var dismiss
     @State private var current = ""
     @State private var new = ""
     @State private var again = ""
@@ -1407,7 +1554,10 @@ struct PasswordSections: View {
             }
             if done {
                 await session.sessionRenewed()
-                dismiss()
+                current = ""
+                new = ""
+                again = ""
+                said = Said("Password changed. \(owner ? "Other" : "Your other") browsers are signed out.")
             }
         }
     }
@@ -1415,9 +1565,12 @@ struct PasswordSections: View {
 
 /// Your own password on the NAS.
 struct PasswordView: View {
+    @State private var said: Said?
+
     var body: some View {
-        CardForm { PasswordSections() }
+        CardForm { PasswordSections(said: $said) }
             .scrollDismissesKeyboard(.interactively)
+            .said($said)
             .navigationTitle("Password")
             .navigationBarTitleDisplayMode(.inline)
     }
