@@ -62,7 +62,7 @@ def test_a_storage_that_doesnt_answer_is_said_to_be_silent(cl, monkeypatch):
     with db.connect() as c:
         assert offsite.send(c) is False and offsite_files.run(c, force=True) is False
         said = [offsite.status(c)["message"], offsite_files.status(c)["message"]]
-    assert said == ["It took longer than 6 hours, so OneNAS stopped it", "It took longer than 24 hours, so OneNAS stopped it"]
+    assert said == ["It took longer than 24 hours, so OneNAS stopped it"] * 2
 
 
 def test_a_nas_too_busy_to_begin_says_so(cl, monkeypatch):

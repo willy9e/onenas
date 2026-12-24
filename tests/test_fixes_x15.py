@@ -109,7 +109,9 @@ class Rclone:
         shutil.rmtree(self.path(plain[0]))
 
     def _deletefile(self, plain, opts):
-        os.unlink(self.path(plain[0]))
+        if not os.path.isfile(p := self.path(plain[0])):
+            raise self._not_there()
+        os.unlink(p)
 
 
 @pytest.fixture()
@@ -366,3 +368,18 @@ def test_an_old_night_the_storage_wont_delete_doesnt_make_the_copy_fail(cl, ther
     there.meanwhile = silent
     went, page = _night(cl)
     assert went is False and page["status"]["message"] == "It took longer than 1 hour, so OneNAS stopped it" and not done()
+
+
+# ---------------------------------------------------------------- how long it may take
+def test_a_backup_gets_a_day_to_be_sent(cl, there, monkeypatch):
+    """One that takes more than six hours on a slow line (at 1 Mbit/s that's 2.7 GB) was stopped then, and a quarter of an hour later
+    sent again from its first byte: it never got there. A day is what each of your folders gets. What only asks something of the
+    storage, or deletes one file there, keeps its minutes."""
+    from onenas import config, db, offsite
+    monkeypatch.setattr(config, "OFFSITE_KEEP", 1)
+    with open(there.path("safe:onenas-2026-12-18_0300.dump"), "w") as f:
+        f.write("PGDMP of two days before")
+    with db.connect() as c:
+        assert offsite.send(c) is True
+    assert os.listdir(there.path("safe:")) == [DUMP]
+    assert {args[0]: timeout for args, timeout in there.asked} == {"copy": 24 * 3600, "lsf": 600, "deletefile": 300}

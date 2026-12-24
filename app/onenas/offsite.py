@@ -181,7 +181,7 @@ def send(conn, force=False):
         try:
             t0 = time.time()
             with tasks.running("offsite", dump):
-                _rclone(["copy", BACKUP_DIR, "safe:", "--files-from", listing], timeout=6 * 3600)
+                _rclone(["copy", BACKUP_DIR, "safe:", "--files-from", listing], timeout=24 * 3600)       # it can't go on with half a file: cut short, it begins anew
             tasks.done("offsite", 1)
         finally:
             os.unlink(listing)
