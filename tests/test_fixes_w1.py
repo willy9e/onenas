@@ -117,6 +117,32 @@ def test_ask_moves_to_a_folder_as_its_own_tip_says(cl):
     assert p["items"] == [{"id": bill, "path": "W1/In/bill.pdf", "to": "W1/Taxes/bill.pdf"}]
 
 
+def test_ask_puts_files_in_a_category_when_asked_that_way(cl):
+    """"Put the Home Depot receipts in the category Home" was taken for a move into a folder called "category Home"."""
+    from onenas import ask_actions
+    assert ask_actions.parse("Put the Home Depot receipts in the category Home") == {"kind": "category", "what": "Home Depot receipts", "target": "Home"}
+    assert ask_actions.parse("file everything from Duke under the category Receipts") == {"kind": "category", "what": "everything from Duke", "target": "Receipts"}
+    assert ask_actions.parse("put all the manuals in category Manuals.") == {"kind": "category", "what": "manuals", "target": "Manuals"}
+    # moves are still moves, also into a folder with such a name when it's called a folder
+    assert ask_actions.parse("put all receipts in Documents/Receipts") == {"kind": "move", "what": "receipts", "target": "Documents/Receipts"}
+    assert ask_actions.parse("file everything from Duke under Bills") == {"kind": "move", "what": "everything from Duke", "target": "Bills"}
+    assert ask_actions.parse("put the receipts in the folder category Home") == {"kind": "move", "what": "receipts", "target": "category Home"}
+    assert ask_actions.parse("move the receipts in the category Home into Archive")["kind"] == "move"
+    assert ask_actions.parse("set the category of the Home Depot receipts to Home") == {"kind": "category", "what": "Home Depot receipts", "target": "Home"}
+    assert ask_actions.parse("tag everything in the category Home as house") == {"kind": "tag", "what": "everything in the category Home", "target": "house"}
+    sf = _file("W1/In/policy.pdf", correspondent="State Farm", text_content="State Farm policy")
+    text = "put everything from State Farm in the category Insurance"
+    r = cl.post("/api/ask/plan", json={"text": text})
+    assert r.status_code == 200, r.text
+    p = r.json()["action"]
+    assert p["kind"] == "category" and p["target"] == "Insurance" and p["ids"] == [sf]
+    assert cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json()["done"] == 1
+    from onenas import db
+    with db.connect() as c:
+        assert c.execute("SELECT category FROM items WHERE id = %s", (sf,)).fetchone()["category"] == "Insurance"
+    assert os.path.exists(os.path.join(NAS, "W1/In/policy.pdf"))            # and nothing moved
+
+
 def _tags(*ids):
     from onenas import db
     with db.connect() as c:
