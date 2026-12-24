@@ -214,3 +214,19 @@ def test_a_conversation_about_one_folder_is_there_after_a_reload_too():
     read = next(line for line in js.splitlines() if "S.chat = JSON.parse(" in line)
     assert read.index("S.chat = JSON.parse(") < read.index("S.askFolder = S.chat.find(m => m.folder)?.folder;") < read.index("catch")
     assert "params.folder !== S.askFolder" in _between(js, "export async function viewAsk(", "\n}\n")
+
+
+def test_a_changes_card_has_its_buttons_back_when_it_could_not_be_made():
+    """With the NAS out of reach, Apply left the card at "Working…" with its button off until something else drew the
+    conversation again. And drawn again while its change was still being made, it had its button back: a second press finds
+    nothing left to change, and that answer has no Undo."""
+    js = _page("ask.ts")
+    act = lambda name: re.search(rf"^  {name}: .*?(?=^  \w+: |^\}} satisfies)", js, re.S | re.M)[0]
+    apply = act("askApply")
+    assert re.search(r"try \{ m\.applied = await [^\n]* \}\s*finally \{ working\.delete\(m\);[^}]* renderChat\(\); \}", apply), "drawn again only when it went well"
+    assert apply.index("working.add(m);") < apply.index("m.applied = await")
+    assert "working.has(m)" in apply[:apply.index("working.add(m);")]                    # not twice
+    card = _between(js, "export function actionHTML(", "\n}\n")
+    off = re.search(r"const (\w+) = working\.has\(m\) \? \" disabled\" : \"\";", card)[1]
+    for button in ("askApply", "askCancel"):                                             # cancelled now, it would be done without a card
+        assert re.search(rf'data-act="{button}" data-i="\$\{{i\}}"\$\{{{off}\}}>', card), button

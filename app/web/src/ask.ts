@@ -43,6 +43,10 @@ const VERB: Record<string, string> = { move: "Move", tag: "Tag", category: "Set 
  *  first of those. (A card this browser kept from an older OneNAS has no `folder` and no `failed`, whatever the types say.) */
 interface Card extends ChatMsg { back?: number; stuck?: number; stuckWhy?: string }
 
+/** The cards whose change is being made right now. They say so however often they're drawn meanwhile: pressed again, a card
+ *  would find nothing left to change, and have no Undo for what it did */
+const working = new Set<ChatMsg>();
+
 /** Under a change Undo couldn't take back whole (a moved file's old place is taken by now, or the file is gone) */
 function stuckHTML(m: Card) {
   const back = m.back ?? 0, left = m.stuck ?? 0, all = back + left;
@@ -59,11 +63,12 @@ export function actionHTML(m: Card, i: number) {
       ${m.undone ? `<div class="muted small">Undone.</div>` : m.applied.action_id ? `${stuckHTML(m)}<div style="margin-top:8px"><button class="sm" data-act="askUndo" data-i="${i}">${m.stuck ? "Undo the rest" : "Undo"}</button></div>` : ""}</div>`;
   const where = a.folder ? ` in <b>${esc(a.folder)}</b>` : "";       // "Only in ..." was chosen: the change stays there too
   if (!a.count) return `<div>Nothing to change${where}: no files match “${esc(a.what)}”${a.kind === "move" ? ` outside ${esc(a.target)}` : ""}.</div>`;
+  const off = working.has(m) ? " disabled" : "";
   const what = a.kind === "move" ? `into <b>${esc(a.target)}</b>` : a.kind === "tag" ? `as <b>${esc(a.target)}</b>` : `to <b>${esc(a.target)}</b>`;
   return `<div>${VERB[a.kind]} <b>${a.count.toLocaleString()}</b> file${a.count === 1 ? "" : "s"}${where} matching “${esc(a.what)}” ${what}?${a.too_many ? ` <span class="muted small">(the first ${a.count.toLocaleString()}; ask again for the rest)</span>` : ""}</div>
     <div class="list small" style="margin:8px 0;max-height:260px;overflow:auto">${a.items.map(x => `<div class="it" data-act="open" data-id="${x.id}"><div class="grow"><div class="path">${esc(x.path)}${a.kind === "move" ? ` → <b>${esc(x.to)}</b>` : ""}</div></div></div>`).join("")}
       ${a.count > a.items.length ? `<div class="muted">…and ${(a.count - a.items.length).toLocaleString()} more</div>` : ""}</div>
-    <div class="row"><button class="primary sm" data-act="askApply" data-i="${i}">${VERB[a.kind]} ${a.count.toLocaleString()}</button><button class="sm" data-act="askCancel" data-i="${i}">Cancel</button>
+    <div class="row"><button class="primary sm" data-act="askApply" data-i="${i}"${off}>${off ? "Working…" : `${VERB[a.kind]} ${a.count.toLocaleString()}`}</button><button class="sm" data-act="askCancel" data-i="${i}"${off}>Cancel</button>
       <span class="muted small">${a.kind === "move" ? "You can undo it here or in History." : "You can undo it here."}</span></div>`;
 }
 
@@ -143,9 +148,10 @@ export async function sendAsk(text: string) {
 export const actions = {
   askEx: el => sendAsk(el.textContent),
   askApply: el => guard(async () => {
-    const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.action) return;
-    el.disabled = true; el.textContent = "Working…";
-    m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined } }); keepChat(); renderChat();
+    const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.action || working.has(m)) return;
+    working.add(m); renderChat();
+    try { m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined } }); }
+    finally { working.delete(m); keepChat(); renderChat(); }
   }),
   askCancel: el => { const i = Number(el.dataset.i); S.chat.splice(i - 1, 2); keepChat(); renderChat(); },
   askUndo: el => guard(async () => {
