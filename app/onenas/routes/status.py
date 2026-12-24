@@ -16,6 +16,7 @@ from .. import (
     db,
     addons,
     notify,
+    sensitive,
     thumbs,
     updates,
     changes,
@@ -171,11 +172,15 @@ def _counts(c) -> tuple:
 
 @router.get("/api/stats")
 def stats():
+    # The counts name nothing. The files that couldn't be read are named, so that list keeps to what
+    # this account may see: not another's home folder, nor a sensitive photo it is kept from.
+    sc, sp = accounts.scope_sql()
+    sc += sensitive.sql()
     with conn() as c:
         status, cats, kinds, totals = _counts(c)
         pending = c.execute("SELECT count(*) AS n FROM suggestions WHERE status='pending'").fetchone()["n"]
-        errors = c.execute("SELECT path, error FROM items WHERE status='error' "
-                           "ORDER BY updated_at DESC LIMIT 20").fetchall()
+        errors = c.execute(f"SELECT path, error FROM items WHERE status='error'{sc} "
+                           "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
         dues = c.execute("""SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,
