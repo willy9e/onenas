@@ -2,9 +2,16 @@
 // somewhere else, and after a sign-in that ran out. This file uses nothing else of the app, so the sign-in
 // page (a small bundle of its own) can use it too.
 
-/** Forget what this browser kept for whoever was signed in: the files kept offline, and the last copies of
- *  the binder and the settings (static/sw.js would go on serving them when there's no connection). */
+// What someone left in this browser for themselves, and the next person to sign in here shouldn't find: the
+// recent searches and the saved signature. (How the app looks here, its colours, layouts and sizes, stays.)
+const THEIRS = ["recentSearches", "sign"];
+
+/** Forget what this browser kept for whoever was signed in: the Ask conversation, the recent searches and the
+ *  signature, the files kept offline, and the last copies of the binder and the settings (static/sw.js would go
+ *  on serving them when there's no connection). */
 export async function signedOut() {
+  // by both names: ls() in dom.ts still reads the ones from before 0.1.0 ("hub."), so an old one would come back
+  try { sessionStorage.removeItem("onenas.chat"); for (const k of THEIRS) { localStorage.removeItem("onenas." + k); localStorage.removeItem("hub." + k); } } catch { /* storage is blocked: nothing was kept */ }
   try { await caches.delete("onenas-offline"); await caches.delete("onenas-pages-v1"); } catch { /* none, or not over HTTPS */ }
   navigator.serviceWorker?.controller?.postMessage("signed-out");
 }

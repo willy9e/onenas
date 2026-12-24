@@ -89,3 +89,19 @@ def test_a_browser_signed_out_from_elsewhere_forgets_what_it_kept(cl):
     # The page is fetched without following the NAS's "go to the sign-in page": a followed one can't be handed
     # to a page load (the browser showed an error), and the sign-in page was kept as if it were the app
     assert 'networkFirst(new Request("/", { redirect: "manual" }), SHELL)' in cl.get("/sw.js").text
+
+
+def test_signing_out_clears_the_conversation_the_searches_and_the_signature():
+    """Signing out left the last Ask conversation, the recent searches and the saved signature in the browser,
+    for whoever signed in there next."""
+    # where the app keeps the three (if one is renamed, signed-out.ts has to follow)
+    assert 'sessionStorage.setItem("onenas.chat"' in _src("ask.ts")
+    assert 'const RECENT = "recentSearches"' in _src("search.ts") and 'ls("sign", ' in _src("pdf.ts")
+    out = _src("signed-out.ts")
+    gone = _part(out, "export async function signedOut(", "\n}")
+    assert 'sessionStorage.removeItem("onenas.chat")' in gone
+    # by both names: ls() in dom.ts still reads the ones from before 0.1.0, so an old signature would come back
+    assert 'const THEIRS = ["recentSearches", "sign"]' in out
+    assert 'localStorage.removeItem("onenas." + k); localStorage.removeItem("hub." + k);' in gone
+    # how the app looks in this browser is nobody's secret, and stays
+    assert not re.search(r"\.clear\(\)|mode|accent|layout", gone)
