@@ -333,8 +333,9 @@ def test_a_volume_taken_off_the_list_isnt_read_in_again_while_its_still_mounted(
     assert drive.scan() == 2 and drive.known() == ["T7/a.txt", "keep.txt"]
 
 
+@pytest.mark.parametrize("sub", [None, "T7"])                           # on a big volume there's nothing else in most batches
 @pytest.mark.parametrize("tidied", [False, True])
-def test_a_volume_taken_off_the_list_during_a_scan_isnt_put_back(nas, drive, monkeypatch, tidied):
+def test_a_volume_taken_off_the_list_during_a_scan_isnt_put_back(nas, drive, monkeypatch, tidied, sub):
     """Save on the page asks for a scan and takes the volume off in one go: a scan is under way then as a rule."""
     from onenas import db, scanner
     real = scanner.walk
@@ -348,7 +349,7 @@ def test_a_volume_taken_off_the_list_during_a_scan_isnt_put_back(nas, drive, mon
                         db.set_state(c, "drives_removed", "[]")
             yield found
     monkeypatch.setattr(scanner, "walk", walk)
-    drive.scan()
+    drive.scan(sub)
     assert drive.known() == ["keep.txt"] and drive.told() == []
 
 
