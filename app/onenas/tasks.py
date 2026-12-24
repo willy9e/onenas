@@ -469,15 +469,23 @@ def _usage(boxes: list[dict[str, Any]]) -> dict[str, Any]:
             "mem_total": _mem_total(), "cores": cores}
 
 
+def _counted() -> dict[str, bool]:
+    """Of the jobs that can be turned off, or lack what they need here: whose waiting files are counted."""
+    from . import faces, meaning, media_text, pictures
+    return {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": config.SENSITIVE_CHECK,
+            "transcribe": media_text.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0, "library": config.LIBRARY_MENU,
+            "pictures": config.PICTURE_SEARCH and pictures.ready(), "meaning": config.MEANING_SEARCH and meaning.ready()}
+
+
 def _waiting(conn) -> dict[str, int]:
     """How many files each job still has ahead of it: the same conditions the jobs pick their work by."""
-    from . import faces, media_text, photo_text, sensitive, similar, thumbs
-    on = {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": config.SENSITIVE_CHECK,
-          "transcribe": media_text.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0}
-    from . import library, pictures
-    more = {"library": library.left(conn) if config.LIBRARY_MENU else 0}
-    if config.PICTURE_SEARCH and pictures.ready():
+    from . import library, meaning, media_text, photo_text, pictures, sensitive, similar, thumbs
+    on = _counted()
+    more = {"library": library.left(conn) if on["library"] else 0}
+    if on["pictures"]:
         more["pictures"] = conn.execute(f"SELECT count(*) AS n {pictures.TODO}").fetchone()["n"]
+    if on["meaning"]:
+        more["meaning"] = meaning.left(conn)
     lo = int(db.get_state(conn, "thumbs_ahead_low") or 0)
     top = db.get_state(conn, "thumbs_ahead_top")
     r = conn.execute("""
@@ -500,6 +508,11 @@ def _waiting(conn) -> dict[str, int]:
     return {**{k: int(v) for k, v in r.items() if on.get(k, True)}, **more}
 
 
+def _left(conn, stale: float) -> dict[str, int]:
+    """_waiting(), kept a while (memo.py), but counted anew when one of the jobs is turned on or off: that changes no file."""
+    return memo.get(conn, ("task-waiting", *(k for k, on in _counted().items() if on)), lambda: _waiting(conn), stale=stale)
+
+
 def _owner() -> None:
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can see this")
@@ -512,7 +525,7 @@ def now():
     with db.connect() as c:
         procs = _processes(c)
         jobs = _jobs(c, procs)
-        left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=30) if jobs else {}
+        left = _left(c, stale=30) if jobs else {}
     for j in jobs:
         j.update(name=TASKS[j["key"]][0], icon=TASKS[j["key"]][1], left=left.get(j["key"]))
     return {"jobs": jobs, **_usage(_containers(procs))}
@@ -526,7 +539,7 @@ def all_tasks():
     with db.connect() as c:
         procs = _processes(c)
         jobs = {j["key"]: j for j in _jobs(c, procs)}
-        left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=10)
+        left = _left(c, stale=10)
         ai_down = db.get_state(c, "ai_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
         ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
         from . import changes
@@ -659,8 +672,13 @@ def _captions_on() -> bool:
     return bool(config.PHOTO_CAPTIONS and immich.enabled())
 
 
+def _meaning_on() -> bool:
+    from . import reading
+    return reading.can_embed()              # with its own model, or an AI on another computer does it as it reads
+
+
 SWITCHED: dict[str, Callable[[], bool]] = {
-    "faces": _faces_on, "transcribe": _transcribe_on, "captions": _captions_on, "photo_text": lambda: bool(config.PHOTO_TEXT),
+    "faces": _faces_on, "transcribe": _transcribe_on, "captions": _captions_on, "meaning": _meaning_on, "photo_text": lambda: bool(config.PHOTO_TEXT),
     "sensitive": lambda: bool(config.SENSITIVE_CHECK), "pictures": lambda: bool(config.PICTURE_SEARCH), "library": lambda: bool(config.LIBRARY_MENU), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
     "versions": lambda: bool(config.VERSIONS), "measure": lambda: bool(config.VOLUME_SCAN),
 }

@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -230,3 +231,53 @@ def test_tasks_says_which_jobs_wait_while_onenas_is_in_use(cl, monkeypatch):
         after = w.split(f"def {loop}():")[1].split("\ndef ")[0].split("background.wait_while_busy(conn)")[1]
         held |= set(re.findall(r'tasks\.run\w*\("(\w+)"', after))
     assert held > {"thumbs", "transcribe"} and set(tasks.HEAVY) == held - {"small"}
+
+
+def test_tasks_counts_the_files_search_by_meaning_has_still_to_learn(cl, monkeypatch):
+    """Turned on with thousands of files read before: Tasks had the job under "Done for now", without a number or the time left."""
+    from onenas import config, db, meaning, reading
+    monkeypatch.setattr(config, "MEANING_SEARCH", True)
+    monkeypatch.setattr(meaning, "ready", lambda: True)
+    monkeypatch.setattr(meaning, "vector", lambda text, kind="document": [0.1] * config.EMBED_DIM)
+    for n in range(4):
+        _add(f"Docs/bill {n}.pdf", text_content=BILL)
+    _add("Docs/Notiz.pdf", text_content="Überweisung für die Müllabfuhr im März")            # 38 letters, 42 bytes
+    _add("Docs/blank.pdf", text_content="Page 1 of 1")                                       # nothing to learn from
+    _add("Docs/new.pdf", text_content=BILL, status="extracted")                              # learned when it's read
+    with db.connect() as c:
+        db.set_state(c, "ui_seen", "0")
+        c.execute("INSERT INTO task_counts (key, slot, n) VALUES ('meaning', now() - interval '20 minutes', 100)")
+    t = _tasks(cl)["meaning"]
+    assert (t["state"], t["why"], t["left"], t["eta"]) == ("waiting", "Next in line", 5, 180)
+    assert cl.get("/api/meaning").json()["left"] == 5                                        # what Settings says
+    with db.connect() as c:
+        assert [reading.embed_older(c, 3) for _ in range(3)] == [3, 2, 0]                    # what the job does
+    t = _tasks(cl)["meaning"]
+    assert (t["state"], t["left"], t["eta"]) == ("idle", 0, None)
+
+
+def test_tasks_follows_when_smart_features_are_turned_on_and_off(cl, monkeypatch):
+    """What's waiting is kept until a file changes, and turning them on changes none: looked at just before, Tasks went
+    on saying "Done for now" of both. Of search by meaning it also said that when it isn't set up at all."""
+    from onenas import config, meaning, pictures, reading
+    monkeypatch.setenv("ONENAS_MEMO", "1")                                                   # kept, as on a NAS
+    _add("Docs/bill.pdf", text_content=BILL)
+    _add("Photos/dog.jpg")
+    here = {"model": False}
+    monkeypatch.setattr(config, "MEANING_SEARCH", True)
+    monkeypatch.setattr(config, "PICTURE_SEARCH", False)
+    monkeypatch.setattr(meaning, "ready", lambda: here["model"])
+    monkeypatch.setattr(pictures, "ready", lambda: here["model"])
+
+    def looks():
+        t = {t["key"]: t for t in cl.get("/api/tasks").json()["tasks"]}
+        return {k: (t[k]["state"], t[k]["left"]) for k in ("meaning", "pictures")}
+    assert looks() == {"meaning": ("off", None), "pictures": ("off", None)}
+    here["model"] = True                                                                     # as when their downloads are done
+    monkeypatch.setattr(config, "PICTURE_SEARCH", True)
+    assert looks() == {"meaning": ("waiting", 1), "pictures": ("waiting", 1)}
+    monkeypatch.setattr(config, "MEANING_SEARCH", False)
+    monkeypatch.setattr(config, "PICTURE_SEARCH", False)
+    assert looks() == {"meaning": ("off", None), "pictures": ("off", None)}
+    monkeypatch.setattr(reading, "ai", lambda: SimpleNamespace(can_embed=lambda: True))      # an AI on another computer does it as it reads
+    assert looks()["meaning"] == ("idle", None)

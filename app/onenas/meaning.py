@@ -151,13 +151,21 @@ def rest() -> None:
 router = APIRouter()
 
 
+# The files it hasn't learned yet: read before it was turned on, with some text. The job picks its work by this
+# (reading.embed_older), and Settings and Tasks count by it, every few seconds while they're open. So octet_length,
+# which reads a stored text's size without unpacking it; length() unpacks every one of them, each time.
+TODO = "FROM items WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s) AND octet_length(coalesce(text_content, '')) > 40"
+
+
+def left(conn) -> int:
+    return conn.execute(f"SELECT count(*) AS n {TODO}", (list(tidy.KINDS),)).fetchone()["n"]
+
+
 def state(conn) -> dict[str, Any]:
     here = ready()
-    # Only while they're being done: that takes both its model and the setting (reading.embed_older)
-    left = conn.execute("""SELECT count(*) AS n FROM items WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s)
-                           AND length(coalesce(text_content, '')) > 40""", (list(tidy.KINDS),)).fetchone()["n"] if here and config.MEANING_SEARCH else None
     return {"on": bool(config.MEANING_SEARCH), "ready": here, "downloading": bool(_get["running"]), "percent": round(100 * _get["done"] / SIZE) if _get["running"] else None,
-            "error": _get["error"], "left": left, "bytes": SIZE}
+            # counted only while they're being done: that takes both its model and the setting
+            "error": _get["error"], "left": left(conn) if here and config.MEANING_SEARCH else None, "bytes": SIZE}
 
 
 @router.get("/api/meaning")

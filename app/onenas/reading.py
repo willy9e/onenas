@@ -374,9 +374,8 @@ def embed_older(conn, n: int = 20) -> int:
     """Files read before search by meaning was turned on."""
     if not (meaning.ready() and config.MEANING_SEARCH):
         return 0
-    rows = conn.execute("""SELECT id, name, title, summary, correspondent, tags, left(text_content, 2000) AS t FROM items
-                           WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s) AND length(coalesce(text_content, '')) > 40
-                           ORDER BY mtime DESC NULLS LAST LIMIT %s""", (list(tidy.KINDS), n)).fetchall()
+    rows = conn.execute(f"""SELECT id, name, title, summary, correspondent, tags, left(text_content, 2000) AS t {meaning.TODO}
+                            ORDER BY mtime DESC NULLS LAST LIMIT %s""", (list(tidy.KINDS), n)).fetchall()
     for r in rows:
         v = meaning.vector(" ".join(filter(None, [r["title"], r["name"], r["summary"], r["correspondent"], " ".join(r["tags"] or []), r["t"]])))
         conn.execute("UPDATE items SET embedding = %s::vector WHERE id = %s", (str(v), r["id"]))
