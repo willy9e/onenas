@@ -638,3 +638,30 @@ def test_files_in_albums_earlier_versions_and_immichs_photos_say_who_may_keep_th
     assert r.content == b"jpg" and r.headers["cache-control"] == "private, max-age=86400"
     assert cl.get(f"/api/immich/video/{VID}").headers.get("cache-control") == ASK
     shutil.rmtree(os.path.join(_root(), ".onenas-versions"), ignore_errors=True)
+
+
+def test_a_refused_move_doesnt_name_someone_elses_private_file(cl):
+    """Moving or trashing by number: what was refused was named in the answer, with its folder."""
+    from onenas import db
+    _account(cl, "Mom")
+    _account(cl, "Dad")
+    diary = _file("Users/Dad/diary.txt")
+    _folder("S3b/Box")
+    mom = _signin("Mom")
+    with db.connect() as c:
+        nothing = c.execute("SELECT max(id) + 1000 AS n FROM items").fetchone()["n"]
+    # it's skipped like a number that never was, and the others are done
+    for i in (diary, nothing):
+        r = mom.post("/api/fs/move", json={"item_ids": [i, _file("S3b/list.txt")], "to": "S3b/Box"})
+        assert r.status_code == 200 and r.json() == {"moved": 1, "errors": []}, r.text
+        r = mom.post("/api/fs/trash", json={"item_ids": [i, _file("S3b/old.txt")]})
+        assert r.status_code == 200 and r.json() == {"trashed": 1, "errors": []}, r.text
+    assert _there("Users/Dad/diary.txt")
+    # what goes wrong with a file the account can see is still said with its name
+    _file("S3b/away.txt")
+    away = _file("S3b/away.txt")
+    os.remove(os.path.join(_root(), "S3b/away.txt"))
+    assert "S3b/away.txt" in mom.post("/api/fs/trash", json={"item_ids": [away]}).json()["errors"][0]
+    # and Dad moves his own
+    assert _signin("Dad").post("/api/fs/move", json={"item_ids": [diary], "to": "S3b/Box"}).json() == {"moved": 1, "errors": []}
+    assert _there("S3b/Box/diary.txt")

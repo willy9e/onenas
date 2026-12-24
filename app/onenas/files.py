@@ -227,9 +227,10 @@ def move(request: Request, body: dict = Body(...)):
     done, errors = 0, []
     with db.connect() as c:
         _guard(c, to)
+        seen = accounts.sight(c)
         for i in ids:
             it = c.execute("SELECT id, path FROM items WHERE id = %s", (i,)).fetchone()
-            if not it:
+            if not it or not seen(it["path"]):         # someone else's private file isn't there, and isn't named in the errors
                 continue
             try:
                 rel, _ = _abs(it["path"])
@@ -274,9 +275,10 @@ def to_trash(request: Request, body: dict = Body(...)):
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, errors = 0, []
     with db.connect() as c:
+        seen = accounts.sight(c)
         for i in ids:
             it = c.execute("SELECT path FROM items WHERE id = %s", (i,)).fetchone()
-            if not it:
+            if not it or not seen(it["path"]):         # as in move
                 continue
             try:
                 rel, _ = _abs(it["path"])
