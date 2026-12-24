@@ -156,6 +156,10 @@ extension AddonCard.Vehicle: Decodable {
 }
 
 extension OneNASClient {
+    /// Counts a new OneNAS's first steps as done, also those nobody took: everything in them is in
+    /// Settings too. The owner's to say.
+    func finishSetUp() async throws { try await act("/api/setup/complete") }
+
     /// What an add-on has to say on Home. Nil when that's nothing, and then the web app shows no card for
     /// it either: no invoice, nothing being charged, no property or vehicle yet.
     func homeCard(of addon: String) async throws -> AddonCard? {

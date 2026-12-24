@@ -68,7 +68,7 @@ struct TasksView: View {
             }
         }
         if !t.aiOk {
-            Upkeep.Notice(icon: "sparkles", text: "The AI isn't answering, so reading new files is waiting. Everything else carries on.") {
+            Upkeep.Notice(icon: "sparkles", text: "The AI isn't answering, so reading new files is waiting. Everything else carries on, and OneNAS looks for it again by itself.") {
                 // Its page is the AI add-on's
                 if session.config?.has(addon: "ai") == true {
                     TextLink("Open AI", to: .web(route: "ai", title: "AI"), small: true).accessibilityIdentifier("tasksAI")
