@@ -52,7 +52,8 @@ async function put(file: string, title: string, text: string) {
 export const actions = {
   mvGet: () => guard(async () => { const p = await askPw("Download everything OneNAS knows", "The file has your accounts and saved keys in it. Keep it private, and delete it once the new NAS is running.", "Download"); if (p === null) return;
     const r = await api<{ url: string }>("/api/move/ticket", { method: "POST", body: { password: p } }); location.href = r.url; }),
-  mvPick: () => { const f = $<HTMLInputElement>("#mvFile"); f.onchange = () => { const x = f.files?.[0]; if (x) send(x); f.value = ""; }; f.click(); },
+  mvPick: () => { if (sending) { toast("A backup file is on its way already. Wait for it to finish, or reload the page to stop it.", 5000); return; }
+    const f = $<HTMLInputElement>("#mvFile"); f.onchange = () => { const x = f.files?.[0]; if (x) send(x); f.value = ""; }; f.click(); },
   mvPut: el => guard(() => put(el.dataset.f ?? "", "Put this backup back?", "OneNAS goes back to how it was then: tags, albums, settings and accounts from after it are gone from view, but kept, so you can go back. Your files aren't touched.")),
   mvUndo: () => guard(() => put("undo", "Go back to what was here?", "The backup you restored makes way for what OneNAS had before it.")),
   mvLook: () => redraw(),
@@ -74,9 +75,11 @@ export const actions = {
     render(); }),
 } satisfies Actions;
 
+let sending = false;      // one at a time: the NAS turns a second one down, and what it says to that was gone again under the first one's "Sending 40%"
 function send(f: File) {
   const x = new XMLHttpRequest(), say = (t: string) => { const u = $maybe("#mvUp"); if (u) u.textContent = t; };
   x.open("PUT", "/api/move/upload"); x.upload.onprogress = e => say(`Sending ${Math.round(e.loaded / Math.max(1, e.total) * 100)}%`);
+  sending = true; x.onloadend = () => { sending = false; };
   x.onerror = () => say("Didn't go through. Check the connection and try again.");
   x.onload = () => { if (x.status >= 300) { let m = "Didn't work"; try { m = (JSON.parse(x.responseText) as { detail?: string }).detail ?? m; } catch (e) { m = errText(e); } say(m); return; }
     say("Received"); guard(() => put("upload", "Restore from this file?", `Everything OneNAS on this NAS knows now is replaced by what's in ${esc(f.name)}. What was here is kept, so you can go back. Your files aren't touched.`)); };
