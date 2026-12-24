@@ -91,6 +91,41 @@ def test_two_accounts_never_get_one_private_folder(cl):
         assert c.execute("SELECT path FROM items WHERE id = %s", (kept,)).fetchone()["path"] == "Users/Bo/diary.txt"
 
 
+def _path_of(iid):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute("SELECT path FROM items WHERE id = %s", (iid,)).fetchone()["path"]
+
+
+def test_a_folder_that_only_looks_shared_goes_along_with_a_new_name(cl):
+    from onenas import auth, db
+    with db.connect() as c:                            # from before names were looked at
+        for name in ("Ann.", "ann"):
+            c.execute("INSERT INTO users (name, pw_hash) VALUES (%s, %s)", (name, auth.hash_password(OTHER)))
+    for d in ("Ann", "ann"):
+        os.makedirs(f"{NAS}/Users/{d}", exist_ok=True)
+    hers = _file("Users/ann/diary.txt", b"ann's diary")
+    # two folders on most NASes, so hers goes along; one on a disk that doesn't tell Ann from ann, and then it stays with the other
+    now = "Users/ann" if os.path.samefile(f"{NAS}/Users/Ann", f"{NAS}/Users/ann") else "Users/Zoe"
+    assert cl.put(f"/api/accounts/{_accounts(cl)['ann']['id']}", json={"name": "Zoe"}).status_code == 200
+    assert open(f"{NAS}/{now}/diary.txt", "rb").read() == b"ann's diary" and _path_of(hers) == f"{now}/diary.txt"
+    assert os.path.isdir(f"{NAS}/Users/Ann") and os.path.isdir(f"{NAS}/Users/Zoe")
+
+
+def test_a_name_spelled_another_way_keeps_its_files(cl):
+    # on a disk that doesn't tell kim from Kim, the folder with the new spelling "is there already": it's hers
+    assert cl.post("/api/accounts", json={"name": "kim", "password": OTHER}).status_code == 200
+    hers = _file("Users/kim/list.txt", b"milk")
+    assert cl.put(f"/api/accounts/{_accounts(cl)['kim']['id']}", json={"name": "Kim"}).status_code == 200
+    assert os.listdir(f"{NAS}/Users") == ["Kim"] and _path_of(hers) == "Users/Kim/list.txt"
+    kim = _signin("Kim")
+    assert kim.get("/api/me").json()["home"] == "Users/Kim" and kim.get(f"/api/items/{hers}").status_code == 200
+    # and a name that is written otherwise but would have the same folder is told so, not that it's taken
+    assert cl.post("/api/accounts", json={"name": "Strauß", "password": OTHER}).status_code == 200
+    r = cl.post("/api/accounts", json={"name": "Strauss", "password": OTHER})
+    assert r.status_code == 409 and "Users/Strauß" in r.json()["detail"], r.text
+
+
 def test_saving_an_account_signs_it_out_only_when_its_rights_changed(cl):
     assert cl.post("/api/accounts", json={"name": "Mom", "password": OTHER, "role": "viewer"}).status_code == 200
     mid = _accounts(cl)["Mom"]["id"]

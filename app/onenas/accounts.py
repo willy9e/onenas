@@ -130,10 +130,19 @@ def _same_home(conn, name: str, but: int | None = None) -> list[str]:
 def _home_free(conn, name: str, but: int | None = None) -> None:
     """Refuse a name whose home folder another account already has."""
     same = _same_home(conn, name, but)
-    if any(n.casefold() == name.casefold() for n in same):
+    if any(n.lower() == name.lower() for n in same):
         raise HTTPException(409, "There's already an account with that name")
     if same:
         raise HTTPException(409, f"That name would share its private folder ({config.HOMES_FOLDER}/{home_name(same[0])}) with the account {same[0]}. Pick another name.")
+
+
+def _one_folder(a: str, b: str) -> bool:
+    """Are these two the same folder on this disk? One that doesn't tell Ann from ann says so here; to most
+    they are two, however alike the names are."""
+    try:
+        return os.path.samefile(a, b)
+    except FileNotFoundError:
+        return False
 
 
 def shared_with(u) -> list[str]:
@@ -309,11 +318,13 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         if "pw_hash" in v or v.get("disabled") or not same:
             c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
-            a, b = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n)) for n in (old["name"], v["name"]))
+            a, b, *others = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n))
+                             for n in (old["name"], v["name"], *_same_home(c, old["name"], uid)))
             try:
                 # (two accounts made before a shared folder was refused may still have one between them:
-                # it stays with the other, and this one gets a new, empty folder)
-                if os.path.isdir(a) and not os.path.exists(b) and not _same_home(c, old["name"], uid):
+                # it stays with the other, and this one gets a new, empty folder. One that's there under
+                # the new name already may be this very folder, where only the spelling of the name is new)
+                if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
                     os.rename(a, b)
                     c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
                               (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
