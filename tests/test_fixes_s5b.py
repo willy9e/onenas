@@ -401,4 +401,4 @@ def test_a_rule_keeps_priority_zero(cl):
         got = made(priority=bad)
         assert got.status_code == 400 and "riority" in got.json()["detail"], (bad, got.status_code)
     assert cl.post("/api/rules/test", json=dict(base, priority="soon")).status_code == 400            # the form's "how many match" too
-    assert [x["priority"] for x in cl.get("/api/rules").json()][:4] == [-3, -3, 0, 0]                   # lower runs first
+    assert [x["priority"] for x in cl.get("/api/rules").json()][:4] == [-3, 0, 0, 5]                    # lower runs first (-3 came twice, and is one rule)

@@ -237,9 +237,18 @@ def rule_create(sid: int, body: dict = Body(default={})):
         folder = body.get("folder")
         rule, _ = _rule_from(c, sid, None if folder is None else str(folder))
         rules.validate(rule)
-        rid = c.execute("""INSERT INTO rules (name, field, match_type, pattern, target_folder, priority)
-                           VALUES (%(name)s, %(field)s, %(match_type)s, %(pattern)s, %(target_folder)s, %(priority)s)
-                           RETURNING id""", rule).fetchone()["id"]
+        with c.transaction():
+            rules.one_at_a_time(c)
+            # A rule that does the same will do. One that's switched off doesn't, nor one that comes after others.
+            there = c.execute("""SELECT id, name FROM rules WHERE enabled AND field = %(field)s AND match_type = %(match_type)s
+                                 AND pattern = %(pattern)s AND target_folder = %(target_folder)s AND priority <= %(priority)s
+                                 ORDER BY priority, id LIMIT 1""", rule).fetchone()
+            if there:
+                rid, rule["name"] = there["id"], there["name"]
+            else:
+                rid = c.execute("""INSERT INTO rules (name, field, match_type, pattern, target_folder, priority)
+                                   VALUES (%(name)s, %(field)s, %(match_type)s, %(pattern)s, %(target_folder)s, %(priority)s)
+                                   RETURNING id""", rule).fetchone()["id"]
         rules.invalidate()
         where, params = rules.sql_where(rule)
         ids = [r["id"] for r in c.execute(f"""SELECT id FROM suggestions WHERE status = 'pending'

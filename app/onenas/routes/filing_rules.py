@@ -67,10 +67,13 @@ def list_rules():
 @router.post("/api/rules")
 def create_rule(body: dict = Body(...)):
     r = _rule_body(body)
-    with conn() as c:
-        row = c.execute(
-            f"INSERT INTO rules ({', '.join(RULE_FIELDS)}) VALUES ({', '.join(['%s'] * len(RULE_FIELDS))}) "
-            "RETURNING *", [r[k] for k in RULE_FIELDS]).fetchone()
+    fields, marks, values = ", ".join(RULE_FIELDS), ", ".join(["%s"] * len(RULE_FIELDS)), [r[k] for k in RULE_FIELDS]
+    with conn() as c, c.transaction():
+        rules.one_at_a_time(c)
+        # Saved twice, it's stored once
+        row = c.execute(f"SELECT * FROM rules WHERE ({fields}) IS NOT DISTINCT FROM ({marks}) ORDER BY id LIMIT 1", values).fetchone()
+        if not row:
+            row = c.execute(f"INSERT INTO rules ({fields}) VALUES ({marks}) RETURNING *", values).fetchone()
     rules.invalidate()
     return row
 

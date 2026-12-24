@@ -728,8 +728,10 @@ def test_an_editor_gets_no_link_to_a_picture_the_owner_hides_from_them_nor_a_pdf
 def test_who_hides_them_by_choice_keeps_the_page_a_picture_is_marked_on(cl):
     """The iPhone app reads a file's page again right after a picture was marked there: "not found" would have it say
     that the file isn't on the NAS any more. And that page is where the mark is taken back."""
-    _account(cl, "Dad")
+    dad_id = _account(cl, "Dad")
     dad = _signin("Dad")
+    # the owner has locked other things on it, not this
+    assert cl.put(f"/api/accounts/{dad_id}/prefs", json={"locked": {"menu.hidden": ["map"]}}).status_code == 200
     i = _picture("S3b/Beach/day.jpg", summary="At the beach")
     assert dad.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
     assert dad.post(f"/api/items/{i}/sensitive", json={"on": True}).status_code == 200
@@ -767,3 +769,73 @@ def test_a_rule_with_no_folder_chosen_asks_for_one(cl):
     for body in ({}, {"folder": None}):
         assert cl.post(f"/api/suggestions/{s}/rule", json=body).json()["name"] == "Duke Energy → S3b/Bills/Duke"
     assert cl.get(f"/api/suggestions/{s}/rule", params={"folder": "S3b/Other/"}).json()["folder"] == "S3b/Other"
+
+
+def _rules():
+    return _rows("SELECT id, name, enabled, priority, target_folder FROM rules ORDER BY id")
+
+
+def test_the_same_rule_asked_for_again_is_the_one_thats_there(cl):
+    """The first answer got lost and "Make a rule" was pressed again: the rule stood in the list twice."""
+    s, other = _from_a_sender("a.pdf"), _from_a_sender("b.pdf")
+    ask = lambda folder="S3b/Bills/Power", i=s: cl.post(f"/api/suggestions/{i}/rule", json={"folder": folder}).json()
+    first = ask()
+    assert first["retargeted"] == 2
+    assert ask() == first and ask(i=max(r["id"] for r in _rows("SELECT id FROM suggestions WHERE status = 'pending'")))["id"] == first["id"]
+    assert [r["id"] for r in _rules()] == [first["id"]]
+    # it may have another name by now: that's the one it's told by, here and on the suggestions it changes
+    assert cl.put(f"/api/rules/{first['id']}", json={"name": "Power", "pattern": "Duke Energy", "target_folder": "S3b/Bills/Power"}).status_code == 200
+    late = _from_a_sender("c.pdf")
+    assert ask(i=late)["name"] == "Power" and len(_rules()) == 1
+    assert {r["reason"] for r in _rows("SELECT reason FROM suggestions WHERE status = 'pending'")} == {"Rule: Power"}
+    # another folder is another rule, and so is another sender
+    assert ask("S3b/Bills/Gas")["id"] != first["id"] and len(_rules()) == 2
+    assert ask(i=_from_a_sender("w.pdf", sender="City Water"))["name"] == "City Water → S3b/Bills/Power" and len(_rules()) == 3
+
+
+def test_a_rule_that_doesnt_do_the_same_isnt_taken_for_it(cl):
+    """One that's switched off, or that comes after others which may take the file first, or that looks elsewhere."""
+    from onenas import db
+    s = _from_a_sender("a.pdf")
+    by_name = {"name": "By name", "field": "name", "match_type": "contains", "pattern": "Duke Energy", "target_folder": "S3b/Bills/Power"}
+    assert cl.post("/api/rules", json=by_name).status_code == 200
+    ask = lambda: cl.post(f"/api/suggestions/{s}/rule", json={"folder": "S3b/Bills/Power"}).json()["id"]
+    first = ask()
+    with db.connect() as c:
+        c.execute("UPDATE rules SET enabled = false WHERE id = %s", (first,))
+    second = ask()
+    assert second != first and ask() == second
+    with db.connect() as c:
+        c.execute("UPDATE rules SET priority = 200 WHERE id = %s", (second,))
+    third = ask()
+    assert third not in (first, second) and ask() == third
+    with db.connect() as c:
+        c.execute("UPDATE rules SET priority = 5 WHERE id = %s", (second,))       # and this one comes before: it will do
+    assert ask() == second and len(_rules()) == 4
+
+
+def test_two_quick_clicks_make_one_rule(cl):
+    """The second request comes while the first is being saved."""
+    import threading
+    from onenas import db
+    s = _from_a_sender("a.pdf")
+    got = []
+    ask = threading.Thread(target=lambda: got.append(cl.post(f"/api/suggestions/{s}/rule", json={"folder": "S3b/Bills/Power"}).json()))
+    with db.connect() as c, c.transaction():
+        first = c.execute("""INSERT INTO rules (name, field, match_type, pattern, target_folder)
+                             VALUES ('Duke Energy → S3b/Bills/Power', 'any', 'contains', 'Duke Energy', 'S3b/Bills/Power') RETURNING id""").fetchone()["id"]
+        ask.start()
+        ask.join(1.5)
+    ask.join(20)
+    assert [g["id"] for g in got] == [first] == [r["id"] for r in _rules()]
+
+
+def test_a_rule_saved_twice_on_the_rules_page_is_stored_once(cl):
+    body = {"name": "Scans", "match_type": "ext", "pattern": "pdf, tif", "field": "name", "add_tags": ["b", "a"], "category": None}
+    first = cl.post("/api/rules", json=body)
+    again = cl.post("/api/rules", json=body)
+    assert first.status_code == again.status_code == 200 and again.json() == first.json() and len(_rules()) == 1
+    # one that differs in anything is another rule: somebody may keep one at hand that's switched off
+    for change in ({"name": "Scans 2"}, {"enabled": False}, {"add_tags": ["a"]}, {"priority": 5}, {"target_folder": "S3b/Scans"}, {"set_category": "Personal"}):
+        assert cl.post("/api/rules", json={**body, **change}).json()["id"] != first.json()["id"], change
+    assert len(_rules()) == 7

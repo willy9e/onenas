@@ -32,6 +32,13 @@ def invalidate():
     _cache["at"] = 0.0
 
 
+def one_at_a_time(conn):
+    """In a transaction that looks for a rule and stores it if it isn't there. The same request can come twice: its
+    first answer got lost, or the button was clicked twice. The second waits here, and then finds the first one's
+    rule. (Not an index that allows each rule once: a NAS that has two alike by now couldn't make it.)"""
+    conn.execute("LOCK TABLE rules IN SHARE ROW EXCLUSIVE MODE")
+
+
 def validate(rule):
     if rule.get("field") not in FIELDS:
         raise ValueError("field must be one of " + ", ".join(FIELDS))
