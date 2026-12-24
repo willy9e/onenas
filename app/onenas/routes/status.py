@@ -48,7 +48,10 @@ def weekly_send(request: Request):
 @router.get("/api/analytics")
 def get_analytics():
     with conn() as c:
+        # The kept totals are everybody's and never written into. What names files and folders is cut to
+        # what this account may see: the largest files, and no row for another account's home folder.
         idx = analytics.index_stats(c)
+        idx = {**idx, "largest": analytics.largest(c), "subfolders": accounts.visible(idx["subfolders"])}
         raw = db.get_state(c, "analytics_volume")
         running = db.get_state(c, "analytics_running") == "1" or db.get_state(c, "analytics_requested") == "1"
         fc = analytics.forecast(c)

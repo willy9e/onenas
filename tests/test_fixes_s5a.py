@@ -12,13 +12,18 @@ OTHER = "Another-Strong-Pass-88"
 
 
 @pytest.fixture()
-def cl():
+def cl(monkeypatch):
+    from onenas import memo
+    from onenas.routes import status
     reset_db()
+    memo.forget()           # totals kept from another test's library (Analytics keeps its own for two minutes)
+    monkeypatch.setattr(status, "_COUNTS", status._COUNTS)      # and Home's counts kept here are put back as they were
     for n in os.listdir(NAS) if os.path.isdir(NAS) else []:
         if n.startswith(("S5a", "Users")):
             shutil.rmtree(os.path.join(NAS, n), ignore_errors=True)
     os.makedirs(f"{NAS}/S5a", exist_ok=True)
-    return client(addons=())
+    yield client(addons=())
+    memo.forget()           # nor do this test's totals reach the next one
 
 
 def _file(rel, body=b"x", **cols):
@@ -65,3 +70,23 @@ def test_files_that_couldnt_be_read_are_named_only_to_who_may_see_them(cl):
     assert cl.put(f"/api/accounts/{bid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
     assert named(bob) == ["S5a/Shared/broken.pdf", "Users/Bob/broken.pdf"]
     assert bob.get("/api/stats").json()["errors"][0].keys() == {"path", "error"}
+
+
+def test_largest_files_and_biggest_folders_leave_out_other_peoples_folders(cl, monkeypatch):
+    monkeypatch.setenv("ONENAS_MEMO", "1")          # answers are kept, as on a NAS: one account's must not reach another
+    ann, bob = _people(cl)
+    huge = _file("Users/Bob/Tapes/huge.bin", b"x" * 5000)
+    ours = _file("S5a/Shared/big.bin", b"x" * 3000)
+    mine = _file("Users/Ann/Notes/mine.bin", b"x" * 2000)
+    nude = _file("S5a/Shared/nude.mp4", b"x" * 4000, sensitive=True)
+    index = lambda who: who.get("/api/analytics").json()["index"]
+    largest = lambda who: [f["id"] for f in index(who)["largest"]]
+    folders = lambda who: {f["path"] for f in index(who)["subfolders"]}
+    assert largest(cl) == [huge, nude, ours, mine] and folders(cl) == {"Users/Bob", "S5a/Shared", "Users/Ann"}
+    assert largest(ann) == [nude, ours, mine] and folders(ann) == {"S5a/Shared", "Users/Ann"}
+    assert largest(bob) == [huge, nude, ours] and folders(bob) == {"Users/Bob", "S5a/Shared"}
+    assert largest(cl) == [huge, nude, ours, mine] and folders(cl) == {"Users/Bob", "S5a/Shared", "Users/Ann"}    # the owner's list is still whole
+    assert index(ann)["totals"]["files"] == 4                   # the numbers are the whole NAS's, as before
+    bid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Bob")
+    assert cl.put(f"/api/accounts/{bid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    assert largest(bob) == [huge, ours] and largest(ann) == [nude, ours, mine]

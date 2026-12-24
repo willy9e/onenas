@@ -270,6 +270,16 @@ def index_stats(conn):
     return memo.get(conn, "index-stats", lambda: _index_stats(conn), stale=120)
 
 
+def largest(conn):
+    """The 25 biggest files the account asking may see. Not part of index_stats: that answer is kept
+    once for everybody, and this list names files, so it leaves out other accounts' home folders
+    (and sensitive photos, for an account that hides them). A short walk down items_size_desc_idx."""
+    from . import accounts, sensitive
+    sc, sp = accounts.scope_sql()
+    return conn.execute(f"SELECT id, path, name, kind, size FROM items WHERE true{sc}{sensitive.sql()} "
+                        "ORDER BY size DESC NULLS LAST LIMIT 25", sp).fetchall()
+
+
 def _index_stats(conn):
     q = lambda sql, *a: conn.execute(sql, a).fetchall()
     one = lambda sql, *a: conn.execute(sql, a).fetchone()
@@ -287,7 +297,6 @@ def _index_stats(conn):
                         "GROUP BY 1 ORDER BY 3 DESC LIMIT 15"),
         "years": q(f"SELECT extract(year FROM mtime)::int AS year, count(*) AS files, coalesce(sum(size),0) AS bytes "
                    f"FROM items WHERE {nas} AND mtime IS NOT NULL GROUP BY 1 ORDER BY 1"),
-        "largest": q(f"SELECT id, path, name, kind, size FROM items WHERE {nas} ORDER BY size DESC NULLS LAST LIMIT 25"),
         "categories": q(f"SELECT coalesce(category,'(untagged)') AS category, count(*) AS files, coalesce(sum(size),0) AS bytes "
                         f"FROM items WHERE {nas} GROUP BY 1 ORDER BY 3 DESC LIMIT 12"),
         "cameras": q(f"SELECT trim(both from coalesce(meta->>'Make','') || ' ' || (meta->>'Model')) AS camera, "
