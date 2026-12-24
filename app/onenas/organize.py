@@ -2,6 +2,7 @@
 import os
 import posixpath
 import shutil
+from contextlib import contextmanager
 
 from . import config
 
@@ -109,7 +110,35 @@ def _move(src_rel, dst_rel):
     return os.path.relpath(dst, root)
 
 
+# Each suggestion has a lock of its own in the database while it's being approved or rejected. It's the
+# kind with two numbers, which can't meet the one-number locks taken elsewhere (db.init, the self-check).
+DECIDING = 770232
+
+
+@contextmanager
+def _deciding(conn, suggestion_id):
+    """One approve or reject of a suggestion at a time. A second one that arrives meanwhile (a double
+    tap, a retry while the file is still being copied to another drive) is told the suggestion isn't
+    waiting any more, instead of moving the file again. Nothing is left behind if this stops half
+    way: the database lets go of the lock when the connection ends."""
+    key = (DECIDING, int(suggestion_id) % 2 ** 31)
+    if not conn.execute("SELECT pg_try_advisory_lock(%s::int, %s::int) AS mine", key).fetchone()["mine"]:
+        raise MoveError("suggestion not pending")
+    try:
+        yield
+    finally:
+        try:
+            conn.execute("SELECT pg_advisory_unlock(%s::int, %s::int)", key)
+        except Exception:               # the connection is gone, and the lock with it
+            pass
+
+
 def approve(conn, suggestion_id, to_path=None):
+    with _deciding(conn, suggestion_id):
+        return _approve(conn, suggestion_id, to_path)
+
+
+def _approve(conn, suggestion_id, to_path):
     s = conn.execute(
         "SELECT s.*, i.path AS current_path FROM suggestions s JOIN items i ON i.id = s.item_id "
         "WHERE s.id=%s", (suggestion_id,)
@@ -126,7 +155,7 @@ def approve(conn, suggestion_id, to_path=None):
     try:
         final = _move(s["from_path"], target)
     except Exception as e:
-        conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s",
+        conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s AND status='pending'",
                      (str(e)[:500], suggestion_id))
         raise
     conn.execute(
@@ -143,10 +172,11 @@ def approve(conn, suggestion_id, to_path=None):
 
 
 def reject(conn, suggestion_id):
-    conn.execute(
-        "UPDATE suggestions SET status='rejected', decided_at=now() WHERE id=%s AND status='pending'",
-        (suggestion_id,),
-    )
+    with _deciding(conn, suggestion_id):        # not while an approve is still moving the file
+        conn.execute(
+            "UPDATE suggestions SET status='rejected', decided_at=now() WHERE id=%s AND status='pending'",
+            (suggestion_id,),
+        )
 
 
 def undo(conn, move_id):

@@ -224,7 +224,10 @@ def approve(sid: int, body: dict = Body(default={})):
 @router.post("/api/suggestions/{sid}/reject")
 def reject(sid: int):
     with conn() as c:
-        organize.reject(c, sid)
+        try:
+            organize.reject(c, sid)
+        except organize.MoveError as e:
+            raise HTTPException(409, str(e))
     return {"ok": True}
 
 
