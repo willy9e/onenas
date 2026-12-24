@@ -640,7 +640,8 @@ def set_control(request: Request, body: dict = Body(...)):
     return {"ok": True}
 
 
-HEAVY = ("transcribe", "thumbs", "faces", "captions", "sensitive")     # background.wait_while_busy comes before these
+# background.wait_while_busy comes before these (worker.py, its two loops). Not "small": only one of those many jobs waits
+HEAVY = ("thumbs", "library", "faces", "pictures", "meaning", "transcribe", "captions", "sensitive")
 
 
 def _faces_on() -> bool:
