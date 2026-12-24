@@ -66,15 +66,21 @@ export async function pickFolder(title: string, start = ""): Promise<string | nu
   const all = await api<FolderEntry[] | { folders?: FolderEntry[] }>("/api/folders?depth=4");
   const list = (Array.isArray(all) ? all : all.folders) || [];
   const names = list.map(f => typeof f === "string" ? f : f.path || f.name || "").filter(Boolean);
+  // The NAS lists 1,000 folders at most, the ones nearest the top. A list that long may not be all of them:
+  // the picker says so, and offers a path typed in full though it isn't listed (the NAS refuses one that isn't there).
+  const cut = names.length >= 1000;
   return new Promise<string | null>(resolve => {
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:480px"><h3 style="margin-top:0">${esc(title)}</h3>
-      <input id="pfq" placeholder="Type to find a folder" value="${esc(start)}" autocomplete="off"><div class="list pflist" id="pfl"></div>
+      <input id="pfq" placeholder="Type to find a folder" value="${esc(start)}" autocomplete="off">${cut ? `<div class="small muted" style="margin-top:6px">Only 1,000 folders are listed, the ones nearest the top. To use one that isn't here, type its full path, like Photos/2019/Rome.</div>` : ""}<div class="list pflist" id="pfl"></div>
       <div class="row" style="justify-content:flex-end;margin-top:10px"><button id="pfx">Cancel</button></div></div>`;
     document.body.appendChild(bg);
     const draw = () => { const q = $<HTMLInputElement>("#pfq").value.trim().toLowerCase();
       const hits = ["", ...names].filter(n => !q || n.toLowerCase().includes(q)).slice(0, 60);
-      $("#pfl").innerHTML = hits.map(n => `<a class="it" href="javascript:void 0" data-p="${esc(n)}">${icon("folder")}<span class="grow">${esc(n || "Top of the NAS")}</span></a>`).join(""); };
+      const typed = $<HTMLInputElement>("#pfq").value.trim().replace(/^\/+|\/+$/g, "");
+      const own = cut && typed && !names.some(n => n.toLowerCase() === typed.toLowerCase())
+        ? `<a class="it" href="javascript:void 0" data-p="${esc(typed)}">${icon("folder")}<span class="grow">${esc(typed)}</span><span class="small muted">as you typed it</span></a>` : "";
+      $("#pfl").innerHTML = hits.map(n => `<a class="it" href="javascript:void 0" data-p="${esc(n)}">${icon("folder")}<span class="grow">${esc(n || "Top of the NAS")}</span></a>`).join("") + own; };
     draw(); $("#pfq").oninput = draw; $("#pfq").focus();
     $("#pfl").onclick = e => { const a = (e.target as HTMLElement).closest<HTMLElement>("[data-p]"); if (!a) return; bg.remove(); resolve(a.dataset.p ?? ""); };
     $("#pfx").onclick = () => { bg.remove(); resolve(null); };

@@ -291,9 +291,47 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
     return {"path": folder, "folders": folders, "files": files}
 
 
+FOLDERS_MAX = 1000          # a list this long may have been cut: the pickers say so and take a typed path
+
+
 @router.get("/api/folders")
 def folders(depth: int = Query(3, ge=1, le=4)):
-    return scanner.list_folders(depth=min(depth, 4), limit=1000)
+    """The folders to pick from ("Move to…", the folder boxes), up to `depth` levels down: the ones this
+    account's Browse shows. So nothing of another account's home folder but what was shared with this one,
+    and no locked folder or what's in it, for the owner either (that takes the password, and nothing can be
+    moved into one). The list is filled a level at a time: when there are more folders than it holds, the
+    deepest are the ones left out, not whole folders late in the alphabet."""
+    from .. import storage
+    with conn() as c:
+        lockd = locked.folders(c)
+        vols = {d["name"] for d in storage.configured(c)}
+        again = scanner.main_twice(c)             # the main folder met again inside a volume, with its locked and private folders
+    shared = accounts.shared_with(accounts.current())
+    out: list[str] = []
+    level = [""]
+    for _ in range(depth):
+        below: list[str] = []
+        for parent in level:
+            try:
+                with os.scandir(os.path.join(config.DATA_ROOT, parent)) as it:
+                    names = sorted(e.name for e in it if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")
+                                   and not scanner.excluded(e.name) and not config.library_dir(e.name)
+                                   and not scanner.system_here(parent, e.name, vols))
+            except OSError:
+                continue
+            for n in names:
+                rel = f"{parent}/{n}" if parent else n
+                if rel in again or locked.is_locked(None, rel, lockd):
+                    continue
+                if accounts.in_scope(rel):
+                    out.append(rel)
+                elif not any(s.startswith(rel + "/") for s in shared):
+                    continue                      # somebody else's: only the way down to a folder shared with this account is walked
+                below.append(rel)
+                if len(out) >= FOLDERS_MAX:
+                    return sorted(out, key=lambda p: p.split("/"))
+        level = below
+    return sorted(out, key=lambda p: p.split("/"))          # a folder, then what's in it: the order a walk gives
 
 
 # ---------------------------------------------------------------- saved searches
