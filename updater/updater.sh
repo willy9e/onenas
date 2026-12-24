@@ -117,6 +117,7 @@ ONCE=${ONCE:-}
 # COMPOSE_FILE) and restarts those three. Paths are checked again here: only absolute paths that
 # aren't system folders, and folder names without slashes. A drive that's unplugged shows up as an
 # empty folder (so OneNAS still starts), and the scanner keeps its files in the index until it's back.
+drives_up() { (cd "$APP" && docker compose up -d --no-deps web worker intake) >> "$ST/update.log" 2>&1; }
 drives_apply() {
   rm -f "$ST/drives-error" "$ST/drives-request"
   [ -f "$ST/drives.json" ] || return 0
@@ -129,13 +130,22 @@ drives_apply() {
           {type: "bind", source: .path, target: ("/data/" + .name), read_only: ($s == "worker")}]}})
           | from_entries)}' "$ST/drives.json" > "$ST/drives.compose.yml.tmp" \
     || { echo "The list of drives couldn't be read" > "$ST/drives-error"; return 0; }
+  none='{"services": {}}'; had=$(cat "$ST/drives.compose.yml" 2>/dev/null || echo "$none")
   mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml"
-  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } \
-        && docker compose up -d --no-deps web worker intake >> "$ST/update.log" 2>&1); then
+  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; }) && drives_up; then
     jq -r '.digest // ""' "$ST/drives.json" > "$ST/drives-applied"; rm -f "$ST/drives-error"
     log "drives applied"
   else
     tail -5 "$ST/update.log" > "$ST/drives-error"
+    # A mount is refused when the new containers start, and by then the old ones are gone: no page would be left to
+    # say why. So OneNAS starts with the volumes it had. If one of those is refused too (a drive that was pulled
+    # out), it starts without any: they count as unplugged then, and stay on the list.
+    log "going back to the volumes from before"
+    printf '%s\n' "$had" > "$ST/drives.compose.yml"
+    drives_up && return 0
+    log "starting OneNAS without them"
+    printf '%s\n' "$none" > "$ST/drives.compose.yml"; rm -f "$ST/drives-applied"
+    drives_up || log "OneNAS couldn't be started"
   fi
 }
 

@@ -67,22 +67,27 @@ def _indexed():
 @pytest.fixture()
 def updater(nas, tmp_path):
     """updater.sh, run once over this NAS's state folder with a pretend Docker (and a socket, so it thinks it has
-    one). `says`: what Docker complains about when it's to start OneNAS again; nothing, and it does. Gives the names
-    of what was in the state folder at that moment."""
+    one). `says`: what Docker complains about when it's to start OneNAS again; nothing, and it does. `about`: only with
+    this among the volumes. Gives the names of what was in the state folder at that moment."""
     import socket
     import subprocess
     (tmp_path / "bin").mkdir()
     (tmp_path / "app").mkdir()
     docker = tmp_path / "bin" / "docker"
-    docker.write_text('#!/bin/sh\ncase "$*" in *" up "*) ls "$ST" > "$HOME/meanwhile"; [ -z "$SAYS" ] || { printf "%s\\n" "$SAYS" >&2; exit 1; } ;; esac\n')
+    docker.write_text("""#!/bin/sh
+case "$*" in *" up "*)
+  ls "$ST" > "$HOME/meanwhile"; tr -d "\\n" < "$ST/drives.compose.yml" >> "$HOME/started"; echo >> "$HOME/started"
+  if [ -n "$SAYS" ] && grep -q "$ABOUT" "$ST/drives.compose.yml"; then printf "%s\\n" "$SAYS" >&2; exit 1; fi ;;
+esac
+""")
     docker.chmod(0o755)
     s = socket.socket(socket.AF_UNIX)
     s.bind(str(tmp_path / "sock"))
 
-    def run(says=""):
+    def run(says="", about=""):
         subprocess.run(["sh", os.path.join(ROOT, "updater", "updater.sh")], check=True, timeout=60,
                        env={**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "APP": str(tmp_path / "app"), "ST": _state(""), "HOME": str(tmp_path),
-                            "ONCE": "1", "DOCKER_SOCK": str(tmp_path / "sock"), "REFRESH_HOUR": "none", "SAYS": says})
+                            "ONCE": "1", "DOCKER_SOCK": str(tmp_path / "sock"), "REFRESH_HOUR": "none", "SAYS": says, "ABOUT": about})
         return (tmp_path / "meanwhile").read_text().split()
     yield run
     s.close()
@@ -243,6 +248,42 @@ def test_why_a_choice_of_drives_couldnt_be_applied_is_told(nas, updater):
     assert now() == (True, None)
     updater(says="Something else")
     assert now() == (True, "Something else")                            # and not the words of the time before, still in its log
+
+
+def test_onenas_goes_back_to_the_volumes_it_had_when_docker_refuses_a_choice(nas, updater, tmp_path):
+    """Its old containers are gone by the time Docker tries to start the new ones: there'd be no page to say why."""
+    films = "/mnt/@usb/sde1"
+    refused = f"Error response from daemon: error while creating mount source path '{films}': mkdir {films}: file exists"
+
+    def started():
+        """The volumes Docker was to start OneNAS with, each time since the last look."""
+        tries = [json.loads(x)["services"] for x in (tmp_path / "started").read_text().splitlines()]
+        (tmp_path / "started").unlink()
+        return [[v["source"] for v in t["web"]["volumes"]] if t else [] for t in tries]
+
+    def now():
+        st = nas.get("/api/storage").json()
+        return st["pending"], st["error"]
+    _mounted(T7, films)
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    updater(refused, about=T7)
+    assert started() == [[T7], []] and now() == (True, refused)         # it had none yet
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    updater()
+    assert started() == [[T7]] and now() == (False, None)
+    assert _choose(nas, (T7, "T7"), (films, "Films")).status_code == 200
+    updater(refused, about=films)
+    assert started() == [[T7, films], [T7]] and now() == (True, refused)
+    # one that it had is refused as well, pulled out say: then without any, and they all stay on the list
+    assert _choose(nas, (T7, "T7"), (films, "Films")).status_code == 200
+    updater(refused, about="@usb")
+    assert started() == [[T7, films], [T7], []] and now() == (True, refused)
+    assert _on_the_list(nas) == [(T7, "T7"), (films, "Films")]
+    # and the list from before is something to apply again, not what OneNAS is running with
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    assert now() == (True, None)
+    updater()
+    assert started() == [[T7]] and now() == (False, None)
 
 
 def test_a_long_reason_is_cut_to_its_end(nas):
