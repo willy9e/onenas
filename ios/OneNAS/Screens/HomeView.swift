@@ -49,6 +49,7 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: gap) {
                     header.padding(.bottom, 6)
+                    UpdatePieces.Out()
                     // As the web app lays it out: side by side once there's room (an iPhone on its
                     // side, a foldable's inner screen), with what's new running the full width.
                     CardColumns(spacing: gap) {

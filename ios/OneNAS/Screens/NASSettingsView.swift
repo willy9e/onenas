@@ -36,11 +36,14 @@ struct SettingField: Identifiable {
     var note: String
     /// Folded under "More options", as the web app folds it.
     var more: Bool
+    /// The add-on it's for. Without that there is nothing for it to do, and it isn't shown.
+    var addon: String?
     /// The same setting can be on a page twice under two names (a secret key, or a password).
     var id: String { "\(key)|\(label)" }
 
-    init(_ key: String, _ label: String, _ kind: Kind = .text(), when: (String, [String])? = nil, note: String = "", more: Bool = false) {
-        self.key = key; self.label = label; self.kind = kind; self.when = when; self.note = note; self.more = more
+    init(_ key: String, _ label: String, _ kind: Kind = .text(), when: (String, [String])? = nil, note: String = "", more: Bool = false,
+         addon: String? = nil) {
+        self.key = key; self.label = label; self.kind = kind; self.when = when; self.note = note; self.more = more; self.addon = addon
     }
 }
 
@@ -60,13 +63,28 @@ struct SettingBlock: Identifiable {
         case transcripts
         /// How many photos have a description so far.
         case captions
+        /// Which version is on the NAS, and a way to look for a newer one.
+        case version
+        /// The new one, and how installing it goes. The card is there only while there is something to tell.
+        case newVersion
+        /// The programs OneNAS works with, and when they're fetched afresh.
+        case tools
+        /// OneNAS's own restart.
+        case restart
+        /// Where new versions come from.
+        case source
+
+        /// What a search in Settings brings its card up by, on a card without a setting to go to.
+        var anchor: String { "extra|\(self)" }
     }
 
     var title: String
     var note: String
     var extra: Extra?
     var fields: [SettingField]
-    var id: String { "\(title)|\(fields.first?.id ?? "")" }
+    var id: String { "\(title)|\(fields.first?.id ?? "")|\(extra?.anchor ?? "")" }
+    /// Where a search that found the card's heading takes the page.
+    var start: String? { fields.first { !$0.more }?.id ?? extra?.anchor }
 
     init(_ title: String = "", note: String = "", extra: Extra? = nil, fields: [SettingField] = []) {
         self.title = title; self.note = note; self.extra = extra; self.fields = fields
@@ -99,6 +117,9 @@ struct SettingPart: Identifiable {
     /// Pages of this app that hold what the web app shows in this part, and what's there.
     var pages: [(Page, String)] = []
     var web: [WebOnly] = []
+    /// The add-on the whole part comes with. A NAS without it has no such page: the part says so, and
+    /// leads to where it's added.
+    var addon: String?
 }
 
 /// One of the web app's Settings pages.
@@ -165,7 +186,7 @@ extension SettingPart {
             SettingBlock(note: "These run on the NAS itself, on any processor, while nobody's using OneNAS. Nothing leaves your network.", fields: [
                 SettingField("faces", "Find faces in photos and group them by person", .toggle, note: "People, in the web app's menu."),
                 SettingField("sensitive_check", "Check photos and videos for nudity", .toggle,
-                             note: "So accounts can blur or hide them, in Photos' options. It needs the AI add-on, which looks at each one once."),
+                             note: "So accounts can blur or hide them, in Photos' options. The AI add-on looks at each one once.", addon: "ai"),
                 SettingField("photo_folders", "Photo folders (not read as documents)", .list(), more: true),
             ]),
         ],
@@ -189,7 +210,8 @@ extension SettingPart {
             ]),
         ],
         web: [WebOnly(title: "Run it on this NAS", icon: "server.rack",
-                      detail: "OneNAS downloads a small model and sets it up. The AI add-on itself is added in Add-ons.", page: "ai", heading: "AI")])
+                      detail: "OneNAS downloads a small model and sets it up.", page: "ai", heading: "AI")],
+        addon: "ai")
 
     // ---------------------------------------------------------------- Drives & folders
 
@@ -376,15 +398,19 @@ extension SettingPart {
 
     static let updates = SettingPart(id: "updates", title: "Updates", icon: "arrow.down.circle",
         note: "New versions of OneNAS, and how often to look for them.", blocks: [
-            SettingBlock(note: "OneNAS only tells you about a new version; nothing installs until you update it, in a browser.", fields: [
+            SettingBlock(extra: .version),
+            SettingBlock(extra: .newVersion),
+            SettingBlock(note: "OneNAS only tells you about a new version; nothing installs until you tap Update now.", fields: [
                 SettingField("update_check", "Check for updates automatically",
-                             .choice([("daily", "Once a day"), ("weekly", "Once a week"), ("monthly", "Once a month"), ("off", "Never (only when I check from Status)")])),
+                             .choice([("daily", "Once a day"), ("weekly", "Once a week"), ("monthly", "Once a month"), ("off", "Never (only when I tap Check now)")])),
             ]),
-            SettingBlock("Update source", fields: [
-                SettingField("github_token", "GitHub token (needed for a private repo)", .secret),
+            SettingBlock("System tools", note: "The programs OneNAS uses inside its containers (ffmpeg, LibreOffice, Ghostscript and others) get their security fixes by being fetched again. The new ones are tried first; if anything's wrong, OneNAS keeps the ones it has. OneNAS is away for under a minute.", extra: .tools),
+            SettingBlock("Restart", note: "Restarts OneNAS itself: its pages, the background worker and the inbox. Your files, the database and other apps on the NAS aren't touched. It takes about half a minute, and whatever was being read carries on afterwards.", extra: .restart),
+            SettingBlock("Update source", extra: .source, fields: [
+                SettingField("github_token", "GitHub token (needed for a private repo)", .secret,
+                             note: "On GitHub: Settings, Developer settings, Fine-grained tokens, Generate. Repository access: only this repo. Permissions: Contents, Read-only."),
             ]),
-        ],
-        pages: [(.status, "Which version is installed, and whether a new one is out.")])
+        ])
 
     // ---------------------------------------------------------------- Backups
 
@@ -486,6 +512,8 @@ struct SettingHit: Identifiable {
     var field: String?
     /// The card, when the hit is a heading: the form comes up at it.
     var block: String?
+    /// The add-on it comes with: on a NAS without that, there's no such setting to find.
+    var addon: String?
 
     /// Words people use that aren't on the page: the web app's own list (settings-search.ts).
     private static let also: [String: String] = [
@@ -497,7 +525,7 @@ struct SettingHit: Identifiable {
         "links": "share public", "uploads": "file request drop", "move": "migrate restore new hardware", "cfgfile": "export import json",
         "drives": "raid volumes exclude folders index smart", "library": "movies plex tmdb posters transcode graphics gpu 4k books",
         "safety": "checksum corruption versions history", "passkeys": "face id touch id fingerprint", "connect": "calendar ics home assistant whisper",
-        "addons": "addons add-ons extras rentals taxes remote access",
+        "addons": "addons add-ons extras rentals taxes remote access", "updates": "upgrade version new release reboot restart",
     ]
 
     /// Everything there is to find, in the pages' own order.
@@ -514,16 +542,17 @@ struct SettingHit: Identifiable {
                 // A heading that only names its one setting would be found twice.
                 if !block.title.isEmpty, !block.fields.contains(where: { $0.label == block.title }) {
                     out.append(SettingHit(id: "\(part.id)|\(block.title)", label: block.title, path: path, icon: part.icon,
-                                          words: "\(base) \(block.title)".lowercased(), rank: 2, place: .part(part), block: block.id))
+                                          words: "\(base) \(block.title)".lowercased(), rank: 2, place: .part(part), block: block.id, addon: part.addon))
                 }
                 for field in block.fields {
                     if case .words = field.kind { continue }
                     out.append(SettingHit(id: "\(part.id)|\(field.id)", label: field.label, path: path, icon: part.icon,
-                                          words: "\(base) \(field.label) \(field.note) \(field.kind.choices)".lowercased(), rank: 2, place: .part(part), field: field.id))
+                                          words: "\(base) \(field.label) \(field.note) \(field.kind.choices)".lowercased(), rank: 2, place: .part(part), field: field.id,
+                                          addon: field.addon ?? part.addon))
                 }
             }
             for (page, about) in part.pages { add(page, about, path: path) }
-            for web in part.web { add(web, path: path, rank: 2) }
+            for web in part.web { add(web, path: path, rank: 2, addon: part.addon) }
         }
 
         func add(_ page: Page, _ about: String, path: String) {
@@ -531,10 +560,10 @@ struct SettingHit: Identifiable {
                                   words: "\(path) \(page.title) \(about)".lowercased(), rank: 2, place: .page(page)))
         }
 
-        func add(_ web: WebOnly, path: String, rank: Double) {
+        func add(_ web: WebOnly, path: String, rank: Double, addon: String? = nil) {
             let key = web.page.split(separator: "/").last.map(String.init) ?? ""
             out.append(SettingHit(id: "web|\(web.id)", label: web.title, path: path, icon: web.icon,
-                                  words: "\(path) \(web.title) \(web.detail) \(also[key] ?? "")".lowercased(), rank: rank, place: .web(web)))
+                                  words: "\(path) \(web.title) \(web.detail) \(also[key] ?? "")".lowercased(), rank: rank, place: .web(web), addon: addon))
         }
 
         // A page that is drawn by itself, and not from a list of settings.
@@ -627,7 +656,10 @@ struct NASSettingsView: View {
     @ViewBuilder private var pages: some View {
         Section {
             ForEach(SettingGroup.all) { group in
-                PageLink { SettingPageView(name: group.id) } label: { SettingGroupLabel(title: group.title, icon: group.icon, note: group.note) }
+                PageLink { SettingPageView(name: group.id) } label: {
+                    SettingGroupLabel(title: group.title, icon: group.icon, note: group.note,
+                                      chip: group.id == "updates" && session.config?.updateAvailable == true ? session.config?.updateLatest : nil)
+                }
             }
         } footer: {
             Text("The web app's Menu, Pages and Appearance arrange the web app itself. This app's own are in Settings, under Look and layout.")
@@ -644,7 +676,7 @@ struct NASSettingsView: View {
 
     /// What the box found: each setting with the page and part it's in.
     @ViewBuilder private var found: some View {
-        let hits = SettingHit.find(query)
+        let hits = SettingHit.find(query, in: SettingHit.all.filter { session.has(addon: $0.addon) })
         if hits.isEmpty {
             Section {
                 SettingsEmpty(icon: "magnifyingglass", title: "No setting matches that",
@@ -719,12 +751,17 @@ private struct SettingGroupLabel: View {
     var title: String
     var icon: String
     var note: String
+    /// There's news on it: the version that's out.
+    var chip: String?
 
     var body: some View {
         HStack(spacing: 12) {
             IconTile(icon: icon, size: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(Theme.ink)
+                HStack(spacing: 8) {
+                    Text(title).foregroundStyle(Theme.ink)
+                    if let chip { Chip(text: chip) }
+                }
                 Text(note).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -816,6 +853,8 @@ struct SettingsForm: View {
     @State private var weekly: String?
     @State private var mailing = false
     @State private var mailed = false
+    /// OneNAS's version, and what's being done about it: the Updates page's.
+    @State private var updating = Updating()
     /// The setting that was found by name, or the first one under the heading that was.
     private var target: String?
     /// Only a setting itself is lit up; a heading is seen.
@@ -830,7 +869,7 @@ struct SettingsForm: View {
     /// the card of a heading that was found.
     init(part: SettingPart, opening: String? = nil, at block: String? = nil) {
         self.part = part
-        target = opening ?? part.blocks.first { $0.id == block }?.fields.first { !$0.more }?.id
+        target = opening ?? part.blocks.first { $0.id == block }?.start
         lights = opening != nil
         _more = State(initialValue: Set(part.blocks.filter { block in block.fields.contains { $0.more && $0.id == opening } }.map(\.id)))
     }
@@ -844,36 +883,14 @@ struct SettingsForm: View {
         }
     }
 
+    /// The page has cards about OneNAS's version.
+    private var watches: Bool { part.blocks.contains { $0.extra == .version } }
+
     private var form: some View {
-        LoadedView(state: loaded, retry: load, showsWayOut: false) { settings in
+        LoadedView(state: loaded, retry: again, showsWayOut: false) { settings in
             CardForm {
                 if !part.note.isEmpty { SettingsIntro(text: part.note) }
-                ForEach(part.blocks) { block in
-                    let fields = block.fields.filter { !$0.more && shown($0, settings) }
-                    let folded = block.fields.filter { $0.more && shown($0, settings) }
-                    if !fields.isEmpty || !folded.isEmpty || block.extra != nil {
-                        titled(block.title, note: block.note) {
-                            ForEach(fields) { lightable($0, settings) }
-                            if let extra = block.extra { self.extra(extra) }
-                            if !folded.isEmpty {
-                                // Folded at the end of its card, as the web app folds them.
-                                DisclosureGroup(isExpanded: Binding(get: { more.contains(block.id) }, set: { open in
-                                    if open { more.insert(block.id) } else { more.remove(block.id) }
-                                })) {
-                                    ForEach(folded) { lightable($0, settings) }
-                                } label: {
-                                    Text("More options").foregroundStyle(Theme.ink)
-                                }
-                            }
-                        }
-                    }
-                }
-                if !part.pages.isEmpty || !part.web.isEmpty {
-                    Section {
-                        ForEach(part.pages, id: \.0) { SettingsPageRow(page: $0.0, detail: $0.1) }
-                        ForEach(part.web) { WebPageRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page, heading: $0.heading) }
-                    }
-                }
+                if lacks { without } else { cards(settings) }
             }
             .scrollDismissesKeyboard(.interactively)
         }
@@ -889,13 +906,62 @@ struct SettingsForm: View {
                         .disabled(saving)
                 }
             }
-            ToolbarItem(placement: .confirmationAction) {
-                if saving { ProgressView() } else {
-                    Button(saved && edits.isEmpty ? "Saved" : "Save") { save() }.disabled(edits.isEmpty)
+            if !lacks {
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else {
+                        Button(saved && edits.isEmpty ? "Saved" : "Save") { save() }.disabled(edits.isEmpty)
+                    }
                 }
             }
         }
         .problem($problem)
+        .task(id: updating.round) { if watches { await updating.follow(session) } }
+    }
+
+    /// The part's cards, and what else it leads to.
+    @ViewBuilder private func cards(_ settings: NasSettings) -> some View {
+        ForEach(part.blocks) { block in
+            let fields = block.fields.filter { !$0.more && shown($0, settings) }
+            let folded = block.fields.filter { $0.more && shown($0, settings) }
+            if !fields.isEmpty || !folded.isEmpty || block.extra.map(shows) == true {
+                titled(block.title, note: block.note) {
+                    ForEach(fields) { lightable($0, settings) }
+                    if let extra = block.extra { self.extra(extra) }
+                    if !folded.isEmpty {
+                        // Folded at the end of its card, as the web app folds them.
+                        DisclosureGroup(isExpanded: Binding(get: { more.contains(block.id) }, set: { open in
+                            if open { more.insert(block.id) } else { more.remove(block.id) }
+                        })) {
+                            ForEach(folded) { lightable($0, settings) }
+                        } label: {
+                            Text("More options").foregroundStyle(Theme.ink)
+                        }
+                    }
+                }
+            }
+        }
+        if !part.pages.isEmpty || !part.web.isEmpty {
+            Section {
+                ForEach(part.pages, id: \.0) { SettingsPageRow(page: $0.0, detail: $0.1) }
+                ForEach(part.web) { WebPageRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page, heading: $0.heading) }
+            }
+        }
+    }
+
+    private func shows(_ extra: SettingBlock.Extra) -> Bool { extra != .newVersion || updating.hasNews }
+
+    /// The part comes with an add-on that this NAS hasn't got.
+    private var lacks: Bool { !session.has(addon: part.addon) }
+
+    /// What stands there then: the web app's words for it, and the way to Add-ons.
+    @ViewBuilder private var without: some View {
+        Section {
+            SettingsEmpty(icon: "puzzlepiece.extension", title: "This needs the AI add-on",
+                          text: "OneNAS reads common bills, receipts and statements by rules. For summaries, messy scans, better filing and Ask, add the AI add-on: it runs on this NAS or on another computer.")
+        }
+        Section {
+            PageLink { AddonsView() } label: { SettingsLabel(title: "Add-ons", icon: "puzzlepiece.extension", detail: "Add it there. Its settings are here once it's on.") }
+        }
     }
 
     /// A card with its title over it and its note under it, where it has them. An empty header or
@@ -912,6 +978,7 @@ struct SettingsForm: View {
     private func value(_ key: String, _ s: NasSettings) -> J { edits[key] ?? s.values[key] ?? .null }
 
     private func shown(_ f: SettingField, _ s: NasSettings) -> Bool {
+        guard session.has(addon: f.addon) else { return false }
         guard let (key, values) = f.when else { return true }
         return values.contains(value(key, s).text)
     }
@@ -949,6 +1016,7 @@ struct SettingsForm: View {
     /// A setting that only shows once another says so isn't on the page yet: then it's that other
     /// one to go to, since that's where it starts.
     private func standIn(for id: String, _ s: NasSettings) -> String? {
+        if part.blocks.contains(where: { $0.extra?.anchor == id }) { return id }
         let all = part.blocks.flatMap(\.fields)
         var field = all.first { $0.id == id }
         while let hidden = field, !shown(hidden, s) { field = all.first { $0.key == hidden.when?.0 && $0.key != hidden.key } }
@@ -1115,13 +1183,18 @@ struct SettingsForm: View {
             if let weekly { well(weekly, font: .caption.monospaced()) }
             sender("Send one now", working: mailing) { sendWeekly() }
             if mailed { outcome("Sent. Check your inbox (and spam).", ok: true) }
+        case .version: UpdatePieces.Version(updating: updating, problem: $problem)
+        case .newVersion: UpdatePieces.New(updating: updating, problem: $problem)
+        case .tools: UpdatePieces.Tools(updating: updating, anchor: what.anchor, problem: $problem)
+        case .restart: UpdatePieces.Restart(updating: updating, anchor: what.anchor, problem: $problem)
+        case .source: UpdatePieces.Source(updating: updating)
         case .calendar:
-            link(around?.calendarUrl, send: "Send or copy the link")
+            link(around?.calendarUrl, send: "Send or copy the link").id(what.anchor)
             if let subscribe = Self.subscription(around?.calendarUrl) {
                 Link(destination: subscribe) { SettingsLabel(title: "Add to this iPhone's calendar", icon: "calendar.badge.plus") }
             }
         case .homeAssistant:
-            link(around?.haUrl, send: "Send or copy the link")
+            link(around?.haUrl, send: "Send or copy the link").id(what.anchor)
             if let yaml = around?.haYaml, !yaml.isEmpty {
                 ShareLink(item: yaml) { SettingsLabel(title: "Send or copy the YAML", icon: "doc.on.doc") }
             }
@@ -1258,10 +1331,16 @@ struct SettingsForm: View {
         await lookAround()
     }
 
+    /// After the page couldn't be had: everything on it once more.
+    private func again() async {
+        await load()
+        if watches { updating.wake() }
+    }
+
     /// The links and counts beside the settings, for the parts that show any. A NAS that doesn't
     /// answer this leaves them out; the settings are still there to change.
     private func lookAround() async {
-        guard part.blocks.contains(where: { $0.extra != nil }), let client = session.client else { return }
+        guard !watches, part.blocks.contains(where: { $0.extra != nil }), let client = session.client else { return }
         if let got = try? await client.connections() { around = got }
     }
 }

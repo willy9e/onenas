@@ -141,9 +141,6 @@ extension OneNASClient {
     /// One check of the whole. The document reader may have to be woken first, the AI to load its
     /// model, and the off-site copy to be looked for three times over: minutes, all told.
     func runCheck(_ key: String) async throws -> CheckRow { try await ask("/api/selfcheck/\(key)", within: 400) }
-    /// Has the NAS ask GitHub for new versions, which it gives up on after a minute.
-    func checkForUpdates() async throws { try await act("/api/updates/check", within: 90) }
-    func updates() async throws -> Updates { try await get("/api/updates") }
 
     // Activity
     /// The log of who did what, newest first. `kind` is one of the NAS's kinds, or several with
@@ -535,17 +532,6 @@ struct CheckRow: Codable, Sendable, Identifiable, Hashable {
 struct SelfCheck: Codable, Sendable {
     var version: String
     var checks: [CheckRow]
-}
-
-struct Updates: Codable, Sendable {
-    var current: String
-    var latest: String
-    var available: Bool
-    var notes: String
-    var error: String
-    var updaterOnline: Bool
-    /// When OneNAS last looked for a newer version.
-    var checked: String?
 }
 
 struct Activity: Codable, Sendable {

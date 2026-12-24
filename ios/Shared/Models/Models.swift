@@ -44,6 +44,9 @@ struct ServerConfig: Codable, Sendable {
     var ui: [String: PrefValue]?
     /// The ones the owner chose for this account, which it can't change.
     var uiLocked: [String: PrefValue]?
+    /// A newer OneNAS is out, and which: "v0.24.0".
+    var updateAvailable: Bool?
+    var updateLatest: String?
     /// The NAS can search its own pictures by what's in them.
     var pictures: Bool?
     /// How the owner has photos and videos shown: "separate" (a tab each) or "together" (one tab with both).

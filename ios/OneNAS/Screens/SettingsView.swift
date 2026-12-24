@@ -110,7 +110,12 @@ struct SettingsView: View {
 
             Section("About") {
                 SettingsValue(title: "App", icon: "iphone", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-                SettingsValue(title: "OneNAS on the NAS", icon: "externaldrive", value: session.config?.version ?? "")
+                // The owner can see what's new and install it from there
+                if owner {
+                    NavigationLink(value: Route.setting("updates")) { version }
+                } else {
+                    version
+                }
             }
         }
         .navigationTitle("Settings")
@@ -119,6 +124,14 @@ struct SettingsView: View {
         .sheet(isPresented: $choosing) {
             FolderPicker(title: "Where photos go") { backup.folder = $0 }
         }
+    }
+
+    /// The version on the NAS, and the one there is to install.
+    private var version: some View {
+        let config = session.config
+        let newer = owner && config?.updateAvailable == true ? config?.updateLatest : nil
+        return SettingsValue(title: "OneNAS on the NAS", icon: "externaldrive",
+                             value: newer.map { "\($0) is out" } ?? config?.version ?? "")
     }
 
     /// Who is signed in, as the web app's "Your account" says it: the name, and what the account is.

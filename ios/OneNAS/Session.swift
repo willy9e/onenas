@@ -60,6 +60,14 @@ final class Session {
         return a.hasPrefix("http://") ? String(a.dropFirst(7)) : a
     }
 
+    init() {}
+
+    /// Signed in to a NAS already: for the tests, whose NAS says what it's told to.
+    init(signedInTo client: OneNASClient) {
+        self.client = client
+        phase = .signedIn
+    }
+
     /// At launch: pick up where the app left off.
     func start() async {
         guard phase == .starting else { return }
@@ -414,6 +422,9 @@ final class Session {
         guard phase == .signedIn else { return }
         _ = await look(again: true)
     }
+
+    /// Whether an add-on is on this NAS. Yes as well for what comes with none, and until the NAS has said.
+    func has(addon id: String?) -> Bool { id.flatMap { config?.has(addon: $0) } ?? true }
 
     /// True for plain http to an address on the open internet, where the password could be read on the way.
     var warnsAboutHTTP: Bool { client.map { Self.isExposed($0.base) } ?? false }
