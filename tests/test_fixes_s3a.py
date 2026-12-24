@@ -127,6 +127,24 @@ def test_folder_list_keeps_the_folders_nearest_the_top(cl):
     assert [p for p in cl.get("/api/folders?depth=1").json() if p.startswith("S3a-")] == ["S3a-A", "S3a-Z"]
 
 
+def test_folder_list_isnt_used_up_by_a_folder_with_hundreds_in_it(cl):
+    """A folder for every movie and every artist filled the list by themselves, and Photos/2026 wasn't in it."""
+    for i in range(600):
+        _folder(f"S3a-Movies/M{i:03d}")
+    for i in range(800):
+        _folder(f"S3a-Music/A{i:03d}")
+    for p in ("S3a-Docs/Taxes", "S3a-Photos/2026", "S3a-Photos/Trip", "S3a-Work/Plans/Old"):
+        _folder(p)
+    assert cl.post("/api/accounts", json={"name": "Mom", "password": OTHER, "role": "editor"}).status_code == 200
+    for who in (cl, _signin("Mom")):
+        got = who.get("/api/folders?depth=4").json()
+        assert len(got) == 1000 and got == sorted(got, key=lambda p: p.split("/"))
+        assert {"S3a-Docs/Taxes", "S3a-Photos/2026", "S3a-Photos/Trip", "S3a-Work/Plans"} <= set(got)
+        movies, artists = ([p for p in got if p.startswith(d)] for d in ("S3a-Movies/", "S3a-Music/"))
+        assert abs(len(movies) - len(artists)) <= 1 and len(movies) > 450      # what's left is shared by the two that are too long for it
+        assert movies == [f"S3a-Movies/M{i:03d}" for i in range(len(movies))]  # the first ones of each
+
+
 # ---------------------------------------------------------------- Browse: more files than it lists, and a folder that isn't there
 def test_browse_says_when_it_lists_only_some_and_when_the_folder_is_gone(cl):
     from onenas import db

@@ -327,7 +327,8 @@ def folders(depth: int = Query(3, ge=1, le=4)):
     account's Browse shows. So nothing of another account's home folder but what was shared with this one,
     and no locked folder or what's in it, for the owner either (that takes the password, and nothing can be
     moved into one). The list is filled a level at a time: when there are more folders than it holds, the
-    deepest are the ones left out, not whole folders late in the alphabet."""
+    deepest are the ones left out, not whole folders late in the alphabet. The level it runs out in is shared
+    out evenly, so a folder with one for every movie in it doesn't push out what's in the folders beside it."""
     from .. import storage
     with conn() as c:
         lockd = locked.folders(c)
@@ -338,6 +339,7 @@ def folders(depth: int = Query(3, ge=1, le=4)):
     level = [""]
     for _ in range(depth):
         below: list[str] = []
+        found: list[tuple[int, str]] = []         # each with its place among the folders beside it
         for parent in level:
             try:
                 with os.scandir(os.path.join(config.DATA_ROOT, parent)) as it:
@@ -346,17 +348,22 @@ def folders(depth: int = Query(3, ge=1, le=4)):
                                    and not scanner.system_here(parent, e.name, vols))
             except OSError:
                 continue
+            nth = 0
             for n in names:
                 rel = f"{parent}/{n}" if parent else n
                 if rel in again or locked.is_locked(None, rel, lockd):
                     continue
                 if accounts.in_scope(rel):
-                    out.append(rel)
+                    found.append((nth, rel))
+                    nth += 1
                 elif not any(s.startswith(rel + "/") for s in shared):
                     continue                      # somebody else's: only the way down to a folder shared with this account is walked
                 below.append(rel)
-                if len(out) >= FOLDERS_MAX:
-                    return sorted(out, key=lambda p: p.split("/"))
+        room = FOLDERS_MAX - len(out)
+        if len(found) > room:                     # the first of every folder, then the second of each, and so on until it's full
+            out += [rel for _, rel in sorted(found, key=lambda f: f[0])[:room]]
+            break
+        out += [rel for _, rel in found]
         level = below
     return sorted(out, key=lambda p: p.split("/"))          # a folder, then what's in it: the order a walk gives
 
