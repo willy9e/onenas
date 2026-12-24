@@ -8,13 +8,14 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
 
-from conftest import ROOT, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 from test_backups import _env, _run
 from test_fixes_t3 import nas  # noqa: F401  (nas is a fixture: a small OneNAS database, and backup/backup.sh working on it)
 
@@ -431,3 +432,43 @@ def test_folders_that_arent_here_come_first_after_a_restore(cl):
             shutil.rmtree(f"{NAS}/X1 {n:03}", ignore_errors=True)
     # more of them than that aren't cut off either
     assert "d.folders.filter((f, n) => n < 40 || f.found < 50)" in _page("movein.ts")
+
+
+def test_a_second_restore_asked_for_at_once_lets_the_first_be_finished(cl, tmp_path, monkeypatch):
+    """A backup that's just in place is brought up to this version within seconds. Go back, pressed on another device
+    before that, was told "done" while it ran, or the first one was never brought up to date when the second failed."""
+    from onenas import backups, db, movein
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path))
+    (tmp_path / "backup-alive").write_text(str(int(time.time())))
+    swapped = lambda: (tmp_path / "restore-status.json").write_text(json.dumps({"state": "swapped", "message": "Restored", "items": 2}))
+    state = lambda: json.loads((tmp_path / "restore-status.json").read_text())["state"]
+    back = lambda: cl.post("/api/move/restore", json={"file": "undo", "password": TEST_PASSWORD})
+    brought_up, began, go = [], threading.Event(), threading.Event()
+    monkeypatch.setattr(db, "init", lambda: brought_up.append(1))
+    swapped()
+    assert back().json() == {"ok": True} and brought_up == [1]
+    assert state() == "running" and (tmp_path / "restore-request").read_text() == "undo"
+    movein._finish()                                            # what looks every few seconds has nothing to do now
+    assert state() == "running" and brought_up == [1]
+    # a backup that can't be brought up to this version mustn't be in the way of going back
+    monkeypatch.setattr(db, "init", lambda: 1 / 0)
+    swapped()
+    assert back().json() == {"ok": True} and state() == "running"
+
+    # asked for while the first is just being finished: that takes a while here, and only then says "done"
+    def slowly():
+        if not began.is_set():
+            began.set()
+            assert go.wait(20)
+    monkeypatch.setattr(db, "init", slowly)
+    swapped()
+    answers: list[int] = []
+    finishing, asking = threading.Thread(target=movein._finish), threading.Thread(target=lambda: answers.append(back().status_code))
+    finishing.start()
+    assert began.wait(20)
+    asking.start()
+    asking.join(1)                                              # time enough to be answered, if it didn't wait for the first
+    go.set()
+    finishing.join(20)
+    asking.join(20)
+    assert answers == [200] and state() == "running"

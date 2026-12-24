@@ -70,17 +70,22 @@ def _say(st: dict[str, Any]) -> None:
     os.replace(tmp, _p("restore-status.json"))
 
 
+# A restore is finished, and the next one asked for, one after the other: "done" would be written over the "running" of the next
+_turn = threading.RLock()
+
+
 def _finish() -> None:
     """The database has just changed under us: bring its tables up to this version, load its settings."""
-    st = status()
-    if not st or st.get("state") != "swapped":
-        return
-    db.init()
-    with db.connect() as c:
-        config.invalidate()
-        config.refresh(c, max_age=0)
-    st["state"] = "done"
-    _say(st)
+    with _turn:
+        st = status()
+        if not st or st.get("state") != "swapped":
+            return
+        db.init()
+        with db.connect() as c:
+            config.invalidate()
+            config.refresh(c, max_age=0)
+        st["state"] = "done"
+        _say(st)
     log.info("restored: %s", st.get("message"))
 
 
@@ -252,11 +257,16 @@ def restore(request: Request, body: dict = Body(...)):
             raise HTTPException(409, "Pick the backup file first")
     elif what != "undo" and what not in {b["file"] for b in bk["files"]}:
         raise HTTPException(404, "That backup isn't there any more")
-    if (status() or {}).get("state") == "running":
-        raise HTTPException(409, "A restore is already running")
-    _say({"state": "running", "message": "Waiting for the backup service", "items": 0, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-    with open(_p("restore-request"), "w") as f:
-        f.write(what)
+    with _turn:
+        if (status() or {}).get("state") == "running":
+            raise HTTPException(409, "A restore is already running")
+        try:
+            _finish()               # the one before, if it's only just in place: when this one fails, that's what OneNAS goes on with
+        except Exception as e:      # but never in the way of going back from a backup that can't be used here
+            log.warning("finishing the restore before this one: %s", e)
+        _say({"state": "running", "message": "Waiting for the backup service", "items": 0, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        with open(_p("restore-request"), "w") as f:
+            f.write(what)
     activity.log("security", "Undid a restore" if what == "undo" else "Started restoring a backup", request)
     return {"ok": True}
 
