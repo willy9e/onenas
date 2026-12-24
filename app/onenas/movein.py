@@ -135,6 +135,13 @@ def _folders(conn) -> list[dict[str, Any]]:
     return out
 
 
+def _found(fs: list[dict[str, Any]], empty: int = 0) -> int:
+    """How much of all the files is here, in whole percent. The page shows this figure and ready() goes
+    by the same one: at 94.6 the page said 95 and "They're here", and was turned down every time."""
+    total = sum(f["files"] for f in fs)
+    return round(sum(f["files"] * f["found"] for f in fs) / total) if total else empty
+
+
 @router.get("/api/move")
 def info():
     _owner()
@@ -142,7 +149,6 @@ def info():
     with db.connect() as c:
         w = waiting(c)
         fs = _folders(c) if w else []
-    total = sum(f["files"] for f in fs)
     here = []
     if w:
         try:
@@ -150,7 +156,7 @@ def info():
         except OSError:
             pass
     return {"online": bk["online"], "backups": bk["files"], "status": status(), "waiting": w, "folders": fs,
-            "found": round(sum(f["files"] * f["found"] for f in fs) / total) if total else 0, "here": here,
+            "found": _found(fs), "here": here,
             "uploaded": os.path.isfile(_p("restore/upload.dump")), "data_root": config.DATA_ROOT}
 
 
@@ -253,11 +259,9 @@ def ready(request: Request, body: dict = Body(default={})):
     _owner()
     with db.connect() as c:
         if waiting(c):
-            fs = _folders(c)
-            total = sum(f["files"] for f in fs)
-            found = sum(f["files"] * f["found"] for f in fs) / total if total else 100
+            found = _found(_folders(c), empty=100)      # no files in the index: none to forget
             if found < 95 and not body.get("anyway"):
-                raise HTTPException(409, f"Only about {found:.0f}% of the files are here so far. Files that aren't here are forgotten, with their tags, once you go on.")
+                raise HTTPException(409, f"Only about {found}% of the files are here so far. Files that aren't here are forgotten, with their tags, once you go on.")
             db.set_state(c, "move_waiting", None)
             if (changes.held(c) or {}).get("by") == "move":
                 changes.release(c)

@@ -1,5 +1,6 @@
 """Fixes to moving to a new NAS, accounts and the backup script: two accounts never get one private folder,
-two backup files sent at once don't mix, and a restore that was cut short says so."""
+two backup files sent at once don't mix, a restore that was cut short says so, and "They're here" works at
+the 95% the page shows."""
 import asyncio
 import calendar
 import json
@@ -147,6 +148,32 @@ def test_a_sender_that_went_away_doesnt_hold_the_place(cl, monkeypatch, tmp_path
     asyncio.run(one_goes_quiet())
     assert kept.read_bytes() == b"PGDMP bbbb" and parts() == []
     assert cl.put("/api/move/upload", content=b"PGDMP cccc").json() == {"ok": True, "bytes": 10}
+
+
+def test_at_a_shown_95_percent_the_files_are_here(cl, monkeypatch):
+    from onenas import db, movein
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+    # 94.7% of the files are found: the page is told 95, shows "They're here: start scanning", and that has to work
+    monkeypatch.setattr(movein, "_folders", lambda conn: [{"folder": "A", "files": 947, "found": 100}, {"folder": "B", "files": 53, "found": 0}])
+    assert cl.get("/api/move").json()["found"] == 95
+    assert cl.post("/api/move/ready", json={"anyway": False}).json() == {"ok": True}
+    with db.connect() as c:
+        assert not movein.waiting(c) and db.get_state(c, "scan_requested") == "1"
+        db.set_state(c, "move_waiting", "1")
+    # a little less shows as 94, and is turned down with that same figure until it's told "anyway"
+    monkeypatch.setattr(movein, "_folders", lambda conn: [{"folder": "A", "files": 943, "found": 100}, {"folder": "B", "files": 57, "found": 0}])
+    assert cl.get("/api/move").json()["found"] == 94
+    r = cl.post("/api/move/ready", json={})
+    assert r.status_code == 409 and r.json()["detail"].startswith("Only about 94% of the files are here so far.")
+    with db.connect() as c:
+        assert movein.waiting(c)
+    assert cl.post("/api/move/ready", json={"anyway": True}).json() == {"ok": True}
+    # an index with no files in it has nothing to forget
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+    monkeypatch.setattr(movein, "_folders", lambda conn: [])
+    assert cl.get("/api/move").json()["found"] == 0 and cl.post("/api/move/ready", json={}).json() == {"ok": True}
 
 
 # ---------------------------------------------------------------- the backup service (backup/backup.sh)
