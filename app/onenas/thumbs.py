@@ -151,20 +151,30 @@ def _raw(src, out, size=SIZE):
     _save(raw.preview(src), out, size)
 
 
+# PDFium can't be used from two threads at once: two pages asked for together took the whole server
+# down. Every call into it, here and in pdf_tools, from opening the file to closing it, holds this.
+pdfium_lock = threading.Lock()
+
+
 def _pdf(src, out, size=SIZE):
     """The first page: pdfium (Chrome's PDF engine) first, then poppler, then Ghostscript."""
     errors = []
     try:
         import pypdfium2 as pdfium
-        doc = pdfium.PdfDocument(src)
-        try:
-            if doc.get_formtype():
-                doc.init_forms()               # so a filled-in form shows its answers
-            page = doc[0]
-            w, h = page.get_size()
-            im = page.render(scale=max(0.1, min(4.0, size / max(w, h, 1)))).to_pil()
-        finally:
-            doc.close()
+        with pdfium_lock:
+            doc = pdfium.PdfDocument(src)
+            try:
+                if doc.get_formtype():
+                    doc.init_forms()               # so a filled-in form shows its answers
+                page = doc[0]
+                w, h = page.get_size()
+                bitmap = page.render(scale=max(0.1, min(4.0, size / max(w, h, 1))))
+                try:
+                    im = bitmap.to_pil().copy()    # its own pixels, so nothing of PDFium's is touched after the lock
+                finally:
+                    bitmap.close()
+            finally:
+                doc.close()
         _save(im, out, size)
         return
     except Exception as e:
