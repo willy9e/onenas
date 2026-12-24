@@ -5,6 +5,14 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **One file could stop the AI for good, and it said "Not answering".** On some pictures a model starts
+  repeating itself and never stops. OneNAS cut it off after ten minutes, took the AI for gone, and began
+  again with the same file. An answer now has a longest length, what was read before the repeating is kept,
+  and a file that still takes too long is set aside (with the files that couldn't be read) so the rest go on.
+- "Check now" on the AI page said "It's answering" when only the computer was there. It now asks the AI a
+  question.
+
 ## 0.23.12 - 2026-12-24
 
 ### Faster

@@ -4,6 +4,7 @@ whether one is sensitive. The core calls these by the "ai" hook and saves the an
 import base64
 import json
 import logging
+import re
 
 import requests
 
@@ -12,6 +13,15 @@ from onenas import config, reading
 log = logging.getLogger("onenas.ai")
 
 OllamaDown = reading.AIDown
+
+# The most it may say, in tokens. Now and then a model starts repeating itself and never stops: one picture
+# kept a Mac busy ten minutes at a time, over and over, with every file behind it waiting.
+MOST = 1200                    # a file's details are about 250
+MOST_PAGE = 2500               # a full page of small print is about 1,500
+
+
+class Stuck(Exception):
+    """This one file is too much for it; the AI itself is fine."""
 
 
 def _keep() -> str:
@@ -25,6 +35,10 @@ def _post(path, payload, timeout=600):
         raise OllamaDown("no AI address set")      # AI not set up: search falls back to keywords
     try:
         r = requests.post(f"{config.OLLAMA_URL}{path}", json=payload, timeout=(10, timeout))      # ten seconds to connect: a sleeping computer is found out at once
+    except requests.ReadTimeout as e:
+        if path == "/api/chat" and answers():
+            raise Stuck(f"the AI didn't finish in {timeout // 60} minutes") from e
+        raise OllamaDown(str(e)) from e
     except (requests.ConnectionError, requests.Timeout, requests.exceptions.InvalidURL,
             requests.exceptions.MissingSchema, requests.exceptions.InvalidSchema) as e:
         raise OllamaDown(str(e)) from e
@@ -38,6 +52,17 @@ def alive() -> bool:
         return False
     try:
         return requests.get(f"{config.OLLAMA_URL}/api/version", timeout=(3, 5)).ok
+    except requests.RequestException:
+        return False
+
+
+def answers(timeout: int = 60) -> bool:
+    """Does it answer a question, not only the door? One word, from the model that's used."""
+    try:
+        r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(5, timeout), json={
+            "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": _keep(), "messages": [{"role": "user", "content": "Reply with the word ready."}],
+            "options": {"num_ctx": 8192, "num_predict": 4, **_threads()}})
+        return r.ok
     except requests.RequestException:
         return False
 
@@ -138,7 +163,7 @@ def classify(item, folders, model: str | None = None):
             "format": "json",
             "stream": False,
             **_chat_opts(),
-            "options": {"temperature": 0.1, "num_ctx": 8192, **_threads()},
+            "options": {"temperature": 0.1, "num_ctx": 8192, "num_predict": MOST, **_threads()},
         },
     )
     return parse_result(data["message"]["content"])
@@ -186,15 +211,23 @@ Keep numbers, dates, names and amounts exact. Use line breaks like the original.
 Output only the text, nothing else. If there is no readable text, output nothing."""
 
 
+def unrepeated(t: str) -> str:
+    """What it said before it began repeating itself (all of it, when it was only long)."""
+    m = re.search(r"(.{1,300}?)\1{7,}", t, re.S)
+    return t[:m.end(1)].strip() if m else t
+
+
 def vision_read(path, ext):
     texts = []
     for img in reading.page_images(path, ext):
         data = _post("/api/chat", {
             "model": config.vision_model(),
             "messages": [{"role": "user", "content": VISION_PROMPT, "images": [base64.b64encode(img).decode()]}],
-            "stream": False, **_chat_opts(), "options": {"temperature": 0, "num_ctx": 8192, **_threads()},
+            "stream": False, **_chat_opts(), "options": {"temperature": 0, "num_ctx": 8192, "num_predict": MOST_PAGE, **_threads()},
         }, timeout=600)
         t = (data.get("message") or {}).get("content", "").strip()
+        if data.get("done_reason") == "length":
+            t = unrepeated(t)
         if t:
             texts.append(t)
     return "\n\n".join(texts).replace("\x00", "")[: config.MAX_TEXT_CHARS] or None
@@ -213,7 +246,7 @@ Answer false when unsure."""
 
 
 def _look(prompt, jpeg, **more):
-    more["options"] = {**more.get("options", {}), **_threads()}
+    more["options"] = {"num_predict": 400, **more.get("options", {}), **_threads()}
     r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(10, 300), json={
         "model": config.vision_model(), "stream": False, "think": False, "keep_alive": _keep(), **more,
         "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]})

@@ -108,3 +108,62 @@ def test_threads_are_timed_once_and_kept_only_if_clearly_quicker(monkeypatch):
     monkeypatch.setattr(local, "_cores", lambda: 4)
     assert again()["seconds"] == {} and tried == []                            # nothing to choose between
     local._threads.update(at=0.0, n=None)
+
+
+def test_a_model_that_never_stops_costs_one_file_not_the_queue(monkeypatch):
+    import requests
+    reset_db()
+    cl = client(addons=("ai",))
+    from addon_ai import ollama
+    from onenas import config, db, meaning, reading
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    monkeypatch.setattr(ollama, "can_embed", lambda: False)
+    monkeypatch.setattr(config, "OLLAMA_URL", "http://192.0.2.7:11434")
+    monkeypatch.setattr(reading, "page_images", lambda path, ext, pages=3: [b"x"])
+    asked, well = [], [True]
+
+    class R:
+        ok = True
+
+        def __init__(self, d): self.d = d
+        def raise_for_status(self): pass
+        def json(self): return self.d
+
+    def post(url, json=None, timeout=None, **k):
+        text = json["messages"][-1]["content"]
+        asked.append((text[:12], json["options"]["num_predict"]))
+        if text.startswith("Reply with"):
+            if not well[0]:
+                raise requests.ReadTimeout("slow")
+            return R({"message": {"content": "ready"}})
+        if "stuck.pdf" in text:
+            raise requests.ReadTimeout("slow")
+        if text.startswith("Transcribe"):
+            return R({"done_reason": "length", "message": {"content": "ACME HARDWARE\nTotal due 41.20\n" + "0 0 0 1\n" * 900}})
+        return R({"message": {"content": '{"summary": "x"}'}})
+    monkeypatch.setattr(ollama.requests, "post", post)
+    long = "Statement for March 2026 from the power company, total amount due soon."
+    with db.connect() as c:
+        _add(c, "Docs/stuck.pdf", long)
+        _add(c, "Docs/fine.pdf", long)
+        _add(c, "Docs/loop.jpg", "")
+        assert reading.process_batch(c, [], 5) == 3                              # no AIDown: the rest are read
+        got = {r["name"]: r for r in c.execute("SELECT name, status, error, read_by, text_content FROM items")}
+        assert got["stuck.pdf"]["status"] == "error" and "didn't finish" in got["stuck.pdf"]["error"]
+        assert got["fine.pdf"]["read_by"] == got["loop.jpg"]["read_by"] == "ai"
+        assert got["loop.jpg"]["text_content"].startswith("ACME HARDWARE\nTotal due 41.20") and len(got["loop.jpg"]["text_content"]) < 60
+        assert all(n and n <= ollama.MOST_PAGE for _, n in asked)                # nothing is asked without a longest length
+        # when it doesn't answer a simple question either, it's the AI: the file isn't blamed
+        well[0] = False
+        c.execute("UPDATE items SET status = 'extracted', error = NULL WHERE name = 'stuck.pdf'")
+        with pytest.raises(reading.AIDown):
+            reading.process_batch(c, [], 5)
+        assert c.execute("SELECT status FROM items WHERE name = 'stuck.pdf'").fetchone()["status"] == "extracted"
+        db.set_state(c, "ai_ok", "0")
+    monkeypatch.setattr(ollama, "alive", lambda: True)
+    r = cl.post("/api/ai/check").json()
+    assert r["ok"] is False and "didn't answer a question" in r["message"]
+    well[0] = True
+    r = cl.post("/api/ai/check").json()
+    assert r["ok"] is True, (r, asked[-2:])
+    assert ollama.unrepeated("a long page. " + "Line one, line two, no loop here.") .endswith("no loop here.")

@@ -195,7 +195,7 @@ def ask(body: dict = Body(...)):
             system += "\nKeep the answer short: a few sentences or a short list."
         history = [{"role": m["role"], "content": str(m["content"])[:2000]} for m in msgs[:-1]]
         payload = {"model": config.OLLAMA_MODEL, "stream": True, **ollama._chat_opts(),
-                   "options": {"temperature": 0.2, "num_ctx": 16384, **ollama._threads()},
+                   "options": {"temperature": 0.2, "num_ctx": 16384, "num_predict": 4000, **ollama._threads()},
                    "messages": [{"role": "system", "content": system}, *history,
                                 {"role": "user", "content": f"Sources:\n{context}\n\nQuestion: {q}"}]}
         try:
