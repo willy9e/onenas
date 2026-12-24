@@ -37,7 +37,7 @@ READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analyti
         r"/api/faces/\d+/thumb$", r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$",
         *(LIB := [r"/api/library$", r"/api/library/(movies|shows|books|audiobooks)/(list|one)$", r"/api/library/cover/\d+$", r"/api/library/(epub|comic)/.*",
                   r"/api/play/\d+$", r"/api/play/\d+/subs/\w+$", r"/api/play/s/.*", r"/api/pictures/search$", r"/api/phone$"]),
-        r"/api/pictures$", r"/api/upload-links$", r"/api/items/\d+/reminders$", r"/api/pdf/\d+(/page/\d+|/form)?$"]
+        r"/api/pictures$", r"/api/upload-links$", r"/api/items/\d+/reminders$", r"/api/pdf/\d+(/page/\d+|/form)?$", r"/api/locked-pdfs$"]
 # Changes every account may make: their own place in a movie or book, and keys for their own phone
 MINE = [r"/api/library/progress/\d+$", r"/api/library/seen$", r"/api/play/\d+/start$", r"/api/play/s/[\w-]+$", r"/api/phone(/\d+)?$"]
 ALWAYS = [*MINE, r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
@@ -49,7 +49,7 @@ EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestio
         r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/similar/keep$",
         r"/api/ask/(plan|apply)$", r"/api/items/\d+/sensitive$", r"/api/immich/asset/[\w-]+/sensitive$", r"/api/ask/actions/\d+/undo$", r"/api/items/\d+/versions/\d+/restore$",
         r"/api/people/\d+(/merge)?$", r"/api/faces/\d+$", r"/api/duplicates/folders/resolve$",
-        r"/api/upload-links(/\d+/end)?$", r"/api/items/\d+/reminders$", r"/api/reminders/\d+$", r"/api/pdf/(save|split|fill)$"]
+        r"/api/upload-links(/\d+/end)?$", r"/api/items/\d+/reminders$", r"/api/reminders/\d+$", r"/api/pdf/(save|split|fill)$", r"/api/items/\d+/pdf-password$", r"/api/locked-pdfs/skip$"]
 # All a folder-limited account can do
 LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys|prefs|suggest)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$",
            r"/api/(people|albums|shared)$", r"/api/people/\d+$", r"/api/items/\d+/faces$", r"/api/faces/\d+/thumb$",

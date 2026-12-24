@@ -167,3 +167,65 @@ def test_a_model_that_never_stops_costs_one_file_not_the_queue(monkeypatch):
     r = cl.post("/api/ai/check").json()
     assert r["ok"] is True, (r, asked[-2:])
     assert ollama.unrepeated("a long page. " + "Line one, line two, no loop here.") .endswith("no loop here.")
+
+
+@pytest.mark.parametrize("many", [1, 3])
+def test_no_second_question_when_there_is_nothing_to_ask_about(monkeypatch, tmp_path, many):
+    import shutil
+
+    from PIL import Image
+    if not shutil.which("pdftoppm"):
+        pytest.skip("needs pdftoppm")
+    pikepdf = pytest.importorskip("pikepdf")
+    reset_db()
+    client(addons=("ai",))
+    from addon_ai import ollama
+    from onenas import config, db, meaning, reading
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    monkeypatch.setattr(ollama, "can_embed", lambda: False)
+    monkeypatch.setattr(ollama, "before_reading", lambda conn: None)
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(config, "AI_PARALLEL", many)
+    (tmp_path / "Docs").mkdir()
+    for n in ("tree.jpg", "note.jpg", "asked.jpg"):
+        Image.new("RGB", (60, 40), "green").save(tmp_path / "Docs" / n)
+    pdf = pikepdf.new()
+    pdf.add_blank_page()
+    pdf.save(tmp_path / "Docs" / "2025 Tax Organizer.pdf", encryption=pikepdf.Encryption(user="x", owner="y"))
+    (tmp_path / "Docs" / "broken.pdf").write_bytes(b"%PDF-1.4 nothing here")
+    seen, classified = [], []
+
+    def post(path, payload, timeout=600):
+        seen.append(1)
+        return {"message": {"content": words.pop(0)}}
+    monkeypatch.setattr(ollama, "_post", post)
+    monkeypatch.setattr(ollama, "classify", lambda item, folders, model=None: classified.append(item["name"]) or {**ollama.parse_result("{}"), "summary": "x"})
+    with db.connect() as c:
+        def one(name, said):
+            words[:] = [said]
+            _add(c, f"Docs/{name}", "")
+            if name == "asked.jpg":
+                c.execute("UPDATE items SET vision_requested = true WHERE name = %s", (name,))
+            if many > 1:                                    # a second file, so they're asked together
+                _add(c, f"Docs/with {name}.txt", "Minutes of the garden club, read by the AI as always, every month.")
+            reading.process_batch(c, [], 5)
+            return c.execute("SELECT status, read_by, summary, error, ocr_source FROM items WHERE name = %s", (name,)).fetchone()
+        words: list = []
+        r = one("tree.jpg", "")
+        assert (r["status"], r["read_by"], r["ocr_source"]) == ("done", "rules", "vision") and "tree.jpg" not in classified
+        r = one("note.jpg", "Call the plumber about the kitchen tap on Monday morning")
+        assert r["read_by"] == "ai" and "note.jpg" in classified
+        r = one("asked.jpg", "")
+        assert r["read_by"] == "ai" and "asked.jpg" in classified
+        n = len(seen)
+        r = one("2025 Tax Organizer.pdf", "")
+        assert r["status"] == "done" and r["error"] is None and "password" in r["summary"] and len(seen) == n and "2025 Tax Organizer.pdf" not in classified
+        assert c.execute("SELECT pdf_lock FROM items WHERE name = '2025 Tax Organizer.pdf'").fetchone()["pdf_lock"] == "ask"
+        r = one("broken.pdf", "")
+        assert r["status"] == "error" and "pages can't be shown" in r["error"]
+        w, args = reading.waiting_sql()
+        assert c.execute(f"SELECT count(*) AS n FROM items WHERE {w}", args).fetchone()["n"] == 0       # none comes round again
+        # the ones an older version gave up on are done again
+        c.execute("UPDATE items SET error = 'ai: Command ''[''pdftoppm'', ''-jpeg'']'' returned non-zero exit status 1.', tries = 3 WHERE name = 'broken.pdf'")
+        c.execute(next(x for x in open(os.path.join(ROOT, "app", "onenas", "schema.sql")).read().split("\n") if x.startswith("UPDATE items SET status = 'extracted', error = NULL, tries = 0")))
+        assert c.execute("SELECT status FROM items WHERE name = 'broken.pdf'").fetchone()["status"] == "extracted"

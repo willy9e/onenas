@@ -12,7 +12,7 @@ from typing import Any
 
 import requests
 
-from . import config, formats, raw, reader, tasks
+from . import config, formats, pdf_password, raw, reader, tasks
 
 log = logging.getLogger("onenas.extract")
 
@@ -135,7 +135,7 @@ MAIL_ARCHIVE_MAX_MB = 4096
 
 def _base(digest):
     return {"digest": digest, "text": None, "meta": {}, "mime": None, "done": False,
-            "fields": {}, "tags": [], "category": None}
+            "fields": {}, "tags": [], "category": None, "pdf_lock": None}
 
 
 def _work(row):
@@ -191,6 +191,8 @@ def _work(row):
         is_image = ext in config.IMAGE_EXT
         text, meta, mime = tika(full, ocr=(config.OCR_IMAGES or not is_image))
         meta.pop("_parts", None)
+    if ext == ".pdf" and not (text or "").strip() and pdf_password.needs(full):
+        out["pdf_lock"] = "ask"
     # Photos are handled by Immich; no LLM pass for them. Images outside your photo folders
     # (screenshots, phone photos of receipts) can be read by the vision model instead.
     is_media = ext in config.MEDIA_EXT or (ext in config.IMAGE_EXT and (config.VISION_MODE == "off" or in_photo_folder(row["path"])))
@@ -227,8 +229,12 @@ def _save(conn, row, out):
     if out.get("category"):
         sets.append("category = CASE WHEN locked THEN category ELSE %s END")
         params.append(out["category"])
-    sets += ["hash=%s", "text_content=%s", "meta=%s", "mime=%s", "status=%s", "error=NULL", "updated_at=now()"]
-    params += [out["digest"], out["text"], json.dumps(out["meta"], default=str), out["mime"],
+    # A PDF with a password: the same file as before keeps your answer, and the words you opened it for
+    sets += ["text_content = CASE WHEN pdf_lock = 'open' AND %s::text IS NOT NULL AND hash = %s THEN text_content ELSE %s END",
+             "pdf_lock = CASE WHEN %s::text IS NOT NULL AND pdf_lock IS NOT NULL AND hash = %s THEN pdf_lock ELSE %s::text END"]
+    params += [out["pdf_lock"], out["digest"], out["text"], out["pdf_lock"], out["digest"], out["pdf_lock"]]
+    sets += ["hash=%s", "meta=%s", "mime=%s", "status=%s", "error=NULL", "updated_at=now()"]
+    params += [out["digest"], json.dumps(out["meta"], default=str), out["mime"],
                "done" if out["done"] else "extracted"]
     conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=%s", [*params, row["id"]])
     if (row["ext"] or "").lower() in formats.AUDIO_EXT:

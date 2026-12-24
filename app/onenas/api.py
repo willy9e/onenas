@@ -50,6 +50,7 @@ from . import (
     offsite_files,
     passkeys,
     pdf_forms,
+    pdf_password,
     pdf_tools,
     phone,
     pictures,
@@ -143,7 +144,7 @@ app.include_router(filing_rules.router)
 app.include_router(faces.router)
 app.include_router(albums.router)
 app.include_router(tasks.router)
-for _m in (selfcheck, diagnostics, compact, pictures, meaning, uploads, phone, automations, movein, pdf_tools, pdf_forms, library, player):      # 0.20
+for _m in (selfcheck, diagnostics, compact, pictures, meaning, uploads, phone, automations, movein, pdf_tools, pdf_forms, pdf_password, library, player):      # 0.20
     app.include_router(_m.router)
 addons.attach(app)          # add-ons' routes join as they're loaded
 

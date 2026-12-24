@@ -52,6 +52,7 @@ class _ItemFields(TypedDict, total=False):
     mime: str | None
     ocr_state: str | None
     ocr_error: str | None
+    pdf_lock: str | None            # a PDF with a password: "ask", "skip" or "open" (pdf_password.py)
     text_preview: str | None
     text_len: int | None
     copies: list["Copy"]

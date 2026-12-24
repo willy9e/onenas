@@ -34,6 +34,7 @@ export interface Item {
   mime?: string | null;
   ocr_state?: string | null;
   ocr_error?: string | null;
+  pdf_lock?: string | null;
   text_preview?: string | null;
   text_len?: number | null;
   copies?: Copy[];
@@ -85,6 +86,7 @@ export interface Due {
   mime?: string | null;
   ocr_state?: string | null;
   ocr_error?: string | null;
+  pdf_lock?: string | null;
   text_preview?: string | null;
   text_len?: number | null;
   copies?: Copy[];
