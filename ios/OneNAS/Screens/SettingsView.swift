@@ -4,6 +4,7 @@ import SwiftUI
 /// sending from other apps, and the way to the NAS's own settings and upkeep.
 struct SettingsView: View {
     @Environment(Session.self) private var session
+    @Environment(\.openURL) private var openURL
     @State private var backup = PhotoBackup.shared
     @State private var choosing = false
     @State private var readdressing = false
@@ -53,18 +54,12 @@ struct SettingsView: View {
             if session.canEdit || backup.isOn {
             Section {
                 Toggle(isOn: Binding(get: { backup.isOn }, set: { on in
-                    if on {
-                        Task {
-                            guard await backup.askForAccess() else { return backup.isOn = false }
-                            if backup.folder.isEmpty { choosing = true }
-                            backup.isOn = true
-                        }
-                    } else {
-                        backup.isOn = false
-                    }
+                    guard on else { return backup.isOn = false }
+                    Task { if await backup.turnOn(), backup.folder.isEmpty { choosing = true } }
                 })) {
                     SettingsLabel(title: "Back up photos", icon: "photo.on.rectangle.angled")
                 }
+                .disabled(backup.who == nil)        // whose it would be: the NAS hasn't said yet
                 Button { choosing = true } label: {
                     SettingsValue(title: "Folder on the NAS", icon: "folder", value: backup.folder.isEmpty ? "Choose" : backup.folder, leads: true)
                 }
@@ -78,6 +73,7 @@ struct SettingsView: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("backupStatus")
+                    backupWay
                 }
             } header: {
                 Text("Photo backup")
@@ -160,9 +156,27 @@ struct SettingsView: View {
         switch backup.status {
         case .checking, .sending: ProgressView()
         case .upToDate: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.good).accessibilityHidden(true)
-        case .needsAccess, .needsFolder, .signedOut, .stopped:
+        case .needsAccess, .needsFolder, .signedOut, .missed, .stopped:
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.caution).accessibilityHidden(true)
+        case .waitingForWiFi: Image(systemName: "wifi").foregroundStyle(Theme.muted).accessibilityHidden(true)
         case .off: Image(systemName: "pause.circle").foregroundStyle(Theme.muted).accessibilityHidden(true)
         }
+    }
+
+    /// What can be done about how the backup is going, where something can.
+    @ViewBuilder private var backupWay: some View {
+        switch backup.status {
+        case .needsAccess where backup.canAsk:
+            Button { Task { await backup.turnOn() } } label: { SettingsLabel(title: "Allow it", icon: "checkmark.circle") }
+        case .needsAccess: settingsApp("Allow it in the Settings app")
+        case .missed, .stopped:
+            Button { backup.look() } label: { SettingsLabel(title: "Try again now", icon: "arrow.clockwise") }
+        case .upToDate where backup.isLimited: settingsApp("Allow all photos")
+        default: EmptyView()
+        }
+    }
+
+    private func settingsApp(_ title: String) -> some View {
+        Button { URL(string: UIApplication.openSettingsURLString).map { openURL($0) } } label: { SettingsLabel(title: title, icon: "gear") }
     }
 }

@@ -11,7 +11,10 @@ pages. Everything here was run in the simulator against `dev/test_server.py` unl
   (`ShareExtension`, with a device key the app makes at sign-in and removes at sign-out).
 - Automatic photo backup (`Parts/PhotoBackup.swift`): background `URLSession`, `<folder>/YYYY/YYYY-MM`, checks
   name and size on the NAS so a reinstall sends nothing twice. Sends the original of each photo; a Live Photo's
-  video half and edits aren't sent. The nightly `BGProcessingTask` nudge can't be tried in the simulator.
+  video half and edits aren't sent. Whether, where to and how is each account's own choice on each NAS; what's been
+  sent is remembered per NAS and folder, whatever address the NAS is reached at. The library is looked through at
+  every opening. The nightly `BGProcessingTask` nudge and uploads that end while the app is closed can only be tried
+  on a real iPhone.
 - Files kept on the iPhone (`Parts/Offline.swift`), and the NAS in the Files app (`FilesExtension`): list, open,
   add, rename, move, delete to OneNAS's Trash. Listing, opening and renaming were tried in Files; the rest wasn't.
   Not there: changing a file's contents in place (uploads never overwrite), renaming or moving folders (a folder's

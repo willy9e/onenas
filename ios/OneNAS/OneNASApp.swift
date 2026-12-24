@@ -18,13 +18,13 @@ struct OneNASApp: App {
                 }
                 .onChange(of: scenePhase) { _, now in
                     if now == .active {
-                        PhotoBackup.shared.run()
+                        PhotoBackup.shared.look()
                         FilesApp.refresh()
                         // An option changed in a browser meanwhile (the currency, what's done with
                         // sensitive photos, which pages this account gets) holds here too
                         Task { await session.refreshConfig() }
                     }
-                    if now == .background { PhotoBackup.scheduleNudge() }
+                    if now == .background { PhotoBackup.shared.putAway() }
                 }
         }
     }

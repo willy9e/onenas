@@ -301,6 +301,16 @@ struct NasPhoto: Codable, Sendable, Identifiable, Hashable {
     var sensitive: Bool?
 }
 
+extension NasPhoto {
+    /// One that can't be read for a date is a photo without one: it doesn't cost the page it's on.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(id: c.decode(Int.self, forKey: .id), name: c.decode(String.self, forKey: .name), kind: c.decode(String.self, forKey: .kind),
+                      path: c.decode(String.self, forKey: .path), size: c.decodeIfPresent(Int64.self, forKey: .size),
+                      taken: try? c.decodeIfPresent(Date.self, forKey: .taken), sensitive: c.decodeIfPresent(Bool.self, forKey: .sensitive))
+    }
+}
+
 struct NasPhotos: Codable, Sendable {
     var items: [NasPhoto]
     var next: Int?

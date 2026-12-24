@@ -64,6 +64,24 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Dates.day("2026-09-06", in: santiago), Dates.parse("2026-09-06T04:00:00Z"))
     }
 
+    /// When clocks go forward an hour is skipped. A photo dated in it once cost the whole page of
+    /// photos, so nothing older than it could be seen.
+    func testAMomentInTheHourThatClocksSkipIsStillAMoment() throws {
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York")), berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        XCTAssertEqual(Dates.clock("2026-03-08T02:30:00", in: newYork), Dates.parse("2026-03-08T07:30:00Z"), "half past three, by the new clock")
+        XCTAssertNotNil(Dates.clock("2026-03-29T02:15:00.250000", in: berlin))
+        XCTAssertEqual(Dates.clock("2026-06-20 09:00:00", in: berlin), Dates.parse("2026-06-20T07:00:00Z"))
+        XCTAssertEqual(Dates.clock("2026-06-20T09:00:00.5", in: berlin), Dates.parse("2026-06-20T07:00:00.500Z"))
+        // And one that can't be read at all is a photo without a date
+        let page = try OneNASClient.decode(Data(#"{"items": [{"id": 1, "name": "a.jpg", "kind": "image", "path": "a.jpg", "size": 5, "taken": "0000-00-00"}, {"id": 2, "name": "b.jpg", "kind": "image", "path": "b.jpg", "taken": "2026-06-20T09:00:00"}], "next": 2}"#.utf8)) as NasPhotos
+        XCTAssertEqual(page.items.map(\.id), [1, 2])
+        XCTAssertNil(page.items[0].taken)
+        XCTAssertNotNil(page.items[1].taken)
+        for text in ["2026-02-30T10:00:00", "2026-02-03T25:00:00", "2026-02-03T10:61:00", "2026-02-03T10:00", "2026-02-03T10:00:00.", "2026-02-03T10:00:00.5x", "2026/02/03T10:00:00"] {
+            XCTAssertNil(Dates.clock(text), text)
+        }
+    }
+
     /// What's typed for an amount, read the way it's written where the iPhone is.
     func testAmountsAreReadAsTheyAreTyped() {
         let us = Locale(identifier: "en_US"), germany = Locale(identifier: "de_DE"), india = Locale(identifier: "en_IN")

@@ -107,7 +107,7 @@ final class Offline {
     }
 
     /// A sign-in, so that it's known again without being written down here.
-    private static func mark(_ token: String) -> String {
+    nonisolated static func mark(_ token: String) -> String {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 

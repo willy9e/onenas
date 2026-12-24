@@ -22,8 +22,12 @@ final class Session {
             Offline.shared.belong(to: config?.me, by: client?.token)
             MusicPlayer.shared.picksUp = config?.option("music.resume")?.flag ?? true
             // The searches kept on this iPhone are one account's: another that signs in here
-            // (the session ran out, or was ended from the web) doesn't find them
-            if let account { RecentSearches.belong(to: account) }
+            // (the session ran out, or was ended from the web) doesn't find them. Nor do its photos
+            // go where the other's backup went.
+            if let account {
+                RecentSearches.belong(to: account)
+                PhotoBackup.shared.belong(to: account, by: client?.token)
+            }
         }
     }
     private(set) var auth: AuthState?
@@ -32,7 +36,9 @@ final class Session {
     /// The NAS didn't answer the last time it was asked. Until it does, a screen asks first whether
     /// it's there at all and gives that a few seconds: a request waits half a minute on a NAS that
     /// says nothing, and one screen after another doing that is an app that feels stuck.
-    private(set) var away = false
+    private(set) var away = false {
+        didSet { if oldValue, !away { PhotoBackup.shared.run() } }
+    }
     /// Every asking for `config` has a number, so an answer that comes late doesn't replace a newer one.
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var answered = 0
@@ -237,6 +243,7 @@ final class Session {
         client = c
         MusicPlayer.shared.use(c)
         config = got
+        PhotoBackup.shared.moved()
         away = false
         phase = .signedIn
         shareSignIn()
@@ -292,7 +299,6 @@ final class Session {
         away = false
         notice = nil
         phase = .signedIn
-        PhotoBackup.shared.run()
         await setUpSending()
     }
 
@@ -411,6 +417,7 @@ final class Session {
         unshareSignIn()
         MusicPlayer.shared.stop()
         Uploads.shared.stop()
+        PhotoBackup.shared.belong(to: nil, by: nil)
         Pictures.shared.clear()
         Tidy.Shrunk.shared.clear()
         FilesExtra.forgetLockedCopies()

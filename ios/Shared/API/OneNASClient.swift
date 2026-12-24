@@ -31,6 +31,9 @@ final class OneNASClient: Sendable {
         self.patience = patience
     }
 
+    /// iOS keeps a session, and what it has open, until it's told that no more will come over it.
+    deinit { if !isGiven { session.finishTasksAndInvalidate() } }
+
     /// No cookie jar and no cache on disk: the token lives only where the app puts it. None in memory
     /// either. The NAS sends a file without saying how long it stays as it is, and iOS then takes one
     /// that hadn't been changed for a while to be good for some time yet: a file just changed on the
@@ -676,14 +679,39 @@ enum Dates {
         if text.count == 10 { return day(text) }
         if let d = try? Date(text, strategy: withFraction) { return d }
         if let d = try? Date(text, strategy: plain) { return d }
-        // No zone at all (a photo's own clock): read it as this iPhone's time
-        for f in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
-            let local = DateFormatter()
-            local.locale = Locale(identifier: "en_US_POSIX")
-            local.dateFormat = f
-            if let d = local.date(from: text) { return d }
+        return clock(text)
+    }
+
+    /// A moment with no zone at all (a photo's own clock), as this iPhone's time. Worked out by the
+    /// calendar, like `day`: when clocks go forward an hour is skipped, a formatter has no answer for
+    /// a moment in it, and one photo with such a date would cost the whole reply.
+    static func clock(_ text: String, in zone: TimeZone = .current) -> Date? {
+        guard text.count >= 19, let mark = text.dropFirst(10).first, mark == "T" || mark == " ",
+              let day = numbers(text.prefix(10), "-", [4, 2, 2]) else { return nil }
+        let time = text.dropFirst(11).split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let clock = numbers(time[0], ":", [2, 2, 2]), clock[0] < 24, clock[1] < 60, clock[2] < 60 else { return nil }
+        var fraction = 0.0
+        if time.count == 2 {
+            guard !time[1].isEmpty, time[1].allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            fraction = Double("0." + time[1]) ?? 0
         }
-        return nil
+        return moment(day, clock, in: zone)?.addingTimeInterval(fraction)
+    }
+
+    /// "2026-09-06" as its three numbers, each written with as many digits as it should be.
+    private static func numbers(_ text: Substring, _ mark: Character, _ digits: [Int]) -> [Int]? {
+        let parts = text.split(separator: mark, omittingEmptySubsequences: false)
+        guard parts.map(\.count) == digits, parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }) else { return nil }
+        return parts.compactMap { Int($0) }
+    }
+
+    private static func moment(_ day: [Int], _ clock: [Int], in zone: TimeZone) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        guard let date = calendar.date(from: DateComponents(year: day[0], month: day[1], day: day[2], hour: clock[0], minute: clock[1], second: clock[2])) else { return nil }
+        // The calendar rolls "02-30" over into March: that isn't a day
+        let got = calendar.dateComponents([.year, .month, .day], from: date)
+        return [got.year, got.month, got.day] == day ? date : nil
     }
 
     private static let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -693,16 +721,7 @@ enum Dates {
     /// not by a formatter: a formatter has no answer for a day whose midnight doesn't exist (clocks
     /// go forward at 00:00 in Chile, Egypt and Lebanon), and one such date would cost the whole reply.
     static func day(_ text: String, in zone: TimeZone = .current) -> Date? {
-        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
-              parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
-              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return nil }
-        // The calendar rolls "02-30" over into March: that isn't a day
-        let got = calendar.dateComponents([.year, .month, .day], from: date)
-        return got.year == year && got.month == month && got.day == day ? date : nil
+        numbers(text[...], "-", [4, 2, 2]).flatMap { moment($0, [0, 0, 0], in: zone) }
     }
 
     /// A day as the NAS takes one, "2026-09-06": the day it is on this iPhone, by the calendar the
