@@ -103,38 +103,82 @@ SELECT format('SELECT setval(%L, %s)', format('%I.%I', s.schemaname, s.sequencen
 SQL
 )
 
-# Put database $1 in OneNAS's place and keep the one that was there as $2. Everyone's disconnected
-# for a second; OneNAS connects again by itself.
-swap() {
-  count_on "$1" || echo "Couldn't carry over which numbers are in use, so new files may be given some that others had. The restore goes on." >&2
-  psql -d postgres -qAt -v ON_ERROR_STOP=1 > /dev/null 2> "$ST/restore.log" <<SQL && return 0
-DROP DATABASE IF EXISTS "$2" WITH (FORCE);
+# The names the databases go by around a restore: what came out of the backup, what was here before it (kept,
+# so "undo" can bring it back), and what had been kept until then.
+new="${PGDATABASE:-}_restoring"; before="${PGDATABASE:-}_before_restore"; older="${PGDATABASE:-}_older"
+
+# A database's own number, which it keeps whatever it's called
+number() { psql -d postgres -qAtc "SELECT oid FROM pg_database WHERE datname = '$1'" 2>/dev/null; }
+
+# Which one is about to take OneNAS's place, written to the disk at once (sync): after a power cut this note has
+# to be there, and the request for the restore has to be gone, or it would be done a second time.
+note() { echo "$*" > "$ST/restore-swap" && { sync "$ST/restore-swap" "$ST" 2>/dev/null || true; }; }
+
+# Put database $1 in OneNAS's place and keep the one that was there as $before. Everyone's disconnected for a
+# second; OneNAS connects again by itself. All the names change at once or not at all, so whatever goes wrong
+# in between (somebody doesn't leave in time, this service is stopped, the power goes), OneNAS keeps its
+# database, and what was kept to go back to is still there. Only the door is closed before that, or everyone
+# would be back in straight away; settle opens it again.
+swap() {  # swap DATABASE restore|undo [ITEMS]
+  coming=$(number "$1"); coming=${coming:-0}
+  if note "$coming" "$2" "${3:-0}" 2> "$ST/restore.log"; then
+    count_on "$1" || echo "Couldn't carry over which numbers are in use, so new files may be given some that others had. The restore goes on." >&2
+    psql -d postgres -qAt -v ON_ERROR_STOP=1 > /dev/null 2>> "$ST/restore.log" <<SQL
+SET client_min_messages TO warning;
+DROP DATABASE IF EXISTS "$older" WITH (FORCE);
 ALTER DATABASE "$PGDATABASE" WITH ALLOW_CONNECTIONS false;
-SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$PGDATABASE' AND pid <> pg_backend_pid();
-ALTER DATABASE "$PGDATABASE" RENAME TO "$2";
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('$PGDATABASE', '$before', '$1') AND pid <> pg_backend_pid();
+BEGIN;
+SELECT 'ALTER DATABASE "$before" RENAME TO "$older"' FROM pg_database WHERE datname = '$before' AND datname <> '$1' \gexec
+ALTER DATABASE "$PGDATABASE" RENAME TO "${PGDATABASE}_leaving";
 ALTER DATABASE "$1" RENAME TO "$PGDATABASE";
-ALTER DATABASE "$2" WITH ALLOW_CONNECTIONS true;
+ALTER DATABASE "${PGDATABASE}_leaving" RENAME TO "$before";
+ALTER DATABASE "$before" WITH ALLOW_CONNECTIONS true;
+COMMIT;
 SQL
-  # it stopped partway: put the name back if it's free, and let everyone in again
-  psql -d postgres -qAtc "SELECT 1 FROM pg_database WHERE datname = '$PGDATABASE'" 2>/dev/null | grep -q 1 \
-    || psql -d postgres -qAtc "ALTER DATABASE \"$2\" RENAME TO \"$PGDATABASE\"" > /dev/null 2>&1
-  psql -d postgres -qAtc "ALTER DATABASE \"$PGDATABASE\" WITH ALLOW_CONNECTIONS true" > /dev/null 2>&1
-  return 1
+  fi
+  settle "$coming" "$2" "${3:-0}"
+}
+
+# Open the door again, say how changing places ended, and clear away what isn't needed any more. Whether they did
+# is told by the number in the note, so also when this service was stopped in the middle: the loop below comes back
+# here for as long as there's a note. Returns 1 while the database doesn't answer, as just after a power cut.
+settle() {  # settle NUMBER restore|undo [ITEMS]. "-" for NUMBER: what there is to say has been said (cut_short)
+  # An older version of this script changed the names one by one. What it left without its name gets it back.
+  now=$(psql -d postgres -qAt 2>/dev/null <<SQL
+SELECT 'ALTER DATABASE "$before" RENAME TO "$PGDATABASE"' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$PGDATABASE') \gexec
+SELECT 'ALTER DATABASE "$new" RENAME TO "$before"' WHERE '$1 $2' = '- undo' AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$before') \gexec
+SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS true', datname) FROM pg_database WHERE datname IN ('$PGDATABASE', '$before') AND NOT datallowconn \gexec
+SELECT oid FROM pg_database WHERE datname = '$PGDATABASE';
+SQL
+) || return 1
+  if [ "$1" = "$now" ]; then
+    # Said before anything is cleared away, which can take a moment for something big: stopped in between, the
+    # backup would be in place and nothing would say so.
+    if [ "$2" = undo ]; then rstatus swapped "Back to how it was before the restore"
+    else rstatus swapped "Restored" "${3:-0}"; rm -rf "$ST/restore"; fi
+    dropdb --if-exists --force "$older" 2>/dev/null
+  else
+    why=$(tail -c 200 "$ST/restore.log" 2>/dev/null); why=${why:-it was interrupted. Start it again.}
+    [ "$2" = undo ] || dropdb --if-exists --force "$new" 2>/dev/null
+    case "$1 $2" in
+      -*) ;;
+      *undo) rstatus failed "Couldn't go back, so nothing was changed: $why" ;;
+      *) rstatus failed "Couldn't put it in place, so nothing was changed: $why" ;;
+    esac
+  fi
+  rm -f "$ST/restore-swap"
 }
 
 # Put a backup in place of what's here now (Settings -> Backups -> Move or restore). It's restored next
 # to the current database first; only when that worked do the two change places. The one that was
 # here stays as <name>_before_restore, so "undo" can bring it back.
 restore() {  # restore FILE | undo
-  before="${PGDATABASE}_before_restore"; new="${PGDATABASE}_restoring"
   if [ "$1" = undo ]; then
-    [ "$(psql -d postgres -qAtc "SELECT 1 FROM pg_database WHERE datname = '$before'" 2>/dev/null)" = 1 ] \
-      || { rstatus failed "There's nothing to go back to."; return 1; }
+    kept=$(number "$before") || { rstatus failed "The database doesn't answer, so nothing was changed. Try again in a few minutes."; return 1; }
+    [ -n "$kept" ] || { rstatus failed "There's nothing to go back to."; return 1; }
     rstatus running "Putting back what was here before"
-    dropdb --if-exists "$new" 2>/dev/null
-    psql -d postgres -qAtc "ALTER DATABASE \"$before\" RENAME TO \"$new\"" > /dev/null 2> "$ST/restore.log" \
-      && swap "$new" "$before" && { rstatus swapped "Back to how it was before the restore"; return 0; }
-    rstatus failed "Couldn't go back: $(tail -c 200 "$ST/restore.log")"; return 1
+    swap "$before" undo; return
   fi
   case "$1" in
     upload) file="$ST/restore/upload.dump" ;;
@@ -158,14 +202,7 @@ INSERT INTO state (key, value) VALUES ('move_waiting', '1'), ('scan_requested', 
   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 SQL
   rstatus running "Changing places" "$n"
-  if ! swap "$new" "$before"; then
-    dropdb --if-exists --force "$new" 2>/dev/null
-    rstatus failed "Couldn't put it in place, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return 1
-  fi
-  # Said before the file that was sent is cleared away, which can take a moment for a big one: stopped
-  # in between, the backup would be in place and nothing would say so.
-  rstatus swapped "Restored" "$n"
-  rm -rf "$ST/restore"
+  swap "$new" restore "$n"
 }
 
 # When this service starts, nothing is being backed up or restored. A "running" left behind is one that was
@@ -176,15 +213,18 @@ left_running() { grep -Eq '"state": ?"running"' "$ST/$1" 2>/dev/null; }
 
 cut_short() {
   left_running backup-status.json && status failed "The backup was interrupted when the backup service restarted. Press Back up now to make a new one."
-  [ ! -f "$ST/restore-request" ] && left_running restore-status.json || return 0
-  # Up to the moment the two change places a restore only works next to what's here. After that, whether
-  # they did change can't be told from here, but on the page it can: a backup that's in place asks for the
-  # files. Starting it again then would throw away what was kept from before it.
+  [ ! -f "$ST/restore-swap" ] && [ ! -f "$ST/restore-request" ] && left_running restore-status.json || return 0
+  # Up to the moment the two change places a restore only works next to what's here, and from then on there's a
+  # note, by which settle says how it ended. An older version of this script made none. Whether they did change
+  # can't be told from here then, but on the page it can: a backup that's in place asks for the files. Starting
+  # it again would throw away what was kept from before it.
+  how=restore
   case "$(cat "$ST/restore-status.json")" in
-    *'"message":"Putting back what was here before"'*) rstatus failed "Going back was interrupted when the backup service restarted." ;;
+    *'"message":"Putting back what was here before"'*) how=undo; rstatus failed "Going back was interrupted when the backup service restarted." ;;
     *'"message":"Changing places"'*) rstatus failed "The restore was interrupted when the backup service restarted, just as the two changed places. If OneNAS asks here whether your files are on this NAS, the backup is in place. If not, start it again." ;;
     *) rstatus failed "The restore was interrupted when the backup service restarted, so nothing was changed. Start it again." ;;
   esac
+  [ -z "${PGDATABASE:-}" ] || note - "$how"      # what's left of it is put right or cleared away once the database answers
 }
 
 verify_due() {  # true when the last check is VERIFY_DAYS or more ago
@@ -211,6 +251,12 @@ if [ -z "$ONCE" ]; then
 fi
 while true; do
   alive
+  # Stopped in the middle of a restore: that's put right before anything else is begun. Until the database
+  # answers nothing else would work either.
+  if [ -f "$ST/restore-swap" ]; then
+    read -r coming how n < "$ST/restore-swap"
+    settle "${coming:-0}" "${how:-restore}" "${n:-0}" || [ -n "$ONCE" ] || { sleep 5; continue; }
+  fi
   if [ -f "$ST/backup-request" ]; then
     rm -f "$ST/backup-request"
     run_backup
@@ -227,5 +273,5 @@ while true; do
     restore "$what"
   fi
   [ -n "$ONCE" ] && exit 0
-  i=0; while [ $i -lt 12 ] && [ ! -f "$ST/restore-request" ]; do sleep 5; i=$((i + 1)); done
+  i=0; while [ $i -lt 12 ] && [ ! -f "$ST/restore-request" ] && [ ! -f "$ST/restore-swap" ]; do sleep 5; i=$((i + 1)); done
 done
