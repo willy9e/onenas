@@ -51,7 +51,9 @@ struct LibraryOneView: View {
                     .accessibilityHidden(true)
             }
         }
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { VideoScreen(what: $0, startAt: resume, remembers: true) }
+        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { what in
+            VideoScreen(what: what, startAt: resume, remembers: true, queue: queue(for: what))
+        }
         .fullScreenCover(item: $reading, onDismiss: { Task { await load() } }) { file in
             if file.type == "epub" {
                 EpubReader(file: file, title: one.value?.title?.nilIfEmpty ?? file.title, appIsDark: scheme == .dark)
@@ -62,6 +64,12 @@ struct LibraryOneView: View {
         .navigationDestination(item: $pushed) { ItemView(item: $0) }
         .problem($problem)
         .task { await load() }
+    }
+
+    /// What the player goes on to after `what`: the show's other episodes, as this page has them.
+    private func queue(for what: Playable) -> [Watching.Entry] {
+        guard case .file(let item) = what, let one = one.value else { return [] }
+        return Watching.queue(one, playing: item.id)
     }
 
     // MARK: - The top: cover, name, facts, and what to do
