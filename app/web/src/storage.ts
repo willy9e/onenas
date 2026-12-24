@@ -12,6 +12,9 @@ const POOL_STATE: Record<string, [string, string]> = { healthy: ["Healthy", ""],
 // choice or a fresh page starts the next.
 let wait: ReturnType<typeof setInterval> | undefined, ranOut = false;
 
+// The NAS's list as the table was drawn from it: what's ticked and typed there is a change to that one, whatever S.stor has heard since
+let drawn: DriveChoice[] = [];
+
 /** What the page shows. A choice of drives that's still being applied is waited for, whoever made it and when. */
 export async function loadStorage() {
   S.stor = await api<Storage>("/api/storage").catch(() => null);
@@ -88,6 +91,7 @@ export function drivesHTML() {
       <td>${can ? `<input data-drvname="${esc(v.path)}" value="${esc(v.name)}" maxlength="48" aria-label="Folder name for ${esc(v.path)}" style="max-width:170px" ${v.indexed === "added" ? "" : "disabled"}>`
         : v.indexed === "inside" && v.rel ? ((st.exclude_folders.includes(v.rel)) ? '<span class="small muted">Left out</span>' : `<button class="sm" data-act="drvExclude" data-v="${esc(v.rel)}">Leave it out</button>`) : ""}</td></tr>`;
   }).join("");
+  drawn = st.drives;
   // A drive on the list that the NAS doesn't have right now (unplugged, or not mounted yet) isn't among its volumes, but
   // it needs a row: Save sends the list as the rows have it, and OneNAS forgets the files of a drive that's left off.
   // Its folder keeps its name till it's back, or OneNAS would look for its files under another.
@@ -133,7 +137,7 @@ function redraw() {
 export async function saveDrivesIfChanged() {
   if (!$maybe("#drvtable") || !S.stor) return;
   const want = chosen();
-  if (!same(want, S.stor.drives)) await applyDrives(want);
+  if (!same(want, drawn)) await applyDrives(want);
 }
 
 const listed = (names: string[]) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -143,10 +147,9 @@ const listed = (names: string[]) => names.length < 2 ? names.join("") : `${names
  *  else since it was plugged in again keeps its files when it's added there under its old name. But two drives can have the same
  *  label, and only the person knows whether it's that one: the next scan forgets the files that aren't on it. */
 function forgets(want: DriveChoice[]) {
-  const had = S.stor?.drives ?? [];
-  const off = had.filter(d => !want.some(w => w.path === d.path || w.name === d.name)).map(d => d.name);
-  const renamed = had.flatMap(d => want.filter(now => now.path === d.path && now.name !== d.name).map(now => ({ from: d.name, to: now.name })));
-  const moved = had.filter(d => !want.some(w => w.path === d.path)).flatMap(d => want.filter(now => now.name === d.name).map(now => ({ ...d, to: now.path })));
+  const off = drawn.filter(d => !want.some(w => w.path === d.path || w.name === d.name)).map(d => d.name);
+  const renamed = drawn.flatMap(d => want.filter(now => now.path === d.path && now.name !== d.name).map(now => ({ from: d.name, to: now.name })));
+  const moved = drawn.filter(d => !want.some(w => w.path === d.path)).flatMap(d => want.filter(now => now.name === d.name).map(now => ({ ...d, to: now.path })));
   if (!off.length && !renamed.length && !moved.length) return "";
   const one = off.length === 1;
   return [off.length ? `Stop indexing ${listed(off)}?` : renamed.length === 1 ? `Rename ${renamed[0].from} to ${renamed[0].to}?` : renamed.length ? `Rename ${renamed.length} folders?` : "",
@@ -161,6 +164,13 @@ async function applyDrives(want: DriveChoice[]) {
   if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and changing them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
   const ask = forgets(want);
   if (ask && !confirm(ask)) return;
+  // The whole list is sent, and what was asked goes by the one this page shows. A volume that was added somewhere else meanwhile, with the
+  // iPhone app say, is in neither: OneNAS would forget its files again, and nobody was asked. (If it's what was chosen here, all is well.)
+  const now = await api<Storage>("/api/storage");
+  if (!same(now.drives, drawn) && !same(now.drives, want)) {
+    S.stor = now; redraw();
+    throw new Error("The volumes were changed somewhere else meanwhile. Check the list as it is now, then press the button again.");
+  }
   await api("/api/storage/drives", { method: "POST", body: { drives: want } });
   toast("Restarting OneNAS to mount the drives…", 5000);
   await loadStorage();
@@ -192,7 +202,10 @@ function waitForRestart() {
 }
 
 export const actions: Actions = {
-  drvApply: () => guard(() => applyDrives(chosen())),
+  drvApply: el => guard(async () => {
+    el.disabled = true;                          // a second click would find the new folder made already and call its name taken
+    try { await applyDrives(chosen()); } finally { el.disabled = false; }
+  }),
   drvDetails: () => guard(async () => { const d = await api<{ text: string }>("/api/storage/details"); await copyText(d.text, "Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong."); }),
   drvSys: () => { S._drvSys = !S._drvSys; redraw(); },
   drvRefresh: () => guard(async () => { await api("/api/storage/refresh", { method: "POST" }); toast("Looking at the drives…"); setTimeout(() => guard(async () => { await loadStorage(); redraw(); }), 6000); }),

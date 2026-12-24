@@ -133,6 +133,39 @@ def test_a_stick_thats_mounted_somewhere_else_can_have_its_folder_back(nas):
     assert "Is ${m.to} the drive that was at ${m.path}?" in _part(s, "function forgets(", "\n}\n")
 
 
+def test_a_page_thats_still_open_doesnt_take_off_a_volume_added_somewhere_else(nas):
+    """The page sends the whole list, as it has it. A volume that was added since the page was opened, with the iPhone app or
+    in another window, isn't in that: any change made here took it off again, and OneNAS forgot its files. Nothing was
+    asked either, because the page went by its own old list."""
+    from onenas import db
+    camera = "/mnt/@usb/sdd1"
+
+    def send(*drives):
+        assert nas.post("/api/storage/drives", json={"drives": [{"path": p, "name": n} for p, n in drives]}).status_code == 200
+
+    _mounted(T7, camera)
+    send((T7, "T7"))
+    page = nas.get("/api/storage").json()["drives"]                            # what the table is drawn from
+    send((T7, "T7"), (camera, "Camera"))
+    with db.connect() as c:
+        c.execute("INSERT INTO items (path, name, size, status, tags) VALUES ('Camera/p.jpg', 'p.jpg', 1, 'done', '{trip}')")
+    assert nas.get("/api/storage").json()["drives"] != page                    # so the page can tell, if it looks before it sends
+    send((T7, "Films"))                                                        # its change to T7, sent without looking
+    with db.connect() as c:
+        assert c.execute("SELECT count(*) AS n FROM items").fetchone()["n"] == 0
+
+    s = _src("storage.ts")
+    draws = _part(s, "export function drivesHTML()", "\n}\n")
+    assert draws.index('id="exclf"') < draws.index("drawn = st.drives;") < draws.index('<table id="drvtable"') and s.count("drawn = ") == 1
+    assert "!same(want, drawn)" in _part(s, "export async function saveDrivesIfChanged()", "\n}\n")
+    asks = _part(s, "function forgets(", "\n}\n")
+    assert "S.stor" not in asks and "drawn.filter(" in asks                    # what's asked and what's looked at are the same list
+    look, send_it = _part(s, "async function applyDrives(", "\n}\n").split('await api("/api/storage/drives"')
+    look = look[look.index("forgets(want)"):]                                  # last of all: a question can stay open for an hour
+    assert 'const now = await api<Storage>("/api/storage");' in look and "!same(now.drives, drawn)" in look
+    assert re.search(r"S\.stor = now; redraw\(\);\s+throw new Error\(", look) and "drives: want" in send_it
+
+
 def test_a_page_opened_while_the_drives_are_being_applied_waits_for_them(nas):
     """"This page reloads by itself", said the note. Only the tab that pressed the button did: one opened or reloaded
     meanwhile never looked again, and the one that did reloaded after five minutes with nothing changed."""
