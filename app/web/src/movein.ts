@@ -3,7 +3,7 @@ import type { Actions, MoveState } from "./types";
 import { $, $maybe, api, errText, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { render } from "./router";
 
-let mv: MoveState | null = null, timer: ReturnType<typeof setTimeout> | undefined;
+let mv: MoveState | null = null, timer: ReturnType<typeof setTimeout> | undefined, telling = false;
 export const loadMove = async () => { mv = await api<MoveState>("/api/move").catch(() => null); };
 
 function askPw(title: string, text: string, button: string): Promise<string | null> {
@@ -57,13 +57,19 @@ export const actions = {
   mvUndo: () => guard(() => put("undo", "Go back to what was here?", "The backup you restored makes way for what OneNAS had before it.")),
   mvLook: () => redraw(),
   mvReady: () => guard(async () => {
-    // Told all at once, by the names the backup had: one after the other, a chain of new names or two folders that changed places would mix their files.
-    // Then each choice goes back to "the same place": pressed again after something further on failed, they mustn't be told a second time.
-    const told = [...document.querySelectorAll<HTMLSelectElement>("#mvbox [data-was]")].filter(s => s.value);
-    if (told.length) { await api("/api/move/folder", { method: "POST", body: { pairs: told.map(s => ({ from: s.dataset.was, to: s.value })) } }); for (const s of told) s.value = ""; }
-    await loadMove(); const low = (mv?.found ?? 0) < 95;
-    if (low && !confirm(`Only about ${mv?.found}% of the files are here. OneNAS forgets the others, with their tags. Go on?`)) { await redraw(); return; }
-    await api("/api/move/ready", { method: "POST", body: { anyway: low } }); toast("Scanning. Welcome to your new NAS.", 4000); await redraw(); render(); }),
+    if (telling) return;          // pressed twice: the first press is still telling the NAS
+    telling = true;
+    try {
+      // Told all at once, by the names the backup had: one after the other, a chain of new names or two folders that changed places would mix their files.
+      // Then each choice goes back to "the same place", and the list is drawn again from what the NAS has now, whatever happens: pressed again after
+      // something further on failed, a folder mustn't be told a second time. It would take along what has since come to its name.
+      const told = [...document.querySelectorAll<HTMLSelectElement>("#mvbox [data-was]")].filter(s => s.value);
+      if (told.length) { await api("/api/move/folder", { method: "POST", body: { pairs: told.map(s => ({ from: s.dataset.was, to: s.value })) } }); for (const s of told) s.value = ""; }
+      await loadMove(); const low = (mv?.found ?? 0) < 95;
+      if (low && !confirm(`Only about ${mv?.found}% of the files are here. OneNAS forgets the others, with their tags. Go on?`)) return;
+      await api("/api/move/ready", { method: "POST", body: { anyway: low } }); toast("Scanning. Welcome to your new NAS.", 4000);
+    } finally { await redraw().finally(() => { telling = false; }); }
+    render(); }),
 } satisfies Actions;
 
 function send(f: File) {
