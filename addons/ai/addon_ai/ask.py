@@ -1,6 +1,7 @@
 """Ask questions of your files: the best matching documents, a total worked out here when the question
 needs one, and the AI's answer from them."""
 import json
+import logging
 import re
 from datetime import date
 from typing import Any
@@ -13,6 +14,7 @@ from onenas import accounts, config, db, organize, reading, sensitive
 
 from . import ollama
 
+log = logging.getLogger("onenas.ai")
 router = APIRouter()
 
 CHAT_SYSTEM = """You answer questions about the user's own files on their NAS.
@@ -55,6 +57,8 @@ def retrieve(c, q, k=6, folder=None):
                         "ORDER BY embedding <=> %s::vector LIMIT 20", (*fp, vec)).fetchall()
     except reading.AIDown:
         pass                          # by words alone, then
+    except Exception as e:            # its computer refused: the model for this isn't downloaded there, or has no memory left
+        log.warning("Ask looked for files by their words only, by meaning didn't work: %s", e)
     scores: dict[int, float] = {}
     rows: dict[int, Any] = {}
     for lst in (kw, sem):

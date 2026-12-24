@@ -170,3 +170,45 @@ def test_ask_leaves_out_what_an_account_hides(cl, monkeypatch):
     assert _apply(kid, text, [night, bill])["done"] == 1
     assert _tags(night, bill) == {night: [], bill: ["power"]}
     assert _apply(dad, text, [night, bill])["done"] == 1 and _tags(night) == {night: ["power"]}
+
+
+# ---------------------------------------------------------------- Ask, when a part of it doesn't work
+class _Reply:
+    """What the AI's computer sends back to something, for a test to make up. said: what's in it, or None when it isn't JSON."""
+    def __init__(self, said=None, status=200):
+        self.said, self.status_code = said, status
+
+    def raise_for_status(self):
+        import requests
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Error")
+
+    def json(self):
+        if self.said is None:
+            raise ValueError("not JSON")
+        return self.said
+
+
+def _embed_says(monkeypatch, reply):
+    """The AI's computer answers what it's asked for search by meaning with this. Whatever else goes to the stand-in."""
+    import requests
+    from onenas import meaning
+    monkeypatch.setattr(meaning, "ready", lambda: False)          # OneNAS's own model isn't here: the AI's computer is asked
+    real = requests.post
+    monkeypatch.setattr(requests, "post", lambda url, **kw: reply if url.endswith("/api/embed") else real(url, **kw))
+
+
+@pytest.mark.parametrize("reply", [_Reply({"error": 'model "nomic-embed-text" not found'}, 404), _Reply({"error": "out of memory"}, 500),
+                                   _Reply({}), _Reply({"embeddings": []}), _Reply(), _Reply({"embeddings": [[0.1, 0.2, 0.3]]})],
+                         ids=["no such model", "no memory", "nothing", "none", "not JSON", "another model's"])
+def test_without_the_search_model_files_are_found_by_their_words(cl, monkeypatch, reply):
+    """The AI's computer refusing that one step broke Ask off before its first line, and Search was a server error."""
+    bill = _file("Bills/duke.pdf", title="Duke bill", text_content="Duke bill, due March 3", embedding=str([0.1] * 768))
+    _embed_says(monkeypatch, reply)
+    lines = _ask(cl, "When is the Duke bill due?")
+    assert [s["id"] for s in _one(lines, "sources")] == [bill]
+    assert "".join(x.get("t", "") for x in lines) and not [x for x in lines if "error" in x] and lines[-1] == {"done": True}
+    # Search finds it by its words too, and says that it only looked for those
+    r = _ok(cl.get("/api/search", params={"q": "duke"}))
+    assert [x["id"] for x in r["results"]] == [bill] and "these are matches by words" in r["note"]
+    assert [x["id"] for x in _ok(cl.get("/api/search", params={"q": "duke", "mode": "semantic"}))["results"]] == [bill]

@@ -16,6 +16,7 @@ from .common import (
     _spellfix,
     build_where,
     conn,
+    log,
 )
 
 router = APIRouter()
@@ -93,6 +94,9 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
             except reading.AIDown:
                 if reading.can_embed():          # not turned on isn't worth a note on every search
                     note = "Search by meaning isn't answering right now, so these are matches by words."
+            except Exception as e:               # the AI's computer refused: the model for this isn't downloaded there, or has no memory left
+                log.warning("search by meaning didn't work: %s", e)
+                note = "Search by meaning isn't working right now, so these are matches by words."
         if mode == "semantic" and not order and not sem:
             # "Smart only" with nothing to show by meaning: the matches by words, which the count is of, and why
             kw = by_words()
