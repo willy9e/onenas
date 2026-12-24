@@ -138,7 +138,7 @@ export const actions = {
   lockFolder: el => guard(async () => {
     if (!confirm(`Lock ${el.dataset.path}?\n\nOneNAS will forget everything it indexed inside it (it won't be in search, Ask, Home or alerts), turn off its share links, and ask for your password to open it. The files themselves don't change.`)) return;
     const r = await api<{ folders: string[]; forgot: number }>("/api/locked", { method: "POST", body: { path: el.dataset.path } }); S.locked = r.folders; toast(`Locked. OneNAS forgot ${r.forgot} indexed file${r.forgot === 1 ? "" : "s"} inside.`, 4500); render(); }),
-  unlockFolder: el => guard(async () => { const pw = askPassword(`Stop locking ${el.dataset.path}? OneNAS will index it again.`); if (!pw) return;
+  unlockFolder: el => guard(async () => { const pw = await askPassword(`Stop locking ${el.dataset.path}? OneNAS will index it again.`); if (!pw) return;
     const r = await api<{ folders: string[] }>("/api/locked/remove", { method: "POST", body: { path: el.dataset.path, password: pw } }); S.locked = r.folders; render(); }),
   lockClose: () => guard(async () => { await api("/api/locked/close", { method: "POST" }); render(); }),
 } satisfies Actions;

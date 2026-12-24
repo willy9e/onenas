@@ -38,7 +38,23 @@ export async function secReload() { S.sec = await api<SecurityState>("/api/secur
   if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, need(WZ["twofa"])()) : need(WZ["twofa"])();
   if (b) { const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || ""; b.innerHTML = h + sub + need(WZ["sessions"])(); } }
 
-export function askPassword(why: string) { return prompt(`${why}\n\nType your OneNAS password:`); }
+/** Asks for the password again before something that matters, in a box that hides the letters and that a password
+ *  manager can fill in. Gives the password, or null when the person backs out (Cancel, Escape, a click beside the box). */
+export function askPassword(why: string): Promise<string | null> {
+  return new Promise(res => {
+    const bg = document.createElement("div"); bg.className = "modal-bg";
+    bg.innerHTML = `<form class="modal" style="max-width:440px"><h3 style="margin-top:0;overflow-wrap:anywhere">${esc(why)}</h3>
+      <div class="field"><label>Your OneNAS password, to be sure it's you</label><input name="p" type="password" autocomplete="current-password" required></div>
+      <div class="row" style="justify-content:flex-end"><button type="button" data-m="x">Cancel</button><button class="primary">Continue</button></div></form>`;
+    const done = (pw: string | null) => { document.removeEventListener("keydown", key, true); bg.remove(); res(pw); };
+    // Escape is caught here, ahead of the page's own (events.ts), which would take the box away and leave the question unanswered
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } };
+    document.addEventListener("keydown", key, true);
+    $<HTMLFormElement>("form", bg).onsubmit = e => { e.preventDefault(); done($<HTMLInputElement>("input", bg).value); };
+    bg.onclick = e => { if (e.target === bg || (e.target as HTMLElement).dataset.m) done(null); };
+    document.body.appendChild(bg); $<HTMLInputElement>("input", bg).focus();
+  });
+}
 
 export function showCodes(codes: string[]) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
@@ -247,13 +263,13 @@ export const actions = {
   }),
   rsSend: () => guard(async () => {
     const email = $<HTMLInputElement>("#rsEmail").value.trim(); if (!email) { $("#rsEmail").focus(); return; }
-    const pw = askPassword("Set the recovery email"); if (!pw) return;
+    const pw = await askPassword("Set the recovery email"); if (!pw) return;
     const r = await api<{ sent_to: string }>("/api/reset/email", { method: "POST", body: { email, password: pw } });
     await rsReload(); $("#rsConfirm").hidden = false; $("#rsCode").focus(); toast(`Code sent to ${r.sent_to}. Check spam if it isn't there in a minute.`, 4500);
   }),
   rsConfirm: () => guard(async () => { const r = await api<{ email: string }>("/api/reset/email/confirm", { method: "POST", body: { code: $<HTMLInputElement>("#rsCode").value } });
     toast(`Password reset by email is on, to ${r.email}`, 4000); rsReload(); }),
-  rsRemove: () => guard(async () => { const pw = askPassword("Turn off password reset by email"); if (!pw) return;
+  rsRemove: () => guard(async () => { const pw = await askPassword("Turn off password reset by email"); if (!pw) return;
     await api("/api/reset/email/remove", { method: "POST", body: { password: pw } }); toast("Password reset by email is off"); rsReload(); }),
   myPw: () => guard(async () => {
     if ($<HTMLInputElement>("#mp1").value !== $<HTMLInputElement>("#mp2").value) throw new Error("The new passwords don't match");
@@ -284,7 +300,7 @@ export const actions = {
     await api(`/api/shares/${el.dataset.id}/end`, { method: "POST" }); S.links = await api<Share[]>("/api/shares"); const b = $maybe("#linkbox"); if (b) b.outerHTML = linksHTML(S.links, false); toast("Link turned off"); }),
   pkAdd: () => guard(async () => {
     if (!window.PublicKeyCredential) throw new Error("This browser can't make passkeys");
-    const pw = askPassword("Add a passkey"); if (!pw) return;
+    const pw = await askPassword("Add a passkey"); if (!pw) return;
     const st = await api<{ handle: string; options: CreationOptionsJSON }>("/api/passkeys/register/start", { method: "POST", body: { password: pw } }), o = st.options;
     const publicKey: PublicKeyCredentialCreationOptions = { ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
       excludeCredentials: (o.excludeCredentials || []).map(c => ({ ...c, id: unb64u(c.id) })) };
@@ -315,7 +331,7 @@ export const actions = {
       const p1 = $<HTMLInputElement>("#cfgP1").value, p2 = $<HTMLInputElement>("#cfgP2").value;
       if (p1.length < 8) { toast("Use a passphrase of at least 8 characters"); $("#cfgP1").focus(); return; }
       if (p1 !== p2) { toast("The passphrases don't match"); $("#cfgP2").focus(); return; }
-      const pw = askPassword("Include passwords and keys in the file"); if (!pw) return;
+      const pw = await askPassword("Include passwords and keys in the file"); if (!pw) return;
       Object.assign(body, { passphrase: p1, password: pw });
     }
     const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -331,13 +347,13 @@ export const actions = {
   cfgLoad: () => guard(async () => {
     const c = S.cfgFile; if (!c) return;
     if (c.replace && !confirm("Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?")) return;
-    const pw = askPassword("Load this settings file"); if (!pw) return;
+    const pw = await askPassword("Load this settings file"); if (!pw) return;
     const r = await api<{ done: Record<string, number>; browser: Record<string, string> | null }>("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
     if (r.browser) for (const [k, v] of Object.entries(r.browser)) { try { if (k.startsWith("onenas.")) localStorage.setItem(k, v); } catch { } }
     S.cfgFile = null; toast("Settings loaded"); setTimeout(() => location.reload(), 700);
   }),
   tfStart: () => guard(async () => {
-    const pw = askPassword("Turn on two-step sign-in"); if (!pw) return;
+    const pw = await askPassword("Turn on two-step sign-in"); if (!pw) return;
     const r = await api<{ qr: string; secret: string }>("/api/security/2fa/start", { method: "POST", body: { password: pw } });
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
@@ -351,11 +367,11 @@ export const actions = {
   }),
   tfConfirm: () => tfConfirm(),
   tfRecovery: () => guard(async () => {
-    const pw = askPassword("Make new recovery codes? The old ones stop working."); if (!pw) return;
+    const pw = await askPassword("Make new recovery codes? The old ones stop working."); if (!pw) return;
     const r = await api<{ recovery_codes: string[] }>("/api/security/2fa/recovery", { method: "POST", body: { password: pw } }); showCodes(r.recovery_codes); secReload(); actReload();
   }),
   tfOff: () => guard(async () => {
-    const pw = askPassword("Turn off two-step sign-in? Signing in will need only your password."); if (!pw) return;
+    const pw = await askPassword("Turn off two-step sign-in? Signing in will need only your password."); if (!pw) return;
     await api("/api/security/2fa/disable", { method: "POST", body: { password: pw } }); toast("Two-step sign-in is off"); secReload(); actReload();
   }),
   sesEnd: el => guard(async () => { await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" }); toast("Signed out"); secReload(); actReload(); }),
