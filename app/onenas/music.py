@@ -176,13 +176,14 @@ TRACK_COLS = f"""i.id, i.path, i.name, i.ext, {ART.replace('meta', 'i.meta')} AS
 @router.get("/api/music/recent")
 def recent(limit: int = Query(24, ge=1, le=100)):
     """Albums with the newest songs first."""
+    w, p = _q("")                                     # without the recordings an account keeps out of Music, like the other lists
     sc, sp = accounts.scope_sql()
     with db.connect() as c:
         return c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover,
                                     max(id) AS newest
-                             FROM items WHERE {AUDIO}{sc} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
-                         [sorted(formats.AUDIO_EXT), *sp, limit]).fetchall()
+                             FROM items WHERE {AUDIO}{w}{sc} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
+                         [sorted(formats.AUDIO_EXT), *p, *sp, limit]).fetchall()
 
 
 def _name(v):

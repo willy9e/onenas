@@ -219,3 +219,13 @@ def test_music_keeps_other_peoples_private_folders_to_themselves(cl):
     assert ann.get(f"/api/music/position/{memo}").json() == {"position": 0, "duration": None}
     assert ann.put(f"/api/music/position/{memo}", json={"position": 3990, "duration": 4000}).status_code == 200       # "finished": not hers to say
     assert bob.get(f"/api/music/position/{memo}").json() == {"position": 100, "duration": 4000}
+
+
+def test_recently_added_leaves_out_recordings_when_asked(cl):
+    """An account that keeps recordings and voice memos out of Music still got them under Recently added."""
+    _file("S5b/Music/song.mp3", meta=json.dumps({"Artist": "Band", "Album": "LP", "Title": "Song"}))
+    _file("S5b/memo.m4a", meta="{}")
+    albums = lambda: [a["album"] for a in cl.get("/api/music/recent").json()]
+    assert albums() == ["Recordings", "LP"]             # the newest first, and recordings count until the account says otherwise
+    assert cl.put("/api/prefs", json={"music.recordings": False}).status_code == 200
+    assert albums() == ["LP"]
