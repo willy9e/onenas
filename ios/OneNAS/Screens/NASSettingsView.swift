@@ -107,6 +107,8 @@ struct SettingGroup: Identifiable {
     var note: String
     /// Empty for Security and People & sharing, whose pages are drawn by themselves.
     var parts: [SettingPart] = []
+    /// Pages of this app that the web app's page leads to, and what's there.
+    var pages: [(Page, String)] = []
     var web: [WebOnly] = []
 
     /// The web app's pages in the web app's order. Its Menu, Pages and Appearance arrange the web
@@ -125,7 +127,8 @@ struct SettingGroup: Identifiable {
         SettingGroup(id: "rules", title: "Rules", icon: "checklist",
                      note: "How sure the AI must be, which folders to leave alone, and your filing rules.",
                      parts: [.organize, .music, .library],
-                     web: [WebOnly(title: "Filing rules", icon: "list.bullet.rectangle", detail: "Your own rules for where things go. Made in a browser, or from a correction in Review.", page: "rules")]),
+                     pages: [(.rules, "Your own filing rules for where things go."),
+                             (.automations, "What OneNAS does by itself when a file arrives.")]),
         SettingGroup(id: "security", title: "Security", icon: "lock.shield",
                      note: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened."),
         SettingGroup(id: "people", title: "People & sharing", icon: "person.2",
@@ -194,8 +197,9 @@ extension SettingPart {
                 SettingField("exclude_folders", "Folders OneNAS doesn't index", .list("Downloads\nBackups/Old laptop"), note: "From the top of the main folder or a drive, like Backups/Old laptop."),
             ]),
         ],
-        pages: [(.status, "How the NAS's drives are doing, and a check of them now.")],
-        web: [WebOnly(title: "Drives and volumes", icon: "externaldrive", detail: "Which volumes OneNAS indexes, and its RAID pools. Chosen in a browser.", page: "settings/drives")])
+        pages: [(.status, "How the NAS's drives are doing, and a check of them now."),
+                (.pools, "The RAID arrays, the volumes on them and the drives in each.")],
+        web: [WebOnly(title: "Drives and volumes", icon: "externaldrive", detail: "Which volumes OneNAS indexes. Chosen in a browser.", page: "settings/drives")])
 
     // ---------------------------------------------------------------- Connections
 
@@ -457,6 +461,8 @@ extension SettingPart {
 enum SettingPlace {
     case part(SettingPart)
     case security, password, accounts, links, uploads, phones, addons
+    /// A page of its own in this app's menu.
+    case page(Page)
     /// Only in a browser.
     case web(WebOnly)
 }
@@ -512,7 +518,13 @@ struct SettingHit: Identifiable {
                                           words: "\(base) \(field.label) \(field.note) \(field.kind.choices)".lowercased(), rank: 2, place: .part(part), field: field.id))
                 }
             }
+            for (page, about) in part.pages { add(page, about, path: path) }
             for web in part.web { add(web, path: path, rank: 2) }
+        }
+
+        func add(_ page: Page, _ about: String, path: String) {
+            out.append(SettingHit(id: "page|\(page.rawValue)|\(path)", label: page.title, path: path, icon: page.icon,
+                                  words: "\(path) \(page.title) \(about)".lowercased(), rank: 2, place: .page(page)))
         }
 
         func add(_ web: WebOnly, path: String, rank: Double) {
@@ -544,6 +556,7 @@ struct SettingHit: Identifiable {
                 add("phones", "Send from your phone", "iphone", in: group.title, .phones)
             default:
                 for part in group.parts { add(part, in: group.title) }
+                for (page, about) in group.pages { add(page, about, path: group.title) }
                 for web in group.web { add(web, path: group.title, rank: 1) }
             }
         }
@@ -656,6 +669,7 @@ struct NASSettingsView: View {
         case .uploads: UploadLinksView()
         case .phones: PhonesView()
         case .addons: AddonsView()
+        case .page(let page): PageView(page: page)
         case .web: EmptyView()      // drawn as a row that opens a browser, not as a page
         }
     }
@@ -667,7 +681,7 @@ struct NASSettingsView: View {
         case "security": SecurityView()
         case "people": PeopleSharingView()
         default:
-            if group.parts.count == 1, group.web.isEmpty, let only = group.parts.first {
+            if group.parts.count == 1, group.pages.isEmpty, group.web.isEmpty, let only = group.parts.first {
                 SettingsForm(part: only)
             } else {
                 SettingGroupView(group: group)
@@ -707,6 +721,7 @@ struct SettingGroupView: View {
                 ForEach(group.parts) { part in
                     NavigationLink { SettingsForm(part: part) } label: { SettingsLabel(title: part.title, icon: part.icon, detail: part.brief ?? part.note) }
                 }
+                ForEach(group.pages, id: \.0) { SettingsPageRow(page: $0.0, detail: $0.1) }
                 ForEach(group.web) { InBrowserRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page) }
             }
         }

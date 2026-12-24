@@ -54,6 +54,9 @@ struct StatusView: View {
                     }
                     if let g = s.integrity { bitRot(g) }
                     if let d = s.drives { drives(d) }
+                    TitledCard(title: "Storage pools", to: Page.pools.route) {
+                        quiet("The RAID arrays, the volumes on them, and what to do when a drive goes missing.")
+                    }
                     if let b = s.backups { backups(b, s.side?.backup) }
                     if let stats = s.stats, !stats.kinds.isEmpty { kinds(stats) }
                     if let stats = s.stats, !stats.errors.isEmpty { errors(stats) }
@@ -253,23 +256,31 @@ struct StatusView: View {
             } else {
                 Upkeep.Lines {
                     ForEach(d.drives) { drive in
-                        HStack(alignment: .top, spacing: 10) {
-                            Upkeep.StandingMark(standing: Self.standing(drive: drive.status))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Upkeep.NameAndChips {
-                                    Text(drive.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                                } chips: {
-                                    let health = Self.health(drive.status)
-                                    if let tone = health.tone { ToneChip(text: health.words, tone: tone) } else { Chip(text: health.words) }
+                        // As on the web, each opens the drive's own page
+                        NavigationLink { DriveView(drive: drive) } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Upkeep.StandingMark(standing: Self.standing(drive: drive.status))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Upkeep.NameAndChips {
+                                        Text(drive.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                                    } chips: {
+                                        let health = Self.health(drive.status)
+                                        if let tone = health.tone { ToneChip(text: health.words, tone: tone) } else { Chip(text: health.words) }
+                                    }
+                                    quiet(Self.facts(drive))
+                                    if !drive.notes.isEmpty {
+                                        Text(drive.notes.joined(separator: " · ")).font(.footnote)
+                                            .foregroundStyle(drive.status == "fail" ? Theme.warn : Theme.muted)
+                                    }
                                 }
-                                quiet(Self.facts(drive))
-                                if !drive.notes.isEmpty {
-                                    Text(drive.notes.joined(separator: " · ")).font(.footnote)
-                                        .foregroundStyle(drive.status == "fail" ? Theme.warn : Theme.muted)
-                                }
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Chevron().padding(.top, 3)
                             }
+                            .contentShape(Rectangle())
+                            .accessibilityElement(children: .combine)
                         }
-                        .accessibilityElement(children: .combine)
+                        .buttonStyle(.plain)
                     }
                 }
                 if let note = d.note, !note.isEmpty { quiet(note) }
@@ -398,7 +409,7 @@ struct StatusView: View {
 
     private func kinds(_ stats: Stats) -> some View {
         let top = Double(max(1, stats.kinds.map(\.bytes).max() ?? 1))
-        return TitledCard(title: "Storage by type") {
+        return TitledCard(title: "Storage by type", to: Page.analytics.route) {
             VStack(alignment: .leading, spacing: 11) {
                 ForEach(allKinds ? stats.kinds : Array(stats.kinds.prefix(8)), id: \.self) { kind in
                     VStack(alignment: .leading, spacing: 5) {
@@ -598,7 +609,8 @@ struct StatusView: View {
     private func apps(_ a: NasApps) -> some View {
         // The ones that need a look come first, so cutting the list short never hides them
         let ordered = a.apps.filter { a.problems.contains($0.name) } + a.apps.filter { !a.problems.contains($0.name) }
-        return TitledCard(title: "Apps on the NAS", note: a.apps.isEmpty ? nil : Upkeep.count(a.apps.count, "container", "containers"), warn: !a.problems.isEmpty) {
+        return TitledCard(title: "Apps on the NAS", note: a.apps.isEmpty ? nil : Upkeep.count(a.apps.count, "container", "containers"), to: Page.apps.route,
+                          warn: !a.problems.isEmpty) {
             if !a.online {
                 trouble("OneNAS's updater service isn't running, and it's what reads Docker. Run install.sh on the NAS once (or update OneNAS) to add it.")
             }

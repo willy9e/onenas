@@ -410,6 +410,8 @@ struct Stats: Codable, Sendable {
     var totals: Totals
     var kinds: [KindCount]
     var pending: Int
+    /// What's coming up, counted the ways the menu can: "week", "month", "overdue".
+    var dueCounts: [String: Int]?
     var errors: [ErrorRow]
     var status: [StepCount]?
     var state: Notes?

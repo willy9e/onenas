@@ -1,18 +1,39 @@
 import SwiftUI
 
-/// Every place in the app besides Home and Search. The sections can be tabs (Settings chooses
-/// which); the rest are upkeep, reached from Settings.
+/// Every place in the app besides Home and Search, by the names the web app's menu has for them.
+/// Any but Settings can be a tab or a shortcut on Home (Settings chooses which); the Menu has the rest.
 enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
     case files, photos, library, music, review, due, albums, offline, trash, tasks, status, activity, settings
+    case menu, rules, automations, moves, analytics, pools, apps, importing
 
     var id: String { rawValue }
 
-    /// What can be a tab, and is a shortcut on Home when it isn't.
-    static let sections: [Page] = [.files, .photos, .library, .music, .review, .due, .albums, .offline]
-    /// Looking after the NAS.
-    static let upkeep: [Page] = [.status, .tasks, .activity, .trash]
+    /// The web app's groups (Settings, Menu, "Group the menu"), and what's in each in its order.
+    enum Group: String, CaseIterable, Identifiable, Sendable {
+        case main, library, organize, system
 
-    var canBeTab: Bool { Self.sections.contains(self) }
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .main: "Main"
+            case .library: "Library"
+            case .organize: "Organize"
+            case .system: "System"
+            }
+        }
+
+        var pages: [Page] {
+            switch self {
+            case .main: [.files]
+            case .library: [.photos, .albums, .offline, .music, .library]
+            case .organize: [.due, .review, .rules, .automations, .moves, .trash]
+            case .system: [.analytics, .status, .pools, .tasks, .apps, .activity, .importing]
+            }
+        }
+    }
+
+    var canBeTab: Bool { self != .settings }
 
     /// Whether this account gets the page, by the web app's own rule for its menu: an account kept
     /// to some folders has its files, albums and the library; a viewer everything but Review, Trash
@@ -21,10 +42,10 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
     func isOpen(to me: Me?) -> Bool {
         guard let me, !me.owner else { return true }
         switch self {
-        case .files, .library, .albums, .offline, .settings: return true
+        case .files, .library, .albums, .offline, .settings, .menu: return true
         case .photos, .music, .due: return !me.isLimited
-        case .review, .trash: return me.canEdit
-        case .tasks, .status, .activity: return false
+        case .review, .moves, .trash: return me.canEdit
+        case .tasks, .status, .activity, .rules, .automations, .analytics, .pools, .apps, .importing: return false
         }
     }
 
@@ -43,6 +64,14 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .status: "Status"
         case .activity: "Activity"
         case .settings: "Settings"
+        case .menu: "Menu"
+        case .rules: "Rules"
+        case .automations: "Automations"
+        case .moves: "History"
+        case .analytics: "Analytics"
+        case .pools: "Storage pools"
+        case .apps: "Apps"
+        case .importing: "Import"
         }
     }
 
@@ -61,6 +90,14 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .status: "waveform.path.ecg"
         case .activity: "clock.arrow.circlepath"
         case .settings: "gearshape"
+        case .menu: "line.3.horizontal"
+        case .rules: "list.bullet.rectangle"
+        case .automations: "wand.and.stars"
+        case .moves: "arrow.uturn.backward.circle"
+        case .analytics: "chart.bar"
+        case .pools: "externaldrive.connected.to.line.below"
+        case .apps: "shippingbox"
+        case .importing: "square.and.arrow.down.on.square"
         }
     }
 
@@ -91,6 +128,14 @@ struct PageView: View {
         case .activity: ActivityView()
         case .offline: OfflineView()
         case .settings: SettingsView()
+        case .menu: MenuView()
+        case .rules: RulesView()
+        case .automations: AutomationsView()
+        case .moves: MovesView()
+        case .analytics: AnalyticsView()
+        case .pools: StoragePoolsView()
+        case .apps: NasAppsView()
+        case .importing: ImportView()
         }
     }
 }
@@ -223,6 +268,11 @@ struct ActivityView: View {
         }
         Text("Files added, changed, gone or moved on the NAS, as OneNAS saw them on its scans (every few minutes). A burst of changes you didn't make can be ransomware or a sync gone wrong: OneNAS alerts you when it sees one.")
             .font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
+        // The web app's button beside the page's name
+        NavigationLink("Moves and approvals", value: Page.moves.route)
+            .buttonStyle(.doorLink)
+            .padding(.horizontal, -6)
+            .accessibilityIdentifier("activityMoves")
         if d.total > 0 {
             // Side by side on a wide screen, as the web app has them
             CardColumns(spacing: 14) {

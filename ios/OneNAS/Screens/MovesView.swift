@@ -159,17 +159,15 @@ private struct MoveRecordRow: View {
             picture
             VStack(alignment: .leading, spacing: 4) {
                 words
-                if let all = row.all {
-                    NavigationLink(all.count == 1 ? "Show it" : "Show all \(all.count.formatted())") { MoveRecordsOfOneGo(row: row, forgotten: forgotten) }
-                        .buttonStyle(.doorLink)
-                        .padding(.leading, -10)
-                        .padding(.vertical, -10)
-                        .accessibilityIdentifier("movesShowAll")
-                }
-                if isOver {
-                    Text(undone).font(.footnote).foregroundStyle(Theme.muted)
-                } else if let undo {
-                    Filing.Buttons(busy: busy) { button(undo) }
+                if isOver { Text(undone).font(.footnote).foregroundStyle(Theme.muted) }
+                if row.all != nil || (!isOver && undo != nil) {
+                    Filing.Buttons(busy: busy) {
+                        if let all = row.all {
+                            NavigationLink(all.count == 1 ? "Show it" : "Show all \(all.count.formatted())") { MoveRecordsOfOneGo(row: row, forgotten: forgotten) }
+                                .accessibilityIdentifier("movesShowAll")
+                        }
+                        if !isOver, let undo { button(undo) }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

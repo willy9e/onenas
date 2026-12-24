@@ -38,6 +38,8 @@ struct SettingsView: View {
                     .accessibilityIdentifier("customizeHome")
                 NavigationLink { TabsView() } label: { SettingsLabel(title: "Tabs", icon: "dock.rectangle") }
                     .accessibilityIdentifier("customizeTabs")
+                NavigationLink { ShortcutsView() } label: { SettingsLabel(title: "Shortcuts", icon: "square.grid.2x2") }
+                    .accessibilityIdentifier("customizeShortcuts")
                 Toggle(isOn: $prefs.grid) { SettingsLabel(title: "Files as a grid", icon: "square.grid.2x2") }
                 Toggle(isOn: $prefs.compact) { SettingsLabel(title: "Compact rows", icon: "rectangle.compress.vertical") }
             } header: {
@@ -98,14 +100,11 @@ struct SettingsView: View {
                 NavigationLink { NASSettingsView() } label: {
                     SettingsLabel(title: owner ? "NAS settings" : "Your account", icon: owner ? "server.rack" : "person.crop.circle")
                 }
-                ForEach(Page.upkeep.filter { $0.isOpen(to: session.config?.me) }) { page in
-                    NavigationLink(value: page.route) { SettingsLabel(title: page.title, icon: page.icon) }
-                }
             } header: {
                 Text("Your NAS")
             } footer: {
                 Text(owner
-                     ? "NAS settings holds what the web app's Settings does, under the same names: connections, rules, security, people and sharing, updates and backups. Add-ons are there too."
+                     ? "What the web app's Settings holds, under the same names: connections, rules, security, people and sharing, updates and backups. Add-ons are there too. Status, Tasks, Trash and the other pages are in the menu at the top of Home."
                      : "Your account holds your password. The rest of the NAS's settings are the owner's.")
             }
 

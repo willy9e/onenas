@@ -300,18 +300,29 @@ final class ModelTests: XCTestCase {
         XCTAssertTrue(again.grid)
         XCTAssertEqual(again.opensOn, "music")
 
-        // Shortcuts is the way to the sections that aren't tabs: it can't be hidden, even if an
-        // older choice says so
-        XCTAssertFalse(HomeCard.shortcuts.canHide)
+        // Every card can be hidden: the menu at the top of Home has every page
         again.hidden = [.shortcuts, .recent]
-        XCTAssertTrue(again.shown.contains(.shortcuts))
+        XCTAssertFalse(again.shown.contains(.shortcuts))
         XCTAssertFalse(again.shown.contains(.recent))
         store.set(["shortcuts", "review"], forKey: "home.hidden")
-        XCTAssertEqual(Prefs(defaults: store).hidden, [.review])
+        XCTAssertEqual(Prefs(defaults: store).hidden, [.shortcuts, .review])
 
-        // What an older version saved: unknown names drop out, cards it didn't have join in, repeats go
+        // The shortcuts are chosen too. One that's a tab, or has a card, steps aside and keeps its place
+        again.hidden = [.due]
+        again.chosen = [.status, .music, .review, .due, .trash]
+        XCTAssertEqual(again.shortcuts, [.status, .review, .due, .trash])            // Music is a tab
+        let me = Me(name: "Sam", role: "owner", owner: true, home: nil, folders: [])
+        XCTAssertEqual(again.chosen.map { ShortcutsView.aside($0, again, me) }, [nil, "In the tab bar", "Has a card", nil, nil])
+        XCTAssertEqual(Prefs(defaults: store).chosen, [.status, .music, .review, .due, .trash])
+        store.set(["gone", "settings", "trash", "trash"], forKey: "phone.shortcuts")
+        XCTAssertEqual(Prefs(defaults: store).chosen, [.trash])
+        store.set([String](), forKey: "phone.shortcuts")
+        XCTAssertEqual(Prefs(defaults: store).chosen, [])                            // none is a choice too
+
+        // What an older version saved: unknown names drop out, and Settings (never a tab), cards it
+        // didn't have join in, repeats go
         store.set(["recent", "nope", "review", "review"], forKey: "home.cards")
-        store.set(["files", "files", "trash", "nope", "photos", "library", "music"], forKey: "phone.tabs")
+        store.set(["files", "files", "settings", "nope", "photos", "library", "music"], forKey: "phone.tabs")
         store.set(99, forKey: "home.recent")
         let old = Prefs(defaults: store)
         XCTAssertEqual(Set(old.cards), Set(HomeCard.allCases))
@@ -321,6 +332,7 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(old.recent, 30)
 
         old.reset()
+        XCTAssertEqual(old.chosen, Prefs.startingShortcuts)
         XCTAssertEqual(old.cards, HomeCard.allCases)
         XCTAssertEqual(old.recent, 12)
         XCTAssertFalse(old.grid)
@@ -337,9 +349,14 @@ final class ModelTests: XCTestCase {
 
         XCTAssertEqual(pages(nil), Set(Page.allCases))              // before the NAS has said who this is
         XCTAssertEqual(pages(owner), Set(Page.allCases))
-        XCTAssertEqual(pages(editor), [.files, .photos, .library, .music, .review, .due, .albums, .offline, .trash, .settings])
-        XCTAssertEqual(pages(viewer), [.files, .photos, .library, .music, .due, .albums, .offline, .settings])
-        XCTAssertEqual(pages(limited), [.files, .library, .albums, .offline, .settings])   // an editor, but kept to a folder
+        XCTAssertEqual(pages(editor), [.files, .photos, .library, .music, .review, .due, .albums, .offline, .moves, .trash, .settings, .menu])
+        XCTAssertEqual(pages(viewer), [.files, .photos, .library, .music, .due, .albums, .offline, .settings, .menu])
+        XCTAssertEqual(pages(limited), [.files, .library, .albums, .offline, .settings, .menu])   // an editor, but kept to a folder
+
+        // The menu has every page once: all but itself and Settings are in one of the web's groups
+        let grouped = Page.Group.allCases.flatMap(\.pages)
+        XCTAssertEqual(grouped.count, Set(grouped).count)
+        XCTAssertEqual(Set(grouped), Set(Page.allCases).subtracting([.menu, .settings]))
 
         XCTAssertTrue(limited.isLimited)
         XCTAssertFalse(limited.canEdit)

@@ -76,6 +76,12 @@ struct HomeView: View {
         .toolbar {
             // The page has its own heading; "Home" is still what the back button and VoiceOver call it.
             ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+            if !prefs.isTab(.menu) {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink(value: Page.menu.route) { Label(Page.menu.title, systemImage: Page.menu.icon) }
+                        .accessibilityIdentifier("menu")
+                }
+            }
             if session.canEdit {            // an account that only looks has nothing to add
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -137,12 +143,8 @@ struct HomeView: View {
         }
     }
 
-    /// The sections that aren't tabs, less the ones that already have a card here.
-    private var shortcuts: [Page] {
-        prefs.shortcuts.filter { page in
-            page.isOpen(to: me) && !(page == .review && prefs.shown.contains(.review)) && !(page == .due && prefs.shown.contains(.due))
-        }
-    }
+    /// The pages chosen as shortcuts, less the tabs and the ones that already have a card here.
+    private var shortcuts: [Page] { prefs.chosen.filter { ShortcutsView.aside($0, prefs, me) == nil } }
 
     @ViewBuilder
     private func card(for card: HomeCard, _ home: Home) -> some View {

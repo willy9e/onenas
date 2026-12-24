@@ -7,10 +7,6 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
-    /// Shortcuts is the only way to the sections that aren't tabs, so it can't be switched off.
-    /// It steps aside by itself when every section has a tab or a card.
-    var canHide: Bool { self != .shortcuts }
-
     var title: String {
         switch self {
         case .review: "Review"
@@ -39,19 +35,23 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
 /// How this iPhone's owner has arranged the app: the web app's Customize, for the parts a phone has.
 /// Kept on this iPhone. A choice the web app has too goes under the web's name for it (the layout
 /// of a folder, the spacing, the greeting, how many recent files); the tab bar is this app's own,
-/// so its two keys are too. Home's cards go under the web's names but hold the phone's own cards
+/// so its keys are too. Home's cards go under the web's names but hold the phone's own cards
 /// as well, so they aren't the web's list: nothing here is sent to the NAS.
 @MainActor @Observable
 final class Prefs {
     static let shared = Prefs()
 
-    /// As many sections as fit beside Home and Search.
+    /// As many pages as fit beside Home and Search.
     static let mostTabs = 3
     static let startingTabs: [Page] = [.files, .photos, .library]
     static let recentChoices = [0, 6, 12, 18, 24, 30]
 
-    /// The sections that are tabs, in order, between Home and Search.
+    static let startingShortcuts: [Page] = [.files, .photos, .library, .music, .review, .due, .albums, .offline]
+
+    /// The pages that are tabs, in order, between Home and Search.
     var tabs: [Page] { didSet { save(tabs.map(\.rawValue), "phone.tabs") } }
+    /// The pages chosen as shortcuts, in order. One that's a tab keeps its place here for when it isn't.
+    var chosen: [Page] { didSet { save(chosen.map(\.rawValue), "phone.shortcuts") } }
     /// The tab the app opens on: "home", "search" or a section's name.
     var start: String { didSet { save(start, "phone.start") } }
     /// Home's cards, in order. Hidden ones keep their place.
@@ -73,6 +73,8 @@ final class Prefs {
         let d = defaults
         let pages = (d.stringArray(forKey: "phone.tabs") ?? Self.startingTabs.map(\.rawValue)).compactMap(Page.init(rawValue:)).filter(\.canBeTab)
         tabs = Array(pages.uniqued().prefix(Self.mostTabs))
+        chosen = (d.stringArray(forKey: "phone.shortcuts") ?? Self.startingShortcuts.map(\.rawValue))
+            .compactMap(Page.init(rawValue:)).filter(\.canBeTab).uniqued()
         start = d.string(forKey: "phone.start") ?? "home"
         // Cards this version adds join at their usual place; ones it no longer has drop out.
         let kept = (d.stringArray(forKey: "home.cards") ?? []).compactMap(HomeCard.init(rawValue:)).uniqued()
@@ -81,7 +83,7 @@ final class Prefs {
             let before = HomeCard.allCases.prefix { $0 != card }.last { list.contains($0) }
             list.insert(card, at: before.flatMap { list.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
         }
-        hidden = Set((d.stringArray(forKey: "home.hidden") ?? []).compactMap(HomeCard.init(rawValue:)).filter(\.canHide))
+        hidden = Set((d.stringArray(forKey: "home.hidden") ?? []).compactMap(HomeCard.init(rawValue:)))
         greeting = d.object(forKey: "home.greeting") as? Bool ?? true
         recent = min(30, max(0, d.object(forKey: "home.recent") as? Int ?? 12))
         grid = d.string(forKey: "browse.layout") == "grid"
@@ -91,10 +93,10 @@ final class Prefs {
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
 
     /// The cards Home shows, in order.
-    var shown: [HomeCard] { cards.filter { !hidden.contains($0) || !$0.canHide } }
+    var shown: [HomeCard] { cards.filter { !hidden.contains($0) } }
 
-    /// The sections that aren't tabs: Home offers these as shortcuts.
-    var shortcuts: [Page] { Page.sections.filter { !tabs.contains($0) } }
+    /// The shortcuts Home offers: the chosen pages that aren't tabs already.
+    var shortcuts: [Page] { chosen.filter { !tabs.contains($0) } }
 
     /// The tab to open on, if it still exists.
     var opensOn: String {
@@ -105,7 +107,7 @@ final class Prefs {
 
     var tabsAreFull: Bool { tabs.count >= Self.mostTabs }
 
-    /// Makes a section a tab, or takes it out. A fourth doesn't fit: one has to go first.
+    /// Makes a page a tab, or takes it out. A fourth doesn't fit: one has to go first.
     func setTab(_ page: Page, _ on: Bool) {
         guard page.canBeTab else { return }
         var now = tabs.filter { $0 != page }
@@ -119,6 +121,7 @@ final class Prefs {
     /// Everything back to how the app starts.
     func reset() {
         tabs = Self.startingTabs
+        chosen = Self.startingShortcuts
         start = "home"
         cards = HomeCard.allCases
         hidden = []

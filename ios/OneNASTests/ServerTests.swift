@@ -558,7 +558,7 @@ final class ServerTests: XCTestCase {
         let kept = try await guest.config().me
         XCTAssertTrue(kept.isLimited)
         XCTAssertFalse(kept.canEdit)
-        XCTAssertEqual(Set(Page.allCases.filter { $0.isOpen(to: kept) }), [.files, .library, .albums, .offline, .settings])
+        XCTAssertEqual(Set(Page.allCases.filter { $0.isOpen(to: kept) }), [.files, .library, .albums, .offline, .settings, .menu])
         _ = try await guest.recent(limit: 3)                    // all Home has to have
         _ = try await guest.browse("")
         _ = try await guest.library()

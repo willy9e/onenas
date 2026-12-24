@@ -9,22 +9,17 @@ struct HomeCardsView: View {
         CardList {
             Section {
                 ForEach(prefs.cards) { card in
-                    if card.canHide {
-                        Toggle(isOn: Binding(get: { !prefs.hidden.contains(card) },
-                                             set: { on in if on { prefs.hidden.remove(card) } else { prefs.hidden.insert(card) } })) {
-                            Label(card.title, systemImage: card.icon)
-                        }
-                        .accessibilityIdentifier("card-\(card.rawValue)")
-                    } else {
-                        LabeledContent { Text("Always") } label: { Label(card.title, systemImage: card.icon) }
-                            .accessibilityIdentifier("card-\(card.rawValue)")
+                    Toggle(isOn: Binding(get: { !prefs.hidden.contains(card) },
+                                         set: { on in if on { prefs.hidden.remove(card) } else { prefs.hidden.insert(card) } })) {
+                        Label(card.title, systemImage: card.icon)
                     }
+                    .accessibilityIdentifier("card-\(card.rawValue)")
                 }
                 .onMove { from, to in prefs.cards.move(fromOffsets: from, toOffset: to) }
             } header: {
                 Text("Cards")
             } footer: {
-                Text("Drag to change the order. Shortcuts stays: it's the way to the sections that aren't tabs. Carry on, Recent photos and Shortcuts step aside when they have nothing to show.")
+                Text("Drag to change the order. Carry on, Recent photos and Shortcuts step aside when they have nothing to show. Every page is in the menu at the top of Home, whatever is here.")
             }
 
             Section {
@@ -55,7 +50,98 @@ struct HomeCardsView: View {
     }
 }
 
-/// Which sections sit in the tab bar between Home and Search, and where the app opens.
+/// The pages that can be picked for a place, under the web app's groups: a tap adds one.
+private struct PagesToAdd: View {
+    /// The pages that are there already.
+    var chosen: [Page]
+    /// The Menu itself is among them: it can be a tab, and needs no shortcut to it on Home.
+    var withMenu = false
+    var isFull = false
+    var hint: String
+    var add: (Page) -> Void
+    @Environment(Session.self) private var session
+
+    var body: some View {
+        ForEach(Page.Group.allCases) { group in
+            let offered = ((withMenu && group == .main ? [.menu] : []) + group.pages)
+                .filter { !chosen.contains($0) && $0.isOpen(to: session.config?.me) }
+            if !offered.isEmpty {
+                Section(group.title) {
+                    ForEach(offered) { page in
+                        Button { add(page) } label: {
+                            HStack {
+                                Label(page.title, systemImage: page.icon).foregroundStyle(Theme.ink)
+                                Spacer()
+                                Image(systemName: "plus.circle.fill").foregroundStyle(isFull ? Theme.muted.opacity(0.5) : Color.green)
+                            }
+                        }
+                        .disabled(isFull)
+                        .accessibilityIdentifier("add-\(page.rawValue)")
+                        .accessibilityHint(hint)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which pages are shortcuts on Home, and in what order.
+struct ShortcutsView: View {
+    @Environment(Session.self) private var session
+    /// Always arranging: the rows keep their handles.
+    @State private var editing = EditMode.active
+    @State private var made = 0
+
+    var body: some View {
+        let prefs = Prefs.shared
+        CardList {
+            Section {
+                ForEach(prefs.chosen) { page in
+                    if let why = Self.aside(page, prefs, session.config?.me) {
+                        // Chosen, but not on Home now: it keeps its place for when it can be.
+                        LabeledContent { Text(why).font(.footnote) } label: { Label(page.title, systemImage: page.icon) }
+                            .foregroundStyle(Theme.muted)
+                    } else {
+                        Label(page.title, systemImage: page.icon).accessibilityIdentifier("shortcut-\(page.rawValue)")
+                    }
+                }
+                .onMove { from, to in prefs.chosen.move(fromOffsets: from, toOffset: to) }
+                .onDelete { prefs.chosen.remove(atOffsets: $0) }
+                if prefs.chosen.isEmpty { Text("None").foregroundStyle(Theme.muted) }
+            } header: {
+                Text("On Home")
+            } footer: {
+                Text("Drag to change the order. Tap a page below to add it.")
+            }
+
+            PagesToAdd(chosen: prefs.chosen, hint: "Adds it to Home") { page in
+                prefs.chosen.append(page)
+                made += 1
+            }
+
+            Section {
+                Button("Put the shortcuts back as they started") {
+                    prefs.chosen = Prefs.startingShortcuts
+                    made += 1
+                }
+            }
+        }
+        .environment(\.editMode, $editing)
+        .id(made)       // as in Tabs: a row that joins the list would have no handle otherwise
+        .navigationTitle("Shortcuts")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Why a chosen shortcut isn't on Home: it's a tab, it has a card there, or this account doesn't get it.
+    static func aside(_ page: Page, _ prefs: Prefs, _ me: Me?) -> String? {
+        if !page.isOpen(to: me) { return "Not for this account" }
+        if prefs.isTab(page) { return "In the tab bar" }
+        if page == .review && prefs.shown.contains(.review) || page == .due && prefs.shown.contains(.due) { return "Has a card" }
+        return nil
+    }
+}
+
+/// Which pages sit in the tab bar between Home and Search, and where the app opens.
 struct TabsView: View {
     @Environment(Session.self) private var session
     /// Always arranging: the rows keep their handles.
@@ -65,7 +151,6 @@ struct TabsView: View {
     var body: some View {
         @Bindable var prefs = Prefs.shared
         let me = session.config?.me
-        let offered = prefs.shortcuts.filter { $0.isOpen(to: me) }
         CardList {
             Section {
                 Label("Home", systemImage: "house").foregroundStyle(Theme.muted)
@@ -85,32 +170,8 @@ struct TabsView: View {
             } header: {
                 Text("In the tab bar")
             } footer: {
-                Text("Home and Search are always there. \(Prefs.mostTabs) more fit between them.")
-            }
-
-            if !offered.isEmpty {
-                Section {
-                    ForEach(offered) { page in
-                        Button {
-                            prefs.setTab(page, true)
-                            made += 1
-                        } label: {
-                            HStack {
-                                Label(page.title, systemImage: page.icon).foregroundStyle(Theme.ink)
-                                Spacer()
-                                Image(systemName: "plus.circle.fill")
-                                    .foregroundStyle(prefs.tabsAreFull ? Theme.muted.opacity(0.5) : Color.green)
-                            }
-                        }
-                        .disabled(prefs.tabsAreFull)
-                        .accessibilityIdentifier("add-\(page.rawValue)")
-                        .accessibilityHint(prefs.tabsAreFull ? "The tab bar is full" : "Adds it to the tab bar")
-                    }
-                } header: {
-                    Text("Shortcuts on Home")
-                } footer: {
-                    Text(prefs.tabsAreFull ? "Take one out of the tab bar to make room for another." : "Tap one to put it in the tab bar.")
-                }
+                Text(prefs.tabsAreFull ? "Home and Search are always there. The bar is full: take one out to make room for another."
+                     : "Home and Search are always there, and \(Prefs.mostTabs) more fit between them. Tap a page below to add it.")
             }
 
             Section {
@@ -122,6 +183,12 @@ struct TabsView: View {
                     ForEach(prefs.tabs.filter { $0.isOpen(to: me) }) { Text($0.title).tag($0.rawValue) }
                     Text("Search").tag("search")
                 }
+            }
+
+            PagesToAdd(chosen: prefs.tabs, withMenu: true, isFull: prefs.tabsAreFull,
+                       hint: prefs.tabsAreFull ? "The tab bar is full" : "Adds it to the tab bar") { page in
+                prefs.setTab(page, true)
+                made += 1
             }
 
             Section {
