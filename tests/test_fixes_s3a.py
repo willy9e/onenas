@@ -220,3 +220,40 @@ def test_filter_counts_leave_out_what_the_search_leaves_out(cl):
     only = cl.get("/api/facets?folder=S3a/F&sensitive=only").json()
     assert _counts(only["kind"]) == {"image": 1} and _counts(only["category"]) == {"Personal": 1}
     assert cl.get("/api/search?folder=S3a/F&sensitive=only").json()["total"] == 1
+
+
+# ---------------------------------------------------------------- "Smart only" when there's nothing to find by meaning
+def test_smart_only_shows_matches_by_words_when_meaning_cant_be_searched(cl, monkeypatch):
+    from onenas import config, reading
+    _file("S3a/S/electric bill.txt")
+
+    def down(text, kind="document"):
+        raise reading.AIDown("down")
+    monkeypatch.setattr(reading, "embed", down)
+    smart = lambda **more: cl.get("/api/search", params={"q": "electric", "mode": "semantic", "exact": "1", **more}).json()
+    # an AI is set up but isn't answering: it said "N files" over an empty list, under a note about matches by words
+    monkeypatch.setattr(reading, "can_embed", lambda: True)
+    r = smart()
+    assert [x["name"] for x in r["results"]] == ["electric bill.txt"] and r["total"] == 1
+    assert r["note"] == "Search by meaning isn't answering right now, so these are matches by words."
+    # search by meaning isn't turned on at all: the same files, and a note, where there was neither
+    monkeypatch.setattr(reading, "can_embed", lambda: False)
+    r = smart()
+    assert [x["name"] for x in r["results"]] == ["electric bill.txt"] and r["total"] == 1
+    assert r["note"] == "Search by meaning isn't turned on, so these are matches by words."
+    assert smart(folder="S3a/Elsewhere")["results"] == [] and smart(folder="S3a/Elsewhere")["total"] == 0
+    # "Smart + keyword" was right already, and says nothing when meaning is simply off
+    r = cl.get("/api/search?q=electric&mode=hybrid&exact=1").json()
+    assert [x["name"] for x in r["results"]] == ["electric bill.txt"] and r["total"] == 1 and r["note"] is None
+
+    # it answers, but no file here has been read for its meaning yet
+    monkeypatch.setattr(reading, "embed", lambda text, kind="document": [0.01] * config.EMBED_DIM)
+    monkeypatch.setattr(reading, "can_embed", lambda: True)
+    r = smart()
+    assert [x["name"] for x in r["results"]] == ["electric bill.txt"] and r["total"] == 1
+    assert r["note"] == "Nothing here has been read for its meaning yet, so these are matches by words."
+    # and once some have, "Smart only" is by meaning alone, as it was: the file that only has the word isn't in it
+    near = _file("S3a/S/power company.txt", embedding=str([0.01] * config.EMBED_DIM))
+    r = smart()
+    assert [x["id"] for x in r["results"]] == [near] and r["note"] is None
+    assert smart(offset=60)["results"] == []                           # past its end: nothing, not the matches by words

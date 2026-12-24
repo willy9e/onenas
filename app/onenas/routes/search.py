@@ -64,9 +64,9 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
             return {"results": rows, "total": total, "note": None}
 
         n = limit + offset
-        kw = []
-        if mode in ("keyword", "hybrid") or order:
-            kw = c.execute(
+
+        def by_words():
+            return c.execute(
                 f"""SELECT {ITEM_COLS},
                        ts_headline('english', left(coalesce(text_content, ''), 50000), query,
                          'MaxFragments=2,MaxWords=18,MinWords=6,StartSel=<mark>,StopSel=</mark>') AS snippet
@@ -75,6 +75,8 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
                     ORDER BY {order or 'ts_rank(tsv, query) + 2 * ts_rank(meta_tsv, query) DESC, mtime DESC NULLS LAST'}
                     LIMIT %s""",
                 [q, f"%{q}%", *params, n]).fetchall()
+
+        kw = by_words() if mode in ("keyword", "hybrid") or order else []
         total = c.execute(
             f"SELECT count(*) AS n FROM items WHERE (tsv @@ websearch_to_tsquery('english', %s) "
             f"OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s) {where}",
@@ -91,6 +93,12 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
             except reading.AIDown:
                 if reading.can_embed():          # not turned on isn't worth a note on every search
                     note = "Search by meaning isn't answering right now, so these are matches by words."
+        if mode == "semantic" and not order and not sem:
+            # "Smart only" with nothing to show by meaning: the matches by words, which the count is of, and why
+            kw = by_words()
+            if not note:
+                note = ("Nothing here has been read for its meaning yet, so these are matches by words." if reading.can_embed()
+                        else "Search by meaning isn't turned on, so these are matches by words.")
     fix = {"corrected": corrected, "original": original} if corrected else {}
     if order or mode == "keyword" or not sem:
         return {"results": kw[offset:offset + limit], "total": total, "note": note, **fix}
