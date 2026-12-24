@@ -1252,7 +1252,7 @@ export interface FilesOffsiteRestored {
 }
 
 export interface FilesOffsiteStatus {
-  state: "running" | "done" | "failed";
+  state: "running" | "done" | "failed" | "held";
   message: string;
   at: string;
   folders?: string[];

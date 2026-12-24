@@ -1233,7 +1233,7 @@ class FilesOffsiteRestored(TypedDict):
 
 
 class FilesOffsiteStatus(TypedDict):
-    state: Literal["running", "done", "failed"]
+    state: Literal["running", "done", "failed", "held"]     # held: off-site copies are on hold (changes.py)
     message: str
     at: ISOTime
     folders: NotRequired[list[str]]

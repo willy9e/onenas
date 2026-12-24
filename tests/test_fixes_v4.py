@@ -59,3 +59,14 @@ def test_a_storage_that_doesnt_answer_is_said_to_be_silent(cl, monkeypatch):
         assert offsite.send(c) is False and offsite_files.run(c, force=True) is False
         said = [offsite.status(c)["message"], offsite_files.status(c)["message"]]
     assert said == ["It took longer than 6 hours, so OneNAS stopped it", "It took longer than 24 hours, so OneNAS stopped it"]
+
+
+# ---------------------------------------------------------------- on hold
+def test_a_copy_on_hold_has_the_shape_the_apps_are_told(cl):
+    """conftest compares every reply with schemas.py: "held" was a word the declared shape didn't have."""
+    from onenas import changes, db, offsite_files
+    with db.connect() as c:
+        changes.hold(c, "60 files changed or disappeared in the last hour")
+        assert offsite_files.run(c, force=True) is None
+    st = cl.get("/api/offsite/files").json()["status"]
+    assert st["state"] == "held" and st["message"].startswith("On hold") and st["folders"] == ["V4/Docs"]
