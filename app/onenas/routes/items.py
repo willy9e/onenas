@@ -14,7 +14,7 @@ router = APIRouter()
 def item(item_id: int):
     with conn() as c:
         row = c.execute(
-            f"SELECT {ITEM_COLS}, meta, error, mime, ocr_state, ocr_error, left(text_content, 8000) AS text_preview, "
+            f"SELECT {ITEM_COLS}, meta, error, mime, ocr_state, ocr_error, pdf_lock, left(text_content, 8000) AS text_preview, "
             "length(text_content) AS text_len FROM items WHERE id=%s", (item_id,)).fetchone()
         if not row:
             raise HTTPException(404)
@@ -102,11 +102,13 @@ def bulk_edit(body: dict = Body(...)):
 @router.post("/api/items/{item_id}/vision")
 def request_vision(item_id: int):
     with conn() as c:
-        row = c.execute("SELECT kind, ext FROM items WHERE id=%s", (item_id,)).fetchone()
+        row = c.execute("SELECT kind, ext, pdf_lock FROM items WHERE id=%s", (item_id,)).fetchone()
         if not row or row["kind"] not in ("pdf", "image"):
             raise HTTPException(400, "Only PDFs and images on the NAS can be read with vision")
         if (row.get("ext") or "") in config.RAW_EXT:
             raise HTTPException(400, "RAW photos aren't documents, so they aren't read with vision")
+        if row["pdf_lock"]:
+            raise HTTPException(409, "This PDF needs a password, so the AI can't look at it")
         c.execute("UPDATE items SET vision_requested=true, ocr_source=NULL, status='extracted' WHERE id=%s", (item_id,))
     return {"ok": True}
 
