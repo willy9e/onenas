@@ -7,6 +7,7 @@ import shutil
 import pytest
 
 from conftest import client, reset_db
+from test_round18 import _fake_faces, _jpeg, _vec
 from test_round20 import NAS, _pdf, _put, _texts
 from test_round21 import ANSWERS, _form
 
@@ -229,3 +230,35 @@ def test_recently_added_leaves_out_recordings_when_asked(cl):
     assert albums() == ["Recordings", "LP"]             # the newest first, and recordings count until the account says otherwise
     assert cl.put("/api/prefs", json={"music.recordings": False}).status_code == 200
     assert albums() == ["LP"]
+
+
+# ---------------------------------------------------------------- alerts
+def test_a_watched_search_for_one_person_alerts_only_about_their_photos(cl, monkeypatch):
+    """The bell on a search for one person's photos rang for every new file on the NAS."""
+    from onenas import db, faces, notify
+    _fake_faces(monkeypatch, {"a1.jpg": [_vec(1)], "a2.jpg": [_vec(1, 0.1)], "a3.jpg": [_vec(1, 0.15)], "a4.jpg": [_vec(1, 0.12)]})
+    for n in ("a1.jpg", "a2.jpg", "a3.jpg"):
+        _file(f"S5b/Photos/{n}", _jpeg())
+    with db.connect() as c:
+        assert faces.next_batch(c, n=50) == 3
+    pid, = [p["id"] for p in cl.get("/api/people?all=1").json()["people"]]
+    s = cl.post("/api/saved", json={"name": "Anna", "params": {"person": str(pid)}}).json()
+    assert cl.put(f"/api/saved/{s['id']}/watch", json={"on": True}).json()["watch"] is True
+    _file("S5b/notes.txt", text_content="nothing of hers")
+    with db.connect() as c:
+        assert notify.watch_alerts(c) == []
+    _file("S5b/Photos/a4.jpg", _jpeg())
+    with db.connect() as c:
+        assert faces.next_batch(c, n=50) == 1
+        out = notify.watch_alerts(c)
+        assert [m[:3] for m in out] == [("1 new in “Anna”", "a4.jpg", f"#/search?person={pid}")]       # and its link opens her photos
+        assert notify.watch_alerts(c) == []
+
+    # what a search leaves out, its watch leaves out too
+    t = cl.post("/api/saved", json={"name": "Papers", "params": {"q": "lease", "not_category": "Drafts"}}).json()
+    assert cl.put(f"/api/saved/{t['id']}/watch", json={"on": True}).status_code == 200
+    _file("S5b/draft.txt", text_content="a lease, not signed yet", category="Drafts")
+    _file("S5b/lease.txt", text_content="the lease", category="Home")
+    with db.connect() as c:
+        out = notify.watch_alerts(c)
+    assert [m[:2] for m in out] == [("1 new in “Papers”", "lease.txt")] and "not_category=Drafts" in out[0][2]

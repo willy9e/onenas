@@ -240,7 +240,11 @@ def signin_alerts(conn):
     return out
 
 
-WATCH_KEYS = ("q", "kind", "category", "tag", "doc_type", "correspondent", "folder", "ext", "date_from", "date_to", "size_min", "size_max")
+# Every filter a search can be saved with (routes/search._search). One that is missing here is dropped
+# from the watch, which then tells of new files the search itself would never list. How the results
+# are sorted and how many come are the watch's own.
+WATCH_KEYS = ("q", "kind", "category", "tag", "doc_type", "correspondent", "folder", "ext", "date_from", "date_to", "size_min", "size_max",
+              "not_kind", "not_category", "sensitive", "person")
 
 
 def watch_alerts(conn):
@@ -256,7 +260,7 @@ def watch_alerts(conn):
         if last is None or last >= top:
             conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (top, s["id"]))
             continue
-        p: dict[str, Any] = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}   # only text filters
+        p: dict[str, Any] = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}   # its filters, as text
         try:
             res = search_routes._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
         except Exception as e:
