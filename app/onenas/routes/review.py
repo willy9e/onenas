@@ -299,7 +299,7 @@ def _destination(c, sid, to_path=None):
     if not s:
         raise organize.MoveError("suggestion not pending")
     typed = str(to_path or "").strip()
-    rel, full = files._abs(organize.safe_rel(typed) if typed else s["to_path"])
+    rel, full = files._abs(organize.picked(str(to_path), (s["to_path"],)) if typed else s["to_path"])
     if typed and rel != s["to_path"]:
         now, suggested = (posixpath.basename(s[k]) for k in ("from_path", "to_path"))
         if typed.endswith("/") or os.path.isdir(full):
