@@ -812,3 +812,48 @@ def test_a_file_that_cant_be_read_when_its_settled_goes_by_what_was_found(cl, mo
         found = c.execute("SELECT found FROM integrity_issues WHERE id = %s", (problem,)).fetchone()["found"]
     monkeypatch.setattr(integrity.extract, "file_hash", lambda *a: (_ for _ in ()).throw(OSError(5, "Input/output error")))
     assert cl.post(f"/api/integrity/{problem}/accept").json()["ok"] and _row(KEEP)["hash"] == found
+
+
+# ---------------------------------------------------------------- a volume that's locked, or away, and a folder met again
+def test_a_volume_thats_away_keeps_its_files_where_folders_have_no_numbers(cl, monkeypatch, tmp_path):
+    """The main folder on a drive whose driver gives every folder one number: the empty folder an unplugged volume leaves
+    there looks like the main folder itself. Its files are to wait in the index until it's back."""
+    from onenas import db, scanner, storage
+    _nas_with(monkeypatch, tmp_path, ("Usb",), ("Usb", ""), "Docs/a.txt")
+    (tmp_path / "Usb").mkdir()
+    monkeypatch.setattr(storage, "offline", lambda conn: ["Usb"])
+    with db.connect() as c:
+        _was_indexed(c, "Usb/Trip/x.txt")
+        assert scanner.scan(c) == 1 and _indexed(c) == {"Docs/a.txt", "Usb/Trip/x.txt"}, "its files are forgotten, with their tags and albums"
+        assert scanner.main_twice(c) == set()
+    assert [f["name"] for f in cl.get("/api/browse").json()["folders"]] == ["Docs", "Usb"]
+
+
+@pytest.mark.parametrize("again", ("Volume1/usb", "Backup"))
+def test_a_locked_volume_is_locked_in_its_place_and_by_its_other_road(cl, monkeypatch, tmp_path, again):
+    from conftest import TEST_PASSWORD
+    from onenas import db, scanner
+    _nas_with(monkeypatch, tmp_path, ("Volume1", "Usb", "Backup"), (again, "Usb"), "Volume1/b.txt", "Usb/Taxes/x.txt", f"{again}/Taxes/x.txt")
+    shown = lambda: {f["name"]: f["locked"] for f in cl.get("/api/browse").json()["folders"] if f["name"] == "Usb" or f["name"] == again}
+    with db.connect() as c:
+        assert scanner.scan(c) == 2 and _indexed(c) == {"Volume1/b.txt", "Usb/Taxes/x.txt"} and scanner.main_twice(c) == {again}
+        assert shown() == {"Usb": False}
+        assert cl.post("/api/locked", json={"path": "Usb"}).json()["forgot"] == 1
+        for _ in range(2):                                  # not at the next scan, and not at the one after it
+            assert scanner.scan(c) == 1 and _indexed(c) == {"Volume1/b.txt"}, "what was locked away is in the index again"
+            assert shown() == {"Usb": True} and scanner.main_twice(c) == {again}
+        assert scanner.scan(c, again) == 0 and scanner.scan(c, f"{again}/Taxes") == 0 and _indexed(c) == {"Volume1/b.txt"}
+        # not locked any more: all as it was
+        assert cl.post("/api/locked/remove", json={"path": "Usb", "password": TEST_PASSWORD}).status_code == 200
+        assert scanner.scan(c) == 2 and _indexed(c) == {"Volume1/b.txt", "Usb/Taxes/x.txt"} and scanner.main_twice(c) == {again}
+
+
+def test_what_was_indexed_by_the_other_road_to_a_locked_volume_isnt_forgotten(cl, monkeypatch, tmp_path):
+    from onenas import db, scanner
+    _nas_with(monkeypatch, tmp_path, ("Volume1", "Usb"), ("Volume1/usb", "Usb"), "Usb/x.txt", "Volume1/usb/x.txt")
+    with db.connect() as c:
+        # locked before OneNAS noticed that the two are one: what it knows of the files (tags, albums) hangs on this road alone
+        _was_indexed(c, "Volume1/usb/x.txt")
+        assert cl.post("/api/locked", json={"path": "Usb"}).status_code == 200
+        before = _row("Volume1/usb/x.txt")["id"]
+        assert scanner.scan(c) == 1 and _indexed(c) == {"Volume1/usb/x.txt"} and _row("Volume1/usb/x.txt")["id"] == before

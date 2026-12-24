@@ -95,10 +95,13 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
             twice.add(rel)
         return True
     start = os.path.relpath(root, base).replace(os.sep, "/").split("/")
-    if start[0] in volumes and any(again("/".join(start[:n + 1])) for n in range(len(start))):
+    if start[0] in volumes and any(p in skip_paths or again(p) for p in ("/".join(start[:n + 1]) for n in range(len(start)))):
         return
     for dirpath, dirnames, filenames in os.walk(root):
         tasks.beat()                        # a long first scan is still work getting done
+        if skip_paths:                      # first of all: a volume that's locked or unplugged is left out for that, not for being met again
+            rel = os.path.relpath(dirpath, base)
+            dirnames[:] = [d for d in dirnames if os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") not in skip_paths]
         if volumes:
             here = "" if dirpath == base else os.path.relpath(dirpath, base).replace(os.sep, "/") + "/"
             if not here or here.split("/")[0] in volumes:
@@ -108,9 +111,6 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
             dirnames[:] = [d for d in dirnames if not system_top(d)]
         if pseudo:
             dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) not in pseudo]
-        if skip_paths:
-            rel = os.path.relpath(dirpath, base)
-            dirnames[:] = [d for d in dirnames if os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") not in skip_paths]
         for f in filenames:
             if excluded(f):
                 continue
@@ -279,6 +279,7 @@ def scan(conn, sub=None):
             twice |= {f"{v['name']}/{v['main_inside']}" for v in storage.overview(conn)["volumes"] if v.get("main_inside") and v.get("indexed") == "added"}
         except Exception as e:
             log.info("couldn't ask where the main folder is among the volumes: %s", e)
+        twice |= still_shut(conn)
         skip |= twice
 
         def put() -> None:          # a volume can be taken off the list meanwhile: its files just left the index, and stay out
@@ -333,6 +334,21 @@ def main_twice(conn) -> set[str]:
         return set(json.loads(db.get_state(conn, "main_twice") or "[]"))
     except ValueError:
         return set()
+
+
+def still_shut(conn) -> set[str]:
+    """The other roads to a volume that's locked now, as far as they were left out until then (main_twice). The volume
+    isn't walked itself any more, but that's no reason to go by one of those: all that's to be kept out would be in the
+    index again within the hour."""
+    from . import locked, storage
+
+    def same(a: str, b: str) -> bool:
+        try:
+            return os.path.samefile(os.path.join(config.DATA_ROOT, a), os.path.join(config.DATA_ROOT, b))
+        except OSError:
+            return False                    # one of them isn't there
+    shut = [d["name"] for d in storage.configured(conn) if locked.is_locked(conn, d["name"])]
+    return {p for p in main_twice(conn) if any(same(p, v) for v in shut)}
 
 
 def forget_twice(conn, twice: set[str], part: bool = False) -> None:

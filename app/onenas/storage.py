@@ -539,7 +539,9 @@ def set_drives(request: Request, body: dict = Body(...)):
                 if w["path"] == path:
                     raise HTTPException(400, f"{path} is in the list twice, as “{w['name']}” and “{name}”. Once is enough")
                 inner, outer = (path, w["path"]) if _within(path, w["path"]) else (w["path"], path)
-                if _within(inner, outer):
+                # Two that are on the list already can stay, or nothing could be changed on it any more: the pages send the
+                # whole list each time. A scan goes into the inner one just once (scanner.walk).
+                if _within(inner, outer) and not {inner, outer} <= {x["path"] for x in configured(c)}:
                     raise HTTPException(400, f"{inner} is inside {outer}, so its files are in there already. Choose one of the two")
             if not NAME.match(name) or name.lower() in ("users", "imports", "photos") or name.startswith("_"):
                 raise HTTPException(400, f"“{name}” can't be used as a folder name: letters, numbers, spaces, dots and dashes")

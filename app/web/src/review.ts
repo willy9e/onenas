@@ -218,8 +218,7 @@ export async function comparing<T>(el: ActEl, run: () => Promise<T>): Promise<T>
 /** What was moved, and why the rest stays where it is */
 const asideText = (moved: number, failed: { error: string }[]) => `Moved ${moved.toLocaleString()} cop${moved === 1 ? "y" : "ies"} to the Trash` + (failed.length ? ` · ${failed.length.toLocaleString()} couldn't be moved: ${failed[0]?.error}` : "");
 
-export async function resolveGroup(hash: string) {
-  const g = need(S.dupes[hash], "That set of copies"); const keep = Number($<HTMLInputElement>(`input[name="k-${CSS.escape(hash)}"]:checked`).value);
+export async function resolveGroup(hash: string, keep = Number($<HTMLInputElement>(`input[name="k-${CSS.escape(hash)}"]:checked`).value), g = need(S.dupes[hash], "That set of copies")) {
   const res = await api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/resolve", { method: "POST", body: { keep_id: keep, remove_ids: g.files.map(f => f.id).filter(id => id !== keep) } });
   const card = $maybe(`.dgroup[data-hash="${CSS.escape(hash)}"]`);
   if (!res.failed.length) { card?.remove(); return res; }
@@ -376,9 +375,11 @@ export const actions = {
   dupAuto: async el => {
     const hashes = $$(".dgroup").map(g => g.dataset.hash ?? ""); if (!hashes.length) return;
     if (!confirm(`Keep ${KEEP_LABEL[pref("dupes.keep")]} in ${hashes.length} sets and move the rest to the Trash?`)) return;
+    // What stays of each is settled before the first goes: this can take minutes, and it goes on when you open another page meanwhile
+    const sets = hashes.map(h => { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; return { h, keep: g?.files[i]?.id, g }; });
     let n = 0; const stuck: { error: string }[] = [];
     await comparing(el, async () => {
-      for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; const r = await resolveGroup(h).catch((e: unknown) => ({ moved: [], failed: [{ error: errText(e) }] })); n += r.moved.length; stuck.push(...r.failed); }
+      for (const { h, keep, g } of sets) { const r = await resolveGroup(h, keep, g).catch((e: unknown) => ({ moved: [], failed: [{ error: errText(e) }] })); n += r.moved.length; stuck.push(...r.failed); }
     });
     toast(asideText(n, stuck), stuck.length ? 9000 : undefined);
   },

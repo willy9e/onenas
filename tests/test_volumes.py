@@ -159,3 +159,27 @@ def test_a_volume_twice_or_inside_another_is_refused(ugreen, monkeypatch):
     assert add(("/rootfs/base", "Base")).status_code == 200 and add(("/volume1", "Films"), ("/volume3", "More")).status_code == 200
     for n in ("Base", "Films", "More"):
         os.rmdir(os.path.join(config.DATA_ROOT, n))
+
+
+def test_a_volume_and_one_inside_it_that_are_on_the_list_already_can_stay(ugreen, monkeypatch):
+    """Such a pair could be added once. The pages send the whole list for every change: refusing the pair would refuse
+    each of those, until one of the two is unticked, and that forgets its files."""
+    cl, _ = ugreen
+    from onenas import config, db, storage
+    asked = []
+    monkeypatch.setattr(storage, "request_apply", asked.append)
+    root, base, films = ({"path": p, "name": n} for p, n in (("/rootfs", "Root"), ("/rootfs/base", "Base"), ("/volume1", "Films")))
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([root, base]))
+        c.execute("INSERT INTO items (path, name, size, status) VALUES ('Base/notes.txt', 'notes.txt', 5, 'done')")
+        r = cl.post("/api/storage/drives", json={"drives": [root, base, films]})
+        assert r.status_code == 200 and asked == [[root, base, films]], r.text
+        assert c.execute("SELECT 1 FROM items WHERE path = 'Base/notes.txt'").fetchone()
+        # one of them a second time is refused as ever, and so is the pair once one of the two was taken off
+        r = cl.post("/api/storage/drives", json={"drives": [root, base, {"path": "/rootfs", "name": "Root too"}]})
+        assert r.status_code == 400 and "/rootfs is in the list twice" in r.json()["detail"]
+        assert cl.post("/api/storage/drives", json={"drives": [root, films]}).status_code == 200
+        r = cl.post("/api/storage/drives", json={"drives": [root, base, films]})
+        assert r.status_code == 400 and "/rootfs/base is inside /rootfs" in r.json()["detail"] and len(asked) == 2
+    for n in ("Root", "Base", "Films"):
+        os.rmdir(os.path.join(config.DATA_ROOT, n))
