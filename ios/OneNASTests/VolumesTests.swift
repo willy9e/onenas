@@ -690,12 +690,51 @@ final class VolumesTests: XCTestCase {
         change = IndexedVolumesView.change(to: IndexedVolumesView.connected(s), from: s)
         XCTAssertEqual(change, IndexedVolumesView.Change(want: [usb], unplugged: ["Old"]))
 
-        // Plugged in again somewhere else and ticked under its old name, the folder is still on the
-        // list: the NAS goes by the names, and forgets nothing
-        let back = Volumes.Choice(path: "/mnt/films", name: "Old")
-        change = IndexedVolumesView.change(to: [usb, back], from: s)
-        XCTAssertEqual(change, IndexedVolumesView.Change(want: [usb, back], added: ["/mnt/films"]))
-        XCTAssertNil(IndexedVolumesView.question(for: change))
+    }
+
+    func testAFolderThatGoesOnWithAnotherVolumeIsAskedAbout() throws {
+        // Plugged in again somewhere else and ticked under its old name: the NAS goes by the names and
+        // forgets nothing at once. But another drive can have the same name on it, and only a person can tell
+        let s = try layout(Self.storage), back = Volumes.Choice(path: "/mnt/films", name: "Old")
+        XCTAssertEqual(IndexedVolumesView.staying(beside: [usb, back], from: s), [])
+        var change = IndexedVolumesView.change(to: [usb, back], from: s)
+        XCTAssertEqual(change, IndexedVolumesView.Change(want: [usb, back], added: ["/mnt/films"],
+                                                         moved: [IndexedVolumesView.Moved(name: "Old", from: "/mnt/gone", to: "/mnt/films")]))
+        let same = "Is /mnt/films the drive that was at /mnt/gone? Then it goes on as Old, and its files keep their tags.\n\n"
+            + "If it's another one, cancel and give its folder another name: OneNAS would forget the files it knows as Old, with their tags."
+        XCTAssertEqual(IndexedVolumesView.question(for: change), IndexedVolumesView.Question(
+            title: "Go on with Old on another volume?", detail: same, yes: "It's the same drive", forgets: false))
+
+        // The other one is unticked as well
+        change = IndexedVolumesView.change(to: [back], from: s)
+        XCTAssertEqual(change.removed, ["USB"])
+        let question = try XCTUnwrap(IndexedVolumesView.question(for: change))
+        XCTAssertEqual(question.title, "Stop indexing USB?")
+        XCTAssertEqual(question.detail, IndexedVolumesView.forgetting(1) + "\n\n" + same)
+        XCTAssertTrue(question.forgets)
+
+        // Two volumes that change names with each other: both folders are on the list as before, with the other one's files
+        let two = try layout(Self.calm.replacingOccurrences(of: #""drives": [{"path": "/mnt/usb", "name": "USB"}]"#,
+                                                            with: #""drives": [{"path": "/mnt/usb", "name": "USB"}, {"path": "/mnt/films", "name": "Films"}]"#))
+        XCTAssertEqual(two.drives.count, 2)
+        change = IndexedVolumesView.change(to: [Volumes.Choice(path: "/mnt/usb", name: "Films"), Volumes.Choice(path: "/mnt/films", name: "USB")], from: two)
+        XCTAssertEqual(change.renamed, [IndexedVolumesView.Renamed(from: "USB", to: "Films"), IndexedVolumesView.Renamed(from: "Films", to: "USB")])
+        XCTAssertEqual(IndexedVolumesView.question(for: change)?.title, "Rename 2 folders?")
+    }
+
+    func testAListThatWasChangedSomewhereElseIsNoticed() async throws {
+        let client = nas(["GET /api/storage": [Reply(Self.storage)]]), old = Volumes.Choice(path: "/mnt/gone", name: "Old")
+        var same = try await client.lists([old, usb], or: [usb, films])
+        XCTAssertTrue(same, "In whatever order")
+        // Somebody else has chosen the same meanwhile
+        same = try await client.lists([usb], or: [usb, old])
+        XCTAssertTrue(same)
+        // One was added there, or taken off, or has another name now
+        for shown in [[usb], [usb, old, films], [usb, Volumes.Choice(path: "/mnt/gone", name: "Older")]] {
+            same = try await client.lists(shown, or: [films])
+            XCTAssertFalse(same)
+        }
+        XCTAssertEqual(Set(asked), ["GET /api/storage"], "Only looked at")
     }
 
     func testNamesInALine() {

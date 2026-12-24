@@ -189,8 +189,8 @@ struct IndexedVolumesView: View {
     }
 
     /// The volumes that go along with them so that they stay on the NAS's list: the ones it can't see
-    /// right now, under the names they have. Not one whose folder is another volume's now: the NAS goes
-    /// by the names, so what's in it stays as it is.
+    /// right now, under the names they have. Not one whose folder is another volume's now, which is asked
+    /// about: that can be the same drive, mounted somewhere else since it was plugged in again.
     nonisolated static func staying(beside want: [Volumes.Choice], from s: Volumes.Layout) -> [Volumes.Choice] {
         let names = Set(want.map(\.name))
         return unplugged(s).filter { !names.contains($0.name) }
@@ -418,7 +418,8 @@ struct IndexedVolumesView: View {
 
     /// What sending a list does on the NAS, besides indexing what's on it. The NAS goes by the
     /// folders' names: one that's on its list and not on the new one it forgets at once, with every
-    /// file in it (set_drives in app/onenas/storage.py), whatever became of the volume.
+    /// file in it (set_drives in app/onenas/storage.py), whatever became of the volume. One that
+    /// another volume has now keeps what's known of its files, until the next scan doesn't find them there.
     struct Change: Equatable, Sendable {
         var want: [Volumes.Choice]
         /// The ones that go along with them because the NAS can't see them right now, and that stay as they are.
@@ -431,12 +432,21 @@ struct IndexedVolumesView: View {
         var removed: [String] = []
         /// The folders it forgets because their volume gets another name.
         var renamed: [Renamed] = []
+        /// The folders that go on with another volume under their name.
+        var moved: [Moved] = []
         /// The folders it forgets because it can't see their volume: an older NAS refuses a list with
         /// one of them on it, so any other list is one without them.
         var unplugged: [String] = []
     }
 
     struct Renamed: Equatable, Sendable {
+        var from: String
+        var to: String
+    }
+
+    struct Moved: Equatable, Sendable {
+        var name: String
+        /// Where the NAS's list has the volume mounted, and where the one is that has the name now.
         var from: String
         var to: String
     }
@@ -452,13 +462,15 @@ struct IndexedVolumesView: View {
 
     nonisolated static func change(to want: [Volumes.Choice], staying: [Volumes.Choice] = [], from s: Volumes.Layout) -> Change {
         let rows = Dictionary(s.volumes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        let listed = Set(s.drives.map(\.path)), kept = Set((want + staying).map(\.name))
+        let listed = Set(s.drives.map(\.path)), list = want + staying
         var change = Change(want: want, staying: staying)
         change.added = want.map(\.path).filter { !listed.contains($0) }
         change.risky = change.added.filter { rows[$0]?.isSystem == true }
-        for drive in s.drives where !kept.contains(drive.name) {
-            if let now = want.first(where: { $0.path == drive.path }) {
-                change.renamed.append(Renamed(from: drive.name, to: now.name))
+        for drive in s.drives {
+            if let now = list.first(where: { $0.path == drive.path }) {
+                if now.name != drive.name { change.renamed.append(Renamed(from: drive.name, to: now.name)) }
+            } else if let other = list.first(where: { $0.name == drive.name }) {
+                change.moved.append(Moved(name: drive.name, from: drive.path, to: other.path))
             } else if rows[drive.path]?.canBeChosen == true {
                 change.removed.append(drive.name)
             } else {
@@ -480,16 +492,25 @@ struct IndexedVolumesView: View {
             + "Nothing on the \(count == 1 ? "drive itself" : "drives themselves") changes."
     }
 
-    /// The question a change asks first. Nil when it only adds volumes that hold files: that goes at
-    /// once, as on the web. The web app asks about system volumes, in these words, and about nothing
-    /// else; here whatever makes OneNAS forget files is asked about too.
+    /// The question a change asks first, as the web app does: about system volumes, and about whatever
+    /// makes OneNAS forget files. Nil when it only adds volumes that hold files: that goes at once.
     nonisolated static func question(for change: Change) -> Question? {
         let leaving = change.removed + change.unplugged
         let system = change.risky.isEmpty ? nil
             : "\(change.risky.joined(separator: ", ")) \(change.risky.count == 1 ? "looks like a system volume" : "look like system volumes")"
         let why = "Indexing system files can't help you find anything, and changing them from OneNAS can stop the NAS from starting."
+        // Two drives can have the same name on them, and only the person knows whether it's that one
+        let moved = change.moved.map {
+            "Is \($0.to) the drive that was at \($0.from)? Then it goes on as \($0.name), and its files keep their tags.\n\n"
+                + "If it's another one, cancel and give its folder another name: OneNAS would forget the files it knows as \($0.name), with their tags."
+        }
         guard !leaving.isEmpty || !change.renamed.isEmpty else {
-            return system.map { Question(title: $0, detail: "\(why) Index anyway?", yes: "Index anyway", forgets: false) }
+            guard let first = change.moved.first else {
+                return system.map { Question(title: $0, detail: "\(why) Index anyway?", yes: "Index anyway", forgets: false) }
+            }
+            return Question(title: change.moved.count == 1 ? "Go on with \(first.name) on another volume?" : "Go on with \(change.moved.count) folders on other volumes?",
+                            detail: (moved + (system.map { ["\($0). \(why)"] } ?? [])).joined(separator: "\n\n"),
+                            yes: change.moved.count == 1 ? "It's the same drive" : "They're the same drives", forgets: false)
         }
         var parts: [String] = []
         if !change.unplugged.isEmpty {
@@ -501,6 +522,7 @@ struct IndexedVolumesView: View {
         for name in change.renamed {
             parts.append("The files on \(name.from) are read in again as \(name.to), and their tags and what else OneNAS knew about them under the old name are lost.")
         }
+        parts += moved
         if let system { parts.append("\(system). \(why)") }
         let title = !leaving.isEmpty ? "Stop indexing \(listed(leaving))?"
             : change.renamed.count == 1 ? "Rename \(change.renamed[0].from) to \(change.renamed[0].to)?" : "Rename \(change.renamed.count) folders?"
@@ -519,6 +541,7 @@ struct IndexedVolumesView: View {
     }
 
     nonisolated static let doubt = "The NAS may have taken your choice all the same: look at the list before you try again."
+    nonisolated static let changedElsewhere = "The volumes were changed somewhere else meanwhile. Check the list as it is now, then try again."
 
     private func tick(_ volume: Volumes.Volume, _ on: Bool) {
         // Back as the NAS has it is no change
@@ -542,17 +565,23 @@ struct IndexedVolumesView: View {
         if Self.question(for: change) == nil { send(change, from: s) } else { asking = change }
     }
 
-    /// Gives the NAS its new list. A NAS too old to keep a drive that's unplugged on it has changed
-    /// nothing then, and what the change means there is asked about first. `keepsEdits` is for a list
-    /// that isn't the one ticked together here.
+    /// Gives the NAS its new list, if it still has the one that was asked about: a volume that was added
+    /// with the web app meanwhile is on neither, and the NAS would forget its files again. A NAS too old
+    /// to keep a drive that's unplugged on its list has changed nothing then, and what the change means
+    /// there is asked about first. `keepsEdits` is for a list that isn't the one ticked together here.
     private func send(_ change: Change, from s: Volumes.Layout, keepsEdits: Bool = false) {
         let asked = session.client
         sending = true
         Task {
-            var went = false, tooOld = false
-            let why = await session.attempt(inDoubt: Self.doubt) {
-                went = try await $0.index(volumes: change.want, keeping: change.staying)
-                tooOld = !went
+            var went = false, tooOld = false, same: Bool?
+            var why = await session.attempt { same = try await $0.lists(s.drives, or: change.want + change.staying) }
+            if same == true {
+                why = await session.attempt(inDoubt: Self.doubt) {
+                    went = try await $0.index(volumes: change.want, keeping: change.staying)
+                    tooOld = !went
+                }
+            } else if same == false {
+                why = Self.changedElsewhere
             }
             sending = false
             // An answer for a NAS that's been left meanwhile is nobody's, and nothing is waited for there

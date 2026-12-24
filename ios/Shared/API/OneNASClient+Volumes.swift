@@ -201,6 +201,12 @@ extension OneNASClient {
         try await ifThere { try await self.get("/api/storage") }
     }
 
+    /// Whether the NAS's list at this moment is the one that was `shown`, or is what's `wanted` already.
+    func lists(_ shown: [Volumes.Choice], or wanted: [Volumes.Choice]) async throws -> Bool {
+        let now = Set(try await volumesLayout().drives)
+        return now == Set(shown) || now == Set(wanted)
+    }
+
     /// Tells the NAS which volumes to index besides the main folder: the whole list, each with the
     /// folder it shows as. What's no longer on it leaves the index at once, which can take the NAS a
     /// while for a big drive; then OneNAS restarts to mount the rest.
