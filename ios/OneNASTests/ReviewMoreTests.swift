@@ -129,7 +129,73 @@ final class ReviewMoreTests: XCTestCase {
         ]))
     }
 
+    /// The NAS took it and the answer got lost, so it's saved once more.
+    func testAViewThatWasSavedAlreadyIsntAddedAgain() throws {
+        let filter = Filing.Filter(sure: .init(most: 0.7), folder: "Inbox")
+        let new = Filing.SavedView(name: "Unsure", filter: filter)
+        // As the NAS keeps it: without what isn't filtered by
+        let kept = Filing.SavedView(["name": .text("Unsure"), "by": .text("to"), "min": .number(0), "max": .number(0.7), "src": .text("Inbox")])
+        XCTAssertEqual(try Filing.SavedView.adding(new, to: [kept]), [kept])
+        XCTAssertEqual(try Filing.SavedView.adding(new, to: []), [new])
+        let other = Filing.SavedView(name: "Unsure", filter: .init())
+        XCTAssertEqual(try Filing.SavedView.adding(new, to: [other]), [other, new], "another one of that name")
+        XCTAssertThrowsError(try Filing.SavedView.adding(new, to: Array(repeating: other, count: 30)))
+    }
+
     // ---------------------------------------------------------------- deciding on many
+
+    /// The NAS counts apart from listing, so one can come in between. And it counts files in other
+    /// people's own folders, which an account that isn't the owner's never sees listed.
+    func testOnceAPageListsThemAllItGoesByItsList() {
+        let rows = [waiting(1), waiting(2, to: "Taxes/b.pdf"), waiting(3)]
+        func review(_ total: Int, _ groups: KeyValuePairs<String, Int>, limit: Int = 50) -> ReviewScreen.Review {
+            .init(rows: rows, groups: .init(total: total, groups: groups.map { .init(key: $0.key, n: $0.value, avgConf: 0.9, examples: []) }),
+                  limit: limit, asOf: 0)
+        }
+        let usual = Filing.Filter(), some = Filing.Filter(words: "pdf"), category = Filing.Filter(by: .category)
+
+        // Twelve wait, and three of them are this account's to see
+        let few = review(12, ["Bills": 7, "People/ann": 4, "Taxes": 1])
+        XCTAssertTrue(few.isWhole(in: nil, of: usual) && few.isWhole(in: nil, of: some) && few.isWhole(in: "Bills", of: usual))
+        XCTAssertEqual(few.groups(of: usual).map(\.key), ["Bills", "Taxes"])
+        XCTAssertEqual(few.groups(of: usual).map(\.n), [2, 1])
+        XCTAssertEqual(few.groups(of: category).map(\.n), [7, 4, 1], "which of them a category has the list doesn't say")
+
+        // More than the page lists: there it's the NAS that knows
+        let many = review(312, ["Bills": 300, "Taxes": 12])
+        XCTAssertFalse(many.isWhole(in: nil, of: usual) || many.isWhole(in: nil, of: some) || many.isWhole(in: "Bills", of: usual))
+        XCTAssertTrue(many.isWhole(in: "Taxes", of: usual), "on that group's own page")
+        XCTAssertEqual(many.groups(of: usual).map(\.n), [300, 12])
+
+        // As many as were asked for, and no more: there's nothing to show more of
+        XCTAssertTrue(review(3, ["Bills": 2, "Taxes": 1], limit: 3).isWhole(in: nil, of: usual))
+        XCTAssertFalse(review(4, ["Bills": 3, "Taxes": 1], limit: 3).isWhole(in: nil, of: usual))
+
+        // The NAS didn't say how many
+        XCTAssertTrue(ReviewScreen.Review(rows: rows, limit: 50, asOf: 0).isWhole(in: nil, of: usual))
+        XCTAssertFalse(ReviewScreen.Review(rows: rows, limit: 3, asOf: 0).isWhole(in: nil, of: usual))
+        // Nor when it stopped at the biggest 200 groups
+        let most = ReviewScreen.Review(rows: rows, groups: .init(total: 900, groups: (0..<200).map { .init(key: "\($0)", n: 1, examples: []) }), limit: 3, asOf: 0)
+        XCTAssertNil(most.counted(in: nil, of: some))
+        XCTAssertFalse(most.isWhole(in: nil, of: some))
+        XCTAssertNil(most.counted(in: "Bills", of: usual))
+    }
+
+    /// "ü" as one sign, and as a "u" with its dots after it: to Swift they're the same.
+    func testFoldersThatLookAlikeAreTwoOnTheNAS() {
+        let one = "Bills/M\u{FC}ller", other = "Bills/Mu\u{308}ller"
+        XCTAssertEqual(one, other)
+        let rows = [waiting(1, to: one + "/a.pdf"), waiting(2, to: other + "/b.pdf"), waiting(3, to: one + "/c.pdf")]
+        XCTAssertEqual(ReviewScreen.asked(about: 2, to: one, in: rows), .these([1, 3]))
+        XCTAssertEqual(ReviewScreen.asked(about: 1, to: other, in: rows), .these([2]))
+        XCTAssertFalse(Filing.Underway.Many.folder(one).has(rows[1]))
+        XCTAssertFalse(Filing.Underway.Many.lot(.init(filter: .init(words: "pdf"), group: one)).has(rows[1]))
+        XCTAssertTrue(Filing.Underway.Many.lot(.init(filter: .init(words: "pdf"), group: other)).has(rows[1]))
+        let review = ReviewScreen.Review(rows: rows, groups: .init(total: 3, groups: [.init(key: one, n: 2, examples: []), .init(key: other, n: 1, examples: [])]),
+                                         limit: 50, asOf: 0)
+        XCTAssertEqual(review.counted(in: other, of: .init()), 1)
+        XCTAssertEqual(review.groups(of: .init()).map(\.n), [2, 1])
+    }
 
     func testAQuestionIsAboutWhatThePageListsOrWhatItsKeptTo() {
         let rows = [waiting(1), waiting(2, to: "Taxes/b.pdf"), waiting(3, from: "Scans/c.pdf")]
@@ -193,6 +259,61 @@ final class ReviewMoreTests: XCTestCase {
         _ = try await Filing.decide(.these([1, 2]), approve: false, sendingTo: [2: "Bills/b.pdf"], on: nas)
         XCTAssertEqual(asked.count, 4)
         XCTAssertEqual(try sent(3), .named(["action": .text("reject"), "ids": .list([.number(1), .number(2)])]))
+    }
+
+    /// It still waits when the NAS wouldn't put it where it was to go. Asked for all of them after that,
+    /// the NAS would send it where it was suggested, and it would be counted twice.
+    @MainActor
+    func testAFileThatCantGoToItsOwnPlaceIsntSentToTheSuggestedOne() async throws {
+        let list = [(1, "Bills"), (2, "Bills"), (3, "Bills/Water"), (4, "Bills")].map { id, folder in
+            #"{"id": \#(id), "item_id": \#(id), "from_path": "Inbox/\#(id).pdf", "to_path": "\#(folder)/\#(id).pdf", "confidence": 0.9, "status": "pending"}"#
+        }.joined(separator: ",")
+        let nas = nas { what in
+            switch what {
+            case "POST /api/suggestions/2/approve": (409, #"{"detail": "that's part of an app library"}"#)
+            case "GET /api/suggestions": (200, "[\(list)]")
+            case "POST /api/suggestions/bulk": (200, #"{"done": [1], "failed": []}"#)
+            default: (404, "")
+            }
+        }
+        let some = Filing.Lot(filter: .init(words: "pdf"), group: "Bills")
+        let all: [(Filing.Underway.Many, query: [String], ids: [Double])] = [
+            (.everything, ["limit=1000"], [1, 3, 4]),
+            (.folder("Bills"), ["by=to", "key=Bills", "limit=1000"], [1, 4]),
+            (.lot(some), ["by=to", "key=Bills", "limit=1000", "q=pdf"], [1, 4]),
+        ]
+        for (which, query, ids) in all {
+            Told.asked.value = []
+            let came = try await Filing.decide(which, approve: true, sendingTo: [2: "Lightroom/2.pdf"], on: nas)
+            XCTAssertEqual(asked, ["POST /api/suggestions/2/approve", "GET /api/suggestions", "POST /api/suggestions/bulk"])
+            XCTAssertEqual(Told.asked.value[1].query, query)
+            XCTAssertEqual(try sent(2), .named(["action": .text("approve"), "ids": .list(ids.map(PrefValue.number))]))
+            XCTAssertEqual(came.result.failed.map(\.id), [2])
+        }
+    }
+
+    /// The NAS finds the name taken, by the file itself, and would call it "a (2).pdf".
+    @MainActor
+    func testAFileIsntSentWhereItIsAlready() async throws {
+        let nas = nas { $0 == "POST /api/suggestions/2/approve" ? (200, "{}") : (404, "") }
+        let came = try await Filing.decide(.these([1, 2]), approve: true, sendingTo: [1: "Taxes/a.pdf", 2: "Taxes/b.pdf"],
+                                           from: [1: "Taxes/a.pdf", 2: "Inbox/b.pdf"], on: nas)
+        XCTAssertEqual(asked, ["POST /api/suggestions/2/approve"])
+        XCTAssertEqual(came.result.done, [2])
+        XCTAssertEqual(ReviewScreen.trouble(came.result, approve: true), "Moved 1. 1 couldn't be moved: It's in this folder already")
+    }
+
+    /// Decided on the web since the list was read, or by a first go whose answer got lost.
+    func testOneThatWasDecidedAlreadyIsToldInPlainWords() async throws {
+        let nas = nas { $0.contains("/1/") ? (409, #"{"detail": "suggestion not pending"}"#) : (409, #"{"detail": "no room"}"#) }
+        for (id, words) in [(1, "That one was decided already."), (2, "no room")] {
+            do {
+                try await nas.approveOne(id, to: "Bills/a.pdf")
+                XCTFail("It wasn't approved")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, words)
+            }
+        }
     }
 
     /// A NAS that's gone isn't asked a thousand times over, and what it did until then is known.
@@ -350,6 +471,55 @@ final class ReviewMoreTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "It's not in the Trash any more.")
         }
         XCTAssertEqual(asked.count, 3, "it isn't asked for nothing")
+    }
+
+    /// Only one of the two is in the Trash, and it isn't the one that was asked for.
+    func testThingsThatLookAlikeInTheTrashAreTwo() async throws {
+        let one = "_to_delete/M\u{FC}ller.pdf", other = "_to_delete/Mu\u{308}ller.pdf"
+        var picks = Upkeep.Picks<[UInt8]>()
+        picks.tap(one.onDisk)
+        XCTAssertFalse(picks.has(other.onDisk), "ticked with it, it would be deleted for good with it")
+
+        let nas = nas { what in
+            what == "GET /api/trash" ? (200, #"{"items": [{"path": "\#(other)", "from": "Docs/a.pdf", "folder": false, "bytes": 1}], "bytes": 1, "days": 30}"#)
+                : (404, #"{"detail": "It's not in the Trash any more"}"#)
+        }
+        do {
+            _ = try await nas.putBack([one])
+            XCTFail("It isn't there")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "It's not in the Trash any more.")
+        }
+        XCTAssertEqual(asked, ["GET /api/trash"])
+    }
+
+    private func trash(_ n: Int) -> TrashList {
+        TrashList(items: (0..<n).map { TrashEntry(path: "_to_delete/\($0).pdf", from: "\($0).pdf", folder: false, bytes: 1) }, bytes: Int64(n), days: 30)
+    }
+
+    func testAVeryFullTrashMayHoldMore() {
+        XCTAssertEqual([1, 2, 4999, 5000, 5012].map { TrashView.items(trash($0)) }, ["item", "items", "items", "items or more", "items or more"])
+    }
+
+    /// Something may have come in since the list was read. Nobody has seen it there, and it would be gone for good.
+    func testEmptyingTheTrashIsAboutWhatsListed() async throws {
+        let nas = nas { _ in (200, #"{"deleted": 2, "bytes": 2}"#) }
+        _ = try await nas.empty(trash(2))
+        XCTAssertEqual(try sent(0), .named(["paths": .list([.text("_to_delete/0.pdf"), .text("_to_delete/1.pdf")])]))
+        _ = try await nas.empty(trash(5000))
+        XCTAssertEqual(try sent(1), .named(["all": .flag(true)]), "there may be more than the NAS listed")
+    }
+
+    /// The NAS's own undo looks for a file. Of a folder that's in the Trash it says that it no longer exists.
+    func testAFolderThatWentToTheTrashComesBackFromHistory() async throws {
+        let nas = nas { what in what == "POST /api/trash/restore" ? (200, #"{"restored": 1, "paths": ["Docs/Tax (2)"]}"#) : (200, "{}") }
+        let said = try await Filing.undo(.init(id: 1, fromPath: "Docs/Tax", toPath: "_to_delete/Docs/Tax", movedAt: .now), on: nas)
+        XCTAssertEqual(said, "Put back in Docs/Tax (2)", "its name was taken meanwhile")
+        XCTAssertEqual(try sent(0), .named(["paths": .list([.text("_to_delete/Docs/Tax")])]))
+        // A file that went there, and something that came back
+        _ = try await Filing.undo(.init(id: 2, itemId: 7, fromPath: "a.pdf", toPath: "_to_delete/a.pdf", movedAt: .now), on: nas)
+        _ = try await Filing.undo(.init(id: 3, fromPath: "_to_delete/a.pdf", toPath: "a.pdf", movedAt: .now), on: nas)
+        XCTAssertEqual(asked, ["POST /api/trash/restore", "POST /api/moves/2/undo", "POST /api/moves/3/undo"])
     }
 
     /// The NAS leaves out what's over the most it takes without a word.

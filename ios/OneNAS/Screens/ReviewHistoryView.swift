@@ -120,7 +120,7 @@ struct ReviewHistoryView: View {
     /// Those that are ticked, and all that the page would go on to list: the web's two buttons over
     /// the list, each with its question.
     private var bar: some View {
-        let ticked = free.filter { picks.has($0.id) }, all = history.value?.list.total ?? 0
+        let ticked = free.filter { picks.has($0.id) }, shown = listed.value, all = shown?.list.total ?? 0
         return Group {
             AskingButton(question: Filing.undoQuestion(decisions: ticked.count, moves: ticked.filter(\.isMoved).count),
                          yes: "Undo \(ticked.count.formatted())") { undo(ticked.map(\.id)) } label: {
@@ -129,9 +129,10 @@ struct ReviewHistoryView: View {
             .accessibilityLabel("Undo \(Upkeep.count(ticked.count, "decision", "decisions"))")
             .accessibilityIdentifier("reviewHistoryUndo")
             .disabled(ticked.isEmpty)
-            // How many of them moved a file isn't known: only the kinds that have none are
-            AskingButton(question: Filing.undoQuestion(decisions: all, moves: query.status.isEmpty || query.status == "approved" ? nil : 0),
-                         yes: "Undo all \(all.formatted())", action: undoAll) {
+            // How many of them moved a file isn't known: only the kinds that have none are. It always
+            // asks, and about what's listed now: that may be more by the time it's answered
+            Upkeep.MayAskButton(asks: true, question: Filing.undoQuestion(decisions: all, moves: query.status.isEmpty || query.status == "approved" ? nil : 0),
+                                yes: "Undo all \(all.formatted())") { undoAll(shown) } label: {
                 FilesExtra.BulkLabel(title: "Undo all \(all.formatted())\(query.words.isEmpty ? "" : " matching")", icon: "arrow.uturn.backward.circle")
             }
             .accessibilityIdentifier("reviewHistoryUndoAll")
@@ -161,7 +162,9 @@ struct ReviewHistoryView: View {
 
     private func undo(_ ids: [Int]) { undo(.these(ids), ids) { try await $0.reopen(ids) } }
 
-    private func undoAll() {
+    /// All that match. When the page lists every one of them it's those, and nothing that was decided since.
+    private func undoAll(_ shown: Shown?) {
+        if let shown, !shown.more { return undo(shown.list.rows.map(\.id)) }
         let query = query
         // The NAS says how many it was and not which: what's listed waits for the list as it is then
         undo(.decided, free.map(\.id)) { try await $0.reopen(status: query.status, words: query.words) }
@@ -191,6 +194,9 @@ struct ReviewHistoryView: View {
         }
         await session.load($history, round: $round) {
             let list = try await $0.decisions(status: query.status, words: query.words)
+            // Something else was chosen meanwhile. Its own list may have been called off with the page,
+            // and this one isn't to stand in for it
+            guard asked == query else { throw CancellationError() }
             return Shown(list: list, more: list.rows.count == 100, asOf: asOf)
         }
         guard let now = history.value else { return }

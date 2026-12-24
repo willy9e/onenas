@@ -41,8 +41,10 @@ struct ReviewScreen: View {
     @State private var fetching = false
     @State private var allGroups = false
 
-    /// Where files go that were given another place here, by suggestion.
-    @State private var places: [Int: String] = [:]
+    /// Where files go that were given another place here, by suggestion. A group's page shares those of
+    /// the page it was opened from: the same cards stand on both.
+    @State private var ownPlaces: [Int: String] = [:]
+    private let sharedPlaces: Binding<[Int: String]>?
     @State private var offers: [Filing.Offered] = []
     /// Suggestions whose rule the NAS is thinking about.
     @State private var wondering: Set<Int> = []
@@ -62,9 +64,15 @@ struct ReviewScreen: View {
     /// The list hasn't been scrolled to yet: its heading is on the screen or below it.
     @State private var aboveList = true
 
-    init(group: String? = nil, within: Filing.Filter = .init()) {
+    init(group: String? = nil, within: Filing.Filter = .init(), places: Binding<[Int: String]>? = nil) {
         self.group = group
         self.within = within
+        sharedPlaces = places
+    }
+
+    private var places: [Int: String] {
+        get { sharedPlaces?.wrappedValue ?? ownPlaces }
+        nonmutating set { if let sharedPlaces { sharedPlaces.wrappedValue = newValue } else { ownPlaces = newValue } }
     }
 
     struct Review {
@@ -75,6 +83,34 @@ struct ReviewScreen: View {
         var limit: Int
         /// How much the NAS had answered when this was asked for, see `Filing.Underway`.
         var asOf: Int
+
+        /// How many the NAS counted: those of a group, or all that a filter leaves. Nil when it didn't
+        /// say, or may have left some out: it names the biggest 200 groups at most.
+        func counted(in group: String?, of filter: Filing.Filter) -> Int? {
+            guard let groups else { return nil }
+            if let group { return groups.groups.first { ($0.key ?? "").onDisk == group.onDisk }?.n }
+            if !filter.isFiltered { return groups.total }
+            return groups.groups.count < 200 ? groups.groups.reduce(0) { $0 + $1.n } : nil
+        }
+
+        /// The rows are all there is. Then the page goes by them alone, and what it asks about is what
+        /// it lists: the NAS counts a moment before or after it lists, and it counts files in other
+        /// people's own folders too, which this account isn't shown.
+        func isWhole(in group: String?, of filter: Filing.Filter) -> Bool {
+            counted(in: group, of: filter).map { $0 <= limit } ?? (rows.count < limit)
+        }
+
+        /// The groups on the page, each with as many as are listed of it when those are all. By category
+        /// only the NAS knows: the list doesn't say which a file has.
+        func groups(of filter: Filing.Filter) -> [SuggestionGroup] {
+            let all = groups?.groups ?? []
+            guard filter.by != .category, isWhole(in: nil, of: filter) else { return all }
+            let listed = Dictionary(grouping: rows) { filter.group(of: $0)?.onDisk }
+            return all.compactMap { one in
+                guard let its = listed[(one.key ?? "").onDisk] else { return nil }
+                return SuggestionGroup(key: one.key, n: its.count, avgConf: one.avgConf, examples: one.examples)
+            }
+        }
     }
 
     /// A folder that's being picked, and what for.
@@ -124,7 +160,7 @@ struct ReviewScreen: View {
     // ---------------------------------------------------------------- the page
 
     var body: some View {
-        LoadedView(state: page, retry: load) { total in
+        LoadedView(state: page, retry: refresh) { total in
             ScrollViewReader { scroll in
                 Upkeep.Scroll {
                     if group == nil, total > 0 {
@@ -177,11 +213,12 @@ struct ReviewScreen: View {
 
     /// The groups and the suggestions themselves: what changes with the filters.
     @ViewBuilder private func list(_ review: Review, of total: Int) -> some View {
-        let entries = Filing.entries(review.rows, offers: offers)
-        if !review.rows.isEmpty || (group == nil && total > 0 && !filter.isFiltered) {
+        let entries = Filing.entries(review.rows, offers: offers), isWhole = review.isWhole(in: group, of: filter)
+        if !review.rows.isEmpty || !isWhole {
             Group {
                 if let group { groupHeader(group, review) } else { everything(review) }
-                if group == nil, let groups = review.groups, !groups.groups.isEmpty { groupsCard(groups, review) }
+                let groups = group == nil ? review.groups(of: filter) : []
+                if !groups.isEmpty { groupsCard(groups, review) }
             }
             .stepsBack(while: picks.isOn)
         } else if entries.isEmpty {
@@ -189,9 +226,7 @@ struct ReviewScreen: View {
         }
         if !entries.isEmpty {
             if !review.rows.isEmpty {
-                let n = review.rows.count
-                let isCut = group.map { waiting(in: $0, review) > n } ?? (isMore(review) || matching(review) > n)
-                SectionHeading("Most confident first" + (isCut ? " (top \(n.formatted()))" : ""))
+                SectionHeading("Most confident first" + (isWhole ? "" : " (top \(review.rows.count.formatted()))"))
                     .id(Self.listID)
                     .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).minY > 0 } action: { aboveList = $0 }
             }
@@ -207,9 +242,9 @@ struct ReviewScreen: View {
                     }
                 }
             }
-            if review.rows.count >= review.limit, review.limit < 1000 {
-                PagingButton(busy: fetching) { Task { await more() } }
-            }
+        }
+        if !isWhole, review.limit < 1000 {
+            PagingButton(busy: fetching) { Task { await more() } }
         }
     }
 
@@ -351,7 +386,7 @@ struct ReviewScreen: View {
     /// One group's worth: where they'd go, how many and how sure, and yes or no to all of them.
     private func groupHeader(_ key: String, _ review: Review) -> some View {
         let n = waiting(in: key, review)
-        let sure = review.groups?.groups.first { ($0.key ?? "") == key }?.avgConf
+        let sure = review.groups?.groups.first { ($0.key ?? "").onDisk == key.onDisk }?.avgConf
         let facts = [Upkeep.count(n, "file", "files"), sure.map { "\(Int(($0 * 100).rounded()))% sure" }, filter.isFiltered ? "matching your filters" : nil]
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -378,16 +413,19 @@ struct ReviewScreen: View {
 
     /// How many the filters leave, all groups together.
     private func matching(_ review: Review) -> Int {
-        guard let groups = review.groups else { return review.rows.count }
+        guard let groups = review.groups, !review.isWhole(in: nil, of: filter) else { return review.rows.count }
         return filter.isFiltered ? groups.groups.reduce(0) { $0 + $1.n } : groups.total
     }
 
     /// With a filter there may be more than that: the NAS counts them by group, the biggest 200 at most.
-    private func isMore(_ review: Review) -> Bool { filter.isFiltered && (review.groups?.groups.count ?? 0) >= 200 }
+    private func isMore(_ review: Review) -> Bool {
+        filter.isFiltered && (review.groups?.groups.count ?? 0) >= 200 && !review.isWhole(in: nil, of: filter)
+    }
 
-    /// How many are waiting in a group: what the NAS counted, or else what it sent.
+    /// How many are waiting in the group the page is about: those it lists, or as many as the NAS
+    /// counted when there are more.
     private func waiting(in key: String, _ review: Review) -> Int {
-        review.groups?.groups.first { ($0.key ?? "") == key }?.n ?? review.rows.count
+        review.isWhole(in: key, of: filter) ? review.rows.count : review.counted(in: key, of: filter) ?? review.rows.count
     }
 
     // ---------------------------------------------------------------- the filters
@@ -464,12 +502,7 @@ struct ReviewScreen: View {
     private func save() {
         let name = String(newName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Filing.SavedView.longest)), filter = filter
         guard !name.isEmpty else { return }
-        change(saying: "View saved") { list in
-            guard list.count < Filing.SavedView.most else {
-                throw APIError.notAllowed("There can be \(Filing.SavedView.most) views. Delete one you don't use first.")
-            }
-            return list + [.init(name: name, filter: filter)]
-        }
+        change(saying: "View saved") { try Filing.SavedView.adding(.init(name: name, filter: filter), to: $0) }
     }
 
     private func delete(_ view: Filing.SavedView) {
@@ -494,9 +527,8 @@ struct ReviewScreen: View {
 
     // ---------------------------------------------------------------- the groups
 
-    private func groupsCard(_ groups: SuggestionGroups, _ review: Review) -> some View {
-        let all = groups.groups
-        return VStack(alignment: .leading, spacing: 12) {
+    private func groupsCard(_ all: [SuggestionGroup], _ review: Review) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             NameAndAmount {
                 Upkeep.Choice(name: "Group by", value: Binding(get: { filter.by }, set: { grouping = $0 }),
                               options: Filing.Grouping.allCases.map { ($0, $0.title) }, bare: true)
@@ -520,7 +552,7 @@ struct ReviewScreen: View {
         // There are as many of these buttons as groups: to VoiceOver each says which it's about
         let which = "\(Upkeep.count(one.n, "file", "files")), \(filter.by.label(one.key))"
         return VStack(alignment: .leading, spacing: 8) {
-            PageLink { ReviewScreen(group: key, within: filter) } label: {
+            PageLink { ReviewScreen(group: key, within: filter, places: $ownPlaces) } label: {
                 HStack(alignment: .top, spacing: 10) {
                     NameAndAmount(spacing: 26) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -587,7 +619,8 @@ struct ReviewScreen: View {
     /// group's own: by category it can't be told of a row which it's in.
     nonisolated static func asked(about n: Int, to group: String?, in rows: [QueueRow], of filter: Filing.Filter = .init(),
                                   isAll: Bool = false) -> Filing.Underway.Many {
-        let these = rows.filter { isAll || group == nil || filter.group(of: $0) == group }
+        let key = group?.onDisk
+        let these = rows.filter { isAll || key == nil || filter.group(of: $0)?.onDisk == key }
         if these.count >= n { return .these(these.map(\.id)) }
         if filter.isFiltered || (group != nil && filter.by != .to) { return .lot(.init(filter: filter, group: group)) }
         return group.map { .folder($0) } ?? .everything
@@ -605,13 +638,16 @@ struct ReviewScreen: View {
     /// them to `folder`.
     private func decide(_ which: Filing.Underway.Many, approve: Bool, into folder: String? = nil, closes: Bool = false) {
         let underway = underway, me = session.config?.me
-        var given: [Int: String] = [:]
+        var given: [Int: String] = [:], old: [Int: String] = [:]
         if approve {
             for row in review.value?.rows ?? [] where which.has(row) {
-                if let folder { given[row.id] = folder + "/" + Upkeep.name(path(of: row)) } else if isChanged(row) { given[row.id] = path(of: row) }
+                let to = folder.map { $0 + "/" + Upkeep.name(path(of: row)) } ?? path(of: row)
+                // A rule that's made here can have a file wait to go where it is: that one isn't for the NAS either
+                if folder != nil || isChanged(row) || to.onDisk == row.fromPath.onDisk { given[row.id] = to }
+                old[row.id] = row.fromPath
             }
         }
-        Task { [given] in
+        Task { [given, old] in
             var paths = given, done: [Int] = []
             let went = await underway.many(which) { c in
                 // Which of them a category has only the NAS can tell
@@ -619,7 +655,7 @@ struct ReviewScreen: View {
                     let there = Set(try await c.waiting(lot.filter, in: lot.group, limit: 1000).map(\.id))
                     paths = paths.filter { there.contains($0.key) }
                 }
-                let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: paths, on: c)
+                let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: paths, from: old, on: c)
                 done = result.done
                 return (result.done, Self.trouble(result, approve: approve, stopped: stopped))
             }
@@ -642,7 +678,7 @@ struct ReviewScreen: View {
     /// What to say about the files of many that nothing came of. One that was decided already, on the
     /// web or by a go before this one, isn't among them. `stopped` is why it ended early.
     nonisolated static func trouble(_ result: BulkResult, approve: Bool, stopped: String? = nil) -> String? {
-        let failed = result.failed.filter { $0.error != "suggestion not pending" }
+        let failed = result.failed.filter { $0.error != Filing.notWaiting }
         guard !failed.isEmpty || stopped != nil else { return nil }
         let done = result.done.isEmpty ? nil : Filing.decided(result.done.count, approve: approve) + "."
         let not = failed.isEmpty ? nil : "\(failed.count.formatted()) couldn't be \(approve ? "moved" : "rejected"):" + Filing.reasons(failed.map(\.error))
@@ -685,12 +721,13 @@ struct ReviewScreen: View {
     /// Sends a file to `path`. When that's another folder than OneNAS suggested, a rule is offered in
     /// the card's place, so the next ones like it go there by themselves. Rules are the owner's.
     private func approve(_ row: QueueRow, to path: String) {
+        guard path.onDisk != row.fromPath.onDisk else { return said = Said(Filing.thereAlready) }
         let underway = underway, me = session.config?.me, folder = Upkeep.folder(path), spot = spot(of: row)
         let learns = Page.rules.isOpen(to: me) && !folder.isEmpty && folder != Upkeep.folder(row.toPath)
         Task {
             var offer: Filing.RuleOffer?
             let went = await underway.one(row.id) { c in
-                try await c.approve(row.id, to: path)
+                try await c.approveOne(row.id, to: path)
                 // Not for every file there's something to go by: then there's no rule to offer
                 if learns { offer = try? await c.ruleOffer(for: row.id, into: folder) }
             }
@@ -761,10 +798,15 @@ struct ReviewScreen: View {
         await session.load($review, round: $round) { c in
             async let groups = try? c.waitingGroups(filter)
             let rows = try await c.waiting(filter, in: group, limit: limit).filter { $0.status == "pending" }
-            return await Review(rows: rows, groups: groups, limit: limit, asOf: asOf)
+            let now = await Review(rows: rows, groups: groups, limit: limit, asOf: asOf)
+            // Another filter was chosen meanwhile. Its own list may have been called off with the page,
+            // and this one isn't to stand in for it
+            guard asked == filter else { throw CancellationError() }
+            return now
         }
-        guard let now = review.value else { return }
-        total = now.groups?.total ?? total ?? now.rows.count
+        guard asked == filter, let now = review.value else { return }
+        let isAll = group == nil && !filter.isFiltered && now.isWhole(in: nil, of: filter)
+        total = isAll ? now.rows.count : now.groups?.total ?? total ?? now.rows.count
         picks.keep(now.rows.map(\.id))
         offers.removeAll { offered in !offered.moved && !now.rows.contains { $0.id == offered.id } }
     }

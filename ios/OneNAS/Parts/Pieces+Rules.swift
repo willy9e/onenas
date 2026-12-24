@@ -336,6 +336,18 @@ extension Filing {
         return "e.g. \(Upkeep.name(move.fromPath)) → \(moved.renames ? Upkeep.name(move.toPath) : place(move.toPath))"
     }
 
+    /// Takes one move back, and says so. The NAS's undo is for files: of a folder that went to the Trash
+    /// it would say that it "no longer exists". Only such a move names no file and ends there, and the
+    /// folder is put back as on the Trash's own page.
+    static func undo(_ move: Move, on client: OneNASClient) async throws -> String {
+        guard move.itemId == nil, isTrash(move.toPath) else {
+            try await client.undoMoveRecord(move.id)
+            return "Undone"
+        }
+        // The whole path, as its name may be another one now
+        return "Put back in \(try await client.restore([move.toPath]).first ?? move.fromPath)"
+    }
+
     /// The web app's question before a bulk rename is undone. The NAS undoes all of it, so one that
     /// may have more files than the list got is asked about without a number.
     static func undoQuestion(_ moved: Moved) -> String {
@@ -389,7 +401,7 @@ extension Filing {
             func has(_ id: Int, to folder: String) -> Bool {
                 switch self {
                 case .everything, .lot: true
-                case .folder(let one): one == folder
+                case .folder(let one): one.onDisk == folder.onDisk
                 case .these(let ids): ids.contains(id)
                 case .decided: false
                 }

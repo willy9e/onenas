@@ -97,9 +97,20 @@ extension Filing {
 
         /// How many the NAS keeps, and how long a name it takes. It leaves out what's over without a word.
         static let most = 30, longest = 60
+
+        /// The list with one more. When it has just that one already it stays as it is: it was saved by
+        /// a go whose answer got lost.
+        static func adding(_ new: SavedView, to list: [SavedView]) throws -> [SavedView] {
+            if list.contains(where: { $0.name == new.name && $0.filter == new.filter }) { return list }
+            guard list.count < most else { throw APIError.notAllowed("There can be \(most) views. Delete one you don't use first.") }
+            return list + [new]
+        }
     }
 
     // ---------------------------------------------------------------- what comes of a decision
+
+    /// What the NAS says of a suggestion that doesn't wait any more.
+    static let notWaiting = "suggestion not pending"
 
     /// A rule OneNAS could make from one suggestion: "files from Acme Energy" always go to a folder.
     struct RuleOffer: Decodable, Sendable, Hashable {
@@ -145,6 +156,17 @@ extension Filing.SavedView: Codable {
     }
 }
 
+extension String {
+    /// A path byte by byte, which is how the NAS and its disks tell one from another. An "ü" can be
+    /// written as one sign, or as a "u" and two dots: to Swift those are equal, there they're two files.
+    var onDisk: [UInt8] { Array(utf8) }
+}
+
+extension TrashList {
+    /// These are all there is. The NAS stops listing at about five thousand.
+    var isWhole: Bool { items.count < 5000 }
+}
+
 extension Tidy {
     /// What was deleted from the Trash for good: how many things, and the room they took.
     struct Deleted: Decodable, Sendable, Equatable {
@@ -177,6 +199,16 @@ extension OneNASClient {
     /// to 5,000 of them. Each goes where OneNAS suggested.
     func bulk(_ action: String, lot: Filing.Lot) async throws -> BulkResult {
         try await ask("/api/suggestions/bulk", ["action": .s(action), "group": lot.body], within: Self.movingFiles)
+    }
+
+    /// Approves one, in plain words when it was decided already: on the web since the list was read, or
+    /// by a go whose answer got lost.
+    func approveOne(_ suggestion: Int, to path: String) async throws {
+        do {
+            try await approve(suggestion, to: path)
+        } catch APIError.server(_, Filing.notWaiting) {
+            throw APIError.notFound("That one was decided already.")
+        }
     }
 
     func savedViews() async throws -> [Filing.SavedView] { try await get("/api/review/views") }
@@ -226,8 +258,8 @@ extension OneNASClient {
     /// one that isn't in the Trash any more, and says nothing of those it had put back already: so
     /// it's asked what's there first, and only for that.
     func putBack(_ paths: [String]) async throws -> Int {
-        let there = Set(try await trashList().items.map(\.path))
-        let left = paths.filter(there.contains)
+        let there = Set(try await trashList().items.map(\.path.onDisk))
+        let left = paths.filter { there.contains($0.onDisk) }
         guard !left.isEmpty else {
             throw APIError.notFound(paths.count == 1 ? "It's not in the Trash any more." : "They're not in the Trash any more.")
         }
@@ -247,9 +279,12 @@ extension OneNASClient {
         return all
     }
 
-    /// Deletes everything in the Trash for good.
-    func deleteAllTrash() async throws -> Tidy.Deleted {
-        try await ask("/api/trash/delete", ["all": true], within: Self.movingFiles)
+    /// Empties the Trash: everything `trash` lists is deleted for good, and nothing that came in since,
+    /// which whoever said yes hasn't seen there. Only when there may be more than it lists is it left
+    /// to the NAS to look.
+    func empty(_ trash: TrashList) async throws -> Tidy.Deleted {
+        if trash.isWhole { return try await deleteTrash(trash.items.map(\.path)) }
+        return try await ask("/api/trash/delete", ["all": true], within: Self.movingFiles)
     }
 
     /// A list cut into as many as the NAS takes at a time: it leaves out what's over without a word.

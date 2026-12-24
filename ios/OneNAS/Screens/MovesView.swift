@@ -25,6 +25,8 @@ struct MovesView: View {
     /// The list as the page draws it.
     private struct Past {
         var rows: [Filing.Moved]
+        /// How many days back it was asked for.
+        var days: Int
         /// Files that have no page to open any more.
         var forgotten: Set<Int>
         /// The NAS sent as many as it was asked for: there may be older ones.
@@ -57,10 +59,13 @@ struct MovesView: View {
                 choices.stepsBack(while: picks.isOn)
                 Filing.TakesLong(underway: underway, words: "Undoing what you picked, one after another.")
                 if past.rows.isEmpty {
-                    EmptyNote(icon: "clock.arrow.circlepath", title: days >= 3650 ? "No files moved yet" : "No files moved in the last \(Filing.period(days))",
+                    // Of the days it was read for: the ones just chosen may still be on their way
+                    EmptyNote(icon: "clock.arrow.circlepath", title: past.days >= 3650 ? "No files moved yet" : "No files moved in the last \(Filing.period(past.days))",
                                  text: "Files that are moved or renamed show here, and can be put back.") { EmptyView() }
                 } else if rows.isEmpty {
-                    CardEmpty(icon: "magnifyingglass", text: "Nothing matches.").card()
+                    // Until the longer list is here, or when it can't be had, that goes for the first ones only
+                    let first = past.isFull && past.most < Self.all ? " among the newest \(past.most.formatted())" : ""
+                    CardEmpty(icon: "magnifyingglass", text: "Nothing matches\(first).").card()
                 }
                 ForEach(Filing.days(of: rows)) { day in
                     SectionHeading(Words.day(day.id) ?? "")
@@ -141,13 +146,15 @@ struct MovesView: View {
     private func undo(_ row: Filing.Moved) {
         let underway = underway
         Task {
-            if let batch = row.move.batch, row.all != nil {
-                var did: Filing.BatchUndone?
-                await underway.one(row.id) { did = try await $0.undoMoveRecords(batch: batch) }
-                if let did { said = Said(Filing.undone(did, renames: row.renames)) }
-            } else if await underway.one(row.id, { try await $0.undoMoveRecord(row.id) }) {
-                said = Said("Undone")
+            var words: String?
+            await underway.one(row.id) { c in
+                if let batch = row.move.batch, row.all != nil {
+                    words = Filing.undone(try await c.undoMoveRecords(batch: batch), renames: row.renames)
+                } else {
+                    words = try await Filing.undo(row.move, on: c)
+                }
             }
+            if let words { said = Said(words) }
         }
     }
 
@@ -166,7 +173,7 @@ struct MovesView: View {
                         moves += did.done
                         skipped += did.skipped.map(\.reason)
                     } else {
-                        try await c.undoMoveRecord(id)
+                        _ = try await Filing.undo(row.move, on: c)
                         moves += 1
                     }
                 }
@@ -209,7 +216,7 @@ struct MovesView: View {
             moves = try await client.moveRecords(days: days, limit: most)
         }
         let isFull = moves.count >= most
-        return Past(rows: Filing.rows(of: moves, isFull: isFull), forgotten: Filing.forgotten(in: moves), isFull: isFull, most: most, asOf: asOf)
+        return Past(rows: Filing.rows(of: moves, isFull: isFull), days: days, forgotten: Filing.forgotten(in: moves), isFull: isFull, most: most, asOf: asOf)
     }
 }
 

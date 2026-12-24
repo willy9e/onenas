@@ -47,7 +47,7 @@ extension Filing.Lot {
     /// Whether a suggestion on a list can be one of them. What the list doesn't say, a file's category
     /// and whether it counts as a document, isn't held against it.
     func mayHave(_ row: QueueRow) -> Bool {
-        if let group, let its = filter.group(of: row), its != group { return false }
+        if let group, let its = filter.group(of: row), its.onDisk != group.onDisk { return false }
         func has(_ words: String, in text: String) -> Bool { words.isEmpty || text.range(of: words, options: .caseInsensitive) != nil }
         // The NAS keeps 0.9 as something just under it
         return row.confidence >= filter.sure.least - 1e-6 && (filter.sure.most >= 1 || row.confidence < filter.sure.most - 1e-6)
@@ -236,14 +236,22 @@ extension Filing {
         return (result, nil)
     }
 
+    /// What's said of a file that's to go where it is, in Files' words. The NAS isn't asked for that: it
+    /// would find the name taken, by the file itself, and give it a "(2)".
+    static let thereAlready = "It's in this folder already"
+
     /// Approves or rejects many. Those that `paths` has another place for go there first, each by
-    /// itself: the NAS sends what it's asked for together where it suggested. Then the rest.
+    /// itself: the NAS sends what it's asked for together where it suggested. Then the rest. `old` is
+    /// where those files are now.
     @MainActor
-    static func decide(_ which: Underway.Many, approve: Bool, sendingTo paths: [Int: String], on client: OneNASClient) async throws -> Outcome {
+    static func decide(_ which: Underway.Many, approve: Bool, sendingTo paths: [Int: String], from old: [Int: String] = [:],
+                       on client: OneNASClient) async throws -> Outcome {
         var all = BulkResult(done: [], failed: [])
         if approve, !paths.isEmpty {
             let some = try await inTurn(paths.keys.sorted()) { id in
-                if let path = paths[id] { try await client.approve(id, to: path) }
+                guard let path = paths[id] else { return }
+                guard path.onDisk != old[id]?.onDisk else { throw APIError.notAllowed(thereAlready) }
+                try await client.approve(id, to: path)
             }
             if some.stopped != nil { return some }
             all = some.result
@@ -251,6 +259,9 @@ extension Filing {
         let action = approve ? "approve" : "reject"
         var rest = BulkResult(done: [], failed: [])
         do {
+            // One that couldn't go to its own place still waits. Asked for all of them, the NAS would
+            // send it where it was suggested after all: so it's asked for the others by number
+            let which = try await all.failed.isEmpty ? which : which.byNumber(on: client)
             switch which {
             case .these(let ids):
                 let left = approve ? ids.filter { paths[$0] == nil } : ids
@@ -264,6 +275,20 @@ extension Filing {
             return (all, why.localizedDescription)
         }
         return (BulkResult(done: all.done + rest.done, failed: all.failed + rest.failed), nil)
+    }
+}
+
+private extension Filing.Underway.Many {
+    /// The same by number, as they wait now: the first thousand, which is as many as the NAS lists.
+    func byNumber(on client: OneNASClient) async throws -> Self {
+        let lot: Filing.Lot
+        switch self {
+        case .everything: lot = .init(filter: .init())
+        case .folder(let folder): lot = .init(filter: .init(), group: folder)
+        case .lot(let one): lot = one
+        case .these, .decided: return self
+        }
+        return .these(try await client.waiting(lot.filter, in: lot.group, limit: 1000).filter(has).map(\.id))
     }
 }
 
@@ -306,7 +331,8 @@ extension Upkeep {
         mutating func keep(_ there: [ID]) { ids.formIntersection(there) }
     }
 
-    /// A button that asks first, unless the account has said it needn't be asked.
+    /// A button that asks first, unless the account has said it needn't be asked. A yes is to the question
+    /// as it was put: the page may be read again while it stands, and list more than it was about.
     struct MayAskButton<Label: View>: View {
         var asks: Bool
         var question: String
@@ -315,12 +341,22 @@ extension Upkeep {
         var role: ButtonRole?
         var action: () -> Void
         @ViewBuilder var label: Label
+        @State private var asking = false
+        /// What was asked last. It's kept after the answer: the question still shows it as it closes.
+        @State private var asked: (question: String, detail: String?, yes: String, action: () -> Void)?
 
         var body: some View {
-            if asks {
-                AskingButton(question: question, detail: detail, yes: yes, role: role, action: action) { label }
-            } else {
-                Button(role: role, action: action) { label }
+            Button(role: role) {
+                guard asks else { return action() }
+                asked = (question, detail, yes, action)
+                asking = true
+            } label: {
+                label
+            }
+            .confirmationDialog(asked?.question ?? question, isPresented: $asking, titleVisibility: .visible) {
+                Button(asked?.yes ?? yes, role: role) { (asked?.action ?? action)() }
+            } message: {
+                if let detail = asked?.detail { Text(detail) }
             }
         }
     }

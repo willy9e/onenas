@@ -12,7 +12,9 @@ struct TrashView: View {
     @State private var said: Said?
     @State private var problem: String?
     @State private var deleting: TrashEntry?
-    @State private var picks = Upkeep.Picks<String>()
+    /// By their paths, byte for byte: what's ticked can be deleted for good, and of two names that look
+    /// the same that's not to be both.
+    @State private var picks = Upkeep.Picks<[UInt8]>()
     /// Tells what was asked for here from what was on another page, see `Tidy.Underway`.
     @State private var page = UUID()
 
@@ -27,6 +29,12 @@ struct TrashView: View {
     /// Something is being done with this one, here or on this page in another tab.
     private func work(with entry: TrashEntry) -> Tidy.Underway.Work? { Tidy.Underway.shared.work(with: entry.path, on: session.client) }
 
+    /// Whether it's this one that would be deleted for good. By its path as `picks` has it: a question
+    /// that opened on two rows could be answered on the wrong one.
+    private func isAsked(about entry: TrashEntry) -> Binding<Bool> {
+        Binding(get: { deleting?.path.onDisk == entry.path.onDisk }, set: { if !$0 { deleting = nil } })
+    }
+
     /// What can be ticked: nothing is being done with it.
     private var free: [TrashEntry] {
         guard session.canEdit, works.isEmpty else { return [] }
@@ -40,11 +48,11 @@ struct TrashView: View {
                     EmptyNote(icon: "trash", title: "The Trash is empty", text: Self.rule(days: trash.days, owner: owner))
                 } else {
                     Section {
-                        ForEach(trash.items) { entry in
+                        ForEach(trash.items, id: \.path.onDisk) { entry in
                             // While things are being picked a row does nothing but that
                             let free = works.isEmpty && work(with: entry) == nil && !picks.isOn
                             line(entry, free: free)
-                                .listRowBackground(picks.has(entry.path) ? Theme.shared.soft : Theme.card)
+                                .listRowBackground(picks.has(entry.path.onDisk) ? Theme.shared.soft : Theme.card)
                                 // A swipe stays the quick way, as it was; the button says it out loud
                                 .swipeActions(edge: .leading) {
                                     if session.canEdit, free {
@@ -66,7 +74,7 @@ struct TrashView: View {
                                     }
                                 }
                                 .confirmationDialog("Delete “\(Upkeep.name(entry.from))” for good? This can't be undone.",
-                                                    isPresented: $deleting.isAbout(entry), titleVisibility: .visible) {
+                                                    isPresented: isAsked(about: entry), titleVisibility: .visible) {
                                     Button("Delete for good", role: .destructive) {
                                         delete([entry.path], saying: "Deleting “\(Upkeep.name(entry.from))” for good…")
                                     }
@@ -91,7 +99,7 @@ struct TrashView: View {
         }
         .said($said)
         .problem($problem)
-        .picking($picks, from: free.map(\.path), title: "Trash", id: "trash") { bar }
+        .picking($picks, from: free.map(\.path.onDisk), title: "Trash", id: "trash") { bar }
         .sharesTidying(page, problem: $problem, load: load)
         .task { await load() }
     }
@@ -102,8 +110,8 @@ struct TrashView: View {
         if owner {
             ToolbarItem(placement: .topBarTrailing) {
                 Upkeep.MayAskButton("Empty Trash", asks: asks,
-                                    question: "Empty the Trash? Everything in it (\(Upkeep.count(trash.items.count, "item", "items"))) is deleted for good. This can't be undone.",
-                                    yes: "Empty the Trash", role: .destructive, action: empty)
+                                    question: "Empty the Trash? Everything in it (\(trash.items.count.formatted()) \(Self.items(trash))) is deleted for good. This can't be undone.",
+                                    yes: "Empty the Trash", role: .destructive) { empty(trash) }
                     .disabled(!Tidy.Underway.shared.isIdle(on: session.client))
                     .accessibilityIdentifier("emptyTrash")
             }
@@ -129,7 +137,7 @@ struct TrashView: View {
     /// What can be done with the things that are ticked, in the web's words. Deleting them for good asks
     /// whatever the account's option says: that's about emptying.
     private var bar: some View {
-        let paths = free.map(\.path).filter(picks.has), n = paths.count, things = Upkeep.count(n, "item", "items")
+        let paths = free.map(\.path).filter { picks.has($0.onDisk) }, n = paths.count, things = Upkeep.count(n, "item", "items")
         return Group {
             FilesExtra.BulkButton(title: n == 0 ? "Put back" : "Put back \(n.formatted())", icon: "arrow.uturn.backward",
                                   says: "Put back \(things)") { putBack(paths) }
@@ -154,8 +162,7 @@ struct TrashView: View {
     private func header(_ trash: TrashList) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Tidy.Waiting(works: works).padding(.bottom, 6)
-            BigNumber(value: trash.items.count.formatted(),
-                      words: "\(trash.items.count == 1 ? "item" : "items") in the Trash · \(Words.size(trash.bytes) ?? "")")
+            BigNumber(value: trash.items.count.formatted(), words: "\(Self.items(trash)) in the Trash · \(Words.size(trash.bytes) ?? "")")
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("trashCount")
@@ -164,11 +171,14 @@ struct TrashView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// What's counted, after the number. Emptying the Trash takes what the NAS didn't list too.
+    nonisolated static func items(_ trash: TrashList) -> String { trash.items.count == 1 ? "item" : trash.isWhole ? "items" : "items or more" }
+
     /// A row, or, while things are being picked, one that a tap picks.
     @ViewBuilder private func line(_ entry: TrashEntry, free: Bool) -> some View {
         if picks.isOn {
-            let on = picks.has(entry.path)
-            Button { picks.tap(entry.path) } label: {
+            let on = picks.has(entry.path.onDisk)
+            Button { picks.tap(entry.path.onDisk) } label: {
                 HStack(spacing: 12) {
                     PickMark(picked: on ? .yes : .no)
                     row(entry, free: free)
@@ -261,9 +271,9 @@ struct TrashView: View {
         }
     }
 
-    private func empty() {
+    private func empty(_ trash: TrashList) {
         change("Emptying the Trash…") {
-            let gone = try await $0.deleteAllTrash()
+            let gone = try await $0.empty(trash)
             return Words.size(gone.bytes).map { "Emptied: \($0) freed" } ?? "The Trash is empty"
         }
     }
@@ -286,6 +296,6 @@ struct TrashView: View {
 
     private func load() async {
         await session.load($trash, round: $round) { try await $0.trashList() }
-        picks.keep((trash.value?.items ?? []).map(\.path))
+        picks.keep((trash.value?.items ?? []).map(\.path.onDisk))
     }
 }
