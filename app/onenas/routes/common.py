@@ -43,9 +43,10 @@ def _csv(v, names=False):
     comma of its own ("Acme, Inc."), so in a list of those (`names`) a comma with a space after it is
     part of the name and only a bare comma parts two: the way the apps join them and read them back.
     A long name is cut to fit when it's kept, and what's left can end in a space or a comma, so names
-    are looked up just as they came, and a comma with nothing after it is part of the one before it."""
+    are looked up just as they came, and a comma with nothing after it is part of the one before it.
+    A comma with nothing on either side is no name, and a list of those asks for nothing."""
     if names:
-        return [x for x in re.split(r",(?![ ,]|$)", v or "") if x.strip()]
+        return [x for x in re.split(r",(?![ ,]|$)", v or "") if x.replace(",", " ").strip()]
     return [x.strip() for x in (v or "").split(",") if x.strip()]
 
 

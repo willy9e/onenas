@@ -314,6 +314,8 @@ def test_a_long_sender_or_tag_that_was_cut_can_be_a_filter(cl):
     for tags in ((irs, law), (law, irs), ("2026", irs, law), (law, "2026"), (irs, "2026")):          # and beside others, in any order
         assert ids(tag=",".join(tags)) == [one], tags
     assert ids(tag="2026") == [one, two] and ids(correspondent=f"{who},Duke Energy") == [one] == ids(correspondent=f"Duke Energy,{who}")
+    for nothing in (",", ",,", " , ", ", ,"):          # a list with no name in it asks for nothing, as it always did
+        assert ids(tag=nothing) == [one, two] and ids(tag=nothing + ",2026") == [one, two], repr(nothing)
 
 
 # ---------------------------------------------------------------- a size or a date in a search that can't be read
