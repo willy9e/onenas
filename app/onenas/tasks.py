@@ -590,7 +590,7 @@ def all_tasks():
             if not off_on:
                 r["state"] = "off"
             elif on_hold:
-                r["state"], r["why"] = "paused", "On hold: a lot of files changed at once. See What changed."
+                r["state"], r["why"] = "paused", changes.waits(on_hold)
             elif off.get("state") == "failed" and r["state"] == "idle":
                 r["state"], r["why"] = "failed", str(off.get("message") or "")
         elif key in SWITCHED and not SWITCHED[key]() and r["state"] == "idle":

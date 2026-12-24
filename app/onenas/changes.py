@@ -54,6 +54,14 @@ def held(conn) -> dict[str, Any] | None:
         return None
 
 
+def waits(h: dict[str, Any]) -> str:
+    """For the pages of what waits for a hold (held()): why it's there, and the way on."""
+    if h.get("by") == "move":
+        return "On hold until you've said your files are here, after the restore: press Finish the move on Home."
+    why = "you put it on hold yourself" if h.get("by") == "owner" else "a lot of files changed at once"
+    return f"On hold: {why}. Say it's fine on What changed, and it carries on."
+
+
 def hold(conn, text: str, by: str = "changes") -> None:
     """Stop everything that could replace or clear out good copies, until release()."""
     if not held(conn):

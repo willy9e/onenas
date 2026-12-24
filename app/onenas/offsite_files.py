@@ -101,12 +101,12 @@ def restore_check(fs: list[str]) -> dict:
 
 
 def _held(conn) -> str | None:
-    """On hold, because lots of files changed at once: the good copies there stay as they are. Says so on the
-    page, and gives back what it said; None when a copy may go."""
+    """On hold (lots of files changed at once, or see changes.waits): the good copies there stay as they are. Says so
+    on the page, and gives back what it said; None when a copy may go."""
     from . import changes
-    if not changes.held(conn):
+    if not (h := changes.held(conn)):
         return None
-    said = "On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."
+    said = changes.waits(h)
     _status(conn, state="held", message=said, folders=folders())
     return said
 

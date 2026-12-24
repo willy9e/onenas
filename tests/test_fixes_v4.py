@@ -429,3 +429,27 @@ def test_a_folder_with_nothing_kept_of_it_isnt_put_back_nor_an_error(cl, monkeyp
             went = _until(lambda: (r := (_status(cl) or {}).get("restored")) and r["to"] == to and r)
             assert went and (went["ok"], went.get("error")) == (False, why)
         time.sleep(1.1)                             # the next ones have places of their own
+
+
+# ---------------------------------------------------------------- why it's on hold
+def test_what_waits_says_which_hold_it_waits_for(cl):
+    """Not every hold is for files that changed all at once: the owner can press it, and there's one after a restore."""
+    from onenas import changes, db, offsite_files
+
+    def said():
+        """The page of the files that go off-site, and the Tasks page."""
+        with db.connect() as c:
+            assert offsite_files.run(c, force=True) is None
+        row = next(t for t in cl.get("/api/tasks").json()["tasks"] if t["key"] == "offsite")
+        assert row["state"] == "paused"
+        return [_status(cl)["message"], row["why"]]
+    assert cl.post("/api/changes/hold", json={"on": True}).status_code == 200
+    assert said() == ["On hold: you put it on hold yourself. Say it's fine on What changed, and it carries on."] * 2
+    with db.connect() as c:
+        changes.release(c)
+        changes.hold(c, "Waiting for you to say your files are here, after a restore.", by="move")
+    assert said() == ["On hold until you've said your files are here, after the restore: press Finish the move on Home."] * 2
+    with db.connect() as c:
+        changes.release(c)
+        changes.hold(c, "60 files changed or disappeared in the last hour")
+    assert said() == ["On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."] * 2
