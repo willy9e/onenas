@@ -12,7 +12,7 @@ struct SettingField: Identifiable {
         case text(String = "")
         /// Many lines of free text.
         case long(String = "")
-        /// A whole number, from the least to the most the NAS takes for it.
+        /// A whole number, from the least to the most the NAS takes for it. Up to `anyMore` where it has no most.
         case number(ClosedRange<Int>)
         /// 0 to 1 on the NAS, shown as a percentage: from the least to the most the web app offers.
         case percent(ClosedRange<Int>)
@@ -27,6 +27,9 @@ struct SettingField: Identifiable {
         /// Not a setting: a line of small print among them. The label is the line.
         case words
     }
+
+    /// The end of a range of numbers that has none on the NAS: nobody types a longer one.
+    static let anyMore = 999_999_999
 
     var key: String
     var label: String
@@ -60,7 +63,7 @@ struct SettingBlock: Identifiable {
         case calendar
         /// The private link and YAML for Home Assistant.
         case homeAssistant
-        /// How many recordings have a transcript so far.
+        /// A way to try the speech-to-text server, and how many recordings have a transcript so far.
         case transcripts
         /// How many photos have a description so far.
         case captions
@@ -74,8 +77,18 @@ struct SettingBlock: Identifiable {
         case restart
         /// Where new versions come from.
         case source
-        /// A button that looks for Immich on the NAS itself and fills in its address.
+        /// A button that looks for Immich on the NAS itself and fills in its address, and one that tries the connection.
         case findImmich
+        /// A way to try the mail server with what's typed.
+        case mailTest
+
+        /// Whether it shows something of the links and counts that the NAS keeps beside its settings.
+        var showsAround: Bool {
+            switch self {
+            case .alertTest, .calendar, .homeAssistant, .transcripts, .captions: true
+            default: false
+            }
+        }
         /// How much room the earlier versions that are kept take.
         case versionsRoom
 
@@ -255,7 +268,7 @@ extension SettingPart {
                 SettingField("auto_file", "File inbox items without asking", .either(on: "Yes, when OneNAS is sure enough", off: "No, wait for me in Review")),
                 SettingField("auto_file_min", "…when it's at least", .percent(75...99), when: ("auto_file", ["true"])),
             ]),
-            SettingBlock("Email import", note: "Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: imap.gmail.com with an app password. iCloud: imap.mail.me.com with an app-specific password. Email is never deleted.", fields: [
+            SettingBlock("Email import", note: "Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: imap.gmail.com with an app password. iCloud: imap.mail.me.com with an app-specific password. Email is never deleted.", extra: .mailTest, fields: [
                 SettingField("mail_enabled", "Import email attachments", .toggle),
                 SettingField("mail_host", "Mail server (IMAP)", .text("imap.gmail.com")),
                 SettingField("mail_port", "Port", .number(1...65535), more: true),
@@ -267,7 +280,7 @@ extension SettingPart {
                              note: "Addresses, domains, or a word in the address. Matched against the sender's address, not their name, and only when your mail provider has verified the sender, so a fake look-alike can't get attachments in.", more: true),
                 SettingField("mail_after", "After importing an email", .choice([("read", "Mark it as read"), ("move", "Move it to a folder"), ("none", "Leave it alone")]), more: true),
                 SettingField("mail_move_to", "Folder to move it to", .text("OneNAS"), when: ("mail_after", ["move"]), more: true),
-                SettingField("mail_interval_min", "Check every (minutes)", .number(2...1440), more: true),
+                SettingField("mail_interval_min", "Check every (minutes)", .number(2...SettingField.anyMore), more: true),
             ]),
         ])
 
@@ -340,7 +353,7 @@ extension SettingPart {
                              note: "To leave out one particular folder, or a whole drive, use Drives & folders.", more: true),
                 SettingField("exclude_patterns", "Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, .git and node_modules folders, and Time Machine backups. Moving a file inside one would break the app.",
                              .words, more: true),
-                SettingField("scan_interval_min", "Look for new files every (minutes)", .number(5...1440), more: true),
+                SettingField("scan_interval_min", "Look for new files every (minutes)", .number(5...SettingField.anyMore), more: true),
                 SettingField("extract_workers", "Files to read at once", .number(1...16), more: true),
                 SettingField("reader_rests", "The document reader (Tika) while there's nothing to read",
                              .either(on: "Stops, and starts again when a file needs it (saves memory; the first file waits half a minute)", off: "Always running"), more: true),
@@ -499,6 +512,8 @@ enum SettingPlace {
     case page(Page)
     /// The web app's own page.
     case web(WebOnly)
+    /// One page of the account's own options, by the web's name for it: "photos".
+    case options(String)
 }
 
 /// One thing "Find a setting" can find: a part of a page, a heading in it, or one setting. As the
@@ -603,6 +618,24 @@ struct SettingHit: Identifiable {
         return out
     }()
 
+    /// The account's own options, which the web app's Settings has under Menu, Pages and Appearance and this
+    /// app one step back: each page of them and each option, so that "blur" leads somewhere here too.
+    @MainActor static func own(for config: ServerConfig?) -> [SettingHit] {
+        var out: [SettingHit] = []
+        for section in Options.sections where section.isOffered(by: config) {
+            let path = "Your options › \(section.title)"
+            out.append(SettingHit(id: "options|\(section.id)", label: section.heading, path: "Your options", icon: section.icon,
+                                  words: "your options \(section.title) \(section.also.joined(separator: " "))".lowercased(), rank: 1,
+                                  place: .options(section.id)))
+            for field in section.fields where config?.me.owner == true || !field.isOwners {
+                out.append(SettingHit(id: "options|\(section.id)|\(field.key)", label: field.label, path: path, icon: section.icon,
+                                      words: "your options \(section.title) \(field.label) \(field.help) \(field.kind.choices)".lowercased(), rank: 2,
+                                      place: .options(section.id)))
+            }
+        }
+        return out
+    }
+
     /// What matches, best first, as the web app finds: every word typed has to be somewhere in a
     /// hit's words, and a name that starts with a word comes before one that only holds it.
     static func find(_ query: String, in hits: [SettingHit] = all) -> [SettingHit] {
@@ -620,6 +653,13 @@ struct SettingHit: Identifiable {
             .map { (score: score($0.element), at: $0.offset, hit: $0.element) }
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.at < $1.at }
             .prefix(25).map(\.hit)
+    }
+}
+
+extension Options.Shape {
+    /// The words of what can be chosen, for finding an option by one of them.
+    var choices: String {
+        if case .pick(let all) = self { all.map(\.words).joined(separator: " ") } else { "" }
     }
 }
 
@@ -682,18 +722,22 @@ struct NASSettingsView: View {
 
     /// What the box found: each setting with the page and part it's in.
     @ViewBuilder private var found: some View {
-        let hits = SettingHit.find(query, in: SettingHit.all.filter { session.has(addon: $0.addon) })
+        // The NAS's settings first, then what's this account's own, as the web app's search has them
+        let hits = SettingHit.find(query, in: SettingHit.all.filter { session.has(addon: $0.addon) } + SettingHit.own(for: session.config))
         if hits.isEmpty {
             Section {
                 EmptyNote(icon: "magnifyingglass", title: "No setting matches that",
-                              text: "How this app looks, and your options for the menu and each page, are one step back, in Settings.")
+                              text: "How this app looks, its tabs and Home's cards are one step back, in Settings.")
             }
         } else {
             Section {
                 ForEach(hits) { hit in
-                    if case .web(let web) = hit.place {
+                    switch hit.place {
+                    case .web(let web):
                         WebPageRow(title: hit.label, icon: hit.icon, detail: "\(hit.path). \(web.detail)", page: web.page, heading: web.heading)
-                    } else {
+                    case .options(let name):
+                        NavigationLink(value: Route.options(name)) { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path) }
+                    default:
                         PageLink { page(hit) } label: { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path == hit.label ? nil : hit.path) }
                     }
                 }
@@ -712,7 +756,7 @@ struct NASSettingsView: View {
         case .phones: PhonesView()
         case .addons: AddonsView()
         case .page(let page): PageView(page: page)
-        case .web: EmptyView()      // drawn as a row that opens a browser, not as a page
+        case .web, .options: EmptyView()      // drawn as rows that open their own pages by a route
         }
     }
 }
@@ -905,6 +949,16 @@ struct UnsavedSettings {
         sent = [:]
     }
 
+    /// How the numbers a field takes are said: "5 to 90", or "5 or more" where the NAS has no most.
+    static func span(_ range: ClosedRange<Int>) -> String {
+        range.upperBound >= SettingField.anyMore ? "\(range.lowerBound) or more" : "\(range.lowerBound) to \(range.upperBound)"
+    }
+
+    /// What's said under a number that can't be saved as it stands.
+    static func wanted(_ range: ClosedRange<Int>) -> String {
+        range.upperBound >= SettingField.anyMore ? "Type a number of \(range.lowerBound) or more." : "Type a number from \(span(range))."
+    }
+
     /// The number that was typed, or nil when it's none that can be saved, or not yet: nothing typed,
     /// something else among the digits, too low or too high. It's never moved into the range, which
     /// would save a number nobody typed. Digits count in any script, as a keyboard may type them.
@@ -945,6 +999,9 @@ struct SettingsForm: View {
     /// Looking for Immich on the NAS, and what came of it.
     @State private var finding = false
     @State private var found: String?
+    /// The connection that's being tried, and how each one went that was.
+    @State private var trying: SettingBlock.Extra?
+    @State private var tries: [SettingBlock.Extra: Tested] = [:]
     /// How much room the kept versions take, where the part says so.
     @State private var versionsRoom: VersionsRoom?
     /// The weekly email as it would read now, once it's asked for.
@@ -1192,30 +1249,37 @@ struct SettingsForm: View {
                     .accessibilityLabel(f.label)
             }
         case .number(let range):
-            let span = "\(range.lowerBound) to \(range.upperBound)"
             under(f) {
                 TextField(f.label, text: Binding(get: { typed(f, s) }, set: { text in
                     // A field gives what it holds again when it's tapped or left: nothing was typed
                     guard text != typed(f, s) else { return }
                     saved = false
                     unsaved.type(text, for: f.key, in: range, from: s.values[f.key])
-                }), prompt: .standIn(span))
+                }), prompt: .standIn(UnsavedSettings.span(range)))
                 .keyboardType(.numberPad)
                 .foregroundStyle(Theme.ink)
                 .accessibilityLabel(f.label)
                 if unsaved.unfinished.contains(f.key) {
-                    let wanted = "Type a number from \(span)."
+                    let wanted = UnsavedSettings.wanted(range)
                     Text(wanted).font(.caption).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true).aloud(wanted)
                 }
             }
         case .percent(let range):
             let percent = Self.percent(now), own = s.values[f.key] ?? .null
+            // A slider that stops at every percent, as the web app's does
             under(f) {
-                menu(f, showing: "\(percent)% sure") {
-                    Picker(f.label, selection: Binding(get: { percent }, set: { set(f.key, $0 == Self.percent(own) ? own : .d(Double($0) / 100), s) })) {
-                        ForEach(Self.percents(range, now: Self.percent(own)), id: \.self) { Text("\($0)% sure").tag($0) }
+                Text("\(percent)% sure").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink).accessibilityHidden(true)
+                Slider(value: Binding(get: { Self.slid(percent, in: range) }, set: { set(f.key, Self.sure($0, own: own), s) }),
+                       in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+                    .tint(Theme.shared.accent)
+                    // Read by itself, a slider says how far along it is: "42%" for 70% sure, of 50 to 98
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(f.label)
+                    .accessibilityValue("\(percent)% sure")
+                    .accessibilityAdjustableAction { way in
+                        let to = Self.slid(percent, in: range) + (way == .increment ? 1 : -1)
+                        if range.contains(Int(to)) { set(f.key, Self.sure(to, own: own), s) }
                     }
-                }
             }
         case .choice(let options):
             under(f) {
@@ -1252,10 +1316,17 @@ struct SettingsForm: View {
 
     nonisolated static func percent(_ value: J) -> Int { Int((value.number * 100).rounded()) }
 
-    /// How sure OneNAS can be told to be: every fifth percent, up to the most there is. The web app's
-    /// slider stops at every single one, so what the NAS has `now` may be between them, and is there too.
-    nonisolated static func percents(_ range: ClosedRange<Int>, now: Int) -> [Int] {
-        Set(stride(from: range.lowerBound, through: range.upperBound, by: 5)).union([range.upperBound, now]).sorted()
+    /// Where the slider stands for a percentage. The NAS can have one that's past either end, which stays as it
+    /// is until the slider is moved.
+    nonisolated static func slid(_ percent: Int, in range: ClosedRange<Int>) -> Double {
+        Double(min(max(percent, range.lowerBound), range.upperBound))
+    }
+
+    /// What the setting is with the slider there: the NAS's `own` value once it's back at that, so that nothing
+    /// counts as changed, and else the percentage as the part of 1 the NAS keeps.
+    nonisolated static func sure(_ slid: Double, own: J) -> J {
+        let to = Int(slid.rounded())
+        return to == percent(own) ? own : .d(Double(to) / 100)
     }
 
     /// A setting with its name over it, as the web app's fields have theirs, and its small print under.
@@ -1321,7 +1392,9 @@ struct SettingsForm: View {
                 ShareLink(item: yaml) { SettingsLabel(title: "Send or copy the YAML", icon: "doc.on.doc") }
             }
             newLink(.homeAssistant)
+        case .mailTest: tester(what)
         case .transcripts:
+            tester(what)
             if let counts = around?.transcripts {
                 Text(Self.transcribed(counts)).font(.footnote).foregroundStyle(Theme.muted)
             }
@@ -1339,10 +1412,56 @@ struct SettingsForm: View {
             }
             .disabled(finding)
             .accessibilityIdentifier("findImmich")
+            tester(what)
         case .versionsRoom:
             if let words = versionsRoom?.words {
                 Text(words).font(.footnote).foregroundStyle(Theme.muted)
             }
+        }
+    }
+
+    /// The web app's "Test connection": tried with what's in the fields now, saved or not, so that a wrong
+    /// address or key is found before it's saved.
+    @ViewBuilder private func tester(_ what: SettingBlock.Extra) -> some View {
+        if let test = connection(what) {
+            Button { attempt(test, for: what) } label: {
+                HStack(spacing: 8) {
+                    SettingsLabel(title: "Test connection", icon: "cable.connector", detail: trying == what ? test.waiting : "With what's in the fields now.")
+                    Spacer(minLength: 8)
+                    if trying == what { ProgressView() }
+                }
+            }
+            .disabled(trying != nil)
+            .accessibilityIdentifier("test|\(what)")
+            if let tried = tries[what] { outcome(ConnectionTest.words(tried), ok: tried.ok) }
+        }
+    }
+
+    /// The connection a card can try, made of its fields as they stand. A key or password counts only as it
+    /// was typed here: what's saved never leaves the NAS.
+    private func connection(_ what: SettingBlock.Extra) -> ConnectionTest? {
+        guard let s = loaded.value else { return nil }
+        func typed(_ key: String) -> String { value(key, s).text }
+        func secret(_ key: String) -> String { unsaved.edits[key]?.text ?? "" }
+        switch what {
+        case .findImmich: return .immich(url: typed("immich_url"), key: secret("immich_api_key"))
+        case .mailTest:
+            return .mail(host: typed("mail_host"), port: Int(value("mail_port", s).number), user: typed("mail_user"),
+                         password: secret("mail_password"), folder: typed("mail_folder"))
+        case .transcripts: return .speech(url: typed("transcribe_url"), model: typed("transcribe_model"), key: secret("transcribe_key"))
+        default: return nil
+        }
+    }
+
+    private func attempt(_ test: ConnectionTest, for what: SettingBlock.Extra) {
+        trying = what
+        tries[what] = nil
+        Task {
+            defer { trying = nil }
+            var reply: Tested?
+            // What the NAS refuses outright ("Enter the server's address first") is said in the same place
+            let refused = await session.attempt { reply = try await $0.test(test) }
+            tries[what] = reply ?? refused.map { Tested(ok: false, message: $0) }
         }
     }
 
@@ -1552,12 +1671,13 @@ struct SettingsForm: View {
     /// The links and counts beside the settings, for the parts that show any. A NAS that doesn't
     /// answer this leaves them out; the settings are still there to change.
     private func lookAround() async {
-        guard !watches, part.blocks.contains(where: { $0.extra != nil }), let client = session.client else { return }
+        guard !watches, let client = session.client else { return }
         if part.blocks.contains(where: { $0.extra == .versionsRoom }) {
             if let got = try? await client.versionsRoom() { versionsRoom = got }
-            return
         }
-        if let got = try? await client.connections() { around = got }
+        if part.blocks.contains(where: { $0.extra?.showsAround == true }) {
+            if let got = try? await client.connections() { around = got }
+        }
     }
 }
 

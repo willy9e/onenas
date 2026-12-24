@@ -47,6 +47,15 @@ final class SettingsFixTests: XCTestCase {
         // Too little isn't made the least there is: it may be the first digit of more
         XCTAssertNil(UnsavedSettings.number("4", in: 5...1440))
         XCTAssertEqual(UnsavedSettings.number("45", in: 5...1440), 45)
+        // Where the NAS has no most, as for how often it looks for new files, the app has none either
+        let open = 5...SettingField.anyMore
+        XCTAssertEqual(UnsavedSettings.number("10080", in: open), 10080)
+        XCTAssertNil(UnsavedSettings.number("4", in: open))
+        XCTAssertNil(UnsavedSettings.number(String(repeating: "9", count: 40), in: open), "And still doesn't trip over a number no field holds")
+        XCTAssertEqual(UnsavedSettings.span(open), "5 or more")
+        XCTAssertEqual(UnsavedSettings.wanted(open), "Type a number of 5 or more.")
+        XCTAssertEqual(UnsavedSettings.span(0...23), "0 to 23")
+        XCTAssertEqual(UnsavedSettings.wanted(0...23), "Type a number from 0 to 23.")
     }
 
     /// Both digits of 30 deleted: the 3 on the way there is nothing to empty the Trash by.
@@ -88,8 +97,9 @@ final class SettingsFixTests: XCTestCase {
             if case .number(let range) = field.kind { ranges[field.key] = range }
             if case .percent(let range) = field.kind { percents[field.key] = range }
         }
-        XCTAssertEqual(ranges["scan_interval_min"], 5...1440)
-        XCTAssertEqual(ranges["mail_interval_min"], 2...1440)
+        // These two have a least and no most on the NAS (config.py: max(5, int(v)), max(2, int(v))), as on the web
+        XCTAssertEqual(ranges["scan_interval_min"], 5...SettingField.anyMore)
+        XCTAssertEqual(ranges["mail_interval_min"], 2...SettingField.anyMore)
         XCTAssertEqual(ranges["files_offsite_days"], 1...3650)
         XCTAssertEqual(ranges["trash_days"], 0...3650)
         XCTAssertEqual(percents, ["suggest_min_confidence": 50...98, "auto_file_min": 75...99])
@@ -100,10 +110,76 @@ final class SettingsFixTests: XCTestCase {
         XCTAssertEqual(SettingsForm.percent(.d(0.57)), 57)
         XCTAssertEqual(SettingsForm.percent(.d(0.98)), 98)
         XCTAssertEqual(SettingsForm.percent(.i(1)), 100)
-        XCTAssertEqual(SettingsForm.percents(75...99, now: 90), [75, 80, 85, 90, 95, 99])
-        // What the web app's slider was left at is there to go back to
-        XCTAssertEqual(SettingsForm.percents(50...98, now: 73), [50, 55, 60, 65, 70, 73, 75, 80, 85, 90, 95, 98])
-        XCTAssertEqual(SettingsForm.percents(75...99, now: 60).first, 60)
+        // The slider stops at every percent, as the web app's does, and is at its end for what's past it
+        XCTAssertEqual(SettingsForm.slid(73, in: 50...98), 73)
+        XCTAssertEqual(SettingsForm.slid(42, in: 50...98), 50)
+        XCTAssertEqual(SettingsForm.slid(100, in: 75...99), 99)
+        XCTAssertEqual(SettingsForm.sure(81, own: .d(0.73)), .d(0.81))
+        XCTAssertEqual(SettingsForm.sure(80.6, own: .d(0.73)), .d(0.81))
+        // Back where the NAS has it, it's the NAS's own value again, and nothing to save
+        XCTAssertEqual(SettingsForm.sure(73, own: .d(0.7300000001)), .d(0.7300000001))
+        XCTAssertEqual(SettingsForm.sure(1, own: .i(1)), .d(0.01))
+        XCTAssertEqual(SettingsForm.sure(100, own: .i(1)), .i(1))
+    }
+
+    /// "Find a setting" finds the account's own options too, as the web app's search does.
+    @MainActor func testAnAccountsOwnOptionsAreFoundToo() {
+        let own = SettingHit.own(for: nil)
+        let blur = SettingHit.find("blur", in: SettingHit.all + own)
+        // The NAS's check that marks such photos, and the account's own choice of what's done with them
+        XCTAssertEqual(blur.map(\.label), ["Check photos and videos for nudity", "Photos with nudity or sexual content"])
+        XCTAssertEqual(blur.last?.path, "Your options › Photos & videos")
+        XCTAssertTrue(blur.last.map { if case .options("photos") = $0.place { true } else { false } } ?? false)
+        // A page of options is found by its name, after the NAS's own settings of that name
+        let menu = SettingHit.find("menu options", in: SettingHit.all + own)
+        XCTAssertEqual(menu.first?.label, "Menu options")
+        // What can be chosen finds its option
+        XCTAssertTrue(SettingHit.find("overdue only", in: own).contains { $0.id == "options|menu|menu.badge_due" })
+        // Every hit has an id of its own, or the list would mix two rows up
+        let all = SettingHit.all + own
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count)
+        // And nothing of the NAS's own settings is lost among them
+        XCTAssertEqual(SettingHit.find("trash", in: all).first?.label, SettingHit.find("trash", in: SettingHit.all).first?.label)
+    }
+
+    // ---------------------------------------------------------------- trying a connection
+
+    /// "Test connection" sends the fields as they stand, to the route the web app uses for each.
+    func testAConnectionIsTriedWithWhatIsTyped() async throws {
+        let client = nas { path in
+            switch path {
+            case "/api/setup/test": (200, #"{"ok": true, "message": "Connected to Immich"}"#)
+            case "/api/transcribe/test": (200, #"{"ok": false, "message": "The server answered 401"}"#)
+            default: nil
+            }
+        }
+        let immich = ConnectionTest.immich(url: " http://host.docker.internal:2283 ", key: "")
+        XCTAssertEqual(immich.path, "/api/setup/test")
+        XCTAssertEqual(immich.body, ["service": "immich", "url": "http://host.docker.internal:2283", "token": ""])
+        XCTAssertNil(immich.patience)
+        let went = try await client.test(immich)
+        XCTAssertEqual(went, Tested(ok: true, message: "Connected to Immich"))
+        XCTAssertEqual(ConnectionTest.words(went), "Connected to Immich")
+
+        let mail = ConnectionTest.mail(host: "imap.example.com ", port: 0, user: " me@example.com", password: " app password ", folder: "")
+        XCTAssertEqual(mail.path, "/api/setup/test")
+        // No port typed is the usual one, as on the web; a password goes exactly as it was typed
+        XCTAssertEqual(mail.body, ["service": "mail", "host": "imap.example.com", "port": 993, "user": "me@example.com", "token": " app password ", "folder": ""])
+        XCTAssertEqual(ConnectionTest.mail(host: "h", port: 143, user: "u", password: "", folder: "Bills").body,
+                       ["service": "mail", "host": "h", "port": 143, "user": "u", "token": "", "folder": "Bills"])
+
+        let speech = ConnectionTest.speech(url: "http://192.168.1.20:8000/v1", model: "whisper-1", key: "")
+        XCTAssertEqual(speech.path, "/api/transcribe/test")
+        XCTAssertEqual(speech.body, ["url": "http://192.168.1.20:8000/v1", "model": "whisper-1", "key": ""])
+        XCTAssertEqual(speech.waiting, "Testing… (a first run can take a minute while the server loads its model)")
+        XCTAssertEqual(immich.waiting, "Testing…")
+        let failed = try await client.test(speech)
+        XCTAssertFalse(failed.ok)
+        XCTAssertEqual(ConnectionTest.words(failed), "The server answered 401")
+        XCTAssertEqual(Told.asked.value, ["/api/setup/test", "/api/transcribe/test"])
+        // A NAS that says nothing still gets a word
+        XCTAssertEqual(ConnectionTest.words(Tested(ok: true)), "Connected.")
+        XCTAssertEqual(ConnectionTest.words(Tested(ok: false, message: "")), "It didn't connect.")
     }
 
     // ---------------------------------------------------------------- saving

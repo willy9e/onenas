@@ -156,6 +156,9 @@ extension OneNASClient {
     /// Sends a test alert with the settings that are saved. The reply says in words how it went.
     func testAlerts() async throws -> Tested { try await ask("/api/notify/test") }
 
+    /// Tries a connection with what's typed, saved or not. The reply says in words how it went.
+    func test(_ what: ConnectionTest) async throws -> Tested { try await ask(what.path, what.body, within: what.patience) }
+
     /// Has the NAS look for Immich on itself, on the ports it usually has. Nil when it isn't there.
     func findImmich() async throws -> FoundService? {
         let found: [String: FoundService] = try await ask("/api/setup/detect")
@@ -296,9 +299,53 @@ struct Connections: Decodable, Sendable {
 }
 
 /// How a test went, in words.
-struct Tested: Decodable, Sendable {
+struct Tested: Decodable, Equatable, Sendable {
     var ok: Bool
     var message: String?
+}
+
+/// Something the NAS connects to that can be tried before it's saved: the web app's "Test connection".
+enum ConnectionTest: Equatable, Sendable {
+    case immich(url: String, key: String)
+    case mail(host: String, port: Int, user: String, password: String, folder: String)
+    case speech(url: String, model: String, key: String)
+
+    var path: String { if case .speech = self { "/api/transcribe/test" } else { "/api/setup/test" } }
+
+    /// What's sent: the fields as they stand. A key or password that wasn't typed goes as nothing, and the
+    /// NAS then uses the one it has saved, and only for the address or account it was saved with.
+    var body: J {
+        switch self {
+        case .immich(let url, let key): ["service": "immich", "url": .s(Self.trimmed(url)), "token": .s(Self.trimmed(key))]
+        case .mail(let host, let port, let user, let password, let folder):
+            ["service": "mail", "host": .s(Self.trimmed(host)), "port": .i(port > 0 ? port : 993), "user": .s(Self.trimmed(user)),
+             "token": .s(password), "folder": .s(Self.trimmed(folder))]
+        case .speech(let url, let model, let key): ["url": .s(Self.trimmed(url)), "model": .s(Self.trimmed(model)), "key": .s(key)]
+        }
+    }
+
+    /// How long the NAS may take over it. It gives a mail server half a minute itself, and a speech server may
+    /// have to load its model before it answers the first time.
+    var patience: TimeInterval? {
+        switch self {
+        case .immich: nil
+        case .mail: 60
+        case .speech: 300
+        }
+    }
+
+    /// What stands there while it's tried, in the web app's words.
+    var waiting: String {
+        if case .speech = self { "Testing… (a first run can take a minute while the server loads its model)" } else { "Testing…" }
+    }
+
+    /// How it went, in the NAS's words where it gave any.
+    static func words(_ tested: Tested) -> String {
+        if let said = tested.message, !said.isEmpty { return said }
+        return tested.ok ? "Connected." : "It didn't connect."
+    }
+
+    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 /// The weekly email, as the text it would be sent as.
