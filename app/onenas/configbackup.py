@@ -178,6 +178,19 @@ def _views_here(conn):
     return v if isinstance(v, list) else []
 
 
+def _views(f):
+    """The file's Review views that can be used here. One that can't (no name, or a grouping from a newer version) is
+    left out by itself: it says nothing against the others, let alone against those already here."""
+    from .routes import review as review_routes
+    out = []
+    for v in _list(f, "review_views"):
+        try:
+            out += review_routes.clean_review_views([v])
+        except HTTPException:
+            pass
+    return out
+
+
 def _clean_settings(raw, allow_secret=False):
     """Only known settings with values their checks accept."""
     out, skipped = {}, []
@@ -234,7 +247,6 @@ def plan(conn, f, secret=None, replace=False):
     paths = [p for p in paths if isinstance(p, str)][:20000]
     if paths:
         found = conn.execute("SELECT count(DISTINCT path) AS n FROM items WHERE path = ANY(%s)", (list(set(paths)),)).fetchone()["n"]
-    views = f.get("review_views") if isinstance(f.get("review_views"), list) else []
     return {
         "made": f.get("made"), "onenas": f.get("onenas"), "replace": replace,
         "has_secrets": isinstance(f.get("secrets"), dict), "secrets_opened": bool(secret),
@@ -243,7 +255,7 @@ def plan(conn, f, secret=None, replace=False):
         "saved_searches": count("saved_searches", names("SELECT name FROM saved_searches")),
         "properties": count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set()),
         "playlists": count("playlists", names("SELECT name FROM playlists")),
-        "review_views": {"in_file": len(views), **here("review_views")},
+        "review_views": {"in_file": len(_views(f)), **here("review_views")},
         "play_positions": {"in_file": len(_list(f, "play_positions"))},
         "files_found": {"of": len(set(paths)), "found": found},
         "browser": bool(isinstance(f.get("browser"), dict) and f["browser"]),
@@ -303,16 +315,11 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
                 have.add(name.lower()); n += 1
         done["saved_searches"] = n
     if "review_views" in parts and isinstance(f.get("review_views"), list):
-        from .routes import review as review_routes
-        cur = [] if replace else _views_here(conn)
-        names = {str(v.get("name", "")).lower() for v in cur if isinstance(v, dict)}
-        merged = cur + [v for v in f["review_views"] if isinstance(v, dict) and str(v.get("name", "")).lower() not in names]
-        try:
-            clean = review_routes.clean_review_views(merged)
-        except HTTPException:
-            clean = []
-        db.set_state(conn, "review_views", json.dumps(clean))
-        done["review_views"] = len(clean)
+        views = [] if replace else _views_here(conn)
+        have = {str(v.get("name", "")).lower() for v in views if isinstance(v, dict)}
+        views = (views + [v for v in _views(f) if v["name"].lower() not in have])[:30]          # Review keeps thirty
+        db.set_state(conn, "review_views", json.dumps(views))
+        done["review_views"] = len(views)
     if "properties" in parts and _table(conn, "properties"):
         if _swapped(f, "properties", replace):
             conn.execute("DELETE FROM properties")

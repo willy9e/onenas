@@ -129,3 +129,39 @@ def test_the_page_has_a_line_for_what_a_settings_file_removes():
     page = _src("security.ts").split("export async function cfgPreview()", 1)[1].split("\n}\n", 1)[0]
     assert 'v && (v.in_file || v.here || k === "settings") ?' in page
     assert '`${theHere(v.here)} ${v.here === 1 ? "is" : "are"} removed`' in page
+
+
+def _made(**parts):
+    """A settings file with these parts only, as if written by hand."""
+    return {"format": "onenas-settings", "version": 1, **parts}
+
+
+def test_one_review_view_that_cant_be_used_doesnt_empty_the_list(cl):
+    """One view in the file that OneNAS refuses (no name, or a grouping from a newer version) removed every Review view,
+    the ones already here too, also with "Add to the ones here"."""
+    from onenas import db
+    mine = [{"name": "Sure ones", "min": 0.9}, {"name": "By folder", "by": "to"}]
+    good = {"name": "From the file", "max": 0.5}
+    views = lambda: cl.get("/api/review/views").json()
+    for bad in ({"name": " "}, {"by": "to"}, {"name": "Newer", "by": "moon phase"}, {"name": "Odd", "kind": "nothing"}, {"name": "Broken", "min": "lots"}, "text"):
+        f = _made(review_views=[bad, good, {"name": "sure ones", "min": 0.1}])
+        assert cl.put("/api/review/views", json=mine).json() == mine
+        assert _load(cl, f)["done"]["review_views"] == 3 and views() == [*mine, good], bad
+        assert _preview(cl, f)["review_views"] == {"in_file": 2}, bad                   # the page counts what can be used of it
+        _load(cl, f, replace=True)
+        assert views() == [good, {"name": "sure ones", "min": 0.1}], bad
+    # nothing in it that can be used: added, nothing changes; with Replace the page says that the ones here go
+    f = _made(review_views=[{"name": "Newer", "by": "moon phase"}])
+    assert cl.put("/api/review/views", json=mine).json() == mine
+    _load(cl, f)
+    assert views() == mine and _preview(cl, f, replace=True)["review_views"] == {"in_file": 0, "here": 2}
+    # one that's here already is left as it is, whatever this version would say of it
+    old = [{"name": "From before", "by": "gone"}]
+    with db.connect() as c:
+        db.set_state(c, "review_views", json.dumps(old))
+    _load(cl, _made(review_views=[good]))
+    assert views() == [*old, good]
+    # and there are never more than the thirty that Review shows
+    assert cl.put("/api/review/views", json=[{"name": f"View {i}"} for i in range(29)]).status_code == 200
+    _load(cl, _made(review_views=[good, {"name": "One too many"}]))
+    assert len(views()) == 30 and views()[-1] == good
