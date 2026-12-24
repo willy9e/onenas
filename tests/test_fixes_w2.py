@@ -353,11 +353,19 @@ def test_after_another_accounts_options_changes_are_the_owners_own_again(cl):
     assert cl.get("/api/prefs").json()["prefs"]["browse.layout"] == "list"
     assert cl.put("/api/prefs", json={"due.leads": {"passport": 200}}).status_code == 200
     assert cl.get(f"/api/accounts/{kid}/prefs").json()["prefs"]["due.leads"] == {}
-    # Leaving Settings lets go of the other account, on every way out
+    # Leaving that account's options lets go of it, on every way out: another page, or one's own options
     web = _src("router.ts")
     draw = web[web.index("export async function render()"):]
-    assert 'if (route !== "settings") S.prefTarget = null;' in draw
-    assert draw.index("S.prefTarget = null") < draw.index("renderNav(route)")
+    assert draw.index("leaveTarget(params.account);") < draw.index("renderNav(route)")
+    # A number typed there and left by a click on the menu, or by Back, is still that account's: whose it is, is noted
+    # as the box changes, not as it is saved a moment later
+    save = _part(_src("prefs.ts"), 'document.addEventListener("change", e => {', "\n});")
+    assert save.index("const whose = S.prefTarget ?? null;") < save.index("setTimeout(") < save.index("await setPrefs(patch as Partial<PrefValues>, whose);")
+    leave = _part(_src("menu-settings.ts"), "export function leaveTarget(", "\n}")
+    # (leaving the box is what saves it, so that comes before the account is let go of) and the old form, which stays
+    # on the screen until the next page has loaded, takes no more changes: they would be the owner's own
+    assert leave.index(".blur()") < leave.index("form.inert = true;") < leave.index("S.prefTarget = null;")
+    assert '$$("#ws-menu, #ws-pages")' in leave and 'id="ws-${p}"' in _src("settings.ts")
     # and an answer about that account that comes back after the owner has gone on doesn't bring it back
     load = _part(_src("menu-settings.ts"), "export async function loadTarget(", "\n}")
     assert 'if (now.route === "settings" && now.params.account === account) S.prefTarget = {' in load

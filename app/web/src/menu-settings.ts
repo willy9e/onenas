@@ -23,6 +23,18 @@ export async function loadTarget(account: string | undefined) {
   if (now.route === "settings" && now.params.account === account) S.prefTarget = { id: Number(account), name: r.name, prefs: r.prefs, locked: r.locked };
 }
 
+/** Another page, or another account's options (`next`), is about to take the form's place (router.ts). What's still being
+ *  typed in it is saved first, to the account it's about: leaving a box is what saves it. The form stays on screen until
+ *  the next page has loaded, or for good if that fails, and takes no more changes: they'd go to the wrong account. */
+export function leaveTarget(next: string | undefined) {
+  if (!S.prefTarget && !next) return;
+  $$("#ws-menu, #ws-pages").forEach(form => {
+    if (form.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    form.inert = true;
+  });
+  S.prefTarget = null;
+}
+
 function whoBar() {
   if (S.cfg.me && !S.cfg.me.owner) return "";
   const accts = S.accts ?? [];

@@ -13,6 +13,7 @@ import { viewImport } from "./import";
 import { viewDrive } from "./drive";
 import { viewHome } from "./home";
 import { updateBulk } from "./items";
+import { leaveTarget } from "./menu-settings";
 import { viewMusic } from "./music";
 import { viewMap, viewPhotos } from "./photos";
 import { viewPeople } from "./people";
@@ -250,7 +251,7 @@ export function renderSaved() {
 export async function render() {
   const { route, rest, params } = parseHash();
   // Only Settings changes another account's options (the owner's "Options for…"). Anywhere else a change is one's own.
-  if (route !== "settings") S.prefTarget = null;
+  leaveTarget(params.account);
   closeFacets(); $(".popmenu")?.remove();
   if (route !== "search") $<HTMLInputElement>("#q").value = "";
   renderNav(route); showTip(route);

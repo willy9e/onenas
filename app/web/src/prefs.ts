@@ -20,9 +20,9 @@ let rerender: (() => unknown) | null = null;
 /** What to redraw after an option changes (the page that's showing) */
 export const onPrefsChange = (fn: (() => unknown) | null) => { rerender = fn; };
 
-/** Change options (this account's, or another account's when the owner is editing it) */
-export async function setPrefs(patch: Partial<PrefValues>) {
-  const t = S.prefTarget;
+/** Change options (this account's, or another account's when the owner is editing it). What's saved a moment after it was
+ *  changed says whose it is (`t`, null for one's own): its form may have been left by then. */
+export async function setPrefs(patch: Partial<PrefValues>, t: typeof S.prefTarget = S.prefTarget) {
   if (t) {
     const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { prefs: patch } });
     t.prefs = r.prefs; t.locked = r.locked;
@@ -261,16 +261,18 @@ const changed = new Map<PrefKey, HTMLInputElement>();        // the boxes the ne
 document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (!el.dataset?.pref) return;
-  // The click that finishes a number being typed may tick the next box: then two change within a moment, and both are saved.
+  // Whose option it is now. The click that finishes a number being typed may be on the menu, and the page is left before this is saved.
+  const whose = S.prefTarget ?? null;
+  // Or it ticks the next box: then two change within a moment, and both are saved.
   changed.set(el.dataset.pref as PrefKey, el);
   clearTimeout(pend);
   pend = setTimeout(() => guard(async () => {
     if (!changed.size) return;                                // put back to the defaults meanwhile (prefReset)
     const patch = Object.fromEntries([...changed].map(([k, box]) => [k, valueOf(box)]));
     changed.clear();
-    await setPrefs(patch as Partial<PrefValues>);
+    await setPrefs(patch as Partial<PrefValues>, whose);
     toast("Saved", 1200);
-    if (!S.prefTarget && rerender && $maybe(".optpop")) rerender();
+    if (!whose && rerender && $maybe(".optpop")) rerender();
   }), 150);
 });
 
