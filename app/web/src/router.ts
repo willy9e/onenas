@@ -55,6 +55,10 @@ export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[
 
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
+/** Whether this account can open a page: the owner any, the others their own list plus what the add-ons give
+ *  their kind of account (none of those for an account kept to folders). The menu and render() both ask this. */
+export const mayOpen = (r: string) => { const role = meRole(); return role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r)); };
+
 /** Pages that can share one menu item, as tabs (Settings → Menu): [option, label, icon, pages] */
 export const MERGES: [k: "menu.merge_files" | "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
   ["menu.merge_files", "Browse", "folder", ["browse", "shared", "offline"]],
@@ -77,8 +81,7 @@ export const mergeOf = (r: string) => MERGES.find(m => pref(m[0]) && m[3].includ
 
 /** Every item the menu could have for this account, in its order, before hiding */
 export function navOrdered() {
-  const role = meRole();
-  let items = navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r)));
+  let items = navAll().filter(([r]) => mayOpen(r));
   const hidden = new Set(pref("menu.hidden"));
   for (const [k, label, ic, members] of MERGES) {
     if (!pref(k)) continue;
@@ -222,8 +225,8 @@ export function renderMergeTabs(route: string) {
   const el = $("#mergetabs"), m = mergeOf(route);
   if (!m) { el.classList.add("hidden"); el.innerHTML = ""; return; }
   // only pages this account can open and hasn't hidden
-  const role = meRole(), hidden = new Set(pref("menu.hidden"));
-  const all = new Set(navAll().map(n => n[0]).filter(r => role === "owner" || ROLE_NAV[role].includes(r)).concat(role === "owner" ? ["cleanup"] : []));
+  const hidden = new Set(pref("menu.hidden"));
+  const all = new Set(navAll().map(n => n[0]).filter(mayOpen).concat(meRole() === "owner" ? ["cleanup"] : []));
   const tabs = m[3].filter(r => all.has(r) && (!hidden.has(r) || r === route));
   if (tabs.length < 2) { el.classList.add("hidden"); el.innerHTML = ""; return; }
   el.classList.remove("hidden");
@@ -247,7 +250,7 @@ export async function render() {
   renderNav(route); showTip(route);
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
-  if (meRole() !== "owner" && !["me", "search"].includes(route) && !ROLE_NAV[meRole()].includes(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
+  if (!["me", "search"].includes(route) && !mayOpen(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
   const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...addonPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, automations: viewAutomations, library: viewLibrary, pdf: viewPdf, form: viewForm, check: viewCheck, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const fn = pages[route] ?? viewSearch;
   onPrefsChange(() => guard(() => fn(params, rest)));

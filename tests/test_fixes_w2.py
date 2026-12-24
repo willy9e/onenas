@@ -105,3 +105,23 @@ def test_signing_out_clears_the_conversation_the_searches_and_the_signature():
     assert 'localStorage.removeItem("onenas." + k); localStorage.removeItem("hub." + k);' in gone
     # how the app looks in this browser is nobody's secret, and stays
     assert not re.search(r"\.clear\(\)|mode|accent|layout", gone)
+
+
+# ---------------------------------------------------------------- what an account that isn't the owner's can open
+def test_viewers_and_editors_can_open_the_add_on_pages_their_menu_shows():
+    """The menu listed the add-ons' pages for a viewer or an editor, but a click on one sent them back to Home:
+    the check before a page opens never asked what the add-ons give those accounts."""
+    from onenas import accounts
+    reset_db()
+    client(addons=("recipes",))
+    viewer = {"id": 1, "name": "v", "role": "viewer", "folders": []}
+    assert accounts.allowed(viewer, "GET", "/api/recipes")             # the NAS lets a viewer read it,
+    with open(os.path.join(ROOT, "addons", "recipes", "web", "index.ts")) as f:
+        assert 'roles: { viewer: ["recipes"], editor: ["recipes"] }' in f.read()      # and the add-on tells the web so
+    web = _src("router.ts")
+    may = _part(web, "export const mayOpen = ", "\n")
+    assert "ROLE_NAV[role].includes(r)" in may and 'role !== "limited" && addonRoles(role).includes(r)' in may
+    # the menu and the check before a page opens ask the same question, so they can't come apart again
+    assert "navAll().filter(([r]) => mayOpen(r))" in web
+    gate = next(line for line in web.splitlines() if 'location.hash = meRole() === "limited" ? "#/browse" : "#/home"' in line)
+    assert "!mayOpen(route)" in gate and "ROLE_NAV" not in gate
