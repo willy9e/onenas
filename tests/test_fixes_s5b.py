@@ -88,6 +88,17 @@ def test_a_pdf_too_long_to_show_says_so_and_keeps_its_last_pages(cl, monkeypatch
     assert [_texts(x["path"]) for x in cl.post("/api/pdf/split", json={"item": a, "every": 3}).json()["made"]] == [["one", "two", "three"], ["four", "five"]]
 
 
+def test_a_book_that_long_can_be_read_to_its_end(cl, monkeypatch):
+    """The reader took the pages that are listed for all there are: page 3,000 was the last, and the book was finished there."""
+    from onenas import pdf_tools
+    monkeypatch.setattr(pdf_tools, "MAX_PAGES", 3)
+    a = _put("S5b/long.pdf", _pdf("one", "two", "three", "four", "five"))
+    n = cl.get(f"/api/pdf/{a}").json()["total"]
+    assert [cl.get(f"/api/pdf/{a}/page/{k}?w=60").status_code for k in (n - 1, n)] == [200, 404]
+    with open(os.path.join(WEB, "reader.ts"), encoding="utf-8") as f:
+        assert "api<PdfInfo>(`/api/pdf/${id}`)).total" in f.read()
+
+
 def test_a_pdf_that_changed_since_it_was_opened_is_not_saved_over(cl):
     """Pages are picked by their numbers. In a file that got a page meanwhile, those are other pages."""
     a = _put("S5b/a.pdf", _pdf("one", "two", "three"))

@@ -66,7 +66,8 @@ async function epub(id: number, title: string, place: string, done: () => void) 
 }
 
 async function pages(id: number, ext: string, title: string, place: string, done: () => void) {
-  const pdf = ext === ".pdf", n = pdf ? (await api<PdfInfo>(`/api/pdf/${id}`)).pages.length : (await api<ComicBook>(`/api/library/comic/${id}`)).pages;
+  // a PDF's `total`, not its `pages`: those are the first 3,000 only, and every page can be read
+  const pdf = ext === ".pdf", n = pdf ? (await api<PdfInfo>(`/api/pdf/${id}`)).total : (await api<ComicBook>(`/api/library/comic/${id}`)).pages;
   if (!n) throw new Error("There are no pages in that book");
   let i = Math.min(n - 1, Number(place) || 0), rtl = !pdf && ls("rdrtl") === "1", wide = ls("rdwide") === "1";
   const src = (k: number) => pdf ? `/api/pdf/${id}/page/${k}?w=${Math.min(2000, Math.round(Math.min(innerWidth, 1200) * Math.max(1, devicePixelRatio)))}` : `/api/library/comic/${id}/${k}`;
