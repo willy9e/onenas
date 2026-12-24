@@ -152,14 +152,16 @@ extension View {
 
 private struct WhenBack: ViewModifier {
     @Environment(Session.self) private var session
+    @Environment(\.scenePhase) private var phase
     var work: () -> Void
 
     func body(content: Content) -> some View {
         content
             // Asked every so often while the NAS is quiet. When it answers, here or on any other
-            // screen, `away` turns, and that is what loads this one again.
-            .task(id: session.away) {
-                guard session.away else { return }
+            // screen, `away` turns, and that is what loads this one again. Not while nobody looks:
+            // music keeps the app running in the background, and coming back to it asks at once.
+            .task(id: session.away && phase != .background) {
+                guard session.away, phase != .background else { return }
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(10))
                     if Task.isCancelled { return }

@@ -116,27 +116,6 @@ struct GoDot: View {
     }
 }
 
-/// How full something is: the web app's thin bar. It turns to the warning color when nearly full.
-struct Meter: View {
-    /// From 0 to 1.
-    var share: Double
-    /// Nearly full is a worry (a disk), or just nearly done (a film).
-    var warns = true
-
-    var body: some View {
-        GeometryReader { box in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.line)
-                // The least there is still shows; none at all doesn't
-                Capsule().fill(warns && share > 0.9 ? Theme.warn : Theme.shared.accent)
-                    .frame(width: share > 0 ? max(6, box.size.width * min(1, share)) : 0)
-            }
-        }
-        .frame(height: 6)
-        .accessibilityHidden(true)
-    }
-}
-
 /// How pressing a chip's news is, in the web app's colors: amber for soon or "look at this", red
 /// for past or failed.
 enum Tone: Sendable, Equatable {

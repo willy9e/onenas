@@ -336,15 +336,27 @@ final class OneNASClient: Sendable {
     }
 
     /// The same from a file, so something big isn't held in memory (an extension has little).
+    /// `gone` hears how much of it has left, from 0 to 1.
     @discardableResult
-    func send(file: URL, name: String, key: String) async throws -> SendReply {
+    func send(file: URL, name: String, key: String, gone: (@Sendable (Double) -> Void)? = nil) async throws -> SendReply {
         var req = URLRequest(url: url("/api/send", ["name": name]))
         req.httpMethod = "POST"
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let (body, http) = try await send(req, upload: .file(file))
+        let (body, http) = try await send(req, upload: .file(file), gone: gone)
         try Self.check(http, body)
         return try Self.decode(body)
+    }
+
+    /// Follows one upload on its way.
+    private final class Follower: NSObject, URLSessionTaskDelegate {
+        let gone: @Sendable (Double) -> Void
+        init(_ gone: @escaping @Sendable (Double) -> Void) { self.gone = gone }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+            guard totalBytesExpectedToSend > 0 else { return }
+            gone(min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+        }
     }
 
     func removeDeviceKey(_ id: Int) async throws {
@@ -466,8 +478,8 @@ final class OneNASClient: Sendable {
         case file(URL)
     }
 
-    func send(_ req: URLRequest, upload: Upload? = nil) async throws -> (Data, HTTPURLResponse) {
-        try await Self.inWords { try await self.exchange(req, upload: upload, over: self.session) }
+    func send(_ req: URLRequest, upload: Upload? = nil, gone: (@Sendable (Double) -> Void)? = nil) async throws -> (Data, HTTPURLResponse) {
+        try await Self.inWords { try await self.exchange(req, upload: upload, over: self.session, gone: gone) }
     }
 
     private static func inWords<T: Sendable>(_ work: () async throws -> T) async throws -> T {
@@ -479,11 +491,12 @@ final class OneNASClient: Sendable {
         }
     }
 
-    private func exchange(_ req: URLRequest, upload: Upload? = nil, over line: URLSession) async throws -> (Data, HTTPURLResponse) {
+    private func exchange(_ req: URLRequest, upload: Upload? = nil, over line: URLSession,
+                          gone: (@Sendable (Double) -> Void)? = nil) async throws -> (Data, HTTPURLResponse) {
         let (data, reply): (Data, URLResponse)
         switch upload {
         case .data(let d): (data, reply) = try await line.upload(for: req, from: d)
-        case .file(let f): (data, reply) = try await line.upload(for: req, fromFile: f)
+        case .file(let f): (data, reply) = try await line.upload(for: req, fromFile: f, delegate: gone.map(Follower.init))
         case nil: (data, reply) = try await line.data(for: req)
         }
         guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }

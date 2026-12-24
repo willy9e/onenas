@@ -8,7 +8,12 @@ struct SharedStore: Sendable {
         return g?.isEmpty == false ? g : nil
     }()
 
-    private var defaults: UserDefaults { Self.group.flatMap(UserDefaults.init(suiteName:)) ?? .standard }
+    /// Settings both the app and its extensions can read.
+    static var settings: UserDefaults { group.flatMap(UserDefaults.init(suiteName:)) ?? .standard }
+    /// Whether this runs in another app's sheet or in Files, and not as the app itself.
+    static let isExtension = Bundle.main.bundleURL.pathExtension == "appex"
+
+    private var defaults: UserDefaults { Self.settings }
     private var keychain: Keychain { Keychain(group: Self.group) }
 
     /// The app's sign-in, for the Files extension: it does everything the app can.

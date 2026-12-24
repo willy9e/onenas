@@ -135,8 +135,8 @@ struct SettingGroup: Identifiable {
     var pages: [(Page, String)] = []
     var web: [WebOnly] = []
 
-    /// The web app's pages in the web app's order. Its Menu, Pages and Appearance arrange the web
-    /// app itself, so they aren't here: this app's own are in Settings, under Look and layout.
+    /// The web app's pages in the web app's order. Its Menu and Pages are the account's own options,
+    /// which this app has in Settings, and its Appearance is each browser's: neither is here.
     static let all: [SettingGroup] = [
         SettingGroup(id: "general", title: "General", icon: "slider.horizontal.3",
                      note: "About you and your files, and what OneNAS recognizes by itself.",
@@ -664,7 +664,7 @@ struct NASSettingsView: View {
                 }
             }
         } footer: {
-            Text("The web app's Menu, Pages and Appearance arrange the web app itself. This app's own are in Settings, under Look and layout.")
+            Text("The web app's Menu and Pages are in this app's Settings, under Your options. How this iPhone looks is set there too, apart from the web app.")
         }
         Section {
             // On the web, Add-ons is a page of its own in the menu.
@@ -682,7 +682,7 @@ struct NASSettingsView: View {
         if hits.isEmpty {
             Section {
                 EmptyNote(icon: "magnifyingglass", title: "No setting matches that",
-                              text: "How this app itself looks and is laid out is in Settings, under Look and layout.")
+                              text: "How this app looks, and your options for each page, are one step back, in Settings.")
             }
         } else {
             Section {

@@ -7,6 +7,7 @@ struct OneNASApp: App {
     @State private var session = Session()
     /// When the app was put away.
     @State private var leftAt = Date.now
+    private static let began = Date.now
 
     var body: some Scene {
         WindowGroup {
@@ -15,8 +16,11 @@ struct OneNASApp: App {
                 .themed()
                 .writesItsWay()
                 .task {
-                    // The app may have been closed over an open file from a locked folder
+                    // The app may have been closed over an open file from a locked folder, or over
+                    // something on its way to the NAS
                     FilesExtra.forgetLockedCopies()
+                    let began = Self.began
+                    Task.detached(priority: .utility) { Leftovers.sweep(before: began) }
                     await session.start()
                 }
                 .onChange(of: scenePhase) { _, now in

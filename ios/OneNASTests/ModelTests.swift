@@ -259,14 +259,44 @@ final class ModelTests: XCTestCase {
         let fresh = Theme(defaults: store)
         XCTAssertEqual(fresh.mode, .dark)
         XCTAssertEqual(fresh.pick, 0x4f5bd5)
-        XCTAssertTrue(fresh.isPreset)
         fresh.mode = .system
         fresh.pick = 0x123456
         let again = Theme(defaults: store)
         XCTAssertEqual(again.mode, .system)
         XCTAssertEqual(again.pick, 0x123456)
-        XCTAssertFalse(again.isPreset)
         XCTAssertNil(again.mode.scheme)
+    }
+
+    /// A film picked for the NAS lay in the temporary folder for good once iOS had ended the app over it.
+    func testWhatAnEndedAppLeftBehindGoes() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "leftovers-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let names = [UUID().uuidString, "WebPage-\(UUID().uuidString)", "backup", "com.apple.WebKit.GPU", "LockedLooks"]
+        for name in names {
+            try FileManager.default.createDirectory(at: folder.appending(path: name), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: folder.appending(path: name).appending(path: "film.mov"))
+        }
+        func left() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) }
+        // What was made since the app started is still wanted
+        Leftovers.sweep(folder, before: .now.addingTimeInterval(-60))
+        XCTAssertEqual(try left(), Set(names))
+        // The photo backup's copies may still be going, with iOS carrying them; the rest is iOS's own
+        Leftovers.sweep(folder, before: .now.addingTimeInterval(60))
+        XCTAssertEqual(try left(), ["backup", "com.apple.WebKit.GPU", "LockedLooks"])
+    }
+
+    /// The share sheet's page is another program, which iOS may keep running between two uses.
+    @MainActor func testTheShareSheetFollowsTheAppsLook() throws {
+        let store = try XCTUnwrap(UserDefaults(suiteName: "look.\(UUID().uuidString)"))
+        let sheet = Theme(defaults: store)
+        XCTAssertEqual(sheet.mode, .dark, "dark until something else is picked")
+        // The app says how it looks where both can read it
+        store.set("light", forKey: "look.mode")
+        store.set(0x2f7d5b, forKey: "look.accent")
+        XCTAssertEqual(sheet.mode, .dark)
+        sheet.readAgain()
+        XCTAssertEqual(sheet.mode, .light)
+        XCTAssertEqual(sheet.pick, 0x2f7d5b)
     }
 
     @MainActor
