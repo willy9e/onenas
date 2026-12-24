@@ -5,6 +5,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- **Compact** is on System check's Database line from 100 MB of empty room. It was only there once half the
+  database was empty. The line stays green until then: that room is used again for new files.
+
 ## 0.23.14 - 2026-12-24
 
 ### Faster

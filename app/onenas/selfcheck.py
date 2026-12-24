@@ -94,7 +94,11 @@ def database() -> Result:
     if room["worth"]:
         return warn(f"{text} About {room['free'] / 1e9:.1f} GB of that is empty room left by files that were removed from the index.",
                     "Compact it to give that space back to the drive. Search and the lists pause for a few minutes while it runs; nothing is lost.", "act:dbCompact")
-    return ok(text) if ms < 1500 else warn(text, "That's slow. If the NAS is busy with something else, try again later.", "#/tasks")
+    if ms >= 1500:
+        return warn(text, "That's slow. If the NAS is busy with something else, try again later.", "#/tasks")
+    if room["free"] >= compact.SOME:             # nothing wrong with it, but it's yours to take back whenever you like
+        return _r("ok", f"{text} About {room['free'] / 1e9:.1f} GB of that is empty room. It's used again for new files, or Compact gives it back to the drive.", "", "act:dbCompact")
+    return ok(text)
 
 
 def workers() -> Result:
