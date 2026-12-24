@@ -32,6 +32,8 @@ struct HomeView: View {
 
     /// How far ahead "Coming up" looks: the same choice as its own page's, as on the web.
     @AppStorage("due.days") private var dueDays = 60
+    /// The narrowest a shortcut may be: bigger type gets fewer across.
+    @ScaledMetric(relativeTo: .subheadline) private var shortcutWidth: CGFloat = 150
     private let edge: CGFloat = 16
     private let gap: CGFloat = 14
 
@@ -48,9 +50,9 @@ struct HomeView: View {
                     }
                     NavigationLink { HomeCardsView() } label: {
                         Label("Customize Home", systemImage: "slider.horizontal.3").font(.footnote.weight(.medium))
+                            .padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 10)
                     .accessibilityIdentifier("customizeHomeHere")
                 }
                 .padding(.horizontal, edge)
@@ -179,12 +181,13 @@ struct HomeView: View {
                                     Text(Self.sure(group)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
                                 }
                                 .padding(.vertical, 9)
+                                .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.bottom, -9)
+                    .padding(.bottom, -10)
                 }
             } else {
                 CardEmpty(icon: "tray", text: "All caught up. New files get a suggestion as the AI reads them.")
@@ -230,25 +233,28 @@ struct HomeView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Photo")
                 }
             }
+            // A dozen pictures that all open Photos, as the card's name does: one stop for VoiceOver, not thirteen
+            .accessibilityHidden(true)
         }
     }
 
     private var shortcutsCard: some View {
         TitledCard(title: "Shortcuts") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], spacing: 10) {
+            TileGrid(least: shortcutWidth, spacing: 10) {
                 ForEach(shortcuts) { page in
                     NavigationLink(value: page.route) {
                         HStack(spacing: 10) {
                             Image(systemName: page.icon).font(.body.weight(.medium)).foregroundStyle(Theme.shared.accent).frame(width: 24)
                                 .accessibilityHidden(true)
-                            Text(page.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(1).minimumScaleFactor(0.85)
+                            Text(page.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
+                                .lineLimit(2).multilineTextAlignment(.leading)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 46)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 46, maxHeight: .infinity, alignment: .leading)
                         .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(Rectangle())
                     }

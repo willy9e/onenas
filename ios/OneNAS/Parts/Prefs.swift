@@ -7,6 +7,10 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
+    /// Shortcuts is the only way to the sections that aren't tabs, so it can't be switched off.
+    /// It steps aside by itself when every section has a tab or a card.
+    var canHide: Bool { self != .shortcuts }
+
     var title: String {
         switch self {
         case .review: "Review"
@@ -75,7 +79,7 @@ final class Prefs {
             let before = HomeCard.allCases.prefix { $0 != card }.last { list.contains($0) }
             list.insert(card, at: before.flatMap { list.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
         }
-        hidden = Set((d.stringArray(forKey: "home.hidden") ?? []).compactMap(HomeCard.init(rawValue:)))
+        hidden = Set((d.stringArray(forKey: "home.hidden") ?? []).compactMap(HomeCard.init(rawValue:)).filter(\.canHide))
         greeting = d.object(forKey: "home.greeting") as? Bool ?? true
         recent = min(30, max(0, d.object(forKey: "home.recent") as? Int ?? 12))
         grid = d.string(forKey: "browse.layout") == "grid"
@@ -85,7 +89,7 @@ final class Prefs {
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
 
     /// The cards Home shows, in order.
-    var shown: [HomeCard] { cards.filter { !hidden.contains($0) } }
+    var shown: [HomeCard] { cards.filter { !hidden.contains($0) || !$0.canHide } }
 
     /// The sections that aren't tabs: Home offers these as shortcuts.
     var shortcuts: [Page] { Page.sections.filter { !tabs.contains($0) } }

@@ -3,6 +3,7 @@ import SwiftUI
 /// One folder: the folders in it, then its files.
 struct BrowseView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router
     var path: String
     @State private var listing: Loaded<BrowseResult> = .waiting
     @AppStorage("browseSort") private var sort = BrowseSort.name
@@ -14,6 +15,8 @@ struct BrowseView: View {
     @State private var moving: Naming?
     @State private var prefs = Prefs.shared
     @State private var width: CGFloat = 0
+    /// The narrowest a folder's tile may be: bigger type gets fewer across, down to one.
+    @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = 158
     private let edge: CGFloat = 16
 
     enum Naming: Identifiable {
@@ -44,31 +47,15 @@ struct BrowseView: View {
 
     var body: some View {
         LoadedView(state: listing, retry: load) { here in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if here.folders.isEmpty && here.files.isEmpty {
-                        ContentUnavailableView("This folder is empty", systemImage: "folder").padding(.top, 80)
-                    }
-                    if !here.folders.isEmpty { folders(here.folders) }
-                    if !here.files.isEmpty {
-                        if !here.folders.isEmpty {
-                            Text(here.files.count == 1 ? "1 file" : "\(here.files.count.formatted()) files")
-                                .font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                                .padding(.horizontal, 4).padding(.top, 6)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        if prefs.grid { grid(here.files) } else { rows(here.files) }
-                        if here.files.count >= 3000 {
-                            Text("Showing the first 3,000 files. Search to find the rest.")
-                                .font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
-                        }
-                    }
+            Group {
+                // Rows that swipe are a list's; a grid of pictures is a page that scrolls. Which one
+                // shows is the reader's choice in the View menu, never the size of the screen.
+                if prefs.grid { tiles(here) } else { list(here) }
+            }
+            .overlay {
+                if here.folders.isEmpty && here.files.isEmpty {
+                    ContentUnavailableView("This folder is empty", systemImage: "folder")
                 }
-                .padding(.horizontal, edge)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
             }
             .refreshable { await load() }
         }
@@ -137,33 +124,124 @@ struct BrowseView: View {
 
     // ---------------------------------------------------------------- folders, then files
 
-    /// Folders as tiles, as the web app shows them: two across on an iPhone, more with more room.
-    /// Each row's tiles are as tall as its tallest, so a long name doesn't leave the row ragged.
-    private func folders(_ all: [BrowseFolder]) -> some View {
-        let per = max(2, Int((max(width, 320) - edge * 2 + 10) / (158 + 10)))
-        let rows = stride(from: 0, to: all.count, by: per).map { Array(all[$0..<min($0 + per, all.count)]) }
-        return LazyVStack(spacing: 10) {
-            ForEach(rows.indices, id: \.self) { row in
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(rows[row], id: \.name) { folder in
-                        if folder.locked == true {
-                            FolderTile(folder: folder, top: path.isEmpty)
-                        } else {
-                            NavigationLink(value: Route.folder(join(folder.name))) { FolderTile(folder: folder, top: path.isEmpty) }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    if session.canEdit {
-                                        Button("Rename", systemImage: "pencil") { newName = folder.name; naming = .folder(folder.name) }
-                                        if !path.isEmpty { Button("Move", systemImage: "folder") { moving = .folder(folder.name) } }
-                                        Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .folder(folder.name) }
-                                    }
-                                }
-                        }
-                    }
-                    ForEach(0..<(per - rows[row].count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity).frame(height: 1) }
+    /// The screen's width, before it has been measured: an iPhone's.
+    private var across: CGFloat { width > 0 ? width : 390 }
+
+    /// A list's rows keep to a comfortable width, in the middle of a wide screen.
+    private var listMargin: CGFloat { max(edge, (across - 720) / 2) }
+
+    /// The folders as tiles, then the files as rows: each swipes, and holds a menu.
+    private func list(_ here: BrowseResult) -> some View {
+        List {
+            if !here.folders.isEmpty {
+                Section {
+                    // The list rounds off its sections' corners more than a tile's own: the first
+                    // and last rows stand clear of that, so no tile's corner is shaved
+                    folderRows(here.folders, in: across - listMargin * 2, clear: 7)
+                        .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
-                .fixedSize(horizontal: false, vertical: true)
             }
+            if !here.files.isEmpty {
+                Section {
+                    ForEach(here.files) { item in
+                        NavigationLink(value: Route.item(item)) { ItemRow(item: item, chips: true) }
+                            .listRowInsets(EdgeInsets(top: prefs.compact ? 6 : 9, leading: 14, bottom: prefs.compact ? 6 : 9, trailing: 14))
+                            .listRowBackground(Theme.card)
+                            .contextMenu { fileMenu(item) }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                // Trash asks first, so the row stays where it is until the answer
+                                if session.canEdit {
+                                    Button("Trash", systemImage: "trash") { trashing = .file(item) }.tint(Theme.critical)
+                                    Button("Move", systemImage: "folder") { moving = .file(item) }.tint(Theme.shared.accent)
+                                }
+                            }
+                    }
+                } header: {
+                    if !here.folders.isEmpty { Text(Self.count(here.files)) }
+                } footer: {
+                    if here.files.count >= 3000 { Text(Self.cutOff) }
+                }
+            }
+        }
+        .themedList()
+        .contentMargins(.horizontal, listMargin, for: .scrollContent)
+        .contentMargins(.top, 6, for: .scrollContent)
+        .listSectionSpacing(.compact)
+    }
+
+    /// The folders as tiles, then the files as a grid of pictures.
+    private func tiles(_ here: BrowseResult) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !here.folders.isEmpty {
+                    LazyVStack(spacing: 10) { folderRows(here.folders, in: min(across, 1180) - edge * 2) }
+                }
+                if !here.files.isEmpty {
+                    if !here.folders.isEmpty {
+                        Text(Self.count(here.files))
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 4).padding(.top, 6)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    grid(here.files)
+                    if here.files.count >= 3000 {
+                        Text(Self.cutOff).font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
+                    }
+                }
+            }
+            .padding(.horizontal, edge)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 1180)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private static let cutOff = "Showing the first 3,000 files. Search to find the rest."
+
+    private static func count(_ files: [Item]) -> String {
+        files.count == 1 ? "1 file" : "\(files.count.formatted()) files"
+    }
+
+    /// Folders as tiles, as the web app shows them: as many across as fit, which is two on most
+    /// iPhones and one with large type or on a narrow screen. Each row's tiles are as tall as its
+    /// tallest, so a long name doesn't leave the row ragged. A row is built as it scrolls in: a
+    /// music or photo folder can hold hundreds.
+    private func folderRows(_ all: [BrowseFolder], in room: CGFloat, clear: CGFloat = 0) -> some View {
+        let per = CardColumns.count(in: room, least: tileWidth, spacing: 10)
+        let rows = stride(from: 0, to: all.count, by: per).map { Array(all[$0..<min($0 + per, all.count)]) }
+        return ForEach(rows.indices, id: \.self) { row in
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(rows[row], id: \.name) { folder in
+                    // Two things a tile can't be here. A NavigationLink: in a list's row each gets
+                    // the row's arrow and the whole row's tap. And a view with a contextMenu: the
+                    // list gives the row one menu, the first tile's, whichever tile is held. So a
+                    // tile is a button that pushes, and one that holds a menu of its own.
+                    if folder.locked == true {
+                        FolderTile(folder: folder, top: path.isEmpty)
+                    } else if session.canEdit {
+                        Menu {
+                            Button("Rename", systemImage: "pencil") { newName = folder.name; naming = .folder(folder.name) }
+                            if !path.isEmpty { Button("Move", systemImage: "folder") { moving = .folder(folder.name) } }
+                            Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .folder(folder.name) }
+                        } label: {
+                            FolderTile(folder: folder, top: path.isEmpty)
+                        } primaryAction: {
+                            router.push(.folder(join(folder.name)))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button { router.push(.folder(join(folder.name))) } label: { FolderTile(folder: folder, top: path.isEmpty) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                ForEach(0..<(per - rows[row].count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity).frame(height: 1) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, row == 0 ? clear : 0)
+            .padding(.bottom, row == rows.count - 1 ? clear : 0)
         }
     }
 
@@ -174,22 +252,6 @@ struct BrowseView: View {
             Button("Move", systemImage: "folder") { moving = .file(item) }
             Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .file(item) }
         }
-    }
-
-    private func rows(_ files: [Item]) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return LazyVStack(spacing: 0) {
-            ForEach(files) { item in
-                NavigationLink(value: Route.item(item)) {
-                    ItemRow(item: item, chips: true).cardRow(chevron: true, tight: prefs.compact)
-                }
-                .buttonStyle(.plain)
-                .contextMenu { fileMenu(item) }
-                if item.id != files.last?.id { CardDivider(inset: prefs.compact ? 64 : 74) }
-            }
-        }
-        .background(Theme.card, in: shape)
-        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
     }
 
     private func grid(_ files: [Item]) -> some View {
@@ -280,7 +342,19 @@ struct FolderTile: View {
             IconTile(icon: locked ? "lock.fill" : top ? Self.icon(for: folder.name) : "folder.fill", size: 36, color: locked ? Theme.muted : nil)
             VStack(alignment: .leading, spacing: 2) {
                 Text(folder.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
-                Text(detail).font(.caption).foregroundStyle(Theme.muted).lineLimit(locked ? 3 : 1).minimumScaleFactor(0.85)
+                Group {
+                    if facts.count == 2 {
+                        // "12,845 files · 128.4 GB" on one line where there's room, else the size
+                        // under the count: a big folder's size is never cut short
+                        ViewThatFits(in: .horizontal) {
+                            Text(detail).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 0) { ForEach(facts, id: \.self) { Text($0) } }
+                        }
+                    } else {
+                        Text(detail)
+                    }
+                }
+                .font(.caption).foregroundStyle(Theme.muted).multilineTextAlignment(.leading)
             }
             Spacer(minLength: 0)
         }
@@ -294,11 +368,14 @@ struct FolderTile: View {
         .accessibilityLabel("\(folder.name), \(locked ? "locked folder" : "folder"), \(detail)")
     }
 
-    private var detail: String {
-        if folder.locked == true { return "Locked. Unlock it in OneNAS in a browser." }
-        if folder.files == 0 { return "Empty" }
-        return [folder.files == 1 ? "1 file" : "\(folder.files.formatted()) files", Words.size(folder.bytes)].compactMap { $0 }.joined(separator: " · ")
+    /// How many files, and how big they are together.
+    private var facts: [String] {
+        if folder.locked == true { return ["Locked. Unlock it in OneNAS in a browser."] }
+        if folder.files == 0 { return ["Empty"] }
+        return [folder.files == 1 ? "1 file" : "\(folder.files.formatted()) files", Words.size(folder.bytes)].compactMap { $0 }
     }
+
+    private var detail: String { facts.joined(separator: " · ") }
 
     /// An icon for the folders most NAS's have at the top. Any other is a folder.
     static func icon(for name: String) -> String {

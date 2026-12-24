@@ -151,6 +151,8 @@ final class ServerTests: XCTestCase {
     func testSendingWithADeviceKey() async throws {
         let c = try await client()
         let key = try await c.makeDeviceKey(name: "Test iPhone", folder: "Inbox")
+        // The NAS keeps twenty keys an account: one left behind by every run would fill it
+        addTeardownBlock { try? await c.removeDeviceKey(key.id) }
         XCTAssertTrue(key.key.hasPrefix("on_"))
         XCTAssertEqual(key.folder, "Inbox")
         // with the key alone, no session

@@ -173,6 +173,15 @@ final class ModelTests: XCTestCase {
         XCTAssertTrue(again.grid)
         XCTAssertEqual(again.opensOn, "music")
 
+        // Shortcuts is the way to the sections that aren't tabs: it can't be hidden, even if an
+        // older choice says so
+        XCTAssertFalse(HomeCard.shortcuts.canHide)
+        again.hidden = [.shortcuts, .recent]
+        XCTAssertTrue(again.shown.contains(.shortcuts))
+        XCTAssertFalse(again.shown.contains(.recent))
+        store.set(["shortcuts", "review"], forKey: "home.hidden")
+        XCTAssertEqual(Prefs(defaults: store).hidden, [.review])
+
         // What an older version saved: unknown names drop out, cards it didn't have join in, repeats go
         store.set(["recent", "nope", "review", "review"], forKey: "home.cards")
         store.set(["files", "files", "trash", "nope", "photos", "library", "music"], forKey: "phone.tabs")
@@ -259,6 +268,13 @@ final class ModelTests: XCTestCase {
 
     /// Home's cards: one column on a phone held upright, two on its side or unfolded, as the web's grid.
     func testHomeCardsTakeTheColumnsThatFit() {
+        // Tiles share a row's width evenly, less the gaps between them
+        XCTAssertEqual(TileGrid.tile(in: 330, per: 2, spacing: 10), 160)
+        XCTAssertEqual(TileGrid.tile(in: 330, per: 1, spacing: 10), 330)
+        XCTAssertEqual(CardColumns.count(in: 330, least: 150, spacing: 10), 2)
+        XCTAssertEqual(CardColumns.count(in: 288, least: 158, spacing: 10), 1)      // a narrow screen: folders one to a row
+        XCTAssertEqual(CardColumns.count(in: 370, least: 158, spacing: 10), 2)
+        XCTAssertEqual(CardColumns.count(in: 370, least: 221, spacing: 10), 1)      // large type: one to a row
         func columns(_ width: CGFloat) -> Int { CardColumns.count(in: width, least: 300, spacing: 14) }
         XCTAssertEqual(columns(0), 1)
         XCTAssertEqual(columns(370), 1)         // an iPhone, upright
@@ -301,6 +317,20 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(DueChip.words(expires: day, daysLeft: 60), "due in 60d")
         XCTAssertTrue(DueChip.words(expires: day, daysLeft: 61).hasPrefix("ends "))
         XCTAssertTrue(DueChip.words(expires: day, daysLeft: -1).hasPrefix("ended "))
+        // A date that has passed is named, never "ended Yesterday"
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: .now)!
+        XCTAssertFalse(DueChip.words(expires: yesterday, daysLeft: -1).contains("Yesterday"))
+        XCTAssertEqual(DueChip.words(expires: yesterday, daysLeft: -1), "ended " + yesterday.formatted(.dateTime.month(.abbreviated).day().year()))
+        // What VoiceOver says: the days in full, and the date the chip leaves out
+        XCTAssertEqual(DueChip.spoken(expires: day, daysLeft: 0), "due today")
+        XCTAssertTrue(DueChip.spoken(expires: day, daysLeft: 1).hasPrefix("due tomorrow, "))
+        XCTAssertTrue(DueChip.spoken(expires: day, daysLeft: 4).hasPrefix("due in 4 days, "))
+        XCTAssertTrue(DueChip.spoken(expires: day, daysLeft: 4).hasSuffix(day.formatted(.dateTime.month(.wide).day().year())))
+        XCTAssertTrue(DueChip.spoken(expires: day, daysLeft: -3).hasPrefix("ended "))
+        // A date counts from this iPhone's day, whatever the NAS's clock made of it
+        let inFour = Calendar.current.date(byAdding: .day, value: 4, to: Calendar.current.startOfDay(for: .now))!
+        let due = Due(id: 1, name: "bill.pdf", path: "Bills/bill.pdf", title: nil, expires: inFour, source: "doc", what: "due", label: "Due", daysLeft: 3)
+        XCTAssertEqual(due.left, 4)
 
         XCTAssertEqual(DueView.Stretch.of(daysLeft: -1), .over)
         XCTAssertEqual(DueView.Stretch.of(daysLeft: 0), .month)

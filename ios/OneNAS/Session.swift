@@ -85,8 +85,18 @@ final class Session {
     /// Into the app without the NAS: files kept on this iPhone still open, and screens can try again.
     func carryOn() {
         guard client?.token != nil else { return }
+        startsOffline = true
         phase = .signedIn
         shareSignIn()
+    }
+
+    /// The app was entered without the NAS: it opens on the files kept on this iPhone, not on a
+    /// tab that can only say it couldn't load. Asked once, by the tabs as they appear.
+    @ObservationIgnored private var startsOffline = false
+
+    func takeOfflineStart() -> Bool {
+        defer { startsOffline = false }
+        return startsOffline
     }
 
     /// Runs `work`, but no longer than `seconds`.

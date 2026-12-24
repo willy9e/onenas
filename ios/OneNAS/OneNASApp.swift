@@ -40,6 +40,8 @@ struct MainView: View {
     @Environment(Session.self) private var session
     @State private var prefs = Prefs.shared
     @State private var tab = Prefs.shared.opensOn
+    /// Home's own pages: the app can open a step in, on the files kept on this iPhone.
+    @State private var home = Router()
 
     /// The chosen sections, less any this account doesn't get.
     private var tabs: [Page] { prefs.tabs.filter { $0.isOpen(to: session.config?.me) } }
@@ -47,21 +49,53 @@ struct MainView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: "home") {
-                NavigationStack { HomeView().withRoutes() }.withMiniPlayer()
+                TabPages(router: home) { HomeView() }
             }
             ForEach(tabs) { page in
                 Tab(page.title, systemImage: page.icon, value: page.rawValue) {
-                    NavigationStack { PageView(page: page).withRoutes() }.withMiniPlayer()
+                    TabPages { PageView(page: page) }
                 }
             }
             Tab("Search", systemImage: "magnifyingglass", value: "search", role: .search) {
-                NavigationStack { SearchView().withRoutes() }.withMiniPlayer()
+                TabPages { SearchView() }
             }
         }
         .onChange(of: tabs, initial: true) {
             // The tab that was open, or the one to open on, may not be in the bar (any more).
             if tab != "home", tab != "search", !tabs.contains(where: { $0.rawValue == tab }) { tab = "home" }
         }
+        .onAppear {
+            // "Open the files kept on this iPhone", with the NAS not answering: straight to them,
+            // whatever tab the app usually opens on. Back from there is Home, which can try again.
+            if session.takeOfflineStart() {
+                tab = "home"
+                if !Offline.shared.items.isEmpty { home.push(.offline) }
+            }
+        }
+    }
+}
+
+/// One tab's stack of pages. Most things lead on with a NavigationLink; a tile that can't be one
+/// (a List draws each as a row with an arrow, and gives the whole row's tap to it) pushes here.
+@MainActor @Observable
+final class Router {
+    var path = NavigationPath()
+
+    func push(_ route: Route) { path.append(route) }
+}
+
+/// A tab: its own stack of pages with the app's routes, and the player's strip above the tab bar.
+struct TabPages<Root: View>: View {
+    @State private var own = Router()
+    /// The stack's keeper, when something outside the tab pushes onto it.
+    var router: Router?
+    @ViewBuilder var root: Root
+
+    var body: some View {
+        @Bindable var pages = router ?? own
+        NavigationStack(path: $pages.path) { root.withRoutes() }
+            .environment(pages)
+            .withMiniPlayer()
     }
 }
 

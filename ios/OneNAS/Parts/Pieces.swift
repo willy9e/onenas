@@ -147,15 +147,33 @@ struct DueChip: View {
 
     var body: some View {
         ToneChip(text: Self.words(expires: expires, daysLeft: daysLeft), tone: Self.tone(daysLeft: daysLeft))
+            .accessibilityLabel(Self.spoken(expires: expires, daysLeft: daysLeft))
     }
 
     nonisolated static func words(expires: Date, daysLeft: Int) -> String {
         switch daysLeft {
-        case ..<0: "ended \(Words.day(expires) ?? "")"
+        case ..<0: "ended \(date(expires))"
         case 0: "due today"
         case ...60: "due in \(daysLeft)d"
-        default: "ends \(Words.day(expires) ?? "")"
+        default: "ends \(date(expires))"
         }
+    }
+
+    /// The same, said in full: "4d" is read out as a letter, and a chip that counts days names no date.
+    nonisolated static func spoken(expires: Date, daysLeft: Int) -> String {
+        let day = expires.formatted(.dateTime.month(.wide).day().year())
+        return switch daysLeft {
+        case ..<0: "ended \(day)"
+        case 0: "due today"
+        case 1: "due tomorrow, \(day)"
+        case ...60: "due in \(daysLeft) days, \(day)"
+        default: "ends \(day)"
+        }
+    }
+
+    /// The day itself, as the web's chip writes it: never "Yesterday", which would read "ended Yesterday".
+    nonisolated static func date(_ day: Date) -> String {
+        day.formatted(.dateTime.month(.abbreviated).day().year())
     }
 
     nonisolated static func tone(daysLeft: Int) -> Tone {
@@ -193,7 +211,14 @@ struct TitledCard<Link: Hashable, Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(alignment: .leading, spacing: 12) {
             if let to {
-                NavigationLink(value: to) { head(leads: true) }.buttonStyle(.plain)
+                // The name is the way to the page behind the card, and a line of small type is too
+                // little to hit: the card's edge above it and the gap under it are part of it.
+                NavigationLink(value: to) {
+                    head(leads: true).padding(.top, 16).padding(.bottom, 12).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, -16)
+                .padding(.bottom, -12)
             } else {
                 head(leads: false)
             }
@@ -224,6 +249,100 @@ extension TitledCard where Link == Route {
     /// A card whose name leads nowhere.
     init(title: String, note: String? = nil, warn: Bool = false, @ViewBuilder content: () -> Content) {
         self.init(title: title, note: note, to: nil, warn: warn, content: content)
+    }
+}
+
+/// Chips side by side that go on to the next line when the room runs out: the web's `flex-wrap`.
+struct Flow: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let lines = lines(of: subviews, in: proposal.width ?? .infinity)
+        let width = lines.map { $0.sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, $0.sizes.count - 1)) }.max() ?? 0
+        let height = lines.reduce(0) { $0 + $1.height } + lineSpacing * CGFloat(max(0, lines.count - 1))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        var index = 0
+        for line in lines(of: subviews, in: bounds.width) {
+            var x = bounds.minX
+            for size in line.sizes {
+                // Chips of different heights sit on one middle line
+                subviews[index].place(at: CGPoint(x: x, y: y + (line.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+                index += 1
+            }
+            y += line.height + lineSpacing
+        }
+    }
+
+    private struct Line {
+        var sizes: [CGSize] = []
+        var height: CGFloat = 0
+    }
+
+    /// Which chips share a line. One wider than the whole row gets the row to itself and is cut
+    /// short there, not run off the edge.
+    private func lines(of subviews: Subviews, in width: CGFloat) -> [Line] {
+        var lines: [Line] = []
+        var used: CGFloat = 0
+        for view in subviews {
+            var size = view.sizeThatFits(.unspecified)
+            if size.width > width { size = view.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            if lines.isEmpty || used + spacing + size.width > width {
+                lines.append(Line())
+                used = size.width
+            } else {
+                used += spacing + size.width
+            }
+            lines[lines.count - 1].sizes.append(size)
+            lines[lines.count - 1].height = max(lines[lines.count - 1].height, size.height)
+        }
+        return lines
+    }
+}
+
+/// A handful of tiles in as many equal columns as fit, each row as tall as its tallest tile, so a
+/// name that takes two lines doesn't leave its row ragged. Not lazy: for a few tiles, not a folder's worth.
+struct TileGrid: Layout {
+    /// The narrowest a tile may be. Scale it with the text size and bigger type gets fewer columns.
+    var least: CGFloat = 150
+    var spacing: CGFloat = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? least * 2 + spacing
+        let rows = rows(of: subviews, in: width)
+        return CGSize(width: width, height: rows.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let per = CardColumns.count(in: bounds.width, least: least, spacing: spacing)
+        let each = Self.tile(in: bounds.width, per: per, spacing: spacing)
+        var y = bounds.minY
+        for (row, height) in rows(of: subviews, in: bounds.width).enumerated() {
+            for column in 0..<per where row * per + column < subviews.count {
+                subviews[row * per + column].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (each + spacing), y: y),
+                                                   proposal: ProposedViewSize(width: each, height: height))
+            }
+            y += height + spacing
+        }
+    }
+
+    nonisolated static func tile(in width: CGFloat, per: Int, spacing: CGFloat) -> CGFloat {
+        max(0, (width - spacing * CGFloat(per - 1)) / CGFloat(per))
+    }
+
+    /// How tall each row is: as tall as its tallest tile at the width a column has.
+    private func rows(of subviews: Subviews, in width: CGFloat) -> [CGFloat] {
+        let per = CardColumns.count(in: width, least: least, spacing: spacing)
+        let each = Self.tile(in: width, per: per, spacing: spacing)
+        return stride(from: 0, to: subviews.count, by: per).map { start in
+            subviews[start..<min(start + per, subviews.count)]
+                .map { $0.sizeThatFits(ProposedViewSize(width: each, height: nil)).height }.max() ?? 0
+        }
     }
 }
 

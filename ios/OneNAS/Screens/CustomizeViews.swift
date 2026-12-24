@@ -9,17 +9,22 @@ struct HomeCardsView: View {
         CardList {
             Section {
                 ForEach(prefs.cards) { card in
-                    Toggle(isOn: Binding(get: { !prefs.hidden.contains(card) },
-                                         set: { on in if on { prefs.hidden.remove(card) } else { prefs.hidden.insert(card) } })) {
-                        Label(card.title, systemImage: card.icon)
+                    if card.canHide {
+                        Toggle(isOn: Binding(get: { !prefs.hidden.contains(card) },
+                                             set: { on in if on { prefs.hidden.remove(card) } else { prefs.hidden.insert(card) } })) {
+                            Label(card.title, systemImage: card.icon)
+                        }
+                        .accessibilityIdentifier("card-\(card.rawValue)")
+                    } else {
+                        LabeledContent { Text("Always") } label: { Label(card.title, systemImage: card.icon) }
+                            .accessibilityIdentifier("card-\(card.rawValue)")
                     }
-                    .accessibilityIdentifier("card-\(card.rawValue)")
                 }
                 .onMove { from, to in prefs.cards.move(fromOffsets: from, toOffset: to) }
             } header: {
                 Text("Cards")
             } footer: {
-                Text("Drag to change the order. Carry on, Recent photos and Shortcuts step aside when they have nothing to show.")
+                Text("Drag to change the order. Shortcuts stays: it's the way to the sections that aren't tabs. Carry on, Recent photos and Shortcuts step aside when they have nothing to show.")
             }
 
             Section {

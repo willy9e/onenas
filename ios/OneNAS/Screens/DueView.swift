@@ -43,7 +43,7 @@ struct DueView: View {
                         .listRowBackground(Color.clear)
                 }
                 ForEach(Stretch.allCases) { stretch in
-                    let group = rows.filter { Stretch.of(daysLeft: $0.daysLeft) == stretch }
+                    let group = rows.filter { Stretch.of(daysLeft: $0.left) == stretch }
                     if !group.isEmpty {
                         Section(stretch.title) {
                             ForEach(group, id: \.self) { one in
@@ -109,7 +109,8 @@ struct DueRow: View {
     var detailed = false
 
     var body: some View {
-        let ink = due.daysLeft < 0 ? Theme.warn : due.daysLeft <= 30 ? Color(light: 0x6b4a06, dark: 0xf4d68a) : Theme.shared.accent
+        let left = due.left
+        let ink = left < 0 ? Theme.warn : left <= 30 ? Color(light: 0x6b4a06, dark: 0xf4d68a) : Theme.shared.accent
         HStack(spacing: 12) {
             VStack(spacing: 0) {
                 Text(due.expires.formatted(.dateTime.month(.abbreviated))).font(.caption2.weight(.semibold)).textCase(.uppercase)
@@ -125,7 +126,8 @@ struct DueRow: View {
                 Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(detailed ? 2 : 1)
             }
             Spacer(minLength: 6)
-            DueChip(expires: due.expires, daysLeft: due.daysLeft)
+            // The chip keeps its words whole; a long title goes on to a second line instead
+            DueChip(expires: due.expires, daysLeft: left).fixedSize()
         }
         .accessibilityElement(children: .combine)
     }
@@ -133,7 +135,14 @@ struct DueRow: View {
     private var detail: String {
         var parts = [due.label]
         if let amount = Words.money(due.amount) { parts.append(amount) }
-        if detailed, let warn = due.warnDays, warn > 7, due.daysLeft > 0 { parts.append("reminds you \(warn) days ahead") }
+        if detailed, let warn = due.warnDays, warn > 7, due.left > 0 { parts.append("reminds you \(warn) days ahead") }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
+}
+
+extension Due {
+    /// Days from today to the date, by this iPhone's calendar. The NAS sends its own count, by its
+    /// own clock (often UTC), which is a day out for part of every day: the web app counts from the
+    /// reader's day too, and so do this app's file rows.
+    var left: Int { Words.daysUntil(expires) }
 }
