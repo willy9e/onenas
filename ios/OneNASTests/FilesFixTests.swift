@@ -685,6 +685,22 @@ final class FilesFixTests: XCTestCase {
         XCTAssertTrue(seen.isNews([one], in: "Bills"), "It's back")
     }
 
+    /// An empty folder that's deleted on the NAS lists just as it did before. That alone is no news, so it's
+    /// asked for by itself: gone when the NAS doesn't have it, and nothing to tell when it does.
+    func testAnEmptyFolderThatIsGone() async throws {
+        let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        seen.opened("Bills/Empty", [Thing](), isCut: false)
+        XCTAssertFalse(seen.isNews([Thing](), in: "Bills/Empty"))
+        let there = try await FilesRound<Thing>.look(at: ["Bills/Empty"], isAll: false, seen: seen, places: marks) { _ in ([], false) } find: {
+            Thing(key: $0, place: "Bills", looks: "")
+        }
+        XCTAssertEqual(there.gone, [])
+        XCTAssertEqual(there.changed, [])
+        let round = try await FilesRound<Thing>.look(at: ["Bills/Empty"], isAll: false, seen: seen, places: marks) { _ in ([], false) } find: { _ in nil }
+        XCTAssertEqual(round.gone, ["d/Bills/Empty"])
+        XCTAssertEqual(round.changed, [])
+    }
+
     /// A file that's added in Files while its folder is being listed isn't on that list yet, and isn't gone either.
     func testAFileAddedWhileItsFolderIsListed() async throws {
         let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))

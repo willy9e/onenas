@@ -641,20 +641,33 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
         completionHandler(Self.anchor())
     }
 
+    /// Whether the NAS has this folder no more. It lists one that's gone as an empty one; no answer isn't a no.
+    private static func isGone(_ mark: String, on nas: FileProviderExtension.NAS) async -> Bool {
+        guard !mark.isEmpty, let path = FolderMarks.shared.path(of: mark) else { return false }
+        do { return try await FilesItem.folder(at: path, on: nas) == nil } catch { return false }
+    }
+
     /// iOS shows a folder it knows as it was at the last look, and asks what has changed only when it's told
     /// that something has. The NAS can't tell it (that would take Apple's push service), so as long as a folder
     /// is open, it's looked at every so often.
     private static func follow(_ mark: String, in place: NSFileProviderDomain) async {
         guard let manager = NSFileProviderManager(for: place) else { return }
-        var wasAway = false, hasSaidSo = false
+        var wasAway = false, hasSaidSo = false, hasSaidGone = false
         try? await Task.sleep(for: .milliseconds(300))          // a folder that's new to iOS is being listed just now
         while !Task.isCancelled {
             do {
-                let now = try await FilesItem.children(of: mark, with: FileProviderExtension.nas())
+                let nas = try await FileProviderExtension.nas()
+                let now = try await FilesItem.children(of: mark, with: nas)
                 // What had to wait can go on: iOS waits longer each time before it tries again by itself
                 if wasAway || now.hasWaiting { try? await manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) }
                 (wasAway, hasSaidSo) = (false, false)
                 if FilesSeen().isNews(now.items, in: mark) {
+                    FoldersOpen.shared.hasChanged(mark)
+                    try? await manager.signalEnumerator(for: .workingSet)
+                } else if now.items.isEmpty, !hasSaidGone, await isGone(mark, on: nas) {
+                    // An empty folder that's deleted on the NAS lists as it did before, which is no news. iOS is
+                    // to ask all the same: the look round asks for the folder by itself, and tells that it's gone
+                    hasSaidGone = true
                     FoldersOpen.shared.hasChanged(mark)
                     try? await manager.signalEnumerator(for: .workingSet)
                 }
