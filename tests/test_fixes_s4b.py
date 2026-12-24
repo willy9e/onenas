@@ -304,3 +304,55 @@ def test_a_smart_album_needs_more_than_an_order(cl, nas):
     assert cl.put(f"/api/albums/{trips}", json={"smart": {"folder": "S4b/Trips", "sort": "oldest"}}).status_code == 200
     assert _album_row(trips)["smart"] == {"folder": "S4b/Trips", "sort": "oldest"} and cl.get(f"/api/albums/{trips}").json()["total"] == 2
     assert cl.post("/api/albums", json={"name": "Old first", "smart": {"kind": "image", "sort": "oldest"}}).status_code == 200
+
+
+def test_a_part_of_a_smart_albums_rule_that_is_too_long_is_refused_not_cut(cl, nas):
+    tags = ",".join(f"tag{i:03d}" for i in range(30))          # 209 characters: cut at 200, the list ended in the middle of a tag
+    assert len(tags) == 209
+    r = cl.post("/api/albums", json={"name": "Tagged", "smart": {"tag": tags}})
+    assert r.status_code == 400 and "tags" in r.json()["detail"] and "200" in r.json()["detail"], r.text
+    assert cl.get("/api/albums").json() == []
+    just = ",".join(f"tag{i:03d}" for i in range(28)) + ",tag2" # exactly 200: kept whole
+    assert len(just) == 200
+    aid = cl.post("/api/albums", json={"name": "Tagged", "smart": {"tag": just, "nonsense": "y" * 500}}).json()["id"]
+    assert cl.get(f"/api/albums/{aid}").json()["album"]["smart"] == {"tag": just}
+    # changing one: refused whole, the album keeps its name and what it went by
+    r = cl.put(f"/api/albums/{aid}", json={"name": "Renamed", "smart": {"q": "beach", "tag": tags}})
+    assert r.status_code == 400 and "tags" in r.json()["detail"], r.text
+    assert _album_row(aid)["name"] == "Tagged" and _album_row(aid)["smart"] == {"tag": just}
+    # each part is named in plain words, and counted in letters, as the iPhone app counts them
+    for key, word in (("q", "words"), ("correspondent", "senders"), ("folder", "folder"), ("category", "categories")):
+        r = cl.post("/api/albums", json={"name": "Long", "smart": {key: "y" * 201}})
+        assert r.status_code == 400 and word in r.json()["detail"], (key, r.text)
+    assert cl.post("/api/albums", json={"name": "Umlauts", "smart": {"q": "ä" * 200}}).status_code == 200
+
+
+def test_a_rule_made_from_review_is_not_cut_to_fit(cl, nas):
+    from onenas import db
+    os.makedirs(os.path.join(nas, "S4b/Bills"), exist_ok=True)
+    it = _file("S4b/In/bill.pdf", b"%PDF")
+    deep = "S4b/Scans/" + "/".join(["a-folder-with-a-long-name"] * 8)          # 217 characters
+    assert len(deep) == 217
+    with db.connect() as c:
+        sid = c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, %s, 'S4b/Bills/bill.pdf', 0.9, 'x') RETURNING id",
+                        (it, deep + "/bill.pdf")).fetchone()["id"]
+
+        def rules_made():
+            return c.execute("SELECT count(*) AS n FROM rules").fetchone()["n"]
+        # cut at 200 the pattern lost the end of the folder's path, and matched every folder that begins the same
+        r = cl.get(f"/api/suggestions/{sid}/rule?folder=S4b/Bills")
+        assert r.status_code == 400 and "folder" in r.json()["detail"] and "Rules" in r.json()["detail"], r.text
+        assert cl.post(f"/api/suggestions/{sid}/rule", json={"folder": "S4b/Bills"}).status_code == 400 and rules_made() == 0
+        # a folder that just fits is matched whole, with the slash that ends it
+        fits = deep[:199]
+        c.execute("UPDATE suggestions SET from_path = %s WHERE id = %s", (fits + "/bill.pdf", sid))
+        assert cl.get(f"/api/suggestions/{sid}/rule?folder=S4b/Bills").json()["rule"]["pattern"] == fits + "/"
+        # the same for a sender's name
+        c.execute("UPDATE items SET correspondent = %s WHERE id = %s", ("S" * 201, it))
+        r = cl.get(f"/api/suggestions/{sid}/rule?folder=S4b/Bills")
+        assert r.status_code == 400 and "sender" in r.json()["detail"], r.text
+        assert cl.post(f"/api/suggestions/{sid}/rule", json={"folder": "S4b/Bills"}).status_code == 400 and rules_made() == 0
+        c.execute("UPDATE items SET correspondent = %s WHERE id = %s", ("S" * 200, it))
+        assert cl.get(f"/api/suggestions/{sid}/rule?folder=S4b/Bills").json()["rule"]["pattern"] == "S" * 200
+        made = cl.post(f"/api/suggestions/{sid}/rule", json={"folder": "S4b/Bills"})
+        assert made.status_code == 200 and rules_made() == 1

@@ -172,14 +172,18 @@ def _rule_from(c, sid, folder):
     who = (s["correspondent"] or "").strip()
     src = posixpath.dirname(s["from_path"])
     if len(who) >= 3:
-        rule = {"name": f"{who} → {folder}", "field": "any", "match_type": "contains", "pattern": who[:200]}
+        rule = {"name": f"{who} → {folder}", "field": "any", "match_type": "contains", "pattern": who}
         describe = f"files from {who}"
     elif src and posixpath.basename(src).lower() not in CATCH_ALL:
-        rule = {"name": f"{src} → {folder}", "field": "path", "match_type": "contains", "pattern": (src + "/")[:200]}
+        rule = {"name": f"{src} → {folder}", "field": "path", "match_type": "contains", "pattern": src + "/"}
         describe = f"files in {src}"
     else:
         raise HTTPException(400, "this file has no sender to match on, and it's in a catch-all folder, so a rule "
                                  "would catch too much. Make one in Rules instead")
+    if len(rule["pattern"]) > rules.MAX_PATTERN:        # cut to fit, it would also catch what merely begins the same
+        what = "the name of this file's sender" if rule["field"] == "any" else "the path of the folder this file is in"
+        raise HTTPException(400, f"{what} is longer than the {rules.MAX_PATTERN} characters a rule can match on. "
+                                 "Make one in Rules instead, on a part of it")
     rule.update(target_folder=folder, enabled=True, priority=100, add_tags=[], set_category=None)
     return rule, describe
 

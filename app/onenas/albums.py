@@ -21,6 +21,11 @@ from . import accounts, db, organize, sensitive, thumbs
 
 router = APIRouter()
 SMART_KEYS = ("q", "kind", "category", "tag", "folder", "ext", "date_from", "date_to", "doc_type", "correspondent", "person", "sort")
+SMART_MOST = 200        # characters in one part of a smart album's search
+# What each part is called, when a person has to be told which one
+SMART_PART = {"q": "The words to look for", "kind": "The list of kinds", "category": "The list of categories", "tag": "The list of tags",
+              "folder": "The folder's path", "ext": "The file type", "date_from": "The first day", "date_to": "The last day",
+              "doc_type": "The list of document types", "correspondent": "The list of senders", "person": "The list of people", "sort": "The order"}
 
 
 def me() -> str:
@@ -112,8 +117,14 @@ def _owner_names(c) -> dict[str, str]:
 
 
 def _rule(smart: dict[str, Any]) -> dict[str, str]:
-    """A smart album's search as a request gives it, down to the parts that say something."""
-    return {k: str(v)[:200] for k, v in smart.items() if k in SMART_KEYS and v is not None and str(v).strip()}
+    """A smart album's search as a request gives it, down to the parts that say something. A part that is
+    too long is refused, not cut: a list cut short ends in the middle of a tag or a name, and the album
+    would quietly look for something nobody asked for."""
+    rule = {k: str(v) for k, v in smart.items() if k in SMART_KEYS and v is not None and str(v).strip()}
+    for k, v in rule.items():
+        if len(v) > SMART_MOST:
+            raise HTTPException(400, f"{SMART_PART[k]} can't be longer than {SMART_MOST} characters in a smart album")
+    return rule
 
 
 def _looks_for(rule: dict[str, str]) -> bool:
