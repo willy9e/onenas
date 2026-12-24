@@ -1,5 +1,5 @@
 import type { Actions, FacetRow, Facets, Params, PhotoSearch, PictureHits, SearchResult, Suggestions } from "./types";
-import { $, KIND_LABEL, SORT_LABEL, api, esc, guard, icon, ls, qs } from "./dom";
+import { $, KIND_LABEL, SORT_LABEL, api, errText, esc, guard, icon, ls, qs } from "./dom";
 import { pref } from "./prefs";
 import { itemsHTML, layoutButtons, thumbHTML } from "./items";
 import { nasTile, photoTile } from "./photos";
@@ -55,7 +55,9 @@ export async function viewSearch(params: Params) {
   loadFacets();
   if (params.q && S.cfg.immich) loadPhotoStrip(params.q);
   if (params.q && S.cfg.pictures && !params.kind) loadPictureStrip(params.q);
-  await loadResults(true);
+  // Refused (a size or a date the NAS can't read): it says why where the results would be, until it's put right
+  const box = $("#results");
+  await loadResults(true).catch((e: unknown) => { box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; });
 }
 
 // ---------------------------------------------------------------- recent searches (this browser)
@@ -144,7 +146,8 @@ export async function loadResults(reset: boolean) {
 export async function loadFacets() {
   // Counted for the search as it's run: with this account's defaults, and within one person's photos
   const p = Object.fromEntries(Object.entries(withDefaults(S.params)).filter(([k]) => ["q", "exact", "not_kind", "not_category", "person", "sensitive"].includes(k) || FILTER_KEYS.includes(k)));
-  const f = await api<Facets>("/api/facets?" + qs(p));
+  // No lists when the search is refused, but the boxes are there, with what was typed in them to put right
+  const f = await api<Facets>("/api/facets?" + qs(p)).catch((): Facets => ({ kind: [], category: [], doc_type: [], correspondent: [], tag: [], year: [] }));
   const P = S.params, has = (k: string, v: string) => csvValues(P[k]).includes(v);
   const list = (key: string, rows: FacetRow[], label: string) => rows.length ? `<div class="facet"><h5>${label}</h5>${rows.map(r =>
     `<div class="fv ${has(key, String(r.v)) ? "on" : ""}" data-act="facet" data-k="${key}" data-v="${esc(r.v)}">${esc(key === "kind" ? (KIND_LABEL[r.v] || r.v) : key === "category" && r.v === "__none__" ? "Uncategorized" : r.v)}<span class="n">${r.n.toLocaleString()}</span></div>`).join("")}</div>` : "";
