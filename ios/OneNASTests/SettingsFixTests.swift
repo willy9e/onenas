@@ -135,6 +135,14 @@ final class SettingsFixTests: XCTestCase {
         XCTAssertEqual(menu.first?.label, "Menu options")
         // What can be chosen finds its option
         XCTAssertTrue(SettingHit.find("overdue only", in: own).contains { $0.id == "options|menu|menu.badge_due" })
+        // The web's six "share one menu item" switches are named for a page each: one row for them, as in the
+        // web's search, and none that reads as the page itself
+        XCTAssertEqual(own.filter { $0.id.contains("merge") }.map(\.label), ["Pages that share one menu item in the web app"])
+        XCTAssertFalse(own.contains { ["Browse", "Photos", "Clean up", "History", "System", "Review"].contains($0.label) })
+        XCTAssertEqual(SettingHit.find("share one menu item", in: own).first?.id, "options|menu|merges")
+        // From how many Review's count shows isn't on the Menu's page while the count is off: not found then either
+        XCTAssertTrue(SettingHit.find("review's count from", in: own).contains { $0.id == "options|menu|menu.badge_review_min" })
+        XCTAssertFalse(SettingHit.own(for: nil, reviewCount: false).contains { $0.id == "options|menu|menu.badge_review_min" })
         // Every hit has an id of its own, or the list would mix two rows up
         let all = SettingHit.all + own
         XCTAssertEqual(Set(all.map(\.id)).count, all.count)
@@ -145,6 +153,28 @@ final class SettingsFixTests: XCTestCase {
     }
 
     // ---------------------------------------------------------------- trying a connection
+
+    /// The mail server's port is tried as its field stands: emptied, it's the usual one (as on the web), and
+    /// what's no port isn't tried with the saved one in its place.
+    func testThePortThatIsTriedIsTheOneInTheField() {
+        XCTAssertNil(SettingsForm.port(typed: nil), "Nothing typed: the saved one")
+        XCTAssertEqual(SettingsForm.port(typed: ""), 0)
+        XCTAssertEqual(SettingsForm.port(typed: "  "), 0)
+        XCTAssertEqual(SettingsForm.port(typed: "143"), 143)
+        XCTAssertEqual(SettingsForm.port(typed: " 993 "), 993)
+        XCTAssertNil(SettingsForm.port(typed: "99300"))
+        XCTAssertNil(SettingsForm.port(typed: "0"))
+        XCTAssertNil(SettingsForm.port(typed: "imap"))
+        // An emptied field is in the form's books as unfinished, and goes to the NAS as 993
+        var unsaved = UnsavedSettings()
+        unsaved.type("", for: "mail_port", in: 1...65535, from: .i(143))
+        XCTAssertTrue(unsaved.unfinished.contains("mail_port"))
+        XCTAssertEqual(SettingsForm.port(typed: unsaved.typed["mail_port"]), 0)
+        XCTAssertEqual(ConnectionTest.mail(host: "h", port: 0, user: "u", password: "", folder: "").body,
+                       ["service": "mail", "host": "h", "port": 993, "user": "u", "token": "", "folder": ""])
+        // Two tries are the same only while every field is
+        XCTAssertNotEqual(ConnectionTest.immich(url: "http://a:2283", key: ""), ConnectionTest.immich(url: "http://b:2283", key: ""))
+    }
 
     /// "Test connection" sends the fields as they stand, to the route the web app uses for each.
     func testAConnectionIsTriedWithWhatIsTyped() async throws {

@@ -620,17 +620,32 @@ struct SettingHit: Identifiable {
 
     /// The account's own options, which the web app's Settings has under Menu, Pages and Appearance and this
     /// app one step back: each page of them and each option, so that "blur" leads somewhere here too.
-    @MainActor static func own(for config: ServerConfig?) -> [SettingHit] {
+    /// - Parameter reviewCount: the account's "Review's count" is on. Off, the Menu's page leaves out from
+    ///   how many it shows, and so does this.
+    @MainActor static func own(for config: ServerConfig?, reviewCount: Bool = true) -> [SettingHit] {
         var out: [SettingHit] = []
         for section in Options.sections where section.isOffered(by: config) {
             let path = "Your options › \(section.title)"
             out.append(SettingHit(id: "options|\(section.id)", label: section.heading, path: "Your options", icon: section.icon,
                                   words: "your options \(section.title) \(section.also.joined(separator: " "))".lowercased(), rank: 1,
                                   place: .options(section.id)))
+            var shares = false
             for field in section.fields where config?.me.owner == true || !field.isOwners {
+                if field.key == "menu.badge_review_min", !reviewCount { continue }
+                // The web app's six switches that put pages under one menu item are named for a page each: "Browse",
+                // "Photos". As rows of their own they'd read as those pages, so they're one, as in the web's search
+                if WebMenu.merges.contains(where: { $0.key == field.key }) {
+                    shares = true
+                    continue
+                }
                 out.append(SettingHit(id: "options|\(section.id)|\(field.key)", label: field.label, path: path, icon: section.icon,
                                       words: "your options \(section.title) \(field.label) \(field.help) \(field.kind.choices)".lowercased(), rank: 2,
                                       place: .options(section.id)))
+            }
+            if shares {
+                out.append(SettingHit(id: "options|\(section.id)|merges", label: "Pages that share one menu item in the web app", path: path, icon: section.icon,
+                                      words: "your options \(section.title) pages that share one menu item in the web app tabs at the top merge combine together".lowercased(),
+                                      rank: 2, place: .options(section.id)))
             }
         }
         return out
@@ -725,7 +740,8 @@ struct NASSettingsView: View {
     /// What the box found: each setting with the page and part it's in.
     @ViewBuilder private var found: some View {
         // The NAS's settings first, then what's this account's own, as the web app's search has them
-        let hits = SettingHit.find(query, in: SettingHit.all.filter { session.has(addon: $0.addon) } + SettingHit.own(for: session.config))
+        let counts: Bool = session.option("menu.badge_review")
+        let hits = SettingHit.find(query, in: SettingHit.all.filter { session.has(addon: $0.addon) } + SettingHit.own(for: session.config, reviewCount: counts))
         if hits.isEmpty {
             Section {
                 EmptyNote(icon: "magnifyingglass", title: "No setting matches that",
@@ -890,6 +906,12 @@ struct MyAccountView: View {
 /// What was changed on a page of settings and isn't saved yet. The NAS hears of it with Save, and
 /// never of a number that isn't finished: a field that's empty on the way from 30 to 45 is empty, not
 /// the 3 that was left when its last digit went.
+/// A connection that was tried, and how it went.
+struct Tried {
+    var test: ConnectionTest
+    var tested: Tested
+}
+
 struct UnsavedSettings {
     /// The new value of each setting that was changed.
     private(set) var edits: [String: J] = [:]
@@ -1003,7 +1025,7 @@ struct SettingsForm: View {
     @State private var found: String?
     /// The connection that's being tried, and how each one went that was.
     @State private var trying: SettingBlock.Extra?
-    @State private var tries: [SettingBlock.Extra: Tested] = [:]
+    @State private var tries: [SettingBlock.Extra: Tried] = [:]
     /// How much room the kept versions take, where the part says so.
     @State private var versionsRoom: VersionsRoom?
     /// The weekly email as it would read now, once it's asked for.
@@ -1429,17 +1451,40 @@ struct SettingsForm: View {
     /// address or key is found before it's saved.
     @ViewBuilder private func tester(_ what: SettingBlock.Extra) -> some View {
         if let test = connection(what) {
+            let stops = cantTry(what)
             Button { attempt(test, for: what) } label: {
                 HStack(spacing: 8) {
-                    SettingsLabel(title: "Test connection", icon: "cable.connector", detail: trying == what ? test.waiting : "With what's in the fields now.")
+                    SettingsLabel(title: "Test connection", icon: "cable.connector",
+                                  detail: trying == what ? test.waiting : stops ?? "With what's in the fields now.")
                     Spacer(minLength: 8)
                     if trying == what { ProgressView() }
                 }
             }
-            .disabled(trying != nil)
+            .disabled(trying != nil || stops != nil)
+            .opacity(stops == nil ? 1 : 0.55)
             .accessibilityIdentifier("test|\(what)")
-            if let tried = tries[what] { outcome(ConnectionTest.words(tried), ok: tried.ok) }
+            // Only while the fields still hold what was tried: how another address did says nothing of this one,
+            // and an answer that comes after a field was changed is about what stood there before
+            if let tried = tries[what], tried.test == test {
+                let words = ConnectionTest.words(tried.tested)
+                // It can come minutes after the tap, and under the row VoiceOver is on
+                outcome(words, ok: tried.tested.ok).aloud(words)
+            }
         }
+    }
+
+    /// Why a card's connection can't be tried as its fields stand: a port that's no port. The NAS would be
+    /// tried with the one it has saved, under a field that says something else.
+    private func cantTry(_ what: SettingBlock.Extra) -> String? {
+        guard what == .mailTest, unsaved.unfinished.contains("mail_port"), Self.port(typed: unsaved.typed["mail_port"]) == nil else { return nil }
+        return "The port has to be a number from 1 to 65535."
+    }
+
+    /// The mail server's port as it stands in its field: an empty field is the usual 993, as on the web (0 here,
+    /// which is sent as that). Nil for a field that wasn't typed in, or holds something that's no port.
+    nonisolated static func port(typed text: String?) -> Int? {
+        guard let text else { return nil }
+        return text.trimmingCharacters(in: .whitespaces).isEmpty ? 0 : UnsavedSettings.number(text, in: 1...65535)
     }
 
     /// The connection a card can try, made of its fields as they stand. A key or password counts only as it
@@ -1451,8 +1496,8 @@ struct SettingsForm: View {
         switch what {
         case .findImmich: return .immich(url: typed("immich_url"), key: secret("immich_api_key"))
         case .mailTest:
-            return .mail(host: typed("mail_host"), port: Int(value("mail_port", s).number), user: typed("mail_user"),
-                         password: secret("mail_password"), folder: typed("mail_folder"))
+            return .mail(host: typed("mail_host"), port: Self.port(typed: unsaved.typed["mail_port"]) ?? Int(value("mail_port", s).number),
+                         user: typed("mail_user"), password: secret("mail_password"), folder: typed("mail_folder"))
         case .transcripts: return .speech(url: typed("transcribe_url"), model: typed("transcribe_model"), key: secret("transcribe_key"))
         default: return nil
         }
@@ -1466,7 +1511,7 @@ struct SettingsForm: View {
             var reply: Tested?
             // What the NAS refuses outright ("Enter the server's address first") is said in the same place
             let refused = await session.attempt { reply = try await $0.test(test) }
-            tries[what] = reply ?? refused.map { Tested(ok: false, message: $0) }
+            tries[what] = (reply ?? refused.map { Tested(ok: false, message: $0) }).map { Tried(test: test, tested: $0) }
         }
     }
 
@@ -1606,7 +1651,7 @@ struct SettingsForm: View {
     /// The web's "Find it on this NAS": the NAS looks on the ports Immich usually has, and the
     /// address it finds goes into the field, to be saved with the rest.
     private func findImmich() {
-        guard let settings = loaded.value else { return }
+        guard loaded.value != nil else { return }
         finding = true
         found = nil
         Task {
@@ -1614,7 +1659,8 @@ struct SettingsForm: View {
             var hit: FoundService?
             var asked = false
             problem = await session.attempt { hit = try await $0.findImmich(); asked = true }
-            guard asked else { return }
+            // The settings as they are now: a Save that came back meanwhile may have put an address for links there
+            guard asked, let settings = loaded.value else { return }
             if let hit {
                 set("immich_url", .s(hit.url), settings)
                 // As the web does: where no address for links is set, it's this NAS's own with Immich's port
