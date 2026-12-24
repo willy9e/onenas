@@ -40,12 +40,11 @@ export async function viewPhotos(params: Params) {
     $("#pbody").innerHTML = S.photoList.length ? `<div class="pgrid">${S.photoList.map(photoTile).join("")}</div>` : `<div class="empty">${esc(r.error || `No ${what} matched.`)}</div>`;
     return;
   }
-  let page = 1, lastMonth = "", loading = false, done = false, grid: HTMLElement | null = null;
+  let page = 1, lastMonth = "", grid: HTMLElement | null = null;
   const body = $("#pbody"), seen = new Set();
-  const load = async () => {
-    if (loading || done) return; loading = true;
+  await byPages(async () => {
     const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`).catch((e): PhotoPage => ({ enabled: true, items: [], next: null, error: errText(e) }));
-    if (!here()) return;
+    if (!here()) return false;                           // another page was opened meanwhile: nothing more is drawn or asked for
     if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
     for (const a of r.items) {
       // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once
@@ -61,14 +60,25 @@ export async function viewPhotos(params: Params) {
       grid.insertAdjacentHTML("beforeend", photoTile(a));
       S.photoList.push(a);
     }
-    if (page === 1 && !r.items.length && !r.error) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
-    if (r.next) page = r.next; else done = true;
-    loading = false;
-  };
-  await load();
-  if (!here()) return;
-  const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && load(), { rootMargin: "800px" });
-  io.observe($("#psent"));
+    if (r.next) page = r.next;
+    else if (!grid && !r.error) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
+    return !!r.next;
+  });
+}
+
+/** A timeline gets a page at a time: the next one when the marker at its end comes near the screen. `load` draws one, and
+ *  says whether there are more. A page can be short (screenshots, repeats and the videos of Live Photos are left out), or
+ *  the screen large, and the marker still be near after it. So it's watched anew after each: that says where it is, and
+ *  not only when that changes. */
+async function byPages(load: () => Promise<boolean>) {
+  const end = $("#psent");
+  if (!await load() || !end.isConnected) return;       // that was all, or another page was opened meanwhile
+  const io = new IntersectionObserver(async es => {
+    if (!es.some(e => e.isIntersecting)) return;
+    io.unobserve(end);
+    if (await load() && end.isConnected) io.observe(end);
+  }, { rootMargin: "800px" });
+  io.observe(end);
   S.cleanup = () => io.disconnect();
 }
 
@@ -105,33 +115,20 @@ async function pictureNote() {
 }
 
 async function nasTimeline(kind: string, what: string) {
-  let page = 1, last = "", loading = false, done = false, grid: HTMLElement | null = null;
-  const body = $("#pbody"), end = $("#psent");
+  let page = 1, last = "", grid: HTMLElement | null = null;
+  const body = $("#pbody");
   const qp = `&kind=${kind}&screenshots=${pref("photos.screenshots") ? 1 : 0}&exclude=${encodeURIComponent(pref("photos.exclude").join(","))}`;
-  const load = async () => {
-    if (loading || done) return; loading = true;
+  await byPages(async () => {
     const r = await api<NasPhotos>(`/api/photos/nas?page=${page}${qp}`).catch((): NasPhotos => ({ items: [], next: null }));
     for (const a of r.items) {
       const m = groupLabel(a.taken);
       if (m !== last || !grid) { body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`); grid = body.lastElementChild as HTMLElement; last = m; }
       grid.insertAdjacentHTML("beforeend", nasTile(a));
     }
-    if (r.next) page = r.next; else done = true;
-    if (done && !grid) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
-    loading = false;
-  };
-  await load();
-  if (!end.isConnected) return;                  // another page was opened meanwhile
-  // The videos of Live Photos are left out, so a page can be short, or empty, and the marker at the end still be in
-  // view after it. It's watched anew each time: that says where it is, and not only when that changes.
-  const io = new IntersectionObserver(async es => {
-    if (!es.some(e => e.isIntersecting)) return;
-    io.unobserve(end);
-    await load();
-    if (!done && end.isConnected) io.observe(end);
-  }, { rootMargin: "800px" });
-  io.observe(end);
-  S.cleanup = () => io.disconnect();
+    if (r.next) page = r.next;
+    else if (!grid) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
+    return !!r.next;
+  });
 }
 
 // Blurred (sensitive) photos: the first tap shows it, the next opens it

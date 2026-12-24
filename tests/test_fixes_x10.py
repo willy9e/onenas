@@ -141,3 +141,18 @@ def test_a_search_within_one_persons_photos_says_so():
     ask = _between(js, "async function nameThem(", "\n}\n")
     assert "/api/people/${encodeURIComponent(id)}?limit=1" in ask and "renderActiveFilters()" in ask
     assert "nameThem(" in _between(js, "export async function viewSearch(", "\n}\n")
+
+
+# ---------------------------------------------------------------- Photos: to the end of the timeline
+def test_photos_goes_on_loading_while_the_end_is_still_in_view():
+    """With small thumbnails, or on a very large screen, a page of photos doesn't fill the window. An observer speaks when
+    the marker at the end comes into view or goes out of it, not while it stays there, so Immich's timeline ended after the
+    second page. It has to be watched anew after each page, as it was for the NAS's own photos."""
+    js = _page("photos.ts")
+    watching = [f for f in re.findall(r"^(?:export )?async function \w+\(.*?^}", js, re.S | re.M) if "new IntersectionObserver(" in f]
+    assert watching and all(re.search(r"io\.unobserve\(end\);.*await load\(\).*end\.isConnected.*io\.observe\(end\)", f, re.S) for f in watching)
+    for timeline in ("export async function viewPhotos(", "async function nasTimeline("):
+        assert re.search(r"\bawait byPages\(|new IntersectionObserver\(", _between(js, timeline, "\n}\n"))
+    # "none yet" is for a timeline that has ended without a photo, not for a first page that has none
+    for none in re.findall(r"if \(([^;]*)\) body\.innerHTML = `<div class=\"empty\">No \$\{what\}", js):
+        assert "!grid" in none and "page === 1" not in none, none
