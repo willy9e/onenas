@@ -700,6 +700,8 @@ struct PhotoViewer: View {
     var showsLive = true
     /// The last few pictures have been reached: time to fetch more.
     var onNearEnd: () -> Void = {}
+    /// A picture has come to the screen: for a page that knows more about each only once it asks.
+    var onArrive: (Shot) -> Void = { _ in }
     /// Marks a picture sensitive or not, and gives back what went wrong. Nil when this account may not.
     var onMark: ((Shot, Bool) async -> String?)?
     /// Leaves for a file's own page.
@@ -798,7 +800,9 @@ struct PhotoViewer: View {
             }
         }
         .onChange(of: at) {
-            if let at, let i = shots.firstIndex(where: { $0.id == at }), i >= shots.count - 6 { onNearEnd() }
+            guard let at, let i = shots.firstIndex(where: { $0.id == at }) else { return }
+            onArrive(shots[i])
+            if i >= shots.count - 6 { onNearEnd() }
         }
         .sheet(isPresented: $details) {
             if let shot { PhotoDetails(shot: shot, mode: mode, onMark: onMark, onFile: onFile) }

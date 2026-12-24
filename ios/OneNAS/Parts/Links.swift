@@ -37,6 +37,7 @@ extension Route {
         if !address.contains("?") {
             if first == "settings", parts.count == 2, SettingPageView.has(parts[1]) { return .setting(parts[1]) }
             if first == "browse", parts.count > 1 { return .folder(parts.dropFirst().joined(separator: "/")) }
+            if first == "people", parts.count == 2, let person = Int(parts[1]) { return .person(person) }
             if parts.count == 1, let page = Page.allCases.first(where: { $0.webName == first }) { return page.route }
         }
         return .web(route: String(address), title: title)

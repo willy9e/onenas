@@ -201,6 +201,10 @@ enum Route: Hashable {
     case pdfForm(Item)
     /// Many files, renamed by one pattern.
     case rename([Item])
+    /// Somebody in the NAS's photos, by the number it has for them.
+    case person(Int, name: String? = nil, face: Int? = nil)
+    /// The map, looking at where a file was made.
+    case place(file: Int)
     /// A page of the web app's own, by what follows "#/" in its address: "settings/cloud".
     case web(route: String, title: String)
 }
@@ -260,6 +264,8 @@ extension View {
                 case .pdfPages(let items): PdfPagesView(items: items)
                 case .pdfForm(let item): PdfFormView(item: item)
                 case .rename(let items): RenameView(items: items)
+                case .person(let id, let name, let face): PersonView(id: id, name: name, face: face)
+                case .place(let file): MapView(file: file)
                 case .web(let route, let title): WebPageView(route: route, title: title)
                 }
             }

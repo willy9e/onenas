@@ -1,0 +1,184 @@
+import MapKit
+import XCTest
+@testable import OneNAS
+
+/// The Map's pins and the words about them, and what the NAS says about people and places.
+final class PeopleMapTests: XCTestCase {
+    /// The same numbers each time, so a test that fails fails again.
+    private struct Dice: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    private func spots(_ count: Int, wide: Double = 10_000) -> [MapGroups.Spot] {
+        var dice = Dice(state: 7)
+        return (0..<count).map { _ in MapGroups.Spot(x: .random(in: 0...wide, using: &dice), y: .random(in: 0...wide, using: &dice)) }
+    }
+
+    // ---------------------------------------------------------------- the pins
+
+    func testEveryPinIsInOneGroup() {
+        let spots = spots(3000)
+        for reach in [0, 1, 40, 700, 50_000] as [Double] {
+            let groups = MapGroups.groups(of: spots, within: reach)
+            XCTAssertEqual(groups.flatMap(\.members).sorted(), Array(spots.indices), "within \(reach)")
+            for group in groups {
+                XCTAssertEqual(group.members, group.members.sorted())
+                // The first one left took in what's near it
+                let first = spots[group.members[0]]
+                for member in group.members { XCTAssertLessThanOrEqual(hypot(spots[member].x - first.x, spots[member].y - first.y), reach + 0.001) }
+                XCTAssertEqual(group.x, group.members.map { spots[$0].x }.reduce(0, +) / Double(group.members.count), accuracy: 0.001)
+            }
+        }
+        XCTAssertEqual(MapGroups.groups(of: [], within: 40), [])
+    }
+
+    func testWhatIsNearGoesTogether() {
+        let near = [MapGroups.Spot(x: 99, y: 100), .init(x: 101, y: 100), .init(x: 500, y: 100), .init(x: 100, y: 139)]
+        let groups = MapGroups.groups(of: near, within: 40)
+        XCTAssertEqual(groups.map(\.members), [[0, 1, 3], [2]])
+        XCTAssertEqual(groups[1].x, 500)
+        // On the very same spot they stay one, however near the map is looked at
+        XCTAssertEqual(MapGroups.groups(of: [.init(x: 5, y: 5), .init(x: 5, y: 5)], within: 0.0001).map(\.members), [[0, 1]])
+    }
+
+    /// A life's photos, at a step where most stand alone and at one where few do.
+    func testManyPinsDoNotTakeLong() {
+        let spots = spots(50_000, wide: 1_000_000)
+        let start = ContinuousClock.now
+        for reach in [500, 200_000] as [Double] { XCTAssertFalse(MapGroups.groups(of: spots, within: reach).isEmpty) }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(8))
+    }
+
+    /// At every zoom a pin reaches as far as it's wide, and up to half as far again.
+    func testStepsFollowTheZoom() {
+        for scale in [0.2, 1, 3, 32, 1000, 700_000] as [Double] {
+            let reach = MapGroups.reach(at: MapGroups.step(at: scale), points: 56)
+            XCTAssertGreaterThanOrEqual(reach, 56 * scale * 0.999)
+            XCTAssertLessThan(reach, 56 * scale * 1.42)
+        }
+        XCTAssertLessThan(MapGroups.step(at: 10), MapGroups.step(at: 100))
+    }
+
+    func testBounds() {
+        XCTAssertNil(MapGroups.bounds(of: []))
+        let rect = MapGroups.bounds(of: [.init(x: 10, y: 40), .init(x: 4, y: 90), .init(x: 7, y: 5)])
+        XCTAssertEqual(rect?.origin.x, 4)
+        XCTAssertEqual(rect?.origin.y, 5)
+        XCTAssertEqual(rect?.width, 6)
+        XCTAssertEqual(rect?.height, 85)
+        // The poles aren't on a flat map: a pin there is still somewhere
+        XCTAssertTrue(MapGroups.Spot(lat: 90, lon: 0).y.isFinite)
+        XCTAssertTrue(MapGroups.Spot(lat: -90, lon: 200).x.isFinite)
+    }
+
+    func testCountsOnPins() {
+        XCTAssertEqual([1, 240, 999, 1000, 1240, 1951, 12_000, 12_340].map(MapGroups.short), ["1", "240", "999", "1k", "1.2k", "2k", "12k", "12.3k"])
+    }
+
+    func testDistanceToATrack() {
+        typealias Spot = MapGroups.Spot
+        func far(_ p: Spot, _ a: Spot, _ b: Spot) -> Double { PinMap.Keeper.distance(from: p, to: a, b) }
+        XCTAssertEqual(far(.init(x: 5, y: 3), .init(x: 0, y: 0), .init(x: 10, y: 0)), 3, accuracy: 0.0001)
+        // Past its end it's the end that counts
+        XCTAssertEqual(far(.init(x: 13, y: 4), .init(x: 0, y: 0), .init(x: 10, y: 0)), 5, accuracy: 0.0001)
+        XCTAssertEqual(far(.init(x: 3, y: 4), .init(x: 0, y: 0), .init(x: 0, y: 0)), 5, accuracy: 0.0001)
+    }
+
+    // ---------------------------------------------------------------- the words
+
+    private func photo(_ place: String) -> MapPin { MapPin(home: .immich(place + "x"), lat: 0, lon: 0, place: place) }
+    private func file(_ name: String, in folder: String, kind: String = "track") -> MapPin {
+        MapPin(home: .file(name.count), lat: 0, lon: 0, name: name, folder: folder, kind: kind)
+    }
+
+    func testWhatIsThere() {
+        XCTAssertEqual(PlaceWords.count([photo("A")]), "1 photo or video")
+        XCTAssertEqual(PlaceWords.count([photo("A"), photo("B"), file("a.gpx", in: "Hikes")]), "2 photos and videos · 1 file")
+        XCTAssertEqual(PlaceWords.count([file("a.gpx", in: "Hikes"), file("bb.gpx", in: "Hikes")]), "2 files")
+        // A picture on the NAS is a photo here, wherever it's kept
+        XCTAssertEqual(PlaceWords.count([file("a.jpg", in: "Trip", kind: "image"), file("b.mov", in: "Trip", kind: "video")]), "2 photos and videos")
+    }
+
+    func testWhereItIs() {
+        let asheville = photo("Asheville, North Carolina, USA"), raleigh = photo("Raleigh, North Carolina, USA"), lisbon = photo("Lisbon, Portugal")
+        XCTAssertEqual(PlaceWords.place([asheville, asheville, photo("")]), "Asheville, North Carolina, USA")
+        XCTAssertEqual(PlaceWords.place([asheville, raleigh]), "North Carolina, USA")
+        XCTAssertEqual(PlaceWords.place([asheville, raleigh, lisbon]), "")
+        XCTAssertEqual(PlaceWords.place([file("a.gpx", in: "Hikes/2026"), file("bb.gpx", in: "Hikes/2026")]), "Hikes/2026")
+        XCTAssertEqual(PlaceWords.place([file("a.gpx", in: "Hikes"), file("bb.gpx", in: "Rides")]), "")
+        XCTAssertEqual(PlaceWords.title([asheville]), "Asheville")
+        XCTAssertEqual(PlaceWords.title([file("a.gpx", in: "Hikes/2026")]), "2026")
+        XCTAssertEqual(PlaceWords.title([asheville, lisbon]), "On the map")
+    }
+
+    func testWhatVoiceOverSays() {
+        XCTAssertEqual(PlaceWords.spoken([photo("Lisbon, Portugal")]), "Photo, Lisbon, Portugal")
+        XCTAssertEqual(PlaceWords.spoken([file("Ridge walk.gpx", in: "Hikes")]), "Ridge walk.gpx")
+        var hidden = file("a.jpg", in: "Trip", kind: "image")
+        hidden.sensitive = true
+        XCTAssertEqual(PlaceWords.spoken([hidden]), "Sensitive photo or video, a.jpg")
+        XCTAssertEqual(PlaceWords.spoken([photo("Lisbon, Portugal"), photo("Lisbon, Portugal")]), "2 photos and videos, Lisbon, Portugal")
+    }
+
+    func testSortsPinsByWhatTheyAre() {
+        let places = MapView.Places([photo("A"), file("a.gpx", in: "Hikes"), file("b.jpg", in: "Trip", kind: "image")], trouble: nil)
+        XCTAssertEqual(places.pins(.all).count, 3)
+        XCTAssertEqual(places.pins(.media).count, 2)
+        XCTAssertEqual(places.pins(.files).map(\.name), ["a.gpx"])
+        XCTAssertEqual(places, MapView.Places(places.all))
+        XCTAssertNotEqual(places, MapView.Places(places.all, trouble: "Couldn't ask Immich"))
+        XCTAssertEqual(places.all[2].file?.path, "Trip/b.jpg")
+        XCTAssertEqual(places.all.map(\.id), ["iAx", "n5", "n5"])
+    }
+
+    // ---------------------------------------------------------------- what the NAS says
+
+    private func read<T: Decodable>(_ text: String) throws -> T { try OneNASClient.decode(Data(text.utf8)) }
+
+    func testReadsPeople() throws {
+        let list: PeopleList = try read(#"""
+        {"people": [{"id": 1, "name": "Mira", "hidden": false, "photos": 14, "cover": 9}, {"id": 3, "name": null, "hidden": true, "photos": 1, "cover": null}],
+         "available": true, "on": true, "left": 32, "faces": 38}
+        """#)
+        XCTAssertEqual(list.people.map(\.isNamed), [true, false])
+        XCTAssertEqual(list.people.map { Person.count($0.photos ?? 0) }, ["14 photos", "1 photo"])
+        let page: PersonPage = try read(#"""
+        {"person": {"id": 1, "name": "Mira", "hidden": false},
+         "photos": [{"id": 33, "name": "IMG_1000.jpg", "path": "Photos/2026/IMG_1000.jpg", "mtime": "2026-06-20T09:00:00-04:00", "kind": "image", "face": 9}], "total": 14}
+        """#)
+        XCTAssertEqual(page.photos.first?.face, 9)
+        XCTAssertNotNil(page.photos.first?.mtime)
+        let faces: [FoundFace] = try read(#"[{"id": 9, "box": [0.2, 0.3, 0.1, 0.2], "person_id": 1, "name": "Mira"}, {"id": 10, "box": [0.5, 0.3, 0.1, 0.2], "person_id": 4, "name": null}, {"id": 11, "box": [0.5, 0.3, 0.1, 0.2], "person_id": null, "name": null}]"#)
+        XCTAssertEqual(faces.map(\.isNamed), [true, false, false])
+    }
+
+    func testReadsPlaces() throws {
+        let points: MapPoints = try read(#"""
+        {"immich": [{"id": "a-1", "lat": 35.5, "lon": -82.5, "place": "Asheville, North Carolina, USA"}, {"id": "a-2", "lat": 35, "lon": -82, "place": null}],
+         "files": [{"id": 7, "lat": 35.7, "lon": -82.3, "name": "Ridge walk.gpx", "kind": "track", "folder": "Hikes", "track": [[35.7, -82.3], [35.8, -82.2]]},
+                   {"id": 8, "lat": 35.7, "lon": -82.3, "name": "a.jpg", "kind": "image", "folder": "", "sensitive": true}],
+         "immich_error": null}
+        """#)
+        XCTAssertEqual(points.immich.map(\.place), ["Asheville, North Carolina, USA", nil])
+        XCTAssertEqual(points.files[0].track?.count, 2)
+        XCTAssertNil(points.files[1].track)
+        // Later NASes may say it with each: then it needn't be asked for
+        XCTAssertEqual(points.files.map(\.sensitive), [nil, true])
+    }
+
+    /// "Search within" somebody's photos.
+    func testSearchesOnePersonsPhotos() {
+        let query = SearchQuery(text: "beach", person: 7, personName: "Mira")
+        XCTAssertEqual(query.params["person"], "7")
+        XCTAssertEqual(query.params["q"], "beach")
+        XCTAssertNil(query.params["personName"])
+        XCTAssertNil(SearchQuery(text: "beach").params["person"])
+    }
+}

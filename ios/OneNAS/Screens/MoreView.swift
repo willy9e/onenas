@@ -5,7 +5,7 @@ import SwiftUI
 enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
     case files, photos, library, music, review, due, albums, offline, trash, tasks, status, activity, settings
     case menu, rules, automations, moves, analytics, pools, apps, importing, ask, addons
-    case shared, dupes, similar, cleanup
+    case shared, dupes, similar, cleanup, people, map
 
     var id: String { rawValue }
 
@@ -27,7 +27,7 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         var pages: [Page] {
             switch self {
             case .main: [.ask, .files]
-            case .library: [.photos, .albums, .shared, .offline, .music, .library]
+            case .library: [.photos, .map, .people, .albums, .shared, .offline, .music, .library]
             case .organize: [.due, .review, .dupes, .similar, .cleanup, .rules, .automations, .moves, .trash]
             case .system: [.analytics, .status, .pools, .tasks, .apps, .activity, .importing, .addons]
             }
@@ -44,7 +44,7 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         guard let me, !me.owner else { return true }
         switch self {
         case .files, .library, .albums, .shared, .offline, .settings, .menu: return true
-        case .photos, .music, .due, .ask: return !me.isLimited
+        case .photos, .map, .people, .music, .due, .ask: return !me.isLimited
         case .review, .dupes, .similar, .moves, .trash: return me.canEdit
         case .cleanup, .tasks, .status, .activity, .rules, .automations, .analytics, .pools, .apps, .importing, .addons: return false
         }
@@ -94,6 +94,8 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .dupes: "Duplicates"
         case .similar: "Similar photos"
         case .cleanup: "Free up space"
+        case .people: "People"
+        case .map: "Map"
         }
     }
 
@@ -126,6 +128,8 @@ enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .dupes: "doc.on.doc"
         case .similar: "square.on.square"
         case .cleanup: "externaldrive.badge.minus"
+        case .people: "person.crop.square.on.square.angled"
+        case .map: "map"
         }
     }
 
@@ -170,6 +174,8 @@ struct PageView: View {
         case .dupes: DuplicatesView()
         case .similar: SimilarPhotosView()
         case .cleanup: CleanupView()
+        case .people: PeopleView()
+        case .map: MapView()
         }
     }
 }

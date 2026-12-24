@@ -671,6 +671,9 @@ struct SearchQuery: Sendable, Hashable {
     var docType = ""
     var correspondent = ""
     var folder = ""
+    /// Only photos with this person in them, whose name goes on the page.
+    var person: Int?
+    var personName = ""
     var sort: Sort = .relevance
     var limit = 60
     var offset = 0
@@ -683,8 +686,8 @@ struct SearchQuery: Sendable, Hashable {
     }
 
     var filterParams: [String: String] {
-        ["q": text, "kind": kind, "category": category, "tag": tag, "doc_type": docType,
-         "correspondent": correspondent, "folder": folder].filter { !$0.value.isEmpty }
+        ["q": text, "kind": kind, "category": category, "tag": tag, "doc_type": docType, "correspondent": correspondent,
+         "folder": folder, "person": person.map(String.init) ?? ""].filter { !$0.value.isEmpty }
     }
 
     var params: [String: String] {
