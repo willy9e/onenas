@@ -419,7 +419,10 @@ struct SettingsFileView: View {
             // By its size first: a film picked by mistake isn't read to learn that it's none
             if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > most { return Read.tooBig }
             guard let data = try? Data(contentsOf: file) else { return .unreadable }
-            return data.count > most ? .tooBig : .text(String(decoding: data, as: UTF8.self))
+            if data.count > most { return .tooBig }
+            // Without the mark some editors put before a file's first letter. A browser leaves it out as
+            // it reads, and with it the NAS says of a good settings file that it isn't JSON
+            return .text(String(decoding: data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data, as: UTF8.self))
         }.value
     }
 

@@ -298,7 +298,7 @@ struct OffsiteBackupView: View {
     @State private var round = Round()
     /// The storage is being tried, which takes the NAS up to a few minutes.
     @State private var testing = false
-    /// How the last try went, for as long as the page is open.
+    /// How the last try went, for as long as the page is looked at.
     @State private var tested: Offsite.Outcome?
     @State private var sending = false
     /// "Send now" was asked for, and the NAS hasn't said yet that it has begun.
@@ -329,6 +329,9 @@ struct OffsiteBackupView: View {
         .problem($problem)
         .said($said)
         .task { await load() }
+        // A try was of the settings as they were. Back from changing them, the page doesn't go on
+        // saying that the storage works, or that it doesn't
+        .onDisappear { tested = nil }
     }
 
     /// "Today 3:01 AM · 14 kept there"

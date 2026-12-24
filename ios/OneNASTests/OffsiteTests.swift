@@ -617,6 +617,25 @@ final class OffsiteTests: XCTestCase {
         guard case .text = handedOn else { return XCTFail("It was held back") }
     }
 
+    /// Some editors put a mark before a file's first letter when they save it. The web app's browser reads
+    /// it away; sent along, it has the NAS say of a good settings file that it isn't JSON.
+    func testAMarkBeforeAFilesFirstLetterIsntSentToTheNAS() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let marked = folder.appendingPathComponent("onenas-settings.json")
+        try (Data([0xEF, 0xBB, 0xBF]) + Data(Self.file.utf8)).write(to: marked)
+        let read = await SettingsFileView.text(of: marked)
+        XCTAssertEqual(read, .text(Self.file))
+
+        // Only there: the same three bytes further on are a part of what the file says
+        let within = folder.appendingPathComponent("within.json")
+        try (Data(#"{"note": ""#.utf8) + Data([0xEF, 0xBB, 0xBF]) + Data(#""}"#.utf8)).write(to: within)
+        let kept = await SettingsFileView.text(of: within)
+        XCTAssertEqual(kept, .text("{\"note\": \"\u{FEFF}\"}"))
+    }
+
     private static let plan = #"""
         {"made": "2026-12-20T09:15:00+00:00", "onenas": "0.24.0", "replace": false, "has_secrets": true, "secrets_opened": false,
          "settings": {"in_file": 34, "change": ["inbox_folder", "music_menu", "trash_days"], "skipped": ["old_setting"]},

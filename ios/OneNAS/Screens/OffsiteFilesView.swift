@@ -294,10 +294,15 @@ struct OffsiteFilesView: View {
                     .buttonStyle(.primary)
                     .disabled(asking)
                     .accessibilityIdentifier("offsitePutBack")
+                // Not while the NAS is being asked: the folder would be put back all the same
                 Button("Cancel") { choice = nil }
                     .buttonStyle(.quiet)
+                    .disabled(asking)
             }
         }
+        // It comes when the storage has answered, which may be minutes after the tap, with VoiceOver
+        // still on the button that asked
+        .aloud("Put a folder back")
     }
 
     /// A choice with its name above it, as the web labels its own.
@@ -319,12 +324,18 @@ struct OffsiteFilesView: View {
     private func load() async {
         guard Offsite.Shut.before(asking: session.config?.me) == nil else { return }
         let asked = session.client
-        await session.loadOwners($state, round: $round) { try await $0.filesOffsite() }
+        // What the NAS says to this asking. When it doesn't answer, the page goes on showing what it said
+        // before, and that's no word of a folder asked for since: one that failed last time, and is tried
+        // again, would be said to have failed again
+        var told: FilesOffsite?
+        await session.loadOwners($state, round: $round) {
+            told = try await $0.filesOffsite()
+            return told
+        }
         // Word of a folder put back is the sign-in's that asked for it
         guard let asked, session.client === asked else { return }
-        let status = state.value?.value?.status
-        if let waited = expecting { expecting = waited.after(status) }
-        if let ended = Offsite.PutBacks.shared.heard(status, from: asked).last { said = Said(Self.words(for: ended)) }
+        if let waited = expecting { expecting = waited.after(state.value?.value?.status) }
+        if let ended = Offsite.PutBacks.shared.heard(told?.status, from: asked).last { said = Said(Self.words(for: ended)) }
     }
 
     private func copyNow(after before: FilesOffsite.Status?) {
@@ -367,7 +378,9 @@ struct OffsiteFilesView: View {
     }
 
     private func putBack(_ chosen: Offsite.PutBackChoice, in off: FilesOffsite) {
-        guard let asked = session.client else { return }
+        // Once: the NAS takes every asking, and a second one in the same minute copies the folder into
+        // the same place again
+        guard !asking, let asked = session.client else { return }
         let folder = Self.folder(chosen.folder, among: off.folders ?? [])
         asking = true
         Task {
