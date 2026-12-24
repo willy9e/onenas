@@ -158,6 +158,13 @@ def chip_ready() -> bool:
     return p.is_file() and p.stat().st_size == CHIP_MODEL[1]
 
 
+def _made_up(n: int = 8):
+    """Numbers shaped like n pictures as _prep hands them over: 3 colors, 224 × 224. Not read off the model:
+    it names its sizes ("num_channels") instead of giving them, and 0.23.10 filled every one with 224."""
+    import numpy as np
+    return np.random.default_rng(7).standard_normal((n, 3, 224, 224)).astype("float32")
+
+
 def chip_test() -> dict[str, Any]:
     """Time the processor against the chip on 8 pictures' worth of numbers. Returns what to remember."""
     import numpy as np
@@ -172,9 +179,7 @@ def chip_test() -> dict[str, Any]:
         chip = ort.InferenceSession(whole, _options(), providers=_chip_providers())
         if "OpenVINOExecutionProvider" not in chip.get_providers():
             return {**out, "why": "No Intel graphics chip that OneNAS can use was found."}
-        i = cpu.get_inputs()[0]
-        shape = [8, *[d if isinstance(d, int) else 224 for d in i.shape[1:]]]
-        x = np.random.default_rng(7).standard_normal(shape).astype("float32")
+        i, x = cpu.get_inputs()[0], _made_up()
         names = [o.name for o in cpu.get_outputs()]
         want = ["image_embeds" if "image_embeds" in names else names[0]]
 

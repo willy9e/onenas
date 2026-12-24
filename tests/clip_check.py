@@ -30,6 +30,16 @@ pictures._chip_providers = lambda: ["CPUExecutionProvider"]
 pictures._chip["use"] = True
 pictures._sessions.clear()
 whole = pictures.image_vectors(photos)
+# The chip's own test, all of it, on the real models, with the processor standing in for the chip (0.23.10's
+# made-up pictures had 224 colors: the stand-in models in the other tests took them, the real ones don't)
+import onnxruntime as ort
+_have, _got = ort.get_available_providers, ort.InferenceSession.get_providers
+ort.get_available_providers = lambda: [*_have(), "OpenVINOExecutionProvider"]
+ort.InferenceSession.get_providers = lambda self: [*_got(self), "OpenVINOExecutionProvider"]
+t = pictures.chip_test()
+ort.get_available_providers, ort.InferenceSession.get_providers = _have, _got
+print("the chip's test:", t)
+bad += bool(t.get("error")) or t["same"] is None or t["same"] < pictures.SAME
 pictures._chip["use"] = False
 pictures._sessions.clear()
 alike = [round(sum(a * b for a, b in zip(x, y)), 3) for x, y in zip(small, whole)]
