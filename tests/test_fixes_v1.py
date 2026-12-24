@@ -1,14 +1,18 @@
 """Faults found by reading and using OneNAS, in the codes typed at the door and in a phone's key
 (reset.py, twofa.py, phone.py): tests that failed before each fix."""
+import os
 import re
+import shutil
 import time
 
 import pytest
 
-from conftest import reset_db
+from conftest import client, reset_db
 
 GOOD = "Correct-Horse-42-Battery"
 NEW = "Lantern-Orchard-Velvet-58"
+OTHER = "Another-Strong-Pass-88"
+NAS = "/tmp/nas2"
 WIDE, ARABIC, PERSIAN, HINDI = "\uff10", "\u0660", "\u06f0", "\u0966"        # the 0 of keyboards that write digits of their own
 
 
@@ -158,3 +162,82 @@ def test_a_recovery_code_typed_on_another_keyboard_is_the_code_it_is(env):
     assert cl.get("/api/security").json()["recovery_left"] == 7
     auth.reset_limits()
     assert [enter(typed).status_code for typed in (recovery[0], wide, recovery[1], "\uff13\uff46\uff19\uff41")] == [401] * 4       # each works once
+
+
+# ---------------------------------------------------------------- a phone's key: the folder it sends into
+@pytest.fixture()
+def cl():
+    """The owner, signed in, with a folder V1 on the NAS."""
+    reset_db()
+    for n in os.listdir(NAS) if os.path.isdir(NAS) else []:
+        if n.startswith(("V1", "..V1", "Users")) or not n.strip():
+            shutil.rmtree(os.path.join(NAS, n), ignore_errors=True)
+    os.makedirs(f"{NAS}/V1", exist_ok=True)
+    return client(addons=())
+
+
+def _keys(who):
+    return [(d["name"], d["folder"]) for d in who.get("/api/phone").json()["devices"]]
+
+
+def _signin(name):
+    from onenas import auth
+    auth.reset_limits()
+    t = _tc()
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def test_no_key_is_made_for_another_folder_than_the_one_asked_for(cl):
+    """A folder the NAS can't take got a key for the Inbox, or for the account's own folder, with no word of it."""
+    os.makedirs(f"{NAS}/..V1old")                       # on the disk, and still not to be had: a path can't begin with two dots
+    assert cl.post("/api/accounts", json={"name": "Sam", "password": OTHER, "role": "viewer"}).status_code == 200
+    sam = _signin("Sam")
+    for who in (cl, sam):
+        for bad in ("../etc", "..V1old", "V1/../..", ".", "/", "//", "/ /", "\\"):
+            r = who.post("/api/phone", json={"name": "p", "folder": bad})
+            assert r.status_code == 400, (bad, r.text)
+            assert r.json() == {"detail": "Files can't go into that folder. Pick another one inside OneNAS."}
+        assert _keys(who) == []
+    # nothing asked for is still the usual folder: the iPhone app's own key is made that way
+    for body in ({}, {"folder": None}, {"folder": ""}, {"folder": "  "}):
+        assert cl.post("/api/phone", json={"name": "p", **body}).json()["folder"] == cl.get("/api/phone").json()["folder"] == "Inbox"
+        assert sam.post("/api/phone", json={"name": "p", **body}).json()["folder"] == "Users/Sam"
+    # and an account that may only use its own folder hears that, as before
+    assert sam.post("/api/phone", json={"name": "p", "folder": "V1"}).status_code == 403
+    assert sam.post("/api/phone", json={"name": "p", "folder": "Users/Sam/Phone "}).json()["folder"] == "Users/Sam/Phone"
+
+
+def test_a_folder_whose_name_would_be_tidied_gets_no_key_for_a_twin(cl):
+    """The key for a folder really called "Odd " was made for "Odd", which the first file sent then made beside it."""
+    odd = "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Rename it, or pick another folder."
+    for name in ("Odd ", "Wide\u3000", "a\\b"):
+        os.makedirs(f"{NAS}/V1/{name}")
+        for _ in ("without the other one", "with it beside"):
+            r = cl.post("/api/phone", json={"name": "p", "folder": f"V1/{name}"})
+            assert (r.status_code, r.json()) == (400, {"detail": odd}), name
+            os.makedirs(f"{NAS}/V1/" + name.strip().replace("\\", "/"), exist_ok=True)
+    os.makedirs(f"{NAS}/  ")                            # one called nothing but spaces isn't "no folder"
+    try:
+        assert cl.post("/api/phone", json={"name": "p", "folder": "  "}).json() == {"detail": odd}
+    finally:
+        os.rmdir(f"{NAS}/  ")
+    assert _keys(cl) == []
+    # the tidy one can be had, and so can one inside: only the ends of the whole path are tidied
+    for folder in ("V1/Odd", "V1/Odd /Phone", "V1/a/b"):
+        assert cl.post("/api/phone", json={"name": "p", "folder": folder}).json()["folder"] == folder
+    # a path somebody typed is tidied as it always was: whether the folder is there, or the first file is to make it
+    for typed, folder in ((" /V1/Phone/ ", "V1/Phone"), ("V1//Odd/", "V1/Odd"), ("./V1/Odd/.", "V1/Odd"), ("V1\\Odd", "V1/Odd"),
+                          ("\\V1\\New one\\", "V1/New one"), ("V1/x/../Odd", "V1/Odd"), ("V1 ", "V1")):
+        r = cl.post("/api/phone", json={"name": "p", "folder": typed})
+        assert r.status_code == 200 and r.json()["folder"] == folder, (typed, r.text)
+    assert not os.path.exists(f"{NAS}/V1/Phone") and not os.path.exists(f"{NAS}/V1/New one")
+
+
+def test_looking_for_a_folder_of_the_odd_name_never_leaves_the_nas(cl, tmp_path):
+    """A path with .. in it is tidied before it's looked for: through a link it would lead out of the NAS's folder."""
+    (tmp_path / "outside" / "V1").mkdir(parents=True)
+    os.symlink(tmp_path / "outside" / "V1", f"{NAS}/V1/link")
+    (tmp_path / "outside" / "Phone").mkdir()
+    r = cl.post("/api/phone", json={"name": "p", "folder": "V1/link/../Phone"})          # on the disk: outside/Phone
+    assert r.status_code == 200 and r.json()["folder"] == "V1/Phone", r.text

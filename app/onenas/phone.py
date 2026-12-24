@@ -50,6 +50,15 @@ def _default_folder(u: dict[str, Any]) -> str:
     return accounts.home_of(u) or "Inbox"
 
 
+def _is_another(asked: str, folder: str) -> bool:
+    """Is what was asked for a folder of its own, and not `folder`, which safe_rel made of it? Cutting the spaces off a
+    path's ends and taking a \\ for a / is right for a path somebody typed. But a folder can really be called "Odd " or
+    "a\\b": the key would be for one of nearly the same name, which the first file sent would then make."""
+    if not asked or ".." in asked.split("/"):       # with .. in it, it could lead out of the NAS's folder through a link
+        return False
+    return not organize._same_file(asked, folder) and os.path.isdir(os.path.join(config.DATA_ROOT, asked))
+
+
 def _hash(t: str) -> str:
     return hashlib.sha256(t.encode()).hexdigest()
 
@@ -65,12 +74,19 @@ def devices(request: Request):
 def add(request: Request, body: dict = Body(...)):
     u = accounts.current()
     name = (str(body.get("name") or "").strip() or "iPhone")[:60]
-    folder = organize.safe_rel(str(body.get("folder") or "").strip("/")) or _default_folder(u)
+    asked = str(body.get("folder") or "")
+    # Nothing asked for is the usual folder. One that can't be had is refused: with a key for the usual one in its
+    # place, the phone's files would land where nobody looks for them.
+    folder = organize.safe_rel(asked.strip("/")) if asked.strip() else _default_folder(u)
+    if not folder:
+        raise HTTPException(400, "Files can't go into that folder. Pick another one inside OneNAS.")
     if u["role"] != "owner":
         accounts.check_path(folder)
         home = accounts.home_of(u) or ""
         if (u["role"] != "editor" or u.get("folders")) and not (folder == home or folder.startswith(home + "/")):
             raise HTTPException(403, "Your account can send into your own folder")
+    if _is_another(asked.strip("/"), folder):
+        raise HTTPException(400, "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Rename it, or pick another folder.")
     with db.connect() as c:
         files._guard(c, folder + "/x")
         if c.execute("SELECT count(*) AS n FROM device_keys WHERE who = %s", (_who(),)).fetchone()["n"] >= 20:
