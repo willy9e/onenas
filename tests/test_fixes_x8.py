@@ -383,3 +383,17 @@ def test_an_automation_thats_off_isnt_started_on_the_files_here(cl):
     assert _batch() == 1 and _tags(old) == ["lease"]
     assert cl.post("/api/automations/999/existing").status_code == 404
     assert """data-act="auRun" data-i="${i}" ${a.enabled ? "" : 'disabled title=""" in _src("automations.ts")          # greyed out there, as on the phone
+
+
+def test_an_automation_for_a_folder_outside_the_nas_is_refused(cl):
+    """ "..", typed as the folder to look in, was kept as no folder at all: the automation was for every file on the NAS."""
+    kept = lambda: _rows("SELECT match->>'folder' AS f FROM automations ORDER BY id")
+    looks = lambda folder: _leases(match={"field": "text", "match_type": "contains", "pattern": "lease agreement", "folder": folder})
+    aid = cl.post("/api/automations", json=looks("X8/Papers")).json()["id"]
+    for bad in ("..", "../Photos", "X8/../..", " .. ", "/..", "..\\Photos"):
+        for r in (cl.post("/api/automations", json=looks(bad)), cl.put(f"/api/automations/{aid}", json=looks(bad)), cl.post("/api/automations/test", json=looks(bad))):
+            assert r.status_code == 400 and r.json()["detail"] == "The folder must be inside OneNAS", (bad, r.text)
+        assert kept() == [{"f": "X8/Papers"}], bad
+    # no folder, and the top of the NAS however it's written, is still all of it
+    for top in ("", None, "/", ".", "./", " ", "X8/.."):
+        assert cl.put(f"/api/automations/{aid}", json=looks(top)).status_code == 200 and kept() == [{"f": ""}], top

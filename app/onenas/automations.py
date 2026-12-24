@@ -10,6 +10,7 @@ The intake container does the work (the only background one that may write to yo
 from __future__ import annotations
 
 import logging
+import posixpath
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -29,8 +30,11 @@ EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
 # ---------------------------------------------------------------- what one looks like
 def _clean(body: dict[str, Any], kept: tuple[str, ...] = ()) -> tuple[str, bool, dict[str, Any], dict[str, Any]]:      # kept: the folders it has already
     m, a = body.get("match") or {}, body.get("actions") or {}
+    looks = str(m.get("folder") or "")
     match = {"field": m.get("field") or "any", "match_type": m.get("match_type") or "contains", "pattern": str(m.get("pattern") or "").strip(),
-             "folder": organize.picked(str(m.get("folder") or ""), kept) or "", "category": m.get("category") or ""}
+             "folder": organize.picked(looks, kept) or "", "category": m.get("category") or ""}
+    if not match["folder"] and posixpath.normpath(looks.replace("\\", "/").strip().lstrip("/")) != ".":
+        raise HTTPException(400, "The folder must be inside OneNAS")      # "..", "../x": without a folder it would be for all of the NAS, as "/" and "." are
     if match["pattern"]:
         try:
             rules.validate(match)
