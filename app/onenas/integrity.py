@@ -139,14 +139,31 @@ def _issue(c, iid):
     return g
 
 
+def _holds(it, found: str) -> str | None:
+    """The checksum of what a file holds now, which needn't be what the check `found` in it: it may have been put
+    right since, from your own backup. By the old answer the good file would count as a copy of a damaged one.
+    None when it was saved again since the index last saw it: then it's read again anyway."""
+    full = os.path.join(config.DATA_ROOT, it["path"])
+    try:
+        st = os.stat(full)
+        return extract.file_hash(full, st.st_size) if it["hash"] and _same_stat(it, st) else None
+    except OSError:
+        return found                    # it can't be read right now
+
+
 @router.post("/api/integrity/{iid}/accept")
 def accept(iid: int, request: Request):
-    """It's fine: you changed the file with something that kept its date. Its new contents become the
-    ones to check against."""
+    """It's fine: you changed the file with something that kept its date, or put it right yourself. What it
+    holds now is what it's checked against from here on."""
     with db.connect() as c:
         g = _issue(c, iid)
-        c.execute("UPDATE items SET hash = %s, verified_at = now() WHERE id = %s", (g["found"], g["item_id"]))
+        it = c.execute("SELECT path, size, mtime, hash FROM items WHERE id = %s", (g["item_id"],)).fetchone()
+        now = _holds(it, g["found"])
+        if now and now != it["hash"]:       # nor does a photo look like it did: it's looked at again (similar)
+            c.execute("UPDATE items SET hash = %s, phash = NULL WHERE id = %s", (now, g["item_id"]))
         c.execute("UPDATE integrity_issues SET resolved = 'accepted', resolved_at = now() WHERE id = %s", (iid,))
+        # a file's row last: the lists it was left out of (Duplicates') are kept until one of those changes (memo)
+        c.execute("UPDATE items SET verified_at = now() WHERE id = %s", (g["item_id"],))
     activity.log("system", f"Marked {g['path']} as changed on purpose", request)
     return {"ok": True}
 
@@ -161,7 +178,7 @@ def restore(iid: int, request: Request):
         if not v:
             raise HTTPException(409, "OneNAS doesn't have a good copy of this file. Restore it from your own backup.")
         versions.restore_version(c, g["item_id"], v["id"])
-        c.execute("UPDATE items SET verified_at = now() WHERE id = %s", (g["item_id"],))
         c.execute("UPDATE integrity_issues SET resolved = 'restored', resolved_at = now() WHERE id = %s", (iid,))
+        c.execute("UPDATE items SET verified_at = now() WHERE id = %s", (g["item_id"],))        # last, as in accept
     activity.log("system", f"Restored the good copy of {g['path']}", request)
     return {"ok": True}

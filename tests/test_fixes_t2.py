@@ -762,3 +762,53 @@ def test_an_old_file_reached_in_two_ways_goes_when_both_are_ticked(cl, monkeypat
     # both are: then it's what was asked for
     r = _clear(cl, *ids.values())
     assert r["trashed"] == 1 and _there(pool, disk) == [] and len(_trashed()) == 1 and "no longer exists" in r["errors"][0]
+
+
+# ---------------------------------------------------------------- a damaged file that was put right, and then settled
+@pytest.mark.parametrize("date", ("kept", "new", "new, and not scanned yet"))
+def test_a_file_put_right_and_then_settled_isnt_taken_for_the_damaged_one(cl, date):
+    from onenas import db, extract, scanner
+    backup = "T2/Every night/beach.jpg"
+    _real_file(KEEP, PHOTO)
+    before, right = os.stat(_full(KEEP)), _row(KEEP)["hash"]
+    problem = _rot(KEEP)
+    _real_file(backup, _read(KEEP))                         # last night's backup has the damaged one, and is indexed as what it is
+    # OneNAS kept no good copy, so its owner puts one back from a backup of his own, as Status tells him to
+    with open(_full(KEEP), "wb") as f:
+        f.write(PHOTO)
+    os.utime(_full(KEEP), ns=(before.st_atime_ns, before.st_mtime_ns + (0 if date == "kept" else 60 * 10**9)))
+    with db.connect() as c:
+        if date != "new, and not scanned yet":
+            scanner.scan(c)
+        if _row(KEEP)["status"] == "new":                   # saved anew: the worker reads it again
+            c.execute("UPDATE items SET hash = %s, status = 'done' WHERE path = %s", (extract.file_hash(_full(KEEP), len(PHOTO)), KEEP))
+    # and then says there that it's fine. What it holds now counts, not what the check once found in it
+    assert cl.post(f"/api/integrity/{problem}/accept").json()["ok"] and cl.get("/api/integrity").json()["issues"] == []
+    listed = [f["path"] for g in cl.get("/api/duplicates").json()["groups"] for f in g["files"]]
+    n, said = _aside(cl, "duplicates", backup, KEEP)
+    assert _there(KEEP) and _read(KEEP) == PHOTO, "the only good one went to the Trash as a copy of the damaged one"
+    assert n == 0 and "not a copy" in said and listed == [] and _row(KEEP)["hash"] == right
+
+
+def test_a_photo_thats_settled_doesnt_count_by_what_it_used_to_look_like(cl):
+    from onenas import db, similar
+    best, other = "T2/Trip/burst-1.jpg", "T2/Trip/burst-2.jpg"
+    _real_file(best, _scene(1)), _real_file(other, _scene(1, blur=2))
+    with db.connect() as c:
+        similar.compute_batch(c)
+        assert _listed(cl)["similar"] == [other]
+        problem = _rot(best)                                # half of it is gone: it was the sharpest of the two, and isn't any more
+        assert cl.post(f"/api/integrity/{problem}/accept").json()["ok"]
+        assert _listed(cl) == {}, "the good photo is on the list, for the sake of the damaged one"
+        similar.compute_batch(c)
+        assert _listed(cl) == {} and _row(other)["phash"]
+
+
+def test_a_file_that_cant_be_read_when_its_settled_goes_by_what_was_found(cl, monkeypatch):
+    from onenas import db, integrity
+    _real_file(KEEP, PHOTO)
+    problem = _rot(KEEP)
+    with db.connect() as c:
+        found = c.execute("SELECT found FROM integrity_issues WHERE id = %s", (problem,)).fetchone()["found"]
+    monkeypatch.setattr(integrity.extract, "file_hash", lambda *a: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    assert cl.post(f"/api/integrity/{problem}/accept").json()["ok"] and _row(KEEP)["hash"] == found
