@@ -15,6 +15,7 @@ from . import config, db
 
 log = logging.getLogger("onenas.reader")
 IDLE = int(os.environ.get("READER_IDLE") or 20 * 60)     # longer than one file may take (15 minutes), so it's never stopped under one
+STARTING = 5 * 60                # a busy NAS can need minutes to start it
 _said: dict[str, float] = {}
 
 
@@ -52,6 +53,19 @@ def resting(conn) -> bool:
     return db.get_state(conn, "reader_resting") == "1"
 
 
+def wake(conn) -> bool:
+    """System check wants it now: start it if it's resting. True if it's on its way: started just now, or
+    in the last few minutes (it isn't resting any more then, but doesn't answer yet either)."""
+    if resting(conn):
+        if not _ask("start"):
+            return False
+        now = str(int(time.time()))
+        for key, value in (("reader_resting", "0"), ("reader_used", now), ("reader_woken", now)):
+            db.set_state(conn, key, value)
+        return True
+    return time.time() - _num(conn, "reader_woken") < STARTING
+
+
 def _ask(what: str) -> bool:
     path = os.path.join(config.env("STATE_DIR", "/state"), "reader-request")
     try:
@@ -75,6 +89,7 @@ def mind(conn, updater_online: bool) -> str | None:
             if _ask("start"):
                 db.set_state(conn, "reader_resting", "0")
                 db.set_state(conn, "reader_used", str(int(now)))
+                db.set_state(conn, "reader_woken", str(int(now)))
                 return "start"
         return None
     if not config.READER_RESTS or not updater_online:

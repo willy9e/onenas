@@ -85,6 +85,41 @@ def test_the_document_reader_rests_and_wakes(cl, tmp_path, monkeypatch):
     assert "tika" in open(os.path.join(ROOT, "updater", "updater.sh")).read().split("reader_apply() {")[1].split("}")[0]
 
 
+def test_system_check_waits_for_a_reader_that_is_starting(cl, tmp_path, monkeypatch):
+    import requests
+
+    from onenas import db, extract, selfcheck
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    ask, slept, up = tmp_path / "reader-request", [], [False]
+
+    def away(*a, **k):
+        raise requests.ConnectionError("away")
+    monkeypatch.setattr(selfcheck.requests, "put", away)
+    monkeypatch.setattr(selfcheck.time, "sleep", slept.append)
+    monkeypatch.setattr(extract, "tika_up", lambda: up[0])
+
+    def state(resting, woken, rested):
+        slept.clear(); ask.unlink(missing_ok=True)
+        with db.connect() as c:
+            for k, v in (("reader_resting", resting), ("reader_woken", str(int(time.time()) - woken)), ("reader_rested", str(int(time.time()) - rested))):
+                db.set_state(c, k, v)
+
+    state("1", 9999, -1)                                                       # stopped this very second: started again all the same
+    r = selfcheck.reading()
+    assert ask.read_text() == "start" and r["state"] == "warn" and "still starting" in r["said"] and len(slept) == 24
+    slept.clear(); ask.unlink()                                                # Again, while it starts: not "Doesn't work", and not asked for twice
+    r = selfcheck.reading()
+    assert r["state"] == "warn" and len(slept) == 24 and not ask.exists()
+    up[0] = True
+    assert selfcheck.reading()["state"] == "ok"
+    up[0] = False
+    state("0", 9999, 9999)                                                     # it should be there, and isn't
+    r = selfcheck.reading()
+    assert r["state"] == "fail" and "isn't answering" in r["said"] and len(slept) == 6
+    with db.connect() as c:
+        c.execute("DELETE FROM state WHERE key LIKE 'reader_%'")
+
+
 def test_loops_go_quiet_and_wake(cl, monkeypatch):
     from onenas import db, tasks
     slept = []
