@@ -151,10 +151,10 @@ def check_item(conn, item_id: int) -> None:
         raise HTTPException(404, "not found")
 
 
-def made_to_hide(conn) -> bool:
-    """The owner made this account hide them: for it, a sensitive file isn't there."""
+def made_to_hide(conn, who=None) -> bool:
+    """The owner made this account (or `who`) hide them: for it, a sensitive file isn't there."""
     from . import prefs
-    return prefs.locks_for(conn, accounts.current()).get("photos.sensitive") == "hide"
+    return prefs.locks_for(conn, who or accounts.current()).get("photos.sensitive") == "hide"
 
 
 def check_details(conn, item_id: int) -> None:

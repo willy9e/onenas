@@ -779,6 +779,28 @@ def test_an_editor_gets_no_link_to_a_picture_the_owner_hides_from_them_nor_a_pdf
         assert r.status_code == 200, (r.request.url, r.text)
 
 
+def test_a_link_to_a_folder_leaves_out_what_the_owner_hides_from_the_account_that_made_it(cl):
+    """It can open its own link, and saw them there."""
+    pic, other = _picture("S3b/Shots/night.jpg", sensitive=True), _picture("S3b/Shots/day.jpg")
+    _picture("S3b/Shots/Party/late.jpg", sensitive=True)
+    teen = _made_to_hide(cl, "Teen", "editor")
+    _account(cl, "Mom")
+
+    def link(who, **body):
+        return "/s/" + who.post("/api/shares", json=body).json()["url"].rsplit("/", 1)[1]
+    its_own, one = link(teen, path="S3b/Shots"), link(teen, item_id=other)
+    page = teen.get(its_own)
+    assert page.status_code == 200 and "day.jpg" in page.text and "night.jpg" not in page.text and "Party" not in page.text
+    for at in (f"{its_own}?i={pic}", f"{its_own}/f/{pic}", f"{its_own}/t/{pic}"):
+        assert teen.get(at).status_code == 404, at
+    assert teen.get(f"{its_own}/f/{other}").status_code == teen.get(f"{its_own}/t/{other}").status_code == teen.get(one).status_code == 200
+    assert cl.post(f"/api/items/{other}/sensitive", json={"on": True}).status_code == 200          # marked after the link was made
+    assert teen.get(one).status_code == teen.get(f"{one}/f/{other}").status_code == 404
+    # a link of somebody who may see them shows the folder as it is
+    for theirs in (link(cl, path="S3b/Shots"), link(_signin("Mom"), path="S3b/Shots")):
+        assert "night.jpg" in cl.get(theirs).text and "Party" in cl.get(theirs).text and cl.get(f"{theirs}/f/{pic}").status_code == 200
+
+
 def test_an_editor_cant_move_a_picture_the_owner_hides_from_them_nor_put_it_in_the_trash(cl):
     """Moved, it would be named in History. Out of the Trash again it would be a new file to OneNAS, without its mark."""
     pic, other = _picture("S3b/Shots/night.jpg", sensitive=True), _picture("S3b/Shots/day.jpg")

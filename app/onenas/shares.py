@@ -144,8 +144,15 @@ def _sub(share, p):
     return rel
 
 
+def _hide(conn, share) -> str:
+    """SQL that leaves out sensitive files when the owner made the account whose link this is hide them: it can open
+    its own link, and would see them there."""
+    who = conn.execute("SELECT id, role FROM users WHERE name = %s", (share["created_by"],)).fetchone()
+    return " AND NOT coalesce(sensitive, false)" if who and sensitive.made_to_hide(conn, who) else ""
+
+
 def _item(conn, share, item_id):
-    row = conn.execute("SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE id = %s", (item_id,)).fetchone()
+    row = conn.execute(f"SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE id = %s{_hide(conn, share)}", (item_id,)).fetchone()
     if not row:
         raise HTTPException(404)
     ok = row["path"] == share["path"] if not share["is_dir"] else row["path"].startswith(share["path"] + "/")
@@ -177,12 +184,12 @@ def view(token: str, request: Request, p: str = Query("", max_length=4000), i: i
         if not s:
             return _page("Link ended", GONE, 404)
         c.execute("UPDATE shares SET views = views + 1, last_used = now() WHERE id = %s", (s["id"],))
-        t = quote(token)
+        t, hide = quote(token), _hide(c, s)
         if not s["is_dir"] or i is not None:
             if s["is_dir"]:
                 row = _item(c, s, i)
             else:
-                row = c.execute("SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE path = %s", (s["path"],)).fetchone()
+                row = c.execute(f"SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE path = %s{hide}", (s["path"],)).fetchone()
                 if not row:
                     return _page("Not found", "<h1>That file isn't there any more</h1>", 404)
             back = f'<a class="btn ghost" href="/s/{t}?p={quote(posixpath.dirname(row["path"])[len(s["path"]) + 1:])}">‹ Back</a>' if s["is_dir"] else ""
@@ -195,11 +202,11 @@ def view(token: str, request: Request, p: str = Query("", max_length=4000), i: i
         pre = folder + "/"
         start = len(pre) + 1
         like = pre.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        subs = c.execute("""SELECT * FROM (SELECT split_part(substr(path, %s), '/', 1) AS name, count(*) AS n FROM items
-                            WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0 GROUP BY 1) f ORDER BY lower(name)""",
+        subs = c.execute(f"""SELECT * FROM (SELECT split_part(substr(path, %s), '/', 1) AS name, count(*) AS n FROM items
+                             WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0{hide} GROUP BY 1) f ORDER BY lower(name)""",
                          (start, like, start)).fetchall()
-        files = c.execute("""SELECT id, name, kind, ext, size, path, mtime, title FROM items
-                             WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0 ORDER BY lower(name) LIMIT %s""",
+        files = c.execute(f"""SELECT id, name, kind, ext, size, path, mtime, title FROM items
+                              WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0{hide} ORDER BY lower(name) LIMIT %s""",
                           (like, start, LIST_MAX)).fetchall()
     rel = folder[len(s["path"]):].strip("/")
     crumbs = [f'<a href="/s/{t}">{html.escape(posixpath.basename(s["path"]))}</a>']
