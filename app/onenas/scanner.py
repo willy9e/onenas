@@ -380,13 +380,22 @@ def note_scan(conn, files: int, removed: int, seconds: float) -> None:
     db.set_state(conn, "scan_stats", json.dumps(last[-8:]))
 
 
-def list_folders(root=None, depth=2, limit=300, volumes=()):
-    """Existing folders (relative paths) up to `depth` levels, for the LLM to choose from."""
+def filing_folders(conn) -> list[str]:
+    """The folders the AI chooses from when it files something. A locked one isn't named to it, nor where the main folder
+    turns up again inside a volume, with its locked and private folders. (The private ones: reading._places.)"""
+    from . import locked, storage
+    return list_folders(volumes={d["name"] for d in storage.configured(conn)}, skip={*locked.folders(conn), *main_twice(conn)})
+
+
+def list_folders(root=None, depth=2, limit=300, volumes=(), skip=()):
+    """Existing folders (relative paths) up to `depth` levels, for the LLM to choose from. Those in `skip` are left
+    out with all that's in them."""
     root = root or config.DATA_ROOT
     out = []
     for dirpath, dirnames, _ in os.walk(root):
         rel = os.path.relpath(dirpath, root)
-        dirnames[:] = sorted(d for d in dirnames if not excluded(d) and not d.startswith(".") and not config.library_dir(d) and not system_here(rel, d, volumes))
+        dirnames[:] = sorted(d for d in dirnames if not excluded(d) and not d.startswith(".") and not config.library_dir(d) and not system_here(rel, d, volumes)
+                             and os.path.normpath(os.path.join(rel, d)) not in skip)
         level = 0 if rel == "." else rel.count(os.sep) + 1
         if level >= depth:
             dirnames[:] = []

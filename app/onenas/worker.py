@@ -264,7 +264,7 @@ def main():
                     changes.watch(conn)              # lots changed at once: ransomware, a bad sync
                 except Exception as e:
                     log.warning("change watch: %s", e)
-                _folders[:] = scanner.list_folders()
+                _folders[:] = scanner.filing_folders(conn)
                 _scanned.set()
                 last_scan = time.time()
                 db.set_state(conn, "scan_running", "0")

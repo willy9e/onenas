@@ -18,7 +18,7 @@ import psycopg
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, organize, rules, sensitive
+from . import accounts, activity, config, db, locked, organize, rules, sensitive
 
 log = logging.getLogger("onenas.automations")
 router = APIRouter()
@@ -141,12 +141,15 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
         d = it["doc_date"] or it["added_at"] or datetime.now()
         target = act["folder"].replace("{year}", f"{d:%Y}").replace("{month}", f"{d:%m}")
         conn.execute("DELETE FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],))
-        sid = organize.propose(conn, it, {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}"})
+        sid = organize.propose(conn, it, {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}",
+                                          "named": True, "itself": not act.get("review")})
         if sid and not act.get("review"):
             final = organize.approve(conn, sid)
             said.append(f"moved to {final.rsplit('/', 1)[0]}")
         elif sid:
             said.append("a move waiting in Review")
+        elif act.get("review") and locked.is_locked(conn, target):
+            said.append("no move: that folder is locked, and Review can't put anything there")
     if act.get("notify"):
         from . import notify
         if notify.enabled():

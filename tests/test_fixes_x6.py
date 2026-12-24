@@ -172,3 +172,188 @@ def test_a_save_of_the_document_editor_that_fails_leaves_nothing_behind(ed, monk
     assert _editor_saves(ed, monkeypatch, doc, b"edited").json() == {"error": 1}
     said = [a["detail"] for a in ed.get("/api/activity").json()["rows"] if a["kind"] == "edit"]
     assert said[0] == "Couldn't save X6/Docs/plan.txt from the document editor: No space left on device. The file is as it was"
+
+
+# ---------------------------------------------------------------- where files are suggested to go
+BILL = "Piedmont Power. Your electric bill for March 2026. Energy charge 1,012 kWh. Total amount due $131.60 by April 3, 2026."
+
+
+def _folder(rel):
+    os.makedirs(_full(rel), exist_ok=True)
+
+
+def _account(cl, name, role="editor", **more):
+    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": role, **more}).status_code == 200
+    return next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == name)
+
+
+def _signin(name):
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def _suggest(item_id, to, confidence=0.95, reason="It looks like it belongs there"):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) SELECT id, path, %s, %s, %s FROM items WHERE id = %s RETURNING id",
+                         (to, reason, confidence, item_id)).fetchone()["id"]
+
+
+def _waiting():
+    """What waits in Review: each file, and where it would go."""
+    from onenas import db
+    with db.connect() as c:
+        return {r["from_path"]: r["to_path"] for r in c.execute("SELECT from_path, to_path FROM suggestions WHERE status = 'pending' ORDER BY id")}
+
+
+def test_the_ai_hears_of_no_locked_or_private_folder_and_none_is_suggested(cl, monkeypatch):
+    from onenas import config, db, meaning, reading, scanner
+    cl = client(addons=("ai",))
+    from addon_ai import ollama
+    for rel in ("X6/Bills", "X6Vault/Inner", "Users/Dad/Bills", "Users/Mom/Bills"):
+        _folder(rel)
+    folders = scanner.list_folders(limit=10 ** 6)       # the worker's list, from its last scan (other tests leave folders too)
+    assert {"X6/Bills", "X6Vault", "X6Vault/Inner", "Users", "Users/Dad", "Users/Mom"} <= set(folders)
+    told, says = {}, {}
+
+    def classify(item, places):
+        told[item["path"]] = list(places)
+        return {"summary": "A power bill.", "title": "Power bill", "doc_type": "bill", "correspondent": "Piedmont Power", "amount": None, "doc_date": None, "expires": None,
+                "category": None, "tags": [], "suggested_folder": says[item["path"]], "suggested_name": "", "confidence": 0.95, "reason": "It's a bill"}
+    monkeypatch.setattr(ollama, "classify", classify)
+    monkeypatch.setattr(ollama, "embed", lambda t, kind="document": [0.1] * config.EMBED_DIM)
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+
+    def read(**answers):
+        """Files that came in, and the folder the AI says for each."""
+        for where, (rel, folder) in answers.items():
+            says[rel] = folder
+            _file(rel, status="extracted", text_content=BILL)
+        with db.connect() as c:
+            assert reading.process_batch(c, folders, 9) == len(answers)
+        return {where: _waiting().get(rel) for where, (rel, folder) in answers.items()}
+
+    # nobody but the owner has an account: Users is a folder like the others
+    assert read(there=("X6/Post/power january.pdf", "Users/Dad/Bills")) == {"there": "Users/Dad/Bills/power january.pdf"}
+    assert told["X6/Post/power january.pdf"] == folders
+
+    for name in ("Dad", "Mom"):
+        _account(cl, name)
+    assert cl.post("/api/locked", json={"path": "X6Vault"}).status_code == 200         # after that scan: it's on the list still
+    got = read(locked=("X6/Post/power february.pdf", "X6Vault/Inner"), private=("X6/Post/power march.pdf", "Users/Dad/Bills"), top=("X6/Post/power april.pdf", "Users"),
+               shared=("X6/Post/power may.pdf", "X6/Bills"),
+               out=("Users/Dad/Post/power june.pdf", "X6/Bills"), hers=("Users/Dad/Post/power july.pdf", "Users/Mom/Bills"), own=("Users/Dad/Post/power august.pdf", "Users/Dad/Bills"))
+    assert got == {"locked": None, "private": None, "top": None, "shared": "X6/Bills/power may.pdf",
+                   "out": None, "hers": None, "own": "Users/Dad/Bills/power august.pdf"}
+    rest = [f for f in folders if not f.startswith(("X6Vault", "Users"))]
+    assert "X6/Bills" in rest and told["X6/Post/power may.pdf"] == rest
+    # a private file's own private folder is on its list too, at the end: the model goes on from what it read for the last file
+    assert told["Users/Dad/Post/power june.pdf"] == [*rest, "Users/Dad"]
+
+
+def test_the_list_for_the_ai_is_made_without_places_that_arent_for_filing(cl, monkeypatch, tmp_path):
+    """The locked folders, which can hold more folders than the list has room for, the NAS's own at the top of a volume,
+    and the main folder where it turns up again inside one: its locked and private folders would be named there."""
+    import inspect
+    import json
+
+    from onenas import config, db, scanner, storage, worker
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    for rel in ("X6/Bills", "X6Vault/Inner", "X6Vol/Shared", "X6Vol/@kvm", "X6Vol/Main/Taxes"):
+        _folder(rel)
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"path": "/volume9", "name": "X6Vol"}])
+    with db.connect() as c:
+        db.set_state(c, "locked_folders", json.dumps(["X6Vault"]))
+        db.set_state(c, "main_twice", json.dumps(["X6Vol/Main"]))
+        assert scanner.filing_folders(c) == ["X6", "X6/Bills", "X6Vol", "X6Vol/Shared"]
+    assert "_folders[:] = scanner.filing_folders(conn)" in inspect.getsource(worker.main)
+
+
+def test_a_rule_or_an_automation_may_still_name_a_private_folder(cl):
+    from onenas import automations, db, rules
+    for rel in ("X6/Bills", "X6Vault/Inner", "Users/Dad/Bills"):
+        _folder(rel)
+    _account(cl, "Dad")
+    assert cl.post("/api/locked", json={"path": "X6Vault"}).status_code == 200
+    ids = {n: _file(f"X6/Post/{n}.pdf", text_content=BILL) for n in ("electric bill", "water bill", "gas bill", "phone bill")}
+
+    def rule(pattern, folder):
+        rid = cl.post("/api/rules", json={"name": "r", "field": "name", "match_type": "contains", "pattern": pattern, "target_folder": folder}).json()["id"]
+        return cl.post(f"/api/rules/{rid}/apply").json()["suggested"]
+    assert rule("electric", "Users/Dad/Bills") == 1 and rule("water", "X6Vault/Inner") == 0      # Review can't move a file into that one
+    assert _waiting() == {"X6/Post/electric bill.pdf": "Users/Dad/Bills/electric bill.pdf"}
+    rules.invalidate()
+
+    def automation(pattern, folder, item_id, **more):
+        a = {"name": "a", "match": {"field": "name", "pattern": pattern}, "actions": {"folder": folder, **more}}
+        aid = cl.post("/api/automations", json=a).json()["id"]
+        cl.post(f"/api/automations/{aid}/existing")
+        with db.connect() as c:
+            assert automations.next_batch(c) == 1
+            return c.execute("SELECT path FROM items WHERE id = %s", (item_id,)).fetchone()["path"], next(x["recent"][0]["said"] for x in cl.get("/api/automations").json() if x["id"] == aid)
+    # one that moves files by itself goes on doing so, into a locked folder too; one that asks first can't
+    assert automation("gas", "X6Vault/Inner", ids["gas bill"]) == ("X6Vault/Inner/gas bill.pdf", "moved to X6Vault/Inner")
+    path, said = automation("phone", "X6Vault/Inner", ids["phone bill"], review=True)
+    assert path == "X6/Post/phone bill.pdf" and "X6/Post/phone bill.pdf" not in _waiting() and "locked" in said
+    assert automation("phone", "Users/Dad/Bills", ids["phone bill"], review=True) == ("X6/Post/phone bill.pdf", "a move waiting in Review")
+    assert _waiting()["X6/Post/phone bill.pdf"] == "Users/Dad/Bills/phone bill.pdf"
+
+
+def test_nothing_is_filed_by_itself_into_a_folder_since_locked(cl, monkeypatch):
+    from onenas import config, db, intake, organize
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    monkeypatch.setattr(config, "INBOX_FOLDER", "X6/Inbox")
+    for rel in ("X6/Bills", "X6Vault/Inner", "Users/Dad/Bills"):
+        _folder(rel)
+    _account(cl, "Dad")
+    ids = [_file(f"X6/Inbox/{n}") for n in ("a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf")]
+    here = lambda: sorted(os.listdir(_full("X6/Inbox")))
+
+    # suggestions into a folder go when it's locked, but not one that's being carried out at that very moment
+    _suggest(ids[0], "X6Vault/Inner/a.pdf"); busy = _suggest(ids[1], "X6Vault/b.pdf"); _suggest(ids[2], "X6/Bills/c.pdf")
+    with db.connect() as c, organize._deciding(c, busy):
+        assert cl.post("/api/locked", json={"path": "X6Vault"}).status_code == 200
+    assert _waiting() == {"X6/Inbox/b.pdf": "X6Vault/b.pdf", "X6/Inbox/c.pdf": "X6/Bills/c.pdf"}
+
+    # those from before the update wait for a person, also the AI's into somebody's private folder; a rule's go
+    _suggest(ids[3], "Users/Dad/Bills/d.pdf"); _suggest(ids[4], "Users/Dad/Bills/e.pdf", 1.0, "Rule: Dad's bills")
+    with db.connect() as c:
+        assert intake.auto_file(c) == 2
+    assert here() == ["a.pdf", "b.pdf", "d.pdf"] and os.listdir(_full("X6Vault")) == ["Inner"] and os.listdir(_full("Users/Dad/Bills")) == ["e.pdf"]
+    assert _waiting() == {"X6/Inbox/b.pdf": "X6Vault/b.pdf", "X6/Inbox/d.pdf": "Users/Dad/Bills/d.pdf"}
+
+
+def test_without_an_ai_private_folders_are_left_out_too(cl, monkeypatch):
+    """Files are filed the way the ones most like them are, and music by its tags: neither into a private folder nor
+    out of one. Dad's voice memos would have been for everybody to hear after one "Approve all"."""
+    from onenas import config, db, meaning, music, reading
+    monkeypatch.setattr(config, "OLLAMA_URL", "")
+    monkeypatch.setattr(config, "INBOX_FOLDER", "X6/Inbox")
+    monkeypatch.setattr(meaning, "ready", lambda: True)
+    monkeypatch.setattr(meaning, "vector", lambda text, kind="document": [0.1] * config.EMBED_DIM)
+    _account(cl, "Dad")
+    vec = str([0.1] * config.EMBED_DIM)
+    for n in range(4):
+        _file(f"Users/Dad/Bills/power {n} of his.pdf", doc_type="bill", correspondent="Piedmont Power", embedding=vec)
+
+    def comes_in(name):
+        rel = f"X6/Inbox/{name}.pdf"
+        _file(rel, status="extracted", text_content=BILL)
+        with db.connect() as c:
+            assert reading.process_batch(c, []) == 1
+        return _waiting().get(rel)
+    assert comes_in("power for march") is None
+    for n in range(3):
+        _file(f"X6/Bills/power {n} of ours.pdf", doc_type="bill", correspondent="Piedmont Power", embedding=vec)
+    assert comes_in("power for april") == "X6/Bills/power for april.pdf"
+
+    memo, song = _file("Users/Dad/Memos/doctor.m4a"), _file("X6/Downloads/song.mp3")
+    tags = {"Artist": "The Band", "Album": "First", "Title": "Song", "Track": "1"}
+    with db.connect() as c:
+        row = lambda i: c.execute("SELECT id, path, name, mtime FROM items WHERE id = %s", (i,)).fetchone()
+        assert music.suggest(c, row(memo), {}) is None and music.suggest(c, row(memo), tags) is None
+        assert music.suggest(c, row(song), tags) and _waiting()["X6/Downloads/song.mp3"] == "Music/The Band/First/01 Song.mp3"

@@ -168,6 +168,13 @@ def _others_home(path: str, u) -> bool:
     return first != home_name(u["name"])
 
 
+def home_in(path: str) -> str | None:
+    """The private folder a path lies in, whosever it is and whoever asks: "Users/Dad". None when it's in nobody's."""
+    homes = config.HOMES_FOLDER + "/"
+    name, inside, _ = path[len(homes):].partition("/") if path.startswith(homes) else ("", "", "")
+    return homes + name if inside else None
+
+
 def my_folders(u=None) -> list[str]:
     """A folder-limited account's folders, and its home."""
     u = u or CURRENT.get()

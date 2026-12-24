@@ -50,6 +50,12 @@ def forget(conn, f):
                     pass
     conn.execute("DELETE FROM items WHERE path LIKE %s", (_like(f),))
     conn.execute("UPDATE shares SET revoked_at = now() WHERE revoked_at IS NULL AND (path = %s OR path LIKE %s)", (f, _like(f)))
+    # Nor does anything wait in Review to go in there. One that's being approved at this very moment is left to that
+    # (organize._deciding): its lock is tried for a few hundred at a time, as the database has room for only so many.
+    to = [r["id"] for r in conn.execute("SELECT id FROM suggestions WHERE status = 'pending' AND to_path LIKE %s", (_like(f),))]
+    for i in range(0, len(to), 500):
+        conn.execute(f"""WITH free AS MATERIALIZED (SELECT id FROM suggestions WHERE id = ANY(%s) AND pg_try_advisory_xact_lock({organize.DECIDING}, (id %% 2147483648)::int))
+                         DELETE FROM suggestions s USING free WHERE s.id = free.id AND s.status = 'pending'""", (to[i:i + 500],))
     return len(rows)
 
 

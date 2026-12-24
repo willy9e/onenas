@@ -13,9 +13,10 @@ import posixpath
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
-from . import addons, automations, config, db, facts, meaning, organize, rules, tasks, tidy
+from . import accounts, addons, automations, config, db, facts, locked, meaning, organize, rules, tasks, tidy
 
 log = logging.getLogger("onenas.reading")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
@@ -129,8 +130,9 @@ def near(conn, item: dict[str, Any], vec: list[float], who: str | None, typ: str
     votes: dict[str, float] = {}
     n: dict[str, int] = {}
     total = 0.0
+    mine, private = accounts.home_in(item["path"]), accounts.has_accounts(conn)
     for r in rows:
-        if _unfiled(r["path"]) or r["s"] < 0.72:
+        if _unfiled(r["path"]) or r["s"] < 0.72 or (private and accounts.home_in(r["path"]) != mine):     # it couldn't go there (organize.allowed)
             continue
         w = (r["s"] - 0.6) * (2.0 if who and r["correspondent"] and r["correspondent"].lower() == who.lower() else 1.0) * (1.5 if r["doc_type"] == typ else 0.7)
         d = posixpath.dirname(r["path"])
@@ -276,6 +278,20 @@ def _nothing(item: dict[str, Any], locked: bool) -> bool:
     return (locked or item.get("kind") == "image") and len(re.findall(r"\w{2,}", item.get("text_content") or "")) < 3
 
 
+def _places(conn, folders) -> Callable[[dict[str, Any]], list[str]]:
+    """The folders the AI is told of when it reads a file. The list is from the last scan: a folder that was locked since
+    isn't named any more. With accounts, their private folders aren't either: they're no places to file something in.
+    Only for a file that lies in one is that one on the list. It comes last, as the model goes on from what's the same
+    as for the file before."""
+    shut, homes = locked.folders(conn), config.HOMES_FOLDER if accounts.has_accounts(conn) else ""
+    shared = [f for f in folders if not locked.is_locked(conn, f, shut) and not (homes and (f + "/").startswith(homes + "/"))]
+
+    def told(item):
+        home = accounts.home_in(item["path"]) if homes else None
+        return [*shared, home] if home else shared
+    return told
+
+
 def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
     """What the AI says of one file: only the asking, nothing written, so several can be asked at once."""
     out: dict[str, Any] = {}
@@ -291,16 +307,17 @@ def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
 
 def _batch(conn, rows, folders, a) -> int:
     many = min(config.AI_PARALLEL, len(rows)) if a else 1
+    told = _places(conn, folders) if a else lambda item: []
     if many > 1:
         # Asked together (AI_PARALLEL at a time), written one by one: the database connection is this thread's
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(many, thread_name_prefix="ask") as pool:
-            answers = [pool.submit(_ask, dict(item), folders, a) for item in rows]
+            answers = [pool.submit(_ask, dict(item), told(item), a) for item in rows]
         down = None
         for item, ans in zip(rows, answers):
             tasks.note(item["path"])
             try:
-                _read(conn, item, folders, a, ans.result())
+                _read(conn, item, told(item), a, ans.result())
             except AIDown as e:
                 down = e
             except Exception as e:
@@ -311,7 +328,7 @@ def _batch(conn, rows, folders, a) -> int:
     for item in rows:
         tasks.note(item["path"])
         try:
-            _read(conn, item, folders, a)
+            _read(conn, item, told(item), a)
         except AIDown:
             raise
         except Exception as e:
