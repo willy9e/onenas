@@ -30,8 +30,9 @@ const postJSON = (url: string, body?: unknown) =>
     st = (await r.json()) as AuthState; creating = !!st.needs_password;
     if (st.signed_in) location.href = "/" + back;
     // The NAS itself says nobody is signed in here (signed out from somewhere else, or the sign-in ran out):
-    // this browser forgets what it kept. Not when the NAS can't be reached, or answers anything else.
-    else if (r.ok && st.signed_in === false) await signedOut();
+    // this browser forgets what it kept. Not when the NAS can't be reached, or answers anything else, nor when it says
+    // there's no password yet: it also says that for a moment after a start, before it could read its settings.
+    else if (r.ok && !creating && st.signed_in === false) await signedOut();
   } catch { /* shown as a sign-in */ }
   if (!creating && st.accounts) el("namebox").hidden = false;
   let resetting = false, sent = false;

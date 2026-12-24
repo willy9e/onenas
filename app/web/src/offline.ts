@@ -33,11 +33,14 @@ async function saveList(k: Kept[]) {
 export async function keep(items: { id: number; name: string; kind?: string | null; size?: number | null }[]) {
   if (!offlineReady()) { toast("Keeping files offline needs OneNAS opened over HTTPS (the Remote access add-on sets that up)"); return; }
   const c = await caches.open(FILES), have = await list(), done: Kept[] = [];
+  // Kept here and nowhere else: the browser's ordinary cache would keep a second copy, for weeks, that signing out
+  // can't take away. (And what it has from before may be older than the file is now.)
+  const get = (url: string) => fetch(url, { credentials: "same-origin", cache: "no-store" });
   for (const it of items) {
-    const r = await fetch(`/api/file/${it.id}`, { credentials: "same-origin" });
+    const r = await get(`/api/file/${it.id}`);
     if (!r.ok) continue;
     await c.put(`/api/file/${it.id}`, r);
-    const t = await fetch(`/api/thumb/${it.id}`, { credentials: "same-origin" }).catch(() => null);
+    const t = await get(`/api/thumb/${it.id}`).catch(() => null);
     if (t?.ok) await c.put(`/api/thumb/${it.id}`, t);
     done.push({ id: it.id, name: it.name, kind: it.kind ?? null, size: it.size ?? null, at: new Date().toISOString() });
   }

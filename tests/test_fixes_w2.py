@@ -72,23 +72,61 @@ def test_a_browser_signed_out_from_elsewhere_forgets_what_it_kept(cl):
     assert cl.get("/api/auth/state").json()["signed_in"] is True
 
     # Any request that is turned away: forget, then the sign-in page. Only on the NAS's own answer (it says
-    # needs_password), not on a 401 from something in front of the NAS that wants a sign-in of its own.
+    # needs_password: false), not on a 401 from something in front of the NAS that wants a sign-in of its own.
     out = _src("signed-out.ts")
     assert not re.search(r"^import\b", out, re.M)            # the sign-in page is a small bundle of its own
     assert '"onenas-offline"' in out and '"onenas-pages-v1"' in out and 'postMessage("signed-out")' in out
     turned = _part(out, "export async function toSignIn(", "\n}")
-    assert 'typeof d?.needs_password === "boolean"' in turned and "await signedOut()" in turned
+    assert "if (d?.needs_password === false) await signedOut();" in turned
     assert "if (r.status === 401) { await toSignIn(r);" in _src("dom.ts")
     assert "if (r.status === 401) { await toSignIn(r);" in _src("ask.ts")
     # The sign-in page: only when the NAS answered and said so, never when it couldn't be reached
     login = _src("login.ts")
-    assert "else if (r.ok && st.signed_in === false) await signedOut();" in login
+    assert "else if (r.ok && !creating && st.signed_in === false) await signedOut();" in login
     assert "signedOut" not in login[login.index("} catch { /* shown as a sign-in"):]
     # Sign out itself still does
-    assert 'await api("/api/logout", { method: "POST" }); await signedOut();' in _src("security.ts")
+    press = _part(_src("security.ts"), "  signOut: () => guard(async () => {", "\n  }),")
+    assert press.index('await api("/api/logout", { method: "POST" });') < press.index("await signedOut();")
+    # and nothing "Keep offline" fetches lands in the browser's ordinary cache too, where a kept file went on opening
+    keep = _part(_src("offline.ts"), "export async function keep(", "\n}")
+    assert keep.count("fetch(") == 1 and 'fetch(url, { credentials: "same-origin", cache: "no-store" })' in keep
     # The page is fetched without following the NAS's "go to the sign-in page": a followed one can't be handed
     # to a page load (the browser showed an error), and the sign-in page was kept as if it were the app
     assert 'networkFirst(new Request("/", { redirect: "manual" }), SHELL)' in cl.get("/sw.js").text
+
+
+def test_a_nas_that_has_just_started_makes_no_browser_forget(cl, monkeypatch):
+    """Until it has read its settings, a NAS that has just started answers as if it had no password yet and nobody
+    were signed in. A browser that is signed in must not empty the files it keeps offline over that."""
+    import psycopg
+    from onenas import config, db
+    connect = db.connect
+
+    def just_started(fails):
+        """The settings aren't read yet, and the database can't be reached the next `fails` times it's asked."""
+        config.AUTH["hash"] = None
+        config.invalidate()
+        left = [1] * fails
+
+        def reach(*a, **k):
+            if left:
+                left.pop()
+                raise psycopg.OperationalError("the database system is starting up")
+            return connect(*a, **k)
+        return reach
+    with monkeypatch.context() as m:                # the app, open in that browser, asks for anything
+        m.setattr(db, "connect", just_started(99))
+        r = cl.get("/api/config")
+    assert r.status_code == 401 and r.json()["needs_password"] is True, r.text
+    with monkeypatch.context() as m:                # the sign-in page asks, and the database comes up in between
+        m.setattr(db, "connect", just_started(1))
+        r = cl.get("/api/auth/state")
+    assert r.status_code == 200 and (r.json()["needs_password"], r.json()["signed_in"]) == (True, False)
+    assert cl.get("/api/config").status_code == 200         # signed in all along
+    # so both go by an answer that says there is a password (the lines themselves: see the test above)
+    login = _src("login.ts")
+    assert login.index("creating = !!st.needs_password;") < login.index("!creating && st.signed_in === false")
+    assert 'typeof d?.needs_password === "boolean"' not in _src("signed-out.ts")
 
 
 def test_signing_out_clears_the_conversation_the_searches_and_the_signature():
