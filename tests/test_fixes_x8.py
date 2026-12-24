@@ -415,6 +415,26 @@ def test_an_automation_for_a_folder_outside_the_nas_is_refused(cl):
         assert cl.put(f"/api/automations/{aid}", json=looks(top)).status_code == 200 and kept() == [{"f": ""}], top
 
 
+def test_run_on_files_already_here_takes_the_oldest_too(cl):
+    """Files from before OneNAS wrote down when each one came in have no such day. The page counted them in ("Do this for
+    the 2 matching files already here?"), and the run passed them by."""
+    old = _file("X8/old.txt", text_content="a lease agreement", added_at=None, mtime="2019-03-04T12:00:00Z")
+    new = _file("X8/new.txt", text_content="a lease agreement", doc_date="2024-05-06")
+    does = _leases(actions={"add_tags": ["lease"], "folder": "X8/Filed/{year}"})
+    assert cl.post("/api/automations/test", json=does).json()["matched"] == 2
+    aid = cl.post("/api/automations", json=does).json()["id"]
+    assert _batch() == 0                                # by itself it's for what arrives from now on
+    assert cl.post(f"/api/automations/{aid}/existing").json() == {"ok": True}
+    assert _batch() == 2 and _tags(old) == _tags(new) == ["lease"]
+    paths = [r["path"] for r in _rows("SELECT path FROM items ORDER BY id")]
+    assert paths == ["X8/Filed/2019/old.txt", "X8/Filed/2024/new.txt"]           # not under this year, as if it came today
+    # a change to it is again for new files only: these two stay as they are, whatever it says by then
+    other = _file("X8/other.txt", text_content="a water bill", added_at=None)
+    does["match"]["pattern"], does["actions"] = "water bill", {"add_tags": ["water"]}
+    assert cl.put(f"/api/automations/{aid}", json=does).status_code == 200
+    assert _batch() == 0 and _tags(other) == []
+
+
 # ---------------------------------------------------------------- answers that are kept (memo.py)
 def test_a_count_made_while_a_change_lands_isnt_kept(cl, monkeypatch):
     """The counter moves with a change to the files, and the change is there for others a moment later, when it's all
