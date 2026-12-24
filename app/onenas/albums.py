@@ -60,6 +60,16 @@ def _smart(a: dict[str, Any], limit: int, offset: int) -> tuple[list[dict], int]
 
 
 COLS = "i.id, i.path, i.name, i.ext, i.kind, i.size, i.mtime, i.summary, i.category, i.tags, i.sensitive"
+# The cover someone chose, for as long as it can be one: a file taken out of the album since, or one the
+# index no longer has, isn't shown as it. A smart album has no files of its own: any file still known will do.
+COVER = """CASE WHEN a.smart IS NULL THEN (SELECT x.item_id FROM album_items x WHERE x.album_id = a.id AND x.item_id = a.cover)
+                ELSE (SELECT i.id FROM items i WHERE i.id = a.cover) END"""
+
+
+def _cover_for(hide: str) -> str:
+    """COVER as the person looking may see it: for an account that hides sensitive pictures (hide, from
+    sensitive.sql("i.")) such a picture isn't the cover either. Its thumbnail would be refused."""
+    return f"(SELECT i.id FROM items i WHERE i.id = ({COVER}){hide})" if hide else COVER
 
 
 @router.get("/api/albums")
@@ -68,11 +78,10 @@ def list_albums():
     # For an account that hides sensitive pictures they don't count, and none is the cover, chosen or newest
     # (get_album leaves them out too, and their thumbnails are refused)
     hide = sensitive.sql("i.")
-    cover = "(SELECT a.cover WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = a.cover AND i.sensitive))" if hide else "a.cover"
     shown = f"album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = a.id{hide}" if hide else "album_items x WHERE x.album_id = a.id"
     with db.connect() as c:
         rows = c.execute(f"""
-            SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, {cover} AS cover, a.created_at, a.others_add,
+            SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, {_cover_for(hide)} AS cover, a.created_at, a.others_add,
                    (SELECT count(*) FROM {shown}) AS files,
                    (SELECT array_agg(u.name ORDER BY u.name) FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = a.id) AS shared_with,
                    (SELECT x.item_id FROM {shown} ORDER BY x.added_at DESC LIMIT 1) AS newest
@@ -145,9 +154,34 @@ def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Q
         else:
             items, total = _smart(a, limit, offset)
         names = _owner_names(c)
+        cover = c.execute(f"SELECT {_cover_for(sensitive.sql('i.'))} AS cover FROM albums a WHERE a.id = %s", (aid,)).fetchone()["cover"]
     return {"album": {"id": a["id"], "name": a["name"], "smart": a["smart"], "mine": a["owner"] == me(), "others_add": a["others_add"],
-                      "shared_by": None if a["owner"] == me() else names.get(a["owner"], "Someone"), "cover": a["cover"]},
+                      "shared_by": None if a["owner"] == me() else names.get(a["owner"], "Someone"), "cover": cover},
             "items": items, "total": total, "shared_with": shared}
+
+
+def _cover(c, a: dict[str, Any], cover: Any) -> int | None:
+    """What a request wants on the album's front, checked: nothing (the album shows the file added last
+    again), or the number of one of its files that a picture can be made of. A smart album holds what its
+    search finds, for whoever is looking: there it's a file this account can see."""
+    if cover is None:
+        return None
+    no = HTTPException(400, "An album's cover has to be one of the files in it")
+    if isinstance(cover, bool) or not isinstance(cover, int):
+        raise no
+    hide = sensitive.sql("i.")
+    if a["smart"] is None:
+        it = c.execute(f"SELECT i.path, i.ext, i.kind FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s AND x.item_id = %s{hide}",
+                       (a["id"], cover)).fetchone()
+    else:
+        it = c.execute(f"SELECT i.path, i.ext, i.kind FROM items i WHERE i.id = %s{hide}", (cover,)).fetchone()
+        if it and not accounts.in_scope(it["path"]):
+            it = None
+    if not it:
+        raise no
+    if it["kind"] not in ("image", "video") and not thumbs.can_thumb(it):
+        raise HTTPException(400, "No picture can be made of that file, so it can't be the album's cover")
+    return int(cover)
 
 
 @router.put("/api/albums/{aid}")
@@ -155,6 +189,9 @@ def edit_album(aid: int, body: dict = Body(...)):
     with db.connect() as c:
         a = _album(c, aid, write=True)
         mine = a["owner"] == me() or accounts.is_owner()
+        # The cover is checked before anything is changed: each statement is saved as it runs, so a
+        # request refused after its new name was saved would leave the album half changed
+        cover = _cover(c, a, body["cover"]) if "cover" in body else None
         if "name" in body and mine:
             name = (body.get("name") or "").strip()[:80]
             if name:
@@ -164,12 +201,15 @@ def edit_album(aid: int, body: dict = Body(...)):
             if smart:
                 c.execute("UPDATE albums SET smart = %s WHERE id = %s", (Jsonb(smart), aid))
         if "cover" in body:
-            c.execute("UPDATE albums SET cover = %s WHERE id = %s", (body.get("cover"), aid))
+            c.execute("UPDATE albums SET cover = %s WHERE id = %s", (cover, aid))
         if "others_add" in body and mine:
             c.execute("UPDATE albums SET others_add = %s WHERE id = %s", (bool(body["others_add"]), aid))
         added = _add(c, aid, [int(i) for i in body.get("add") or []][:5000]) if body.get("add") else 0
         if body.get("remove"):
-            c.execute("DELETE FROM album_items WHERE album_id = %s AND item_id = ANY(%s)", (aid, [int(i) for i in body["remove"]]))
+            gone = [int(i) for i in body["remove"]]
+            c.execute("DELETE FROM album_items WHERE album_id = %s AND item_id = ANY(%s)", (aid, gone))
+            # A file taken out isn't on the album's front any more, nor again when it's put back in
+            c.execute("UPDATE albums SET cover = NULL WHERE id = %s AND smart IS NULL AND cover = ANY(%s)", (aid, gone))
     return {"ok": True, "added": added}
 
 

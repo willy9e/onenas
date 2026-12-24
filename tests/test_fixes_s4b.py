@@ -211,3 +211,74 @@ def test_an_account_made_to_hide_sensitive_pictures_cannot_unmark_them(cl, nas):
     assert cl.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
     assert cl.post(f"/api/items/{night}/sensitive", json={"on": False}).json() == {"ok": True, "sensitive": False}
     assert cl.post(f"/api/immich/asset/{PIC}/sensitive", json={"on": False}).json() == {"ok": True, "sensitive": False}
+
+
+# ---------------------------------------------------------------- albums
+def _album_card(who, aid):
+    return next(a for a in who.get("/api/albums").json() if a["id"] == aid)
+
+
+def _album_row(aid):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute("SELECT name, smart, cover FROM albums WHERE id = %s", (aid,)).fetchone()
+
+
+def test_an_albums_cover_is_a_file_that_is_in_it(cl, nas):
+    from onenas import db
+    kid_id = _account(cl, "Kid", folders="S4b/Kid")
+    os.makedirs(os.path.join(nas, "S4b/Kid"), exist_ok=True)
+    beach = _file("S4b/Trips/beach.jpg", _jpeg("blue"))
+    hike = _file("S4b/Trips/hike.jpg", _jpeg("green"))
+    other = _file("S4b/Private/secret.jpg", _jpeg())            # a picture that isn't in the album
+    aid = cl.post("/api/albums", json={"name": "Summer", "items": [beach, hike]}).json()["id"]
+    put = lambda who, body, album=aid: who.put(f"/api/albums/{album}", json=body)   # noqa: E731
+    usual = _album_card(cl, aid)["cover"]                       # until one is chosen: the file added last
+    assert usual in (beach, hike)
+    # only null or the number of a file in the album, and nothing else in the request is done when it's refused
+    for bad in (other, 987654321, 10 ** 30, "x", str(hike), True, 1.5, [hike], {"id": hike}):
+        r = put(cl, {"name": "Renamed", "cover": bad, "others_add": True})
+        assert r.status_code == 400 and "cover" in r.json()["detail"], (bad, r.text)
+    assert _album_row(aid)["cover"] is None and _album_card(cl, aid)["name"] == "Summer" and not _album_card(cl, aid)["others_add"]
+    assert put(cl, {"cover": hike}).json() == {"ok": True, "added": 0}
+    assert _album_card(cl, aid)["cover"] == hike and cl.get(f"/api/albums/{aid}").json()["album"]["cover"] == hike
+    # a file no picture can be made of can be in an album, and not on its front
+    packed = _file("S4b/Trips/all.zip", b"PK")
+    assert put(cl, {"add": [packed]}).json()["added"] == 1
+    r = put(cl, {"cover": packed})
+    assert r.status_code == 400 and "picture" in r.json()["detail"] and _album_row(aid)["cover"] == hike
+    assert put(cl, {"remove": [packed]}).status_code == 200 and _album_row(aid)["cover"] == hike
+    # taking the cover's file out takes it off the front: the album shows its usual cover again
+    assert put(cl, {"remove": [hike]}).json()["ok"]
+    assert _album_row(aid)["cover"] is None and cl.get(f"/api/albums/{aid}").json()["album"]["cover"] is None
+    assert _album_card(cl, aid)["cover"] == beach
+    assert put(cl, {"add": [hike]}).json()["added"] == 1 and _album_row(aid)["cover"] is None      # and it stays off when the file comes back
+    # a number saved before this was checked, or of a file that has gone since, isn't shown as the cover
+    with db.connect() as c:
+        c.execute("UPDATE albums SET cover = %s WHERE id = %s", (other, aid))
+    assert _album_card(cl, aid)["cover"] in (beach, hike) and cl.get(f"/api/albums/{aid}").json()["album"]["cover"] is None
+    assert put(cl, {"cover": beach}).status_code == 200 and _album_card(cl, aid)["cover"] == beach
+    assert put(cl, {"cover": None}).status_code == 200 and _album_row(aid)["cover"] is None
+    # someone it's shared with who may add to it can choose the cover too, as the iPhone app offers
+    assert cl.put(f"/api/albums/{aid}/share", json={"users": [kid_id]}).json()["users"] == [kid_id]
+    kid = _signin("Kid")
+    assert put(kid, {"cover": beach}).status_code == 403        # not until they may add
+    assert put(cl, {"others_add": True}).status_code == 200
+    assert put(kid, {"cover": beach}).json() == {"ok": True, "added": 0} and _album_card(kid, aid)["cover"] == beach
+    assert put(kid, {"cover": other}).status_code == 400
+    assert put(kid, {"remove": [beach], "cover": None}).json()["ok"]        # the app's "take out", when the cover is among them
+    assert _album_row(aid)["cover"] is None and _album_card(cl, aid)["cover"] == hike
+    # a smart album holds what its search finds: its cover is a file the account can see
+    smart = cl.post("/api/albums", json={"name": "Trips", "smart": {"folder": "S4b/Trips"}}).json()["id"]
+    assert _album_card(cl, smart)["cover"] is None
+    assert put(cl, {"cover": 987654321}, smart).status_code == 400
+    assert put(cl, {"cover": beach}, smart).status_code == 200 and _album_card(cl, smart)["cover"] == beach
+    assert put(cl, {"remove": [beach]}, smart).status_code == 200 and _album_row(smart)["cover"] == beach     # nothing is taken out of a search
+    assert cl.put(f"/api/albums/{smart}/share", json={"users": [kid_id]}).status_code == 200 and put(cl, {"others_add": True}, smart).status_code == 200
+    mine = _file("S4b/Kid/drawing.jpg", _jpeg("green"))
+    assert put(kid, {"cover": hike}, smart).status_code == 400              # outside the folders the account has
+    assert _album_row(smart)["cover"] == beach
+    assert put(kid, {"cover": mine}, smart).status_code == 200 and _album_row(smart)["cover"] == mine
+    with db.connect() as c:
+        c.execute("DELETE FROM items WHERE id = %s", (mine,))                # the index has forgotten the file
+    assert _album_card(cl, smart)["cover"] is None and cl.get(f"/api/albums/{smart}").json()["album"]["cover"] is None
