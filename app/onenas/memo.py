@@ -28,6 +28,17 @@ def items_version(c) -> int:
         return -1
 
 
+def _writing(c) -> bool:
+    """Whether someone is changing the files right now. The counter moves as they do it, and what they changed is there
+    for others a moment later, when it's all in: until then they hold this lock on the table."""
+    try:
+        return bool(c.execute("""SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'items'::regclass AND mode = 'RowExclusiveLock'
+                                                AND pid <> pg_backend_pid()
+                                                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())) AS w""").fetchone()["w"])
+    except Exception:
+        return True
+
+
 def touched() -> None:
     """Someone has just changed something through the web (api.py says so for each such request).
     The web is one process, so remembering when is enough."""
@@ -47,6 +58,8 @@ def get(c, key: Any, make: Callable[[], Any], stale: float = 0, own: bool = Fals
         hit = _store.get(key)
     if hit and v >= 0 and (hit[0] == v or (now - hit[1] < stale and not (own and hit[1] <= _touched))):
         return hit[2]
+    if v >= 0 and _writing(c):
+        v = -1                  # counted without their change, under the number from after it: not right for longer than `stale`
     val = make()
     with _lock:
         if len(_store) > 500:

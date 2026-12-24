@@ -413,3 +413,34 @@ def test_an_automation_for_a_folder_outside_the_nas_is_refused(cl):
     # no folder, and the top of the NAS however it's written, is still all of it
     for top in ("", None, "/", ".", "./", " ", "X8/.."):
         assert cl.put(f"/api/automations/{aid}", json=looks(top)).status_code == 200 and kept() == [{"f": ""}], top
+
+
+# ---------------------------------------------------------------- answers that are kept (memo.py)
+def test_a_count_made_while_a_change_lands_isnt_kept(cl, monkeypatch):
+    """The counter moves with a change to the files, and the change is there for others a moment later, when it's all
+    in. A count made in between was kept under the new number: Duplicates, the clean-up plan and the folders' sizes went
+    on showing it until something else changed."""
+    from onenas import db, memo
+    monkeypatch.setenv("ONENAS_MEMO", "1")
+    memo.forget()
+    made = []
+    new = lambda n: f"INSERT INTO items (path, name, ext, status) VALUES ('X8/{n}.txt', '{n}.txt', '.txt', 'done')"
+    with db.connect() as c, db.connect() as other:
+        count = lambda: made.append(1) or c.execute("SELECT count(*) AS n FROM items").fetchone()["n"]
+        kept = lambda **how: (memo.get(c, "x8", count, **how), len(made))
+        with other.transaction():
+            other.execute(new("one"))
+            assert kept() == (0, 1)                     # not there yet for anybody else
+        assert kept() == (1, 2)
+        assert kept() == (1, 2)                         # and with nobody changing anything it's counted once
+        with other.transaction():
+            other.execute("SELECT count(*) FROM items")          # somebody who only reads
+            memo.forget()
+            assert kept() == (1, 3) and kept() == (1, 3)
+        # a page that may be a little old still is, instead of counting again at every visit
+        with other.transaction():
+            other.execute(new("two"))
+            assert kept(stale=60) == (1, 3)
+            memo.forget()
+            assert kept(stale=60) == (1, 4) and kept(stale=60) == (1, 4)
+        assert kept(stale=60) == (1, 4) and kept() == (2, 5)
