@@ -6,6 +6,7 @@ import SwiftUI
 struct SharedView: View {
     @Environment(Session.self) private var session
     @State private var page: Loaded<FilesExtra.SharedPage> = .waiting
+    @State private var round = Round()
     @State private var problem: String?
     @State private var said: Said?
     /// The shares being stopped, so none is asked for twice.
@@ -89,7 +90,7 @@ struct SharedView: View {
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(Theme.shared.accent)
                                             .lineLimit(1)
-                                            .frame(minHeight: 40)
+                                            .frame(minHeight: 44)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
@@ -142,11 +143,12 @@ struct SharedView: View {
             problem = failed
             if failed == nil { said = Said("Stopped sharing") }
             await load()
-            stopping.remove(share.id)
+            // One that was stopped stays dimmed for as long as it's still listed
+            if failed != nil { stopping.remove(share.id) }
         }
     }
 
     private func load() async {
-        await session.load($page) { try await $0.sharedPage() }
+        await session.load($page, round: $round) { try await $0.sharedPage() }
     }
 }

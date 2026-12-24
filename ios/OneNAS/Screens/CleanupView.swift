@@ -6,6 +6,7 @@ import SwiftUI
 struct CleanupView: View {
     @Environment(Session.self) private var session
     @State private var plan: Loaded<CleanupPlan> = .waiting
+    @State private var round = Round()
     /// The files that are ticked. One can be in two sections: it's ticked in both, and counts once.
     @State private var picked: Set<Int> = []
     /// Which sections are open, by key.
@@ -16,12 +17,21 @@ struct CleanupView: View {
     @State private var problem: String?
     @State private var position = ScrollPosition(edge: .top)
 
-    /// What the last clean-up came to.
+    /// What the last clean-up came to, all of it in one sum.
     private struct Outcome {
-        var result: CleanupResult
-        /// How many it was asked to move.
-        var asked: Int
+        var result = CleanupResult(trashed: 0, bytes: 0, errors: [])
+        /// How many the NAS was asked to move.
+        var asked = 0
+        /// Ticked, and not asked for: they weren't on the list any more by then.
+        var passed = 0
         var stuck: Int { max(0, asked - result.trashed) }
+
+        mutating func add(_ lot: CleanupResult, of asked: Int) {
+            result.trashed += lot.trashed
+            result.bytes += lot.bytes
+            result.errors += lot.errors
+            self.asked += asked
+        }
     }
 
     var body: some View {
@@ -71,7 +81,7 @@ struct CleanupView: View {
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(Theme.shared.accent)
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -88,7 +98,7 @@ struct CleanupView: View {
         }
     }
 
-    /// What was moved, and what wouldn't move and why.
+    /// What was moved, what wouldn't move and why, and what was left where it is.
     @ViewBuilder private func said(_ outcome: Outcome) -> some View {
         let result = outcome.result
         if result.trashed > 0 {
@@ -102,6 +112,12 @@ struct CleanupView: View {
             let rest = unsaid <= 0 ? [] : [result.errors.isEmpty ? "They may be gone already, or part of an app's library." : "And \(unsaid.formatted()) more."]
             Upkeep.Notice(icon: "exclamationmark.triangle", title: "\(outcome.stuck.formatted()) couldn't move",
                           text: (result.errors + rest).joined(separator: "\n"), warn: true)
+        }
+        if outcome.passed > 0 {
+            Upkeep.Notice(icon: "info.circle", title: outcome.passed == 1 ? "1 wasn't moved" : "\(outcome.passed.formatted()) weren't moved",
+                          text: outcome.passed == 1 ? "With the others gone it's the one to keep, or it has gone already."
+                                                    : "With the others gone they're the ones to keep, or they have gone already.")
+                .accessibilityIdentifier("cleanupPassed")
         }
     }
 
@@ -159,16 +175,29 @@ struct CleanupView: View {
         .padding(.bottom, 6)
     }
 
+    /// Sends what's ticked to the Trash. The plan is read again just before, and once more before
+    /// what can't go along with the rest: see `Tidy.lots`.
     private func trash(_ files: [Item]) {
-        guard !moving, !files.isEmpty else { return }
+        guard !moving, !files.isEmpty, let shown = plan.value else { return }
         moving = true
         Task {
-            var result: CleanupResult?
-            problem = await session.attempt { result = try await $0.cleanupTrash(files.map(\.id)) }
-            if let result {
-                picked.subtract(files.map(\.id))
-                outcome = Outcome(result: result, asked: files.count)
-                AccessibilityNotification.Announcement("Moved \(result.trashed.formatted()) to the Trash").post()
+            var done = Outcome()
+            problem = await session.attempt { client in
+                var waiting = files.map(\.id), seen = shown
+                while !waiting.isEmpty {
+                    let now = try await client.cleanupPlan()
+                    let lots = Tidy.lots(of: waiting, shown: seen, now: now)
+                    if !lots.next.isEmpty { done.add(try await client.cleanupTrash(lots.next), of: lots.next.count) }
+                    done.passed += waiting.count - lots.next.count - lots.later.count
+                    picked.subtract(Set(waiting).subtracting(lots.later))
+                    waiting = lots.later
+                    seen = now
+                }
+            }
+            if done.asked + done.passed > 0 {
+                outcome = done
+                let moved = done.result.trashed
+                AccessibilityNotification.Announcement(moved > 0 ? "Moved \(moved.formatted()) to the Trash" : "Nothing was moved").post()
                 withAnimation { position.scrollTo(edge: .top) }
             }
             // Until the plan has been read again, the files just moved are still in it
@@ -181,7 +210,7 @@ struct CleanupView: View {
 
     private func load() async {
         let mode = session.config?.sensitiveMode ?? .blur
-        await session.load($plan) { client in
+        await session.load($plan, round: $round) { client in
             async let veil = client.veil(for: mode)
             var plan = try await client.cleanupPlan()
             let covered = await veil

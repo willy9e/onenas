@@ -7,6 +7,7 @@ import SwiftUI
 struct SimilarPhotosView: View {
     @Environment(Session.self) private var session
     @State private var similar: Loaded<Found> = .waiting
+    @State private var round = Round()
     /// The photo to keep, where it isn't the one OneNAS marked: by group.
     @State private var chosen: [Int: Int] = [:]
     /// Groups that are to stay as they are: out of the way until the page is pulled down.
@@ -56,7 +57,7 @@ struct SimilarPhotosView: View {
                         ForEach(groups) { group in
                             SimilarSetCard(group: group, kept: kept(group), canEdit: session.canEdit, busy: busy.contains(group.id),
                                            veiled: { found.veil.covers($0, kind: "image") && !shown.contains($0) },
-                                           look: { looking = Looking(group: group, at: $0, veil: found.veil) },
+                                           look: { look(at: $0, of: group, veil: found.veil) },
                                            pick: { chosen[group.id] = $0 },
                                            keep: { keep(group) },
                                            leave: { leave(group) })
@@ -67,6 +68,10 @@ struct SimilarPhotosView: View {
                     }
                 } else if fetching {
                     ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60)
+                } else if found.beyond > 0 {
+                    // The next ones are asked for as the last one here is dealt with: that didn't work
+                    Tidy.Further(title: Upkeep.count(found.beyond, "more group", "more groups"), icon: "square.on.square",
+                                 text: found.beyond == 1 ? "It couldn't be read." : "They couldn't be read.") { Task { await next() } }
                 } else {
                     nothing(found)
                 }
@@ -109,6 +114,12 @@ struct SimilarPhotosView: View {
     /// "26 photos", while there are some the NAS hasn't got to.
     private func looks(_ found: Found) -> String? {
         found.stillChecking > 0 ? Upkeep.count(found.stillChecking, "photo", "photos") : nil
+    }
+
+    /// Opens a photo larger, a sensitive one unblurred: that's what tapping it asked for.
+    private func look(at photo: Int, of group: SimilarSet, veil: Tidy.Veil) {
+        if veil.covers(photo, kind: "image") { shown.insert(photo) }
+        looking = Looking(group: group, at: photo, veil: veil)
     }
 
     private func nothing(_ found: Found) -> some View {
@@ -172,30 +183,45 @@ struct SimilarPhotosView: View {
     /// Leaves a group as it is, and out of the way.
     private func leave(_ group: SimilarSet) {
         withAnimation(.snappy) { _ = left.insert(group.id) }
+        // From now on, and not from when the task gets its turn: the page would say till then that
+        // the next ones couldn't be read
+        fetching = wantsNext
         Task { await next() }
     }
 
     // ---------------------------------------------------------------- loading
 
-    /// The next groups, once the ones on the page are all dealt with.
+    /// The groups on the page are all dealt with, and there are more.
+    private var wantsNext: Bool {
+        guard let found = similar.value else { return false }
+        return found.beyond > 0 && found.groups.allSatisfy { left.contains($0.id) }
+    }
+
+    /// The next groups, once they're wanted.
     private func next() async {
-        guard let found = similar.value, found.beyond > 0, found.groups.allSatisfy({ left.contains($0.id) }) else { return }
+        defer { fetching = false }
+        guard wantsNext else { return }
         fetching = true
         await load()
-        fetching = false
     }
 
     /// As many as the web asks for, and one more for each that was left: they'd be sent again
     /// first, and nothing new would show under them.
     private func load() async {
-        let most = min(500, 60 + left.count), mode = session.config?.sensitiveMode ?? .blur
-        await session.load($similar) { client in
+        let mode = session.config?.sensitiveMode ?? .blur
+        await session.load($similar, round: $round) { client in
             while true {
                 let before = changes
                 async let veil = client.veil(for: mode)
-                let reply = try await client.similarPhotos(limit: most)
+                var most = min(500, 60 + left.count), reply = try await client.similarPhotos(limit: most)
+                // The first ones may all be in folders this account can't open. It's asked again for as
+                // many as the NAS sends at all, and what's beyond those can't be had.
+                if reply.groups.isEmpty, reply.total > most {
+                    most = 500
+                    reply = try await client.similarPhotos(limit: most)
+                }
                 let made = Found(groups: reply.groups, total: reply.total, stillChecking: reply.stillChecking,
-                                 beyond: max(0, reply.total - most), veil: await veil)
+                                 beyond: reply.groups.isEmpty ? 0 : max(0, reply.total - most), veil: await veil)
                 // Photos set aside while the NAS was answering are still in what it said
                 if changes == before { return made }
             }
@@ -343,7 +369,7 @@ private struct SimilarViewer: View {
     var veil: Tidy.Veil
     /// The photo the group keeps, marked here as well as on the page.
     @Binding var kept: Int
-    /// The sensitive photos opened so far: the page behind keeps the same list.
+    /// The sensitive photos tapped to show so far: the page behind keeps the same list.
     @Binding var shown: Set<Int>
     /// Leaves for the file's own page.
     var open: (Item) -> Void
@@ -367,6 +393,9 @@ private struct SimilarViewer: View {
     private var index: Int { group.photos.firstIndex { $0.id == at } ?? 0 }
     private var photo: SimilarPhoto { group.photos[index] }
 
+    /// Sensitive, and not tapped yet. Coming to a photo by a swipe isn't asking to see it clear.
+    private func isVeiled(_ id: Int) -> Bool { veil.covers(id, kind: "image") && !shown.contains(id) }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -378,10 +407,7 @@ private struct SimilarViewer: View {
         .environment(\.colorScheme, .dark)
         .statusBarHidden(!chrome)
         .sensoryFeedback(.selection, trigger: at)
-        .onChange(of: at, initial: true) {
-            if veil.covers(at, kind: "image") { shown.insert(at) }
-            withAnimation(.snappy) { settle() }
-        }
+        .onChange(of: at) { withAnimation(.snappy) { settle() } }
         // The ones on either side are fetched ahead, so going back and forth between two is instant
         .task(id: at) {
             guard let client = session.client else { return }
@@ -394,9 +420,21 @@ private struct SimilarViewer: View {
     // ---------------------------------------------------------------- the photo
 
     private var picture: some View {
-        RemoteImage(url: session.client?.thumbURL(photo.id, large: true), fill: false) {
-            RemoteImage(url: session.client?.thumbURL(photo.id), fill: false) { ProgressView().tint(Theme.ink) }
+        let veiled = isVeiled(photo.id)
+        return RemoteImage(url: session.client?.thumbURL(photo.id, large: true), fill: false) {
+            RemoteImage(url: session.client?.thumbURL(photo.id), fill: false) {
+                if let here {
+                    Image(uiImage: here).resizable().aspectRatio(contentMode: .fit)
+                } else {
+                    ProgressView().tint(Theme.ink)
+                }
+            }
         }
+        // A view of its own for each photo: the same one would go on drawing the photo before for a
+        // moment, and that one may be blurred where this one isn't
+        .id(photo.id)
+        .blur(radius: veiled ? 40 : 0)
+        .saturation(veiled ? 0.6 : 1)
         .scaleEffect(scale)
         .offset(offset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -441,6 +479,7 @@ private struct SimilarViewer: View {
                 }
         )
         .onTapGesture(count: 2) { spot in
+            guard !veiled else { return }
             withAnimation(.snappy) {
                 if scale > 1 {
                     scale = 1
@@ -453,11 +492,32 @@ private struct SimilarViewer: View {
                 settle()
             }
         }
-        .onTapGesture { withAnimation { chrome.toggle() } }
+        .onTapGesture { tap() }
+        .overlay {
+            if veiled {
+                Label("Sensitive · tap to show", systemImage: "eye.slash.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .allowsHitTesting(false)        // the whole photo takes the tap
+            }
+        }
         .accessibilityElement()
-        .accessibilityLabel("Photo \(index + 1) of \(group.photos.count), \(photo.name)")
+        .accessibilityLabel("Photo \(index + 1) of \(group.photos.count), \(photo.name)" + (veiled ? ", sensitive, blurred" : ""))
+        .accessibilityHint(veiled ? "Shows it" : "")
         .accessibilityAddTraits(.isImage)
+        .accessibilityAction { tap() }
         .accessibilityAdjustableAction { step($0 == .increment ? 1 : -1) }
+    }
+
+    /// Shows a blurred photo clear. Any other fills the screen, without the buttons, or gets them back.
+    private func tap() {
+        if isVeiled(at) {
+            withAnimation(.easeOut(duration: 0.2)) { _ = shown.insert(at) }
+        } else {
+            withAnimation { chrome.toggle() }
+        }
     }
 
     private func step(_ by: Int) {
@@ -480,7 +540,7 @@ private struct SimilarViewer: View {
     private func inside(_ wanted: CGSize) -> CGSize {
         guard scale > 1, box.width > 0, box.height > 0 else { return .zero }
         var fitted = box
-        if let shape, shape.width > 0, shape.height > 0 {
+        if let shape = here?.size, shape.width > 0, shape.height > 0 {
             let fit = min(box.width / shape.width, box.height / shape.height)
             fitted = CGSize(width: shape.width * fit, height: shape.height * fit)
         }
@@ -488,10 +548,10 @@ private struct SimilarViewer: View {
         return CGSize(width: min(max(wanted.width, -x), x), height: min(max(wanted.height, -y), y))
     }
 
-    /// The photo's own shape, once any of it has arrived.
-    private var shape: CGSize? {
+    /// As much of the photo as has arrived: the large picture, or the small one until then.
+    private var here: UIImage? {
         guard let client = session.client else { return nil }
-        return (Pictures.shared.cached(client.thumbURL(photo.id, large: true)) ?? Pictures.shared.cached(client.thumbURL(photo.id)))?.size
+        return Pictures.shared.cached(client.thumbURL(photo.id, large: true)) ?? Pictures.shared.cached(client.thumbURL(photo.id))
     }
 
     // ---------------------------------------------------------------- what's over it
@@ -575,7 +635,7 @@ private struct SimilarViewer: View {
 
     private func small(_ one: SimilarPhoto) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        let veiled = veil.covers(one.id, kind: "image") && !shown.contains(one.id)
+        let veiled = isVeiled(one.id)
         return Button { at = one.id } label: {
             RemoteImage(url: session.client?.thumbURL(one.id)) { Theme.field }
                 .blur(radius: veiled ? 10 : 0, opaque: veiled)
@@ -592,7 +652,7 @@ private struct SimilarViewer: View {
         }
         .buttonStyle(.plain)
         .id(one.id)
-        .accessibilityLabel(one.name)
+        .accessibilityLabel(one.name + (veiled ? ", sensitive, blurred" : ""))
         .accessibilityAddTraits(one.id == at ? .isSelected : [])
     }
 }

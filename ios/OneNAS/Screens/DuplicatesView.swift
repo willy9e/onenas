@@ -7,6 +7,7 @@ import SwiftUI
 struct DuplicatesView: View {
     @Environment(Session.self) private var session
     @State private var found: Loaded<Found> = .waiting
+    @State private var round = Round()
     /// Folders with the same files. The page doesn't wait for them, and does without if it must.
     @State private var pairs: [DuplicatePair] = []
     @State private var allPairs = false
@@ -46,11 +47,16 @@ struct DuplicatesView: View {
         /// Of every set there is, not only the ones here.
         var total: Int
         var wasted: Int64
-        /// Sets that aren't here: the NAS sends the hundred that waste the most.
+        /// Sets that come after these in the NAS's list, which starts with the ones that waste the most.
         var beyond: Int
+        /// How many come before them. None of those counts: the next reading starts where they end.
+        var before: Int
+        /// None counted of all that were looked through for this.
+        var noneCounts: Bool
         var options: Tidy.Choices
 
-        init(_ reply: DuplicateSets, veil: Tidy.Veil, options: Tidy.Choices) {
+        /// `reply` is the sets `from` one place in the NAS's list `to` another.
+        init(_ reply: DuplicateSets, from: Int = 0, to: Int = 100, veil: Tidy.Veil, options: Tidy.Choices) {
             let counted = Dictionary(reply.groups.map { ($0.hash, $0.copies) }, uniquingKeysWith: { a, _ in a })
             sets = Tidy.counted(reply.groups, without: options.exclude).compactMap { group in
                 Tidy.pick(from: group.files, keep: options.keep).map { pick in
@@ -60,7 +66,10 @@ struct DuplicatesView: View {
             }
             total = reply.totalGroups
             wasted = reply.totalWasted
-            beyond = max(0, reply.totalGroups - 100)
+            beyond = max(0, reply.totalGroups - to)
+            noneCounts = sets.isEmpty
+            // Through to the end without one, it starts over: there may be new ones by then
+            before = !noneCounts ? from : beyond > 0 ? to : 0
             self.options = options
         }
     }
@@ -74,7 +83,7 @@ struct DuplicatesView: View {
     }
 
     var body: some View {
-        LoadedView(state: found, retry: load) { found in
+        LoadedView(state: found, retry: { await load() }) { found in
             Upkeep.Scroll {
                 if found.sets.isEmpty, found.total == 0 {
                     nothing("No duplicates found", "Files are hashed as they're processed, so copies show here once OneNAS has been through them.")
@@ -86,6 +95,8 @@ struct DuplicatesView: View {
                         sets(found)
                     } else if fetching {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60)
+                    } else if more(found) > 0 {
+                        further(found)
                     } else {
                         // The totals count every copy on the NAS, whoever may see it
                         nothing("No duplicates to sort out", found.options.exclude.isEmpty
@@ -94,7 +105,7 @@ struct DuplicatesView: View {
                     }
                 }
             }
-            .refreshable { await load() }
+            .refreshable { await load(afresh: true) }
         }
         .navigationTitle("Duplicates")
         .navigationBarTitleDisplayMode(.inline)
@@ -119,6 +130,23 @@ struct DuplicatesView: View {
             .padding(.vertical, 60)
     }
 
+    /// An owner who leaves no folder out: every set the NAS has counts.
+    private func seesAll(_ found: Found) -> Bool { found.options.exclude.isEmpty && session.config?.me.owner == true }
+
+    /// How many sets there still are when none is left on the page.
+    private func more(_ found: Found) -> Int { seesAll(found) ? found.total : found.beyond }
+
+    /// Nothing here to sort out, and more to come: either the next ones couldn't be read, or none
+    /// counts of the many that were looked through.
+    private func further(_ found: Found) -> some View {
+        let n = more(found), lookedOn = found.noneCounts && !seesAll(found)
+        let places = found.options.exclude.isEmpty ? "folders your account can't open" : "folders you said never count"
+        return Tidy.Further(title: Upkeep.count(n, "more set", "more sets"), icon: "doc.on.doc",
+                            text: lookedOn ? "In the first \(found.before.formatted()) the other copies are in \(places)."
+                                : n == 1 ? "It couldn't be read." : "They couldn't be read.",
+                            button: lookedOn ? "Look further" : "Try again") { Task { await next() } }
+    }
+
     /// The room the extra copies take, what happens to them, and one button for every set below.
     private func top(_ found: Found) -> some View {
         Tidy.Top(value: Words.size(found.wasted) ?? "0 B",
@@ -131,14 +159,14 @@ struct DuplicatesView: View {
                         .font(.subheadline).foregroundStyle(Theme.ink).monospacedDigit()
                     if !run.stops {
                         Button { self.run?.stops = true } label: {
-                            Text("Stop").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
+                            Text("Stop").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                         .tint(Theme.shared.accent)
                         .accessibilityIdentifier("duplicatesStop")
                     }
                 }
-                .frame(minHeight: 40)
+                .frame(minHeight: 44)
             } else if session.canEdit, found.sets.count > 1 {
                 Button { asking = true } label: {
                     Text("Keep \(found.options.keep.label) in every set below").multilineTextAlignment(.leading)
@@ -190,15 +218,19 @@ struct DuplicatesView: View {
             let failed = await session.attempt { result = try await $0.resolveDuplicateFolders(keep: keep, remove: remove) }
             if let result {
                 changes += 1
-                said = Said("Set aside \(Upkeep.count(result.moved.count, "copy", "copies"))", see: .trash, me: session.config?.me)
+                if !result.moved.isEmpty {
+                    said = Said("Set aside \(Upkeep.count(result.moved.count, "copy", "copies"))", see: .trash, me: session.config?.me)
+                }
                 problem = stuck(result.failed.count, result.failed.first?.error)
                 if result.failed.isEmpty { withAnimation(.snappy) { pairs.removeAll { $0.id == pair.id } } }
             } else {
                 problem = failed
             }
-            // The sets have changed with it, so they wait until they've been read again
-            await load()
+            // The sets have changed with it, so they wait until they've been read again. Not for the
+            // folders as well: those take the NAS longer.
+            await loadSets()
             pairing = nil
+            await loadPairs()
         }
     }
 
@@ -232,13 +264,15 @@ struct DuplicatesView: View {
         Task {
             let (result, failed) = await setAside(copies)
             if let result {
-                said = Said("Moved \(Upkeep.count(result.moved.count, "file", "files")) to the Trash", see: .trash, me: session.config?.me)
+                if !result.moved.isEmpty {
+                    said = Said("Moved \(Upkeep.count(result.moved.count, "file", "files")) to the Trash", see: .trash, me: session.config?.me)
+                }
                 problem = stuck(result.failed.count, result.failed.first?.error)
             } else {
                 problem = failed
             }
             // What went wrong may be that the files have changed since the page was read
-            if problem != nil { await load() } else if found.value?.sets.isEmpty == true { await next() }
+            if found.value?.sets.isEmpty == true { await next() } else if problem != nil { await load() }
         }
     }
 
@@ -305,32 +339,48 @@ struct DuplicatesView: View {
     // ---------------------------------------------------------------- loading
 
     /// The sets first, then the folders, as on the web: folders take the NAS longer to work out.
-    /// Going through every set reads them itself once it's done.
-    private func load() async {
+    private func load(afresh: Bool = false) async {
+        await loadSets(afresh: afresh)
+        await loadPairs()
+    }
+
+    /// Reads the sets, from where the ones on the page start, or from the top when that's wanted or
+    /// the options have changed what counts. Going through every set reads them itself once it's done.
+    private func loadSets(afresh: Bool = false) async {
         guard run == nil else { return }
         let options = Tidy.Choices(session.config), mode = session.config?.sensitiveMode ?? .blur
-        await session.load($found) { client in
+        let start = afresh || found.value?.options != options ? 0 : found.value?.before ?? 0
+        await session.load($found, round: $round) { client in
             while true {
                 let before = changes
                 async let veil = client.veil(for: mode)
-                let reply = try await client.duplicates()
-                let made = Found(reply, veil: await veil, options: options)
+                let (reply, from, to) = try await client.duplicates(from: start, without: options.exclude)
+                let made = Found(reply, from: from, to: to, veil: await veil, options: options)
                 if run != nil { throw CancellationError() }
                 // Copies set aside while the NAS was answering are still in what it said
                 if changes == before { return made }
             }
         }
-        let before = changes
-        guard found.value != nil, !Task.isCancelled, let client = session.client,
-              let got = try? await client.duplicateFolders(), !Task.isCancelled, changes == before else { return }
-        withAnimation(.snappy) { pairs = Array(got.pairs.prefix(12)) }
+    }
+
+    /// Reads the folders with the same files. What was here stays when they can't be had, and when
+    /// copies were set aside while the NAS was working them out it's asked again.
+    private func loadPairs() async {
+        while run == nil, found.value != nil, !session.away, !Task.isCancelled {
+            let before = changes
+            var got: DuplicateFolders?
+            _ = await session.attempt { got = try await $0.duplicateFolders() }
+            guard let got, !Task.isCancelled else { return }
+            if changes == before { return withAnimation(.snappy) { pairs = Array(got.pairs.prefix(12)) } }
+        }
     }
 
     /// Reads the page again after its sets were dealt with, for the ones that come next.
     private func next() async {
         fetching = true
-        await load()
+        await loadSets()
         fetching = false
+        await loadPairs()
     }
 }
 
@@ -372,12 +422,18 @@ private struct DuplicateSetCard: View {
                 }
             }
             if shown.count < group.files.count {
-                Button(group.files.count - shown.count > 50 ? "Show 50 more of \(group.files.count.formatted())" : "Show all \(group.files.count.formatted())") {
+                Button {
                     withAnimation(.snappy) { most += 50 }
+                } label: {
+                    Text(group.files.count - shown.count > 50 ? "Show 50 more of \(group.files.count.formatted())" : "Show all \(group.files.count.formatted())")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .font(.footnote.weight(.medium))
                 .buttonStyle(.borderless)
                 .tint(Theme.shared.accent)
+                // As much to tap as a finger needs, and no more room between the lines than they had
+                .padding(.vertical, -10)
             }
             if canEdit {
                 CardDivider()

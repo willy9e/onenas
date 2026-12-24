@@ -4,13 +4,16 @@ import SwiftUI
 /// A locked folder, which only the owner is shown: a door that asks for the password, then the
 /// folders and files inside, read off the disk as the web app's locked view reads them (nothing
 /// in there is indexed, so there are no pictures, details or search). OneNAS keeps locked folders
-/// open for ten minutes for this sign-in. The app holds no "open" of its own: each time the page
-/// shows, or the app is come back to, it asks the NAS, and it never keeps the password.
+/// open for ten minutes for this sign-in. The app holds no "open" of its own: it asks the NAS each
+/// time the page shows and when the app is come back to, and what it can't ask about it doesn't
+/// show. When the ten minutes are up it shuts without asking. It never keeps the password.
 struct LockedFolderView: View {
     @Environment(Session.self) private var session
     @Environment(\.scenePhase) private var scenePhase
     var path: String
     @State private var inside: Loaded<FilesExtra.LockedState> = .waiting
+    /// Which asking counts: an answer that comes after the folder was shut can't open it again.
+    @State private var round = Round()
     @State private var problem: String?
     /// The file being fetched to look at, and how far that has got.
     @State private var wanted: FilesExtra.LockedFile?
@@ -24,6 +27,11 @@ struct LockedFolderView: View {
 
     private var isOpen: Bool {
         if case .here(.open) = inside { return true }
+        return false
+    }
+
+    private var isAtDoor: Bool {
+        if case .here(.shut) = inside { return true }
         return false
     }
 
@@ -56,12 +64,27 @@ struct LockedFolderView: View {
         .task {
             // Nothing of a locked folder lies about from an earlier look
             if preview == nil { FilesExtra.forgetLockedCopies() }
-            await load()
+            await look()
         }
         .task(id: wanted) { await fetch() }
         .onChange(of: scenePhase) { _, now in
-            // The ten minutes may have run out while the app was away: the door is back then
-            if now == .active, isOpen { Task { await load() } }
+            // The door stays as it is: the password may be on its way from another app
+            if isAtDoor { return }
+            // The app is put away: the list isn't in the picture iOS takes of it, nor there for whoever
+            // opens it next, until the NAS has said that the folder is still open. A file over it goes
+            // without moving: one that's still on its way out would be in the picture.
+            if now == .background {
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) { cover() }
+            }
+            if now == .active { Task { await look() } }
+        }
+        // The ten minutes are up in front of whoever is looking, at the list or at a file from it. Or
+        // it was locked again from a folder inside this one.
+        .onChange(of: FilesExtra.LockedTime.shared.ends) { _, ends in
+            guard ends == nil, isOpen else { return }
+            if FilesExtra.LockedTime.shared.isSure { cover(with: .here(.shut)) } else { Task { await load() } }
         }
         // Left while a file was on its way: it isn't fetched again when the page comes back
         .onDisappear { wanted = nil }
@@ -149,58 +172,152 @@ struct LockedFolderView: View {
 
     // ---------------------------------------------------------------- asking the NAS
 
-    /// Asks what's inside. A NAS that says the folder is shut is an answer, not a failure: the
-    /// page shows its door.
-    private func load() async {
-        await session.load($inside) { client in
-            do {
-                let listing = try await client.lockedList(path)
-                return .open(listing)
-            } catch where FilesExtra.isShut(error) {
-                return .shut
-            } catch APIError.notFound {
-                throw APIError.notFound("\(name) isn't there, or isn't locked any more.")
-            }
+    /// Shows what the folder is now. Unless that's open, the file that's being looked at or fetched
+    /// goes with the list.
+    private func show(_ now: Loaded<FilesExtra.LockedState>) {
+        if case .here(.open) = now {
+            FilesExtra.LockedTime.shared.wasOpen()
+        } else {
+            preview = nil
+            wanted = nil
         }
+        inside = now
     }
 
-    /// Shuts the locked folders for this sign-in, as the web's "Lock now".
+    /// Takes the list away, whatever answer is still on its way: until the NAS has been asked again,
+    /// or for the door.
+    private func cover(with now: Loaded<FilesExtra.LockedState> = .waiting) {
+        _ = round.ask()
+        show(now)
+    }
+
+    /// Coming back to the page: a list whose time is up doesn't wait on the screen for the answer.
+    private func look() async {
+        if isOpen, FilesExtra.LockedTime.shared.isUp { cover() }
+        await load()
+    }
+
+    /// Asks what's inside. A NAS that says the folder is shut is an answer, not a failure: the page
+    /// shows its door. Other pages keep what they had when the NAS can't be asked. This one doesn't:
+    /// only the NAS knows whether it's still open.
+    private func load() async {
+        guard let client = session.client else { return }
+        let mine = round.ask(), time = FilesExtra.LockedTime.shared, counting = time.isSure && !time.isUp
+        var now: Loaded<FilesExtra.LockedState>
+        do {
+            guard await session.isBack() else {
+                try Task.checkCancellation()
+                throw APIError.unreachable("Your OneNAS isn't answering.")
+            }
+            now = .here(.open(try await client.lockedList(path)))
+            // Said just before the time was up, and heard just after
+            if counting, time.isUp { now = .here(.shut) }
+        } catch is CancellationError {
+            return round.takeBack(mine)
+        } catch APIError.notSignedIn {
+            preview = nil
+            return session.ended(for: client)
+        } catch {
+            if case APIError.unreachable = error, session.client === client { session.wentQuiet() }
+            now = Self.instead(of: error, name: name)
+        }
+        if round.isLast(mine) { show(now) }
+    }
+
+    /// What the page shows when the list couldn't be read: the door, or why there's nothing to show.
+    nonisolated static func instead(of error: Error, name: String) -> Loaded<FilesExtra.LockedState> {
+        if FilesExtra.isShut(error) { return .here(.shut) }
+        if case APIError.notFound = error { return .failed("\(name) isn't there, or isn't locked any more.") }
+        return .failed(error.localizedDescription)
+    }
+
+    /// Shuts the locked folders for this sign-in, as the web's "Lock now". The page shuts at once: it
+    /// doesn't stay open for a NAS that takes its time, or isn't there.
     private func lockNow() {
+        cover(with: .here(.shut))
+        FilesExtra.LockedTime.shared.stop()
+        FilesExtra.forgetLockedCopies()
         Task {
-            problem = await session.attempt { try await $0.closeLocked() }
-            if preview == nil { FilesExtra.forgetLockedCopies() }
-            await load()
+            guard let failed = await session.attempt({ try await $0.closeLocked() }) else { return }
+            problem = "\(failed) Until the 10 minutes are up, locked folders can still be opened on this iPhone without a password."
         }
     }
 
     /// Fetches the file that was tapped, to show it. It lies in this iPhone's temporary folder
     /// only while it's looked at, and the work stops if the page goes away first.
     private func fetch() async {
-        guard let file = wanted, let client = session.client else { return }
+        guard let file = wanted else { return }
         progress = nil
-        do {
-            let fetched = try await client.download(client.lockedFileURL(file.path), expecting: file.size) { progress = $0 }
-            if Task.isCancelled {
-                try? FileManager.default.removeItem(at: fetched)
-                return
+        var gone = false
+        let failed = await session.attempt { client in
+            do {
+                let fetched = try await client.download(client.lockedFileURL(file.path), expecting: file.size) { progress = $0 }
+                // Another file was tapped, or the page shut, just as it finished: it isn't shown then
+                guard !Task.isCancelled, wanted == file else {
+                    try? FileManager.default.removeItem(at: fetched)
+                    throw CancellationError()
+                }
+                preview = try FilesExtra.lockedCopy(of: fetched, named: file.name)
+            } catch where FilesExtra.isShut(error) {
+                // The ten minutes ran out while the page was open
+                cover(with: .here(.shut))
+            } catch APIError.notFound {
+                gone = true
+                throw APIError.notFound("\(file.name) isn't there any more.")
             }
-            preview = try FilesExtra.lockedCopy(of: fetched, named: file.name)
-        } catch is CancellationError {
-            return      // another file was tapped, or the page went: `wanted` is theirs to set
-        } catch APIError.notSignedIn {
-            session.ended(for: client)
-        } catch where FilesExtra.isShut(error) {
-            // The ten minutes ran out while the page was open
-            inside = .here(.shut)
-        } catch {
-            problem = error.localizedDescription
         }
+        // It may be the whole folder that has gone, or that isn't locked any more: the page says so
+        if gone { await load() }
+        // `wanted` is somebody else's to set by now
+        if Task.isCancelled || wanted != file { return }
+        problem = failed
         // The last thing done: it ends this very task
         wanted = nil
     }
 }
 
 extension FilesExtra {
+    /// The ten minutes, counted here too: a locked folder shuts when they're up, whatever lies over
+    /// it and whether or not the NAS can be asked just then.
+    @MainActor @Observable
+    final class LockedTime {
+        static let shared = LockedTime()
+        /// When they're up. Nil once they are, and while no locked folder is open here.
+        private(set) var ends: ContinuousClock.Instant?
+        /// The NAS said when. If not, `ends` is only when to ask it again.
+        private(set) var isSure = false
+        @ObservationIgnored private var task: Task<Void, Never>?
+
+        var isUp: Bool { ends.map { $0 <= .now } ?? true }
+
+        /// The NAS opened the locked folders, for this long.
+        func start(_ seconds: Double) { count(seconds, sure: true) }
+
+        /// The NAS says they're open. When they were opened before the app was started, nobody here
+        /// knows for how much longer: it's asked again every quarter of a minute.
+        func wasOpen() {
+            if isUp { count(15, sure: false) }
+        }
+
+        /// They were locked again from here.
+        func stop() {
+            task?.cancel()
+            isSure = true
+            ends = nil
+        }
+
+        private func count(_ seconds: Double, sure: Bool) {
+            let end = ContinuousClock.now + .seconds(seconds)
+            isSure = sure
+            ends = end
+            task?.cancel()
+            task = Task {
+                try? await Task.sleep(until: end)
+                if !Task.isCancelled { ends = nil }
+            }
+        }
+    }
+
     /// A locked folder's door: the web's words, a password field and Open. The password goes to
     /// the NAS and is forgotten at once; it's the NAS that remembers, for ten minutes, that this
     /// sign-in may look.
@@ -271,7 +388,7 @@ extension FilesExtra {
             busy = true
             refused = nil
             Task {
-                let failed = await session.attempt { try await $0.openLocked(password: typed) }
+                let failed = await session.attempt { LockedTime.shared.start(try await $0.openLocked(password: typed)) }
                 busy = false
                 if let failed {
                     refused = failed

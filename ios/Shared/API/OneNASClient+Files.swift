@@ -221,6 +221,12 @@ enum FilesExtra {
         case open(LockedListing)
     }
 
+    /// The NAS's answer to the right password.
+    struct LockedOpened: Decodable, Sendable {
+        /// How long it keeps locked folders open for this sign-in, in seconds.
+        var openFor: Double?
+    }
+
     /// The NAS's answer to locking a folder.
     struct LockedReply: Decodable, Sendable {
         /// Every locked folder there is now.
@@ -317,10 +323,11 @@ extension OneNASClient {
         try await act("/api/locked/remove", ["path": .s(path), "password": .s(password)])
     }
 
-    /// Opens the locked folders for this sign-in, for ten minutes. The NAS keeps the time; the
-    /// app keeps nothing.
-    func openLocked(password: String) async throws {
-        try await act("/api/locked/open", ["password": .s(password)])
+    /// Opens the locked folders for this sign-in. The NAS keeps the time, and says how long it is in
+    /// seconds: ten minutes.
+    func openLocked(password: String) async throws -> Double {
+        let reply: FilesExtra.LockedOpened = try await ask("/api/locked/open", ["password": .s(password)])
+        return reply.openFor ?? 600
     }
 
     /// Shuts them again now.

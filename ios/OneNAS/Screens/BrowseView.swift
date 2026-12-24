@@ -7,11 +7,8 @@ struct BrowseView: View {
     @Environment(Session.self) private var session
     @Environment(Router.self) private var router
     var path: String
-    @State private var listing: Loaded<BrowseResult> = .waiting
-    /// This folder is a locked one, or is inside one.
-    @State private var locked = false
-    /// At the top of the NAS: the folders that are other drives, for an account that wants those in a row of their own.
-    @State private var drives: Set<String> = []
+    @State private var listing: Loaded<Listing> = .waiting
+    @State private var round = Round()
     // The web's Browse options, remembered on this iPhone under the web's names for them
     @AppStorage("browse.sort") private var sort = FilesExtra.sortBefore
     @AppStorage("browse.sizes") private var showsSizes = true
@@ -33,6 +30,9 @@ struct BrowseView: View {
     @State private var trashingPicked = false
     @State private var tagging: FilesExtra.BulkTagging?
     @State private var tag = ""
+    /// The changes asked for here, until the folder has been read again after them: up to then
+    /// what has gone is still listed.
+    @State private var underway: [FilesExtra.Underway.Change] = []
     /// What the last change did, in the web's words, for a few seconds.
     @State private var said: Said?
     @State private var sharing: FilesExtra.SharedAsk?
@@ -44,6 +44,16 @@ struct BrowseView: View {
     @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = 158
     private let edge: CGFloat = 16
     private var me: Me? { session.config?.me }
+
+    /// A folder as the NAS gives it, and what's asked along with it.
+    private struct Listing {
+        let id = UUID()
+        var here: BrowseResult
+        /// This folder is a locked one, or is inside one.
+        var locked = false
+        /// At the top of the NAS: the folders that are other drives, for an account that wants those in a row of their own.
+        var drives: Set<String> = []
+    }
 
     enum Naming: Identifiable {
         case newFolder
@@ -67,6 +77,10 @@ struct BrowseView: View {
             }
         }
 
+        /// A file is known by its number, a folder by its name.
+        var file: Int? { if case .file(let i) = self { i.id } else { nil } }
+        var folder: String? { if case .folder(let n) = self { n } else { nil } }
+
         /// What's said once it has been changed. A new folder says it by being there, and only a
         /// file's changes are in the web's History: the NAS keeps no note of a folder's.
         func changed(_ words: String, me: Me?) -> Said? {
@@ -89,6 +103,17 @@ struct BrowseView: View {
             }
         }
 
+        var name: String {
+            switch self {
+            case .file(let i): i.name
+            case .folder(let n): n
+            }
+        }
+
+        /// A file is known by its number, a folder by its name.
+        var file: Int? { if case .file(let i) = self { i.id } else { nil } }
+        var folder: String? { if case .folder(let n) = self { n } else { nil } }
+
         /// The web's question: with a folder goes all that's in it, and it says so.
         var question: String {
             switch self {
@@ -102,7 +127,7 @@ struct BrowseView: View {
         Group {
             // The NAS lists nothing of a locked folder here. One that was reached by its path (from
             // Shared, or a link) is shown as what it is, not as an empty folder.
-            if locked { LockedFolderView(path: path) } else { sheets }
+            if listing.value?.locked == true { LockedFolderView(path: path) } else { sheets }
         }
         // Loaded again when how it's sorted or what it shows changes
         .task(id: "\(sort.rawValue) \(showsHidden)") { await load() }
@@ -115,25 +140,34 @@ struct BrowseView: View {
                 await load()
             }
         }
+        // After its own changes a page is read again as it is. This is for one asked for on another
+        // page: this folder's, before it was left and opened again, or that of where things come from.
+        .onChange(of: going.map(\.id)) { before, now in
+            let done = Set(before).subtracting(now)
+            if !done.isSubset(of: underway.map(\.id)) { Task { await load() } }
+        }
     }
 
     /// The folder itself, with its bars.
     private var page: some View {
-        LoadedView(state: listing, retry: load) { here in
+        LoadedView(state: listing, retry: load) { now in
             Group {
                 // Rows that swipe are a list's; a grid of pictures is a page that scrolls. Which one
                 // shows is the reader's choice in the View menu, never the size of the screen.
-                if prefs.grid { tiles(here) } else { list(here) }
+                if prefs.grid { tiles(now.here) } else { list(now.here) }
             }
             .refreshable { await load() }
         }
         .said($said)
         // Above the tab bar, and above the playing song's strip when there is one
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            let long = going.filter(\.shows)
             VStack(spacing: 0) {
+                if !long.isEmpty { FilesExtra.UnderwayStrip(changes: long).transition(.opacity) }
                 if selecting { bar.transition(.opacity) }
             }
             .animation(.easeOut(duration: 0.2), value: selecting)
+            .animation(.easeOut(duration: 0.2), value: long.map(\.id))
         }
         .background(Theme.bg.ignoresSafeArea())
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -186,7 +220,7 @@ struct BrowseView: View {
     @ToolbarContentBuilder private var bars: some ToolbarContent {
         if selecting {
             ToolbarItem(placement: .topBarLeading) {
-                Button(allPicked ? "Deselect all" : "Select all") { picked = allPicked ? [] : Set(files.map(\.id)) }
+                Button(allPicked ? "Deselect all" : "Select all") { picked = allPicked ? [] : Set(free.map(\.id)) }
                     .accessibilityIdentifier("browseSelectAll")
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -282,7 +316,7 @@ struct BrowseView: View {
                 more
             }
         }
-        .disabled(picked.isEmpty)
+        .disabled(picked.isEmpty || held.contains { !$0.files.isDisjoint(with: picked) })
     }
 
     /// The rest of the web's bulk bar.
@@ -344,14 +378,16 @@ struct BrowseView: View {
             if !here.files.isEmpty {
                 Section {
                     ForEach(here.files) { item in
+                        let away = isOnItsWay(item.id)
                         fileRow(item)
+                            .modifier(StepsBack(away: away))
                             .modifier(TrashQuestion(what: .file(item), trashing: $trashing, trash: trash))
                             .listRowInsets(EdgeInsets(top: prefs.compact ? 6 : 9, leading: 14, bottom: prefs.compact ? 6 : 9, trailing: 14))
                             .listRowBackground(selecting && picked.contains(item.id) ? Theme.shared.soft : Theme.card)
-                            .contextMenu { if !selecting { fileMenu(item) } }
+                            .contextMenu { if !selecting, !away { fileMenu(item) } }
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 // Trash asks first, so the row stays where it is until the answer
-                                if session.canEdit, !selecting {
+                                if session.canEdit, !selecting, !away {
                                     Button("Trash", systemImage: "trash") { trashing = .file(item) }.tint(Theme.critical)
                                     Button("Move", systemImage: "folder") { moving = .file(item) }.tint(Theme.shared.accent)
                                 }
@@ -467,6 +503,7 @@ struct BrowseView: View {
     }
 
     private func groups(_ folders: [BrowseFolder]) -> [FolderGroup] {
+        let drives = listing.value?.drives ?? []
         let apart = folders.filter { drives.contains($0.name) }, rest = folders.filter { !drives.contains($0.name) }
         let all = apart.isEmpty ? [FolderGroup(folders: rest)]
                                 : [FolderGroup(title: "Drives", folders: apart), FolderGroup(title: "Folders", folders: rest)]
@@ -498,8 +535,8 @@ struct BrowseView: View {
     /// opens the folder, and one that holds a menu of its own.
     @ViewBuilder
     private func folderTile(_ folder: BrowseFolder) -> some View {
-        let full = join(folder.name)
-        let tile = FolderTile(folder: folder, top: path.isEmpty, sizes: showsSizes, drive: drives.contains(folder.name))
+        let full = join(folder.name), away = held.contains { $0.folders.contains(full) }
+        let tile = FolderTile(folder: folder, top: path.isEmpty, sizes: showsSizes, drive: listing.value?.drives.contains(folder.name) == true)
         if folder.locked == true {
             // Only the owner is shown a locked folder. It isn't one of OneNAS's folders any more:
             // it opens on a page of its own, after the password, and can only stop being locked.
@@ -514,6 +551,7 @@ struct BrowseView: View {
                 router.push(.locked(full))
             }
             .buttonStyle(.plain)
+            .modifier(StepsBack(away: away))
         } else if !session.canEdit, !mayShare(folder) {
             Button { router.push(.folder(full)) } label: { tile }
                 .buttonStyle(.plain)
@@ -526,6 +564,7 @@ struct BrowseView: View {
                 router.push(.folder(full))
             }
             .buttonStyle(.plain)
+            .modifier(StepsBack(away: away))
             .modifier(TrashQuestion(what: .folder(folder.name), trashing: $trashing, trash: trash))
         }
     }
@@ -564,6 +603,7 @@ struct BrowseView: View {
     private func grid(_ files: [Item]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: prefs.compact ? 84 : 104), spacing: 10, alignment: .top)], spacing: 14) {
             ForEach(files) { item in
+                let away = isOnItsWay(item.id)
                 if selecting {
                     let on = picked.contains(item.id)
                     Button { pick(item.id) } label: {
@@ -572,10 +612,12 @@ struct BrowseView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .modifier(StepsBack(away: away))
                 } else {
                     NavigationLink(value: Route.item(item)) { ItemTile(item: item) }
                         .buttonStyle(.plain)
-                        .contextMenu { fileMenu(item) }
+                        .modifier(StepsBack(away: away))
+                        .contextMenu { if !away { fileMenu(item) } }
                         .modifier(TrashQuestion(what: .file(item), trashing: $trashing, trash: trash))
                 }
             }
@@ -597,7 +639,7 @@ struct BrowseView: View {
 
     /// The same for the folder this page shows.
     private var maySharePage: Bool {
-        guard session.config?.me.isLimited == true, let here = listing.value else { return true }
+        guard session.config?.me.isLimited == true, let here = listing.value?.here else { return true }
         return !here.folders.contains { $0.locked == nil }
     }
 
@@ -605,38 +647,34 @@ struct BrowseView: View {
     private var asksHere: Bool { Page.ask.isOffered(by: session.config) }
 
     private func load() async {
-        await session.load($listing) { client in
-            let here = try await client.browse(path, sort: sort, hidden: showsHidden)
-            var isLocked = false
-            var apart: [String] = []
+        let last = listing.value?.id
+        await session.load($listing, round: $round) { client in
+            var now = Listing(here: try await client.browse(path, sort: sort, hidden: showsHidden))
             if path.isEmpty {
-                if session.config?.option("browse.drives")?.text == "group" { apart = session.config?.drives ?? [] }
-            } else if session.config?.me.owner != false, here.files.isEmpty, here.folders.allSatisfy({ $0.locked == true }) {
+                if session.config?.option("browse.drives")?.text == "group" { now.drives = Set(session.config?.drives ?? []) }
+            } else if session.config?.me.owner != false, now.here.files.isEmpty, now.here.folders.allSatisfy({ $0.locked == true }) {
                 // To the owner a locked folder answers as one with nothing in it, or nothing but locked folders
-                isLocked = FilesExtra.isWithin(path, (try? await client.lockedFolders()) ?? [])
+                now.locked = FilesExtra.isWithin(path, (try? await client.lockedFolders()) ?? [])
             }
-            // Cancelled on the way, the two above come out as "none": that isn't an answer
-            try Task.checkCancellation()
-            locked = isLocked
-            drives = Set(apart)
-            return here
+            return now
         }
-        if selecting, let now = listing.value?.files {
-            // A file that has gone can't stay picked
-            picked.formIntersection(now.map(\.id))
-            // Renamed: that was what they were selected for
-            if !sentToRename.isEmpty {
-                let names = Dictionary(now.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-                if sentToRename.contains(where: { names[$0.id] != $0.name }) { stopSelecting() }
-                sentToRename = []
-            }
+        // Still the one from before when the NAS couldn't be asked, or was asked again since
+        guard selecting, let now = listing.value, now.id != last else { return }
+        // A file that has gone can't stay picked
+        picked.formIntersection(now.here.files.map(\.id))
+        // Renamed: that was what they were selected for
+        if !sentToRename.isEmpty {
+            let names = Dictionary(now.here.files.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+            if sentToRename.contains(where: { names[$0.id] != $0.name }) { stopSelecting() }
+            sentToRename = []
         }
     }
 
     private func rename(_ what: Naming) async {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != what.name else { return }
-        await changeOne(what.changed("Renamed", me: me)) { c in
+        let doing = what.id == "new" ? "Making “\(name)”…" : "Renaming “\(what.name)”…"
+        await changeOne(what.changed("Renamed", me: me), doing, file: what.file, folder: what.folder) { c in
             switch what {
             case .newFolder: try await c.newFolder(in: path, name: name)
             case .file(let item): try await c.rename(item: item.id, to: name)
@@ -648,40 +686,68 @@ struct BrowseView: View {
     private func move(_ what: Naming, to folder: String) async {
         // Where it is now. The NAS would leave a file be, but give a folder a second name.
         guard folder != path else { return said = Said("It's in this folder already") }
-        await changeOne(what.changed("Moved", me: me)) { c in
+        await changeOne(what.changed("Moved", me: me), "Moving “\(what.name)”…", file: what.file, folder: what.folder, to: folder) { c in
             switch what {
-            case .file(let item): try await c.move(items: [item.id], to: folder).checked()
-            case .folder(let name): try await c.move(folders: [join(name)], to: folder).checked()
+            case .file(let item): _ = try FilesExtra.moved(await c.move(items: [item.id], to: folder))
+            case .folder(let name): _ = try FilesExtra.moved(await c.move(folders: [join(name)], to: folder))
             case .newFolder: break
             }
         }
     }
 
     private func trash(_ what: Trashing) async {
-        await changeOne(Said("Moved to the Trash", see: .trash, me: me)) { c in
+        await changeOne(Said("Moved to the Trash", see: .trash, me: me), "Moving “\(what.name)” to the Trash…", file: what.file, folder: what.folder) { c in
             switch what {
-            case .file(let item): try await c.trash(items: [item.id]).checked()
-            case .folder(let name): try await c.trash(folders: [join(name)]).checked()
+            case .file(let item): _ = try FilesExtra.trashed(await c.trash(items: [item.id]))
+            case .folder(let name): _ = try FilesExtra.trashed(await c.trash(folders: [join(name)]))
             }
         }
     }
 
     /// Makes a change to one file or folder. When the NAS has taken it, it's said in the web's
     /// words; either way the folder is read again.
-    private func changeOne(_ words: Said?, _ work: (OneNASClient) async throws -> Void) async {
-        var taken = false
-        problem = await session.attempt {
-            try await work($0)
-            taken = true
+    private func changeOne(_ words: Said?, _ doing: String, file: Int? = nil, folder: String? = nil, to: String? = nil,
+                           _ work: (OneNASClient) async throws -> Void) async {
+        await during(doing, files: [file].compactMap { $0 }, folders: [folder].compactMap { $0 }, to: to) {
+            var taken = false
+            problem = await session.attempt {
+                try await work($0)
+                taken = true
+            }
+            if taken { said = words }
         }
-        if taken { said = words }
+    }
+
+    // ---------------------------------------------------------------- while the NAS is at it
+
+    /// What can be seen here of the changes the NAS is at, whichever page asked for them.
+    private var going: [FilesExtra.Underway.Change] { FilesExtra.Underway.shared.changes(in: path, on: session.client) }
+
+    /// Those, and the ones that are done and still listed as they were.
+    private var held: [FilesExtra.Underway.Change] { going + underway }
+
+    private func isOnItsWay(_ file: Int) -> Bool { held.contains { $0.files.contains(file) } }
+
+    /// Makes a change, and reads the folder again after it, whatever came of it. Until then what it's
+    /// about can't be changed a second time: it may take the NAS minutes. `folders` are names in here.
+    private func during(_ words: String, files: [Int] = [], folders: [String] = [], to: String? = nil, _ change: () async -> Void) async {
+        let this = FilesExtra.Underway.Change(words: words, places: [path, to].compactMap { $0 }, files: Set(files), folders: Set(folders.map(join)),
+                                              client: session.client)
+        underway.append(this)
+        await FilesExtra.Underway.shared.during(this, change)
         await load()
+        underway.removeAll { $0.id == this.id }
     }
 
     // ---------------------------------------------------------------- selecting many
 
-    private var files: [Item] { listing.value?.files ?? [] }
-    private var allPicked: Bool { !files.isEmpty && picked.count >= files.count }
+    private var files: [Item] { listing.value?.here.files ?? [] }
+    /// The ones that can be picked: not those that are on their way somewhere already.
+    private var free: [Item] {
+        let away = held.reduce(into: Set<Int>()) { $0.formUnion($1.files) }
+        return files.filter { !away.contains($0.id) }
+    }
+    private var allPicked: Bool { !free.isEmpty && free.allSatisfy { picked.contains($0.id) } }
     /// The selected files, in the folder's order.
     private var chosen: [Item] { files.filter { picked.contains($0.id) } }
 
@@ -709,35 +775,50 @@ struct BrowseView: View {
     /// Makes one change to many files. When the NAS has taken it, what it did is said in the web's
     /// words, the selection is put away and the folder is read again. When some of them wouldn't
     /// change it says why, and those are the ones still selected once the folder has been read.
-    private func change(_ items: [Item], _ work: @escaping (OneNASClient, [Int]) async throws -> FilesExtra.BulkResult) {
+    private func change(_ items: [Item], _ doing: String, to folder: String? = nil,
+                        _ work: @escaping (OneNASClient, [Int]) async throws -> FilesExtra.BulkResult) {
         let ids = items.map(\.id)
         guard !ids.isEmpty else { return }
         Task {
-            var result: FilesExtra.BulkResult?
-            problem = await session.attempt { result = try await work($0, ids) }
-            if let result {
-                if let why = result.why {
-                    problem = "\(result.words). \(why)"
-                } else {
-                    said = result.page.map { Said(result.words, see: $0, me: me) } ?? Said(result.words)
-                    stopSelecting()
+            await during(doing, files: ids, to: folder) {
+                var result: FilesExtra.BulkResult?, asked = false
+                problem = await session.attempt {
+                    asked = true
+                    result = try await work($0, ids)
+                }
+                if let result {
+                    if let why = result.why {
+                        problem = "\(result.words). \(why)"
+                    } else {
+                        said = result.page.map { Said(result.words, see: $0, me: me) } ?? Said(result.words)
+                        putAway(ids)
+                    }
+                } else if asked, session.away {
+                    // It went off and wasn't heard of again: the NAS may do it all the same, and one
+                    // more tap would ask for it twice
+                    putAway(ids)
                 }
             }
-            await load()
         }
+    }
+
+    /// The files a change was about aren't selected any more. Others picked since then still are.
+    private func putAway(_ ids: [Int]) {
+        picked.subtract(ids)
+        if picked.isEmpty { stopSelecting() }
     }
 
     private func move(_ items: [Item], to folder: String) {
         guard folder != path else { return said = Said("They're in this folder already") }
-        change(items) { client, ids in try FilesExtra.moved(await client.move(items: ids, to: folder)) }
+        change(items, "Moving \(FilesExtra.files(items.count))…", to: folder) { client, ids in try FilesExtra.moved(await client.move(items: ids, to: folder)) }
     }
 
     private func trashPicked() {
-        change(chosen) { client, ids in try FilesExtra.trashed(await client.trash(items: ids)) }
+        change(chosen, "Moving \(FilesExtra.files(chosen.count)) to the Trash…") { client, ids in try FilesExtra.trashed(await client.trash(items: ids)) }
     }
 
     private func edit(_ what: FilesExtra.BulkChange) {
-        change(chosen) { client, ids in
+        change(chosen, "Updating \(FilesExtra.files(chosen.count))…") { client, ids in
             let updated = try await client.bulkEdit(ids, what)
             return FilesExtra.BulkResult(words: "Updated \(FilesExtra.files(updated))")
         }
@@ -752,11 +833,13 @@ struct BrowseView: View {
     // ---------------------------------------------------------------- locking
 
     private func lock(_ folder: String) {
+        let name = FilesExtra.name(folder)
         Task {
-            var reply: FilesExtra.LockedReply?
-            problem = await session.attempt { reply = try await $0.lockFolder(folder) }
-            if let reply { said = Said(reply.words) }
-            await load()
+            await during("Locking “\(name)”…", folders: [name]) {
+                var reply: FilesExtra.LockedReply?
+                problem = await session.attempt { reply = try await $0.lockFolder(folder) }
+                if let reply { said = Said(reply.words) }
+            }
         }
     }
 
@@ -765,8 +848,13 @@ struct BrowseView: View {
         let typed = password
         password = ""
         guard !typed.isEmpty else { return }
+        let name = FilesExtra.name(folder)
         // The folder's tile says "Empty" until OneNAS has been through it: the words say why
-        Task { await changeOne(Said("OneNAS will index it again. That can take a while.")) { try await $0.stopLocking(folder, password: typed) } }
+        Task {
+            await changeOne(Said("OneNAS will index it again. That can take a while."), "Unlocking “\(name)”…", folder: name) {
+                try await $0.stopLocking(folder, password: typed)
+            }
+        }
     }
 }
 
@@ -788,8 +876,8 @@ private struct TrashQuestion: ViewModifier {
     }
 }
 
-/// What can't be used while files are being selected steps back until that's done: selecting is
-/// about the files.
+/// What can't be used now steps back until it can: the folders while files are being selected, and
+/// what's on its way somewhere else.
 private struct StepsBack: ViewModifier {
     var away: Bool
 

@@ -79,6 +79,31 @@ extension Tidy {
         }
     }
 
+    /// In place of a list when nothing on it is left to sort out, though there's more that isn't
+    /// here: how much, why, and a button that asks for it. After a NAS that was quiet it asks by itself.
+    struct Further: View {
+        var title: String
+        var icon: String
+        var text: String
+        var button = "Try again"
+        var ask: () -> Void
+
+        var body: some View {
+            ContentUnavailableView {
+                Label(title, systemImage: icon)
+            } description: {
+                Text(text)
+            } actions: {
+                Button(button, action: ask)
+                    .buttonStyle(.quiet)
+                    .accessibilityIdentifier("tidyFurther")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 60)
+            .whenBack(ask)
+        }
+    }
+
     /// The end of a list the NAS cut short.
     struct Rest: View {
         var text: String

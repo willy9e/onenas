@@ -458,24 +458,19 @@ struct PhotoAlbumView: View {
 
     /// The next lot, as the web's "Show more".
     private func fetchMore() async {
-        guard !fetchingMore, let client = session.client, let offset = page.value?.items.count else { return }
+        guard !fetchingMore, let offset = page.value?.items.count else { return }
         fetchingMore = true
         defer { fetchingMore = false }
-        do {
-            let more = try await client.photoAlbum(album.id, offset: offset)
-            guard var now = page.value else { return }
-            let had = Set(now.items.map(\.id))
-            let fresh = more.items.filter { !had.contains($0.id) }
-            now.items += fresh
-            // Nothing new came: there's no more to show, whatever the count said
-            now.total = fresh.isEmpty ? now.items.count : more.total
-            page = .here(now)
-        } catch APIError.notSignedIn {
-            session.ended(for: client)
-        } catch is CancellationError {
-        } catch {
-            problem = error.localizedDescription
-        }
+        var more: AlbumPage?
+        if let failed = await session.attempt({ more = try await $0.photoAlbum(album.id, offset: offset) }) { problem = failed }
+        // An album that was read again meanwhile may be shorter now: this lot would leave a gap in it
+        guard let more, var now = page.value, now.items.count == offset else { return }
+        let had = Set(now.items.map(\.id))
+        let fresh = more.items.filter { !had.contains($0.id) }
+        now.items += fresh
+        // Nothing new came: there's no more to show, whatever the count said
+        now.total = fresh.isEmpty ? now.items.count : more.total
+        page = .here(now)
     }
 
     private func takeOut(_ item: Item) async {

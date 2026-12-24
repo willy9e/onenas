@@ -66,7 +66,10 @@ extension FilesExtra {
 
     /// Files moved to another folder. When none of them would, that's a failure, and says why.
     static func moved(_ reply: MoveReply) throws -> BulkResult {
-        if reply.moved == 0 { try reply.checked() }
+        if reply.moved == 0 {
+            try reply.checked()
+            throw gone
+        }
         let words = "Moved \(reply.moved.formatted())"
         guard let why = reply.errors.first else { return BulkResult(words: words, page: .moves) }
         return BulkResult(words: "\(words); \(left(reply.errors)) couldn't move", why: why)
@@ -74,11 +77,18 @@ extension FilesExtra {
 
     /// Files moved to the Trash, told the same way.
     static func trashed(_ reply: TrashReply) throws -> BulkResult {
-        if reply.trashed == 0 { try reply.checked() }
+        if reply.trashed == 0 {
+            try reply.checked()
+            throw gone
+        }
         let words = "\(reply.trashed.formatted()) in the Trash"
         guard let why = reply.errors.first else { return BulkResult(words: words, page: .trash) }
         return BulkResult(words: "\(words); \(left(reply.errors)) couldn't go there", why: why)
     }
+
+    /// The NAS passes over what isn't there without a word: it went already, from here or from
+    /// another device. When that's all there was, this is what to say, and not "Moved 0".
+    private static let gone = APIError.notFound("That isn't there any more.")
 
     /// How many wouldn't. The NAS names twenty of them at most, however many there were.
     private static func left(_ errors: [String]) -> String {
@@ -106,17 +116,26 @@ extension FilesExtra {
 extension FilesExtra {
     /// Where a locked folder's file lies while it's being looked at: this iPhone's temporary
     /// folder. Nothing stays there: a file goes when its preview closes, and all of them when a
-    /// locked folder is next opened or is locked again.
+    /// locked folder is next opened or is locked again, when the session ends and when the app starts.
     private static var lockedLooks: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("LockedLooks", isDirectory: true)
     }
 
+    /// The same, made if it isn't there. iOS keeps what is made in it unreadable while the iPhone is
+    /// locked, from the first byte on.
+    static func roomForLockedLooks() throws -> URL {
+        try FileManager.default.createDirectory(at: lockedLooks, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.complete])
+        return lockedLooks
+    }
+
     /// Gives a fetched file its own name back, in a folder of its own, so the preview knows what
-    /// kind of file it is. iOS keeps it unreadable while the iPhone is locked.
+    /// kind of file it is.
     static func lockedCopy(of fetched: URL, named name: String) throws -> URL {
         let folder = lockedLooks.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let place = folder.appendingPathComponent(name.replacingOccurrences(of: "/", with: "_"))
         do {
+            _ = try roomForLockedLooks()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try FileManager.default.moveItem(at: fetched, to: place)
         } catch {
@@ -124,6 +143,7 @@ extension FilesExtra {
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
+        // It may have been fetched somewhere else, and has the protection of where it was made
         try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: place.path)
         return place
     }
@@ -153,6 +173,78 @@ private extension View {
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12).padding(.bottom, 6)
+    }
+}
+
+// MARK: - Changes the NAS is still at
+
+extension FilesExtra {
+    /// What Files has asked the NAS to do and not heard back about. From one drive to another it
+    /// copies, and it answers only when all of it is done: that can take minutes. So this is the
+    /// app's to know and not one page's: a folder that's left and opened again meanwhile still shows
+    /// what's on its way, and nobody asks for it a second time.
+    @MainActor @Observable
+    final class Underway {
+        static let shared = Underway()
+
+        struct Change: Identifiable {
+            let id = UUID()
+            /// "Moving 12 files…"
+            var words: String
+            /// The folders it can be seen in: the one it was asked for in, and the one things go to.
+            var places: [String]
+            /// What it's about, files by their number and folders by their whole path.
+            var files: Set<Int> = []
+            var folders: Set<String> = []
+            /// The NAS that's at it: on another one the same numbers are other files.
+            var client: OneNASClient?
+            /// It's taking long enough to say so. Most are done before anyone could read it.
+            var shows = false
+        }
+
+        private var changes: [Change] = []
+
+        /// The ones to be seen in a folder.
+        func changes(in folder: String, on client: OneNASClient?) -> [Change] {
+            changes.filter { $0.places.contains(folder) && $0.client === client }
+        }
+
+        /// Counts a change as going on for as long as `work` takes.
+        func during(_ change: Change, _ work: () async -> Void) async {
+            let id = change.id, words = change.words
+            changes.append(change)
+            let telling = Task {
+                try await Task.sleep(for: .milliseconds(600))
+                guard let at = changes.firstIndex(where: { $0.id == id }) else { return }
+                changes[at].shows = true
+                AccessibilityNotification.Announcement(words).post()
+            }
+            await work()
+            telling.cancel()
+            changes.removeAll { $0.id == id }
+        }
+    }
+
+    /// Says at the foot of a folder what the NAS is doing with what's in it.
+    struct UnderwayStrip: View {
+        var changes: [Underway.Change]
+
+        var body: some View {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(changes) { change in
+                        Text(change.words).lineLimit(2).truncationMode(.middle)
+                    }
+                }
+                .font(.subheadline).foregroundStyle(Theme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .footStrip()
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("browseUnderway")
+        }
     }
 }
 
@@ -451,7 +543,7 @@ extension FilesExtra {
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(Theme.shared.accent)
                                 .lineLimit(1)
-                                .frame(minHeight: 36)
+                                .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -623,15 +715,18 @@ extension FilesExtra {
                 }
                 .contentMargins(.top, 4, for: .scrollContent)
                 .disabled(busy)
+                // Closed while the NAS makes it, there'd be a link that nobody was told of
+                .interactiveDismissDisabled(busy)
                 .navigationTitle("Share a link")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if made == nil {
-                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Make link") { make() }
-                                .disabled(busy)
-                                .accessibilityIdentifier("sharedLinkMake")
+                            if busy { ProgressView() } else {
+                                Button("Make link") { make() }
+                                    .accessibilityIdentifier("sharedLinkMake")
+                            }
                         }
                     } else {
                         ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
@@ -709,15 +804,19 @@ extension FilesExtra {
                 }
                 .contentMargins(.top, 4, for: .scrollContent)
                 .disabled(busy)
+                // As with a link to share: it isn't closed before the link is here to be seen
+                .interactiveDismissDisabled(busy)
                 .navigationTitle("Get files")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if made == nil {
-                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Make link") { make() }
-                                .disabled(busy || title.isEmpty)
-                                .accessibilityIdentifier("sharedDropMake")
+                            if busy { ProgressView() } else {
+                                Button("Make link") { make() }
+                                    .disabled(title.isEmpty)
+                                    .accessibilityIdentifier("sharedDropMake")
+                            }
                         }
                     } else {
                         ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

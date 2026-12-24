@@ -10,10 +10,28 @@ extension OneNASClient {
         if offset > 0 { params["offset"] = String(offset) }
         return try await patiently("/api/duplicates", params)
     }
+    /// The next lot of sets with one in it that counts. All of a lot can be copies in folders that
+    /// don't, or that this account can't open: then it looks on, through a few thousand sets at a
+    /// time, and may still come back without. The lot is the sets `from` one place in the NAS's list
+    /// `to` another.
+    func duplicates(from start: Int, without folders: [String]) async throws -> (sets: DuplicateSets, from: Int, to: Int) {
+        var from = start, to = start + (start == 0 ? 100 : 500)
+        var sets = try await duplicates(limit: to - from, offset: from)
+        while Tidy.counted(sets.groups, without: folders).isEmpty, to < min(sets.totalGroups, start + 5000) {
+            from = to
+            to += 500
+            sets = try await duplicates(limit: 500, offset: from)
+        }
+        return (sets, from, to)
+    }
     /// Keeps one copy and sends the others to the Trash. The NAS checks that each really is a copy
     /// of the one kept, and says which ones it wouldn't move.
     func resolveDuplicates(keep: Int, remove: [Int]) async throws -> DuplicateResult {
-        try await patiently("/api/duplicates/resolve", body: ["keep_id": .i(keep), "remove_ids": .ints(remove)])
+        do {
+            return try await patiently("/api/duplicates/resolve", body: ["keep_id": .i(keep), "remove_ids": .ints(remove)])
+        } catch APIError.notFound {
+            throw APIError.notFound("The copy to keep isn't there any more, so the others stay where they are.")
+        }
     }
     /// Pairs of folders that hold the same files, the most shared space first.
     func duplicateFolders() async throws -> DuplicateFolders { try await patiently("/api/duplicates/folders") }
@@ -29,9 +47,18 @@ extension OneNASClient {
     }
     /// Keeps one photo and sends the others to the Trash. Gives back how many went: the NAS passes
     /// over one it can't move without saying so. It takes 200 at a time, and a long burst has more.
+    ///
+    /// Nor does the NAS look whether the one to keep is still there. It may have gone since the page
+    /// was read, on another device or from its own page here, and then the others are all there is
+    /// of that shot. So it's asked for first, and without it nothing goes.
     func keepSimilar(_ keep: Int, remove: [Int]) async throws -> Int {
         var trashed = 0
         for start in stride(from: 0, to: remove.count, by: 200) {
+            do {
+                _ = try await item(keep)
+            } catch APIError.notFound {
+                throw APIError.notFound("The photo to keep isn't there any more, so the others stay where they are.")
+            }
             let some = Array(remove[start..<min(start + 200, remove.count)])
             let reply: SimilarResult = try await patiently("/api/similar/keep", body: ["keep": .i(keep), "remove": .ints(some)])
             trashed += reply.trashed
@@ -203,6 +230,13 @@ struct CleanupPlan: Codable, Sendable {
     var trash: Trash
     /// How long the Trash keeps things. 0: until someone empties it.
     var trashDays: Int
+
+    /// Why each file is listed: the keys of the sections it's in. It can be in two.
+    var reasons: [Int: Set<String>] {
+        groups.reduce(into: [:]) { all, group in
+            for file in group.items { all[file.id, default: []].insert(group.key) }
+        }
+    }
 }
 
 struct CleanupResult: Codable, Sendable {
@@ -307,6 +341,21 @@ enum Tidy {
             set.wasted = Int64(max(0, set.copies - 1)) * set.size
             return set.copies > 1 ? set : nil
         }
+    }
+
+    /// Which of the files ticked in Clean-up can go now, by the plan as the NAS has it `now`, and
+    /// which have to wait for the plan after that.
+    ///
+    /// A file goes only while it's still listed for a reason it was ticked for. Since the page was
+    /// read the copy that was to stay may have gone, and this one be the last. And "Extra copies" and
+    /// "Similar photos" each keep one without a look at the other: between them they can list every
+    /// copy of a photo there is. With both ticked the copies go first, and what's only like another
+    /// photo waits until the NAS has worked out again which one stays.
+    static func lots(of ticked: [Int], shown: CleanupPlan, now: CleanupPlan) -> (next: [Int], later: [Int]) {
+        let before = shown.reasons, after = now.reasons
+        let still = ticked.filter { !before[$0, default: []].isDisjoint(with: after[$0, default: []]) }
+        guard still.contains(where: { after[$0, default: []].contains("duplicates") }) else { return (still, []) }
+        return (still.filter { after[$0] != ["similar"] }, still.filter { after[$0] == ["similar"] })
     }
 
     /// "12.2 MP": how many millions of dots a photo has, as the web app writes it.
