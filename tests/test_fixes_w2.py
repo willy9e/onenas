@@ -201,3 +201,36 @@ def test_a_page_the_owner_locked_off_comes_back_when_the_lock_is_lifted(cl):
     tick = _part(_src("menu-settings.ts"), "  if (el.dataset.menushow) {", "\n  } else if")
     assert 'S.prefTarget ? [] : (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? []' in tick
     assert 'cur("menu.hidden").filter(x => !lockedOff.includes(x))' in tick
+
+
+# ---------------------------------------------------------------- the results page's two menus
+def _row(rel, **cols):
+    """A file OneNAS has read, as a row of its index (nothing is put on the disk: these tests only search)."""
+    from onenas import db
+    keys = ["path", "name", "ext", "status", "size", *cols]
+    vals = [rel, os.path.basename(rel), os.path.splitext(rel)[1].lower(), "done", 100, *cols.values()]
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))}) RETURNING id", vals).fetchone()["id"]
+
+
+def test_best_match_and_smart_stick_when_the_search_options_say_otherwise(cl):
+    """With Search's option "Sort results by: Newest", Best match on the results page snapped straight back, and
+    with "The exact words only", Smart + keyword went on searching the exact words. The two usual choices were
+    written into the address as nothing, and nothing in the address means the account's own option."""
+    # What the fix leans on: the NAS takes the two usual choices by name, and they mean what leaving them out does
+    best = _row("W2/duke/Duke Energy.txt", title="Duke Energy", text_content="Duke Energy bill. Duke Energy account of the Duke household.", mtime="2024-01-05T10:00:00+00:00")
+    new = _row("W2/duke/Letter.txt", title="Letter", text_content="A letter that mentions duke once.", mtime="2026-03-05T10:00:00+00:00")
+    ids = lambda **p: [x["id"] for x in cl.get("/api/search", params={"q": "duke", **p}).json()["results"]]
+    assert ids() == [best, new]
+    assert ids(sort="relevance", mode="hybrid") == [best, new]
+    assert ids(sort="newest") == [new, best]                   # what "Sort results by: Newest" asks for unless told otherwise
+    # The web writes a choice into the address whenever it isn't what the account's options give anyway
+    ev = _src("events.ts")
+    assert 'el.value === "relevance" ? ""' not in ev and 'el.value === "hybrid" ? ""' not in ev
+    assert 'setParams({ sort: el.value === usualSort(S.params) ? "" : el.value })' in ev
+    assert 'setParams({ mode: el.value === usualMode(S.params) ? "" : el.value })' in ev
+    web = _src("search.ts")
+    assert 'export const usualSort = (p: Params) => withDefaults({ ...p, sort: "" }).sort || (p.q ? "relevance" : "newest");' in web
+    assert 'export const usualMode = (p: Params) => withDefaults({ ...p, mode: "" }).mode || "hybrid";' in web
+    # and both menus show what is really used (with "The exact words only": Keyword, not Smart + keyword)
+    assert "(params.mode || usualMode(params)) === v" in web and "(params.sort || usualSort(params)) === k" in web

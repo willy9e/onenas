@@ -24,6 +24,12 @@ function withDefaults(p: Params): Params {
   return out;
 }
 
+/** The sort and the mode a search gets when its address names none: this account's Search options, else the
+ *  usual ones. A choice on the results page is written into the address only when it differs from these, so it
+ *  holds against the account's option, and an address (or a saved search) says nothing it doesn't need to. */
+export const usualSort = (p: Params) => withDefaults({ ...p, sort: "" }).sort || (p.q ? "relevance" : "newest");
+export const usualMode = (p: Params) => withDefaults({ ...p, mode: "" }).mode || "hybrid";
+
 export async function viewSearch(params: Params) {
   S.params = params; S.results = []; S.offset = 0;
   S.layout = pref("search.layout");
@@ -34,8 +40,8 @@ export async function viewSearch(params: Params) {
     <div class="grow">
       <div class="toolbar"><strong id="total" class="muted"></strong>
         ${params.q ? `<select data-act="mode" aria-label="Search mode">
-          ${[["hybrid", "Smart + keyword"], ["keyword", "Keyword"], ["semantic", "Smart only"]].map(([v, l]) => `<option value="${v}" ${(params.mode || "hybrid") === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
-        <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || withDefaults(params).sort || (params.q ? "relevance" : "newest")) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+          ${[["hybrid", "Smart + keyword"], ["keyword", "Keyword"], ["semantic", "Smart only"]].map(([v, l]) => `<option value="${v}" ${(params.mode || usualMode(params)) === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
+        <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || usualSort(params)) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <span class="right row">${layoutButtons()}<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button><button class="sm" data-act="saveSmart" title="Save as a smart album: an album that keeps itself up to date">${icon("album")}<span class="hide-sm">Smart album</span></button></span>
       </div>
       <div class="chips active-filters" id="activef" style="margin-bottom:10px"></div>

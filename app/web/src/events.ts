@@ -54,7 +54,7 @@ import { rvhBar, viewReview, viewReviewHistory } from "./review";
 import { go, more, navItems, parseHash, setParams } from "./router";
 import { XA, addonChange } from "./addons";
 import { scanUpload } from "./scan";
-import { closeFacets } from "./search";
+import { closeFacets, usualMode, usualSort } from "./search";
 import { actReload, cfgPreview, offsiteHTML } from "./security";
 import { S } from "./state";
 import { pref } from "./prefs";
@@ -87,8 +87,9 @@ document.addEventListener("input", e => {
 
 document.addEventListener("change", e => {
   const el = tgt(e), act = el.dataset.act;
-  if (act === "sort") setParams({ sort: el.value === "relevance" ? "" : el.value });
-  if (act === "mode") setParams({ mode: el.value === "hybrid" ? "" : el.value });
+  // a choice is kept in the address unless it is what this account's Search options give anyway
+  if (act === "sort") setParams({ sort: el.value === usualSort(S.params) ? "" : el.value });
+  if (act === "mode") setParams({ mode: el.value === usualMode(S.params) ? "" : el.value });
   if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.value.trim() });
   if (act === "ddays") go("deadlines", { days: el.value });
   if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
