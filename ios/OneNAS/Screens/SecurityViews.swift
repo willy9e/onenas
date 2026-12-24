@@ -16,6 +16,10 @@ struct SecurityView: View {
     @State private var setup: TwoStepSetup?
     @State private var codes: [String]?
     @State private var endingOthers = false
+    @State private var allSessions = false
+
+    /// How many of the signed-in browsers are listed until the rest are asked for.
+    private nonisolated static let few = 5
 
     enum Ask: String, Identifiable {
         case on, off, codes
@@ -68,7 +72,8 @@ struct SecurityView: View {
                                  page: "settings/passkeys")
                 }
                 Section {
-                    ForEach(s.sessions) { row in
+                    let sessions = Self.latest(s.sessions)
+                    ForEach(allSessions ? sessions : Array(sessions.prefix(Self.few))) { row in
                         GlanceRow(icon: Self.icon(row.agent), title: Self.device(row.agent), detail: Self.detail(row)) {
                             if row.current { Chip(text: "this iPhone") }
                         }
@@ -78,7 +83,8 @@ struct SecurityView: View {
                             }
                         }
                     }
-                    if s.sessions.count > 1 {
+                    if sessions.count > Self.few { Upkeep.More(total: sessions.count, open: $allSessions) }
+                    if sessions.count > 1 {
                         Button("Sign out everywhere else", role: .destructive) { endingOthers = true }
                             .confirmationDialog("Sign out every other browser and phone?", isPresented: $endingOthers, titleVisibility: .visible) {
                                 Button("Sign out everywhere else", role: .destructive) { change { try await $0.endOtherSessions() } }
@@ -119,6 +125,14 @@ struct SecurityView: View {
         }
         .sheet(isPresented: Binding(get: { codes != nil }, set: { if !$0 { codes = nil } })) {
             RecoveryCodesView(codes: codes ?? [])
+        }
+    }
+
+    /// This iPhone first, then whichever was used last.
+    nonisolated static func latest(_ rows: [Security.Row]) -> [Security.Row] {
+        rows.sorted { a, b in
+            if a.current != b.current { return a.current }
+            return (a.lastSeen ?? .distantPast) > (b.lastSeen ?? .distantPast)
         }
     }
 

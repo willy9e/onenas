@@ -24,6 +24,17 @@ final class ServerTests: XCTestCase {
         return c
     }
 
+    /// The one sign-in is given back, so runs don't pile up among the browsers signed in.
+    override class func tearDown() {
+        if let token = signedIn.value {
+            let c = OneNASClient(base: base, token: token), done = DispatchSemaphore(value: 0)
+            Task.detached { await c.logout(); done.signal() }
+            _ = done.wait(timeout: .now() + 5)
+            signedIn.value = nil
+        }
+        super.tearDown()
+    }
+
     func testHealthAndSignInState() async throws {
         let c = try await client()
         let h = try await c.health()
