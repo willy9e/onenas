@@ -482,8 +482,10 @@ struct SettingHit: Identifiable {
     /// A whole part comes before one setting in it.
     var rank: Double
     var place: SettingPlace
-    /// The setting itself, when the hit is one: the form unfolds what it's in.
+    /// The setting itself, when the hit is one: the form unfolds what it's in, and shows it.
     var field: String?
+    /// The card, when the hit is a heading: the form comes up at it.
+    var block: String?
 
     /// Words people use that aren't on the page: the web app's own list (settings-search.ts).
     private static let also: [String: String] = [
@@ -512,7 +514,7 @@ struct SettingHit: Identifiable {
                 // A heading that only names its one setting would be found twice.
                 if !block.title.isEmpty, !block.fields.contains(where: { $0.label == block.title }) {
                     out.append(SettingHit(id: "\(part.id)|\(block.title)", label: block.title, path: path, icon: part.icon,
-                                          words: "\(base) \(block.title)".lowercased(), rank: 2, place: .part(part)))
+                                          words: "\(base) \(block.title)".lowercased(), rank: 2, place: .part(part), block: block.id))
                 }
                 for field in block.fields {
                     if case .words = field.kind { continue }
@@ -654,7 +656,7 @@ struct NASSettingsView: View {
                     if case .web(let web) = hit.place {
                         WebPageRow(title: hit.label, icon: hit.icon, detail: "\(hit.path). \(web.detail)", page: web.page, heading: web.heading)
                     } else {
-                        NavigationLink { page(hit) } label: { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path) }
+                        NavigationLink { page(hit) } label: { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path == hit.label ? nil : hit.path) }
                     }
                 }
             }
@@ -663,7 +665,7 @@ struct NASSettingsView: View {
 
     @ViewBuilder private func page(_ hit: SettingHit) -> some View {
         switch hit.place {
-        case .part(let part): SettingsForm(part: part, opening: hit.field)
+        case .part(let part): SettingsForm(part: part, opening: hit.field, at: hit.block)
         case .security: SecurityView()
         case .password: PasswordView()
         case .accounts: AccountsView()
@@ -814,14 +816,35 @@ struct SettingsForm: View {
     @State private var weekly: String?
     @State private var mailing = false
     @State private var mailed = false
+    /// The setting that was found by name, or the first one under the heading that was.
+    private var target: String?
+    /// Only a setting itself is lit up; a heading is seen.
+    private var lights: Bool
+    /// The page comes up at what was found once, not again on the way back from a page it opened.
+    @State private var shownTarget = false
+    /// The setting that's lit up at the moment.
+    @State private var lit: String?
 
-    /// `opening` is a setting that was found by name: the "More options" it's folded under start open.
-    init(part: SettingPart, opening: String? = nil) {
+    /// `opening` is a setting that was found by name: the "More options" it's folded under start
+    /// open, and the page comes up with it in the middle, lit for a moment, as on the web. `at` is
+    /// the card of a heading that was found.
+    init(part: SettingPart, opening: String? = nil, at block: String? = nil) {
         self.part = part
+        target = opening ?? part.blocks.first { $0.id == block }?.fields.first { !$0.more }?.id
+        lights = opening != nil
         _more = State(initialValue: Set(part.blocks.filter { block in block.fields.contains { $0.more && $0.id == opening } }.map(\.id)))
     }
 
     var body: some View {
+        ScrollViewReader { page in
+            form.task {
+                await load()
+                await show(target, on: page)
+            }
+        }
+    }
+
+    private var form: some View {
         LoadedView(state: loaded, retry: load, showsWayOut: false) { settings in
             CardForm {
                 if !part.note.isEmpty { SettingsIntro(text: part.note) }
@@ -829,23 +852,19 @@ struct SettingsForm: View {
                     let fields = block.fields.filter { !$0.more && shown($0, settings) }
                     let folded = block.fields.filter { $0.more && shown($0, settings) }
                     if !fields.isEmpty || !folded.isEmpty || block.extra != nil {
-                        Section {
-                            ForEach(fields) { row($0, settings) }
+                        titled(block.title, note: block.note) {
+                            ForEach(fields) { lightable($0, settings) }
                             if let extra = block.extra { self.extra(extra) }
                             if !folded.isEmpty {
                                 // Folded at the end of its card, as the web app folds them.
                                 DisclosureGroup(isExpanded: Binding(get: { more.contains(block.id) }, set: { open in
                                     if open { more.insert(block.id) } else { more.remove(block.id) }
                                 })) {
-                                    ForEach(folded) { row($0, settings) }
+                                    ForEach(folded) { lightable($0, settings) }
                                 } label: {
                                     Text("More options").foregroundStyle(Theme.ink)
                                 }
                             }
-                        } header: {
-                            if !block.title.isEmpty { Text(block.title) }
-                        } footer: {
-                            if !block.note.isEmpty { Text(block.note) }
                         }
                     }
                 }
@@ -877,7 +896,17 @@ struct SettingsForm: View {
             }
         }
         .problem($problem)
-        .task { await load() }
+    }
+
+    /// A card with its title over it and its note under it, where it has them. An empty header or
+    /// footer would still take its room.
+    @ViewBuilder private func titled<Rows: View>(_ title: String, note: String, @ViewBuilder rows: () -> Rows) -> some View {
+        switch (title.isEmpty, note.isEmpty) {
+        case (true, true): Section { rows() }
+        case (true, false): Section { rows() } footer: { Text(note) }
+        case (false, true): Section { rows() } header: { Text(title) }
+        case (false, false): Section { rows() } header: { Text(title) } footer: { Text(note) }
+        }
     }
 
     private func value(_ key: String, _ s: NasSettings) -> J { edits[key] ?? s.values[key] ?? .null }
@@ -903,6 +932,34 @@ struct SettingsForm: View {
     }
 
     // ---------------------------------------------------------------- one setting
+
+    /// Brings up what was found, when it isn't at the top already, and lights it for a moment.
+    private func show(_ target: String?, on page: ScrollViewProxy) async {
+        guard let target, !shownTarget, let settings = loaded.value, let target = standIn(for: target, settings) else { return }
+        shownTarget = true
+        // The rows have to be there first, and the page to have slid in.
+        try? await Task.sleep(for: .milliseconds(450))
+        withAnimation(.snappy) { page.scrollTo(target, anchor: .center) }
+        guard lights else { return }
+        withAnimation(.easeIn(duration: 0.2)) { lit = target }
+        try? await Task.sleep(for: .seconds(2.6))
+        withAnimation(.easeOut(duration: 0.5)) { lit = nil }
+    }
+
+    /// A setting that only shows once another says so isn't on the page yet: then it's that other
+    /// one to go to, since that's where it starts.
+    private func standIn(for id: String, _ s: NasSettings) -> String? {
+        let all = part.blocks.flatMap(\.fields)
+        var field = all.first { $0.id == id }
+        while let hidden = field, !shown(hidden, s) { field = all.first { $0.key == hidden.when?.0 && $0.key != hidden.key } }
+        return field?.id
+    }
+
+    private func lightable(_ f: SettingField, _ s: NasSettings) -> some View {
+        row(f, s)
+            .id(f.id)
+            .listRowBackground(Theme.card.overlay(lit == f.id ? Theme.shared.soft : .clear))
+    }
 
     @ViewBuilder private func row(_ f: SettingField, _ s: NasSettings) -> some View {
         let now = value(f.key, s)

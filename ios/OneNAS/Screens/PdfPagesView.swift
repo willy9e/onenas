@@ -18,7 +18,7 @@ struct PdfPagesView: View {
     @State private var asksTurn = false
     @State private var asksReplace = false
     @State private var asksSplit = false
-    @State private var each = "1"
+    @State private var each = ""
     /// What the NAS is doing: the page waits for it.
     @State private var working: String?
     @State private var said: PdfTools.Said?
@@ -68,7 +68,7 @@ struct PdfPagesView: View {
         .sheet(isPresented: $adding) { PdfTools.FilePicker(pick: add) }
         .sheet(item: $naming) { which in
             let leaves = which == .all ? stack.pages : stack.picked
-            PdfTools.NameSheet(title: which == .all ? "Save as a new file" : "Save these pages",
+            PdfTools.NameSheet(title: which == .all ? "Save as a new file" : leaves.count == 1 ? "Save this page" : "Save these pages",
                                start: which == .all ? stack.newName : stack.pagesName,
                                folder: stack.folder(for: leaves), blacked: PdfTools.blacksOut(leaves)) { save(leaves, as: $0, all: which == .all) }
         }
@@ -81,7 +81,7 @@ struct PdfPagesView: View {
     /// What's being put together, how many pages it has, and whether the NAS has it yet.
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(stack.files.count > 1 ? "Combine into a PDF" : stack.files.first?.name ?? "")
+            Text(stack.names)
                 .font(.title3.weight(.semibold)).foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
@@ -122,7 +122,7 @@ struct PdfPagesView: View {
                     .buttonStyle(.quiet).accessibilityIdentifier("pdfPagesAll")
                 if session.canEdit, stack.canSplit {
                     Button("Split into files…") {
-                        each = "1"
+                        each = ""               // the field says 1, and takes a number without anything to delete first
                         asksSplit = true
                     }
                     .buttonStyle(.quiet)
@@ -378,6 +378,12 @@ extension PdfTools {
         var canSplit: Bool { canReplace && pages.count > 1 && asOpened }
         var allChosen: Bool { !pages.isEmpty && chosen.count == pages.count }
         var picked: [Leaf] { pages.filter { chosen.contains($0.id) } }
+
+        /// The files the pages are from: "Boiler manual.pdf and Swim club.pdf", or "Boiler manual.pdf and 4 more".
+        var names: String {
+            guard files.count > 1 else { return files.first?.name ?? "" }
+            return files[0].name + " and " + (files.count == 2 ? files[1].name : "\((files.count - 1).formatted()) more")
+        }
 
         /// What the new file is called until somebody says otherwise.
         var newName: String { (files.first?.stem ?? "") + (files.count > 1 ? " (combined)" : " (edited)") }

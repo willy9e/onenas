@@ -709,7 +709,7 @@ extension FilesExtra {
                 }
                 .contentMargins(.top, 4, for: .scrollContent)
                 .disabled(busy)
-                .navigationTitle("Get files from someone")
+                .navigationTitle("Get files")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if made == nil {

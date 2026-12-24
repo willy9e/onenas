@@ -25,7 +25,7 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
         case .due: "calendar"
         case .going: "play.circle"
         case .photos: "photo.on.rectangle"
-        case .shortcuts: "square.grid.2x2"
+        case .shortcuts: "bolt"
         case .recent: "clock"
         case .storage: "internaldrive"
         }

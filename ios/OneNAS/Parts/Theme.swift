@@ -242,6 +242,7 @@ struct CardList<Content: View>: View {
     var body: some View {
         List { Group { content }.listRowBackground(Theme.card) }
             .themedList()
+            .contentMargins(.top, 10, for: .scrollContent)
             .readableWidth()
     }
 }
@@ -253,6 +254,7 @@ struct CardForm<Content: View>: View {
     var body: some View {
         Form { Group { content }.listRowBackground(Theme.card) }
             .themedList()
+            .contentMargins(.top, 10, for: .scrollContent)
             .readableWidth()
     }
 }

@@ -38,7 +38,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("customizeHome")
                 NavigationLink { TabsView() } label: { SettingsLabel(title: "Tabs", icon: "dock.rectangle") }
                     .accessibilityIdentifier("customizeTabs")
-                NavigationLink { ShortcutsView() } label: { SettingsLabel(title: "Shortcuts", icon: "square.grid.2x2") }
+                NavigationLink { ShortcutsView() } label: { SettingsLabel(title: "Shortcuts", icon: "bolt") }
                     .accessibilityIdentifier("customizeShortcuts")
                 Toggle(isOn: $prefs.grid) { SettingsLabel(title: "Files as a grid", icon: "square.grid.2x2") }
                 Toggle(isOn: $prefs.compact) { SettingsLabel(title: "Compact rows", icon: "rectangle.compress.vertical") }

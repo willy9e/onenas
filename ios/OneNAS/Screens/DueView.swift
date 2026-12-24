@@ -361,7 +361,7 @@ struct DueLeadsView: View {
     var body: some View {
         LoadedView(state: stored, retry: load) { times in
             CardForm {
-                Section { SettingsNote(text: "How far ahead each kind warns you.") }
+                SettingsIntro(text: "How far ahead each kind warns you.")
                 Section {
                     ForEach(DuePieces.leadKinds, id: \.key) { kind in
                         LabeledContent {

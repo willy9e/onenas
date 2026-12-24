@@ -343,7 +343,7 @@ struct PhotosView: View {
                 Text("Videos").tag("videos")
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: together ? 520 : 360)
+            .frame(maxWidth: together ? 520 : 440)          // as wide as the photos on a phone held upright
             .accessibilityIdentifier("photoKind")
             if nas, !canSearch {
                 Text("Photos and videos in the NAS's folders").font(.footnote).foregroundStyle(Theme.muted)

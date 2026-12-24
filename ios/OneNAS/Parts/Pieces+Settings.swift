@@ -26,8 +26,16 @@ struct SettingsIntro: View {
     var text: String
 
     var body: some View {
-        Section {
-            SettingsNote(text: text).listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+        // A header with nothing under it: a row of its own would stand as tall as every other row,
+        // with one line of text lost in the middle of it.
+        Section {} header: {
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+                .textCase(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityRemoveTraits(.isHeader)
         }
         .listSectionSpacing(14)
     }
