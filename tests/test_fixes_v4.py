@@ -4,6 +4,7 @@ runs rclone or reaches a network: a stand-in answers in its place."""
 import os
 import shutil
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -70,3 +71,50 @@ def test_a_copy_on_hold_has_the_shape_the_apps_are_told(cl):
         assert offsite_files.run(c, force=True) is None
     st = cl.get("/api/offsite/files").json()["status"]
     assert st["state"] == "held" and st["message"].startswith("On hold") and st["folders"] == ["V4/Docs"]
+
+
+# ---------------------------------------------------------------- pressed when nothing can start
+def _until(is_so, seconds=5):
+    """Waits for what a thread of OneNAS's does. Gives back the last answer, so a test can assert it."""
+    for _ in range(seconds * 50):
+        if got := is_so():
+            return got
+        time.sleep(0.02)
+    return is_so()
+
+
+def _history(cl, *starts):
+    return [a["detail"] for a in cl.get("/api/activity").json()["rows"] if a["detail"].startswith(starts)]
+
+
+def test_send_now_and_copy_now_say_when_they_cant_start(cl, monkeypatch):
+    from onenas import changes, db, offsite, offsite_files
+    ran = []
+    monkeypatch.setattr(offsite, "send", lambda c, force=False: ran.append(("backup", force)))
+    monkeypatch.setattr(offsite_files, "run", lambda c, force=False: ran.append(("files", force)))
+    send, copy = "/api/offsite/send", "/api/offsite/files/run"
+    # after a restore, until you've said your files are here
+    with db.connect() as c:
+        changes.hold(c, "Waiting for you to say your files are here, after a restore.", by="move")
+    r = cl.post(send)
+    assert r.status_code == 409 and "Finish the move" in r.json()["detail"]
+    r = cl.post(copy)
+    assert r.status_code == 409 and r.json()["detail"].startswith("On hold")
+    assert cl.get("/api/offsite/files").json()["status"]["message"] == r.json()["detail"]      # and the page says it too, as it did
+    assert cl.get("/api/offsite").json()["status"] is None
+    with db.connect() as c:
+        changes.release(c)
+    # one is on its way
+    for url, lock in ((send, offsite._lock), (copy, offsite_files._lock)):
+        with lock:
+            r = cl.post(url)
+        assert r.status_code == 409 and "already" in r.json()["detail"], url
+    assert not ran and not _history(cl, "Started")            # nor does History say that something began
+    assert cl.post(send).json() == cl.post(copy).json() == {"ok": True}
+    assert _until(lambda: len(ran) == 2) and sorted(ran) == [("backup", True), ("files", True)]
+    assert len(_history(cl, "Started")) == 2
+    # files that changed all at once hold back the copy of the files, not OneNAS's own backups
+    with db.connect() as c:
+        changes.hold(c, "60 files changed or disappeared in the last hour")
+    assert cl.post(copy).status_code == 409 and cl.post(send).json() == {"ok": True}
+    assert _until(lambda: len(ran) == 3) and ran[-1] == ("backup", True)

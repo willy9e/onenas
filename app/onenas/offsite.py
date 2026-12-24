@@ -140,6 +140,12 @@ def local_backups():
     return names
 
 
+def _just_restored(conn):
+    """Nobody has said yet that the files are here (movein.py): until then the copies there are the old NAS's."""
+    from . import changes
+    return (changes.held(conn) or {}).get("by") == "move"
+
+
 def send(conn, force=False):
     """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there."""
     if not configured():
@@ -150,10 +156,7 @@ def send(conn, force=False):
     dump = newest[0]
     if not force and db.get_state(conn, "offsite_last") == dump:
         return None
-    from . import changes
-    if (changes.held(conn) or {}).get("by") == "move":    # just moved in: the copies there are the old NAS's
-        return None
-    if not _lock.acquire(blocking=False):
+    if _just_restored(conn) or not _lock.acquire(blocking=False):
         return None
     try:
         _status(conn, state="running", message=f"Sending {dump}", file=dump)
@@ -256,6 +259,12 @@ def send_now(request: Request):
         raise HTTPException(400, "Off-site backup isn't set up")
     if not local_backups():
         raise HTTPException(400, "There's no backup to send yet")
+    # send() keeps quiet when it has nothing to do, and by then the answer has said that a backup is on its way
+    with db.connect() as c:
+        if _just_restored(c):
+            raise HTTPException(409, "After a restore, nothing is sent off-site until you've said your files are here: press Finish the move on Home.")
+    if _lock.locked():
+        raise HTTPException(409, "A backup is already on its way there. This page shows how it goes.")
 
     def go():
         with db.connect() as c:

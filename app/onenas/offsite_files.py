@@ -88,6 +88,17 @@ def restore_check(fs: list[str]) -> dict:
     return {"ok": not bad, "checked": len(picked), "bad": bad}
 
 
+def _held(conn) -> str | None:
+    """On hold, because lots of files changed at once: the good copies there stay as they are. Says so on the
+    page, and gives back what it said; None when a copy may go."""
+    from . import changes
+    if not changes.held(conn):
+        return None
+    said = "On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."
+    _status(conn, state="held", message=said, folders=folders())
+    return said
+
+
 def run(conn, force=False) -> bool | None:
     """Copy the chosen folders there (nightly, or now). True when done, False when it failed."""
     if not configured():
@@ -99,10 +110,7 @@ def run(conn, force=False) -> bool | None:
     from . import changes
     if not force:
         changes.watch(conn)
-    if changes.held(conn):               # lots of files changed at once: the good copies there stay as they are
-        _status(conn, state="held", message="On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on.", folders=folders())
-        return None
-    if not _lock.acquire(blocking=False):
+    if _held(conn) or not _lock.acquire(blocking=False):
         return None
     fs = folders()
     try:
@@ -187,6 +195,12 @@ def list_versions():
 def run_now(request: Request):
     if not configured():
         raise HTTPException(400, "Choose folders and set up where off-site copies go first")
+    # run() would start nothing in either case, and by then the answer has said that it's copying
+    if _lock.locked():
+        raise HTTPException(409, "Your folders are already being copied there. This page shows how it goes.")
+    with db.connect() as c:
+        if said := _held(c):
+            raise HTTPException(409, said)
 
     def go():
         with db.connect() as c:
