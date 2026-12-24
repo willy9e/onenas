@@ -16,11 +16,12 @@ export async function signedOut() {
   navigator.serviceWorker?.controller?.postMessage("signed-out");
 }
 
-/** A request was turned away (401): on to the sign-in page. The NAS's own answer says needs_password, yes or no
+/** A request was turned away (401): on to the sign-in page, taking along the page this happened on, so that
+ *  signing in comes back to it. The NAS's own answer says needs_password, yes or no
  *  (api.py's Guard), and then this browser forgets first. Something in front of the NAS that wants a sign-in of
  *  its own doesn't say it: whoever is signed in to OneNAS still is, and nothing is forgotten. */
 export async function toSignIn(r: Response) {
   const d = (await r.json().catch(() => null)) as { needs_password?: unknown } | null;
   if (typeof d?.needs_password === "boolean") await signedOut();
-  location.href = "/login";
+  location.href = "/login" + (location.hash.startsWith("#/") ? location.hash : "");
 }

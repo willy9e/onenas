@@ -334,3 +334,21 @@ def test_a_phone_tab_this_nas_doesnt_have_is_kept_when_another_is_changed(cl):
     pick = _part(form, "  } else if (el.dataset.menutab !== undefined) {", "\n  } else if")
     assert 'saved = cur("menu.tabs")' in pick and "const other = tabs.indexOf(el.value);" in pick
     assert "if (other >= 0) tabs[other] = tabs[at];" in pick and "tabs[at] = el.value;" in pick and "await redraw();" in pick
+
+
+# ---------------------------------------------------------------- signing in, and coming back to where one was
+def test_signing_in_opens_the_page_the_link_was_for(cl):
+    """A link into OneNAS (an alert's, a bookmark) landed on Home when the person had to sign in first, and so did
+    anyone whose sign-in ran out in the middle of work: every way of signing in went to plain "/"."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    r = TestClient(api.app).get("/", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/login"      # no # part of its own: the browser keeps the link's
+    login = _src("login.ts")
+    assert 'const back = location.hash.startsWith("#/") ? location.hash : "";' in login      # only a page of the app
+    assert 'location.href = "/";' not in login and login.count('location.href = "/" + back;') == 3
+    assert 'location.href = creating ? "/#/setup" : "/" + back;' in login                   # the first password still starts the set-up
+    # a request turned away in the middle of work takes its page along to the sign-in page
+    assert 'location.href = "/login" + (location.hash.startsWith("#/") ? location.hash : "");' in _part(_src("signed-out.ts"), "export async function toSignIn(", "\n}")
+    # Sign out doesn't: the next person to sign in there starts on their own start page
+    assert 'await signedOut(); location.href = "/login"; }' in _src("security.ts")
