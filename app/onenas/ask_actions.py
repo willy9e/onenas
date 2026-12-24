@@ -52,8 +52,20 @@ def parse(text: str) -> dict[str, str] | None:
     return None
 
 
-def _match(c, what: str) -> list[dict[str, Any]]:
-    """The files a phrase like "2024 Duke bills" or "everything from State Farm" means."""
+def _folder(body: dict) -> str | None:
+    """The folder a change is kept to ("Only in ..." on the Ask page), or None for the whole NAS."""
+    said = str(body.get("folder") or "").strip().strip("/")
+    if not said:
+        return None
+    folder = organize.safe_rel(said)
+    if not folder:                  # a question falls back to everything; a change mustn't reach further than was said
+        raise HTTPException(400, f"“{said}” isn't a folder OneNAS can use")
+    return folder
+
+
+def _match(c, what: str, folder: str | None = None) -> list[dict[str, Any]]:
+    """The files a phrase like "2024 Duke bills" or "everything from State Farm" means: all of them,
+    or those in one folder (and below)."""
     years = [int(y) for y in YEAR.findall(what)]
     rest = YEAR.sub(" ", what)
     rest = re.sub(r"\b(from|by|sent by)\b", " ", rest, flags=re.I)
@@ -63,6 +75,9 @@ def _match(c, what: str) -> list[dict[str, Any]]:
     sc, sp = accounts.scope_sql()
     sql = "SELECT id, path, name, tags, category, locked FROM items WHERE path NOT LIKE '\\_to\\_delete/%%'" + sc
     args: list[Any] = [*sp]
+    if folder:
+        sql += " AND path LIKE %s"
+        args.append(accounts._esc(folder) + "/%")
     if words:
         sql += " AND (tsv @@ to_tsquery('english', %s) OR meta_tsv @@ to_tsquery('english', %s) OR lower(path) LIKE %s)"
         q = " & ".join(words)
@@ -123,7 +138,8 @@ def _allowed() -> None:
 @router.post("/api/ask/plan")
 def plan(body: dict = Body(...)):
     """What a request would change, without changing anything. {"action": null} if it isn't one
-    (or changing files by asking is turned off: then it's answered as a question)."""
+    (or changing files by asking is turned off: then it's answered as a question). "folder" keeps it
+    to the files in one folder (left out or "": the whole NAS), and the action names it."""
     from . import prefs
     with db.connect() as c:
         if prefs.effective(c)["ask.changes"] == "off":
@@ -131,26 +147,29 @@ def plan(body: dict = Body(...)):
     p = parse(str(body.get("text") or "")[:500])
     if not p:
         return {"action": None}
+    folder = _folder(body)
     with db.connect() as c:
         target = _target(p["kind"], p["target"])
-        rows = _match(c, p["what"])
+        rows = _match(c, p["what"], folder)
     more = len(rows) > LIMIT
     changes = _preview(p["kind"], target, rows[:LIMIT])
-    return {"action": {"kind": p["kind"], "what": p["what"], "target": target, "count": len(changes), "too_many": more,
+    return {"action": {"kind": p["kind"], "what": p["what"], "target": target, "folder": folder, "count": len(changes), "too_many": more,
                        "ids": [x["id"] for x in changes], "items": changes[:SHOW]}}
 
 
 @router.post("/api/ask/apply")
 def apply(request: Request, body: dict = Body(...)):
-    """{"text", "ids"}: do what the request says to the files shown in its preview."""
+    """{"text", "ids", "folder"}: do what the request says to the files shown in its preview
+    (with the folder its plan was kept to, if it was)."""
     _allowed()
     p = parse(str(body.get("text") or "")[:500])
     if not p:
         raise HTTPException(400, "That isn't a request OneNAS can carry out")
     want = {int(i) for i in (body.get("ids") or [])[:LIMIT]}
+    folder = _folder(body)
     with db.connect() as c:
         target = _target(p["kind"], p["target"])
-        changes = [x for x in _preview(p["kind"], target, _match(c, p["what"])) if x["id"] in want]
+        changes = [x for x in _preview(p["kind"], target, _match(c, p["what"], folder)) if x["id"] in want]
         done, before, errors = 0, [], []
         batch = None
         if p["kind"] == "move":

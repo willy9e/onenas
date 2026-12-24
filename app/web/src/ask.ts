@@ -1,4 +1,4 @@
-import type { Actions, AskApplied, AskChunk, AskPlan, AskTotals, ChatMsg, Params } from "./types";
+import type { Actions, AskAction, AskApplied, AskChunk, AskPlan, AskTotals, ChatMsg, Params } from "./types";
 import { hasAddon } from "./addons";
 import { pickFolder } from "./browse";
 import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, toast } from "./dom";
@@ -37,14 +37,18 @@ export async function viewAsk(params: Params = {}) {
 
 const VERB: Record<string, string> = { move: "Move", tag: "Tag", category: "Set the category of" };
 
+/** A change's card. The folder it's kept to is missing from a card kept in this browser since before OneNAS sent it. */
+interface Card extends ChatMsg { action?: AskAction & { folder?: string | null } }
+
 /** A change Ask would make, with the files it found, to approve (or a note of what was done) */
-export function actionHTML(m: ChatMsg, i: number) {
+export function actionHTML(m: Card, i: number) {
   const a = m.action; if (!a) return "";
   if (m.applied) return `<div>${esc(m.applied.message)}.${m.applied.errors.length ? ` <span class="warnt small">${m.applied.errors.length} couldn't: ${esc(m.applied.errors[0])}</span>` : ""}
       ${m.undone ? `<div class="muted small">Undone.</div>` : m.applied.action_id ? `<div style="margin-top:8px"><button class="sm" data-act="askUndo" data-i="${i}">Undo</button></div>` : ""}</div>`;
-  if (!a.count) return `<div>Nothing to change: no files match “${esc(a.what)}”${a.kind === "move" ? " outside that folder" : ""}.</div>`;
+  const where = a.folder ? ` in <b>${esc(a.folder)}</b>` : "";       // "Only in ..." was chosen: the change stays there too
+  if (!a.count) return `<div>Nothing to change${where}: no files match “${esc(a.what)}”${a.kind === "move" ? ` outside ${esc(a.target)}` : ""}.</div>`;
   const what = a.kind === "move" ? `into <b>${esc(a.target)}</b>` : a.kind === "tag" ? `as <b>${esc(a.target)}</b>` : `to <b>${esc(a.target)}</b>`;
-  return `<div>${VERB[a.kind]} <b>${a.count.toLocaleString()}</b> file${a.count === 1 ? "" : "s"} matching “${esc(a.what)}” ${what}?${a.too_many ? ` <span class="muted small">(the first ${a.count.toLocaleString()}; ask again for the rest)</span>` : ""}</div>
+  return `<div>${VERB[a.kind]} <b>${a.count.toLocaleString()}</b> file${a.count === 1 ? "" : "s"}${where} matching “${esc(a.what)}” ${what}?${a.too_many ? ` <span class="muted small">(the first ${a.count.toLocaleString()}; ask again for the rest)</span>` : ""}</div>
     <div class="list small" style="margin:8px 0;max-height:260px;overflow:auto">${a.items.map(x => `<div class="it" data-act="open" data-id="${x.id}"><div class="grow"><div class="path">${esc(x.path)}${a.kind === "move" ? ` → <b>${esc(x.to)}</b>` : ""}</div></div></div>`).join("")}
       ${a.count > a.items.length ? `<div class="muted">…and ${(a.count - a.items.length).toLocaleString()} more</div>` : ""}</div>
     <div class="row"><button class="primary sm" data-act="askApply" data-i="${i}">${VERB[a.kind]} ${a.count.toLocaleString()}</button><button class="sm" data-act="askCancel" data-i="${i}">Cancel</button>
@@ -90,7 +94,7 @@ const srcsHTML = (m: ChatMsg) => {
 export async function sendAsk(text: string) {
   // "move all 2024 Duke bills into Bills/Duke": a change to files, shown first (ask_actions.py)
   if (["owner", "editor"].includes(meRole()) && pref("ask.changes") !== "off") {
-    const p = await api<AskPlan>("/api/ask/plan", { method: "POST", body: { text } }).catch((e: unknown) => ({ action: null, error: errText(e) }));
+    const p = await api<AskPlan>("/api/ask/plan", { method: "POST", body: { text, folder: S.askFolder || undefined } }).catch((e: unknown) => ({ action: null, error: errText(e) }));
     if (p.action || "error" in p) {             // an error here means it was a change OneNAS can't make as asked
       S.chat.push({ role: "user", content: text });
       S.chat.push(p.action ? { role: "assistant", content: "", action: p.action, request: text } : { role: "assistant", content: "", error: String((p as { error: string }).error) });
@@ -126,9 +130,9 @@ export async function sendAsk(text: string) {
 export const actions = {
   askEx: el => sendAsk(el.textContent),
   askApply: el => guard(async () => {
-    const m = S.chat[Number(el.dataset.i)]; if (!m?.action) return;
+    const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.action) return;
     el.disabled = true; el.textContent = "Working…";
-    m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids } }); renderChat();
+    m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined } }); renderChat();
   }),
   askCancel: el => { const i = Number(el.dataset.i); S.chat.splice(i - 1, 2); renderChat(); },
   askUndo: el => guard(async () => {

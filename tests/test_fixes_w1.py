@@ -114,3 +114,54 @@ def test_ask_moves_to_a_folder_as_its_own_tip_says(cl):
     p = cl.post("/api/ask/plan", json={"text": "move all 2024 bills to W1/Taxes"}).json()["action"]
     assert p and p["kind"] == "move" and p["target"] == "W1/Taxes" and p["ids"] == [bill]
     assert p["items"] == [{"id": bill, "path": "W1/In/bill.pdf", "to": "W1/Taxes/bill.pdf"}]
+
+
+def _tags(*ids):
+    from onenas import db
+    with db.connect() as c:
+        return {r["id"]: r["tags"] for r in c.execute("SELECT id, tags FROM items WHERE id = ANY(%s)", (list(ids),))}
+
+
+def test_ask_keeps_a_change_to_its_folder(cl):
+    """With "Only in <folder>" chosen, a change asked for in words was made to matching files on the whole NAS."""
+    a = _file("W1/Bills/sf-home.pdf", correspondent="State Farm", text_content="State Farm policy")
+    deep = _file("W1/Bills/2024/sf-boat.pdf", correspondent="State Farm", text_content="State Farm policy")
+    b = _file("W1/Other/sf-car.pdf", correspondent="State Farm", text_content="State Farm policy")
+    near = _file("W1/Bills2/sf-bike.pdf", correspondent="State Farm", text_content="State Farm policy")
+    text = "tag everything from State Farm as insurance"
+    p = cl.post("/api/ask/plan", json={"text": text, "folder": "W1/Bills"}).json()["action"]
+    assert sorted(p["ids"]) == sorted([a, deep]) and p["count"] == 2 and p["folder"] == "W1/Bills"
+    assert sorted(x["id"] for x in p["items"]) == sorted([a, deep])
+    # the folder comes back as it's kept to, however it was written
+    assert cl.post("/api/ask/plan", json={"text": text, "folder": " /W1//Bills/ "}).json()["action"]["folder"] == "W1/Bills"
+    # no folder, or "" (what the iPhone app sends for everything): the whole NAS, and null says so
+    for body in ({"text": text}, {"text": text, "folder": ""}, {"text": text, "folder": None}, {"text": text, "folder": "/"}):
+        p = cl.post("/api/ask/plan", json=body).json()["action"]
+        assert sorted(p["ids"]) == sorted([a, deep, b, near]) and p["folder"] is None, body
+    # an underscore is a letter of the name, not "any letter"
+    p = cl.post("/api/ask/plan", json={"text": text, "folder": "W1/Bi_ls"}).json()["action"]
+    assert p["count"] == 0 and p["ids"] == [] and p["folder"] == "W1/Bi_ls"
+    # a folder that can't be one: a change doesn't quietly become one to everything
+    r = cl.post("/api/ask/plan", json={"text": text, "folder": "../x"})
+    assert r.status_code == 400 and "isn't a folder" in r.json()["detail"]
+    assert cl.post("/api/ask/apply", json={"text": text, "ids": [a, b], "folder": "../x"}).status_code == 400
+    assert _tags(a, b) == {a: [], b: []}
+    assert cl.post("/api/ask/plan", json={"text": "how much did I pay State Farm?", "folder": "../x"}).json() == {"action": None}
+    # carried out for the files in the folder and no others, whatever ids come with it
+    r = cl.post("/api/ask/apply", json={"text": text, "ids": [a, deep, b, near], "folder": "W1/Bills"}).json()
+    assert r["done"] == 2 and r["errors"] == []
+    assert _tags(a, deep, b, near) == {a: ["insurance"], deep: ["insurance"], b: [], near: []}
+    # a move takes the files of the folder to wherever was said
+    os.makedirs(os.path.join(NAS, "W1/Sorted"), exist_ok=True)
+    text = "move everything from State Farm into W1/Sorted/Insurance"
+    p = cl.post("/api/ask/plan", json={"text": text, "folder": "W1/Other"}).json()["action"]
+    assert p["ids"] == [b] and p["folder"] == "W1/Other" and p["items"] == [{"id": b, "path": "W1/Other/sf-car.pdf", "to": "W1/Sorted/Insurance/sf-car.pdf"}]
+    assert cl.post("/api/ask/apply", json={"text": text, "ids": [a, b], "folder": "W1/Other"}).json()["done"] == 1
+    assert os.path.exists(os.path.join(NAS, "W1/Sorted/Insurance/sf-car.pdf")) and os.path.exists(os.path.join(NAS, "W1/Bills/sf-home.pdf"))
+
+
+def test_the_ask_page_sends_its_folder_with_a_change():
+    s = _web("ask.ts")
+    assert 'api<AskPlan>("/api/ask/plan", { method: "POST", body: { text, folder: S.askFolder || undefined } })' in s
+    assert "body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined }" in s
+    assert "in <b>${esc(a.folder)}</b>" in s                         # and the card says where

@@ -1325,6 +1325,7 @@ class AskAction(TypedDict):
     kind: Literal["move", "tag", "category"]
     what: str
     target: str
+    folder: str | None             # the folder it's kept to ("Only in ..." on the Ask page); None: the whole NAS
     count: int
     too_many: bool
     ids: list[int]
