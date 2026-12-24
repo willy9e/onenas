@@ -17,7 +17,14 @@ final class Session {
     private(set) var phase: Phase = .starting
     private(set) var client: OneNASClient?
     private(set) var config: ServerConfig? {
-        didSet { Formats.shared.follow(config) }
+        didSet {
+            Formats.shared.follow(config)
+            // The searches kept on this iPhone are one account's: another that signs in here
+            // (the session ran out, or was ended from the web) doesn't find them
+            if let me = config?.me, let base = client?.base {
+                RecentSearches.belong(to: "\(nasID(for: base)) \(me.owner ? "owner" : "account " + me.name)")
+            }
+        }
     }
     private(set) var auth: AuthState?
     /// Shown on the sign-in screen after the session ends on its own.

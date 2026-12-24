@@ -101,8 +101,8 @@ struct BrowseView: View {
                 Task {
                     problem = await session.attempt { c in
                         switch what {
-                        case .file(let item): _ = try await c.move(items: [item.id], to: to)
-                        case .folder(let name): _ = try await c.move(folders: [join(name)], to: to)
+                        case .file(let item): try await c.move(items: [item.id], to: to).checked()
+                        case .folder(let name): try await c.move(folders: [join(name)], to: to).checked()
                         case .newFolder: break
                         }
                     }
@@ -285,11 +285,10 @@ struct BrowseView: View {
 
     private func trash(_ what: Trashing) async {
         problem = await session.attempt { c in
-            let reply = switch what {
-            case .file(let item): try await c.trash(items: [item.id])
-            case .folder(let name): try await c.trash(folders: [join(name)])
+            switch what {
+            case .file(let item): try await c.trash(items: [item.id]).checked()
+            case .folder(let name): try await c.trash(folders: [join(name)]).checked()
             }
-            if let first = reply.errors.first { throw APIError.server(status: 400, message: first) }
         }
         await load()
     }

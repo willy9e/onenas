@@ -127,7 +127,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             // told what the NAS has and puts that back.
             if changedFields.contains(.parentItemIdentifier) {
                 guard case .folder(let to) = parent else { throw CocoaError(.fileWriteNoPermission) }
-                _ = try await client.move(items: [id], to: to)
+                try await client.move(items: [id], to: to).checked()
             }
             if changedFields.contains(.filename) {
                 _ = try await client.rename(item: id, to: name)
@@ -143,8 +143,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             if case .failure(let e) = r { completionHandler(e) } else { completionHandler(nil) }
         }) { client in
             switch Ref(identifier) {
-            case .file(let id): _ = try await client.trash(items: [id])
-            case .folder(let path): _ = try await client.trash(folders: [path])
+            case .file(let id): try await client.trash(items: [id]).checked()
+            case .folder(let path): try await client.trash(folders: [path]).checked()
             case .root, .other: throw CocoaError(.fileWriteNoPermission)
             }
             return true

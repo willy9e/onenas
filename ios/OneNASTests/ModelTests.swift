@@ -48,6 +48,133 @@ final class ModelTests: XCTestCase {
         XCTAssertNotNil(Dates.parse("2026-06-20T09:00:00"))
         XCTAssertNil(Dates.parse("soon"))
         XCTAssertEqual(Dates.parse("2026-06-20T09:00:00+02:00"), Dates.parse("2026-06-20T07:00:00Z"))
+        XCTAssertNil(Dates.parse("2026-02-30"))
+        XCTAssertNil(Dates.parse("2026/02/03"))
+        XCTAssertNil(Dates.parse("+026-02-03"))
+    }
+
+    /// Clocks go forward at midnight in some places, so some days have no 00:00. One such date in a
+    /// reply once cost the whole reply.
+    func testADayWithNoMidnightIsStillADay() throws {
+        let santiago = try XCTUnwrap(TimeZone(identifier: "America/Santiago")), cairo = try XCTUnwrap(TimeZone(identifier: "Africa/Cairo"))
+        for (text, zone) in [("2026-09-06", santiago), ("2025-09-07", santiago), ("2026-04-24", cairo), ("2026-12-24", cairo)] {
+            let day = try XCTUnwrap(Dates.day(text, in: zone), "\(text) in \(zone.identifier)")
+            XCTAssertEqual(Dates.dayText(day, in: zone), text)
+        }
+        XCTAssertEqual(Dates.day("2026-09-06", in: santiago), Dates.parse("2026-09-06T04:00:00Z"))
+    }
+
+    /// What's typed for an amount, read the way it's written where the iPhone is.
+    func testAmountsAreReadAsTheyAreTyped() {
+        let us = Locale(identifier: "en_US"), germany = Locale(identifier: "de_DE"), india = Locale(identifier: "en_IN")
+        for (typed, want) in [("128.40", "128.40"), ("128", "128"), ("1,234.56", "1234.56"), ("$1,234", "1234"), ("12,5", "12.5"), (".5", "0.5"),
+                              ("1 234,56", "1234.56"), ("1.234.567", "1234567"), ("0.125", "0.125"), ("-20", "-20"), ("€ 9", "9"), ("7.", "7")] {
+            XCTAssertEqual(DetailsEditor.amount(typed, locale: us), want, typed)
+        }
+        XCTAssertEqual(DetailsEditor.amount("1.234", locale: us), "1.234")
+        XCTAssertEqual(DetailsEditor.amount("1.234", locale: germany), "1234")
+        XCTAssertEqual(DetailsEditor.amount("1.234,56", locale: germany), "1234.56")
+        XCTAssertEqual(DetailsEditor.amount("1,234", locale: germany), "1.234")
+        XCTAssertEqual(DetailsEditor.amount("1,00,000.50", locale: india), "100000.50")
+        // Arabic and Persian digits, with their own decimal mark and thousands mark
+        XCTAssertEqual(DetailsEditor.amount("١٢٨٫٤٠", locale: Locale(identifier: "ar_EG")), "128.40")
+        XCTAssertEqual(DetailsEditor.amount("۱٬۲۳۴", locale: Locale(identifier: "fa_IR")), "1234")
+        for typed in ["12.50.", "twelve", "1,2,3", "5 USD", "", ".", "-", "1-2", "1.2.3,4,5", "200000000000"] {
+            XCTAssertNil(DetailsEditor.amount(typed, locale: us), typed)
+        }
+        // What the field shows reads back as the same amount, wherever the iPhone is
+        for id in ["en_US", "de_DE", "fr_FR", "ar_EG", "fa_IR", "en_IN", "de_CH"] {
+            let here = Locale(identifier: id)
+            for amount in [128.4, 1234.56, 20, 0.5, 1_000_000] {
+                let shown = DetailsEditor.shown(amount, locale: here)
+                XCTAssertEqual(DetailsEditor.amount(shown, locale: here).flatMap(Double.init), amount, "\(shown) in \(id)")
+            }
+        }
+        XCTAssertEqual(DetailsEditor.shown(nil), "")
+    }
+
+    /// The NAS counts days by one calendar, whatever calendar the iPhone shows.
+    func testDaysAreWrittenByTheNASsCalendar() throws {
+        let day = try XCTUnwrap(Dates.day("2026-12-24"))
+        XCTAssertEqual(Dates.dayText(day), "2026-12-24")
+        XCTAssertEqual(DetailsEditor.day(day), .s("2026-12-24"))
+        XCTAssertEqual(DetailsEditor.day(nil), .null)
+    }
+
+    /// Tags add up: a file has to carry every one. The other filters are one value at a time.
+    func testTagsAddUpAndComeOffOneByOne() {
+        var q = SearchQuery(text: "roof")
+        q.tags = ["bill", "water"]
+        XCTAssertEqual(q.filterParams["tag"], "bill,water")
+        XCTAssertEqual(SearchFilter.tag.values(in: q), ["bill", "water"])
+        SearchFilter.tag.remove("bill", from: &q)
+        XCTAssertEqual(q.tags, ["water"])
+        SearchFilter.tag.remove("water", from: &q)
+        XCTAssertNil(q.filterParams["tag"])
+        XCTAssertEqual(SearchFilter.tag.values(in: q), [])
+        q.category = "Home"
+        XCTAssertEqual(SearchFilter.category.values(in: q), ["Home"])
+        SearchFilter.category.remove("Home", from: &q)
+        XCTAssertEqual(q.category, "")
+        XCTAssertEqual(SearchView.sorts(for: q).map(SearchWords.sort), ["Best match", "Newest", "Oldest", "Largest", "Smallest", "Name"])
+    }
+
+    /// The searches kept on this iPhone are one account's. The same person signing in again finds
+    /// them; another doesn't.
+    func testRecentSearchesBelongToOneAccount() throws {
+        let name = "recent-\(UUID().uuidString)"
+        let kept = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { kept.removePersistentDomain(forName: name) }
+        // The app was updated while someone was signed in: what they had looked for stays theirs
+        _ = RecentSearches.keep("electric", in: kept)
+        RecentSearches.belong(to: "nas-1 owner", in: kept)
+        XCTAssertEqual(RecentSearches.kept(in: kept), ["electric"])
+        RecentSearches.belong(to: "nas-1 owner", in: kept)
+        XCTAssertEqual(RecentSearches.kept(in: kept), ["electric"])
+        RecentSearches.belong(to: "nas-1 account sam", in: kept)
+        XCTAssertEqual(RecentSearches.kept(in: kept), [])
+    }
+
+    /// A move or a trash the NAS wouldn't do comes back as an answer with the reason in it.
+    func testARefusedMoveOrTrashSaysWhy() throws {
+        let done: TrashReply = try decode(#"{"trashed": 1, "errors": []}"#)
+        XCTAssertNoThrow(try done.checked())
+        let refused: TrashReply = try decode(#"{"trashed": 0, "errors": ["a.lrcat: That's part of an app library"]}"#)
+        XCTAssertThrowsError(try refused.checked()) { XCTAssertEqual($0.localizedDescription, "a.lrcat: That's part of an app library") }
+        let stuck: MoveReply = try decode(#"{"moved": 0, "errors": ["Locked"]}"#)
+        XCTAssertThrowsError(try stuck.checked()) { XCTAssertEqual($0.localizedDescription, "Locked") }
+    }
+
+    /// Fetching a file: what came of it is handed over once, stopping it leaves nothing to show,
+    /// and a page that's closed takes its fetch with it.
+    @MainActor
+    func testAFetchedFileIsHandedOverOnce() async throws {
+        let nowhere = OneNASClient(base: try XCTUnwrap(URL(string: "http://localhost:9")))
+        let file = Item(id: 1, path: "a.txt", name: "a.txt")
+        let fetch = FileFetch()
+        XCTAssertNil(fetch.take())
+        fetch.start(file, toShare: true, from: nowhere)
+        XCTAssertTrue(fetch.on)
+        for _ in 0..<200 where fetch.on { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(fetch.on)
+        let came = try XCTUnwrap(fetch.take())
+        XCTAssertTrue(came.toShare)
+        guard case .failure(APIError.unreachable) = came.result else { return XCTFail("\(came.result)") }
+        XCTAssertNil(fetch.take())
+
+        fetch.start(file, toShare: false, from: nowhere)
+        fetch.stop()
+        for _ in 0..<200 where fetch.on { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(fetch.on)
+        XCTAssertNil(fetch.take())
+
+        weak var closed: FileFetch?
+        do {
+            let page = FileFetch()
+            page.start(file, toShare: false, from: nowhere)
+            closed = page
+        }
+        XCTAssertNil(closed)
     }
 
     func testItem() throws {

@@ -96,6 +96,23 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue(s.files.contains { $0.name == "Sourdough.md" }, "\(s.files.map(\.name))")
     }
 
+    /// Tags add up on the NAS too: what it counts beside a tag, with one already picked, is how
+    /// many files picking that one as well leaves. And its smallest-first order.
+    func testTagsNarrowTogether() async throws {
+        let c = try await client()
+        var q = SearchQuery(tag: "bill", sort: .smallest)
+        let bills = try await c.search(q)
+        XCTAssertGreaterThan(bills.total, 1)
+        let sizes = bills.results.map { $0.size ?? 0 }
+        XCTAssertEqual(sizes, sizes.sorted())
+        let water = try await c.facets(q).tag.first { $0.v == "water" }
+        q.tags = ["bill", "water"]
+        let both = try await c.search(q)
+        XCTAssertEqual(both.total, try XCTUnwrap(water).n)
+        XCTAssertLessThan(both.total, bills.total)
+        XCTAssertTrue(both.results.allSatisfy { Set(["bill", "water"]).isSubset(of: Set($0.tags ?? [])) })
+    }
+
     func testAFilesBytesAndThumbnail() async throws {
         let c = try await client()
         let home = try await c.browse("Documents/Home")

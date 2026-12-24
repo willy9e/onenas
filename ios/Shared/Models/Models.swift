@@ -378,6 +378,23 @@ struct TrashReply: Codable, Sendable {
     var errors: [String]
 }
 
+// A move or a trash answers "done" even when the NAS wouldn't do it (a file inside an app's
+// library, a locked folder), and says why in `errors`. Where one thing was asked for, that's
+// the answer to show.
+extension MoveReply {
+    @discardableResult func checked() throws -> MoveReply {
+        if let first = errors.first { throw APIError.server(status: 400, message: first) }
+        return self
+    }
+}
+
+extension TrashReply {
+    @discardableResult func checked() throws -> TrashReply {
+        if let first = errors.first { throw APIError.server(status: 400, message: first) }
+        return self
+    }
+}
+
 /// A key this device can send files with. `key` is shown once, when it's made.
 struct DeviceKey: Codable, Sendable {
     var id: Int

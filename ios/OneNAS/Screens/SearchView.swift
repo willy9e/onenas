@@ -12,8 +12,12 @@ struct SearchView: View {
     @State private var shown: SearchQuery?
     /// A search on its way while the one before it is still on screen.
     @State private var fetching: SearchQuery?
-    /// What the NAS counted for each filter, for the search that's showing.
+    /// What the NAS counted for each filter, and the search it counted them for: when that isn't
+    /// the one showing (the page was left while the counts were out), they're asked for again.
     @State private var facets: Facets?
+    @State private var countedFor: SearchQuery?
+    /// More of the list was asked for and couldn't be had: the end of the list says so.
+    @State private var stalled = false
     @State private var offered: Suggestions?
     @State private var recent = RecentSearches.kept()
     /// How many files of each kind the NAS has, for the page before a search.
@@ -24,6 +28,9 @@ struct SearchView: View {
     @FocusState private var typing: Bool
     private let edge: CGFloat = 16
     private let gap: CGFloat = 14
+    /// The least a File type tile is wide. It grows with the text, so that large text gets one
+    /// tile to a line with its name whole, not two with the names cut to a few letters.
+    @ScaledMetric(relativeTo: .subheadline) private var tile: CGFloat = 140
 
     var body: some View {
         Group {
@@ -83,7 +90,8 @@ struct SearchView: View {
     private var title: String {
         guard let start else { return "Search" }
         let q = query ?? start
-        if let named = [SearchFilter.category.name(q.category), q.tag, q.correspondent, q.text].first(where: { !$0.isEmpty }) { return named }
+        if let named = [SearchFilter.category.name(q.category), q.tags.joined(separator: ", "), q.correspondent, q.text]
+            .first(where: { !$0.isEmpty }) { return named }
         if !q.docType.isEmpty { return q.docType.capitalized }
         if let last = q.folder.split(separator: "/").last { return String(last) }
         if !q.kind.isEmpty { return SearchWords.kind(q.kind) }
@@ -139,7 +147,10 @@ struct SearchView: View {
                         .foregroundStyle(Theme.shared.accent)
                         .padding(.horizontal, 8)
                         .frame(minHeight: 34)
+                        // As the chips beside it: the gap around it takes the tap too
+                        .padding(4)
                         .contentShape(Rectangle())
+                        .padding(-4)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear recent searches")
@@ -150,7 +161,7 @@ struct SearchView: View {
     /// The web's File type list, for the whole NAS: each kind leads to its files, newest first.
     private var kindsCard: some View {
         TitledCard(title: "File type") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10, alignment: .top)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: 10, alignment: .top)], spacing: 10) {
                 ForEach(everything, id: \.v) { row in
                     NavigationLink(value: Route.search(SearchQuery(kind: row.v, sort: .newest))) {
                         HStack(spacing: 10) {
@@ -161,12 +172,13 @@ struct SearchView: View {
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(SearchWords.kind(row.v)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
-                                    .lineLimit(1).minimumScaleFactor(0.8)
+                                    .lineLimit(2).minimumScaleFactor(0.9).multilineTextAlignment(.leading)
                                 Text(row.n.formatted()).font(.caption).monospacedDigit().foregroundStyle(Theme.muted)
                             }
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
                         .frame(minHeight: 52)
                         .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(Rectangle())
@@ -299,6 +311,23 @@ struct SearchView: View {
 
     /// How many files there are, large, and how they're sorted: the web page's toolbar.
     private func header(_ found: SearchResult, _ query: SearchQuery) -> some View {
+        // On one line where they fit. With large text they don't, and the sort goes under the count
+        // so that neither is cut short.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                count(found)
+                Spacer(minLength: 8)
+                sortMenu(query)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                count(found)
+                sortMenu(query)
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func count(_ found: SearchResult) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(found.total.formatted()).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
@@ -308,10 +337,7 @@ struct SearchView: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             if fetching != nil { ProgressView().controlSize(.small) }
-            Spacer(minLength: 8)
-            sortMenu(query)
         }
-        .padding(.horizontal, 4)
     }
 
     private func sortMenu(_ query: SearchQuery) -> some View {
@@ -328,16 +354,18 @@ struct SearchView: View {
             .foregroundStyle(Theme.shared.accent)
             .lineLimit(1)
             .fixedSize()
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
+        // As tall to the finger as a button should be, and no taller on the page than its words
+        .padding(.vertical, -4)
         .accessibilityLabel("Sort by")
         .accessibilityValue(SearchWords.sort(query.sort))
     }
 
     /// The web's choices, in its order. "Best match" needs words to match.
     nonisolated static func sorts(for query: SearchQuery) -> [SearchQuery.Sort] {
-        let all: [SearchQuery.Sort] = [.relevance, .newest, .oldest, .largest, .name]
+        let all: [SearchQuery.Sort] = [.relevance, .newest, .oldest, .largest, .smallest, .name]
         return all.filter { $0 != .relevance || !query.text.isEmpty || query.sort == .relevance }
     }
 
@@ -349,8 +377,14 @@ struct SearchView: View {
         return [FacetRow(v: query.kind, n: 0)] + rows
     }
 
-    private func filters(on query: SearchQuery) -> [SearchFilter] {
-        SearchFilter.allCases.filter { !$0.value(in: query).isEmpty }
+    /// A filter that's in force, as one chip. Tags add up, so each tag is one of its own.
+    private struct InForce: Hashable {
+        var filter: SearchFilter
+        var value: String
+    }
+
+    private func filters(on query: SearchQuery) -> [InForce] {
+        SearchFilter.allCases.flatMap { filter in filter.values(in: query).map { InForce(filter: filter, value: $0) } }
     }
 
     /// The NAS counted something to narrow by besides the kind of file.
@@ -366,11 +400,11 @@ struct SearchView: View {
     /// The web's filters on one line that scrolls sideways: the rest of them behind a menu, the
     /// ones in force as filled chips a tap takes off, then the kinds of file with their counts.
     private func strip(_ query: SearchQuery) -> some View {
-        Strip(bleed: edge) {
+        Strip(bleed: edge, reach: 5) {
             if let facets, offersFilters { filtersMenu(facets, query) }
-            ForEach(filters(on: query), id: \.self) { filter in
-                let words = filter.chip(filter.value(in: query))
-                Button { change { filter.set("", in: &$0) } } label: { SearchChip(text: words, on: true, removes: true) }
+            ForEach(filters(on: query), id: \.self) { one in
+                let words = one.filter.chip(one.value)
+                Button { change { one.filter.remove(one.value, from: &$0) } } label: { SearchChip(text: words, on: true, removes: true) }
                     .buttonStyle(.plain)
                     .accessibilityLabel(words)
                     .accessibilityHint("Takes this filter off")
@@ -387,13 +421,17 @@ struct SearchView: View {
         }
     }
 
-    /// Document type, From, Category and Tags, each with the web's counts. One value of each at a time.
+    /// Document type, From, Category and Tags, each with the web's counts. One value at a time of
+    /// the first three. Tags add up, as on the web: a file has to carry every one that's picked,
+    /// which is what the NAS's count beside each tag says.
     private func filtersMenu(_ facets: Facets, _ query: SearchQuery) -> some View {
         let active = filters(on: query).count + (query.kind.isEmpty ? 0 : 1)
         return Menu {
             ForEach(SearchFilter.allCases, id: \.self) { filter in
                 let rows = filter.rows(in: facets), now = filter.value(in: query)
-                if !rows.isEmpty {
+                if filter == .tag {
+                    if !rows.isEmpty || !query.tags.isEmpty { tagsMenu(rows, query) }
+                } else if !rows.isEmpty {
                     Picker(filter.title, selection: Binding(get: { now }, set: { picked in change { filter.set(picked, in: &$0) } })) {
                         Text("Any").tag("")
                         ForEach(rows, id: \.v) { row in
@@ -417,6 +455,26 @@ struct SearchView: View {
             SearchChip(text: "Filters", icon: "line.3.horizontal.decrease")
         }
         .accessibilityLabel("Filters")
+    }
+
+    private func tagsMenu(_ rows: [FacetRow], _ query: SearchQuery) -> some View {
+        let picked = query.tags
+        // The ones in force stay in the list when the NAS's own list is cut short of them
+        let lost = picked.filter { tag in !rows.contains { $0.v == tag } }
+        return Menu(SearchFilter.tag.title) {
+            ForEach(lost, id: \.self) { tag in
+                Toggle(tag, isOn: Binding(get: { true }, set: { _ in change { $0.tags.removeAll { $0 == tag } } }))
+            }
+            ForEach(rows, id: \.v) { row in
+                Toggle("\(row.v) (\(row.n.formatted()))", isOn: Binding(get: { picked.contains(row.v) }, set: { on in
+                    change { q in
+                        var tags = q.tags.filter { $0 != row.v }
+                        if on { tags.append(row.v) }
+                        q.tags = tags
+                    }
+                }))
+            }
+        }
     }
 
     /// Narrows or re-sorts the search that's showing, from its first page.
@@ -446,10 +504,23 @@ struct SearchView: View {
             }
             if found.results.count < found.total {
                 CardDivider()
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .task(id: Paging(query: query, have: found.results.count, busy: fetching != nil)) { await more() }
+                if stalled {
+                    // The rest couldn't be had. Said, with a way to ask again: a list that just
+                    // stopped here would read as all there is.
+                    Button { stalled = false } label: {
+                        Label("Couldn't load more. Tap to try again.", systemImage: "arrow.clockwise")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.shared.accent)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .task(id: Paging(query: query, have: found.results.count, busy: fetching != nil)) { await more() }
+                }
             }
         }
         .background(Theme.card, in: shape)
@@ -461,6 +532,7 @@ struct SearchView: View {
 
     private func run(_ q: SearchQuery) async {
         guard let c = session.client else { return }
+        stalled = false
         // Narrowing or re-sorting keeps the page up, dimmed, until its files arrive. Other words
         // start from a clean page, without the last search's filters on it.
         if results.value != nil, shown?.text == q.text {
@@ -468,8 +540,16 @@ struct SearchView: View {
         } else {
             results = .waiting
             facets = nil
+            countedFor = nil
         }
         defer { if fetching == q { fetching = nil } }
+        // After the NAS went quiet a search doesn't sit out a whole request to learn that it still
+        // is: it asks first, for a few seconds, as every other screen does
+        guard await session.isBack() else {
+            if !Task.isCancelled, q == query, shown != q || results.value == nil { results = .failed("Your OneNAS isn't answering.") }
+            return
+        }
+        guard !Task.isCancelled else { return }
         // The counts are asked for alongside the files. Each filter's counts leave that filter out,
         // so one request serves the kinds and the rest. An account kept to some folders isn't given
         // them: it searches without the filters.
@@ -486,42 +566,77 @@ struct SearchView: View {
         } catch APIError.notSignedIn {
             return session.ended()
         } catch {
+            if case APIError.unreachable = error { session.wentQuiet() }
             // Files already showing for this very search stay (it was pulled down, or come back
             // to). A different search that couldn't be had says so, in place of files that aren't its own.
             if q == query, shown != q || results.value == nil { results = .failed(error.localizedDescription) }
             return
         }
-        if let now = await counted, q == query { facets = now }
+        // The files are in, so the page is whole again and can go on to its next page. The counts
+        // take the NAS longer: the filters catch up when they come.
+        if fetching == q { fetching = nil }
+        if let now = await counted, q == query {
+            facets = now
+            countedFor = q
+        }
     }
 
     /// Reads again what's on screen, as far as it was loaded, so a file that was renamed or
     /// trashed from its own page is right in the list without the list starting over.
     private func renew(_ q: SearchQuery) async {
+        guard let c = session.client else { return }
         // The NAS gives at most 300 at a time; a longer list waits to be pulled down
-        guard let c = session.client, let have = results.value?.results.count, have <= 300 else { return }
-        var again = q
-        again.limit = max(q.limit, have)
-        // Only if nothing else changed the list meanwhile: another search, or more of this one
-        guard let fresh = try? await c.search(again), q == query, shown == q, results.value?.results.count == have else { return }
-        results = .here(fresh)
+        if let have = results.value?.results.count, have <= 300 {
+            var again = q
+            again.limit = max(q.limit, have)
+            // Only if nothing else changed the list meanwhile: another search, or more of this one
+            if let fresh = try? await c.search(again), q == query, shown == q, results.value?.results.count == have {
+                results = .here(fresh)
+            }
+        }
+        // Counts that never came (the page was left while they were out) are asked for again, or
+        // the filters would stay missing, or keep the numbers of the search before
+        guard countedFor != q, q == query, !Task.isCancelled, session.config?.me.isLimited != true else { return }
+        if let now = try? await c.facets(q), q == query {
+            facets = now
+            countedFor = q
+        }
     }
 
     private func more() async {
         guard fetching == nil, let asked = query, let have = results.value?.results.count, let c = session.client else { return }
+        guard await session.isBack() else {
+            if !Task.isCancelled, asked == query { stalled = true }
+            return
+        }
         var q = asked
         q.offset = have
-        var next: [Item] = []
+        let reply: SearchResult
         do {
-            next = try await c.search(q).results
+            reply = try await c.search(q)
         } catch is CancellationError {
             return      // the end of the list scrolled away: it asks again when it's back
-        } catch {}
+        } catch APIError.notSignedIn {
+            return session.ended()
+        } catch {
+            // Couldn't ask isn't "nothing more came": the list keeps its count, and says so
+            if case APIError.unreachable = error { session.wentQuiet() }
+            if asked == query { stalled = true }
+            return
+        }
         // Only if the list is still the one that was asked about, and no longer
         guard asked == query, case .here(var found) = results, found.results.count == have else { return }
         let known = Set(found.results.map(\.id))
-        let fresh = next.filter { !known.contains($0.id) }
-        // Nothing more came: the list ends here, and stops asking
-        if fresh.isEmpty { found.total = found.results.count } else { found.results += fresh }
+        let fresh = reply.results.filter { !known.contains($0.id) }
+        if fresh.isEmpty {
+            // Nothing more came: the list ends here, and stops asking
+            found.total = found.results.count
+        } else {
+            // The NAS says how many there are with every page, and under "Best match" it learns
+            // of more as it goes: the count follows it, as the web's does
+            found.results += fresh
+            found.total = max(reply.total, found.results.count)
+        }
         results = .here(found)
     }
 }

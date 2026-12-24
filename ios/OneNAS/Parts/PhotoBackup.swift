@@ -200,7 +200,10 @@ final class PhotoBackup {
         }
         let name = resource.originalFilename
         let date = asset.creationDate ?? .now
-        let parts = Calendar.current.dateComponents([.year, .month], from: date)
+        // By the calendar the NAS's folders are named in, whatever calendar the iPhone shows
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = .current
+        let parts = gregorian.dateComponents([.year, .month], from: date)
         let year = String(format: "%04d", parts.year ?? 0)
         let month = "\(year)-" + String(format: "%02d", parts.month ?? 0)
         let to = "\(folder)/\(year)/\(month)"

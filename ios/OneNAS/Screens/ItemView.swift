@@ -12,10 +12,15 @@ struct ItemView: View {
     @State private var full: Item?
     /// What only this page is told: copies, a move waiting in Review, what the file's format says.
     @State private var extras = ItemExtras()
-    /// The NAS has been asked about the file, and answered or couldn't.
+    /// The NAS has been asked about the file, and has answered.
     @State private var asked = false
-    @State private var opening = false
-    @State private var progress: Double?
+    /// The NAS couldn't be asked about the file: the page says so, and can ask again.
+    @State private var unread = false
+    /// How often it has been asked again after that, with the picture along with it.
+    @State private var retries = 0
+    /// The whole file on its way here, to open or to share.
+    @State private var fetch = FileFetch()
+    @State private var onScreen = false
     @State private var preview: URL?
     @State private var problem: String?
     @State private var playing: Playable?
@@ -26,7 +31,8 @@ struct ItemView: View {
     @State private var moving = false
     @State private var trashing = false
     @State private var choosingAlbum = false
-    @State private var editing = false
+    /// The file as the form is to be filled from it: only once the NAS has said all it knows.
+    @State private var editing: Item?
     /// How tall the page is, so the picture leaves room under it on a short screen.
     @State private var height: CGFloat = 0
     @State private var showsAllText = false
@@ -39,6 +45,7 @@ struct ItemView: View {
     struct Shared: Identifiable { var url: URL; var id: URL { url } }
 
     private var it: Item { full ?? item }
+    private var opening: Bool { fetch.on }
     private var me: Me? { session.config?.me }
 
     var body: some View {
@@ -66,7 +73,8 @@ struct ItemView: View {
         .toolbar {
             do {
                 Menu("Actions", systemImage: "ellipsis.circle") {
-                    Button("Share or save a copy", systemImage: "square.and.arrow.up") { Task { await share() } }
+                    Button("Share or save a copy", systemImage: "square.and.arrow.up") { fetchFile(toShare: true) }
+                        .disabled(opening)
                     // Sharing a link and changing the file are for the owner and editors, as on the web
                     if session.canEdit {
                         Button("Share a link (a week)", systemImage: "link") {
@@ -76,7 +84,10 @@ struct ItemView: View {
                                 }
                             }
                         }
-                        Button("Edit details", systemImage: "square.and.pencil") { editing = true }
+                        // The form is filled from what the NAS knows, so it waits for the NAS to have said it:
+                        // filled from a list's few facts, saving would wipe the rest
+                        Button("Edit details", systemImage: "square.and.pencil") { editing = full }
+                            .disabled(full == nil)
                         Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
                         Button("Move", systemImage: "folder") { moving = true }
                     }
@@ -90,11 +101,11 @@ struct ItemView: View {
         .sheet(item: $sharing) { ShareSheet(file: $0.url) }
         .sheet(isPresented: $moving) {
             FolderPicker(title: "Move to", action: "Move here") { to in
-                change { _ = try await $0.move(items: [it.id], to: to) }
+                change { try await $0.move(items: [it.id], to: to).checked() }
             }
         }
         .sheet(isPresented: $choosingAlbum) { AlbumChooser(item: it.id) }
-        .sheet(isPresented: $editing) { DetailsEditor(item: it) { full = $0 } }
+        .sheet(item: $editing) { DetailsEditor(item: $0) { full = $0 } }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -106,30 +117,48 @@ struct ItemView: View {
         .confirmationDialog("Move \(it.name) to the Trash?", isPresented: $trashing, titleVisibility: .visible) {
             Button("Move to Trash", role: .destructive) {
                 Task {
-                    problem = await session.attempt { _ = try await $0.trash(items: [it.id]) }
+                    problem = await session.attempt { try await $0.trash(items: [it.id]).checked() }
                     if problem == nil { dismiss() }
                 }
             }
         }
         .quickLookPreview($preview)
         .fullScreenCover(item: $playing) { VideoScreen(what: $0) }
-        .alert("Couldn't open this", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button("OK") {}
-        } message: {
-            Text(problem ?? "")
+        .problem($problem)
+        .task { await load() }
+        // A file that finished coming while the page was out of sight is shown when it's back
+        .onAppear { onScreen = true; showWhatCame() }
+        .onDisappear { onScreen = false }
+        .onChange(of: fetch.came) { showWhatCame() }
+    }
+
+    /// Asks the NAS for all it knows about the file. A list knows only a little of it.
+    private func load(again: Bool = false) async {
+        guard let c = session.client else { return }
+        // A NAS that went quiet is asked for a few seconds whether it's there, not for half a minute
+        guard await session.isBack() else {
+            if !Task.isCancelled { unread = true }
+            return
         }
-        .task {
-            guard let c = session.client else { return }
-            defer { asked = true }
-            do {
-                let page = try await c.itemPage(item.id)
-                full = page.item
-                extras = page.extras
-            } catch APIError.notSignedIn {
-                session.ended()
-            } catch APIError.notFound {
-                problem = "This file isn't on the NAS any more."
-            } catch {}
+        do {
+            let page = try await c.itemPage(item.id)
+            full = page.item
+            extras = page.extras
+            // The picture couldn't be fetched either while the NAS wasn't answering
+            if again || unread { retries += 1 }
+            unread = false
+            asked = true
+        } catch is CancellationError {
+        } catch APIError.notSignedIn {
+            session.ended()
+        } catch APIError.notFound {
+            asked = true
+            problem = "This file isn't on the NAS any more."
+        } catch {
+            // Not said as "No summary yet", which would be the NAS's answer: the page says it
+            // couldn't ask, and offers to ask again
+            if case APIError.unreachable = error { session.wentQuiet() }
+            unread = true
         }
     }
 
@@ -165,10 +194,10 @@ struct ItemView: View {
             switch it.kind {
             case "video": playing = .file(it)
             case "audio": if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
-            default: Task { await open() }
+            default: fetchFile(toShare: false)
             }
         } label: {
-            FilePreview(item: it, url: bigThumb, most: height > 0 ? min(320, max(132, height * 0.5)) : 260)
+            FilePreview(item: it, url: bigThumb, retries: retries, most: height > 0 ? min(320, max(132, height * 0.5)) : 260)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -195,10 +224,13 @@ struct ItemView: View {
                 }
                 .font(.subheadline)
                 .foregroundStyle(Theme.shared.accent)
-                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Easy to hit: the whole line and some way above and below it, though it looks no bigger
+                .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(.vertical, -8)
             .accessibilityLabel("Folder: \(it.folder.isEmpty ? "Top folder" : it.folder)")
         }
     }
@@ -223,37 +255,46 @@ struct ItemView: View {
             }
             if it.kind == "video" || it.kind == "audio" {
                 Button {
-                    Task { await open() }
+                    fetchFile(toShare: false)
                 } label: {
-                    HStack(spacing: 8) {
-                        Label("Download and open", systemImage: "eye")
-                        if opening { ProgressView().controlSize(.small) }
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Theme.shared.accent)
-                    .frame(maxWidth: .infinity, minHeight: 36)
-                    .contentShape(Rectangle())
+                    Label("Download and open", systemImage: "eye")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.shared.accent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -4)
                 .disabled(opening)
                 .accessibilityIdentifier("open")
             } else {
                 Button {
-                    Task { await open() }
+                    fetchFile(toShare: false)
                 } label: {
-                    HStack(spacing: 8) {
-                        Label("Open", systemImage: "eye")
-                        if opening { ProgressView().controlSize(.small).tint(Theme.shared.accentInk) }
-                    }
-                    .frame(maxWidth: .infinity)
+                    Label("Open", systemImage: "eye").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.primary)
                 .disabled(opening)
                 .accessibilityIdentifier("open")
             }
-            // How far a file that's being fetched has come, once the NAS has said how big it is
-            if opening, let progress {
-                ProgressView(value: progress).tint(Theme.shared.accent).accessibilityLabel("Fetching the file")
+            // A file that's being fetched: how far it has come once the NAS has said how big it is,
+            // and a way to stop it. A film can be gigabytes.
+            if opening {
+                HStack(spacing: 12) {
+                    Group {
+                        if let done = fetch.progress { ProgressView(value: done) } else { ProgressView().progressViewStyle(.linear) }
+                    }
+                    .tint(Theme.shared.accent)
+                    .accessibilityLabel("Fetching the file")
+                    Button("Cancel") { fetch.stop() }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.shared.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Stop fetching the file")
+                }
+                .padding(.vertical, -6)
             }
         }
     }
@@ -288,6 +329,15 @@ struct ItemView: View {
     private var details: some View {
         TitledCard(title: "Details") {
             VStack(alignment: .leading, spacing: 12) {
+                if unread {
+                    Button {
+                        unread = false
+                        Task { await load(again: true) }
+                    } label: {
+                        SoftNote(icon: "arrow.clockwise", warn: true) { Text("Couldn't load all of this file's details. Tap to try again.") }
+                    }
+                    .buttonStyle(.plain)
+                }
                 if let summary = it.summary, !summary.isEmpty {
                     Text(summary).font(.subheadline).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                 } else if asked {
@@ -356,11 +406,13 @@ struct ItemView: View {
             Text(words)
                 .foregroundStyle(Theme.shared.accent)
                 .multilineTextAlignment(.leading)
-                .padding(.vertical, 6)
+                // The whole line takes the tap, up to the lines above and below
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 9)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.vertical, -6)
+        .padding(.vertical, -9)
         .accessibilityHint("Shows the other files like it")
     }
 
@@ -462,10 +514,11 @@ struct ItemView: View {
                         .foregroundStyle(Theme.shared.accent)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 10)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -4)
             }
         }
     }
@@ -508,11 +561,11 @@ struct ItemView: View {
                         Text(showsAllText ? "Show less" : "Show all of it")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Theme.shared.accent)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 13)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .padding(.vertical, -6)
+                    .padding(.vertical, -13)
                 }
             }
         }
@@ -538,37 +591,83 @@ struct ItemView: View {
         }
     }
 
-    private func share() async {
-        if let here = offline.file(for: it) { return sharing = Shared(url: here) }
+    /// Brings the whole file here, to look at or to hand to another app.
+    private func fetchFile(toShare: Bool) {
+        if let here = offline.file(for: it) { return show(here, toShare: toShare) }
         guard let c = session.client else { return }
-        opening = true
-        progress = nil
-        defer { opening = false }
-        do {
-            sharing = Shared(url: try await Opened.shared.file(for: it, from: c) { progress = $0 })
-        } catch APIError.notSignedIn {
+        fetch.start(it, toShare: toShare, from: c)
+    }
+
+    private func show(_ file: URL, toShare: Bool) {
+        if toShare { sharing = Shared(url: file) } else { preview = file }
+    }
+
+    private func showWhatCame() {
+        guard onScreen, let came = fetch.take() else { return }
+        switch came.result {
+        case .success(let file):
+            show(file, toShare: came.toShare)
+        case .failure(APIError.notSignedIn):
             session.ended()
-        } catch is CancellationError {
-        } catch {
+        case .failure(let error):
+            if case APIError.unreachable = error { session.wentQuiet() }
             problem = error.localizedDescription
+        }
+    }
+}
+
+/// A whole file on its way here from the NAS. One at a time. It goes on while its page is covered
+/// (another tab, a page opened over this one) and stops when the page is closed, or by Cancel: a
+/// film can be gigabytes.
+@MainActor @Observable
+final class FileFetch {
+    /// What came of it, for the page to show once.
+    struct Came: Equatable {
+        let id = UUID()
+        var toShare: Bool
+        var result: Result<URL, Error>
+        static func == (a: Came, b: Came) -> Bool { a.id == b.id }
+    }
+
+    private(set) var on = false
+    /// How far it has come, once the NAS has said how big it is.
+    private(set) var progress: Double?
+    private(set) var came: Came?
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    func start(_ item: Item, toShare: Bool, from client: OneNASClient) {
+        guard !on else { return }
+        on = true
+        progress = nil
+        // Held weakly: a page that's closed lets go of this, which stops the fetch
+        task = Task { [weak self] in
+            let result: Result<URL, Error>
+            do {
+                let file = try await Opened.shared.file(for: item, from: client) { [weak self] in self?.progress = $0 }
+                // Stopped just as it finished: what was asked not to come isn't shown
+                try Task.checkCancellation()
+                result = .success(file)
+            } catch {
+                result = .failure(error)
+            }
+            guard let self else { return }
+            self.on = false
+            self.task = nil
+            if case .failure(let error) = result, error is CancellationError { return }
+            self.came = Came(toShare: toShare, result: result)
         }
     }
 
-    private func open() async {
-        if let here = offline.file(for: it) { return preview = here }
-        guard let c = session.client else { return }
-        opening = true
-        progress = nil
-        defer { opening = false }
-        do {
-            preview = try await Opened.shared.file(for: it, from: c) { progress = $0 }
-        } catch APIError.notSignedIn {
-            session.ended()
-        } catch is CancellationError {
-        } catch {
-            problem = error.localizedDescription
-        }
+    /// What came, handed over once.
+    func take() -> Came? {
+        guard let ready = came else { return nil }
+        came = nil
+        return ready
     }
+
+    func stop() { task?.cancel() }
+
+    deinit { task?.cancel() }
 }
 
 /// The big picture at the top of a file's page: a real picture shown whole, a document's first
@@ -577,6 +676,8 @@ private struct FilePreview: View {
     @Environment(Session.self) private var session
     var item: Item
     var url: URL?
+    /// Goes up when the page has been loaded again after it couldn't be: the picture is asked for again too.
+    var retries: Int
     /// The tallest it may be: less on a short screen, so what's under it still shows.
     var most: CGFloat
     @State private var picture: UIImage?
@@ -609,7 +710,7 @@ private struct FilePreview: View {
             }
         }
         .clipped()
-        .task(id: url) {
+        .task(id: Ask(url: url, retries: retries)) {
             settled = false
             guard let url, let client = session.client else { return picture = nil }
             picture = Pictures.shared.cached(url)
@@ -618,6 +719,8 @@ private struct FilePreview: View {
             if !Task.isCancelled { settled = true }
         }
     }
+
+    private struct Ask: Equatable { var url: URL?; var retries: Int }
 
     /// The shape to hold while a picture is on its way, so the page moves little when it lands.
     private var guess: CGFloat {

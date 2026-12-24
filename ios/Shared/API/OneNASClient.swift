@@ -496,7 +496,7 @@ enum BrowseSort: String, Sendable, CaseIterable {
 /// What to search for. Empty fields are left out of the request.
 struct SearchQuery: Sendable, Hashable {
     enum Sort: String, Sendable, Hashable {
-        case relevance, newest, oldest, largest, name
+        case relevance, newest, oldest, largest, smallest, name
     }
 
     var text = ""
@@ -509,6 +509,13 @@ struct SearchQuery: Sendable, Hashable {
     var sort: Sort = .relevance
     var limit = 60
     var offset = 0
+
+    /// The tags a search is narrowed by, kept as the NAS takes them: one after another with commas.
+    /// A file has to carry every one of them, which is also what the NAS's counts beside each tag mean.
+    var tags: [String] {
+        get { tag.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+        set { tag = newValue.joined(separator: ",") }
+    }
 
     var filterParams: [String: String] {
         ["q": text, "kind": kind, "category": category, "tag": tag, "doc_type": docType,
@@ -527,7 +534,7 @@ struct SearchQuery: Sendable, Hashable {
 /// The ways OneNAS writes a moment or a day.
 enum Dates {
     static func parse(_ text: String) -> Date? {
-        if text.count == 10 { return day.date(from: text) }
+        if text.count == 10 { return day(text) }
         if let d = try? Date(text, strategy: withFraction) { return d }
         if let d = try? Date(text, strategy: plain) { return d }
         // No zone at all (a photo's own clock): read it as this iPhone's time
@@ -542,12 +549,31 @@ enum Dates {
 
     private static let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let plain = Date.ISO8601FormatStyle()
-    private static let day: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
+
+    /// A day ("2026-09-06") as the first moment of it on this iPhone. Worked out by the calendar and
+    /// not by a formatter: a formatter has no answer for a day whose midnight doesn't exist (clocks
+    /// go forward at 00:00 in Chile, Egypt and Lebanon), and one such date would cost the whole reply.
+    static func day(_ text: String, in zone: TimeZone = .current) -> Date? {
+        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return nil }
+        // The calendar rolls "02-30" over into March: that isn't a day
+        let got = calendar.dateComponents([.year, .month, .day], from: date)
+        return got.year == year && got.month == month && got.day == day ? date : nil
+    }
+
+    /// A day as the NAS takes one, "2026-09-06": the day it is on this iPhone, by the calendar the
+    /// NAS counts in whatever calendar the iPhone itself shows (Buddhist, Persian, Islamic).
+    static func dayText(_ date: Date, in zone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
 }
 
 /// A value behind a lock, for the little state a Sendable class keeps.

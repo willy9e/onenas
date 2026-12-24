@@ -14,6 +14,7 @@ enum SearchWords {
         case .newest: "Newest"
         case .oldest: "Oldest"
         case .largest: "Largest"
+        case .smallest: "Smallest"
         case .name: "Name"
         }
     }
@@ -58,6 +59,16 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
         case .tag: query.tag
         case .folder: query.folder
         }
+    }
+
+    /// The values in force. Only tags can be several at once: a file has to carry them all.
+    func values(in query: SearchQuery) -> [String] {
+        self == .tag ? query.tags : [value(in: query)].filter { !$0.isEmpty }
+    }
+
+    /// Takes one value off: that tag, or the filter's only value.
+    func remove(_ value: String, from query: inout SearchQuery) {
+        if self == .tag { query.tags.removeAll { $0 == value } } else { set("", in: &query) }
     }
 
     func set(_ value: String, in query: inout SearchQuery) {
@@ -128,6 +139,20 @@ enum RecentSearches {
     static func forget(in defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key)
     }
+
+    /// Whose searches these are: a NAS and an account on it.
+    static let ownerKey = "recentSearches.owner"
+
+    /// Says who is signed in. The list is one account's: when another comes in (after the session
+    /// ran out, or was ended from the web) it starts empty, and the same person signing in again
+    /// finds theirs as it was.
+    static func belong(to owner: String, in defaults: UserDefaults = .standard) {
+        let was = defaults.string(forKey: ownerKey)
+        guard was != owner else { return }
+        // A list from before this was kept track of is the account's that's still signed in
+        if was != nil { defaults.removeObject(forKey: key) }
+        defaults.set(owner, forKey: ownerKey)
+    }
 }
 
 // MARK: - Chips
@@ -143,7 +168,10 @@ struct ChipFlow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, frame) in zip(subviews, arrange(subviews, in: bounds.width).frames) {
+        // Wrapped at the width that was offered, as it was measured. Wrapping at the width it then
+        // reported (its widest line) can differ by a rounding hair, and move that line's last chip
+        // down onto a line nobody left room for.
+        for (view, frame) in zip(subviews, arrange(subviews, in: proposal.width ?? .infinity).frames) {
             view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
                        proposal: ProposedViewSize(width: frame.width, height: frame.height))
         }
@@ -197,7 +225,8 @@ struct SearchChip: View {
         HStack(spacing: 6) {
             if let icon { Image(systemName: icon).font(.footnote.weight(.semibold)) }
             Text(text)
-            if let count { Text(count.formatted()).fontWeight(.regular).monospacedDigit().opacity(0.72) }
+            // Set apart by its weight alone: fainter, it was too faint to read on the chip's own tint
+            if let count { Text(count.formatted()).fontWeight(.regular).monospacedDigit() }
             if removes { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
         }
         .font(.subheadline.weight(.medium))
@@ -206,7 +235,10 @@ struct SearchChip: View {
         .frame(minHeight: 34)
         .foregroundStyle(on ? theme.accentInk : theme.accent)
         .background(on ? theme.accent : theme.soft, in: Capsule())
-        .contentShape(Capsule())
+        // Easier to hit than it looks: the gap around a chip takes the tap too, up to the next chip
+        .padding(4)
+        .contentShape(Rectangle())
+        .padding(-4)
     }
 }
 

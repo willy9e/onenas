@@ -57,14 +57,19 @@ struct IconTile: View {
 struct Strip<Content: View>: View {
     /// How far the holder's padding is: the strip runs through it, and starts level with the rest.
     var bleed: CGFloat = 0
+    /// How far above and below its row the strip takes a touch, for chips that are easier to hit
+    /// than they look. It takes no more room on the page for it.
+    var reach: CGFloat = 0
     @ViewBuilder var content: Content
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 10) { content }
                 .padding(.horizontal, bleed)
+                .padding(.vertical, reach)
         }
         .padding(.horizontal, -bleed)
+        .padding(.vertical, -reach)
     }
 }
 
