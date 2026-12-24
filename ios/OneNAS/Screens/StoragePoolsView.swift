@@ -11,8 +11,9 @@ struct StoragePoolsView: View {
     @State private var problem: String?
     /// The NAS was asked to look at its drives again, and the page is waiting to see that it has.
     @State private var asked: Insight.Asked?
-    /// What the web app says once the details are copied.
-    @State private var copied: String?
+    /// What came of the last button pressed at the foot: the details are copied, or the NAS never
+    /// looked at its drives.
+    @State private var outcome: String?
     @State private var showsSystem = false
 
     var body: some View {
@@ -44,9 +45,13 @@ struct StoragePoolsView: View {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { return }
                 await load()
-                if storage.value?.checked != asked.before { break }
+                if storage.value?.checked != asked.before {
+                    self.asked = nil
+                    return
+                }
             }
             self.asked = nil
+            tell("The NAS hasn't looked at its drives yet. It does by itself every few minutes, as long as OneNAS's drive health service is running.")
         }
         .task(id: storage.value?.pending == true) {
             // OneNAS is restarting to mount another choice of drives: look until it has, for as
@@ -355,7 +360,7 @@ struct StoragePoolsView: View {
                     .accessibilityHint("For a bug report when a volume is missing or looks wrong: mount points, device names and sizes. No file names.")
                     .accessibilityIdentifier("storageCopyDetails")
             }
-            if let copied { Insight.Note(copied) }
+            if let outcome { Insight.Note(outcome) }
             Insight.Note((Upkeep.dayTime(Upkeep.moment(s.checked), inLine: true).map { "Checked \($0). " } ?? "")
                 + "Read from the NAS every few minutes. OneNAS only watches pools; create, grow and repair them in your NAS's own storage manager. A degraded pool sends an alert if “Disk” alerts are on.")
         }
@@ -373,6 +378,7 @@ struct StoragePoolsView: View {
             } else {
                 TextButton("Check again") { lookAgain() }
                     .accessibilityIdentifier("storageLookAgain")
+                if let outcome { Insight.Note(outcome) }
             }
         }
     }
@@ -381,6 +387,7 @@ struct StoragePoolsView: View {
 
     /// Has the drive health service look at the drives now, not in a few minutes.
     private func lookAgain() {
+        outcome = nil
         Task {
             let failed = await session.attempt { try await $0.lookAtStorageAgain() }
             problem = failed
@@ -395,10 +402,14 @@ struct StoragePoolsView: View {
             problem = await session.attempt { text = try await $0.storageDetails() }
             guard let text else { return }
             UIPasteboard.general.string = text
-            let words = "Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong."
-            copied = words
-            AccessibilityNotification.Announcement(words).post()
+            tell("Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong.")
         }
+    }
+
+    /// Says what came of it, on the page and to VoiceOver.
+    private func tell(_ words: String) {
+        outcome = words
+        AccessibilityNotification.Announcement(words).post()
     }
 
     private func load() async {

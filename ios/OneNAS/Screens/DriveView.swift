@@ -15,7 +15,11 @@ struct DriveView: View {
     /// The NAS is reading its drives again, because someone asked or a self-test has just ended,
     /// and the page is waiting to see that it has.
     @State private var asked: Insight.Asked?
+    /// It was asked, and two minutes later still hadn't.
+    @State private var notRead = false
     @State private var showsReadings = false
+
+    private static let notReadYet = "The NAS hasn't read its drives yet. It does by itself once an hour, as long as OneNAS's drive health service is running."
 
     init(key: String) { self.key = key }
 
@@ -59,9 +63,14 @@ struct DriveView: View {
                 try? await Task.sleep(for: .seconds(10))
                 if Task.isCancelled { return }
                 await load()
-                if detail.value?.checked != asked.before { break }
+                if detail.value?.checked != asked.before {
+                    self.asked = nil
+                    return
+                }
             }
             self.asked = nil
+            notRead = true
+            AccessibilityNotification.Announcement(Self.notReadYet).post()
         }
     }
 
@@ -374,6 +383,7 @@ struct DriveView: View {
             if asked != nil {
                 Insight.Note("Reading the drives. This takes up to a minute.")
             } else if owner {
+                if notRead { Insight.Note(Self.notReadYet) }
                 TextButton("Read it now") { readNow() }
                     .accessibilityIdentifier("driveReadNow")
             }
@@ -397,6 +407,7 @@ struct DriveView: View {
     /// Has every drive read again now. It takes the NAS up to a minute, so the page says so and
     /// looks until it's done.
     private func readNow() {
+        notRead = false
         Task {
             let failed = await session.attempt { try await $0.act("/api/drives/check") }
             problem = failed
