@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import time
@@ -100,7 +101,8 @@ def add(conn, body):
     if not dest:
         raise CloudError("The NAS folder must be inside your OneNAS folder")
     tok = parse_token(body.get("token"))
-    r = {"name": name, "type": typ, "token": tok, "folder": (body.get("folder") or "").strip().strip("/"), "dest": dest}
+    r = {"name": name, "type": typ, "token": tok, "folder": (body.get("folder") or "").strip().strip("/"), "dest": dest,
+         "id": secrets.token_hex(4)}     # tells it from another one of its name: the token changes, and the rest can be the same
     if typ == "onedrive":
         r["drive_id"], r["drive_type"] = onedrive_ids(tok)
     with _changing(conn) as items:
@@ -221,8 +223,8 @@ def sync_all(conn):
                 except subprocess.TimeoutExpired:
                     st = {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": "took longer than 6 hours"}
                 _keep_refreshed(conn, conf, r)
-            if any(public(x) == public(r) for x in remotes(conn)):      # still there, and not another one of that name
-                _note(conn, r["name"], st)
+            if any(x["name"] == name and x.get("id") == r.get("id") for x in remotes(conn)):    # still there, and not another one of that name
+                _note(conn, name, st)
             log.info("cloud %s: %s", r["name"], st)
     finally:
         db.set_state(conn, "cloud_running", "0")

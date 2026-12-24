@@ -673,12 +673,14 @@ def test_a_cloud_drive_starts_without_the_last_copy_of_one_that_had_its_name(nas
     _add(nas, "Photos", "another account's")
     assert last() == {"Photos": None, "Work": True}                     # it was never copied; what's known of the other stays
     nas.delete("/api/cloud/Work")
-    # nor is a copy that was under way when its drive was removed the first one of the next of that name
-    rclone.during = [lambda: nas.delete("/api/cloud/Photos"), lambda: _add(nas, "Photos", "p", folder="Plans")]
-    _copy()
-    assert last() == {"Photos": None}
-    _copy()
-    assert last() == {"Photos": True}
+    # nor is a copy that was under way when its drive was removed the first one of the next of that name: another folder
+    # of the same account, or (it was the wrong account, and its first copy takes hours) the same with another sign-in
+    for sign_in, folder in (("another account's", "Plans"), ("the right one's", "Plans")):
+        rclone.during = [lambda: nas.delete("/api/cloud/Photos"), lambda: _add(nas, "Photos", sign_in, folder=folder)]
+        _copy()
+        assert last() == {"Photos": None}, sign_in
+        _copy()
+        assert last() == {"Photos": True}
 
 
 # ---------------------------------------------------------------- the speech-to-text test beside them
