@@ -12,6 +12,7 @@ one asks the updater to mount it into OneNAS's containers (state/drives.compose.
 Folders inside any of them can be left out (the exclude_folders setting).
 """
 import json
+import logging
 import os
 import re
 import threading
@@ -22,6 +23,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 
 from . import accounts, activity, config, db
 
+log = logging.getLogger("onenas.storage")
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 SYSTEM = re.compile(r"^/(proc|sys|dev|run|boot|etc|usr|bin|sbin|lib|lib64|opt|tmp|var|snap|rom|overlay|root|home/root)(/|$)")
@@ -565,11 +567,25 @@ def set_drives(request: Request, body: dict = Body(...)):
         with c.transaction():              # before its files go, which can take a while: a scan that's under way goes by it
             db.set_state(c, "drives", json.dumps(want))
             db.set_state(c, "drives_removed", json.dumps(off))
-        for name in off:                   # they leave the index now, not as deletions on the next scan, and with them what a failed try left
-            forget(c, name)
-        request_apply(want)
+        try:
+            for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left
+                forget(c, name)
+        finally:
+            request_apply(want)            # the list is saved: the updater has to have it, also when the database went away meanwhile
     activity.log("settings", "Indexed volumes: " + (", ".join(f"{d['name']} ({d['path']})" for d in want) or "only the main folder"), request)
     return {"ok": True, "pending": True}
+
+
+def start() -> None:
+    """Tidies up after the volumes that were taken off, beside OneNAS's start and not before it: when forgetting a big
+    one's files was cut short, the rest can still take minutes."""
+    def tidy() -> None:
+        try:
+            with _choosing, db.connect() as c:
+                tidy_removed(c)
+        except Exception as e:           # scans go on leaving those volumes out (removed), and the next start tries again
+            log.warning("couldn't tidy up after a volume that was taken off the list: %s", e)
+    threading.Thread(target=tidy, name="volumes", daemon=True).start()
 
 
 def tidy_removed(conn) -> None:
@@ -582,11 +598,9 @@ def tidy_removed(conn) -> None:
             continue
         try:
             os.rmdir(full)
-        except FileNotFoundError:
-            pass
         except OSError:
-            continue                     # not empty: someone put files there; leave it
-        forget(conn, n)                  # what a scan had put back when it was stopped for the restart
+            pass                         # gone, or not empty: someone put files there; leave it
+        forget(conn, n)                  # what a scan had put back when it was stopped for the restart; none has read what's there now
     db.set_state(conn, "drives_removed", json.dumps(left))
 
 

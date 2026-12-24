@@ -415,6 +415,49 @@ def test_files_put_where_a_volume_was_are_files_like_any_other(nas, drive):
     assert drive.known() == ["T7/mine.txt", "keep.txt"] and os.path.exists(os.path.join(drive.top, "mine.txt"))
 
 
+def test_a_folder_that_isnt_quite_empty_sets_off_no_alarm(nas, drive):
+    """A Mac that has looked into the folder the volume was mounted on leaves a .DS_Store there."""
+    assert _choose(nas).status_code == 200
+    _index("T7/a.txt", "T7/more/c.txt")                                 # by the scan that was under way
+    drive.unmounted()
+    for name in (".DS_Store", "mine.txt"):
+        with open(os.path.join(drive.top, name), "w") as f:
+            f.write("x")
+    drive.web_starts()
+    drive.scan()
+    assert drive.known() == ["T7/mine.txt", "keep.txt"] and "deleted" not in dict(drive.told())
+    assert sorted(os.listdir(drive.top)) == [".DS_Store", "mine.txt"]
+
+
+def test_onenas_starts_while_files_are_still_to_be_forgotten(nas, drive, monkeypatch):
+    """When that was cut short, by a database that restarted say. With a big volume the pages would be away for minutes."""
+    from onenas import storage
+    forget, go_on = storage.forget, threading.Event()
+
+    def cut_short(c, name):
+        raise ConnectionError("the database is gone")
+    monkeypatch.setattr(storage, "forget", cut_short)
+    with pytest.raises(ConnectionError):
+        _choose(nas)
+    assert _on_the_list(nas) == [] and json.load(open(_state("drives.json")))["drives"] == [] and os.path.exists(_state("drives-request"))
+    drive.unmounted()                                                   # it's off the list, so the updater was asked all the same
+    storage.start()
+    _tidied()                                                           # it fails once more, and stands in nobody's way
+    monkeypatch.setattr(storage, "forget", lambda c, name: go_on.wait(10) and forget(c, name))
+    storage.start()
+    assert len(drive.known()) == 4                                      # OneNAS is there, and at it
+    go_on.set()
+    _tidied()
+    drive.scan()
+    assert drive.known() == ["keep.txt"] and drive.told() == [] and not os.path.exists(drive.top)
+
+
+def _tidied():
+    for t in threading.enumerate():
+        if t.name == "volumes":
+            t.join(10)
+
+
 def test_a_volume_on_the_list_never_counts_as_taken_off(nas, drive):
     """Whatever else is written down about it: what OneNAS knows about its files is at stake."""
     from onenas import db

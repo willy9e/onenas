@@ -91,8 +91,7 @@ async def lifespan(app):
         tasks.RESTS.append(pictures.chip_model)  # the graphics chip's model, when the chip is on and it isn't here
         files.start()                        # empty the Trash of old things
         accounts.ensure_homes()              # a private folder for each account
-        with db.connect() as c:
-            storage.tidy_removed(c)          # empty folders where a removed drive was mounted
+        storage.start()                      # empty folders where a removed drive was mounted
         versions.start()                     # keep earlier versions of documents
         movein.start()                       # finish a restore: bring its database up to date
     yield
