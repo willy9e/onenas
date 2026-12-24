@@ -481,6 +481,43 @@ final class OffsiteTests: XCTestCase {
         XCTAssertEqual(OffsiteFilesView.words(underWay: somewhere), "Putting Documents back. Big folders take a while.")
     }
 
+    /// The NAS says which folders it's putting back: also those asked for in a browser, or before the app
+    /// was started again.
+    @MainActor func testTheNASsOwnListOfFoldersBeingPutBackIsTheOneThatCounts() throws {
+        let me = nas { _ in nil }, book = Offsite.PutBacks()
+        let off = try OneNASClient.decoder.decode(FilesOffsite.self, from: Data(#"""
+            {"status": {"state": "done", "message": "Copied 2 folders in 41 s", "at": "2026-12-24T03:12:00+00:00"},
+             "putting_back": [{"folder": "Documents", "night": "current", "to": "_restored/1/Documents", "at": "2026-12-24T09:15:00+00:00"},
+                              {"folder": "Photos", "night": "current", "to": "_restored/2/Photos", "at": "2026-12-24T09:16:00+00:00"}]}
+            """#.utf8))
+        let going = try XCTUnwrap(off.puttingBack)
+        book.began(Offsite.PutBack(folder: "Photos", night: "current", to: "_restored/2/Photos"), for: me)
+        XCTAssertEqual(book.heard(off.status, going: going, from: me), [])
+        XCTAssertEqual(book.underWay(for: me).map(\.to), ["_restored/1/Documents", "_restored/2/Photos"])
+        XCTAssertEqual(book.underWay(for: me).first?.since, Dates.parse("2026-12-24T09:15:00+00:00"))
+        // Asked again, it stays what it was: the page doesn't draw it anew
+        let before = book.underWay(for: me).map(\.id)
+        XCTAssertEqual(book.heard(off.status, going: going, from: me), [])
+        XCTAssertEqual(book.underWay(for: me).map(\.id), before)
+        // Pressed twice, the NAS names the place of the one it's at
+        book.began(Offsite.PutBack(folder: "Documents", night: "current", to: "_restored/1/Documents"), for: me)
+        XCTAssertEqual(book.underWay(for: me).count, 2)
+
+        // Both ended between two looks: word is only of the last, and neither stays
+        let last = FilesOffsite.Restored(folder: "Photos", night: "current", ok: true, to: "_restored/2/Photos", at: "2026-12-24T09:40:00+00:00")
+        var status = off.status
+        status?.restored = last
+        XCTAssertEqual(book.heard(status, going: [], from: me), [last])
+        XCTAssertEqual(book.underWay(for: me).count, 0)
+        XCTAssertEqual(book.heard(status, going: [], from: me), [], "it's said once")
+
+        // Another sign-in sees what the NAS is at, and hears nothing of what it didn't know of
+        let other = OneNASClient(base: URL(string: "http://offsite.test:8484")!, token: "xyz")
+        XCTAssertEqual(book.heard(status, going: going, from: other), [])
+        XCTAssertEqual(book.underWay(for: other).count, 2)
+        XCTAssertEqual(book.underWay(for: me).count, 0)
+    }
+
     // ---------------------------------------------------------------- the settings file
 
     private static let file = #"{"format": "onenas-settings", "version": 1, "onenas": "0.24.0", "made": "2026-12-24T09:15:00+00:00", "settings": {"trash_days": 30}, "rules": []}"#

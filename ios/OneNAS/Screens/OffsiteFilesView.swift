@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension Offsite {
-    /// A folder that's being put back from there. The NAS says nothing of one until it's done with it,
+    /// A folder that's being put back from there. An older NAS says nothing of one until it's done with it,
     /// so the app keeps in mind that it asked.
     struct PutBack: Equatable, Identifiable, Sendable {
         let id = UUID()
@@ -30,7 +30,8 @@ extension Offsite {
 
     /// The folders being put back, for as long as the app runs: putting one back takes the NAS minutes or
     /// hours, and the page that asked for it may be left and opened again meanwhile. They're the
-    /// sign-in's that asked: after another one, there are none.
+    /// sign-in's that asked: after another one, there are none. A NAS that isn't an older one says itself which
+    /// there are, whoever asked.
     @MainActor @Observable
     final class PutBacks {
         static let shared = PutBacks()
@@ -38,7 +39,7 @@ extension Offsite {
         private var all: [PutBack] = []
         @ObservationIgnored private weak var client: OneNASClient?
 
-        /// What this sign-in asked for and hasn't heard the end of, the first asked for first.
+        /// What's being put back as far as this sign-in knows, the first asked for first.
         func underWay(for client: OneNASClient?) -> [PutBack] { client != nil && client === self.client ? all : [] }
 
         func began(_ one: PutBack, for client: OneNASClient) {
@@ -46,13 +47,28 @@ extension Offsite {
                 self.client = client
                 all = []
             }
+            // Pressed twice: the NAS names the place of the one it's at already
+            guard one.to.isEmpty || !all.contains(where: { $0.to == one.to }) else { return }
             all.append(one)
         }
 
         /// Takes off the list what the NAS, by what it says now, is done with, and what it has long given
-        /// up on. Returns how each one that it's done with went.
+        /// up on. `going` is what it says it's at, which is then the list. Returns how each one that it's
+        /// done with went, as far as it says: it keeps word of the last one only.
         @discardableResult
-        func heard(_ status: FilesOffsite.Status?, from client: OneNASClient, now: Date = .now) -> [FilesOffsite.Restored] {
+        func heard(_ status: FilesOffsite.Status?, going: [FilesOffsite.PuttingBack]? = nil, from client: OneNASClient,
+                   now: Date = .now) -> [FilesOffsite.Restored] {
+            if let going {
+                let mine = client === self.client ? all : []
+                let now = going.map { one in
+                    mine.first { $0.to == one.to } ?? PutBack(folder: one.folder ?? "", night: one.night ?? "", to: one.to ?? "",
+                                                              since: one.at.flatMap(Dates.parse) ?? now)
+                }
+                self.client = client
+                if now != all { all = now }
+                let ended = status?.restored
+                return mine.contains { $0.to == ended?.to && !now.contains($0) } ? [ended].compactMap { $0 } : []
+            }
             guard client === self.client else { return [] }
             let ended = all.compactMap { $0.outcome(in: status) }
             let left = all.filter { $0.outcome(in: status) == nil && now.timeIntervalSince($0.since) < PutBack.longest }
@@ -195,14 +211,15 @@ struct OffsiteFilesView: View {
             // A folder was put back before anything was ever copied: that's all the NAS has to tell
             if let restored = status.restored {
                 Offsite.StandingCard(stage: restored.ok == true ? .done : .failed, message: Self.words(for: restored),
-                                     details: Offsite.when(status.at) ?? "") { EmptyView() }
+                                     details: Offsite.when(restored.at ?? status.at) ?? "") { EmptyView() }
             }
         } else {
             Offsite.StandingCard(stage: stage, message: message, details: Self.details(status)) {
                 if stage == .held { TextLink("What changed", to: Page.activity.route, small: true) }
                 if let restored = status.restored {
-                    // The place can be copied from here, to look for it in Files
-                    Text(Self.words(for: restored)).font(.footnote).foregroundStyle(restored.ok == true ? Theme.ink : Theme.warn)
+                    // The place can be copied from here, to look for it in Files. The copy's own time stands above
+                    Text([Self.words(for: restored), Offsite.when(restored.at)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.footnote).foregroundStyle(restored.ok == true ? Theme.ink : Theme.warn)
                         .textSelection(.enabled)
                 }
             }
@@ -335,7 +352,8 @@ struct OffsiteFilesView: View {
         // Word of a folder put back is the sign-in's that asked for it
         guard let asked, session.client === asked else { return }
         if let waited = expecting { expecting = waited.after(state.value?.value?.status) }
-        if let ended = Offsite.PutBacks.shared.heard(told?.status, from: asked).last { said = Said(Self.words(for: ended)) }
+        // Not answered: the ones it was at are waited for until it has long given up on them
+        if let ended = Offsite.PutBacks.shared.heard(told?.status, going: told?.puttingBack, from: asked).last { said = Said(Self.words(for: ended)) }
     }
 
     private func copyNow(after before: FilesOffsite.Status?) {

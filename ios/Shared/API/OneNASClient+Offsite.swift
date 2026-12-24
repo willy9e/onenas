@@ -47,6 +47,17 @@ struct FilesOffsite: Decodable, Sendable, Equatable {
         /// Where it is now, from the top of the NAS: "_restored/2026-12-24 0312 current/Documents".
         var to: String?
         var error: String?
+        /// When it ended. An older NAS doesn't say.
+        var at: String?
+    }
+
+    /// A folder that's being put back at this moment.
+    struct PuttingBack: Decodable, Sendable, Equatable {
+        var folder: String?
+        var night: String?
+        var to: String?
+        /// Since when.
+        var at: String?
     }
 
     struct Status: Decodable, Sendable, Equatable {
@@ -71,6 +82,9 @@ struct FilesOffsite: Decodable, Sendable, Equatable {
     /// For how many days changed and deleted files are kept there as they were.
     var days: Int?
     var status: Status?
+    /// The folders being put back, whoever asked for them. Nil from an older NAS, which says nothing of one
+    /// until it's done with it.
+    var puttingBack: [PuttingBack]?
 }
 
 /// A settings file as the NAS made it, and the name it gave it.
