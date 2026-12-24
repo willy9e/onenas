@@ -24,9 +24,14 @@ final class OneNASClient: Sendable {
         self.session = session ?? URLSession(configuration: Self.configuration())
     }
 
-    /// No cookie jar and no cache on disk: the token lives only where the app puts it.
+    /// No cookie jar and no cache on disk: the token lives only where the app puts it. None in memory
+    /// either. The NAS sends a file without saying how long it stays as it is, and iOS then takes one
+    /// that hadn't been changed for a while to be good for some time yet: a file just changed on the
+    /// NAS would be opened, or kept on this iPhone, as it was before. (Pictures have `Pictures`.)
     static func configuration() -> URLSessionConfiguration {
         let c = URLSessionConfiguration.ephemeral
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
         c.httpCookieAcceptPolicy = .never
@@ -173,7 +178,6 @@ final class OneNASClient: Sendable {
         // One byte of it, and not the first: the NAS takes that for the file being opened, and says so
         // in its log.
         req.setValue("bytes=1-1", forHTTPHeaderField: "Range")
-        req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
             let (bytes, reply) = try await session.bytes(for: req)
             // Something on the way may not know of parts, and send all of it

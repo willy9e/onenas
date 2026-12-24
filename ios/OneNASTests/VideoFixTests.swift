@@ -1,5 +1,33 @@
+import Network
 import XCTest
 @testable import OneNAS
+
+/// A NAS that answers whatever it's asked with a file that was last changed long ago, and has in it
+/// what it was last given to say.
+private final class OldFile: Sendable {
+    let words = Locked("")
+    private let listener: NWListener
+
+    init() async throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [words] line in
+            line.start(queue: .global())
+            line.receive(minimumIncompleteLength: 1, maximumLength: 1 << 14) { _, _, _, _ in
+                let text = words.value
+                let head = ["HTTP/1.1 200 OK", "Content-Type: application/pdf", "Content-Length: \(text.utf8.count)",
+                            "Last-Modified: Thu, 01 Jan 2026 00:00:00 GMT", "ETag: \"\(text)\"", "Connection: close"]
+                line.send(content: Data((head.joined(separator: "\r\n") + "\r\n\r\n" + text).utf8), completion: .contentProcessed { _ in line.cancel() })
+            }
+        }
+        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.resume() } }
+            listener.start(queue: .global())
+        }
+    }
+
+    var address: URL { URL(string: "http://127.0.0.1:\(listener.port?.rawValue ?? 9)")! }
+    func close() { listener.cancel() }
+}
 
 /// What the player gives to the iPhone as it is, and the files kept on this iPhone: whose they are,
 /// and which of them is still the file. No server needed.
@@ -42,6 +70,20 @@ final class VideoFixTests: XCTestCase {
         let offline = Offline(base: base)
         offline.use(shelf: "nas", oldName: "")
         return offline
+    }
+
+    /// The NAS doesn't say how long a file stays as it is. iOS then takes one that hasn't been changed
+    /// for a while to be good for some time yet, and would give it from memory the next time.
+    func testAFileThatHasJustChangedComesAsItIsNow() async throws {
+        let nas = try await OldFile()
+        defer { nas.close() }
+        let client = OneNASClient(base: nas.address)
+        for words in ["before", "after"] {
+            nas.words.value = words
+            let came = try await client.download(client.fileURL(1))
+            defer { try? FileManager.default.removeItem(at: came) }
+            XCTAssertEqual(try String(contentsOf: came, encoding: .utf8), words)
+        }
     }
 
     private let anna = Me(name: "Anna", role: "editor", owner: false)
