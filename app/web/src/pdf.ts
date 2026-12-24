@@ -167,7 +167,12 @@ export function signature(): Promise<{ url: string; ratio: number } | null> {
     c.onpointerup = () => { c.onpointermove = null; };
     const end = (v: { url: string; ratio: number } | null) => { bg.remove(); res(v); };
     $("#sgr", bg).onclick = () => { g.clearRect(0, 0, c.width, c.height); ink = false; }; $("#sgx", bg).onclick = () => end(null);
-    const so = $maybe("#sgo", bg); if (so) so.onclick = () => { const im = new Image(); im.onload = () => end({ url: old, ratio: im.width / im.height }); im.src = old; };
+    // The saved one goes by the tick as well: with it taken off, it's used this once more and then forgotten
+    const so = $maybe("#sgo", bg); if (so) so.onclick = () => { const keep = $<HTMLInputElement>("#sgk", bg).checked, im = new Image();
+      im.onload = () => { if (!keep) ls("sign", ""); end({ url: old, ratio: im.width / im.height }); };
+      // one that can't be shown any more would be a button that does nothing: forget it, and say what to do
+      im.onerror = () => { ls("sign", ""); so.remove(); toast("The saved signature can't be read any more. Draw it again."); };
+      im.src = old; };
     $("#sgy", bg).onclick = () => {
       if (!ink) { toast("Draw your signature first"); return; }
       const d = g.getImageData(0, 0, c.width, c.height).data; let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;       // trim the empty edges

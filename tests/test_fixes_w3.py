@@ -321,3 +321,15 @@ def test_file_details_say_the_status_in_plain_words():
     assert stored == ["new", "extracted", "done", "error"] and list(words) == stored
     assert list(words.values()) == ["Waiting to be read", "Read, waiting for its tags", "Fully processed", "Couldn't be read"]
     assert '<div>Status</div><div>${esc(STATUS_WORDS[it.status ?? ""] || it.status)}' in js     # a word it doesn't know: as stored
+
+
+# ---------------------------------------------------------------- signing: "Use my saved one" and the tick
+def test_use_my_saved_one_goes_by_the_tick():
+    js = _page("pdf.ts")
+    box = js[js.index("export function signature()"):js.index("/** Pick another PDF or picture by name */")]
+    saved = box[box.index('const so = $maybe("#sgo", bg)'):box.index('$("#sgy", bg).onclick')]
+    # with "Remember it in this browser" taken off, the saved one is used this once more and then forgotten
+    assert re.search(r'keep = \$<HTMLInputElement>\("#sgk", bg\)\.checked', saved), "the saved-one button doesn't look at the tick"
+    assert re.search(r'im\.onload = \(\) => \{ if \(!keep\) ls\("sign", ""\); end\(\{ url: old, ratio: im\.width / im\.height \}\); \}', saved)
+    # and one that can't be shown any more isn't a button that does nothing
+    assert re.search(r'im\.onerror = \(\) => \{ ls\("sign", ""\);[^}]*toast\(', saved)
