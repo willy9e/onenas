@@ -326,7 +326,6 @@ final class Session {
         await setUpSending()
     }
 
-    /// Leaves the sign-in where the Files app's extension can read it, and puts the NAS in Files.
     /// The NAS gave this iPhone a new session (the owner's password changed): keep it, for the Files app too.
     func sessionRenewed() async {
         guard let client else { return }
@@ -334,11 +333,19 @@ final class Session {
         shareSignIn()
     }
 
+    /// Leaves the sign-in where the Files app's extension can read it, puts the NAS in Files, and goes
+    /// on sending what had to wait.
     private func shareSignIn() {
         guard let client, let token = client.token else { return }
         Offline.shared.use(shelf: nasID(for: client.base), oldName: host)
-        SharedStore().account = .init(address: client.base, token: token)
-        FilesApp.show(name: host)
+        // Not before it's known who that is: what somebody else had left to be sent, there or here,
+        // doesn't go with this sign-in. Opened without the NAS, it's still who it was.
+        guard let who = account ?? PhotoBackup.shared.who else {
+            return withObservationTracking { _ = config } onChange: { [weak self] in Task { @MainActor in self?.shareSignIn() } }
+        }
+        let mayEdit = config?.me.canEdit ?? SharedStore().account?.canEdit ?? true
+        FilesApp.show(name: host, for: who, with: .init(address: client.base, token: token, canEdit: mayEdit))
+        Uploads.shared.belong(to: who, by: token, with: self)
     }
 
     /// The app's own ID for the NAS at an address. A NAS has no serial number it tells the app, so
@@ -355,11 +362,6 @@ final class Session {
         var known = defaults.dictionary(forKey: Self.idsKey) as? [String: String] ?? [:]
         known[address.absoluteString] = id
         defaults.set(known, forKey: Self.idsKey)
-    }
-
-    private func unshareSignIn() {
-        SharedStore().account = nil
-        FilesApp.hide()
     }
 
     /// One key at a time: two askings at once would leave one behind on the NAS that nobody has.
@@ -425,6 +427,8 @@ final class Session {
         Asking.Made.forget()            // nor what was changed by asking
         letGo()
         guard let old, old.token != nil else { return }
+        FilesApp.hide()
+        Uploads.shared.forget()
         Task.detached {
             // Only the NAS is told: on another network something else may be at its address
             guard (try? await old.health()) != nil else { return }
@@ -438,7 +442,7 @@ final class Session {
     /// (`Offline.belong`).
     private func letGo() {
         keychain.set(nil, for: Self.tokenKey)
-        unshareSignIn()
+        FilesApp.lock()
         MusicPlayer.shared.stop()
         Uploads.shared.stop()
         PhotoBackup.shared.belong(to: nil, by: nil)

@@ -15,17 +15,21 @@ struct SharedStore: Sendable {
     struct Account: Sendable, Equatable {
         var address: URL
         var token: String
+        /// Whether the account may add, rename, move and trash (`Me.canEdit`). What it may not isn't
+        /// offered in Files.
+        var canEdit = true
     }
 
     var account: Account? {
         get {
             guard let text = defaults.string(forKey: "account.address"), let url = URL(string: text),
                   let token = keychain.get("account.token") else { return nil }
-            return Account(address: url, token: token)
+            return Account(address: url, token: token, canEdit: defaults.object(forKey: "account.canEdit") as? Bool ?? true)
         }
         nonmutating set {
             keychain.set(newValue?.token, for: "account.token")
             defaults.set(newValue?.address.absoluteString, forKey: "account.address")
+            defaults.set(newValue?.canEdit, forKey: "account.canEdit")
         }
     }
 

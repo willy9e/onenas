@@ -51,10 +51,14 @@ final class ShareModel {
             do {
                 let (file, name) = try await Self.file(from: provider, title: title)
                 defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+                // Neither the key nor what's shared is for anything but a OneNAS, and on another network
+                // something else can be at its address. When it isn't there, the rest needn't be tried
+                guard await Self.isThere(client, again: !failures.isEmpty) else { failures.append(Self.notThere); break }
                 let reply = try await client.send(file: file, name: name, key: sending.key)
                 last = reply.message
                 sent += 1
             } catch APIError.notSignedIn {
+                guard await Self.isThere(client, again: true) else { failures.append(Self.notThere); break }
                 // The key was removed on the NAS. The app makes a new one the next time it's opened.
                 SharedStore().sending = nil
                 return stage = .failed("This iPhone's key for sending was removed on the NAS. Open OneNAS to set it up again.")
@@ -63,13 +67,17 @@ final class ShareModel {
             }
         }
         if failures.isEmpty {
-            stage = .done(total == 1 ? last : "Saved \(sent) files to \(sending.folder)")
+            stage = .done(total == 1 ? last : "Saved \(sent.formatted()) files to \(sending.folder)")
         } else if sent == 0 {
             stage = .failed(failures[0])
         } else {
-            stage = .failed("Sent \(sent) of \(total). \(failures[0])")
+            stage = .failed("Sent \(sent.formatted()) of \(total.formatted()). \(failures[0])")
         }
     }
+
+    private static let notThere = "Your OneNAS isn't answering. It may be off, or this iPhone may be away from home without Tailscale."
+
+    private static func isThere(_ client: OneNASClient, again: Bool) async -> Bool { (try? await client.knock(again: again)) != nil }
 
     /// What was shared, as a file in a folder of its own, and the name to give it on the NAS.
     private static func file(from provider: NSItemProvider, title: String?) async throws -> (URL, String) {
@@ -135,7 +143,7 @@ struct ShareView: View {
                 ProgressView(value: Double(model.sent), total: Double(max(model.total, 1)))
                     .progressViewStyle(.circular)
                     .controlSize(.large)
-                Text(model.total > 1 ? "Sending \(min(model.sent + 1, model.total)) of \(model.total) to OneNAS…" : "Sending to OneNAS…")
+                Text(model.total > 1 ? "Sending \(min(model.sent + 1, model.total).formatted()) of \(model.total.formatted()) to OneNAS…" : "Sending to OneNAS…")
                     .font(.headline)
             case .done(let words):
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(.green)
