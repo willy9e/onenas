@@ -268,6 +268,12 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
         r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
         assert r == {"moved": 0, "errors": ["S2a/Here/Box: [Errno 1] Operation not permitted"]} and _names("S2a/Other") == []
     os.remove(f"{_root()}/S2a/Here/Box/link")
+    # nor with one file written over another: "A.txt" and "a.txt" are two files here, and one name on any USB stick
+    listdir = os.listdir
+    with monkeypatch.context() as m:
+        m.setattr(os, "listdir", lambda path: [n for n in listdir(path) for _ in range(1 + (n == "a.txt"))])        # stands for the two
+        r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
+        assert r["moved"] == 0 and "a.txt and another name beside it are the same on that drive" in r["errors"][0] and _names("S2a/Other") == []
     assert _names("S2a/Here/Box") == ["Sub", *inside]
     # with room again a second try brings the folder under its own name (not as "Box (2)"), with what's known of its files
     assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
@@ -343,19 +349,24 @@ def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatc
     real, camera, copied = shutil.copyfile, f"{_root()}/S2a/Here/Camera", []
 
     def meanwhile(src, dst, **kw):
+        if os.path.islink(src):
+            return real(src, dst, **kw)
         copied.append(os.path.basename(src))
-        if len(copied) == 3:                    # with the last one to go a phone sends a photo, and the first is edited
+        if len(copied) == 3:                    # with the last one to go a phone sends two photos, and the first is edited
             open(f"{camera}/new.jpg", "wb").write(b"new")
+            open(f"{camera}/Empty/new.jpg", "wb").write(b"half of i")
             open(f"{camera}/{copied[0]}", "wb").write(b"edited")
         return real(src, dst, **kw)
+    listdir = os.listdir
     with monkeypatch.context() as m:
         m.setattr(shutil, "copyfile", meanwhile)
+        m.setattr(os, "listdir", lambda path: sorted(listdir(path), reverse=True))      # "Empty" comes last
         r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Camera"], "to": "S2a/Other"}).json()
     assert r == {"moved": 1, "errors": []}
     assert _names("S2a/Other/Camera") == ["Empty", "a.jpg", "b.jpg", "c.jpg", "link"]
     assert [cl.get(f"/api/items/{i}").json()["path"] for i in ids] == [f"S2a/Other/Camera/{n}.jpg" for n in "abc"]
-    # what isn't in the copy stays where it was saved, and only that
-    assert _names("S2a/Here/Camera") == sorted([copied[0], "new.jpg"]) and open(f"{camera}/{copied[0]}").read() == "edited"
+    # what isn't in the copy stays where it was saved, and only that; and what wasn't there yet isn't in the copy
+    assert _names("S2a/Here/Camera") == ["Empty", "Empty/new.jpg", copied[0], "new.jpg"] and open(f"{camera}/{copied[0]}").read() == "edited"
 
     # one file by itself isn't moved as it was before the change
     i = _file("S2a/Here/letter.txt", b"dear mum")
@@ -369,6 +380,36 @@ def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatc
         r = cl.post("/api/fs/move", json={"item_ids": [i], "to": "S2a/Other"}).json()
     assert r["moved"] == 0 and "letter.txt changed while it was being copied" in r["errors"][0]
     assert open(f"{_root()}/S2a/Here/letter.txt").read() == "dear dad" and "letter.txt" not in _names("S2a/Other")
+    # A file that's deleted while its folder is being copied, as programs do with those they need for a moment, stops
+    # nothing. When it's still there, something else is missing: the drive that's being copied to.
+    for n in ("one.tmp", "two.tmp"):
+        _file(f"S2a/Here/Busy/{n}")
+    busy, gone, first = f"{_root()}/S2a/Here/Busy", [], []
+
+    def drive_gone(src, dst, **kw):
+        if first:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), dst)
+        first.append(src)
+        return real(src, dst, **kw)
+
+    def deleted(src, dst, **kw):
+        if not gone:
+            gone.append({"one.tmp": "two.tmp", "two.tmp": "one.tmp"}[os.path.basename(src)])
+            os.remove(f"{busy}/{gone[0]}")
+        return real(src, dst, **kw)
+    for copyfile, moved, there in ((drive_gone, 0, 2), (deleted, 1, 0)):
+        with monkeypatch.context() as m:
+            m.setattr(shutil, "copyfile", copyfile)
+            assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Busy"], "to": "S2a/Other"}).json()["moved"] == moved
+        assert len(_names("S2a/Here/Busy")) == there and len(_names("S2a/Other/Busy")) == moved
+    # One that's away just when its folder is read (a program saves by swapping files) isn't in the copy. It's back by
+    # the time the others are taken away, looking as before, and has to stay.
+    for n in ("a.txt", "b.txt"):
+        _file(f"S2a/Here/Swap/{n}", n.encode())
+    with monkeypatch.context() as m:
+        m.setattr(os, "listdir", lambda path: [n for n in listdir(path) if n != "b.txt"])
+        assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Swap"], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
+    assert _names("S2a/Other/Swap") == ["a.txt"] and open(f"{_root()}/S2a/Here/Swap/b.txt").read() == "b.txt"
     # and a folder with nothing in it is moved like any other
     os.makedirs(f"{_root()}/S2a/Here/Nothing/In it")
     assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Nothing"], "to": "S2a/Other"}).json() == {"moved": 1, "errors": []}
@@ -377,6 +418,37 @@ def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatc
     os.symlink(f"{_root()}/S2a/Here/letter.txt", f"{_root()}/S2a/Here/shortcut")
     organize._carry(f"{_root()}/S2a/Here/shortcut", f"{_root()}/S2a/Other/shortcut")
     assert os.path.islink(f"{_root()}/S2a/Other/shortcut") and not os.path.lexists(f"{_root()}/S2a/Here/shortcut")
+
+
+def test_a_drive_that_doesnt_take_a_files_rights_still_gets_the_file(monkeypatch):
+    """An exFAT drive has no rights and a share can have rules of its own, so setting them there can be refused. Each
+    try left one more whole copy there then, and the original where it was."""
+    cl = _fresh()
+    i = _file("S2a/Here/report.pdf", b"x" * 500)
+    _file("S2a/Here/Box/Sub/a.txt", b"y" * 300)
+    os.makedirs(f"{_root()}/S2a/Other")
+    long_ago, files = 86400 * 365, ("report.pdf", "Box/Sub/a.txt")
+    for f in files:
+        os.utime(f"{_root()}/S2a/Here/{f}", (long_ago, long_ago))
+    before = _names("S2a")
+    _other_drive(monkeypatch)
+    real, other = {"chmod": os.chmod, "utime": os.utime}, os.path.realpath(f"{_root()}/S2a/Other") + os.sep
+
+    def move(name, code):
+        def refused(path, *a, **kw):
+            if isinstance(path, str) and os.path.realpath(path).startswith(other):
+                raise OSError(code, os.strerror(code), path)
+            return real[name](path, *a, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(os, name, refused)
+            return cl.post("/api/fs/move", json={"item_ids": [i], "folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
+    # a date is another matter, it may be all that tells when a photo was taken; and so is a disk that's failing
+    for name, code in (("utime", errno.EPERM), ("chmod", errno.EIO)):
+        r = move(name, code)
+        assert r["moved"] == 0 and len(r["errors"]) == 2 and _names("S2a") == before
+    assert move("chmod", errno.EPERM) == {"moved": 2, "errors": []}
+    assert _names("S2a/Here") == [] and _names("S2a/Other") == ["Box", "Box/Sub", "Box/Sub/a.txt", "report.pdf"]
+    assert [os.stat(f"{_root()}/S2a/Other/{f}").st_mtime for f in files] == [long_ago] * 2
 
 
 def test_a_file_copied_to_another_drive_never_lands_on_one_that_took_its_name(monkeypatch):

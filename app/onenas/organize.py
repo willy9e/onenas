@@ -168,6 +168,8 @@ COPY_INSTEAD = (errno.EXDEV, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errn
 # What a disk answers when it doesn't let a file go: it can only be read, it isn't ours to delete from, or the
 # file is in use. After any other error (a network drive that stopped answering) it may be gone all the same.
 REFUSED = (errno.EROFS, errno.EACCES, errno.EPERM, errno.EBUSY, errno.ETXTBSY)
+# What a disk answers when it doesn't take the rights a file has somewhere else.
+NO_RIGHTS = (errno.EPERM, errno.EACCES, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)
 
 
 def _carry(src, dst):
@@ -192,15 +194,7 @@ def _carry(src, dst):
     # the hidden folder goes again when this is left, with whatever is still in it
     with tempfile.TemporaryDirectory(dir=os.path.dirname(dst), prefix=".onenas-move-", ignore_cleanup_errors=True) as tmp:
         part = os.path.join(tmp, os.path.basename(dst))
-        try:
-            if folder:
-                shutil.copytree(src, part, symlinks=True, copy_function=_copy)
-            else:
-                _copy(src, part)
-        except _CantCopy as e:
-            raise e.args[0] from None
-        except shutil.Error as e:               # a folder or a link in it: a list of (from, to, why)
-            raise OSError(e.args[0][0][2]) from None
+        _copy(src, part, was)
         try:
             os.link(part, dst, follow_symlinks=False)       # its own name too, and never over something that took it meanwhile
         except OSError as e:
@@ -208,25 +202,41 @@ def _carry(src, dst):
             if isinstance(e, FileExistsError) or os.path.lexists(dst):
                 raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst) from None
             os.rename(part, dst)
-        why = _take_away(src, folder, was)
+        why = _take_away(src, dst, folder, was)
         if why:
             os.rename(dst, os.path.join(tmp, "back"))
             raise why
 
 
-class _CantCopy(Exception):
-    """Ends the copying of a folder at the first file that can't be copied. After an OSError shutil.copytree goes
-    on with all the others, maybe for hours, and they'd only be taken away again."""
-
-
-def _copy(src, dst):
+def _copy(src, dst, was):
+    """A file, a link as the link it is, or a folder with all that `was` in it when the move began: what's being
+    saved there now may not be whole yet, and stays (_take_away). This ends at the first thing that can't be
+    copied: the rest, maybe hours of it, would only be taken away again."""
+    name, link = os.path.basename(src), os.path.islink(src)
+    folder = os.path.isdir(src) and not link
+    if not folder and src not in was:
+        return
+    if os.path.lexists(dst):                    # "A.txt" and "a.txt" are one name on a USB stick: one would be written over the other
+        raise OSError(f"{name} and another name beside it are the same on that drive, which doesn't tell capital from small letters")
+    if folder:
+        os.mkdir(dst)
+        for f in (os.path.join(src, n) for n in os.listdir(src)):
+            try:
+                _copy(f, os.path.join(dst, os.path.basename(f)), was)
+            except FileNotFoundError:           # a file deleted meanwhile, as programs do with those they need for a moment
+                if f not in was or os.path.lexists(f):
+                    raise
+    else:
+        shutil.copyfile(src, dst, follow_symlinks=False)
+        if not link and os.lstat(dst).st_size != os.lstat(src).st_size:
+            raise OSError(f"{name} changed while it was being copied")
     try:
-        shutil.copy2(src, dst, follow_symlinks=False)
-        if os.lstat(dst).st_size != os.lstat(src).st_size:
-            raise OSError(f"{os.path.basename(src)} changed while it was being copied")
+        shutil.copystat(src, dst, follow_symlinks=False)
     except OSError as e:
-        raise _CantCopy(e) from None
-    return dst
+        # Rights the new drive doesn't take (exFAT has none, a share can have rules of its own) are no reason not to
+        # move something there. A file's date has to be right, though: it may be all that tells when a photo was taken
+        if e.errno not in NO_RIGHTS or not (folder or link) and abs(os.lstat(dst).st_mtime - os.lstat(src).st_mtime) >= 2:
+            raise
 
 
 def _stamps(path, folder):
@@ -236,7 +246,7 @@ def _stamps(path, folder):
     return {f: (st.st_size, st.st_mtime) for f in files for st in [os.lstat(f)]}
 
 
-def _take_away(src, folder, was):
+def _take_away(src, dst, folder, was):
     """Take the original away once its copy has its place: only the files that are in the copy, and as they are
     there. What was saved into a folder or changed while the rest was being copied stays where it is.
     Returns why, when nothing could be taken away and the original is as it was."""
@@ -246,6 +256,9 @@ def _take_away(src, folder, was):
             st = os.lstat(f)
             if st.st_size != size or abs(st.st_mtime - date) >= 2:      # some drives keep dates to two seconds
                 changed = changed or OSError(f"{os.path.basename(f)} changed while it was being copied")
+                continue
+            if not os.path.lexists(dst + f[len(src):]):     # it was away while its folder was copied, or the drive is now
+                changed = changed or OSError(f"the copy of {os.path.basename(f)} isn't there")
                 continue
             os.unlink(f)
         except FileNotFoundError:               # somebody else took it away meanwhile
