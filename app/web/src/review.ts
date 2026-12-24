@@ -104,16 +104,22 @@ export async function rvRulePrompt(id: string, folder: string, row: HTMLElement 
 const rvConfirm = (msg: string) => !pref("review.confirm") || confirm(msg);
 let rvStarted = false;
 
+/** What one press of "Approve all" moves at most, the surest first (bulk in routes/review.py) */
+const RV_MOST = 5000;
+/** How many of `n` files that press moves, in words: the button and the question say the same */
+const rvAllOf = (n: number) => n > RV_MOST ? `the ${RV_MOST.toLocaleString()} surest of ${n.toLocaleString()}` : `all ${n.toLocaleString()}`;
+
 export async function viewReview() {
   if (!rvStarted) { rvStarted = true; S.rv = { ...S.rv, by: pref("review.group") }; }
     if (S.rv.tab === "history") return viewReviewHistory();
   const q = rvQS();
-  const [g, rows, views] = await Promise.all([api<SuggestionGroups>(`/api/suggestions/groups?${q}`),
+  const [g, rows, views] = await Promise.all([api<SuggestionGroups & { matching: number }>(`/api/suggestions/groups?${q}`),
     api<QueueRow[]>(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?${rvQS(false)}&limit=${pref("review.batch")}`),
     S.rvViews ? Promise.resolve(S.rvViews) : api<ReviewView[]>("/api/review/views")]);
   S.rvViews = views;
   S.pending = g.total; renderNav("review");
-  const shown = g.groups.reduce((t: number, x) => t + x.n, 0), active = views.find(rvViewMatch);
+  // every file that fits the filters, not the sum of the groups below: only the 200 biggest groups are sent
+  const fit = g.matching, active = views.find(rvViewMatch);
   view().innerHTML = `<h2>Review</h2>${rvTabs("queue", g.total)}
     <div class="rvviews"><button class="chip ${!rvFiltered() && S.rv.by === "to" ? "on" : ""}" data-act="rvView" data-i="-1">Everything</button>
       ${views.map((v, i) => `<span class="chip ${v === active ? "on" : ""}"><a href="javascript:void 0" data-act="rvView" data-i="${i}">${esc(v.name)}</a><button class="x" data-act="rvViewDel" data-i="${i}" aria-label="Delete view ${esc(v.name)}">×</button></span>`).join("")}
@@ -123,8 +129,8 @@ export async function viewReview() {
       <select data-act="rvKind" aria-label="Type">${RV_KIND.map(([v, l]) => `<option value="${v}" ${v === S.rv.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input type="search" data-act="rvSrc" placeholder="In folder…" value="${esc(S.rv.src)}" aria-label="Only files in a folder">
       <input type="search" data-act="rvQ" placeholder="Name contains…" value="${esc(S.rv.q)}" aria-label="Only names containing"></div>
-    <div class="toolbar"><span class="muted small">${g.total.toLocaleString()} waiting${rvFiltered() ? ` · ${shown.toLocaleString()} match these filters` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
-      ${shown ? `<button class="sm right" data-act="rvEverything">Approve all ${shown.toLocaleString()} shown</button>` : ""}</div>
+    <div class="toolbar"><span class="muted small">${g.total.toLocaleString()} waiting${rvFiltered() ? ` · ${fit.toLocaleString()} match${fit === 1 ? "es" : ""} these filters` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
+      ${fit ? `<button class="sm right" data-act="rvEverything" data-n="${fit}">Approve ${rvAllOf(fit)}</button>` : ""}</div>
     ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(x => `<tr class="${x.key === S.rv.key ? "on" : ""}">
         <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key ?? "")}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
         <td class="small">${x.n.toLocaleString()} file${x.n === 1 ? "" : "s"}<div class="muted">${Math.round(x.avg_conf * 100)}% sure</div></td>
@@ -290,9 +296,8 @@ export const actions = {
       viewReview();
     });
   },
-  rvEverything: async () => {
-    const n = $$(".rvgroups [data-act=rvGroup][data-v=approve]").reduce((t: number, b) => t + Number(b.dataset.n), 0);
-    if (!rvConfirm(`Move all ${n.toLocaleString()} files shown${rvFiltered() ? " (matching your filters)" : ""} to their suggested locations? You can undo each move in History.`)) return;
+  rvEverything: async el => {
+    if (!rvConfirm(`Move ${rvAllOf(Number(el.dataset.n))} files${rvFiltered() ? " (matching your filters)" : ""} to their suggested locations? You can undo each move in History.`)) return;
     await guard(async () => {
       const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: "approve", group: { all: true, ...rvFilt() } } });
       toast(`Moved ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);

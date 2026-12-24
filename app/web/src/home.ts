@@ -16,7 +16,7 @@ export const homeCard = (title: string, href: string, body: string, cls = "") =>
 
 export async function viewHome() {
   const hide = new Set(pref("home.hidden")), nRecent = pref("home.recent"), dueDays = pref("due.days");
-  const [side, g, due, recent, addonCards, health] = await Promise.all([sidebarData(), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): SuggestionGroups => ({ total: 0, groups: [] })),
+  const [side, g, due, recent, addonCards, health] = await Promise.all([sidebarData(), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): Pick<SuggestionGroups, "total" | "groups"> => ({ total: 0, groups: [] })),
     api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []), nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
     hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden")), api<DriveHealth>("/api/drives").catch(() => null)]);
   const ig = await api<Integrity>("/api/integrity").catch(() => null);

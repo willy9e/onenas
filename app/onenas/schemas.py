@@ -274,6 +274,7 @@ class SuggestionGroup(TypedDict):
 
 class SuggestionGroups(TypedDict):
     total: int
+    matching: int       # how many fit the filters, also in groups past the 200 sent
     groups: list[SuggestionGroup]
 
 

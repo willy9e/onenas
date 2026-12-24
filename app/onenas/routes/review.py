@@ -105,8 +105,11 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where}
                 GROUP BY 1 ORDER BY n DESC, key LIMIT 200""", params).fetchall()
+        # all that fit, also those in groups past the 200 sent: what "Approve all" takes (bulk, below)
+        matching = c.execute(f"SELECT count(*) AS n FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}",
+                             params).fetchone()["n"]
         total = c.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
-    return {"total": total, "groups": groups}
+    return {"total": total, "matching": matching, "groups": groups}
 
 
 # ---------------------------------------------------------------- saved Review views

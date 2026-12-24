@@ -141,3 +141,60 @@ def test_links_to_search_ask_for_an_order_it_knows():
              for m in re.finditer(r'#/search\?[^"`\s]*?\bsort=(\w+)', _page(name))}
     assert ("home.ts", "newest") in asked                                # it does find them
     assert not {a for a in asked if a[1] not in (*SORTS, "relevance")}
+
+
+# ---------------------------------------------------------------- Review: "Approve all" says how many it moves
+def _waiting(n, conf=0.5, first=0, ext=".pdf"):
+    """n files waiting in Review, each to go to a folder of its own."""
+    from onenas import db
+    with db.connect() as c:
+        c.execute("""WITH f AS (INSERT INTO items (path, name, ext, size, status)
+                                SELECT 'W3/in/f' || g || %s, 'f' || g || %s, %s, 1, 'done' FROM generate_series(%s::int, %s::int) g
+                                RETURNING id, path, name)
+                     INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason)
+                     SELECT id, path, 'W3/out/' || name || '/' || name, %s, 'x' FROM f""", (ext, ext, ext, first, first + n - 1, conf))
+
+
+def _approve_all(cl, action="reject", **filters):
+    """What Review's "Approve all" asks of the NAS (rejecting, so that no file has to be there to move)."""
+    r = cl.post("/api/suggestions/bulk", json={"action": action, "group": {"all": True, **filters}})
+    assert r.status_code == 200, r.text
+    return len(r.json()["done"])
+
+
+def test_review_counts_all_that_fit_not_only_the_groups_it_sends(cl):
+    _waiting(201); _waiting(3, conf=0.95, first=1000); _waiting(1, conf=0.95, first=2000, ext=".jpg")
+    g = cl.get("/api/suggestions/groups", params={"by": "to"}).json()
+    assert len(g["groups"]) == 200 and sum(x["n"] for x in g["groups"]) == 200          # the page adds these up: 200
+    assert g["total"] == 205
+    assert g["matching"] == 205                                                          # and this is what one press takes
+    sure = {"min_conf": 0.9, "max_conf": 1, "kind": "document", "src": "W3/in", "q": "f1"}
+    assert cl.get("/api/suggestions/groups", params={"by": "from", **sure}).json()["matching"] == 3
+    assert cl.get("/api/suggestions/groups", params={"by": "to", "kind": "image"}).json()["matching"] == 1
+    assert cl.get("/api/suggestions/groups", params={"by": "to", "q": "nothing like it"}).json() == {"total": 205, "matching": 0, "groups": []}
+    assert _approve_all(cl, **sure) == 3
+    assert cl.get("/api/suggestions/groups", params={"by": "to"}).json()["matching"] == 202
+    assert _approve_all(cl) == 202
+
+
+def test_approve_all_says_the_number_it_moves():
+    js = _page("review.ts")
+    draw = js[js.index("export async function viewReview()"):js.index("export async function viewDupes()")]
+    assert "g.matching" in draw
+    # the button used to say "Approve all N shown", N being the files of the 200 groups on the page
+    button = re.search(r'<button[^>]*data-act="rvEverything"[^>]*>[^<]*</button>', draw)[0]
+    assert "shown" not in button and re.search(r'data-n="\$\{\w+\}"', button)
+    press = js[js.index("rvEverything:"):js.index("rvOne:")]
+    assert ".rvgroups" not in press and "shown" not in press                             # nor does the question add up the page
+    assert "el.dataset.n" in press
+
+
+def test_approve_all_says_so_when_one_press_cannot_take_them_all(cl):
+    """One press takes 5,000 at most, the surest first. The page has to know that number to say it."""
+    m = re.search(r"const RV_MOST = ([\d_]+);", _page("review.ts"))
+    assert m, "the page doesn't know how many files one press takes at most"
+    most = int(m[1])
+    _waiting(most, conf=0.9); _waiting(2, conf=0.3, first=most)
+    assert cl.get("/api/suggestions/groups", params={"by": "from"}).json()["matching"] == most + 2
+    assert _approve_all(cl) == most
+    assert [round(s["confidence"], 1) for s in cl.get("/api/suggestions").json()] == [0.3, 0.3]     # the least sure are left
