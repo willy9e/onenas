@@ -456,11 +456,15 @@ def candidates(conn) -> list[dict[str, Any]]:
     """Exports OneNAS can see: archives named like Takeout's or iCloud's, and folders called Takeout (or
     "Takeout 2" and so on: see _folder)."""
     sc, sp = accounts.scope_sql()
-    rows = conn.execute(f"""SELECT path, size FROM items WHERE (lower(name) ~ '^(takeout|icloud)[^/]*\\.(zip|tgz|tar\\.gz|tar)$')
+    archive = "lower(name) ~ '^(takeout|icloud)[^/]*\\.(zip|tgz|tar\\.gz|tar)$'"
+    rows = conn.execute(f"""SELECT path, size FROM items WHERE {archive}
                             AND path NOT LIKE '\\_to\\_delete/%%'{sc} ORDER BY path""", sp).fetchall()
     out = [{"path": r["path"], "size": r["size"], "folder": False} for r in rows]
-    # All of them: a big export has dozens of parts, and one that's unpacked but isn't on the page looks imported
-    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*?/Takeout(?: [0-9]+)?)/') AS p FROM items WHERE path ~ '/Takeout( [0-9]+)?/'{sc} ORDER BY p""", sp).fetchall()
+    # All of them: a big export has dozens of parts, and one that's unpacked but isn't on the page looks imported.
+    # But not the folder the archives themselves are kept in, when that's called Takeout: everything on the
+    # page is ticked at first, and importing that folder brought a second copy of every archive.
+    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*/Takeout(?: [0-9]+)?)/') AS p FROM items
+                            WHERE path ~ '/Takeout( [0-9]+)?/' AND NOT {archive}{sc} ORDER BY p""", sp).fetchall()
     for d in dirs:
         if d["p"] and not d["p"].startswith(("Imports/", "_to_delete/")):
             out.append({"path": d["p"], "size": None, "folder": True})

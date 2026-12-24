@@ -577,6 +577,22 @@ def test_what_a_mac_unpacks_an_export_into_is_offered_and_goes_where_the_rest_do
                                             "Photos/Imported/Google/2019/07/IMG_0001.PNG"]
 
 
+def test_archives_in_a_folder_called_takeout_are_imported_once(imp):
+    """The folder they're kept in was taken for an unpacked export and offered beside them. Everything on
+    the page is ticked at first, so a second copy of every archive went to Imports/Google Other."""
+    c, archive = imp, "takeout-20261201T000000Z-001"
+    os.makedirs(os.path.join(NAS, "S6a", "Takeout"))
+    with open(os.path.join(NAS, _pack(f"Takeout/{archive}.zip", {"Takeout/Drive/a.txt": b"a"})), "rb") as f:
+        _unpacked({f"S6a/Takeout/{archive}.zip": f.read()})
+    offered = [x["path"] for x in c.get("/api/import").json()["candidates"]]
+    assert offered == [f"S6a/Takeout/{archive}.zip"]
+    st = _run(c, offered)
+    assert (st["state"], st["imported"]) == ("done", 1) and _tree(["Photos", "Imports"]) == ["Imports/Google Drive/a.txt"], st
+    # unpacked where it is: the folder it was unpacked into is offered, not the one everything is in
+    _unpacked({f"S6a/Takeout/{archive}/Takeout/Drive/b.txt": b"b"})
+    assert [x["path"] for x in c.get("/api/import").json()["candidates"]] == [f"S6a/Takeout/{archive}.zip", f"S6a/Takeout/{archive}/Takeout"]
+
+
 def test_every_unpacked_part_is_offered_and_every_failure_counted(imp):
     """What wasn't imported has to be said, in two more places. Of the parts of an export that had been
     unpacked only 20 were on the page, any 20; and with more than 50 files that failed, the page said 50 had."""
