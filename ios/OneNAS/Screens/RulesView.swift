@@ -7,6 +7,7 @@ import SwiftUI
 struct RulesView: View {
     @Environment(Session.self) private var session
     @State private var rules: Loaded<[Filing.Rule]> = .waiting
+    @State private var round = Round()
     /// The rule in the form: one of the list, or a new one.
     @State private var editing: Filing.Rule?
     @State private var problem: String?
@@ -67,19 +68,35 @@ struct RulesView: View {
     }
 
     private func turn(_ rule: Filing.Rule, on: Bool) async {
-        var changed = rule
-        changed.enabled = on
-        await change(rule) { _ = try await $0.changeRule(changed) }
+        await change(rule) { c in
+            // The NAS takes a rule whole. It's read again first, so what was changed on the web
+            // since this page opened is kept
+            guard var now = try await c.filingRules().first(where: { $0.id == rule.id }) else {
+                throw APIError.notFound("That rule isn't there any more.")
+            }
+            now.enabled = on
+            return try await c.changeRule(now)
+        }
     }
 
     private func delete(_ rule: Filing.Rule) {
-        Task { await change(rule) { try await $0.deleteRule(rule.id) } }
+        Task {
+            await change(rule) {
+                try await $0.deleteRule(rule.id)
+                return nil
+            }
+        }
     }
 
-    /// Changes one rule, then reads the list again: the NAS has the last word on it.
-    private func change(_ rule: Filing.Rule, _ work: (OneNASClient) async throws -> Void) async {
+    /// Changes one rule, then reads the list again: the NAS has the last word on it. `work` gives the
+    /// rule as it is now, or nil for one that's gone, and the page shows that before the list is in:
+    /// it's left out when another rule was changed before it came.
+    private func change(_ rule: Filing.Rule, _ work: (OneNASClient) async throws -> Filing.Rule?) async {
         busy.insert(rule.id)
-        problem = await session.attempt(work)
+        problem = await session.attempt {
+            let now = try await work($0)
+            if let list = rules.value { rules = .here(list.compactMap { $0.id == rule.id ? now : $0 }) }
+        }
         await load()
         busy.remove(rule.id)
     }
@@ -98,7 +115,7 @@ struct RulesView: View {
     }
 
     private func load() async {
-        await session.load($rules) { try await $0.filingRules() }
+        await session.load($rules, round: $round) { try await $0.filingRules() }
     }
 }
 
@@ -215,7 +232,7 @@ private struct RuleEditor: View {
     private var typed: Filing.Rule {
         var rule = draft
         rule.addTags = Filing.tags(from: tags)
-        // The NAS takes no number, and 0, as the web form's 100
+        // With nothing typed it's what the web's form starts with
         rule.priority = Filing.number(from: priority) ?? 100
         return rule
     }

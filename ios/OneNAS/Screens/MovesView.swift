@@ -7,17 +7,15 @@ import SwiftUI
 struct MovesView: View {
     @Environment(Session.self) private var session
     @State private var past: Loaded<Past> = .waiting
+    @State private var round = Round()
     /// How many days back the list goes, once it's chosen here. Until then it's what this account
     /// chose in the web app's options.
     @State private var chosen: Int?
-    /// The most moves asked for: the web app's 300, or all the NAS sends once "Show older" is pressed.
-    @State private var most = Self.few
     @State private var problem: String?
     @State private var said: Said?
-    /// Rows being undone.
-    @State private var busy: Set<Int> = []
     @State private var fetching = false
 
+    /// The most moves asked for: the web app's 300, or all the NAS sends once "Show older" is pressed.
     private static let few = 300, all = 2000
 
     /// The list as the page draws it.
@@ -27,10 +25,16 @@ struct MovesView: View {
         var forgotten: Set<Int>
         /// The NAS sent as many as it was asked for: there may be older ones.
         var isFull: Bool
+        /// The most it was asked for.
+        var most: Int
+        /// How much it had answered when it was asked, see `Filing.Underway`.
+        var asOf: Int
     }
 
     private var days: Int { chosen ?? Filing.historyDays(session.config) }
     private var me: Me? { session.config?.me }
+    /// The rows being undone.
+    private var underway: Filing.Underway { .of(.moves, session) }
 
     var body: some View {
         LoadedView(state: past, retry: load) { past in
@@ -53,11 +57,11 @@ struct MovesView: View {
                 ForEach(past.days) { day in
                     Upkeep.Heading(text: Words.day(day.id) ?? "")
                     Upkeep.Rows(items: day.rows, inset: 70) { row in
-                        MoveRecordRow(row: row, forgotten: past.forgotten, busy: busy.contains(row.id),
+                        MoveRecordRow(row: row, forgotten: past.forgotten, busy: underway.holds(row.id, asOf: past.asOf),
                                       undo: session.canEdit ? { undo(row) } : nil)
                     }
                 }
-                if past.isFull { older }
+                if past.isFull { older(than: past) }
             }
             .refreshable { await load() }
         }
@@ -65,24 +69,21 @@ struct MovesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .said($said)
         .problem($problem)
-        .task(id: days) { await load() }
+        .follows(underway, by: String(days), problem: $problem, load: load)
     }
 
     /// The rest of the period, as far as the NAS goes in one reply.
-    @ViewBuilder private var older: some View {
-        if most < Self.all {
-            Button("Show older") {
-                Task {
-                    fetching = true
-                    most = Self.all
-                    await load()
-                    fetching = false
+    @ViewBuilder private func older(than past: Past) -> some View {
+        if past.most < Self.all {
+            Button("Show older") { showOlder() }
+                .buttonStyle(.bordered)
+                .disabled(fetching)
+                .accessibilityIdentifier("movesOlder")
+                // Beside the button, which stays where it is
+                .overlay(alignment: .trailing) {
+                    if fetching { ProgressView().controlSize(.small).offset(x: 32) }
                 }
-            }
-            .buttonStyle(.bordered)
-            .disabled(fetching)
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("movesOlder")
+                .frame(maxWidth: .infinity)
         } else {
             Text("Only the newest \(Self.all.formatted()) are listed.").font(.footnote).foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity)
@@ -102,40 +103,50 @@ struct MovesView: View {
 
     /// The web app asks first only when it's many at once.
     private func undo(_ row: Filing.Moved) {
+        let underway = underway
         Task {
-            busy.insert(row.id)
-            defer { busy.remove(row.id) }
             if let batch = row.move.batch, row.all != nil {
                 var did: Filing.BatchUndone?
-                problem = await session.attempt { did = try await $0.undoMoveRecords(batch: batch) }
+                await underway.one(row.id) { did = try await $0.undoMoveRecords(batch: batch) }
                 if let did { said = Said(Filing.undone(did, renames: row.renames)) }
-            } else {
-                var done = false
-                problem = await session.attempt {
-                    try await $0.undoMoveRecord(row.id)
-                    done = true
-                }
-                if done { said = Said("Undone") }
+            } else if await underway.one(row.id, { try await $0.undoMoveRecord(row.id) }) {
+                said = Said("Undone")
             }
-            await load()
         }
     }
 
     private func load() async {
-        let days = days, most = most
-        await session.load($past) { client in
-            var asked = most
-            var moves = try await client.moveRecords(days: days, limit: asked)
-            // A list that stops in the middle of a bulk rename would count too few of its files
-            // where it asks about undoing them all: such a list is asked for again, longer
-            if moves.count >= asked, asked < Self.all, moves.last?.batch?.isEmpty == false {
-                asked = Self.all
-                moves = try await client.moveRecords(days: days, limit: asked)
-            }
-            // Another period was chosen, or older ones asked for, while these were on their way
-            if days != self.days || most != self.most { throw CancellationError() }
-            return Past(days: Filing.days(of: Filing.rows(of: moves)), forgotten: Filing.forgotten(in: moves), isFull: moves.count >= asked)
+        // As far back as the list goes already
+        let days = days, most = past.value?.most ?? Self.few, asOf = underway.answers
+        await session.load($past, round: $round) { try await Self.read($0, days: days, most: most, asOf: asOf) }
+    }
+
+    /// The longer list takes the short one's place once it's here. Without it the short one stays,
+    /// and so does the way to ask again.
+    private func showOlder() {
+        let days = days, asOf = underway.answers, mine = round.ask()
+        fetching = true
+        Task {
+            var longer: Past?
+            problem = await session.attempt { longer = try await Self.read($0, days: days, most: Self.all, asOf: asOf) }
+            fetching = false
+            guard let longer else { return round.takeBack(mine) }
+            // Not when another period was chosen while these were on their way, or the list was read again
+            if round.isLast(mine) { past = .here(longer) }
         }
+    }
+
+    private static func read(_ client: OneNASClient, days: Int, most: Int, asOf: Int) async throws -> Past {
+        var most = most
+        var moves = try await client.moveRecords(days: days, limit: most)
+        // A list that stops in the middle of a bulk rename would count too few of its files
+        // where it asks about undoing them all: such a list is asked for again, longer
+        if moves.count >= most, most < all, moves.last?.batch?.isEmpty == false {
+            most = all
+            moves = try await client.moveRecords(days: days, limit: most)
+        }
+        let isFull = moves.count >= most
+        return Past(days: Filing.days(of: Filing.rows(of: moves, isFull: isFull)), forgotten: Filing.forgotten(in: moves), isFull: isFull, most: most, asOf: asOf)
     }
 }
 
@@ -163,7 +174,7 @@ private struct MoveRecordRow: View {
                 if row.all != nil || (!isOver && undo != nil) {
                     Filing.Buttons(busy: busy) {
                         if let all = row.all {
-                            NavigationLink(all.count == 1 ? "Show it" : "Show all \(all.count.formatted())") { MoveRecordsOfOneGo(row: row, forgotten: forgotten) }
+                            NavigationLink(all.count == 1 ? "Show it" : "Show \(row.isCut ? "the newest" : "all") \(all.count.formatted())") { MoveRecordsOfOneGo(row: row, forgotten: forgotten) }
                                 .accessibilityIdentifier("movesShowAll")
                         }
                         if !isOver, let undo { button(undo) }
@@ -241,7 +252,7 @@ private struct MoveRecordRow: View {
             Button("Undo", action: undo)
                 .accessibilityIdentifier("movesUndo")
         } else {
-            let words = row.open == 1 ? "Undo" : "Undo all \(row.open.formatted())"
+            let words = row.isCut ? "Undo all" : row.open == 1 ? "Undo" : "Undo all \(row.open.formatted())"
             Button(words) { asking = true }
                 .accessibilityIdentifier("movesUndoAll")
                 .confirmationDialog(Filing.undoQuestion(row), isPresented: $asking, titleVisibility: .visible) {

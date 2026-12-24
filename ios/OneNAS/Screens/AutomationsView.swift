@@ -6,6 +6,7 @@ import SwiftUI
 struct AutomationsView: View {
     @Environment(Session.self) private var session
     @State private var automations: Loaded<[Filing.Automation]> = .waiting
+    @State private var round = Round()
     /// The automation in the form: one of the list, a new one, or one of the ideas.
     @State private var editing: Filing.Automation?
     @State private var problem: String?
@@ -72,19 +73,36 @@ struct AutomationsView: View {
     }
 
     private func turn(_ automation: Filing.Automation, on: Bool) async {
-        var changed = automation
-        changed.enabled = on
-        await change(automation) { try await $0.changeAutomation(changed) }
+        await change(automation) { c in
+            // The NAS takes an automation whole. It's read again first, so what was changed on the
+            // web since this page opened is kept
+            guard var now = try await c.automations().first(where: { $0.id == automation.id }) else {
+                throw APIError.notFound("That automation isn't there any more.")
+            }
+            now.enabled = on
+            try await c.changeAutomation(now)
+            return now
+        }
     }
 
     private func delete(_ automation: Filing.Automation) {
-        Task { await change(automation) { try await $0.deleteAutomation(automation.id) } }
+        Task {
+            await change(automation) {
+                try await $0.deleteAutomation(automation.id)
+                return nil
+            }
+        }
     }
 
-    /// Changes one automation, then reads the list again: the NAS has the last word on it.
-    private func change(_ automation: Filing.Automation, _ work: (OneNASClient) async throws -> Void) async {
+    /// Changes one automation, then reads the list again: the NAS has the last word on it. `work`
+    /// gives the automation as it is now, or nil for one that's gone, and the page shows that before
+    /// the list is in: it's left out when another was changed before it came.
+    private func change(_ automation: Filing.Automation, _ work: (OneNASClient) async throws -> Filing.Automation?) async {
         busy.insert(automation.id)
-        problem = await session.attempt(work)
+        problem = await session.attempt {
+            let now = try await work($0)
+            if let list = automations.value { automations = .here(list.compactMap { $0.id == automation.id ? now : $0 }) }
+        }
         await load()
         busy.remove(automation.id)
     }
@@ -118,7 +136,7 @@ struct AutomationsView: View {
     }
 
     private func load() async {
-        await session.load($automations) { try await $0.automations() }
+        await session.load($automations, round: $round) { try await $0.automations() }
     }
 }
 

@@ -1256,11 +1256,12 @@ struct SettingsForm: View {
         }
     }
 
-    /// The calendar's link as Calendar takes a subscription: webcal for http, webcals for https.
+    /// The calendar's link as Calendar takes a subscription, and as the web app offers it: webcal,
+    /// for https as well. There is a webcals, but no app on an iPhone opens it.
     nonisolated static func subscription(_ link: String?) -> URL? {
         guard let link, var parts = URLComponents(string: link), let scheme = parts.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return nil }
-        parts.scheme = scheme == "https" ? "webcals" : "webcal"
+        parts.scheme = "webcal"
         return parts.url
     }
 

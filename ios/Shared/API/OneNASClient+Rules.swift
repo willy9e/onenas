@@ -33,11 +33,13 @@ enum Filing {
         var isNew: Bool { id == 0 }
 
         /// What the NAS is sent to make, change or try the rule: the web form's fields under the
-        /// NAS's names. An empty category or folder is how the form says "none".
+        /// NAS's names. An empty category or folder is how the form says "none". The priority goes
+        /// as text, as from that form: the NAS takes the number 0 for one that's missing, and makes
+        /// it 100.
         var body: J {
             ["name": .s(name), "enabled": .b(enabled), "field": .s(field), "match_type": .s(matchType), "pattern": .s(pattern),
              "set_category": .s(setCategory ?? ""), "add_tags": .strings(addTags), "target_folder": .s(targetFolder ?? ""),
-             "priority": .i(priority)]
+             "priority": .s(String(priority))]
         }
     }
 

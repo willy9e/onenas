@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 // What Rules, Automations, a file's reminders and History are built from, on top of Pieces.swift
 // and the upkeep pieces: the web app's words for a rule, an automation and a move, its toast, the
 // note that says how many files match, a form's fields under their names, and the sheet with one
-// file's reminders.
+// file's reminders. And what Review and History have asked of the NAS that it's still at.
 
 // MARK: - Words
 
@@ -215,6 +215,8 @@ extension Filing {
         var move: Move
         /// Every move made in that go, newest first. Nil for a move made by itself.
         var all: [Move]?
+        /// The list ends in the middle of that go: there may be more of them than `all` has.
+        var isCut = false
 
         var id: Int { move.id }
         /// How many of them haven't been undone.
@@ -230,7 +232,9 @@ extension Filing {
     }
 
     /// The moves as History lists them: those of one bulk rename are one row, where the newest stands.
-    static func rows(of moves: [Move]) -> [Moved] {
+    /// `isFull` when these are as many as the NAS would send, so there may be older ones.
+    static func rows(of moves: [Move], isFull: Bool = false) -> [Moved] {
+        let cut = isFull ? moves.last?.batch : nil
         var batches: [String: [Move]] = [:]
         for move in moves {
             if let batch = move.batch, !batch.isEmpty { batches[batch, default: []].append(move) }
@@ -242,7 +246,7 @@ extension Filing {
                 rows.append(Moved(move: move))
                 continue
             }
-            if seen.insert(batch).inserted { rows.append(Moved(move: move, all: batches[batch])) }
+            if seen.insert(batch).inserted { rows.append(Moved(move: move, all: batches[batch], isCut: batch == cut)) }
         }
         return rows
     }
@@ -315,7 +319,7 @@ extension Filing {
 
     /// "Renamed 12 files". Moves made in one go that weren't renames are told as what they were.
     static func title(_ moved: Moved) -> String {
-        "\(moved.renames ? "Renamed" : "Moved") \(Upkeep.count(moved.all?.count ?? 1, "file", "files"))"
+        "\(moved.renames ? "Renamed" : "Moved") \(Upkeep.count(moved.all?.count ?? 1, "file", "files"))\(moved.isCut ? " or more" : "")"
     }
 
     /// "e.g. IMG_0001.jpg → 2026-12-03 Trip.jpg", or the folder for a move.
@@ -324,19 +328,159 @@ extension Filing {
         return "e.g. \(Upkeep.name(move.fromPath)) → \(moved.renames ? Upkeep.name(move.toPath) : place(move.toPath))"
     }
 
-    /// The web app's question before a bulk rename is undone.
+    /// The web app's question before a bulk rename is undone. The NAS undoes all of it, so one that
+    /// may have more files than the list got is asked about without a number.
     static func undoQuestion(_ moved: Moved) -> String {
-        let many = moved.open != 1
-        if moved.renames {
-            return "Put the \(many ? "\(moved.open.formatted()) renamed files" : "renamed file") back to \(many ? "their old names" : "its old name")?"
-        }
-        return "Put the \(many ? "\(moved.open.formatted()) moved files" : "moved file") back where \(many ? "they were" : "it was")?"
+        let many = moved.open != 1 || moved.isCut
+        let which = moved.isCut ? "all the" : many ? "the \(moved.open.formatted())" : "the"
+        let files = "\(moved.renames ? "renamed" : "moved") file\(many ? "s" : "")"
+        return moved.renames ? "Put \(which) \(files) back to \(many ? "their old names" : "its old name")?"
+                             : "Put \(which) \(files) back where \(many ? "they were" : "it was")?"
     }
 
     /// The web app's words once a bulk rename has been undone.
     static func undone(_ result: BatchUndone, renames: Bool) -> String {
         let skipped = result.skipped.first.map { ", \(result.skipped.count.formatted()) skipped (\($0.reason))" } ?? ""
         return "\(result.done.formatted()) back \(renames ? "to their old names" : "where they were")\(skipped)"
+    }
+}
+
+// MARK: - What the NAS is still at
+
+extension Filing {
+    /// What the NAS has been asked to do with files and hasn't answered for yet. It answers once it's
+    /// done, which for a thousand files, or a big one going to another drive, can take many minutes,
+    /// and until it gets to a file its lists go on naming it. So the app remembers, and not a page:
+    /// whoever leaves Review and comes back isn't offered the same files again.
+    @MainActor @Observable
+    final class Underway {
+        /// Review with its own History, and the History of every move. Each knows a file by a number
+        /// of its own, and says itself what went wrong.
+        enum Part { case review, moves }
+
+        /// Suggestions decided in one go: all that wait, those for one folder, or just these.
+        enum Many: Equatable {
+            case everything, folder(String), these([Int])
+
+            /// Whether a suggestion is one of them. `folder` is where its file would go.
+            func has(_ id: Int, to folder: String) -> Bool {
+                switch self {
+                case .everything: true
+                case .folder(let one): one == folder
+                case .these(let ids): ids.contains(id)
+                }
+            }
+        }
+
+        private static var parts: [Part: Underway] = [:]
+        private static weak var client: OneNASClient?
+
+        /// The one for a part of the app, for as long as the sign-in lasts: what was asked with
+        /// another one, or of another NAS, holds nothing up here.
+        static func of(_ part: Part, _ session: Session) -> Underway {
+            if session.client !== client {
+                client = session.client
+                parts = [:]
+            }
+            if let here = parts[part] { return here }
+            let new = Underway(session)
+            parts[part] = new
+            return new
+        }
+
+        /// Files it's at one by one.
+        private var ones: Set<Int> = []
+        /// Those it's at in one go.
+        private(set) var atMany: Many?
+        /// How many times it has answered. A list keeps this number from when it was asked for: what
+        /// a later answer was about, it may not know yet.
+        private(set) var answers = 0
+        /// The files something was done with, each with the number of the answer that said so.
+        private var done: [Int: Int] = [:]
+        /// What went wrong, until a page has said it.
+        @ObservationIgnored private var troubles: [String] = []
+        private let session: Session
+
+        init(_ session: Session) { self.session = session }
+
+        /// It's at something, so nothing is to be asked for many at once.
+        var isBusy: Bool { atMany != nil || !ones.isEmpty }
+
+        /// Whether a file on a list has to be left alone: the NAS is at it, or has done it since the
+        /// list was asked for, after `asOf` answers.
+        func holds(_ id: Int, asOf: Int) -> Bool { ones.contains(id) || done[id, default: 0] > asOf }
+
+        /// Has the NAS do something with one file. True when it went well.
+        @discardableResult
+        func one(_ id: Int, _ work: (OneNASClient) async throws -> Void) async -> Bool {
+            guard ones.insert(id).inserted else { return false }
+            var went = false
+            let why = await session.attempt {
+                try await work($0)
+                went = true
+            }
+            ones.remove(id)
+            answered(for: went ? [id] : [], trouble: why)
+            return went
+        }
+
+        /// Has it do something with many. `work` gives those it was done with, and what there is to
+        /// say about the rest. True when it went well for all.
+        func many(_ these: Many, _ work: (OneNASClient) async throws -> (done: [Int], trouble: String?)) async -> Bool {
+            atMany = these
+            var result: (done: [Int], trouble: String?)?
+            let why = await session.attempt { result = try await work($0) }
+            atMany = nil
+            answered(for: result?.done ?? [], trouble: why ?? result?.trouble)
+            return result != nil && result?.trouble == nil
+        }
+
+        /// The NAS has answered: `ids` are the files it did something with.
+        func answered(for ids: [Int], trouble: String? = nil) {
+            answers += 1
+            done.merge(ids.map { ($0, answers) }) { $1 }
+            if let trouble, !troubles.contains(trouble) { troubles.append(trouble) }
+        }
+
+        /// What went wrong since this was last asked, for the page that says it.
+        func takeTrouble() -> String? {
+            defer { troubles = [] }
+            return troubles.isEmpty ? nil : troubles.joined(separator: "\n")
+        }
+    }
+
+    fileprivate struct Following: ViewModifier {
+        var underway: Underway
+        var by: String
+        @Binding var problem: String?
+        var load: () async -> Void
+        @State private var onScreen = false
+
+        func body(content: Content) -> some View {
+            content
+                .onAppear {
+                    onScreen = true
+                    say()
+                }
+                .onDisappear { onScreen = false }
+                .task(id: "\(underway.answers) \(by)") {
+                    say()
+                    await load()
+                }
+        }
+
+        private func say() {
+            if onScreen, let why = underway.takeTrouble() { problem = why }
+        }
+    }
+}
+
+extension View {
+    /// Reads a page's list when the page comes up, and again each time the NAS has answered for
+    /// something, whichever page it was asked on; and when `by` changes, what else the list goes by.
+    /// What went wrong is said on the page that's looked at: the one it was asked on may be long closed.
+    func follows(_ underway: Filing.Underway, by: String = "", problem: Binding<String?>, load: @escaping () async -> Void) -> some View {
+        modifier(Filing.Following(underway: underway, by: by, problem: problem, load: load))
     }
 }
 
@@ -518,19 +662,96 @@ extension Filing {
         var body: some View {
             VStack(alignment: .leading, spacing: 4) {
                 FieldName(text: label)
+                field.onChange(of: text) { _, now in
+                    let kept = String((number ? now.filter { $0.isWholeNumber || $0 == "-" } : now).prefix(most))
+                    if kept != now { text = kept }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+
+        @ViewBuilder private var field: some View {
+            if asTyped {
+                ExactField(label: label, prompt: prompt, text: $text, id: id)
+            } else {
                 TextField(prompt, text: $text)
                     .foregroundStyle(Theme.ink)
                     .keyboardType(number ? .numberPad : .default)
-                    .textInputAutocapitalization(asTyped || number ? .never : .sentences)
-                    .autocorrectionDisabled(asTyped || number)
-                    .onChange(of: text) { _, now in
-                        let kept = String((number ? now.filter { $0.isWholeNumber || $0 == "-" } : now).prefix(most))
-                        if kept != now { text = kept }
-                    }
+                    .textInputAutocapitalization(number ? .never : .sentences)
+                    .autocorrectionDisabled(number)
                     .accessibilityLabel(label)
                     .accessibilityIdentifier(id)
             }
-            .padding(.vertical, 2)
+        }
+    }
+
+    /// A text field that leaves what's typed as it is. While one types, iOS makes curly quotes of
+    /// straight ones and a long dash of two short ones, and to the NAS those are other letters: a
+    /// rule for "driver's license" would match nothing, and "Dad's papers" be a second folder beside
+    /// the first. `autocorrectionDisabled` doesn't stop that, and SwiftUI has nothing that does. In
+    /// all else this looks and behaves like the TextField it stands in for.
+    struct ExactField: UIViewRepresentable {
+        /// What VoiceOver calls it.
+        var label: String
+        var prompt = ""
+        @Binding var text: String
+        /// The field's accessibilityIdentifier.
+        var id = ""
+
+        /// The field with everything turned off that iOS would do to the words.
+        static func bare() -> UITextField {
+            let field = UITextField()
+            field.smartQuotesType = .no
+            field.smartDashesType = .no
+            field.smartInsertDeleteType = .no
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            return field
+        }
+
+        func makeUIView(context: Context) -> UITextField {
+            let field = Self.bare()
+            field.delegate = context.coordinator
+            field.addTarget(context.coordinator, action: #selector(Typing.changed), for: .editingChanged)
+            return field
+        }
+
+        func updateUIView(_ field: UITextField, context: Context) {
+            context.coordinator.text = $text
+            field.placeholder = prompt
+            field.accessibilityLabel = label
+            field.accessibilityIdentifier = id
+            // Asked for here, so the words are colored afresh when the app goes light or dark
+            let dark = context.environment.colorScheme == .dark
+            let ink = UIColor(Theme.ink).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
+            // A field that's being typed in is given only what it doesn't have: handed its own words,
+            // it puts the cursor at their end
+            if field.textColor != ink { field.textColor = ink }
+            if field.text != text { field.text = text }
+        }
+
+        /// As wide as there's room for, and one line high.
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView field: UITextField, context: Context) -> CGSize? {
+            let own = field.intrinsicContentSize
+            return CGSize(width: proposal.width ?? own.width, height: own.height)
+        }
+
+        func makeCoordinator() -> Typing { Typing($text) }
+
+        /// Passes on what's typed, and puts the keyboard away at Return.
+        final class Typing: NSObject, UITextFieldDelegate {
+            var text: Binding<String>
+
+            init(_ text: Binding<String>) { self.text = text }
+
+            @objc func changed(_ field: UITextField) { text.wrappedValue = field.text ?? "" }
+
+            func textFieldShouldReturn(_ field: UITextField) -> Bool {
+                field.resignFirstResponder()
+                return true
+            }
         }
     }
 
@@ -581,17 +802,13 @@ extension Filing {
         var body: some View {
             VStack(alignment: .leading, spacing: 4) {
                 FieldName(text: label)
-                HStack(spacing: 10) {
-                    TextField(prompt, text: $text)
-                        .foregroundStyle(Theme.ink)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityLabel(label)
-                        .accessibilityIdentifier(id)
+                HStack(spacing: 0) {
+                    ExactField(label: label, prompt: prompt, text: $text, id: id)
                     Button("Choose", action: choose)
-                        .font(.subheadline.weight(.medium))
-                        .buttonStyle(.borderless)
-                        .tint(Theme.shared.accent)
+                        .buttonStyle(.doorLink)
+                        // A finger's room around the word, which the row doesn't grow by
+                        .padding(.vertical, -12)
+                        .padding(.trailing, -10)
                         .accessibilityLabel("Choose a folder")
                 }
                 if let help {
@@ -645,6 +862,7 @@ extension Filing {
         @Environment(\.dismiss) private var dismiss
         @State private var path: [Adding]
         @State private var reminders: Loaded<[Reminder]> = .waiting
+        @State private var round = Round()
         @State private var problem: String?
         @State private var said: Said?
         /// Reminders being taken away.
@@ -684,6 +902,8 @@ extension Filing {
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(for: Adding.self) { _ in
                     ReminderEditor(item: item) { now in
+                        // Newer than a list that's still on its way
+                        _ = round.ask()
                         reminders = .here(now)
                         said = Said("You'll be reminded")
                     }
@@ -723,14 +943,19 @@ extension Filing {
         private func remove(_ reminder: Reminder) {
             Task {
                 busy.insert(reminder.id)
-                problem = await session.attempt { try await $0.removeReminder(reminder.id) }
+                var gone = false
+                problem = await session.attempt {
+                    try await $0.removeReminder(reminder.id)
+                    gone = true
+                }
+                if gone, let list = reminders.value { reminders = .here(list.filter { $0.id != reminder.id }) }
                 await load()
                 busy.remove(reminder.id)
             }
         }
 
         private func load() async {
-            await session.load($reminders) { try await $0.reminders(item: item.id) }
+            await session.load($reminders, round: $round) { try await $0.reminders(item: item.id) }
         }
     }
 
