@@ -115,6 +115,34 @@ def test_a_drive_pulled_out_while_it_was_mounted_can_stay_too(nas, monkeypatch):
     assert _on_the_list(nas) == [(T7, "T7"), ("/mnt/@usb/sde1", "Films")]
 
 
+def test_more_volumes_than_onenas_takes_are_refused_not_cut_off(nas):
+    many = [f"/mnt/more/v{n:02}" for n in range(18)]
+    _mounted(*many)
+    had = [(p, p[-3:]) for p in many[1:17]]                             # v01 to v16: as many as it takes
+    assert _choose(nas, *had).status_code == 200
+    _index("v16/a.jpg", tags=["holiday"])
+    # one more, which comes first in the list: the last one used to drop off the end, and its files with it
+    r = _choose(nas, (many[0], "v00"), *had)
+    assert r.status_code == 400
+    assert r.json()["detail"] == "OneNAS indexes up to 16 volumes besides the main folder. Untick 1 volume."
+    assert _choose(nas, *[(p, p[-3:]) for p in many]).json()["detail"].endswith("Untick 2 volumes.")
+    from onenas import config
+    assert _on_the_list(nas) == had and _indexed() == {"v16/a.jpg": ["holiday"]}
+    assert not os.path.exists(os.path.join(config.DATA_ROOT, "v00"))
+
+
+def test_a_list_that_isnt_one_changes_nothing(nas):
+    _mounted(T7)
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    _index("T7/a.jpg")
+    for body in ({}, {"drives": None}, {"drives": T7}, {"drives": {"path": T7, "name": "T7"}}, {"drives": [T7]}, {"drives": [None]}):
+        r = nas.post("/api/storage/drives", json=body)
+        assert r.status_code == 400, (body, r.status_code, r.text)
+    assert _on_the_list(nas) == [(T7, "T7")] and list(_indexed()) == ["T7/a.jpg"]
+    assert nas.post("/api/storage/drives", json={"drives": []}).status_code == 200          # an empty one is a choice
+    assert _on_the_list(nas) == []
+
+
 # ---------------------------------------------------------------- cloud drives
 def _add(cl, name, token, **more):
     r = cl.post("/api/cloud", json={"name": name, "type": "drive", "token": json.dumps({"access_token": token, "refresh_token": "r"}), **more})

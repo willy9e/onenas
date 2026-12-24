@@ -25,6 +25,7 @@ router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 SYSTEM = re.compile(r"^/(proc|sys|dev|run|boot|etc|usr|bin|sbin|lib|lib64|opt|tmp|var|snap|rom|overlay|root|home/root)(/|$)")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$")
+MOST = 16              # volumes besides the main folder
 LEVELS = {"raid0": "RAID 0 (striped, no redundancy)", "raid1": "RAID 1 (mirror)", "raid4": "RAID 4", "raid5": "RAID 5",
           "raid6": "RAID 6", "raid10": "RAID 10", "linear": "Linear (joined, no redundancy)", "single": "Single",
           "dup": "DUP (two copies on one drive)", "raid1c3": "RAID 1 (three copies)", "raid1c4": "RAID 1 (four copies)"}
@@ -453,6 +454,12 @@ def refresh():
 def set_drives(request: Request, body: dict = Body(...)):
     """body: {drives: [{path, name}]} — the volumes besides the main folder to index, as a whole list."""
     _owner()
+    asked = body.get("drives")
+    if not isinstance(asked, list) or not all(isinstance(d, dict) for d in asked):
+        raise HTTPException(400, "Send drives as a list with a path and a name for each volume, or an empty one for none")
+    if len(asked) > MOST:                  # the ones past it, left out without a word, would count as taken off the list
+        n = len(asked) - MOST
+        raise HTTPException(400, f"OneNAS indexes up to {MOST} volumes besides the main folder. Untick {n} volume{'s' if n != 1 else ''}.")
     with db.connect() as c:
         info = overview(c)
         can = {v["path"]: v for v in info["volumes"] if v["indexed"] in ("no", "added")}
@@ -464,7 +471,7 @@ def set_drives(request: Request, body: dict = Body(...)):
         names: set[str] = set()
         top = set(os.listdir(config.DATA_ROOT)) if os.path.isdir(config.DATA_ROOT) else set()
         before = {d["name"] for d in configured(c)}
-        for d in (body.get("drives") or [])[:16]:
+        for d in asked:
             path, name = str(d.get("path") or ""), str(d.get("name") or "").strip()
             if path not in can and path not in away:
                 raise HTTPException(400, f"{path or 'That'} isn't a volume OneNAS can add")
