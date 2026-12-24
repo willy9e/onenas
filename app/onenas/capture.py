@@ -3,11 +3,13 @@ corners if it guessed wrong, add more pages, and it saves one PDF into the inbox
 inbox makes it searchable and suggests where it belongs, like anything else dropped in.
 
 Pages wait in the cache folder (not on the NAS) until saved, and are cleared after a day."""
+import contextlib
 import io
 import os
 import posixpath
 import re
 import secrets
+import tempfile
 import time
 import unicodedata
 from datetime import datetime
@@ -149,7 +151,7 @@ def page_image(pid: str):
     return FileResponse(_path(pid), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
-# A file's name can have 255 bytes, and a scan's gets " (999)", ".pdf" and, while it's written, ".part" after it
+# A file's name can have 255 bytes, and a scan's gets " (999)" and ".pdf" after it
 NAME_BYTES = 240
 FLAG_LETTERS = "".join(map(chr, range(0x1F1E6, 0x1F200)))     # a flag is two of these
 
@@ -229,14 +231,19 @@ def save(request: Request, body: dict = Body(...)):
         files._guard(c, posixpath.join(folder, name + ".pdf"))
     dest_dir = os.path.join(config.DATA_ROOT, folder)
     os.makedirs(dest_dir, exist_ok=True)            # a folder that isn't there yet is made, at the top too
-    dest, n = os.path.join(dest_dir, name + ".pdf"), 2
-    while os.path.exists(dest):
-        dest, n = os.path.join(dest_dir, f"{name} ({n}).pdf"), n + 1
     # Letter-ish resolution: a page about 8.5 inches wide
     dpi = max(150, min(400, int(done[0].width / 8.5)))
-    tmp = dest + ".part"
-    done[0].save(tmp, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
-    os.replace(tmp, dest)
+    # Made under a name of its own: two scans saved at once are often called the same, after the minute it is
+    fd, tmp = tempfile.mkstemp(dir=dest_dir, prefix=".onenas-upload-")
+    try:
+        with os.fdopen(fd, "w+b") as out:
+            done[0].save(out, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
+        os.chmod(tmp, 0o644)
+        dest = organize.place(tmp, os.path.join(dest_dir, name + ".pdf"))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     for p in pages:
         try:
             os.unlink(_path(p.get("id")))

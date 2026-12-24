@@ -108,7 +108,10 @@ def _at_once(*sends):
 
     def go(n):
         gate.wait()
-        out[n] = sends[n]()
+        try:
+            out[n] = sends[n]()
+        except Exception as e:          # a server error comes out here, not as an answer
+            out[n] = e
     threads = [threading.Thread(target=go, args=(n,)) for n in range(len(sends))]
     for t in threads:
         t.start()
@@ -146,7 +149,7 @@ def test_files_of_one_name_that_arrive_at_the_same_moment_are_both_kept(cl, monk
     with monkeypatch.context() as m:
         _both_look_first(m)
         got = _at_once(lambda: _anon().put(first, params=name, content=JPEG + b" of one"), send)
-    assert [r.status_code for r in got] == [200, 200], [r.text for r in got]
+    assert [getattr(r, "status_code", r) for r in got] == [200, 200]
     assert _names("In") == ["IMG_0001 (2).jpg", "IMG_0001.jpg"]         # and nothing half made is left
     assert {_read(f"In/{n}") for n in _names("In")} == {JPEG + b" of one", JPEG + b" of the other"}
     with db.connect() as c:             # each is listed, as the file it is
@@ -363,3 +366,54 @@ def test_the_original_of_a_scan_whose_copy_is_gone_sends_nobody_elses_file_to_th
     r = cl.post(f"/api/conversions/{conv}/restore")
     assert (r.status_code, r.json()["detail"]) == (409, "The drive it's on isn't connected right now")
     assert _names("USB") == [] and _read("_originals/Inbox/lease.jpg") == JPEG and _read("Inbox/lease.pdf") == b"%PDF-1.7 with text"
+
+
+# ---------------------------------------------------------------- scans
+def _page(who, monkeypatch, tmp_path_factory):
+    """A photographed page waiting in the cache, as a save names it: all of the photo is the page."""
+    from PIL import Image
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path_factory.getbasetemp() / "x4-cache"))
+    b = io.BytesIO()
+    Image.new("RGB", (300, 400), "white").save(b, "JPEG")
+    r = who.post("/api/capture/page", content=b.getvalue(), headers={"Content-Type": "image/jpeg"})
+    assert r.status_code == 200, r.text
+    return {"id": r.json()["id"], "corners": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+
+def test_two_scans_saved_at_once_under_one_name_are_both_kept(cl, monkeypatch, tmp_path_factory):
+    """Without a name a scan is called after the minute it's saved in. Two people who saved one at the same time wrote
+    over each other's file while it was being made, and were both told that theirs is saved."""
+    import pikepdf
+    from PIL import Image
+    one, two, three = (_page(cl, monkeypatch, tmp_path_factory) for _ in range(3))
+    save = lambda *pages: cl.post("/api/capture/save", json={"pages": list(pages), "name": "Paper", "folder": "In"})
+    real, both = Image.Image.save, threading.Barrier(2)
+
+    def slow(im, *a, **k):              # each has looked for its name and made its file ready before either is put in place
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both.wait(5)
+        real(im, *a, **k)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both.wait(5)
+    with monkeypatch.context() as m:
+        m.setattr(Image.Image, "save", slow)
+        got = _at_once(lambda: save(one), lambda: save(two, three))
+    assert [getattr(r, "status_code", r) for r in got] == [200, 200]
+    assert _names("In") == ["Paper (2).pdf", "Paper.pdf"] == sorted(os.path.basename(r.json()["path"]) for r in got)
+    for r, pages in zip(got, (1, 2)):
+        with pikepdf.open(_full(r.json()["path"])) as pdf:
+            assert len(pdf.pages) == pages
+
+    # nor does one go over a file that somebody saved there meanwhile, or leave a half of itself when the disk is full
+    page = _page(cl, monkeypatch, tmp_path_factory)
+    with monkeypatch.context() as m:
+        _taken_meanwhile(m, "In/Lease.pdf")
+        r = cl.post("/api/capture/save", json={"pages": [page], "name": "Lease", "folder": "In"})
+    assert r.json()["path"] == "In/Lease (2).pdf" and _read("In/Lease.pdf") == b"somebody else's"
+    page = _page(cl, monkeypatch, tmp_path_factory)
+    with monkeypatch.context() as m:
+        m.setattr(Image.Image, "save", _no(errno.ENOSPC))
+        with contextlib.suppress(OSError):
+            assert save(page).status_code != 200
+    assert _names("In") == ["Lease (2).pdf", "Lease.pdf", "Paper (2).pdf", "Paper.pdf"]
+    assert save(page).json()["path"] == "In/Paper (3).pdf"              # and the page is still there for another try
