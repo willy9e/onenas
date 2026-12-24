@@ -230,7 +230,8 @@ struct DuplicatesView: View {
                 if !all.result.moved.isEmpty {
                     said = Said("Set aside \(Upkeep.count(all.result.moved.count, "copy", "copies"))", see: .trash, me: session.config?.me)
                 }
-                let rest = all.trouble == nil && all.unlisted > 0 ? "OneNAS doesn't list \(all.unlisted.formatted()) of them as copies any more, so \(all.unlisted == 1 ? "it stays" : "they stay")." : nil
+                // Some may be in the Trash by now: a set at a time, from further down this page
+                let rest = all.trouble == nil && all.unlisted > 0 ? "OneNAS doesn't list \(all.unlisted.formatted()) of them as copies any more, so nothing was done with \(all.unlisted == 1 ? "it" : "those")." : nil
                 let words = [stuck(all.result.failed.count, all.result.failed.first?.error), rest, failed].compactMap { $0 }
                 if words.isEmpty, all.trouble == nil { withAnimation(.snappy) { pairs.removeAll { $0.id == pair.id } } }
                 return words.isEmpty ? nil : words.joined(separator: "\n")

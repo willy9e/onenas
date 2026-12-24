@@ -4,7 +4,8 @@ import XCTest
 /// Setting files aside without losing the last copy, and what Files and the locked folder say when
 /// the NAS wouldn't, couldn't or isn't there. No server needed: the replies are made here.
 final class TidyFixTests: XCTestCase {
-    /// Answers each request as it's told to, and keeps what was asked.
+    /// Answers each request as it's told to, and keeps what was asked. Told 0, it hangs up without a
+    /// word.
     private final class Told: URLProtocol {
         static let answer = Locked<@Sendable (URLRequest) -> (status: Int, body: String)>({ _ in (404, "") })
         static let asked = Locked<[String]>([])
@@ -16,6 +17,8 @@ final class TidyFixTests: XCTestCase {
         static let dates = Locked<[Int: String]>([:])
         /// The files its bit-rot check found.
         static let damaged = Locked<Set<Int>>([])
+        /// Files that have gone, and until when the NAS goes on saying they're there. It can't open them.
+        static let lingering = Locked<[Int: Date]>([:])
         /// Several are asked for at once, and an answer can change what's kept here.
         private static let turn = NSLock()
 
@@ -26,8 +29,17 @@ final class TidyFixTests: XCTestCase {
         override func startLoading() {
             guard let url = request.url else { return }
             let (reply, headers) = Self.turn.withLock { Self.reply(to: request, at: url) }
+            guard reply.status != 0 else {
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
             guard let http = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: headers) else { return }
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            if reply.status == 206, reply.body.isEmpty {
+                // It has said yes by the time it tries to open the file: all it can do then is hang up
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
             client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
@@ -38,6 +50,7 @@ final class TidyFixTests: XCTestCase {
             var headers = ["Content-Type": "application/json"]
             let id = Int(url.lastPathComponent) ?? 0
             if url.path.hasPrefix("/api/file/") {
+                if let until = lingering.value[id], until > .now { return ((206, ""), headers) }
                 guard let size = files.value[id] else { return ((404, #"{"detail": "Not Found"}"#), headers) }
                 headers["Last-Modified"] = dates.value[id]
                 // As the NAS does it: the second byte is asked for, and in some there's none
@@ -69,6 +82,7 @@ final class TidyFixTests: XCTestCase {
         Told.files.value = files
         Told.dates.value = dates
         Told.damaged.value = damaged
+        Told.lingering.value = [:]
         let setup = OneNASClient.configuration()
         setup.protocolClasses = [Told.self]
         return OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
@@ -179,8 +193,8 @@ final class TidyFixTests: XCTestCase {
 
     /// A NAS that lists those, and what the plan says. What's sent to the Trash goes from its drives
     /// and its plan, and is in its History.
-    private func cleanupNAS(_ files: [Int: Int64], _ groups: [String: [Int]], similar: String = shots, damaged: Set<Int> = [],
-                            twins: [Int: Int] = [:], full: Int? = nil) -> OneNASClient {
+    private func cleanupNAS(_ files: [Int: Int64], _ groups: [String: [Int]], copies: String = copies, similar: String = shots, damaged: Set<Int> = [],
+                            twins: [Int: Int] = [:], full: Int? = nil, pulled: Bool = false, unheard: Bool = false) -> OneNASClient {
         let gone = Locked<[Int]>([])
         return nas(files: files, damaged: damaged) { request in
             switch request.url?.path {
@@ -192,6 +206,11 @@ final class TidyFixTests: XCTestCase {
                 return (200, #"{"groups": [\#(all.joined(separator: ", "))], "bytes": 0, "trash": {"files": 0, "bytes": 0}, "trash_days": 30}"#)
             case "/api/cleanup/trash":
                 let ids = Told.sent.value["/api/cleanup/trash"]?.split { !$0.isNumber }.compactMap { Int($0) } ?? []
+                if pulled {
+                    // The drive they're all on was pulled out just now
+                    Told.files.value = [:]
+                    return (200, #"{"trashed": 0, "bytes": 0, "errors": ["source no longer exists"]}"#)
+                }
                 for id in ids {
                     // No room for this one: it stops there, and says no more than that
                     if id == full { return (500, #"{"detail": "No space left on device"}"#) }
@@ -199,11 +218,11 @@ final class TidyFixTests: XCTestCase {
                     Told.files.value[id] = nil
                     if let twin = twins[id] { Told.files.value[twin] = nil }
                 }
-                return (200, #"{"trashed": \#(ids.count), "bytes": 5, "errors": []}"#)
+                return unheard ? (0, "") : (200, #"{"trashed": \#(ids.count), "bytes": 5, "errors": []}"#)
             case "/api/moves":
                 return (200, "[" + gone.value.map { #"{"id": \#($0), "item_id": \#($0), "from_path": "\#($0)", "to_path": "_to_delete/\#($0)", "moved_at": "2026-05-01T12:00:00+00:00"}"# }
                     .joined(separator: ", ") + "]")
-            case "/api/duplicates": return (200, Self.copies)
+            case "/api/duplicates": return (200, copies)
             case "/api/similar": return (200, similar)
             default: return (200, #"{"ok": true}"#)
             }
@@ -214,28 +233,28 @@ final class TidyFixTests: XCTestCase {
     /// NAS last looked.
     func testCleanupKeepsTheLastOneWhenTheOneToStayIsGone() async {
         let groups = ["duplicates": [2, 3, 5], "similar": [7, 8]], ticked = all(plan(groups), 2, 3, 5, 7, 8)
-        let (done, trouble) = await cleanupNAS([1: 10, 2: 10, 3: 10, 5: 20, 7: 5, 8: 5], groups).cleanUp([2, 3, 5, 7, 8], ticked: ticked, loose: false)
+        let (done, trouble) = await cleanupNAS([1: 10, 2: 10, 3: 10, 5: 20, 7: 5, 8: 5], groups).cleanUp([2, 3, 5, 7, 8], ticked: ticked, loose: false, leavesOut: false)
         XCTAssertNil(trouble)
         XCTAssertEqual(done.held, [.gone: [5, 7, 8]])
         XCTAssertEqual(done.asked, 2)
         XCTAssertEqual(done.waiting, [])
         XCTAssertTrue(Told.asked.value.contains("/api/scan"), "The NAS is sent to look")
         // One of a shot staying is enough
-        let one = await cleanupNAS([7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: false)
+        let one = await cleanupNAS([7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: false, leavesOut: false)
         XCTAssertEqual(one.outcome.result.trashed, 1)
         // Not where the account has more photos count as alike than the plan does: 6 may be what it's kept for
-        let loose = await cleanupNAS([7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: true)
+        let loose = await cleanupNAS([7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: true, leavesOut: false)
         XCTAssertEqual(loose.outcome.held, [.unsure: [7]])
     }
 
     /// Ticked as an old installer it goes, whatever other copies there are. Nothing is asked for it.
     func testCleanupLetsGoWhatIsListedForItself() async {
         let groups = ["duplicates": [2], "installers": [2], "junk": [9]]
-        let (done, _) = await cleanupNAS([:], groups).cleanUp([2, 9], ticked: all(plan(groups), 2, 9), loose: false)
+        let (done, _) = await cleanupNAS([:], groups).cleanUp([2, 9], ticked: all(plan(groups), 2, 9), loose: false, leavesOut: false)
         XCTAssertEqual(done.result.trashed, 2)
         XCTAssertEqual(Told.asked.value, ["/api/cleanup", "/api/cleanup/trash"])
         // Ticked as an extra copy only, it's one: the other has to be there
-        let copy = await cleanupNAS([2: 10], groups).cleanUp([2], ticked: [2: ["duplicates"]], loose: false)
+        let copy = await cleanupNAS([2: 10], groups).cleanUp([2], ticked: [2: ["duplicates"]], loose: false, leavesOut: false)
         XCTAssertEqual(copy.outcome.held, [.gone: [2]])
         XCTAssertFalse(changes.contains("/api/cleanup/trash"))
     }
@@ -243,14 +262,20 @@ final class TidyFixTests: XCTestCase {
     /// With other options than the plan's the NAS may not show what a photo is like: then it stays.
     func testCleanupLeavesAPhotoItFindsNoOtherFor() async {
         let none = #"{"groups": [], "total": 0, "still_checking": 0}"#
-        let (done, trouble) = await cleanupNAS([6: 5, 7: 5], ["similar": [7]], similar: none).cleanUp([7], ticked: [7: ["similar"]], loose: false)
+        let (done, trouble) = await cleanupNAS([6: 5, 7: 5], ["similar": [7]], similar: none).cleanUp([7], ticked: [7: ["similar"]], loose: false, leavesOut: false)
         XCTAssertNil(trouble)
         XCTAssertEqual(done.held, [.unsure: [7]])
         XCTAssertFalse(changes.contains("/api/cleanup/trash"))
         // The one the plan keeps is in a folder this account leaves out: all it shows of them were ticked
         let groups = ["similar": [6, 7, 8]]
-        let three = await cleanupNAS([6: 5, 7: 5, 8: 5], groups).cleanUp([6, 7, 8], ticked: all(plan(groups), 6, 7, 8), loose: false)
+        let three = await cleanupNAS([6: 5, 7: 5, 8: 5], groups).cleanUp([6, 7, 8], ticked: all(plan(groups), 6, 7, 8), loose: false, leavesOut: false)
         XCTAssertEqual(three.outcome.held, [.unsure: [6, 7, 8]])
+        // Where more photos count as alike too, others stand in for it that may be hardly like it
+        let two = await cleanupNAS([6: 5, 7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: true, leavesOut: true)
+        XCTAssertEqual(two.outcome.held, [.unsure: [7]])
+        XCTAssertFalse(changes.contains("/api/cleanup/trash"))
+        let seen = await cleanupNAS([6: 5, 7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: true, leavesOut: false)
+        XCTAssertEqual(seen.outcome.result.trashed, 1, "With no folder left out they're all looked at")
         var options = Tidy.Choices()
         XCTAssertFalse(CleanupView.words(for: .unsure, many: false, options: options).contains("Options"))
         options.strict = "strict"
@@ -260,7 +285,7 @@ final class TidyFixTests: XCTestCase {
     /// The only other copy of 5 is damaged, and 2 was edited since the NAS last looked.
     func testCleanupLooksAtWhatGoesAndWhatStays() async {
         let groups = ["duplicates": [2, 3, 5]]
-        let (done, _) = await cleanupNAS([1: 10, 2: 11, 3: 10, 4: 20, 5: 20], groups, damaged: [4]).cleanUp([2, 3, 5], ticked: all(plan(groups), 2, 3, 5), loose: false)
+        let (done, _) = await cleanupNAS([1: 10, 2: 11, 3: 10, 4: 20, 5: 20], groups, damaged: [4]).cleanUp([2, 3, 5], ticked: all(plan(groups), 2, 3, 5), loose: false, leavesOut: false)
         XCTAssertEqual(done.held, [.changed: [2], .damaged: [5]])
         XCTAssertEqual(done.result.trashed, 1)
         XCTAssertEqual(Told.sent.value["/api/cleanup/trash"], #"{"ids":[3]}"#)
@@ -269,7 +294,7 @@ final class TidyFixTests: XCTestCase {
     /// 1 and 2 are one file in a drive that's in the share twice: with 2 moved, 1 is gone.
     func testCleanupPutsBackWhatWasOneFile() async {
         let groups = ["duplicates": [2, 5]]
-        let (done, trouble) = await cleanupNAS([1: 10, 2: 10, 4: 20, 5: 20], groups, twins: [2: 1]).cleanUp([2, 5], ticked: all(plan(groups), 2, 5), loose: false)
+        let (done, trouble) = await cleanupNAS([1: 10, 2: 10, 4: 20, 5: 20], groups, twins: [2: 1]).cleanUp([2, 5], ticked: all(plan(groups), 2, 5), loose: false, leavesOut: false)
         XCTAssertEqual(trouble?.localizedDescription, "“a” turned out to be one file that OneNAS lists twice, not two copies. It's back where it was.")
         XCTAssertEqual(Told.sent.value["/api/trash/restore"], #"{"paths":["_to_delete\/2"]}"#)
         XCTAssertEqual(done.result.trashed, 0)
@@ -277,14 +302,53 @@ final class TidyFixTests: XCTestCase {
         XCTAssertEqual(done.waiting, [5], "Nothing after it was sent off")
     }
 
+    /// 5 has changed, so nothing of its set goes. When 4 has gone after that, it wasn't along with 5.
+    func testCleanupAnswersOnlyForWhatItMoved() async {
+        let sets = [([1, 2], 10), ([4, 5], 20), ([9, 10], 30)].map { (ids: [Int], size: Int) -> String in
+            let files = ids.map { #"{"id": \#($0), "path": "\#($0)"}"# }.joined(separator: ", ")
+            return #"{"hash": "\#(size)", "copies": 2, "size": \#(size), "wasted": \#(size), "files": [\#(files)]}"#
+        }
+        let groups = ["duplicates": [2, 5, 10]]
+        let client = cleanupNAS([1: 10, 2: 10, 4: 20, 5: 21, 9: 30, 10: 30], groups,
+                                copies: #"{"groups": [\#(sets.joined(separator: ", "))], "total_groups": 3, "total_wasted": 60}"#, twins: [10: 4])
+        let (done, trouble) = await client.cleanUp([2, 5, 10], ticked: all(plan(groups), 2, 5, 10), loose: false, leavesOut: false)
+        XCTAssertNil(trouble)
+        XCTAssertEqual(done.held, [.changed: [5]])
+        XCTAssertEqual(done.result.trashed, 2)
+    }
+
+    /// Nothing was moved, so nothing is said to be in the Trash.
+    func testCleanupKnowsADriveThatIsGoneFromAFileListedTwice() async {
+        let groups = ["duplicates": [2, 5]]
+        let (done, trouble) = await cleanupNAS([1: 10, 2: 10, 4: 20, 5: 20], groups, pulled: true).cleanUp([2, 5], ticked: all(plan(groups), 2, 5), loose: false, leavesOut: false)
+        XCTAssertNil(trouble)
+        XCTAssertEqual(done.stuck, 1)
+        XCTAssertEqual(done.held, [.gone: [5]])
+        XCTAssertFalse(changes.contains("/api/trash/restore"))
+    }
+
     /// The Trash is on a drive that's full after the first: that one has gone, and the rest wait.
     func testCleanupSaysWhatWentBeforeItFailed() async {
         let groups = ["junk": [7, 8, 9]]
-        let (done, trouble) = await cleanupNAS([:], groups, full: 8).cleanUp([7, 8, 9], ticked: all(plan(groups), 7, 8, 9), loose: false)
+        let (done, trouble) = await cleanupNAS([:], groups, full: 8).cleanUp([7, 8, 9], ticked: all(plan(groups), 7, 8, 9), loose: false, leavesOut: false)
         XCTAssertEqual(trouble?.localizedDescription, "No space left on device")
         XCTAssertEqual(done.result.trashed, 1)
         XCTAssertEqual(done.stuck, 0)
         XCTAssertEqual(done.waiting, [8, 9])
+    }
+
+    /// The connection broke, and the NAS went on with it. Its History has what became of them.
+    func testCleanupCountsWhatWentWithoutAnAnswer() async {
+        let groups = ["junk": [7, 8]]
+        let (done, trouble) = await cleanupNAS([:], groups, unheard: true).cleanUp([7, 8], ticked: all(plan(groups), 7, 8), loose: false, leavesOut: false)
+        XCTAssertEqual(trouble as? APIError, .unreachable("OneNAS took too long to answer. It may still be working on it, so look again in a while."))
+        XCTAssertEqual(done.result.trashed, 2)
+        XCTAssertEqual(done.waiting, [])
+        // And the one that was to stay is looked at as ever
+        let twin = await cleanupNAS([1: 10, 2: 10], ["duplicates": [2]], twins: [2: 1], unheard: true)
+            .cleanUp([2], ticked: [2: ["duplicates"]], loose: false, leavesOut: false)
+        XCTAssertEqual(twin.trouble as? Tidy.ListedTwice, Tidy.ListedTwice(name: "a", isBack: true))
+        XCTAssertEqual(twin.outcome.result.trashed, 0)
     }
 
     /// History has the newest first. 1 went, came back and went again, 2 was put back, 3 undone, and
@@ -322,7 +386,23 @@ final class TidyFixTests: XCTestCase {
         XCTAssertEqual(trashed, 250)
         XCTAssertEqual(left, [])
         XCTAssertEqual(Told.asked.value.filter { $0 == "/api/file/7" || $0 == "/api/similar/keep" },
-                       ["/api/file/7", "/api/similar/keep", "/api/file/7", "/api/file/7", "/api/similar/keep", "/api/file/7"])
+                       ["/api/file/7", "/api/similar/keep", "/api/file/7", "/api/file/7",
+                        "/api/file/7", "/api/similar/keep", "/api/file/7", "/api/file/7"], "Once before, and after it looked for and opened")
+    }
+
+    private static func history(_ paths: [Int: String]) -> String {
+        "[" + paths.map { #"{"id": \#($0), "item_id": \#($0), "from_path": "\#($1)", "to_path": "_to_delete/\#($1)", "moved_at": "2026-05-01T12:00:00+00:00"}"# }
+            .joined(separator: ", ") + "]"
+    }
+
+    func testPhotosThatWentWithoutAnAnswerAreCounted() async {
+        let client = nas(files: [7: 5, 8: 5, 9: 5]) { request in
+            request.url?.path == "/api/similar/keep" ? (0, "") : (200, Self.history([8: "Trip/8.jpg", 9: "Trip/9.jpg"]))
+        }
+        let (trashed, _, trouble) = await client.keepSimilar(7, of: shot([7, 8, 9]))
+        XCTAssertEqual(trashed, 2)
+        XCTAssertEqual(trouble as? APIError, .unreachable("OneNAS took too long to answer. It may still be working on it, so look again in a while."))
+        XCTAssertFalse(changes.contains("/api/trash/restore"))
     }
 
     // ---------------------------------------------------------------- Duplicates
@@ -343,7 +423,7 @@ final class TidyFixTests: XCTestCase {
         }
         let result = try await nas(files: [1: 10, 2: 10]) { _ in (200, done) }.resolveDuplicates(same("a", "b"), keep: 1)
         XCTAssertEqual(result.moved.count, 1)
-        XCTAssertEqual(Told.asked.value, ["/api/file/1", "/api/items/1", "/api/file/2", "/api/duplicates/resolve", "/api/file/1"])
+        XCTAssertEqual(Told.asked.value, ["/api/file/1", "/api/items/1", "/api/file/2", "/api/duplicates/resolve", "/api/file/1", "/api/file/1"])
     }
 
     /// Damaged, it's still as big and as old as it was.
@@ -369,6 +449,38 @@ final class TidyFixTests: XCTestCase {
         let client = nas(files: [1: 10, 2: 10]) { request in
             guard request.url?.path == "/api/duplicates/resolve" else { return (200, #"{"restored": 1, "paths": ["b"]}"#) }
             Told.files.value = [:]
+            return (200, #"{"moved": ["_to_delete/b"], "failed": []}"#)
+        }
+        let why = await problem { _ = try await client.resolveDuplicates(same("a", "b"), keep: 1) }
+        XCTAssertEqual(why, "“a” turned out to be one file that OneNAS lists twice, not two copies. It's back where it was.")
+        XCTAssertEqual(Told.sent.value["/api/trash/restore"], #"{"paths":["_to_delete\/b"]}"#)
+    }
+
+    /// The answer never came, and the NAS did it all the same. When a went along with b, that shows.
+    func testCopiesThatWentWithoutAnAnswerAreLookedAfter() async {
+        for isOne in [true, false] {
+            let client = nas(files: [1: 10, 2: 10]) { request in
+                switch request.url?.path {
+                case "/api/duplicates/resolve":
+                    Told.files.value = isOne ? [:] : [1: 10]
+                    return (0, "")
+                case "/api/moves": return (200, Self.history([2: "b"]))
+                default: return (200, #"{"restored": 1, "paths": ["b"]}"#)
+                }
+            }
+            let why = await problem { _ = try await client.resolveDuplicates(same("a", "b"), keep: 1) }
+            XCTAssertEqual(why, isOne ? "“a” turned out to be one file that OneNAS lists twice, not two copies. It's back where it was."
+                : "OneNAS took too long to answer. It may still be working on it, so look again in a while.")
+            XCTAssertEqual(changes.contains("/api/trash/restore"), isOne)
+        }
+    }
+
+    /// For a second the NAS says of a file that has just gone that it's there. It can't open it.
+    func testAFileThatOnlySeemsToBeThereHasGone() async {
+        let client = nas(files: [1: 10, 2: 10]) { request in
+            guard request.url?.path == "/api/duplicates/resolve" else { return (200, #"{"restored": 1, "paths": ["b"]}"#) }
+            Told.files.value = [:]
+            Told.lingering.value = [1: .now.addingTimeInterval(1)]
             return (200, #"{"moved": ["_to_delete/b"], "failed": []}"#)
         }
         let why = await problem { _ = try await client.resolveDuplicates(same("a", "b"), keep: 1) }
@@ -411,6 +523,48 @@ final class TidyFixTests: XCTestCase {
         XCTAssertEqual(trouble as? Tidy.ListedTwice, Tidy.ListedTwice(name: "1", isBack: true))
         XCTAssertTrue(result.moved.isEmpty)
         XCTAssertEqual(changes, ["/api/duplicates?limit=500", "/api/duplicates/resolve", "/api/trash/restore"])
+    }
+
+    /// Two sets at once turn out to be one file each, and one of those can't be put back. That's the one
+    /// to hear about.
+    func testWhatIsStillInTheTrashIsSaidFirst() async {
+        let sets = (1...3).map { n -> String in
+            #"{"hash": "\#(n)", "copies": 2, "size": 10, "wasted": 10, "files": [{"id": \#(n), "path": "New/\#(n)"}, {"id": 1\#(n), "path": "Old/\#(n)"}]}"#
+        }
+        let list = #"{"groups": [\#(sets.joined(separator: ", "))], "total_groups": 3, "total_wasted": 30}"#
+        let client = nas(files: [1: 10, 2: 10, 3: 10, 11: 10, 12: 10, 13: 10]) { request in
+            switch request.url?.path {
+            case "/api/duplicates": return (200, list)
+            case "/api/duplicates/resolve":
+                // 1 has a copy. 2 and 3 go along with theirs
+                let sent = Told.sent.value["/api/duplicates/resolve"] ?? "", kept = (1...3).first { sent.contains(#""keep_id":\#($0)"#) } ?? 0
+                if kept > 1 { Told.files.value[kept] = nil }
+                return (200, #"{"moved": ["_to_delete/Old/\#(kept)"], "failed": []}"#)
+            default:
+                let isThree = Told.sent.value["/api/trash/restore"]?.contains("3") == true
+                return isThree ? (500, #"{"detail": "No space left on device"}"#) : (200, #"{"restored": 1}"#)
+            }
+        }
+        let (result, _, trouble) = await client.resolveDuplicateFolders(pair, keep: "New", remove: "Old")
+        XCTAssertEqual(trouble as? Tidy.ListedTwice, Tidy.ListedTwice(name: "3", isBack: false))
+        XCTAssertEqual(result.moved, ["_to_delete/Old/1"])
+    }
+
+    /// An ü can be written as one letter or as two. To Swift that's the same, and to the NAS they're
+    /// two folders.
+    func testFoldersWhoseNamesLookTheSameAreToldApart() async {
+        let one = "M\u{fc}ller", two = "Mu\u{308}ller"
+        let list = #"{"groups": [{"hash": "a", "copies": 2, "size": 10, "wasted": 10, "files": [{"id": 1, "path": "\#(one)/1"}, {"id": 2, "path": "\#(two)/1"}]}], "#
+            + #""total_groups": 1, "total_wasted": 10}"#
+        for (keep, remove, goes) in [(one, two, 2), (two, one, 1)] {
+            let client = nas(files: [1: 10, 2: 10]) { request in
+                request.url?.path == "/api/duplicates" ? (200, list) : (200, #"{"moved": ["_to_delete/1"], "failed": []}"#)
+            }
+            let both = DuplicatePair(a: one, b: two, files: 1, bytes: 10, aFiles: 1, bFiles: 1, aInsideB: true, bInsideA: true)
+            let (result, _, _) = await client.resolveDuplicateFolders(both, keep: keep, remove: remove)
+            XCTAssertEqual(result.moved.count, 1)
+            XCTAssertEqual(Told.sent.value["/api/duplicates/resolve"]?.contains(#""remove_ids":[\#(goes)]"#), true)
+        }
     }
 
     /// Copied in one go they all have one date, and none is the oldest.

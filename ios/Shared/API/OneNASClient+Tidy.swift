@@ -44,55 +44,68 @@ extension OneNASClient {
     /// Pairs of folders that hold the same files, the most shared space first.
     func duplicateFolders() async throws -> DuplicateFolders { try await patiently("/api/duplicates/folders") }
     /// Sends the files in one folder of a pair that the other also has to the Trash. "" is the top
-    /// folder. `unlisted` are those the NAS doesn't list as copies any more: they stay. What was done
-    /// until something ended it early is done all the same, so that comes back as well.
+    /// folder. `unlisted` is how many the NAS doesn't list as copies any more: nothing is done with
+    /// those. What was done until something ended it early is done all the same, so that comes back as
+    /// well.
     ///
     /// The NAS can do a pair in one go, but then nobody looks at a file, and the empty ones that lie in
     /// both go as well. So it's done set by set.
     func resolveDuplicateFolders(_ pair: DuplicatePair, keep: String, remove: String) async -> (result: DuplicateResult, unlisted: Int, trouble: (any Error)?) {
-        var done = DuplicateResult(moved: [], failed: []), unlisted = 0
-        let trouble = Locked<(any Error)?>(nil)
+        var done = DuplicateResult(moved: [], failed: []), unlisted = 0, trouble: (any Error)?
         do {
             let sets = try await shared(by: pair, keep: keep, remove: remove)
             unlisted = max(0, pair.files - sets.count)
             // One by itself first: where the two folders turn out to be one, that's as far as it goes.
             // Then a few at once. More would only be in each other's way: to another drive they're copied.
-            for lot in [sets.prefix(1), sets.dropFirst()] where trouble.value == nil {
-                let answers = try await each(Array(lot), atOnce: 4) { set -> DuplicateResult? in
-                    guard trouble.value == nil else { return nil }
+            for lot in [sets.prefix(1), sets.dropFirst()] where trouble == nil {
+                let ends = Locked(false)
+                let answers = try await each(Array(lot), atOnce: 4) { set -> Result<DuplicateResult, any Error>? in
+                    guard !ends.value else { return nil }
                     do {
-                        return try await self.setAside(set.going, keeping: set.staying ?? [])
+                        return .success(try await self.setAside(set.going, keeping: set.staying ?? []))
                     } catch let unfit as Tidy.Unfit {
                         // That's about these files alone: the others may be fine
-                        return DuplicateResult(moved: [], failed: set.going.map { .init(id: $0.id, error: unfit.localizedDescription) })
+                        return .success(DuplicateResult(moved: [], failed: set.going.map { .init(id: $0.id, error: unfit.localizedDescription) }))
                     } catch {
-                        // Of several that end at once, the one to be told of is what was put back
-                        if !(trouble.value is Tidy.ListedTwice) { trouble.value = error }
-                        return nil
+                        ends.value = true
+                        return .failure(error)
                     }
                 }
-                for answer in answers.compactMap({ $0 }) {
-                    done.moved += answer.moved
-                    done.failed += answer.failed
+                var troubles: [any Error] = []
+                for answer in answers {
+                    switch answer {
+                    case .success(let result)?:
+                        done.moved += result.moved
+                        done.failed += result.failed
+                    case .failure(let error)?: troubles.append(error)
+                    case nil: break
+                    }
                 }
+                // Of several that end at once, the one to be told of is what couldn't be put back, or else
+                // what was
+                let twice = troubles.compactMap { $0 as? Tidy.ListedTwice }
+                trouble = twice.first { !$0.isBack } ?? twice.first ?? troubles.first
             }
         } catch {
-            trouble.value = error
+            trouble = error
         }
         if !done.failed.isEmpty { await lookAgain() }
-        return (done, unlisted, trouble.value)
+        return (done, unlisted, trouble)
     }
     /// The files two folders have in common, by the sets of copies as the NAS lists them now. An
     /// empty file is in no set.
     private func shared(by pair: DuplicatePair, keep: String, remove: String) async throws -> [Tidy.Parting] {
         var found: [Tidy.Parting] = [], seen: Set<String> = []
+        // Letter for letter as the NAS has them. A folder that came from a Mac can have its ü written as
+        // two letters: beside one with a plain ü it's another folder, and to Swift the names are equal
+        let isIn = { (file: Tidy.Listed, folder: String) in file.folder.utf8.elementsEqual(folder.utf8) }
         var offset = 0
         while true {
             let some = try await duplicates(limit: 500, offset: offset)
             // The list can shift between two readings: a set at the end of one starts the next as well
             for set in some.groups where seen.insert(set.hash).inserted {
                 let files = set.files.map { Tidy.Listed($0, size: set.size) }
-                let going = files.filter { $0.folder == remove }, staying = files.filter { $0.folder == keep }
+                let going = files.filter { isIn($0, remove) }, staying = files.filter { isIn($0, keep) }
                 if !going.isEmpty, !staying.isEmpty { found.append(Tidy.Parting(going: going, staying: staying)) }
             }
             offset += 500
@@ -111,6 +124,11 @@ extension OneNASClient {
             result.failed += reply.failed
         } catch APIError.notFound {
             throw Tidy.Unfit(why: .gone, name: kept[0].name)
+        } catch {
+            // The NAS may have moved them all the same, and then the one that stays is looked at as well
+            let went = await whereabouts(of: looks.same.map(\.id))
+            if !went.isEmpty, (try? await isMissing(kept)) == true { throw await bringBack(Array(went.values), in: kept[0].name) }
+            throw error
         }
         if !result.moved.isEmpty, try await isMissing(kept) { throw await bringBack(result.moved, in: kept[0].name) }
         return result
@@ -140,7 +158,7 @@ extension OneNASClient {
                     went = reply.trashed
                 } catch {
                     trouble = error
-                    went = await whereabouts(of: ids, after: error).count
+                    went = await whereabouts(of: ids).count
                 }
                 trashed += went
                 if went > 0, try await isMissing(kept) {
@@ -150,7 +168,8 @@ extension OneNASClient {
                 }
             }
         } catch {
-            trouble = error
+            // What went wrong with the move says more than that nothing answered after it
+            if trouble == nil || error is Tidy.ListedTwice { trouble = error }
         }
         if !left.isEmpty || (trouble as? Tidy.Unfit)?.why.isBehind == true { await lookAgain() }
         return (trashed, left, trouble)
@@ -167,16 +186,17 @@ extension OneNASClient {
     /// says which sections each file was ticked in. Ticked as a copy, or for a photo like it, it goes
     /// only while another stays; ticked as an old installer it goes whatever else there is.
     ///
-    /// `loose`: this account has photos count as alike that the plan wouldn't. Gives back what was
-    /// done, and what ended it early.
-    func cleanUp(_ files: [Int], ticked: [Int: Set<String>], loose: Bool) async -> (outcome: CleanupOutcome, trouble: (any Error)?) {
+    /// `loose`: this account has photos count as alike that the plan wouldn't. `leavesOut`: it has
+    /// folders whose files never count, and to the plan they do. Gives back what was done, and what
+    /// ended it early.
+    func cleanUp(_ files: [Int], ticked: [Int: Set<String>], loose: Bool, leavesOut: Bool) async -> (outcome: CleanupOutcome, trouble: (any Error)?) {
         var done = CleanupOutcome(waiting: files), trouble: (any Error)?
         do {
             while !done.waiting.isEmpty {
                 let plan = try await cleanupPlan()
                 let (next, later) = Tidy.lots(of: done.waiting, ticked: ticked, now: plan)
                 done.hold(Set(done.waiting).subtracting(next + later), .gone)
-                let (sets, last, unsure) = try await partings(of: next, ticked: ticked, in: plan, loose: loose)
+                let (sets, last, unsure) = try await partings(of: next, ticked: ticked, in: plan, loose: loose, leavesOut: leavesOut)
                 done.hold(last, .gone)
                 done.hold(unsure, .unsure)
                 for lot in Tidy.inTurn(sets) { try await send(lot, &done) }
@@ -191,7 +211,7 @@ extension OneNASClient {
     /// What of `next` goes on account of what. A copy that's in no set by now is the `last`. Of a photo
     /// the NAS shows none that are like it's `unsure` whether there are any: the plan goes by the usual
     /// options, and the list of similar photos by this account's own.
-    private func partings(of next: [Int], ticked: [Int: Set<String>], in plan: CleanupPlan, loose: Bool) async throws
+    private func partings(of next: [Int], ticked: [Int: Set<String>], in plan: CleanupPlan, loose: Bool, leavesOut: Bool) async throws
         -> (sets: [Tidy.Parting], last: Set<Int>, unsure: Set<Int>) {
         let listed = plan.reasons, all = Set(next)
         let files = Dictionary(plan.groups.flatMap(\.items).map { ($0.id, Tidy.Listed($0)) }, uniquingKeysWith: { first, _ in first })
@@ -217,7 +237,9 @@ extension OneNASClient {
             offset += 500
             if offset >= some.totalGroups { break }
         }
-        if !alike.isEmpty {
+        // Where more photos count as alike and some folders are left out, the one the plan keeps can be
+        // in none of the groups, and nothing in them shows that: then it's no use to ask for them
+        if !alike.isEmpty, !(loose && leavesOut) {
             for group in try await similarPhotos(limit: 500).groups where !alike.isDisjoint(with: group.photos.map(\.id)) {
                 let staying = group.photos.filter { !all.contains($0.id) }.map { Tidy.Listed($0) }
                 // The one the plan keeps for them is in a folder this account leaves out
@@ -240,6 +262,8 @@ extension OneNASClient {
         var parted: [(going: [Tidy.Listed], kept: [Tidy.Listed])] = []
         for (set, answer) in zip(copies, answers) {
             let going = set.going.filter { same.contains($0.id) }
+            // None of them goes, so what becomes of the one that stays has nothing to do with this
+            if going.isEmpty { continue }
             switch answer {
             case .success(let kept):
                 files += going
@@ -250,20 +274,30 @@ extension OneNASClient {
             }
         }
         if files.isEmpty { return }
-        var trouble: (any Error)?
+        let before = done.result.trashed
+        var trouble: (any Error)?, missing: [Bool] = []
         do {
             done.add(try await cleanupTrash(files.map(\.id)), of: files)
         } catch {
             trouble = error
-            let went = await whereabouts(of: files.map(\.id), after: error), those = files.filter { went[$0.id] != nil }
+            let went = await whereabouts(of: files.map(\.id)), those = files.filter { went[$0.id] != nil }
             done.add(CleanupResult(trashed: those.count, bytes: Tidy.size(of: those), errors: []), of: those)
         }
-        let missing = try await each(parted.map(\.kept)) { try await self.isMissing($0) }
+        do {
+            missing = try await each(parted.map(\.kept)) { try await self.isMissing($0) }
+        } catch {
+            // As in keepSimilar: the first says more
+            throw trouble ?? error
+        }
         let lost = zip(parted, missing).filter { $1 }.map { $0.0 }
         if let first = lost.first {
-            let went = await whereabouts(of: lost.flatMap(\.going).map(\.id)), error = await bringBack(Array(went.values), in: first.kept[0].name)
-            if error.isBack { done.takeBack(lost.flatMap(\.going).filter { went[$0.id] != nil }) }
-            throw error
+            let went = await whereabouts(of: lost.flatMap(\.going).map(\.id))
+            // With nothing moved the one to stay has gone some other way: with the drive it was on, say
+            if !went.isEmpty || done.result.trashed > before {
+                let error = await bringBack(Array(went.values), in: first.kept[0].name)
+                if error.isBack { done.takeBack(lost.flatMap(\.going).filter { went[$0.id] != nil }) }
+                throw error
+            }
         }
         if let trouble { throw trouble }
     }
@@ -272,10 +306,20 @@ extension OneNASClient {
     /// The furthest into the sets of copies the NAS reads.
     private static let lastSet = 100_000
 
-    /// What's in the way of going by what the NAS lists of a file. Nil: it's there, as it was.
-    private func snag(with file: Tidy.Listed) async throws -> Tidy.Snag? {
+    /// What's in the way of going by what the NAS lists of a file. Nil: it's there, as it was. `opened`:
+    /// the NAS has to be able to open it too, or this throws. It answers before it tries, so only the
+    /// byte that comes after tells.
+    private func snag(with file: Tidy.Listed, opened: Bool = false) async throws -> Tidy.Snag? {
         do {
-            return Tidy.hasChanged(file, by: try await fileItself(file.id)) ? .changed : nil
+            let reply = try await fileItself(file.id)
+            // Where something on the way doesn't know of parts, all of a film would come
+            if opened, reply?.statusCode == 206 {
+                var byte = authorized(fileURL(file.id))
+                byte.setValue("bytes=1-1", forHTTPHeaderField: "Range")
+                let (data, http) = try await send(byte)
+                try Self.check(http, data)
+            }
+            return Tidy.hasChanged(file, by: reply) ? .changed : nil
         } catch APIError.notFound {
             // It says the same of a sensitive one to an account that hides those
             guard (try? await itemPage(file.id))?.item.sensitive == true, (try? await config())?.sensitiveMode == .hide else { return .gone }
@@ -316,9 +360,22 @@ extension OneNASClient {
         }
         return all && !kept.isEmpty && kept.count == those.count ? .success(kept) : .failure(none)
     }
-    /// Whether one of the files that were to stay went along with the others.
+    /// Whether one of the files that were to stay went along with the others. Of a drive that's in the
+    /// share twice (Unraid's own share and one of its disks, say) the NAS can go on for a second saying
+    /// that a file is there which has just gone. It can't open it, though. So that has to work here, and
+    /// where it doesn't, the file is asked for again once the second is over.
     private func isMissing(_ kept: [Tidy.Listed]) async throws -> Bool {
-        for file in kept where try await snag(with: file) == .gone { return true }
+        for file in kept {
+            let asked = ContinuousClock.now
+            do {
+                if try await snag(with: file, opened: true) == .gone { return true }
+            } catch {
+                // Not a word for the half minute a request has is something else: the NAS is away
+                guard asked.duration(to: .now) < .seconds(25) else { throw error }
+                try await Task.sleep(for: .seconds(2))
+                if try await snag(with: file) == .gone { return true }
+            }
+        }
         return false
     }
     /// Puts files back that turned out to be all there was, and gives what there is to say about it.
@@ -330,11 +387,11 @@ extension OneNASClient {
         return Tidy.ListedTwice(name: name, isBack: isBack)
     }
     /// Where files that were just sent to the Trash are, by their numbers, as the NAS's History has it:
-    /// only for copies does it say so in its answer. After an `error`, how far it got: it stops at the
-    /// first file that a full drive has no room for, and what went before that has gone.
-    private func whereabouts(of ids: [Int], after error: (any Error)? = nil) async -> [Int: String] {
-        if let error { guard case APIError.server = error else { return [:] } }
-        return Tidy.whereabouts(of: ids, in: (try? await moveRecords(days: 1, limit: 2000)) ?? [])
+    /// only for copies does it say so in its answer. When it said that something went wrong, or nothing
+    /// at all, this is how far it got: it stops at the first file that a full drive has no room for, and
+    /// what went before that has gone.
+    private func whereabouts(of ids: [Int]) async -> [Int: String] {
+        Tidy.whereabouts(of: ids, in: (try? await moveRecords(days: 1, limit: 2000)) ?? [])
     }
     /// Has the NAS go through its folders now, so that its list is right the next time it's read. It
     /// does that for the owner only; for anyone else it's done within the hour.

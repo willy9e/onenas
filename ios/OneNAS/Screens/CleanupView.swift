@@ -185,8 +185,9 @@ struct CleanupView: View {
         Task {
             await Tidy.Underway.shared.during("Moving \(Upkeep.count(files.count, "file", "files")) to the Trash…", by: page, on: session.client) {
                 var done: CleanupOutcome?
+                let options = Tidy.Choices(session.config)
                 let failed = await session.attempt {
-                    let (outcome, trouble) = await $0.cleanUp(files.map(\.id), ticked: picked, loose: Tidy.Choices(session.config).strict == "loose")
+                    let (outcome, trouble) = await $0.cleanUp(files.map(\.id), ticked: picked, loose: options.strict == "loose", leavesOut: !options.exclude.isEmpty)
                     done = outcome
                     if let trouble { throw trouble }
                 }
