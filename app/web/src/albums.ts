@@ -13,7 +13,7 @@ const SMART_LABEL: Record<string, string> = { q: "words", kind: "kind", category
 function cover(a: AlbumCard) {
   const src = a.cover ? (a.mine ? `/api/thumb/${a.cover}` : `/api/albums/${a.id}/thumb/${a.cover}`) : "";
   // A sensitive cover is blurred for an account that blurs them. Not with Photos' "tap to show": a tap on the card opens the album.
-  const blur = (a as { cover_sensitive?: boolean }).cover_sensitive && pref("photos.sensitive") === "blur";
+  const blur = a.cover_sensitive && pref("photos.sensitive") === "blur";
   return src ? `<img src="${src}" alt="" loading="lazy" decoding="async" onerror="this.remove()"${blur ? ' class="blurred"' : ""}>` : `<span class="albumicon">${icon(a.smart ? "search" : "album")}</span>`;
 }
 const albumCard = (a: AlbumCard) => `<a class="albumcard" href="#/albums/${a.id}"><div class="acover">${cover(a)}</div>
