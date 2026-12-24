@@ -1,144 +1,391 @@
 import SwiftUI
 
-/// What's coming up, what's new, and how the NAS is doing.
+/// The front page, card for card the web app's Home: what's waiting in Review, what's coming up,
+/// how the NAS is doing and what's new. A phone adds its own: where you left off, your latest
+/// photos, and shortcuts to the sections that aren't tabs. Which cards show, their order and the
+/// greeting are chosen in Settings, Home.
 struct HomeView: View {
     @Environment(Session.self) private var session
     @State private var home: Loaded<Home> = .waiting
     @State private var adding: Adding?
+    @State private var prefs = Prefs.shared
 
     struct Home {
         var due: [Due]
         var recent: [Item]
         var sidebar: Sidebar?
-        var review: Int
+        var review: SuggestionGroups
+        var drives: DriveHealth?
+        var integrity: Integrity?
+        var going: [LibGoing]
+        var photos: [Snap]
     }
+
+    /// Who's signed in: an account that isn't the owner's gets fewer cards, as on the web.
+    private var me: Me? { session.config?.me }
+
+    /// A recent photo, for the strip.
+    struct Snap: Identifiable, Hashable, Sendable {
+        var id: String
+        var url: URL
+    }
+
+    /// How far ahead "Coming up" looks: the same choice as its own page's, as on the web.
+    @AppStorage("due.days") private var dueDays = 60
+    private let edge: CGFloat = 16
+    private let gap: CGFloat = 14
 
     var body: some View {
         LoadedView(state: home, retry: load) { home in
-            List {
-                if !home.due.isEmpty {
-                    Section("Coming up") {
-                        ForEach(home.due.prefix(6), id: \.self) { due in
-                            if let id = due.id {
-                                NavigationLink(value: Route.item(Item(id: id, path: due.path, name: due.name, ext: due.ext, kind: due.kind, title: due.title))) { DueRow(due: due) }
-                            } else {
-                                DueRow(due: due)
-                            }
-                        }
+            let cards = prefs.shown.filter { has($0, home) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: gap) {
+                    header.padding(.bottom, 6)
+                    // As the web app lays it out: side by side once there's room (an iPhone on its
+                    // side, a foldable's inner screen), with what's new running the full width.
+                    CardColumns(spacing: gap) {
+                        ForEach(cards) { one in card(for: one, home).spansColumns(one == .recent) }
                     }
-                }
-
-                Section("More") {
-                    PageLinks(review: home.review)
-                }
-
-                Section("New on your NAS") {
-                    if home.recent.isEmpty {
-                        Text("Nothing yet.").foregroundStyle(.secondary)
+                    NavigationLink { HomeCardsView() } label: {
+                        Label("Customize Home", systemImage: "slider.horizontal.3").font(.footnote.weight(.medium))
                     }
-                    ForEach(home.recent) { item in
-                        NavigationLink(value: Route.item(item)) { ItemRow(item: item, showsFolder: true) }
-                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 10)
+                    .accessibilityIdentifier("customizeHomeHere")
                 }
-
-                if let side = home.sidebar {
-                    Section("Your NAS") {
-                        if let disk = side.disk, disk.total > 0 {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ProgressView(value: Double(disk.used), total: Double(disk.total))
-                                    .tint(Double(disk.used) / Double(disk.total) > 0.9 ? .red : .accentColor)
-                                Text("\(Words.size(disk.used) ?? "") used of \(Words.size(disk.total) ?? "")")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 2)
-                            .accessibilityElement(children: .combine)
-                        }
-                        Label(side.backup.label, systemImage: side.backup.state == "ok" ? "checkmark.shield" : "shield.slash")
-                            .foregroundStyle(side.backup.state == "ok" ? Color.primary : Color.secondary)
-                        LabeledContent("OneNAS", value: side.version)
-                    }
-                }
+                .padding(.horizontal, edge)
+                .padding(.top, 4)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 1180)
+                .frame(maxWidth: .infinity)
             }
             .refreshable { await load() }
         }
+        .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Home")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Section("Add to \(session.config?.inbox ?? "your NAS")") { AddMenu(adding: $adding) }
-                } label: {
-                    Label("Add", systemImage: "plus")
+            // The page has its own heading; "Home" is still what the back button and VoiceOver call it.
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+            if session.canEdit {            // an account that only looks has nothing to add
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Section("Add to \(session.config?.inbox ?? "your NAS")") { AddMenu(adding: $adding) }
+                    } label: {
+                        Label("Add", systemImage: "plus")
+                    }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.settings) { Label("Settings", systemImage: "gearshape") }
+                    .accessibilityIdentifier("settings")
+            }
         }
         .addSheets($adding, folder: nil)
-        .task { await load() }
+        .task(id: dueDays) { await load() }
     }
 
+    // ---------------------------------------------------------------- the heading
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Mark(size: 44)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(prefs.greeting ? Self.greeting() : "OneNAS")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                Text(prefs.greeting ? Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()) : session.shortAddress)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// The web app's greeting, by the hour: the small hours still count as the evening.
+    nonisolated static func greeting(at date: Date = .now, calendar: Calendar = .current) -> String {
+        switch calendar.component(.hour, from: date) {
+        case 5..<12: "Good morning"
+        case 12..<18: "Good afternoon"
+        default: "Good evening"
+        }
+    }
+
+    // ---------------------------------------------------------------- the cards
+
+    /// The web's cards say so when they're empty. The phone's own just step aside.
+    private func has(_ card: HomeCard, _ home: Home) -> Bool {
+        switch card {
+        case .review: Page.review.isOpen(to: me)
+        case .due: Page.due.isOpen(to: me)
+        case .going: !home.going.isEmpty
+        case .photos: !home.photos.isEmpty
+        case .shortcuts: !shortcuts.isEmpty
+        case .recent: prefs.recent > 0
+        case .storage: home.sidebar != nil
+        }
+    }
+
+    /// The sections that aren't tabs, less the ones that already have a card here.
+    private var shortcuts: [Page] {
+        prefs.shortcuts.filter { page in
+            page.isOpen(to: me) && !(page == .review && prefs.shown.contains(.review)) && !(page == .due && prefs.shown.contains(.due))
+        }
+    }
+
+    @ViewBuilder
+    private func card(for card: HomeCard, _ home: Home) -> some View {
+        switch card {
+        case .review: reviewCard(home.review)
+        case .due: dueCard(home.due)
+        case .going: goingCard(home.going)
+        case .photos: photosCard(home.photos)
+        case .shortcuts: shortcutsCard
+        case .recent: recentCard(Array(home.recent.prefix(prefs.recent)))
+        case .storage:
+            if let side = home.sidebar {
+                StorageCard(side: side, drives: home.drives, integrity: home.integrity, leads: Page.status.isOpen(to: me))
+            }
+        }
+    }
+
+    private func reviewCard(_ review: SuggestionGroups) -> some View {
+        TitledCard(title: "Review", to: Page.review.route) {
+            if review.total > 0 {
+                NavigationLink(value: Page.review.route) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(review.total.formatted()).font(.largeTitle.weight(.semibold)).tracking(-1).foregroundStyle(Theme.ink)
+                        Text(review.total == 1 ? "filing suggestion waiting" : "filing suggestions waiting")
+                            .font(.footnote).foregroundStyle(Theme.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("reviewCount")
+                let groups = Array(review.groups.prefix(3))
+                if !groups.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(groups, id: \.self) { group in
+                            CardDivider()
+                            NavigationLink(value: Page.review.route) {
+                                HStack(spacing: 10) {
+                                    Text(group.key?.isEmpty == false ? group.key! : "(top folder)")
+                                        .font(.subheadline).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 6)
+                                    Text(Self.sure(group)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
+                                }
+                                .padding(.vertical, 9)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.bottom, -9)
+                }
+            } else {
+                CardEmpty(icon: "tray", text: "All caught up. New files get a suggestion as the AI reads them.")
+            }
+        }
+    }
+
+    /// "12 · 86% sure"
+    nonisolated static func sure(_ group: SuggestionGroup) -> String {
+        guard let conf = group.avgConf else { return group.n.formatted() }
+        return "\(group.n.formatted()) · \(Int((conf * 100).rounded()))% sure"
+    }
+
+    private func dueCard(_ due: [Due]) -> some View {
+        TitledCard(title: "Coming up", to: Page.due.route) {
+            if due.isEmpty {
+                CardEmpty(icon: "calendar", text: "Nothing in the next \(dueDays) days.")
+            } else {
+                let rows = Array(due.prefix(4))
+                VStack(spacing: 0) {
+                    ForEach(rows, id: \.self) { one in
+                        if one != rows.first { CardDivider(inset: 56) }
+                        DueLink(due: one) { DueRow(due: one).padding(.vertical, 8).contentShape(Rectangle()) }
+                    }
+                }
+                .padding(.vertical, -8)
+            }
+        }
+    }
+
+    private func goingCard(_ going: [LibGoing]) -> some View {
+        TitledCard(title: "Carry on", to: Page.library.route) { GoingShelf(going: going) }
+    }
+
+    private func photosCard(_ photos: [Snap]) -> some View {
+        TitledCard(title: "Recent photos", to: Page.photos.route) {
+            Strip(bleed: 16) {
+                ForEach(photos) { snap in
+                    NavigationLink(value: Page.photos.route) {
+                        RemoteImage(url: snap.url) { Theme.field }
+                            .frame(width: 96, height: 96)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Photo")
+                }
+            }
+        }
+    }
+
+    private var shortcutsCard: some View {
+        TitledCard(title: "Shortcuts") {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], spacing: 10) {
+                ForEach(shortcuts) { page in
+                    NavigationLink(value: page.route) {
+                        HStack(spacing: 10) {
+                            Image(systemName: page.icon).font(.body.weight(.medium)).foregroundStyle(Theme.shared.accent).frame(width: 24)
+                                .accessibilityHidden(true)
+                            Text(page.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(1).minimumScaleFactor(0.85)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 46)
+                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("shortcut-\(page.rawValue)")
+                }
+            }
+        }
+    }
+
+    private func recentCard(_ items: [Item]) -> some View {
+        TitledCard(title: "Recently added", to: Route.search(SearchQuery(sort: .newest))) {
+            if items.isEmpty {
+                CardEmpty(icon: "folder", text: "Nothing indexed yet. OneNAS looks for new files every few minutes.")
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10, alignment: .top)], spacing: 12) {
+                    ForEach(items) { item in
+                        NavigationLink(value: Route.item(item)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ItemThumb(item: item, size: nil)
+                                Text(item.displayName).font(.caption).foregroundStyle(Theme.ink).lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                            .accessibilityElement(children: .combine)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- loading
+
+    /// As the web app loads its Home: the cards ask separately, and one that gets no answer shows
+    /// its empty state. Only the newest files have to come back, which every account may ask for:
+    /// without them the NAS isn't answering at all. What this account isn't given isn't asked for.
     private func load() async {
+        let immich = session.config?.immich == true
+        let me = me
+        let days = dueDays
         await session.load($home) { c in
-            async let due = c.deadlines(days: 60, past: 0)
-            async let recent = c.recent(limit: 12)
-            async let side = try? c.sidebar()
-            async let groups = try? c.suggestionGroups()
-            return try await Home(due: due, recent: recent, sidebar: side, review: groups?.total ?? 0)
+            async let recent = c.recent(limit: 30)
+            async let due = Self.unless(!Page.due.isOpen(to: me)) { try await c.deadlines(days: days, past: 0) }
+            async let groups = Self.unless(!Page.review.isOpen(to: me)) { try await c.suggestionGroups() }
+            async let side = Self.unless(me?.isLimited == true) { try await c.sidebar() }
+            async let drives = Self.unless(me?.owner == false) { try await c.drives() }
+            async let integrity = Self.unless(me?.owner == false) { try await c.integrity() }
+            async let library = try? c.library()
+            async let photos = Self.unless(!Page.photos.isOpen(to: me)) { await Self.photos(from: c, immich: immich) }
+            return try await Home(due: due ?? [], recent: recent, sidebar: side, review: groups ?? SuggestionGroups(total: 0, groups: []),
+                                  drives: drives, integrity: integrity, going: library?.going ?? [], photos: photos ?? [])
         }
         if let c = session.client { await Offline.shared.refresh(from: c) }
     }
-}
 
-struct DueRow: View {
-    var due: Due
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(spacing: 0) {
-                Text(due.expires.formatted(.dateTime.month(.abbreviated))).font(.caption2.weight(.semibold)).textCase(.uppercase)
-                Text(due.expires.formatted(.dateTime.day())).font(.title3.weight(.semibold))
-            }
-            .foregroundStyle(soon ? Color.red : Color.accentColor)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .frame(minWidth: 44, minHeight: 44)
-            .fixedSize()
-            .background((soon ? Color.red : Color.accentColor).opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(due.title?.isEmpty == false ? due.title! : due.name).lineLimit(2)
-                Text([due.label, when].joined(separator: " · ")).font(.footnote).foregroundStyle(soon ? Color.red : Color.secondary)
-            }
-        }
+    /// What a request brought back, or nothing when it failed or wasn't made.
+    private nonisolated static func unless<T: Sendable>(_ skip: Bool, _ ask: @Sendable () async throws -> T) async -> T? {
+        skip ? nil : try? await ask()
     }
 
-    private var soon: Bool { due.daysLeft <= 7 }
-
-    private var when: String {
-        switch due.daysLeft {
-        case ..<0: "\(-due.daysLeft) days ago"
-        case 0: "today"
-        case 1: "tomorrow"
-        default: "in \(due.daysLeft) days"
+    /// The newest dozen: from Immich where the NAS uses it, else the pictures among its own files.
+    private nonisolated static func photos(from c: OneNASClient, immich: Bool) async -> [Snap] {
+        if immich, let page = try? await c.photoTimeline(), page.enabled {
+            return page.items.prefix(12).map { Snap(id: $0.id, url: c.immichThumbURL($0.id)) }
         }
+        guard let page = try? await c.nasPhotos() else { return [] }
+        return page.items.prefix(12).map { Snap(id: String($0.id), url: c.thumbURL($0.id)) }
     }
 }
 
-/// Who's signed in, and the way out.
-struct AccountMenu: View {
-    @Environment(Session.self) private var session
-    @State private var asking = false
+// MARK: - The pieces
+
+/// How full the NAS is, whether it's backed up, and how its drives and files are. Leads to Status,
+/// for the owner, whose page that is.
+private struct StorageCard: View {
+    var side: Sidebar
+    var drives: DriveHealth?
+    var integrity: Integrity?
+    var leads = true
+
+    private var ailing: Int { drives?.drives.filter { $0.status != "ok" }.count ?? 0 }
+    private var damaged: Int { integrity?.issues.count ?? 0 }
 
     var body: some View {
-        Menu {
-            Section("\(session.config?.me.name ?? "Signed in") on \(session.host)") {
-                NavigationLink(value: Route.settings) { Label("Settings", systemImage: "gearshape") }
-                Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { asking = true }
+        TitledCard(title: "Storage & backups", to: leads ? Page.status.route : nil, warn: ailing > 0 || damaged > 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                if let disk = side.disk, disk.total > 0 {
+                    VStack(spacing: 7) {
+                        HStack {
+                            Text("Storage").font(.footnote.weight(.medium)).foregroundStyle(Theme.ink)
+                            Spacer(minLength: 8)
+                            Text("\(Words.size(disk.used) ?? "") of \(Words.size(disk.total) ?? "")").font(.footnote).foregroundStyle(Theme.muted)
+                        }
+                        Meter(share: Double(disk.used) / Double(disk.total))
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Storage: \(Words.size(disk.used) ?? "") used of \(Words.size(disk.total) ?? "")")
+                }
+                line(side.backup.isBad ? "icloud.slash" : "icloud") {
+                    Text(side.backup.label).foregroundStyle(side.backup.isBad ? Theme.warn : Theme.ink)
+                    Spacer(minLength: 6)
+                    if let check = side.backup.verified {
+                        if check.ok { Chip(text: "restore checked") } else { ToneChip(text: "restore check failed", tone: .over) }
+                    }
+                }
+                if let drives, !drives.drives.isEmpty {
+                    line("internaldrive") {
+                        if ailing > 0 {
+                            Text(ailing == 1 ? "1 drive needs attention" : "\(ailing) drives need attention")
+                                .fontWeight(.semibold).foregroundStyle(Theme.warn)
+                        } else {
+                            Text(drives.drives.count == 1 ? "1 drive healthy" : "\(drives.drives.count) drives healthy").foregroundStyle(Theme.ink)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                } else if let note = drives?.note, !note.isEmpty {
+                    line("internaldrive") { Text(note).foregroundStyle(Theme.muted); Spacer(minLength: 0) }
+                }
+                if damaged > 0 {
+                    line("exclamationmark.shield") {
+                        Text(damaged == 1 ? "1 file changed by itself" : "\(damaged) files changed by themselves")
+                            .fontWeight(.semibold).foregroundStyle(Theme.warn)
+                        Spacer(minLength: 0)
+                    }
+                }
             }
-        } label: {
-            Label("Account", systemImage: "person.crop.circle")
         }
-        .confirmationDialog("Sign out of OneNAS on this iPhone?", isPresented: $asking, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { Task { await session.signOut() } }
+        .accessibilityIdentifier("storageCard")
+    }
+
+    private func line(_ icon: String, @ViewBuilder _ words: () -> some View) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 22).accessibilityHidden(true)
+            words()
         }
+        .font(.footnote)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -10,7 +10,7 @@ struct TrashView: View {
 
     var body: some View {
         LoadedView(state: trash, retry: load) { trash in
-            List {
+            CardList {
                 if trash.items.isEmpty {
                     ContentUnavailableView("The Trash is empty", systemImage: "trash")
                 } else {
@@ -27,7 +27,7 @@ struct TrashView: View {
                             }
                             .swipeActions(edge: .leading) {
                                 Button("Put back", systemImage: "arrow.uturn.backward") { change { try await $0.restore([entry.path]) } }
-                                    .tint(.accentColor)
+                                    .tint(Theme.shared.accent)
                             }
                             .swipeActions(edge: .trailing) {
                                 Button("Delete", systemImage: "trash", role: .destructive) { deleting = entry }

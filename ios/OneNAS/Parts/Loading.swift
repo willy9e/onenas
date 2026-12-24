@@ -53,6 +53,10 @@ struct LoadedView<Value, Content: View>: View {
     @ViewBuilder var content: (Value) -> Content
 
     var body: some View {
+        states.background(Theme.bg.ignoresSafeArea())
+    }
+
+    @ViewBuilder private var states: some View {
         switch state {
         case .waiting:
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -35,7 +35,6 @@ struct MusicView: View {
             .refreshable { await load() }
         }
         .navigationTitle("Music")
-        .navigationDestination(for: Album.self) { AlbumView(album: $0) }
         .task { await load() }
     }
 
@@ -77,7 +76,7 @@ struct AlbumView: View {
 
     var body: some View {
         LoadedView(state: tracks, retry: load) { tracks in
-            List {
+            CardList {
                 Section {
                     VStack(spacing: 10) {
                         RemoteImage(url: album.cover.flatMap { session.client?.thumbURL($0, large: true) }, fill: false) {
@@ -94,7 +93,7 @@ struct AlbumView: View {
                         } label: {
                             Label("Play", systemImage: "play.fill").frame(maxWidth: 200)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.primary)
                         .disabled(tracks.isEmpty)
                         .accessibilityIdentifier("playalbum")
                     }
@@ -132,14 +131,14 @@ struct TrackRow: View {
         HStack(spacing: 12) {
             Group {
                 if playing {
-                    Image(systemName: MusicPlayer.shared.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Color.accentColor)
+                    Image(systemName: MusicPlayer.shared.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.shared.accent)
                 } else {
                     Text(track.track?.split(separator: "/").first.map(String.init) ?? "\(number)").foregroundStyle(.secondary)
                 }
             }
             .font(.subheadline.monospacedDigit())
             .frame(width: 28)
-            Text(track.displayName).lineLimit(1).foregroundStyle(playing ? Color.accentColor : Color.primary)
+            Text(track.displayName).lineLimit(1).foregroundStyle(playing ? Theme.shared.accent : Color.primary)
             Spacer(minLength: 0)
             if let l = track.length { Text(l).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary) }
         }

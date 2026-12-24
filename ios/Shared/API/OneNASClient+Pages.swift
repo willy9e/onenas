@@ -98,6 +98,12 @@ extension OneNASClient {
     func stats() async throws -> Stats { try await get("/api/stats") }
     func backups() async throws -> Backups { try await get("/api/backups") }
     func drives() async throws -> DriveHealth { try await get("/api/drives") }
+    /// The bit-rot check: how far it has got and what it found. The owner's.
+    func integrity() async throws -> Integrity { try await get("/api/integrity") }
+    /// Puts back the copy OneNAS kept of a file the check found changed.
+    func restoreGoodCopy(_ issue: Int) async throws { try await act("/api/integrity/\(issue)/restore") }
+    /// "It's fine": the file was changed on purpose, by something that kept its date.
+    func acceptChange(_ issue: Int) async throws { try await act("/api/integrity/\(issue)/accept") }
     func nasApps() async throws -> NasApps { try await get("/api/apps") }
     func selfCheck() async throws -> SelfCheck { try await get("/api/selfcheck") }
     func runCheck(_ key: String) async throws -> CheckRow { try await ask("/api/selfcheck/\(key)") }
@@ -316,6 +322,28 @@ struct DriveHealth: Codable, Sendable {
     var drives: [Drive]
     var checked: String?
     var note: String?
+}
+
+/// The bit-rot check. A file whose contents changed while its size and date stayed the same was
+/// damaged, not edited.
+struct Integrity: Codable, Sendable {
+    var on: Bool
+    var days: Int
+    var files: Int
+    /// Re-read and matched in the last `days` days.
+    var checked: Int
+    var last: String?
+    var issues: [IntegrityIssue]
+}
+
+struct IntegrityIssue: Codable, Sendable, Identifiable, Hashable {
+    var id: Int
+    var itemId: Int?
+    var path: String
+    var size: Int64?
+    var foundAt: Date?
+    /// OneNAS kept an earlier version with the contents the file should have.
+    var hasGoodCopy: Bool
 }
 
 struct NasApp: Codable, Sendable, Identifiable, Hashable {

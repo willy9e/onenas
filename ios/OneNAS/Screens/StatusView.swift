@@ -12,6 +12,7 @@ struct StatusView: View {
         var stats: Stats?
         var backups: Backups?
         var drives: DriveHealth?
+        var integrity: Integrity?
         var apps: NasApps?
         var checks: SelfCheck?
         var updates: Updates?
@@ -19,12 +20,12 @@ struct StatusView: View {
 
     var body: some View {
         LoadedView(state: status, retry: load) { s in
-            List {
+            CardList {
                 Section("Files") {
                     if let disk = s.side?.disk, disk.total > 0 {
                         VStack(alignment: .leading, spacing: 6) {
                             ProgressView(value: Double(disk.used), total: Double(disk.total))
-                                .tint(Double(disk.used) / Double(disk.total) > 0.9 ? .red : .accentColor)
+                                .tint(Double(disk.used) / Double(disk.total) > 0.9 ? Theme.warn : Theme.shared.accent)
                             Text("\(Words.size(disk.used) ?? "") used of \(Words.size(disk.total) ?? "")").font(.footnote).foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .combine)
@@ -67,6 +68,8 @@ struct StatusView: View {
                     }
                 }
 
+                if let g = s.integrity { bitRot(g) }
+
                 if let d = s.drives {
                     Section {
                         ForEach(d.drives) { drive in
@@ -74,7 +77,8 @@ struct StatusView: View {
                                 HStack {
                                     Text(drive.name)
                                     Spacer()
-                                    Text(drive.status.capitalized).foregroundStyle(drive.status == "good" ? .green : drive.status == "warning" ? .orange : .red)
+                                    let health = Self.health(drive.status)
+                                    if let tone = health.tone { ToneChip(text: health.words, tone: tone) } else { Chip(text: health.words) }
                                 }
                                 Text([Words.size(drive.size), drive.temp.map { "\($0)°C" }, drive.hours.map { "\(($0 / 24).formatted()) days on" }, drive.wear.map { "\($0)% worn" }]
                                     .compactMap { $0 }.joined(separator: " · "))
@@ -144,6 +148,74 @@ struct StatusView: View {
         .task { await load() }
     }
 
+    /// The web app's words for a drive's SMART health, and how loudly to say them (nil: all is well).
+    nonisolated static func health(_ status: String) -> (words: String, tone: Tone?) {
+        switch status {
+        case "ok": ("Healthy", nil)
+        case "warn": ("Needs attention", .soon)
+        case "fail": ("Failing", .over)
+        default: ("No health data", .quiet)
+        }
+    }
+
+    /// "1,204 of 1,300 files (93%) re-read and matched in the last 30 days."
+    nonisolated static func reRead(_ g: Integrity) -> String {
+        let share = g.files > 0 ? Int((Double(g.checked) / Double(g.files) * 100).rounded()) : 100
+        return "\(g.checked.formatted()) of \(g.files.formatted()) files (\(share)%) re-read and matched in the last \(g.days) days."
+    }
+
+    /// The bit-rot check: how far it has got, and each file it found changed by itself with what
+    /// can be done about it.
+    @ViewBuilder
+    private func bitRot(_ g: Integrity) -> some View {
+        Section {
+            if g.on {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(Self.reRead(g)).font(.subheadline)
+                    Spacer(minLength: 8)
+                    if g.issues.isEmpty {
+                        Chip(text: "no problems")
+                    } else {
+                        ToneChip(text: g.issues.count == 1 ? "1 problem" : "\(g.issues.count) problems", tone: .over)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                ForEach(g.issues) { issue in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(issue.path).font(.subheadline.weight(.medium)).lineLimit(3).truncationMode(.middle)
+                        Text([issue.foundAt.flatMap { Words.day($0) }.map { "Found \($0)" }, Words.size(issue.size),
+                              issue.hasGoodCopy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        HStack(spacing: 18) {
+                            if issue.hasGoodCopy {
+                                Button("Put back the good copy") { change { try await $0.restoreGoodCopy(issue.id) } }
+                                    .fontWeight(.semibold)
+                            }
+                            Button("It's fine") { change { try await $0.acceptChange(issue.id) } }
+                                .accessibilityHint("You changed it with something that kept its date")
+                        }
+                        .font(.subheadline)
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } else {
+                LabeledContent("Re-reading files", value: "Off")
+            }
+        } header: {
+            Text("Bit-rot check")
+        } footer: {
+            if !g.on {
+                Text("Turn it on in Settings, NAS settings, Safety.")
+            } else if g.issues.isEmpty {
+                Text("Each file is re-read every \(g.days) days, slowly, and compared with how it was when OneNAS first read it. A file that changed while its size and date didn't was damaged, not edited.")
+            } else {
+                Text("A file that changed while its size and date didn't was damaged, not edited. More than one or two of these, or new ones every month, usually means a disk or memory is failing: check the drives below.")
+            }
+        }
+    }
+
     private func runChecks(_ checks: [CheckRow]) async {
         guard let c = session.client else { return }
         for check in checks {
@@ -169,10 +241,11 @@ struct StatusView: View {
             async let stats = try? c.stats()
             async let backups = try? c.backups()
             async let drives = try? c.drives()
+            async let integrity = try? c.integrity()
             async let apps = try? c.nasApps()
             async let checks = try? c.selfCheck()
             async let updates = try? c.updates()
-            let s = await Status(side: side, stats: stats, backups: backups, drives: drives, apps: apps, checks: checks, updates: updates)
+            let s = await Status(side: side, stats: stats, backups: backups, drives: drives, integrity: integrity, apps: apps, checks: checks, updates: updates)
             if s.side == nil && s.stats == nil { _ = try await c.sidebar() }      // say why, when nothing came back
             return s
         }

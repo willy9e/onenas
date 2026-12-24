@@ -43,12 +43,20 @@ struct RemoteImage<Placeholder: View>: View {
     var url: URL?
     var fill = true
     var oneAtATime = false
+    /// A drawing of a document's page: shown whole, as a sheet of paper lying on a tile.
+    var paper = false
     @ViewBuilder var placeholder: () -> Placeholder
     @State private var image: UIImage?
 
     var body: some View {
         ZStack {
-            if let image {
+            if let image, paper {
+                Theme.field
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .shadow(color: .black.opacity(0.35), radius: 1.5, y: 1)
+                    .scaleEffect(0.8)
+            } else if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
                 placeholder()
@@ -62,29 +70,63 @@ struct RemoteImage<Placeholder: View>: View {
     }
 }
 
-/// A file's small square: its thumbnail when the NAS makes one for that kind, else an icon.
+/// A file's square: its picture, its first page as a sheet of paper, or an icon for its kind.
 struct ItemThumb: View {
     @Environment(Session.self) private var session
     var item: Item
-    var size: CGFloat = 44
+    /// The square's side. Nil takes the width it's given (grids).
+    var size: CGFloat? = 44
 
     var body: some View {
-        RemoteImage(url: url, oneAtATime: Kind.isDrawn(item.kind)) {
-            Image(systemName: Kind.icon(item.kind, type: item.type))
-                .font(.system(size: size * 0.45))
-                .foregroundStyle(Kind.color(item.kind))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Kind.color(item.kind).opacity(0.12))
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous).strokeBorder(.quaternary))
-        .accessibilityHidden(true)
+        let drawn = Kind.isDrawn(item.kind)
+        let corner = min(14, (size ?? 78) * 0.18)
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                RemoteImage(url: url, oneAtATime: drawn, paper: drawn) {
+                    // As the web app marks a file it has no picture of: its ending, in the accent.
+                    // A picture that's on its way gets the bare tile.
+                    Text(url == nil ? Self.badge(for: item) : "")
+                        .font(.system(size: max(9, (size ?? 78) * 0.23), weight: .bold))
+                        .tracking(0.3)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(Theme.shared.accent)
+                        .padding(.horizontal, 3)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.shared.chip)
+                }
+                // Nudity the NAS found is blurred in lists, as the web app blurs it until it's opened.
+                .blur(radius: hides ? 14 : 0)
+            }
+            .overlay {
+                if hides { Image(systemName: "eye.slash.fill").font(.system(size: (size ?? 78) * 0.3)).foregroundStyle(.white.opacity(0.9)) }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if item.kind == "video", size == nil || (size ?? 0) >= 60 {
+                    Image(systemName: "play.fill").font(.caption2).foregroundStyle(.white).padding(5)
+                        .background(.black.opacity(0.55), in: Circle()).padding(6)
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
+            .accessibilityHidden(true)
+    }
+
+    private var hides: Bool { item.sensitive == true && url != nil }
+
+    /// "PDF", "DOCX": a file's ending without its dot, else its kind, in at most five capitals.
+    nonisolated static func badge(for item: Item) -> String {
+        let name = item.type.isEmpty ? (item.kind ?? "") : item.type
+        return String((name.isEmpty ? "file" : name).prefix(5)).uppercased()
     }
 
     private var url: URL? {
-        guard item.locked != true, let ext = item.ext?.lowercased(), let client = session.client,
+        guard let ext = item.ext?.lowercased(), let client = session.client,
               item.hasThumb == true || session.config?.thumbExts.contains(ext) == true else { return nil }
+        // The NAS's small picture (400 pixels) for every tile and row, as the web app uses: its large
+        // one is 1600, sixteen times the memory, and is for looking at one file.
         return client.thumbURL(item.id)
     }
 }
@@ -118,15 +160,8 @@ enum Kind {
         !["image", "video", "audio"].contains(kind ?? "")
     }
 
-    static func color(_ kind: String?) -> Color {
-        switch kind {
-        case "image": .teal
-        case "video": .pink
-        case "audio": .orange
-        case "archive": .brown
-        default: .accentColor
-        }
-    }
+    /// One accent on quiet surfaces, as on the web: a kind is told by its icon, not a color of its own.
+    @MainActor static func color(_ kind: String?) -> Color { Theme.shared.accent }
 
     static func name(_ kind: String) -> String {
         switch kind {
@@ -147,8 +182,17 @@ enum Kind {
 }
 
 enum Words {
+    /// A size the way the web app writes it, so a file or a disk reads the same in both: in steps
+    /// of 1024, one decimal from KB up.
     static func size(_ bytes: Int64?) -> String? {
-        bytes.map { $0.formatted(.byteCount(style: .file)) }
+        guard let bytes else { return nil }
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var amount = Double(max(0, bytes)), unit = 0
+        while amount >= 1024, unit < units.count - 1 {
+            amount /= 1024
+            unit += 1
+        }
+        return (unit == 0 ? String(Int(amount)) : String(format: "%.1f", amount)) + " " + units[unit]
     }
 
     static func day(_ date: Date?) -> String? {
@@ -157,6 +201,11 @@ enum Words {
         if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
         let sameYear = Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
         return date.formatted(sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
+    }
+
+    /// Whole days from today to a date; negative once it's past.
+    static func daysUntil(_ date: Date, from now: Date = .now, calendar: Calendar = .current) -> Int {
+        calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
     }
 
     static func money(_ amount: Double?) -> String? {
@@ -169,23 +218,51 @@ struct ItemRow: View {
     var item: Item
     /// Show which folder it's in (search results and Recent), not its size.
     var showsFolder = false
+    /// What OneNAS read in it, as the web app's rows show: the kind of document, an amount, a date coming up.
+    var chips = false
 
     var body: some View {
+        let compact = Prefs.shared.compact
         HStack(spacing: 12) {
-            ItemThumb(item: item)
+            ItemThumb(item: item, size: compact ? 38 : 48)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.displayName).lineLimit(2)
-                Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            }
-            if item.locked == true {
-                Spacer(minLength: 0)
-                Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("Locked")
+                Text(item.displayName).foregroundStyle(Theme.ink).lineLimit(compact ? 1 : 2)
+                Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                if chips, !compact, hasChips {
+                    HStack(spacing: 6) {
+                        if let type = item.docType, !type.isEmpty { OutlineChip(text: type) }
+                        if let amount = Words.money(item.amount) { OutlineChip(text: amount) }
+                        if let expires = item.expires { DueChip(expires: expires, daysLeft: Words.daysUntil(expires)) }
+                    }
+                    .padding(.top, 3)
+                }
             }
         }
+    }
+
+    private var hasChips: Bool {
+        item.docType?.isEmpty == false || item.amount != nil || item.expires != nil
     }
 
     private var detail: String {
         let where_ = showsFolder ? (item.folder.isEmpty ? "Top folder" : item.folder) : nil
         return [where_, Words.day(item.mtime), showsFolder ? nil : Words.size(item.size)].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// A file in a grid: its picture large, its name under it.
+struct ItemTile: View {
+    var item: Item
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ItemThumb(item: item, size: nil)
+            Text(item.displayName).font(.caption).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
+            Text([item.type.isEmpty ? nil : item.type.uppercased(), Words.size(item.size)].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }

@@ -10,7 +10,7 @@ struct ReviewScreen: View {
 
     var body: some View {
         LoadedView(state: rows, retry: load) { rows in
-            List {
+            CardList {
                 if rows.isEmpty {
                     ContentUnavailableView("Nothing to review", systemImage: "checkmark.circle",
                                            description: Text("When OneNAS isn't sure where a file belongs, it asks here."))
@@ -34,7 +34,7 @@ struct ReviewScreen: View {
                         }
                         HStack {
                             Button("Move it") { decide(row) { try await $0.approve(row.id, to: row.toPath) } }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.primary)
                             Button("Somewhere else") { elsewhere = row }
                                 .buttonStyle(.bordered)
                             Spacer()

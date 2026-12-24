@@ -91,7 +91,7 @@ struct OfflineView: View {
     @State private var offline = Offline.shared
 
     var body: some View {
-        List {
+        CardList {
             if offline.items.isEmpty {
                 ContentUnavailableView("Nothing kept on this iPhone", systemImage: "arrow.down.circle",
                                        description: Text("Open a file and turn on Keep on this iPhone to have it with no connection."))

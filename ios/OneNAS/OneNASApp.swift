@@ -10,6 +10,7 @@ struct OneNASApp: App {
         WindowGroup {
             RootView()
                 .environment(session)
+                .themed()
                 .task { await session.start() }
                 .onChange(of: scenePhase) { _, now in
                     if now == .active { PhotoBackup.shared.run(); FilesApp.refresh() }
@@ -34,25 +35,32 @@ struct RootView: View {
     }
 }
 
-/// The signed-in app: its tabs.
+/// The signed-in app: Home, the sections chosen as tabs in Settings, and Search.
 struct MainView: View {
+    @Environment(Session.self) private var session
+    @State private var prefs = Prefs.shared
+    @State private var tab = Prefs.shared.opensOn
+
+    /// The chosen sections, less any this account doesn't get.
+    private var tabs: [Page] { prefs.tabs.filter { $0.isOpen(to: session.config?.me) } }
+
     var body: some View {
-        TabView {
-            Tab("Home", systemImage: "house") {
+        TabView(selection: $tab) {
+            Tab("Home", systemImage: "house", value: "home") {
                 NavigationStack { HomeView().withRoutes() }.withMiniPlayer()
             }
-            Tab("Photos", systemImage: "photo.on.rectangle") {
-                NavigationStack { PhotosView().withRoutes() }.withMiniPlayer()
+            ForEach(tabs) { page in
+                Tab(page.title, systemImage: page.icon, value: page.rawValue) {
+                    NavigationStack { PageView(page: page).withRoutes() }.withMiniPlayer()
+                }
             }
-            Tab("Music", systemImage: "music.note") {
-                NavigationStack { MusicView().withRoutes() }.withMiniPlayer()
-            }
-            Tab("Browse", systemImage: "folder") {
-                NavigationStack { BrowseView(path: "").withRoutes() }.withMiniPlayer()
-            }
-            Tab("Search", systemImage: "magnifyingglass", role: .search) {
+            Tab("Search", systemImage: "magnifyingglass", value: "search", role: .search) {
                 NavigationStack { SearchView().withRoutes() }.withMiniPlayer()
             }
+        }
+        .onChange(of: tabs, initial: true) {
+            // The tab that was open, or the one to open on, may not be in the bar (any more).
+            if tab != "home", tab != "search", !tabs.contains(where: { $0.rawValue == tab }) { tab = "home" }
         }
     }
 }
@@ -79,15 +87,25 @@ extension View {
     }
 
     func withRoutes() -> some View {
-        navigationDestination(for: Route.self) { route in
-            switch route {
-            case .folder(let path): BrowseView(path: path)
-            case .item(let item): ItemView(item: item)
-            case .search(let q): SearchView(start: q)
-            case .settings: SettingsView()
-            case .offline: OfflineView()
-            case .page(let page): PageView(page: page)
+        // The app's own background behind every page, whatever the page is made of
+        background(Theme.bg.ignoresSafeArea())
+        .navigationDestination(for: Route.self) { route in
+            Group {
+                switch route {
+                case .folder(let path): BrowseView(path: path)
+                case .item(let item): ItemView(item: item)
+                case .search(let q): SearchView(start: q)
+                case .settings: SettingsView()
+                case .offline: OfflineView()
+                case .page(let page): PageView(page: page)
+                }
             }
+            .background(Theme.bg.ignoresSafeArea())
         }
+        // A title in the Library opens from Home's "Carry on" as well as from the Library itself,
+        // and an album from the Library's Music shelf as well as from Music.
+        .navigationDestination(for: LibTab.self) { LibraryListView(tab: $0).background(Theme.bg.ignoresSafeArea()) }
+        .navigationDestination(for: LibRef.self) { LibraryOneView(ref: $0).background(Theme.bg.ignoresSafeArea()) }
+        .navigationDestination(for: Album.self) { AlbumView(album: $0).background(Theme.bg.ignoresSafeArea()) }
     }
 }

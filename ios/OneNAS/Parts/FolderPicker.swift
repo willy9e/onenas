@@ -39,7 +39,7 @@ private struct FolderLevel: View {
 
     var body: some View {
         LoadedView(state: folders, retry: load) { folders in
-            List {
+            CardList {
                 ForEach(folders.filter { !hidden.contains(child($0.name)) && $0.locked != true }, id: \.name) { f in
                     NavigationLink(value: child(f.name)) {
                         Label(f.name, systemImage: "folder")

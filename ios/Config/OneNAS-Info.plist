@@ -21,6 +21,12 @@
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).backup</string>
 	</array>
+	<!-- The app starts dark, so the moment before it draws is dark too -->
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>OneNAS copies your photos and videos to your NAS when you turn on photo backup.</string>
 	<key>NSCameraUsageDescription</key>

@@ -281,6 +281,8 @@ final class ServerTests: XCTestCase {
         XCTAssertGreaterThan(stats.totals.n, 0)
         _ = try await c.backups()
         _ = try await c.drives()
+        let rot = try await c.integrity()
+        XCTAssertGreaterThanOrEqual(rot.files, rot.checked)
         _ = try await c.nasApps()
         let checks = try await c.selfCheck()
         XCTAssertFalse(checks.checks.isEmpty)
@@ -315,5 +317,63 @@ final class ServerTests: XCTestCase {
             if !back { try await Task.sleep(for: .milliseconds(500)) }
         }
         XCTAssertTrue(back)
+    }
+
+    /// What the NAS gives an account that isn't the owner's. The app shows each account the pages
+    /// the web app would (Page.isOpen), and Home asks only for what it will be given.
+    func testWhatOtherAccountsAreGiven() async throws {
+        let owner = try await client()
+        let tag = Int.random(in: 1000...9999)
+        let secret = "Aa1-\(UUID().uuidString)"                 // made up, for two made-up accounts
+        try await owner.addAccount(name: "guest-\(tag)", password: secret, role: "editor", folders: ["Documents"])
+        try await owner.addAccount(name: "viewer-\(tag)", password: secret, role: "viewer", folders: [])
+        let made = try await owner.accounts().filter { $0.name.hasSuffix("-\(tag)") }
+        addTeardownBlock { for account in made { try? await owner.deleteAccount(account.id) } }
+        XCTAssertEqual(made.count, 2)
+
+        func refused(_ what: String, _ ask: () async throws -> Void) async {
+            do {
+                try await ask()
+                XCTFail("\(what) answered")
+            } catch {
+                guard case .notAllowed = error as? APIError else { return XCTFail("\(what): \(error)") }
+            }
+        }
+
+        // Kept to a folder, though an editor: its files, albums and the library, and nothing else
+        let guest = OneNASClient(base: Self.base)
+        try await guest.login(password: secret, name: "guest-\(tag)")
+        let kept = try await guest.config().me
+        XCTAssertTrue(kept.isLimited)
+        XCTAssertFalse(kept.canEdit)
+        XCTAssertEqual(Set(Page.allCases.filter { $0.isOpen(to: kept) }), [.files, .library, .albums, .offline, .settings])
+        _ = try await guest.recent(limit: 3)                    // all Home has to have
+        _ = try await guest.browse("")
+        _ = try await guest.library()
+        _ = try await guest.photoAlbums()
+        await refused("Coming up") { _ = try await guest.deadlines() }
+        await refused("the sidebar") { _ = try await guest.sidebar() }
+        await refused("Review") { _ = try await guest.suggestionGroups() }
+        await refused("Photos") { _ = try await guest.nasPhotos() }
+        await refused("Music") { _ = try await guest.albums() }
+        await guest.logout()
+
+        // A viewer: everything to look at, none of the upkeep
+        let viewer = OneNASClient(base: Self.base)
+        try await viewer.login(password: secret, name: "viewer-\(tag)")
+        let looks = try await viewer.config().me
+        XCTAssertFalse(looks.isLimited)
+        XCTAssertFalse(looks.canEdit)
+        XCTAssertFalse(Page.review.isOpen(to: looks))
+        XCTAssertTrue(Page.due.isOpen(to: looks))
+        _ = try await viewer.deadlines()
+        _ = try await viewer.sidebar()
+        _ = try await viewer.nasPhotos()
+        _ = try await viewer.albums()
+        await refused("drive health") { _ = try await viewer.drives() }
+        await refused("the bit-rot check") { _ = try await viewer.integrity() }
+        await refused("Tasks") { _ = try await viewer.tasks() }
+        await refused("Activity") { _ = try await viewer.activity() }
+        await viewer.logout()
     }
 }

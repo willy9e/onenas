@@ -84,4 +84,254 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(due[0].id)
         XCTAssertEqual(due[0].daysLeft, 18)
     }
+
+    /// The numbers are what the web app's own tameAccent (app/web/src/appearance.ts) gives, run as it is.
+    @MainActor
+    func testAccentsAreTamedAsTheWebAppTamesThem() {
+        let web: [(UInt32, light: UInt32, dark: UInt32)] = [
+            (0x4f5bd5, 0x4f5ca7, 0xa2b2fd), (0x3f7d6b, 0x32705f, 0x88c7b3), (0x2f7fa8, 0x146b93, 0x74c2ee),
+            (0x8a5a9e, 0x7c4d90, 0xd4a1ea), (0xb86a4b, 0x964b2d, 0xf3a07f), (0xb23a6b, 0x984262, 0xf696b6),
+            (0x8a6a1f, 0x7d5e0c, 0xd5b26b), (0x5e81ac, 0x43658f, 0x95bbe8), (0x3a3a40, 0x626269, 0xb6b6be),
+            // the loudest picks, and ones with no hue at all
+            (0xff0000, 0x9c4439, 0xfb998a), (0x00ff00, 0x347430, 0x89cb83), (0x0000ff, 0x3f60a7, 0x94b7fd),
+            (0xffff00, 0x686803, 0xbcbe5e), (0xffffff, 0x636363, 0xb7b7b7), (0x000000, 0x636363, 0xb7b7b7),
+        ]
+        for (pick, light, dark) in web {
+            XCTAssertEqual(Theme.tame(pick, dark: false), light, "\(Theme.hex(pick)) in light")
+            XCTAssertEqual(Theme.tame(pick, dark: true), dark, "\(Theme.hex(pick)) in dark")
+        }
+        XCTAssertEqual(Theme.accents.map(\.hex), web.prefix(9).map(\.0), "the web app's presets, in its order")
+        XCTAssertEqual(Theme.mix(0xffffff, into: 0x000000, share: 0.5), 0x808080)
+        XCTAssertEqual(Theme.mix(0xa2b2fd, into: 0x161619, share: 0), 0x161619)
+        XCTAssertEqual(Theme.hex(0x0d0d0f), "#0D0D0F")
+    }
+
+    @MainActor
+    func testTheLookIsKeptAndStartsDark() {
+        let name = "look-test-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        let fresh = Theme(defaults: store)
+        XCTAssertEqual(fresh.mode, .dark)
+        XCTAssertEqual(fresh.pick, 0x4f5bd5)
+        XCTAssertTrue(fresh.isPreset)
+        fresh.mode = .system
+        fresh.pick = 0x123456
+        let again = Theme(defaults: store)
+        XCTAssertEqual(again.mode, .system)
+        XCTAssertEqual(again.pick, 0x123456)
+        XCTAssertFalse(again.isPreset)
+        XCTAssertNil(again.mode.scheme)
+    }
+
+    @MainActor
+    func testHomeAndTabsAreKeptAsArranged() {
+        let name = "prefs-test-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        let fresh = Prefs(defaults: store)
+        XCTAssertEqual(fresh.tabs, [.files, .photos, .library])
+        XCTAssertEqual(fresh.cards, HomeCard.allCases)
+        XCTAssertEqual(fresh.shown, HomeCard.allCases)
+        XCTAssertEqual(fresh.recent, 12)
+        XCTAssertEqual(fresh.opensOn, "home")
+        XCTAssertFalse(fresh.grid)
+        XCTAssertTrue(fresh.tabsAreFull)
+        XCTAssertEqual(fresh.shortcuts, [.music, .review, .due, .albums, .offline])
+
+        // A fourth tab doesn't fit; one has to go first
+        fresh.setTab(.music, true)
+        XCTAssertEqual(fresh.tabs, [.files, .photos, .library])
+        fresh.setTab(.photos, false)
+        fresh.setTab(.music, true)
+        XCTAssertEqual(fresh.tabs, [.files, .library, .music])
+        fresh.setTab(.settings, true)                // not a section: never a tab
+        XCTAssertEqual(fresh.tabs, [.files, .library, .music])
+
+        fresh.start = "photos"                       // a tab that's gone: back to Home
+        XCTAssertEqual(fresh.opensOn, "home")
+        fresh.start = "music"
+        XCTAssertEqual(fresh.opensOn, "music")
+
+        fresh.cards = [.storage, .review, .due, .going, .photos, .shortcuts, .recent]
+        fresh.hidden = [.photos]
+        fresh.greeting = false
+        fresh.recent = 6
+        fresh.grid = true
+        fresh.compact = true
+        // Under the web app's names, holding what the web app would hold
+        XCTAssertEqual(store.string(forKey: "browse.layout"), "grid")
+        XCTAssertEqual(store.string(forKey: "ui.density"), "compact")
+        XCTAssertEqual(store.stringArray(forKey: "home.hidden"), ["photos"])
+        let again = Prefs(defaults: store)
+        XCTAssertTrue(again.compact)
+        XCTAssertEqual(again.tabs, [.files, .library, .music])
+        XCTAssertEqual(again.cards.first, .storage)
+        XCTAssertEqual(again.shown, [.storage, .review, .due, .going, .shortcuts, .recent])
+        XCTAssertFalse(again.greeting)
+        XCTAssertEqual(again.recent, 6)
+        XCTAssertTrue(again.grid)
+        XCTAssertEqual(again.opensOn, "music")
+
+        // What an older version saved: unknown names drop out, cards it didn't have join in, repeats go
+        store.set(["recent", "nope", "review", "review"], forKey: "home.cards")
+        store.set(["files", "files", "trash", "nope", "photos", "library", "music"], forKey: "phone.tabs")
+        store.set(99, forKey: "home.recent")
+        let old = Prefs(defaults: store)
+        XCTAssertEqual(Set(old.cards), Set(HomeCard.allCases))
+        XCTAssertEqual(old.cards.count, HomeCard.allCases.count)
+        XCTAssertLessThan(old.cards.firstIndex(of: .recent)!, old.cards.firstIndex(of: .review)!)
+        XCTAssertEqual(old.tabs, [.files, .photos, .library])
+        XCTAssertEqual(old.recent, 30)
+
+        old.reset()
+        XCTAssertEqual(old.cards, HomeCard.allCases)
+        XCTAssertEqual(old.recent, 12)
+        XCTAssertFalse(old.grid)
+        XCTAssertFalse(old.compact)
+    }
+
+    /// The web app's menu, by role (app/web/src/router.ts, ROLE_NAV).
+    func testEachAccountGetsThePagesTheWebAppGivesIt() {
+        let owner = Me(name: "Sam", role: "owner", owner: true, home: nil, folders: [])
+        let editor = Me(name: "Ana", role: "editor", owner: false, home: "Users/Ana", folders: [])
+        let viewer = Me(name: "Kit", role: "viewer", owner: false, home: "Users/Kit", folders: nil)
+        let limited = Me(name: "Guest", role: "editor", owner: false, home: nil, folders: ["Photos/Trips"])
+        func pages(_ me: Me?) -> Set<Page> { Set(Page.allCases.filter { $0.isOpen(to: me) }) }
+
+        XCTAssertEqual(pages(nil), Set(Page.allCases))              // before the NAS has said who this is
+        XCTAssertEqual(pages(owner), Set(Page.allCases))
+        XCTAssertEqual(pages(editor), [.files, .photos, .library, .music, .review, .due, .albums, .offline, .trash, .settings])
+        XCTAssertEqual(pages(viewer), [.files, .photos, .library, .music, .due, .albums, .offline, .settings])
+        XCTAssertEqual(pages(limited), [.files, .library, .albums, .offline, .settings])   // an editor, but kept to a folder
+
+        XCTAssertTrue(limited.isLimited)
+        XCTAssertFalse(limited.canEdit)
+        XCTAssertTrue(editor.canEdit)
+        XCTAssertFalse(viewer.canEdit)
+        XCTAssertFalse(owner.isLimited)
+        XCTAssertTrue(owner.canEdit)
+    }
+
+    @MainActor
+    func testStatusSaysWhatTheWebAppSays() throws {
+        XCTAssertEqual(StatusView.health("ok").words, "Healthy")
+        XCTAssertNil(StatusView.health("ok").tone)
+        XCTAssertEqual(StatusView.health("warn").words, "Needs attention")
+        XCTAssertEqual(StatusView.health("warn").tone, .soon)
+        XCTAssertEqual(StatusView.health("fail").words, "Failing")
+        XCTAssertEqual(StatusView.health("fail").tone, .over)
+        XCTAssertEqual(StatusView.health("unknown").words, "No health data")
+
+        let check = try OneNASClient.decoder.decode(Integrity.self, from: Data(#"""
+            {"on": true, "days": 30, "files": 300, "checked": 204, "due": 96, "last": "2026-12-23T03:10:00+00:00", "resolved": 2,
+             "issues": [{"id": 7, "item_id": 41, "path": "Documents/Taxes/2024.pdf", "size": 48211, "found_at": "2026-12-20T04:00:00+00:00", "has_good_copy": true},
+                        {"id": 8, "item_id": null, "path": "Photos/a.jpg", "size": null, "found_at": "2026-12-21T04:00:00+00:00", "has_good_copy": false}]}
+            """#.utf8))
+        XCTAssertEqual(check.issues.map(\.id), [7, 8])
+        XCTAssertEqual(check.issues[0].itemId, 41)
+        XCTAssertTrue(check.issues[0].hasGoodCopy)
+        XCTAssertNotNil(check.issues[0].foundAt)
+        XCTAssertNil(check.issues[1].size)
+        XCTAssertEqual(StatusView.reRead(check), "204 of 300 files (68%) re-read and matched in the last 30 days.")
+        let none = Integrity(on: true, days: 30, files: 0, checked: 0, last: nil, issues: [])
+        XCTAssertEqual(StatusView.reRead(none), "0 of 0 files (100%) re-read and matched in the last 30 days.")
+
+        XCTAssertEqual(DueChip.tone(daysLeft: -1), .over)
+        XCTAssertEqual(DueChip.tone(daysLeft: 0), .soon)
+        XCTAssertEqual(DueChip.tone(daysLeft: 30), .soon)
+        XCTAssertEqual(DueChip.tone(daysLeft: 31), .quiet)
+    }
+
+    /// app/web/src/dom.ts, fmtBytes: the same file has to read the same size in both.
+    func testSizesReadAsTheWebAppWritesThem() {
+        XCTAssertNil(Words.size(nil))
+        XCTAssertEqual(Words.size(0), "0 B")
+        XCTAssertEqual(Words.size(119), "119 B")
+        XCTAssertEqual(Words.size(1023), "1023 B")
+        XCTAssertEqual(Words.size(1024), "1.0 KB")
+        XCTAssertEqual(Words.size(1536), "1.5 KB")
+        XCTAssertEqual(Words.size(68_366_336), "65.2 MB")
+        XCTAssertEqual(Words.size(8_000_000_000_000), "7.3 TB")
+        XCTAssertEqual(Words.size(16_000_000_000_000_000), "14551.9 TB")      // nothing above TB, as on the web
+        XCTAssertEqual(Words.size(-5), "0 B")
+    }
+
+    /// Home's cards: one column on a phone held upright, two on its side or unfolded, as the web's grid.
+    func testHomeCardsTakeTheColumnsThatFit() {
+        func columns(_ width: CGFloat) -> Int { CardColumns.count(in: width, least: 300, spacing: 14) }
+        XCTAssertEqual(columns(0), 1)
+        XCTAssertEqual(columns(370), 1)         // an iPhone, upright
+        XCTAssertEqual(columns(434), 1)         // a foldable's outer screen
+        XCTAssertEqual(columns(613), 1)
+        XCTAssertEqual(columns(614), 2)
+        XCTAssertEqual(columns(637), 2)         // its inner screen, upright
+        XCTAssertEqual(columns(919), 2)         // and on its side
+        XCTAssertEqual(columns(928), 3)
+    }
+
+    func testAFileWithNoPictureWearsItsEnding() {
+        func item(_ ext: String?, _ kind: String?) -> Item { Item(id: 1, path: "a", name: "a", ext: ext, kind: kind) }
+        XCTAssertEqual(ItemThumb.badge(for: item(".pdf", "pdf")), "PDF")
+        XCTAssertEqual(ItemThumb.badge(for: item(".Numbers", "spreadsheet")), "NUMBE")
+        XCTAssertEqual(ItemThumb.badge(for: item(nil, "archive")), "ARCHI")
+        XCTAssertEqual(ItemThumb.badge(for: item("", nil)), "FILE")
+    }
+
+    func testHomeSaysWhatTheWebAppSays() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func at(_ hour: Int) -> Date { calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: hour, minute: 30))! }
+        XCTAssertEqual(HomeView.greeting(at: at(2), calendar: calendar), "Good evening")      // the small hours
+        XCTAssertEqual(HomeView.greeting(at: at(5), calendar: calendar), "Good morning")
+        XCTAssertEqual(HomeView.greeting(at: at(11), calendar: calendar), "Good morning")
+        XCTAssertEqual(HomeView.greeting(at: at(12), calendar: calendar), "Good afternoon")
+        XCTAssertEqual(HomeView.greeting(at: at(17), calendar: calendar), "Good afternoon")
+        XCTAssertEqual(HomeView.greeting(at: at(18), calendar: calendar), "Good evening")
+
+        XCTAssertEqual(HomeView.sure(SuggestionGroup(key: "Bills", n: 12, avgConf: 0.856, examples: [])), "12 · 86% sure")
+        XCTAssertEqual(HomeView.sure(SuggestionGroup(key: "", n: 3, avgConf: nil, examples: [])), "3")
+    }
+
+    @MainActor
+    func testDatesComingUp() throws {
+        let day = Date(timeIntervalSince1970: 1_798_000_000)
+        XCTAssertEqual(DueChip.words(expires: day, daysLeft: 0), "due today")
+        XCTAssertEqual(DueChip.words(expires: day, daysLeft: 4), "due in 4d")
+        XCTAssertEqual(DueChip.words(expires: day, daysLeft: 60), "due in 60d")
+        XCTAssertTrue(DueChip.words(expires: day, daysLeft: 61).hasPrefix("ends "))
+        XCTAssertTrue(DueChip.words(expires: day, daysLeft: -1).hasPrefix("ended "))
+
+        XCTAssertEqual(DueView.Stretch.of(daysLeft: -1), .over)
+        XCTAssertEqual(DueView.Stretch.of(daysLeft: 0), .month)
+        XCTAssertEqual(DueView.Stretch.of(daysLeft: 30), .month)
+        XCTAssertEqual(DueView.Stretch.of(daysLeft: 31), .quarter)
+        XCTAssertEqual(DueView.Stretch.of(daysLeft: 90), .quarter)
+        XCTAssertEqual(DueView.Stretch.of(daysLeft: 91), .later)
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 21, minute: 40))!
+        let soon = calendar.date(from: DateComponents(year: 2026, month: 12, day: 27))!
+        XCTAssertEqual(Words.daysUntil(soon, from: now, calendar: calendar), 4)
+        XCTAssertEqual(Words.daysUntil(now, from: now, calendar: calendar), 0)
+        XCTAssertEqual(Words.daysUntil(calendar.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 23))!, from: now, calendar: calendar), -1)
+
+        // What the NAS sends for its bottom card and for Review's groups
+        let side = try OneNASClient.decoder.decode(Sidebar.self, from: Data(#"""
+            {"ai_ok": true, "version": "0.23.4", "disk": {"used": 5, "total": 10},
+             "backup": {"state": "ok", "label": "Backed up", "day": "2026-12-22", "time": "03:10", "verified": {"ok": false, "at": null}}}
+            """#.utf8))
+        XCTAssertFalse(side.backup.isBad)
+        XCTAssertEqual(side.backup.verified, BackupCheck(ok: false, at: nil))
+        let off = try OneNASClient.decoder.decode(SidebarBackup.self, from: Data(#"{"state": "off", "label": "Not backed up"}"#.utf8))
+        XCTAssertTrue(off.isBad)
+        XCTAssertNil(off.verified)
+        let groups = try OneNASClient.decoder.decode(SuggestionGroups.self, from: Data(#"""
+            {"total": 4, "groups": [{"key": "Documents/Health", "n": 3, "avg_conf": 0.93, "examples": ["a.pdf"]}, {"key": "", "n": 1, "avg_conf": 0.5, "examples": []}]}
+            """#.utf8))
+        XCTAssertEqual(groups.groups.first?.avgConf, 0.93)
+        XCTAssertEqual(FolderTile.icon(for: "Movies"), "film.fill")
+        XCTAssertEqual(FolderTile.icon(for: "Something else"), "folder.fill")
+    }
 }

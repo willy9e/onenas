@@ -27,7 +27,7 @@ struct ItemView: View {
     private var it: Item { full ?? item }
 
     var body: some View {
-        List {
+        CardList {
             Section {
                 VStack(spacing: 12) {
                     RemoteImage(url: bigThumb, fill: false, oneAtATime: Kind.isDrawn(it.kind)) {
@@ -134,18 +134,23 @@ struct ItemView: View {
             do {
                 Menu("Actions", systemImage: "ellipsis.circle") {
                     Button("Share or save a copy", systemImage: "square.and.arrow.up") { Task { await share() } }
-                    Button("Share a link (a week)", systemImage: "link") {
-                        Task {
-                            problem = await session.attempt { c in
-                                if let made = try await c.share(item: it.id, days: 7).url, let url = URL(string: made) { sharing = Shared(url: url) }
+                    // Sharing a link and changing the file are for the owner and editors, as on the web
+                    if session.canEdit {
+                        Button("Share a link (a week)", systemImage: "link") {
+                            Task {
+                                problem = await session.attempt { c in
+                                    if let made = try await c.share(item: it.id, days: 7).url, let url = URL(string: made) { sharing = Shared(url: url) }
+                                }
                             }
                         }
+                        Button("Edit details", systemImage: "square.and.pencil") { editing = true }
+                        Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
+                        Button("Move", systemImage: "folder") { moving = true }
                     }
-                    Button("Edit details", systemImage: "square.and.pencil") { editing = true }
-                    Button("Rename", systemImage: "pencil") { newName = it.name; renaming = true }
-                    Button("Move", systemImage: "folder") { moving = true }
                     Button("Add to album", systemImage: "rectangle.stack.badge.plus") { choosingAlbum = true }
-                    Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true }
+                    if session.canEdit {
+                        Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = true }
+                    }
                 }
             }
         }
@@ -283,7 +288,7 @@ struct AlbumChooser: View {
     var body: some View {
         NavigationStack {
             LoadedView(state: albums, retry: load) { albums in
-                List {
+                CardList {
                     Section {
                         ForEach(albums.filter { !$0.smart }) { album in
                             Button(album.name) { add { try await $0.addToAlbum(album.id, items: [item]) } }

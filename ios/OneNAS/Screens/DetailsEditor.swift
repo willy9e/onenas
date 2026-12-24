@@ -21,7 +21,7 @@ struct DetailsEditor: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            CardForm {
                 Section("Title") {
                     TextField(item.name, text: $title)
                 }

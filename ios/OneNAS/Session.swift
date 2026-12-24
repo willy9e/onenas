@@ -27,6 +27,10 @@ final class Session {
     static let tokenKey = "session"
     static let idsKey = "nasIDs"
 
+    /// Whether this account may add, rename, move and trash, as the web app's canManage: the owner and
+    /// editors who aren't kept to a folder. Until the NAS has said who this is, assume so.
+    var canEdit: Bool { config?.me.canEdit ?? true }
+
     var address: String { client?.base.absoluteString ?? defaults.string(forKey: Self.addressKey) ?? "" }
     var host: String { client?.base.host ?? "" }
     /// The address as a person types it: no "http://" in front.
@@ -142,6 +146,13 @@ final class Session {
         auth = state
         notice = nil
         phase = .signIn
+    }
+
+    /// What the NAS wants at its door, asked afresh each time the sign-in screen shows: an account
+    /// added since the app last asked means there's a name to type as well.
+    func refreshAuth() async {
+        guard let c = client, let state = try? await Self.within(8, { try await c.authState() }), client === c else { return }
+        auth = state
     }
 
     func signIn(password: String, name: String?, code: String?) async throws {

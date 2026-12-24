@@ -15,7 +15,7 @@ struct SearchView: View {
         Group {
             if let query {
                 LoadedView(state: results, retry: { await run(query) }) { found in
-                    List {
+                    CardList {
                         if !kinds.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack {
@@ -30,8 +30,8 @@ struct SearchView: View {
                                             Text("\(Kind.name(row.v)) \(row.n.formatted())")
                                                 .font(.subheadline)
                                                 .padding(.horizontal, 12).padding(.vertical, 6)
-                                                .background(on ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
-                                                .foregroundStyle(on ? Color.white : Color.primary)
+                                                .background(on ? Theme.shared.accent : Theme.field, in: Capsule())
+                                                .foregroundStyle(on ? Theme.shared.accentInk : Theme.ink)
                                         }
                                         .buttonStyle(.plain)
                                         .accessibilityAddTraits(on ? .isSelected : [])
@@ -65,7 +65,7 @@ struct SearchView: View {
                     }
                 }
             } else if let offered, !text.isEmpty {
-                List {
+                CardList {
                     if !offered.files.isEmpty {
                         Section("Files") {
                             ForEach(offered.files) { item in

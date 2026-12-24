@@ -10,7 +10,7 @@ struct ConnectView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            CardForm {
                 Section {
                     TextField("192.168.1.10:8484", text: $address)
                         .keyboardType(.URL)

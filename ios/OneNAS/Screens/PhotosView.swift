@@ -253,7 +253,7 @@ struct PhotoViewer: View {
         .onAppear { if at == nil { at = start } }
         .sheet(isPresented: $details) {
             NavigationStack {
-                List {
+                CardList {
                     if let shot {
                         if !shot.name.isEmpty { LabeledContent("Name", value: shot.name) }
                         if let d = shot.taken { LabeledContent("Taken", value: d.formatted(date: .long, time: .shortened)) }

@@ -73,7 +73,7 @@ BUILD = {
     "OneNAS": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon", "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "GENERATE_INFOPLIST_FILE": "YES", "INFOPLIST_FILE": '"Config/OneNAS-Info.plist"', "CODE_SIGN_ENTITLEMENTS": '"Config/OneNAS.entitlements"',
-        "INFOPLIST_KEY_CFBundleDisplayName": "OneNAS", "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",
+        "INFOPLIST_KEY_CFBundleDisplayName": "OneNAS",       # the launch screen is in the Info.plist: it has a color
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
         "INFOPLIST_KEY_UISupportedInterfaceOrientations": '"UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"',
         "INFOPLIST_KEY_LSApplicationCategoryType": '"public.app-category.productivity"',

@@ -10,7 +10,7 @@ struct PhotoAlbumsView: View {
 
     var body: some View {
         LoadedView(state: albums, retry: load) { albums in
-            List {
+            CardList {
                 if albums.isEmpty {
                     ContentUnavailableView("No albums yet", systemImage: "rectangle.stack",
                                            description: Text("Make one here, then add files to it from a file's page."))

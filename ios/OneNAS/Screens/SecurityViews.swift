@@ -25,7 +25,7 @@ struct SecurityView: View {
 
     var body: some View {
         LoadedView(state: security, retry: load) { s in
-            List {
+            CardList {
                 Section {
                     LabeledContent("Two-step sign-in", value: s.twofa ? "On" : "Off")
                     if s.twofa {
@@ -143,7 +143,7 @@ struct TwoStepSetupView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            CardForm {
                 Section {
                     if let url = URL(string: setup.uri) {
                         Button("Add to an authenticator app on this iPhone") { openURL(url) }
@@ -192,7 +192,7 @@ struct RecoveryCodesView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            CardList {
                 Section {
                     ForEach(codes, id: \.self) { Text($0).font(.body.monospaced()).textSelection(.enabled) }
                 } footer: {
@@ -219,7 +219,7 @@ struct AccountsView: View {
 
     var body: some View {
         LoadedView(state: accounts, retry: load) { list in
-            List {
+            CardList {
                 if list.isEmpty {
                     ContentUnavailableView("Only you", systemImage: "person", description: Text("Add an account for someone else, with the folders they may see."))
                 }
@@ -278,7 +278,7 @@ struct AccountEditor: View {
     @State private var working = false
 
     var body: some View {
-        Form {
+        CardForm {
             Section("Name") {
                 TextField("Name", text: $name).textInputAutocapitalization(.words).autocorrectionDisabled()
             }
@@ -356,7 +356,7 @@ struct LinksView: View {
 
     var body: some View {
         LoadedView(state: links, retry: load) { shares, uploads in
-            List {
+            CardList {
                 Section {
                     if shares.filter(\.live).isEmpty { Text("Nothing is shared.").foregroundStyle(.secondary) }
                     ForEach(shares.filter(\.live)) { link in
@@ -430,7 +430,7 @@ struct AddonsView: View {
 
     var body: some View {
         LoadedView(state: addons, retry: load) { list in
-            List {
+            CardList {
                 if let e = list.error, !e.isEmpty { Section { Text(e).foregroundStyle(.secondary) } }
                 ForEach(list.addons) { addon in
                     Section {

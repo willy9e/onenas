@@ -1,13 +1,41 @@
 import SwiftUI
 
-/// The pages that don't have a tab of their own.
-enum Page: String, Hashable, CaseIterable {
-    case review, library, albums, offline, trash, tasks, status, activity, settings
+/// Every place in the app besides Home and Search. The sections can be tabs (Settings chooses
+/// which); the rest are upkeep, reached from Settings.
+enum Page: String, Hashable, CaseIterable, Identifiable, Sendable {
+    case files, photos, library, music, review, due, albums, offline, trash, tasks, status, activity, settings
+
+    var id: String { rawValue }
+
+    /// What can be a tab, and is a shortcut on Home when it isn't.
+    static let sections: [Page] = [.files, .photos, .library, .music, .review, .due, .albums, .offline]
+    /// Looking after the NAS.
+    static let upkeep: [Page] = [.status, .tasks, .activity, .trash]
+
+    var canBeTab: Bool { Self.sections.contains(self) }
+
+    /// Whether this account gets the page, by the web app's own rule for its menu: an account kept
+    /// to some folders has its files, albums and the library; a viewer everything but Review, Trash
+    /// and the upkeep; the upkeep is the owner's. The NAS refuses the rest whatever the app shows.
+    /// Before the NAS has said who this is, nothing is held back.
+    func isOpen(to me: Me?) -> Bool {
+        guard let me, !me.owner else { return true }
+        switch self {
+        case .files, .library, .albums, .offline, .settings: return true
+        case .photos, .music, .due: return !me.isLimited
+        case .review, .trash: return me.canEdit
+        case .tasks, .status, .activity: return false
+        }
+    }
 
     var title: String {
         switch self {
-        case .review: "Review"
+        case .files: "Files"
+        case .photos: "Photos"
         case .library: "Library"
+        case .music: "Music"
+        case .review: "Review"
+        case .due: "Coming up"
         case .albums: "Albums"
         case .offline: "On this iPhone"
         case .trash: "Trash"
@@ -20,8 +48,12 @@ enum Page: String, Hashable, CaseIterable {
 
     var icon: String {
         switch self {
-        case .review: "tray.full"
+        case .files: "folder"
+        case .photos: "photo.on.rectangle"
         case .library: "books.vertical"
+        case .music: "music.note"
+        case .review: "tray.full"
+        case .due: "calendar"
         case .albums: "rectangle.stack"
         case .offline: "arrow.down.circle"
         case .trash: "trash"
@@ -46,8 +78,12 @@ struct PageView: View {
 
     var body: some View {
         switch page {
-        case .review: ReviewScreen()
+        case .files: BrowseView(path: "")
+        case .photos: PhotosView()
         case .library: LibraryView()
+        case .music: MusicView()
+        case .review: ReviewScreen()
+        case .due: DueView()
         case .albums: PhotoAlbumsView()
         case .trash: TrashView()
         case .tasks: TasksView()
@@ -55,20 +91,6 @@ struct PageView: View {
         case .activity: ActivityView()
         case .offline: OfflineView()
         case .settings: SettingsView()
-        }
-    }
-}
-
-/// The links to those pages, as rows for Home.
-struct PageLinks: View {
-    var review = 0
-
-    var body: some View {
-        ForEach(Page.allCases, id: \.self) { page in
-            NavigationLink(value: page.route) {
-                Label(page.title, systemImage: page.icon)
-                    .badge(page == .review ? review : page == .offline ? Offline.shared.items.count : 0)
-            }
         }
     }
 }
@@ -97,12 +119,14 @@ struct ActivityView: View {
 
     var body: some View {
         LoadedView(state: activity, retry: load) { a in
-            List(a.rows) { row in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(row.detail)
-                    Text([row.at?.formatted(date: .abbreviated, time: .shortened), row.who?.isEmpty == false ? row.who : nil]
-                        .compactMap { $0 }.joined(separator: " · "))
-                        .font(.footnote).foregroundStyle(.secondary)
+            CardList {
+                ForEach(a.rows) { row in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.detail)
+                        Text([row.at?.formatted(date: .abbreviated, time: .shortened), row.who?.isEmpty == false ? row.who : nil]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
             .refreshable { await load() }

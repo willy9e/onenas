@@ -8,7 +8,7 @@ struct TasksView: View {
 
     var body: some View {
         LoadedView(state: tasks, retry: load) { t in
-            List {
+            CardList {
                 Section {
                     if t.control.paused {
                         Label("Background work is paused", systemImage: "pause.circle").foregroundStyle(.orange)
@@ -73,7 +73,7 @@ private struct TaskLine: View {
                 Text(task.name)
                 Spacer()
                 if task.state != "idle" {
-                    Text(task.state.capitalized).font(.caption).foregroundStyle(task.state == "running" ? Color.accentColor : .orange)
+                    Text(task.state.capitalized).font(.caption).foregroundStyle(task.state == "running" ? Theme.shared.accent : .orange)
                 }
             }
             Text(task.detail.isEmpty ? (task.why.isEmpty ? task.what : task.why) : task.detail)

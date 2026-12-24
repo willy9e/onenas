@@ -23,6 +23,11 @@ struct Me: Codable, Sendable, Equatable {
     var owner: Bool
     var home: String?
     var folders: [String]?
+
+    /// Kept to some folders: the NAS answers such an account only about its files, albums and the library.
+    var isLimited: Bool { !owner && !(folders ?? []).isEmpty }
+    /// May change files: the owner, and an account made an editor that isn't kept to some folders.
+    var canEdit: Bool { owner || (role == "editor" && !isLimited) }
 }
 
 struct ServerConfig: Codable, Sendable {
@@ -177,10 +182,21 @@ struct DiskSpace: Codable, Sendable, Equatable {
 }
 
 struct SidebarBackup: Codable, Sendable, Equatable {
+    /// "ok", "running", "failed" or "off"
     var state: String
     var label: String
     var day: String?
     var time: String?
+    /// The last test restore, once there's been one.
+    var verified: BackupCheck?
+
+    /// Nothing's keeping the NAS's files safe: backups are off, or the last one failed.
+    var isBad: Bool { state == "off" || state == "failed" }
+}
+
+struct BackupCheck: Codable, Sendable, Equatable {
+    var ok: Bool
+    var at: String?
 }
 
 struct Sidebar: Codable, Sendable {
@@ -191,8 +207,11 @@ struct Sidebar: Codable, Sendable {
 }
 
 struct SuggestionGroup: Codable, Sendable, Hashable {
+    /// The folder the files would go to. "" is the top folder.
     var key: String?
     var n: Int
+    /// How sure OneNAS is, from 0 to 1, across the group.
+    var avgConf: Double?
     var examples: [String]
 }
 

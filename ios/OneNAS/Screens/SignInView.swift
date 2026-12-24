@@ -15,7 +15,7 @@ struct SignInView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            CardForm {
                 Section {
                     if session.auth?.accounts == true {
                         TextField("Name (leave empty for the owner)", text: $name)
@@ -90,6 +90,13 @@ struct SignInView: View {
             .navigationTitle("OneNAS")
         }
         .onAppear { focus = session.auth?.accounts == true ? .name : .password }
+        .task {
+            // The app may have last asked before it was signed in, or never: a NAS with several
+            // accounts needs the name field, and it only says so here.
+            let had = session.auth?.accounts == true
+            await session.refreshAuth()
+            if !had, session.auth?.accounts == true, name.isEmpty, password.isEmpty { focus = .name }
+        }
     }
 
     private func go() async {

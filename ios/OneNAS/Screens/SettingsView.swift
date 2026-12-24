@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The app's own settings: the account, photo backup, sending from other apps.
+/// The app's own settings: the account, how the app looks and is laid out, photo backup, sending
+/// from other apps, and the way to the NAS's own settings and upkeep.
 struct SettingsView: View {
     @Environment(Session.self) private var session
     @State private var backup = PhotoBackup.shared
@@ -10,7 +11,8 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var backup = backup
-        Form {
+        @Bindable var prefs = Prefs.shared
+        CardForm {
             Section("Account") {
                 LabeledContent("Signed in as", value: session.config?.me.name ?? "You")
                 Button { readdressing = true } label: {
@@ -26,6 +28,22 @@ struct SettingsView: View {
                 Button("Sign out", role: .destructive) { asking = true }
             }
 
+            Section {
+                NavigationLink { AppearanceView() } label: { Label("Appearance", systemImage: "paintpalette") }
+                    .accessibilityIdentifier("appearance")
+                NavigationLink { HomeCardsView() } label: { Label("Home", systemImage: "house") }
+                    .accessibilityIdentifier("customizeHome")
+                NavigationLink { TabsView() } label: { Label("Tabs", systemImage: "dock.rectangle") }
+                    .accessibilityIdentifier("customizeTabs")
+                Toggle(isOn: $prefs.grid) { Label("Files as a grid", systemImage: "square.grid.2x2") }
+                Toggle(isOn: $prefs.compact) { Label("Compact rows", systemImage: "rectangle.compress.vertical") }
+            } header: {
+                Text("Look and layout")
+            } footer: {
+                Text("Kept on this iPhone. The web app's own look and layout aren't changed.")
+            }
+
+            if session.canEdit {            // backing up adds files, which a look-only account can't
             Section {
                 Toggle("Back up photos", isOn: Binding(get: { backup.isOn }, set: { on in
                     if on {
@@ -59,6 +77,7 @@ struct SettingsView: View {
                 Text("Copies this iPhone's photos to the folder, sorted by year and month. Nothing is removed from the iPhone, and a photo you delete here stays on the NAS."
                      + (session.config?.immich == true ? " If you already back up with the Immich app, you don't need this as well." : ""))
             }
+            }
 
             Section {
                 LabeledContent("Lands in", value: SharedStore().sending?.folder ?? session.config?.inbox ?? "Inbox")
@@ -70,8 +89,13 @@ struct SettingsView: View {
 
             Section {
                 NavigationLink { NASSettingsView() } label: { Label("NAS settings", systemImage: "server.rack") }
+                ForEach(Page.upkeep.filter { $0.isOpen(to: session.config?.me) }) { page in
+                    NavigationLink(value: page.route) { Label(page.title, systemImage: page.icon) }
+                }
+            } header: {
+                Text("Your NAS")
             } footer: {
-                Text("Your password, and for the owner: security, accounts, add-ons and how OneNAS works.")
+                Text("NAS settings holds your password, and for the owner: security, accounts, add-ons and how OneNAS works.")
             }
 
             Section("About") {

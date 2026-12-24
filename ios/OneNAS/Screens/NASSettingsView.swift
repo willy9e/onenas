@@ -168,7 +168,7 @@ struct NASSettingsView: View {
     @Environment(Session.self) private var session
 
     var body: some View {
-        List {
+        CardList {
             Section {
                 NavigationLink { PasswordView() } label: { Label("Password", systemImage: "key") }
                 if owner {
@@ -207,7 +207,7 @@ struct SettingsForm: View {
 
     var body: some View {
         LoadedView(state: loaded, retry: load) { settings in
-            Form {
+            CardForm {
                 if !group.note.isEmpty { Section {} footer: { Text(group.note) } }
                 ForEach(group.fields.filter { shown($0, settings) }) { field in
                     row(field, settings)
@@ -338,7 +338,7 @@ struct PasswordView: View {
     @State private var working = false
 
     var body: some View {
-        Form {
+        CardForm {
             Section {
                 SecureField("Current password", text: $current).textContentType(.password)
             }

@@ -12,6 +12,9 @@ struct BrowseView: View {
     @State private var problem: String?
     @State private var adding: Adding?
     @State private var moving: Naming?
+    @State private var prefs = Prefs.shared
+    @State private var width: CGFloat = 0
+    private let edge: CGFloat = 16
 
     enum Naming: Identifiable {
         case newFolder
@@ -41,58 +44,56 @@ struct BrowseView: View {
 
     var body: some View {
         LoadedView(state: listing, retry: load) { here in
-            List {
-                if here.folders.isEmpty && here.files.isEmpty {
-                    ContentUnavailableView("This folder is empty", systemImage: "folder")
-                        .listRowBackground(Color.clear)
-                }
-                if !here.folders.isEmpty {
-                    Section {
-                        ForEach(here.folders, id: \.name) { folder in
-                            if folder.locked == true {
-                                FolderRow(folder: folder)
-                            } else {
-                                NavigationLink(value: Route.folder(join(folder.name))) { FolderRow(folder: folder) }
-                                    .contextMenu {
-                                        Button("Rename", systemImage: "pencil") { newName = folder.name; naming = .folder(folder.name) }
-                                        if !path.isEmpty { Button("Move", systemImage: "folder") { moving = .folder(folder.name) } }
-                                        Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .folder(folder.name) }
-                                    }
-                            }
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if here.folders.isEmpty && here.files.isEmpty {
+                        ContentUnavailableView("This folder is empty", systemImage: "folder").padding(.top, 80)
                     }
-                }
-                if !here.files.isEmpty {
-                    Section {
-                        ForEach(here.files) { item in
-                            NavigationLink(value: Route.item(item)) { ItemRow(item: item) }
-                                .contextMenu {
-                                    Button("Rename", systemImage: "pencil") { newName = item.name; naming = .file(item) }
-                                    Button("Move", systemImage: "folder") { moving = .file(item) }
-                                    Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .file(item) }
-                                }
-                                .swipeActions {
-                                    Button("Trash", systemImage: "trash", role: .destructive) { trashing = .file(item) }
-                                }
+                    if !here.folders.isEmpty { folders(here.folders) }
+                    if !here.files.isEmpty {
+                        if !here.folders.isEmpty {
+                            Text(here.files.count == 1 ? "1 file" : "\(here.files.count.formatted()) files")
+                                .font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 4).padding(.top, 6)
+                                .accessibilityAddTraits(.isHeader)
                         }
-                    } footer: {
+                        if prefs.grid { grid(here.files) } else { rows(here.files) }
                         if here.files.count >= 3000 {
                             Text("Showing the first 3,000 files. Search to find the rest.")
+                                .font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                         }
                     }
                 }
+                .padding(.horizontal, edge)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 1180)
+                .frame(maxWidth: .infinity)
             }
             .refreshable { await load() }
         }
-        .navigationTitle(path.isEmpty ? "Browse" : String(path.split(separator: "/").last ?? ""))
+        .background(Theme.bg.ignoresSafeArea())
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .navigationTitle(path.isEmpty ? "Files" : String(path.split(separator: "/").last ?? ""))
         .navigationBarTitleDisplayMode(path.isEmpty ? .large : .inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if !path.isEmpty {       // OneNAS's top folders are its own: things are added inside them
+            if !path.isEmpty, session.canEdit {       // OneNAS's top folders are its own: things are added inside them
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
                         AddMenu(adding: $adding)
                         Divider()
                         Button("New folder", systemImage: "folder.badge.plus") { newName = ""; naming = .newFolder }
+                    } label: {
+                        Label("Add", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("addHere")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Show as", selection: $prefs.grid) {
+                        Label("List", systemImage: "list.bullet").tag(false)
+                        Label("Grid", systemImage: "square.grid.2x2").tag(true)
                     }
                     Picker("Sort by", selection: $sort) {
                         Text("Name").tag(BrowseSort.name)
@@ -101,8 +102,9 @@ struct BrowseView: View {
                         Text("Largest first").tag(BrowseSort.largest)
                     }
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    Label("View", systemImage: "ellipsis.circle")
                 }
+                .accessibilityIdentifier("viewOptions")
             }
         }
         .modifier(Dialogs(naming: $naming, newName: $newName, trashing: $trashing, problem: $problem, rename: rename, trash: trash))
@@ -129,6 +131,73 @@ struct BrowseView: View {
                 try? await Task.sleep(for: .seconds(2))
                 if Task.isCancelled { return }
                 await load()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- folders, then files
+
+    /// Folders as tiles, as the web app shows them: two across on an iPhone, more with more room.
+    /// Each row's tiles are as tall as its tallest, so a long name doesn't leave the row ragged.
+    private func folders(_ all: [BrowseFolder]) -> some View {
+        let per = max(2, Int((max(width, 320) - edge * 2 + 10) / (158 + 10)))
+        let rows = stride(from: 0, to: all.count, by: per).map { Array(all[$0..<min($0 + per, all.count)]) }
+        return LazyVStack(spacing: 10) {
+            ForEach(rows.indices, id: \.self) { row in
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(rows[row], id: \.name) { folder in
+                        if folder.locked == true {
+                            FolderTile(folder: folder, top: path.isEmpty)
+                        } else {
+                            NavigationLink(value: Route.folder(join(folder.name))) { FolderTile(folder: folder, top: path.isEmpty) }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    if session.canEdit {
+                                        Button("Rename", systemImage: "pencil") { newName = folder.name; naming = .folder(folder.name) }
+                                        if !path.isEmpty { Button("Move", systemImage: "folder") { moving = .folder(folder.name) } }
+                                        Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .folder(folder.name) }
+                                    }
+                                }
+                        }
+                    }
+                    ForEach(0..<(per - rows[row].count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity).frame(height: 1) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fileMenu(_ item: Item) -> some View {
+        if session.canEdit {
+            Button("Rename", systemImage: "pencil") { newName = item.name; naming = .file(item) }
+            Button("Move", systemImage: "folder") { moving = .file(item) }
+            Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = .file(item) }
+        }
+    }
+
+    private func rows(_ files: [Item]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return LazyVStack(spacing: 0) {
+            ForEach(files) { item in
+                NavigationLink(value: Route.item(item)) {
+                    ItemRow(item: item, chips: true).cardRow(chevron: true, tight: prefs.compact)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { fileMenu(item) }
+                if item.id != files.last?.id { CardDivider(inset: prefs.compact ? 64 : 74) }
+            }
+        }
+        .background(Theme.card, in: shape)
+        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+    }
+
+    private func grid(_ files: [Item]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: prefs.compact ? 84 : 104), spacing: 10, alignment: .top)], spacing: 14) {
+            ForEach(files) { item in
+                NavigationLink(value: Route.item(item)) { ItemTile(item: item) }
+                    .buttonStyle(.plain)
+                    .contextMenu { fileMenu(item) }
             }
         }
     }
@@ -199,26 +268,56 @@ private struct Dialogs: ViewModifier {
     }
 }
 
-struct FolderRow: View {
+/// A folder, as a tile: its icon, its name, and how much is in it.
+struct FolderTile: View {
     var folder: BrowseFolder
+    /// One of the NAS's own top folders: the well-known ones get an icon of their own.
+    var top = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: folder.locked == true ? "lock.fill" : "folder.fill")
-                .font(.title2)
-                .foregroundStyle(folder.locked == true ? Color.secondary : Color.accentColor)
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
+        let locked = folder.locked == true
+        HStack(spacing: 10) {
+            IconTile(icon: locked ? "lock.fill" : top ? Self.icon(for: folder.name) : "folder.fill", size: 36, color: locked ? Theme.muted : nil)
             VStack(alignment: .leading, spacing: 2) {
-                Text(folder.name).lineLimit(2)
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                Text(folder.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
+                Text(detail).font(.caption).foregroundStyle(Theme.muted).lineLimit(locked ? 3 : 1).minimumScaleFactor(0.85)
             }
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 60, maxHeight: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.line.opacity(0.7)))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(folder.name), \(locked ? "locked folder" : "folder"), \(detail)")
     }
 
     private var detail: String {
         if folder.locked == true { return "Locked. Unlock it in OneNAS in a browser." }
         if folder.files == 0 { return "Empty" }
         return [folder.files == 1 ? "1 file" : "\(folder.files.formatted()) files", Words.size(folder.bytes)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// An icon for the folders most NAS's have at the top. Any other is a folder.
+    static func icon(for name: String) -> String {
+        switch name.lowercased() {
+        case "inbox": "tray.and.arrow.down.fill"
+        case "scans": "doc.viewfinder.fill"
+        case "documents", "docs", "paperwork": "doc.text.fill"
+        case "bills", "receipts", "invoices", "finance", "finances", "taxes": "creditcard.fill"
+        case "photos", "pictures", "images": "photo.fill.on.rectangle.fill"
+        case "movies", "films", "videos": "film.fill"
+        case "shows", "tv", "tv shows", "series": "tv.fill"
+        case "music": "music.note"
+        case "books", "ebooks": "book.fill"
+        case "audiobooks": "headphones"
+        case "recipes": "fork.knife"
+        case "users", "people", "family", "home": "person.2.fill"
+        case "backups", "backup": "externaldrive.fill"
+        case "downloads": "arrow.down.circle.fill"
+        default: "folder.fill"
+        }
     }
 }
