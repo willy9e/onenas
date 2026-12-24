@@ -90,6 +90,7 @@ def connections_loop():
             worked += tasks.run_rested("photo_text", photo_text.next_batch, conn)
             worked += min(1, tasks.run_rested("similar", similar.compute_batch, conn))
             worked += min(1, tasks.run_rested("small", lambda: sum(n or 0 for n in addons.call_all("worker", conn))))
+            worked += min(1, tasks.run_for("small", photo_tags.papers, conn, seconds=5))
             if _scanned.is_set():
                 # Files with nothing in them for the AI get the rules here, not between the AI's batches
                 # (reading.process_plain): those are minutes apart, and stop while its computer sleeps.

@@ -5,6 +5,17 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Faster
+- **The AI looks only at pictures that could be papers.** Outside your photo folders every photo was sent to
+  it as a possible scan, two questions each. With Photo search on, OneNAS already knows a beach from a
+  receipt: clear snapshots are finished at once. When unsure, the AI still looks, and it always does
+  when you ask for one file to be read (the eye, in its preview).
+- **The AI doesn't read your folder list again for every file.** The list now comes first in what it's
+  asked, so it goes on from the last file. With 300 folders, reading a question took a quarter of the time.
+- **The AI on this NAS finds out how many processor threads suit it.** On chips with a few fast cores and
+  many small ones it used only the fast ones. Once, for a few minutes, it's timed with more, and keeps them
+  if that's clearly quicker. Download diagnostics shows what it measured.
+
 ## 0.23.11 - 2026-12-23
 
 ### Fixed

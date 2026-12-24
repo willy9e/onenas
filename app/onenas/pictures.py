@@ -360,7 +360,7 @@ def next_batch(conn, n: int = BATCH) -> int:
     vecs = iter(image_vectors(ims) if ims else [])
     for r, im in got:
         conn.execute("""INSERT INTO image_vectors (item_id, embedding, mtime) VALUES (%s, %s::vector, %s)
-                        ON CONFLICT (item_id) DO UPDATE SET embedding = EXCLUDED.embedding, mtime = EXCLUDED.mtime""",
+                        ON CONFLICT (item_id) DO UPDATE SET embedding = EXCLUDED.embedding, mtime = EXCLUDED.mtime, paper = NULL""",
                      (r["id"], str(next(vecs)) if im is not None else None, r["mtime"]))
     return len(rows)
 

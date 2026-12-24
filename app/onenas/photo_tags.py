@@ -59,3 +59,44 @@ def next_batch(conn, n: int = 200) -> int:
             conn.execute("UPDATE items SET tags = %s WHERE id = %s", (list(dict.fromkeys([*(r["tags"] or []), *t]))[:12], r["id"]))
         conn.execute("UPDATE image_vectors SET tagged = true WHERE item_id = %s", (r["id"],))
     return len(rows)
+
+
+# ---------------------------------------------------------------- a paper, or a snapshot?
+# The AI's eyes are for scans and photos of papers. A folder of ordinary photos that isn't one of your photo
+# folders was looked at too, twice a picture, a minute each on a NAS. The numbers photo search already has
+# for a picture say which it is.
+PAPERS = ("a photo of a receipt", "a photo of a printed document", "a scanned document", "a page of text", "a photo of a handwritten note", "a filled-in form",
+          "a photo of an invoice", "a photo of an ID card", "a photo of a business card", "a photo of a whiteboard with writing", "a screenshot of a phone or computer",
+          "a photo of a sign with text", "a photo of a book", "a certificate", "a label with small print", "a picture of a map")
+NOT_THINGS = ("receipt", "document", "screenshot", "sign", "book", "map")
+# What the tags' list has no word for: most family photos are simply of someone, somewhere
+SCENES = ("a photo of a person", "a photo of a person smiling", "a selfie", "a photo of two people", "a photo of a child", "a photo of a family", "a photo of a room",
+          "a photo taken outdoors", "a photo of nature", "a photo of the sky", "a photo taken at night", "a photo of an object")
+CLEAR = 0.02             # it's only called a snapshot when something else fits better by this much; when unsure, the AI looks
+
+
+@lru_cache(1)
+def _papers():
+    import numpy as np
+    return (np.array([pictures.text_vector(p) for p in PAPERS]),
+            np.array([pictures.text_vector(p) for p in [*(p for t, p in THINGS.items() if t not in NOT_THINGS), *SCENES]]))
+
+
+def is_paper(vec) -> bool:
+    import numpy as np
+    papers_, things = _papers()
+    v = np.asarray(vec, dtype=np.float32)
+    return float((things @ v).max()) < float((papers_ @ v).max()) + CLEAR
+
+
+def papers(conn, n: int = 200) -> int:
+    """Mark the pictures that wait for the AI (one marked a snapshot is finished by the rules, and Tesseract
+    still reads any words in it: with enough of them, the AI gets those)."""
+    if not (config.PICTURE_SEARCH and pictures.ready()):
+        return 0
+    rows = conn.execute("""SELECT i.id, v.embedding::text AS e FROM image_vectors v JOIN items i ON i.id = v.item_id
+                           WHERE v.paper IS NULL AND v.embedding IS NOT NULL AND i.kind = 'image'
+                             AND (i.status = 'extracted' OR (i.status = 'done' AND i.read_by = 'rules')) LIMIT %s""", (n,)).fetchall()
+    for r in rows:
+        conn.execute("UPDATE image_vectors SET paper = %s WHERE item_id = %s", (is_paper([float(x) for x in r["e"][1:-1].split(",")]), r["id"]))
+    return len(rows)

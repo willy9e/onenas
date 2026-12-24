@@ -158,6 +158,8 @@ def _needs_vision(item: dict[str, Any]) -> bool:
         return False
     if item.get("vision_requested"):
         return item.get("kind") in ("pdf", "image")
+    if item.get("paper") is False:
+        return False
     return config.VISION_MODE != "off" and item.get("kind") in ("pdf", "image") and len((item.get("text_content") or "").strip()) < 80
 
 
@@ -196,6 +198,8 @@ def process_batch(conn, folders, limit: int = 5) -> int:
     # model's ten seconds each. A backup of a laptop is tens of thousands of those.
     worth, args = _worth()
     n = process_plain(conn, folders)
+    if hasattr(a, "before_reading"):
+        a.before_reading(conn)
     rows = conn.execute(
         f"SELECT {cols} FROM items WHERE (status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}) "
         "ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
@@ -203,7 +207,7 @@ def process_batch(conn, folders, limit: int = 5) -> int:
     return n + _batch(conn, rows, folders, a)
 
 
-COLS = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by"
+COLS = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by, (SELECT v.paper FROM image_vectors v WHERE v.item_id = items.id) AS paper"
 _plain = threading.Lock()
 
 
@@ -227,10 +231,11 @@ NO_AI_KINDS = ("other", "sidecar")
 
 def _worth() -> tuple[str, list[Any]]:
     """SQL for "the AI has something to go on": text to read and a kind it knows, or a scan or picture of
-    a document for its eyes (as _needs_vision). octet_length reads a stored text's size without unpacking it."""
+    a document for its eyes (as _needs_vision): not one that photo search knows is a snapshot (photo_tags.papers). octet_length reads a stored text's size without unpacking it."""
     size = "octet_length(coalesce(text_content, ''))"
     return (f"((kind <> ALL(%s) AND {size} >= 40) OR (ocr_source IS DISTINCT FROM 'vision' AND kind IN ('pdf', 'image') "
-            f"AND lower(coalesce(ext, '')) <> ALL(%s) AND (vision_requested OR (%s AND {size} < 80))))",
+            f"AND lower(coalesce(ext, '')) <> ALL(%s) AND (vision_requested OR (%s AND {size} < 80 "
+            "AND NOT EXISTS (SELECT 1 FROM image_vectors v WHERE v.item_id = items.id AND NOT v.paper)))))",
             [list(NO_AI_KINDS), list(NOT_SCANS), config.VISION_MODE != "off"])
 
 

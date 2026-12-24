@@ -6,6 +6,7 @@ import requests
 from onenas import config, meaning, targets
 from onenas import selfcheck as sc
 
+from . import ollama
 from .models import test_embed
 
 
@@ -33,7 +34,7 @@ def check():
         return sc.fail(f"Ollama answers at {where}, but these models aren't on it: {', '.join(missing)}.", "Download them on the AI page." + (" The one for search isn't needed if you turn on Search by meaning in Settings → Smart features." if config.EMBED_MODEL in missing else ""), "#/ai")
     at = time.time()
     try:
-        r = requests.post(f"{url}/api/generate", json={"model": config.OLLAMA_MODEL, "prompt": "Reply with the word ready.", "stream": False, "options": {"num_predict": 8}}, timeout=240)
+        r = requests.post(f"{url}/api/generate", json={"model": config.OLLAMA_MODEL, "prompt": "Reply with the word ready.", "stream": False, "options": {"num_predict": 8, **ollama._threads()}}, timeout=240)
         r.raise_for_status()
     except requests.Timeout:
         return sc.warn(f"{config.OLLAMA_MODEL} took more than 4 minutes to answer.", "The model may be too big for that computer. Try a smaller one.", "#/ai")

@@ -62,7 +62,7 @@ docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep ollama; doc
 [ -z "$(docker port "$C")" ] || no "it's open to the network"
 echo "== the AI reads it again"
 s=$(date +%s); top=0
-for _ in $(seq 1 200); do
+for _ in $(seq 1 400); do
   m=$(docker stats --no-stream --format '{{.MemUsage}}' "$C"); echo "$m" >> "$T/mem"
   [ "$(read_by)" = ai ] && break; sleep 1
 done
@@ -70,6 +70,20 @@ done
 echo "in $(( $(date +%s) - s )) s; memory: $(sort -u "$T/mem" | tail -3 | tr '\n' ' ')"; free -m | head -2; docker exec "$C" ollama ps
 sql "SELECT doc_type, correspondent, amount, doc_date, expires, summary FROM items WHERE name = 'scan0012.txt'"
 [ "$(sql "SELECT amount, doc_date, expires, embedding IS NOT NULL FROM items WHERE name = 'scan0012.txt'")" = "141.60|2026-03-04|2026-03-27|t" ] || no "it read it wrong"
+t=$(sql "SELECT value FROM state WHERE key = 'ai_threads'"); echo "threads: $t ($(nproc) here)"
+jq -e '.for and (.error | not)' <<<"$t" >/dev/null || no "the AI's threads weren't measured"
+# This machine has too few cores to choose between, so: does Ollama do as it's told? One thread has to be slower
+docker compose exec -T worker python - <<'X' || no "the number of threads makes no difference"
+import sys
+from onenas import addons, config, db
+with db.connect() as c:
+    config.refresh(c); addons.load_installed(c)
+from addon_ai import local
+local._time(None)
+own, one = local._time(None), local._time(1)
+print(f"seconds a file: {own:.0f} left alone, {one:.0f} with one thread")
+sys.exit(0 if one > own * 1.2 else 1)
+X
 A $U/api/ask -d '{"messages": [{"role": "user", "content": "How much was the March power bill?"}]}' | tee "$T/ask" | head -c 600; echo
 grep -q "141.60" "$T/ask" || no "Ask didn't find it"
 A -X POST $U/api/selfcheck/ai | jq -c '{state, said}'
