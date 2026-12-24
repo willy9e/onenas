@@ -208,6 +208,8 @@ struct BrowseResult: Codable, Sendable {
     var path: String
     var folders: [BrowseFolder]
     var files: [Item]
+    /// There's no such folder on the NAS. One from before it said so answers as for an empty folder.
+    var missing: Bool?
 }
 
 struct DiskSpace: Codable, Sendable, Equatable {

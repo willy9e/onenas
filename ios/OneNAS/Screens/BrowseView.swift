@@ -516,10 +516,15 @@ struct BrowseView: View {
         .modifier(StepsBack(away: selecting))
     }
 
-    /// A folder with nothing in it: the web's words, and what can be done about it from here.
-    private var nothing: some View {
-        EmptyNote(icon: "folder", title: "Nothing here yet",
+    /// A folder with nothing in it, or one that's gone: the web's words, and what can be done about it from here.
+    @ViewBuilder private var nothing: some View {
+        if listing.value?.here.missing == true {
+            EmptyNote(icon: "questionmark.folder", title: "This folder isn't on the NAS",
+                      text: "It may have been moved, renamed or deleted.")
+        } else {
+            EmptyNote(icon: "folder", title: "Nothing here yet",
                       text: session.canEdit && !path.isEmpty ? "Tap + to add photos, files or a scan." : "Files show here once OneNAS has indexed them.")
+        }
     }
 
     /// Folders that are shown together. All of them are, unless this account wants the other drives

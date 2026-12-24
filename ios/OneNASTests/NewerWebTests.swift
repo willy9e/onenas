@@ -314,6 +314,16 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(form.state, "", "that's what this app looks up itself")
     }
 
+    // ---------------------------------------------------------------- a folder that's gone
+
+    func testAFolderThatIsNotThereIsNotAnEmptyOne() async throws {
+        let client = nas(["GET /api/browse": said(#"{"path": "Bills/2019", "folders": [], "files": [], "missing": true}"#)])
+        let gone = try await client.browse("Bills/2019")
+        XCTAssertEqual(gone.missing, true)
+        let empty = try await nas(["GET /api/browse": said(#"{"path": "Bills/2019", "folders": [], "files": []}"#)]).browse("Bills/2019")
+        XCTAssertNil(empty.missing, "that's what an older NAS says of both")
+    }
+
     // ---------------------------------------------------------------- the Trash
 
     /// One that can't be put back doesn't stop the others any more: they're counted, and the first say why.
