@@ -24,20 +24,23 @@ LIMIT = 2000
 SHOW = 50
 LEAD = r"^(?:please |can you |could you |ok |okay )*"
 ALL = r"(?:all (?:of )?(?:the |my )?|every |each |my |the )?"
+PUT = r"(?:put(?! together\b)|file) "       # "put together a list of what I paid to Duke" is a question
 PATTERNS = [
     # The first that fits is taken. Categories come before moves: "put the receipts in the category Home"
     # fits a move as well, into a folder called "category Home".
     ("category", re.compile(LEAD + r"(?:set|change|make) (?:the )?category (?:of|for) " + ALL + r"(?P<what>.+?) (?:to|as) (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
-    ("category", re.compile(LEAD + r"(?:put|file) " + ALL + r"(?P<what>.+?) (?:in|under) (?:the )?category (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
-    ("move", re.compile(LEAD + r"(?:move|put|file) " + ALL + r"(?P<what>.+?) (?:in ?to|under|in) (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
+    ("category", re.compile(LEAD + PUT + ALL + r"(?P<what>.+?) (?:in|under) (?:the )?category (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
+    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+?) (?:in ?to|under|in) (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
     ("tag", re.compile(LEAD + r"(?:tag|label|mark) " + ALL + r"(?P<what>.+?) (?:as|with)(?: a tag| the tag)? (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
     # "move all 2024 bills to Taxes". Last, so it only gets what none of the others took, and the
     # folder is what follows the last "to": the files may have one too ("the letters to grandma").
-    ("move", re.compile(LEAD + r"(?:move|put|file) " + ALL + r"(?P<what>.+) to (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
+    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+) to (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
 ]
 STOP = {"all", "the", "my", "of", "from", "files", "file", "documents", "document", "docs", "everything", "anything", "stuff",
-        "things", "and", "for", "that", "are", "is", "in", "on", "with", "any", "every", "each", "ones", "which", "those"}
+        "things", "and", "for", "to", "that", "are", "is", "in", "on", "with", "any", "every", "each", "ones", "which", "those"}
 YEAR = re.compile(r"\b(19[89]\d|20\d\d)\b")
+# "from 2019 to 2021", "2019-2021", "between 2019 and 2021": 2020 is meant too
+SPAN = re.compile(YEAR.pattern + r" ?(?:to|through|until|-|–) ?" + YEAR.pattern + r"|\bbetween " + YEAR.pattern + " and " + YEAR.pattern, re.I)
 
 
 def parse(text: str) -> dict[str, str] | None:
@@ -70,8 +73,11 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> l
     or those in one folder (and below). Those that are as asked already (they have the tag, the
     category, or are in that folder) are left out here, before the limit: counted in, the first
     LIMIT would be found again each time, and "ask again for the rest" would never get past them."""
-    years = [int(y) for y in YEAR.findall(what)]
-    rest = YEAR.sub(" ", what)
+    years = {int(y) for y in YEAR.findall(what)}
+    for m in SPAN.finditer(what):
+        first, last = sorted(int(y) for y in m.groups() if y)
+        years.update(range(first, last))
+    rest = YEAR.sub(" ", SPAN.sub(" ", what))
     rest = re.sub(r"\b(from|by|sent by)\b", " ", rest, flags=re.I)
     words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{2,}", rest) if w.lower() not in STOP]
     if not words and not years:
@@ -88,7 +94,7 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> l
         args += [q, q, "%" + "%".join(words) + "%"]
     if years:
         sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
-        args.append(years)
+        args.append(sorted(years))
     # the same three tests as _preview's
     if kind == "move":
         sql += " AND path <> (%s::text || name)"

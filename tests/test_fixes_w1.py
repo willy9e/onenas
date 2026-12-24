@@ -117,6 +117,40 @@ def test_ask_moves_to_a_folder_as_its_own_tip_says(cl):
     assert p["items"] == [{"id": bill, "path": "W1/In/bill.pdf", "to": "W1/Taxes/bill.pdf"}]
 
 
+def test_putting_something_together_is_a_question(cl):
+    """Once "to" named a folder, "put together a list of everything I paid to Duke" was a move into one called Duke."""
+    from onenas import ask_actions
+    for s in ("Put together a list of everything I paid to Duke", "can you put together a summary of my trip to Paris",
+              "please put together a list of my bills in 2024", "put together everything in the category Home"):
+        assert ask_actions.parse(s) is None, s
+    assert cl.post("/api/ask/plan", json={"text": "put together a list of everything I paid to Duke"}).json() == {"action": None}
+    # files can still be put somewhere, together or not
+    assert ask_actions.parse("put the photos of us together into Family") == {"kind": "move", "what": "photos of us together", "target": "Family"}
+    assert ask_actions.parse("move together forever to Music") == {"kind": "move", "what": "together forever", "target": "Music"}
+
+
+def test_ask_takes_the_years_between_two_as_well(cl):
+    """"Everything from 2019 to 2021" left 2020's files out, and looked for the word "to" in the names of the rest."""
+    ids = {y: _file(f"W1/Scans/{y}.pdf", doc_date=f"{y}-03-01", text_content="electric bill") for y in range(2018, 2023)}
+    letter = _file("W1/Letters/grandma/a.pdf", doc_date="2016-03-01")
+
+    def years(what):
+        found = cl.post("/api/ask/plan", json={"text": f"move {what} to W1/Archive"}).json()["action"]["ids"]
+        return [y for y in ids if ids[y] in found]
+    for what in ("everything from 2019 to 2021", "everything from 2019 through 2021", "the bills from 2019-2021", "all 2019 – 2021 bills",
+                 "everything between 2019 and 2021", "everything from 2021 to 2019"):
+        assert years(what) == [2019, 2020, 2021], what
+    assert years("the bills of 2019 and 2021") == [2019, 2021]                    # these two, and no span
+    assert years("everything from 2020") == [2020]
+    assert years("everything from 2021 to 2022 and from 2018") == [2018, 2021, 2022]
+    # tags and categories are found the same way
+    p = cl.post("/api/ask/plan", json={"text": "tag everything from 2019 to 2021 as old"}).json()["action"]
+    assert sorted(p["ids"]) == sorted([ids[2019], ids[2020], ids[2021]])
+    # "to" isn't a word to look for in a file's folder and name
+    p = cl.post("/api/ask/plan", json={"text": "move the letters to grandma to W1/Archive"}).json()["action"]
+    assert p["ids"] == [letter]
+
+
 def test_ask_puts_files_in_a_category_when_asked_that_way(cl):
     """"Put the Home Depot receipts in the category Home" was taken for a move into a folder called "category Home"."""
     from onenas import ask_actions
