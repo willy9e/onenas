@@ -67,18 +67,18 @@ struct LockedFolderView: View {
             await look()
         }
         .task(id: wanted) { await fetch() }
-        .onChange(of: scenePhase) { _, now in
-            // The door stays as it is: the password may be on its way from another app
+        // The app is put away. Nothing of the folder is in the picture iOS takes of the app then, nor
+        // there for whoever opens the app next, until the NAS has said that the folder is still open.
+        // The door stays as it is: the password may be on its way from another app.
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { note in
             if isAtDoor { return }
-            // The app is put away: the list isn't in the picture iOS takes of it, nor there for whoever
-            // opens it next, until the NAS has said that the folder is still open. A file over it goes
-            // without moving: one that's still on its way out would be in the picture.
-            if now == .background {
-                var still = Transaction()
-                still.disablesAnimations = true
-                withTransaction(still) { cover() }
-            }
-            if now == .active { Task { await look() } }
+            if let scene = note.object as? UIWindowScene { FilesExtra.Curtain.shared.draw(over: scene) }
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) { cover() }
+        }
+        .onChange(of: scenePhase) { _, now in
+            if now == .active, !isAtDoor { Task { await look() } }
         }
         // The ten minutes are up in front of whoever is looking, at the list or at a file from it. Or
         // it was locked again from a folder inside this one.

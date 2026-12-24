@@ -159,6 +159,41 @@ extension FilesExtra {
     static func forgetLockedCopies() {
         try? FileManager.default.removeItem(at: lockedLooks)
     }
+
+    /// OneNAS's mark on a plain page, over the whole app while it's put away. iOS takes a picture of
+    /// the app for the app switcher as it goes, and a preview that's open can't be closed in time to
+    /// be out of it. A window of its own is over every sheet and preview at once. It goes by itself
+    /// when the app is come back to.
+    @MainActor
+    final class Curtain {
+        static let shared = Curtain()
+        private var window: UIWindow?
+        private var back: (any NSObjectProtocol)?
+
+        func draw(over scene: UIWindowScene) {
+            guard window == nil else { return }
+            let new = UIWindow(windowScene: scene)
+            new.windowLevel = .alert + 1
+            new.overrideUserInterfaceStyle = scene.windows.first?.overrideUserInterfaceStyle ?? .unspecified
+            new.rootViewController = UIHostingController(rootView: ZStack {
+                Theme.bg.ignoresSafeArea()
+                Mark(size: 72)
+            })
+            new.isHidden = false
+            new.layoutIfNeeded()
+            window = new
+            back = NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: scene, queue: .main) { _ in
+                MainActor.assumeIsolated { Curtain.shared.open() }
+            }
+        }
+
+        func open() {
+            if let back { NotificationCenter.default.removeObserver(back) }
+            back = nil
+            window?.isHidden = true
+            window = nil
+        }
+    }
 }
 
 // MARK: - Strips at the foot of a page
