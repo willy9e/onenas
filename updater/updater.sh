@@ -118,7 +118,7 @@ ONCE=${ONCE:-}
 # aren't system folders, and folder names without slashes. A drive that's unplugged shows up as an
 # empty folder (so OneNAS still starts), and the scanner keeps its files in the index until it's back.
 drives_apply() {
-  rm -f "$ST/drives-request"
+  rm -f "$ST/drives-error" "$ST/drives-request"
   [ -f "$ST/drives.json" ] || return 0
   log "applying drives"
   jq '[.drives[] | select((.path | type == "string") and (.name | type == "string")

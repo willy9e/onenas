@@ -65,13 +65,14 @@ def _indexed():
 @pytest.fixture()
 def updater(nas, tmp_path):
     """updater.sh, run once over this NAS's state folder with a pretend Docker (and a socket, so it thinks it has
-    one). `says`: what Docker complains about when it's to start OneNAS again; nothing, and it does."""
+    one). `says`: what Docker complains about when it's to start OneNAS again; nothing, and it does. Gives the names
+    of what was in the state folder at that moment."""
     import socket
     import subprocess
     (tmp_path / "bin").mkdir()
     (tmp_path / "app").mkdir()
     docker = tmp_path / "bin" / "docker"
-    docker.write_text('#!/bin/sh\ncase "$*" in *" up "*) [ -z "$SAYS" ] || { printf "%s\\n" "$SAYS" >&2; exit 1; } ;; esac\n')
+    docker.write_text('#!/bin/sh\ncase "$*" in *" up "*) ls "$ST" > "$HOME/meanwhile"; [ -z "$SAYS" ] || { printf "%s\\n" "$SAYS" >&2; exit 1; } ;; esac\n')
     docker.chmod(0o755)
     s = socket.socket(socket.AF_UNIX)
     s.bind(str(tmp_path / "sock"))
@@ -80,6 +81,7 @@ def updater(nas, tmp_path):
         subprocess.run(["sh", os.path.join(ROOT, "updater", "updater.sh")], check=True, timeout=60,
                        env={**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "APP": str(tmp_path / "app"), "ST": _state(""), "HOME": str(tmp_path),
                             "ONCE": "1", "DOCKER_SOCK": str(tmp_path / "sock"), "REFRESH_HOUR": "none", "SAYS": says})
+        return (tmp_path / "meanwhile").read_text().split()
     yield run
     s.close()
 
@@ -206,6 +208,46 @@ def test_the_nas_and_the_updater_agree_on_what_can_be_mounted(nas, updater):
     updater()
     assert _mounts() == [p for p in paths if storage.MOUNTABLE.fullmatch(p)]
     assert "/mnt/a b" in _mounts() and "/mnt/a(b" not in _mounts() and "/mnt/a$b" not in _mounts()
+
+
+def test_why_a_choice_of_drives_couldnt_be_applied_is_told(nas, updater):
+    def now():
+        st = nas.get("/api/storage").json()
+        return st["pending"], st["error"]
+    _mounted(T7)
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    assert now() == (True, None)                                        # asked for, and not tried yet
+    refused = "Error response from daemon: error while creating mount source path '/mnt/@usb/sdc1': mkdir /mnt/@usb: read-only file system"
+    updater(says=refused)
+    assert now() == (True, refused)
+    # tried again: the reason is the last try's, so it's not shown for this one, before or while the updater is at it
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    assert now() == (True, None)
+    assert "drives-error" not in updater()
+    assert now() == (False, None)
+    # one that fails while another choice waits its turn has nothing to say about that one
+    assert _choose(nas).status_code == 200
+    with open(_state("drives-error"), "w") as f:
+        f.write(refused)
+    assert now() == (True, None)
+    updater(says="Something else")
+    assert now() == (True, "Something else")                            # and not the words of the time before, still in its log
+
+
+def test_a_long_reason_is_cut_to_its_end(nas):
+    from onenas import storage
+    _mounted(T7)
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    os.remove(_state("drives-request"))                                 # the updater took it
+    with open(_state("drives-error"), "wb") as f:
+        f.write(b"x" * 50000 + b"\xff\nthe reason\n")
+    error = nas.get("/api/storage").json()["error"]
+    assert error.endswith("\nthe reason") and len(error) <= 2000
+    # Docker can fail without a word: that it did still shows
+    for said, told in ((" \n", None), ("2026-12-24T09:00:00Z applying drives\n", "2026-12-24T09:00:00Z applying drives")):
+        with open(_state("drives-error"), "w") as f:
+            f.write(said)
+        assert storage.why_not() == told
 
 
 # ---------------------------------------------------------------- cloud drives

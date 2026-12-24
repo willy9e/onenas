@@ -766,6 +766,7 @@ class Storage(TypedDict):
     unknown: list[str]                  # volumes OneNAS can't tell the drives of
     drives: list[DriveChoice]
     pending: bool
+    error: str | None                   # why the updater couldn't start OneNAS with the list that's pending
     offline: list[str]
     exclude_folders: list[str]
     updater: bool

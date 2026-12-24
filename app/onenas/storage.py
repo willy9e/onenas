@@ -379,6 +379,19 @@ def applied() -> str | None:
         return None
 
 
+def why_not() -> str | None:
+    """Why the updater couldn't start OneNAS with the last list it was given: the end of its log, as it wrote it down."""
+    if os.path.exists(os.path.join(STATE_DIR, "drives-request")):
+        return None                        # there's a newer list, which it hasn't tried yet
+    try:
+        with open(os.path.join(STATE_DIR, "drives-error"), encoding="utf-8", errors="replace") as f:
+            said = f.read().strip()
+    except OSError:
+        return None
+    # its log's last five lines, and the ones from before it began are about something else
+    return (said.rpartition(" applying drives\n")[2] or said)[-2000:] or None
+
+
 def _digest(drives: list[dict[str, str]]) -> str:
     import hashlib
     return hashlib.sha256(json.dumps(sorted((d["path"], d["name"]) for d in drives)).encode()).hexdigest()[:16]
@@ -420,6 +433,7 @@ def get_storage():
         drives = configured(c)
         info["drives"] = drives
         info["pending"] = bool(drives or os.path.exists(os.path.join(STATE_DIR, "drives.json"))) and applied() != _digest(drives)
+        info["error"] = why_not() if info["pending"] else None
         info["offline"] = offline(c) if not info["pending"] else []
         info["exclude_folders"] = list(config.EXCLUDE_FOLDERS)
         info["updater"] = os.path.exists(os.path.join(STATE_DIR, "updater-alive"))

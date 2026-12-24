@@ -788,6 +788,7 @@ export interface Storage {
   unknown: string[];
   drives: DriveChoice[];
   pending: boolean;
+  error: string | null;
   offline: string[];
   exclude_folders: string[];
   updater: boolean;

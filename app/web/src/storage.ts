@@ -68,7 +68,10 @@ export function drivesHTML() {
       <div class="path">${[d.name, d.size && fmtBytes(d.size), d.serial && `serial …${d.serial.slice(-4)}`, d.pools.length && `in ${d.pools.join(", ")}`, d.volumes.length && `holds ${d.volumes.join(", ")}`].filter(Boolean).map(x => esc(x)).join(" · ")}</div></div>
       ${d.serial ? `<a class="small" href="#/drives/${encodeURIComponent(d.serial)}">Health</a>` : ""}</div>`).join("");
   return `<p class="small muted">The main folder is <code>${esc(st.main)}</code> (NAS_ROOT in .env). Tick another volume to index it too: it appears in Browse as a folder of that name at the top, and moving files between it and the rest works like any other move. Changing which volumes are indexed restarts OneNAS for a moment.</p>
-    ${st.pending ? `<p class="small warn-note">Applying your choice of drives: OneNAS restarts once to mount them. ${st.updater ? "This page reloads by itself." : "This needs OneNAS's updater service, which isn't running: run install.sh on the NAS once."}</p>` : ""}
+    ${st.pending && st.error ? `<div class="small warn-note" style="margin-bottom:12px">OneNAS couldn't restart with your choice of drives. This is what went wrong:
+      <div class="upd-log"><pre>${esc(st.error)}</pre></div>
+      <div style="margin-top:8px">Press “Index the ticked volumes” to try again. The end of the update log has more: Settings → Updates → Details, or <code>state/update.log</code> in OneNAS's folder on the NAS.</div></div>`
+      : st.pending ? `<p class="small warn-note">Applying your choice of drives: OneNAS restarts once to mount them. ${st.updater ? "This page reloads by itself." : "This needs OneNAS's updater service, which isn't running: run install.sh on the NAS once."}</p>` : ""}
     <table id="drvtable" class="drvtable"><thead><tr><th>Index</th><th>Volume</th><th>Space</th><th>Folder name</th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="muted small">No volumes found.</td></tr>`}</tbody></table>
     <div class="row wrap" style="margin:8px 0 14px"><button class="sm primary" data-act="drvApply">Index the ticked volumes</button><button class="sm" data-act="drvRefresh">Look again</button><button class="sm" data-act="drvDetails" title="For a bug report when a volume is missing or looks wrong: mount points, device names and sizes. No file names.">Copy details</button>
       <span class="small muted">${st.checked ? `Checked ${fmtDateTime(st.checked)}` : ""}</span></div>
@@ -103,7 +106,7 @@ function waitForRestart() {
   const t = setInterval(async () => {
     n++;
     const st = await api<Storage>("/api/storage").catch(() => null);
-    if ((st && !st.pending) || n > 60) { clearInterval(t); if (st) { S.stor = st; toast(st.pending ? "Still waiting for the drives. Check again in a minute." : "Drives are ready. They'll be scanned now."); }
+    if ((st && (!st.pending || st.error)) || n > 60) { clearInterval(t); if (st) { S.stor = st; toast(st.error ? "OneNAS couldn't restart with the drives. Settings → Drives & folders says why." : st.pending ? "Still waiting for the drives. Check again in a minute." : "Drives are ready. They'll be scanned now."); }
       if (st && !st.pending) await api("/api/scan", { method: "POST" }).catch(() => null);
       if ($maybe("#drvtable")) location.reload(); }
   }, 5000);
