@@ -1,6 +1,6 @@
 {
   "id": "travel",
-  "version": "0.23.5",
+  "version": "0.23.8",
   "name": "Travel",
   "icon": "plane",
   "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",

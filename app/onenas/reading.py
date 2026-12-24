@@ -180,11 +180,76 @@ def process_batch(conn, folders, limit: int = 5) -> int:
             # Half an hour and it still isn't here (GitHub out of reach?): rules meanwhile. The AI reads them again later.
     if a is not None:
         _waited = 0.0
-    again = "OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s))" if a else ""
+    cols = "id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by"
+    if a is None:
+        rows = conn.execute(f"SELECT {cols} FROM items WHERE status = 'extracted' ORDER BY vision_requested DESC, mtime DESC NULLS LAST LIMIT %s", (limit * 10,)).fetchall()
+        return _batch(conn, rows, folders, None)
+    # With an AI: only what it can make something of. A file with nothing to read in it, or of no kind
+    # OneNAS knows (a backup's settings and caches), gets the rules, which take a moment, instead of a
+    # model's ten seconds each. A backup of a laptop is tens of thousands of those.
+    worth, args = _worth()
+    plain = conn.execute(f"SELECT {cols} FROM items WHERE status = 'extracted' AND NOT {worth} LIMIT 200", args).fetchall()
+    n = _batch(conn, plain, folders, None)
     rows = conn.execute(
-        "SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by FROM items "
-        f"WHERE status = 'extracted' {again} ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
-        ([list(tidy.KINDS)] if a else []) + [limit if a else limit * 10]).fetchall()
+        f"SELECT {cols} FROM items WHERE (status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}) "
+        "ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
+        [*args, list(tidy.KINDS), *args, limit]).fetchall()
+    return n + _batch(conn, rows, folders, a)
+
+
+NO_AI_KINDS = ("other", "sidecar")
+
+
+def _worth() -> tuple[str, list[Any]]:
+    """SQL for "the AI has something to go on": text to read and a kind it knows, or a scan or picture of
+    a document for its eyes (as _needs_vision). octet_length reads a stored text's size without unpacking it."""
+    size = "octet_length(coalesce(text_content, ''))"
+    return (f"((kind <> ALL(%s) AND {size} >= 40) OR (ocr_source IS DISTINCT FROM 'vision' AND kind IN ('pdf', 'image') "
+            f"AND (vision_requested OR (%s AND {size} < 80))))", [list(NO_AI_KINDS), config.VISION_MODE != "off"])
+
+
+def waiting_sql() -> tuple[str, list[Any]]:
+    """What's waiting for the AI (the AI page's count)."""
+    worth, args = _worth()
+    return f"((status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}))", [*args, list(tidy.KINDS), *args]
+
+
+def _failed(conn, item, e) -> None:
+    log.warning("couldn't read %s: %s", item["path"], e)
+    conn.execute("UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
+                 (f"ai: {e}"[:1000], item["id"]))
+
+
+def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
+    """What the AI says of one file: only the asking, nothing written, so several can be asked at once."""
+    out: dict[str, Any] = {}
+    if _needs_vision(item):
+        out["vision"] = a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
+        if out["vision"] and len(out["vision"]) > len(item.get("text_content") or ""):
+            item = {**item, "text_content": out["vision"]}
+    out["result"] = a.classify(item, folders)
+    return out
+
+
+def _batch(conn, rows, folders, a) -> int:
+    many = min(config.AI_PARALLEL, len(rows)) if a else 1
+    if many > 1:
+        # Asked together (AI_PARALLEL at a time), written one by one: the database connection is this thread's
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(many, thread_name_prefix="ask") as pool:
+            answers = [pool.submit(_ask, dict(item), folders, a) for item in rows]
+        down = None
+        for item, ans in zip(rows, answers):
+            tasks.note(item["path"])
+            try:
+                _read(conn, item, folders, a, ans.result())
+            except AIDown as e:
+                down = e
+            except Exception as e:
+                _failed(conn, item, e)
+        if down:
+            raise down
+        return len(rows)
     for item in rows:
         tasks.note(item["path"])
         try:
@@ -192,20 +257,19 @@ def process_batch(conn, folders, limit: int = 5) -> int:
         except AIDown:
             raise
         except Exception as e:
-            log.warning("couldn't read %s: %s", item["path"], e)
-            conn.execute("UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
-                         (f"ai: {e}"[:1000], item["id"]))
+            _failed(conn, item, e)
     return len(rows)
 
 
-def _read(conn, item: dict[str, Any], folders, a) -> None:
+def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None = None) -> None:
+    """asked: what the AI already said of it (_ask), when several were asked at once."""
     if a and _needs_vision(item):
-        text = a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
+        text = asked["vision"] if asked is not None else a.vision_read(os.path.join(config.DATA_ROOT, item["path"]), item["ext"] or "")
         if text and len(text) > len(item.get("text_content") or ""):
             item["text_content"] = text
         conn.execute("UPDATE items SET text_content=%s, ocr_source='vision', vision_requested=false WHERE id=%s", (item["text_content"], item["id"]))
     plain = facts.read(item, _senders(conn))
-    result = _filled(a.classify(item, folders), plain) if a else plain
+    result = _filled(asked["result"] if asked is not None else a.classify(item, folders), plain) if a else plain
     if not a and not result["category"]:
         result["category"] = item["category"]           # what its reader said (a RAW photo is Media)
     if not a:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
 import logging
 import os
 import re
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from . import accounts, config, db, sensitive, tasks
 
@@ -85,17 +86,126 @@ def rest() -> None:
             _sessions.clear()
 
 
+def _options():
+    import onnxruntime as ort
+    o = ort.SessionOptions()
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 2
+    o.intra_op_num_threads = max(1, min(6 if n >= 12 else 4, n))
+    o.log_severity_level = 3
+    return o
+
+
 def _session(which: str):
     global _used
     with _lock:
         _used = time.time()
         if which not in _sessions:
             import onnxruntime as ort
-            o = ort.SessionOptions()
-            o.intra_op_num_threads = max(1, min(4, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 2))
-            o.log_severity_level = 3
-            _sessions[which] = ort.InferenceSession(str(folder() / MODELS[which][0]), o, providers=["CPUExecutionProvider"])
+            chip = which == "vision" and _chip["use"]
+            _sessions[which] = ort.InferenceSession(str(folder() / MODELS[which][0]), _options(), providers=_chip_providers() if chip else ["CPUExecutionProvider"])
+            if chip and "OpenVINOExecutionProvider" not in _sessions[which].get_providers():
+                log.warning("the graphics chip couldn't be used this time; photo search is on the processor")
         return _sessions[which]
+
+
+# ---------------------------------------------------------------- the graphics chip (opt-in)
+# Photo search on an Intel graphics chip, through OpenVINO, when the worker was built with it
+# (PHOTO_CHIP=openvino; Settings → Smart features asks the updater for that). OneNAS doesn't take the
+# chip's word for it: once per build it runs the same photos through the processor and the chip, and
+# uses the chip only if it gives the same answers and is clearly faster on this NAS.
+def _chip_kept() -> str | None:
+    """A folder for what the chip's driver works out for the model the first time, so the next start is
+    quick. In the worker's own cache: the models' folder is read-only there (0.23.7 put it in that one,
+    and the chip could never be tried). Without a folder it still works, only slower to start."""
+    kept = Path(os.environ.get("CHIP_CACHE") or os.path.join(config.env("CACHE_DIR", "/cache"), "chip"))
+    try:
+        kept.mkdir(parents=True, exist_ok=True)
+        with open(kept / ".here", "w"):
+            pass
+        return str(kept)
+    except OSError as e:
+        log.info("no folder to keep the graphics chip's set-up in (%s); it's worked out at each start", e)
+        return None
+
+
+def _chip_providers() -> list[Any]:
+    kept = _chip_kept()
+    return [("OpenVINOExecutionProvider", {"device_type": "GPU", **({"cache_dir": kept} if kept else {})}), "CPUExecutionProvider"]
+
+
+_chip: dict[str, Any] = {"use": False, "checked": ""}
+FASTER = 0.8             # the chip has to take under this much of the processor's time
+SAME = 0.98              # and its answers have to be this close (it works in half precision)
+
+
+def chip_wanted() -> bool:
+    return os.environ.get("PHOTO_CHIP", "") == "openvino"
+
+
+def chip_test() -> dict[str, Any]:
+    """Time the processor against the chip on 8 pictures' worth of numbers. Returns what to remember."""
+    import numpy as np
+    import onnxruntime as ort
+    out: dict[str, Any] = {"at": time.time(), "use": False, "cpu_ms": None, "chip_ms": None, "same": None, "why": ""}
+    if "OpenVINOExecutionProvider" not in ort.get_available_providers():
+        return {**out, "why": "The worker wasn't built with support for it."}
+    path = str(folder() / MODELS["vision"][0])
+    try:
+        cpu = ort.InferenceSession(path, _options(), providers=["CPUExecutionProvider"])
+        chip = ort.InferenceSession(path, _options(), providers=_chip_providers())
+        if "OpenVINOExecutionProvider" not in chip.get_providers():
+            return {**out, "why": "No Intel graphics chip that OneNAS can use was found."}
+        i = cpu.get_inputs()[0]
+        shape = [8, *[d if isinstance(d, int) else 224 for d in i.shape[1:]]]
+        x = np.random.default_rng(7).standard_normal(shape).astype("float32")
+        names = [o.name for o in cpu.get_outputs()]
+        want = ["image_embeds" if "image_embeds" in names else names[0]]
+
+        def timed(s) -> tuple[float, Any]:
+            s.run(want, {i.name: x})                          # the first run sets things up
+            t, y = time.time(), None
+            for _ in range(3):
+                y = s.run(want, {i.name: x})[0]
+            return (time.time() - t) / 3 * 1000, y
+        out["cpu_ms"], a = timed(cpu)
+        out["chip_ms"], b = timed(chip)
+        cos = (a * b).sum(axis=1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1) + 1e-9)
+        out["same"] = round(float(cos.min()), 4)
+        out["cpu_ms"], out["chip_ms"] = round(out["cpu_ms"], 1), round(out["chip_ms"], 1)
+        if out["same"] < SAME:
+            out["why"] = "The chip's answers differ from the processor's, so it isn't used."
+        elif out["chip_ms"] > FASTER * out["cpu_ms"]:
+            out["why"] = "The processor is about as fast on this NAS, so the chip isn't used."
+        else:
+            out["use"] = True
+    except Exception as e:
+        out["why"] = f"The chip couldn't be tried: {e}"[:300]
+        out["error"] = True                   # something went wrong, which isn't a measurement: tried again at the next start
+    return out
+
+
+def chip_setup(conn) -> None:
+    """In the worker, before photos are gone through: the test's result for this build, run once."""
+    if not chip_wanted():
+        _chip.update(use=False)
+        return
+    import onnxruntime as ort
+    sig = f"{ort.__version__}:{MODELS['vision'][2][:12]}:2"        # :2 from 0.23.8, so 0.23.7's failed try isn't taken as the answer
+    if _chip["checked"] == sig:
+        return
+    try:
+        last = json.loads(db.get_state(conn, "chip_test") or "null") or {}
+    except ValueError:
+        last = {}
+    if last.get("sig") != sig or last.get("error"):
+        last = {**chip_test(), "sig": sig}
+        db.set_state(conn, "chip_test", json.dumps(last))
+        log.info("graphics chip for photo search: %s (processor %s ms, chip %s ms for 8 photos, sameness %s) %s",
+                 "in use" if last["use"] else "not used", last["cpu_ms"], last["chip_ms"], last["same"], last["why"])
+    with _lock:
+        if _chip["use"] != bool(last.get("use")):
+            _sessions.pop("vision", None)
+        _chip.update(use=bool(last.get("use")), checked=sig)
 
 
 # ---------------------------------------------------------------- words → tokens (CLIP's byte-pair encoding)
@@ -207,6 +317,7 @@ def _picture(row):
 def next_batch(conn, n: int = BATCH) -> int:
     if not config.PICTURE_SEARCH or not ready():
         return 0
+    chip_setup(conn)
     rows = conn.execute(f"SELECT i.id, i.path, i.ext, i.mtime, i.kind {TODO} ORDER BY i.id DESC LIMIT %s", (n,)).fetchall()
     got = []
     for r in rows:
@@ -237,6 +348,70 @@ def state(conn) -> dict[str, Any]:
 def status():
     with db.connect() as c:
         return state(c)
+
+
+STATE_DIR = os.environ.get("STATE_DIR", "/state")
+
+
+def _chip_there() -> bool:
+    """An Intel graphics chip this container can see (the pages have /dev/dri for converting video)."""
+    import platform
+    try:
+        if platform.machine() not in ("x86_64", "AMD64"):
+            return False
+        for card in os.listdir("/sys/class/drm"):
+            try:
+                with open(f"/sys/class/drm/{card}/device/vendor") as f:
+                    if f.read().strip() == "0x8086" and any(n.startswith("renderD") for n in os.listdir("/dev/dri")):
+                        return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+@router.get("/api/pictures/chip")
+def chip_state():
+    """Photo search on the graphics chip: whether there's one, whether it was asked for, and what the test said."""
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can see this")
+    try:
+        with open(os.path.join(STATE_DIR, "chip-status")) as f:
+            status = f.read().strip()
+    except OSError:
+        status = ""
+    asked = os.path.exists(os.path.join(STATE_DIR, "chip-request"))
+    with db.connect() as c:
+        try:
+            test = json.loads(db.get_state(c, "chip_test") or "null")
+        except ValueError:
+            test = None
+    on = status == "openvino" or (chip_wanted() and status != "off")
+    return {"there": _chip_there(), "on": on, "building": asked or status == "building", "failed": status == "failed", "test": test if on else None}
+
+
+@router.post("/api/pictures/chip")
+def chip_ask(body: dict = Body(...)):
+    """Ask the updater to build the worker with (or without) support for the graphics chip."""
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can change this")
+    from . import activity, updates
+    on = bool(body.get("on"))
+    with db.connect() as c:
+        st = updates.info(c)
+        if not st["updater_online"]:
+            raise HTTPException(409, "The updater isn't running, so OneNAS can't rebuild its worker from here. On the NAS: add PHOTO_CHIP=openvino to .env in OneNAS's folder, then run install.sh.")
+        if (st["status"] or {}).get("state") in ("queued", "running") or st["system"]["state"] in ("queued", "running"):
+            raise HTTPException(409, "An update or a refresh is running. Try again when it's done.")
+        if on and not _chip_there():
+            raise HTTPException(400, "OneNAS doesn't see an Intel graphics chip on this NAS.")
+        db.set_state(c, "chip_test", None)
+        activity.log("settings", f"Photo search on the graphics chip: {'asked for' if on else 'turned off'}", conn=c)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, "chip-request"), "w") as f:
+        f.write("openvino" if on else "off")
+    return {"ok": True}
 
 
 @router.post("/api/pictures/setup")

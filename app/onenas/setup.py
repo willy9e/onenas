@@ -347,6 +347,21 @@ def twofa_disable(request: Request, body: dict = Body(...)):
     return {"ok": True}
 
 
+def settled(conn) -> bool:
+    """Is first-time set-up over? It is once its last step was pressed, and also for an install that's
+    plainly in use: files indexed, and settings from more than a day ago. Without that, someone who left
+    the set-up steps half way (everything in them is in Settings too) was sent back to them at every
+    refresh, for good. Written down when found, so it's asked once."""
+    if config.SETUP_DONE:
+        return True
+    r = conn.execute("SELECT (SELECT min(updated_at) FROM settings) < now() - interval '1 day' AS old, EXISTS (SELECT 1 FROM items) AS used").fetchone()
+    if r["old"] and r["used"]:
+        _save(conn, "setup_done", True)
+        _reload(conn)
+        return True
+    return False
+
+
 @router.post("/api/setup/complete")
 def complete():
     with db.connect() as c:

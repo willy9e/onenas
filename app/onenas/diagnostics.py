@@ -14,12 +14,12 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 
-from . import __version__, accounts, addons, config, db, keeplog, reading, storage
+from . import __version__, accounts, addons, changes, compact, config, db, keeplog, reading, scanner, storage
 
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 # Settings worth knowing that say nothing private (never the "about you" text, addresses of mail servers, or anything secret)
-SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "embed_model", "vision_mode", "exclude_folders")
+SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "filing_model", "ai_parallel", "embed_model", "vision_mode", "exclude_folders")
 STATES = ("last_scan", "scan_running", "ai_ok", "ai_adopted", "system_dirs", "changes_since", "reader_wanted", "reader_rested")
 
 _SECRET = re.compile(r"(?i)\b(pass(?:word|wd)?|token|secret|api[_-]?key|authorization|bearer|cookie|session)\b(\s*[=:]\s*|\s+)(\S+)")
@@ -98,8 +98,44 @@ def build() -> str:
             return lines or ["(the updater hasn't listed them)"]
         part("containers", containers)
 
+        def jobs() -> list[str]:
+            from . import tasks
+            left = tasks._waiting(c)
+            did = {r["key"]: r for r in c.execute("""SELECT key, coalesce(sum(n) FILTER (WHERE slot >= now() - interval '1 hour'), 0) AS hour,
+                                                            coalesce(sum(n) FILTER (WHERE slot >= now() - interval '24 hours'), 0) AS day, max(slot) AS last
+                                                     FROM task_counts GROUP BY key""")}
+            lines = []
+            for key in sorted(set(left) | set(did), key=lambda k: -int(left.get(k) or 0)):
+                n, d = int(left.get(key) or 0), did.get(key)
+                hour, day = (int(d["hour"]), int(d["day"])) if d else (0, 0)
+                pace = hour or day / 24
+                eta = f", about {n / pace:,.1f} h to go at that pace" if n and pace else (", and none done in the last day" if n else "")
+                why = tasks.why_not(key)
+                lines.append(f"{key}: {n:,} waiting, {hour:,} done in the last hour, {day:,} in the last day{eta}{f' ({why})' if why else ''}")
+            return lines or ["(nothing counted yet)"]
+        part("background jobs: what's waiting, and the pace", jobs)
+
+        def memory() -> list[str]:
+            from . import tasks
+            lines = []
+            for p, s0 in tasks._processes(c).items():
+                by = s0.get("mem_by") or {}
+                lines += [f"{p} / {k}: {v['peak'] / 1048576:,.0f} MB in use when it last finished, grew by up to {max(0, v['grew']) / 1048576:,.0f} MB during one run"
+                          for k, v in sorted(by.items(), key=lambda kv: -kv[1]["grew"])]
+            return lines or ["(nothing yet: it's noted as jobs run)"]
+        part("memory while each job ran (the whole container's, so other jobs are in it)", memory)
+
         part("settings (not the private ones)", lambda: [f"{k}: {config.current(k)}" for k in SAFE if k in config.SETTINGS])
-        part("add-ons", lambda: [f"{k}: {v.get('version')} (added {v.get('at')})" for k, v in sorted(addons.installed(c, max_age=0).items())] or ["(none)"])
+        def addon_list() -> list[str]:
+            lines = []
+            for k, v in sorted(addons.installed(c, max_age=0).items()):
+                try:
+                    here = addons._manifest(addons.addons_dir() / k).get("version")
+                except (OSError, ValueError):
+                    here = "its files aren't here"
+                lines.append(f"{k}: {here} (first added as {v.get('version')}, {v.get('at')})")
+            return lines or ["(none)"]
+        part("add-ons", addon_list)
 
         def ai() -> list[str]:
             a = reading.ai()
@@ -108,7 +144,7 @@ def build() -> str:
                     f"answering right now (from the pages): {alive}", f"worker says: {'not answering' if db.get_state(c, 'ai_ok') == '0' else 'fine, or nothing to ask it'}"]
         part("AI", ai)
 
-        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold (mass-change alarm): {bool(db.get_state(c, 'safety_hold') not in (None, '', 'null'))}"])
+        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps(changes.held(c))) if changes.held(c) else 'no'}", f"main folder met again inside a volume (left out there): {sorted(scanner.main_twice(c)) or 'no'}"])
 
         def scans() -> list[str]:
             rows = json.loads(db.get_state(c, "scan_stats") or "[]")
@@ -119,6 +155,10 @@ def build() -> str:
             lines = ["by status: " + ", ".join(f"{r['status']} {r['n']:,}" for r in c.execute("SELECT status, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC")),
                      "by kind: " + ", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute("SELECT coalesce(kind, '(not read yet)') AS kind, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 14")),
                      "read by: " + ", ".join(f"{r['by']} {r['n']:,}" for r in c.execute("SELECT coalesce(read_by, '-') AS by, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC"))]
+            w, args = reading.waiting_sql()
+            lines.append("waiting for the AI: " + (", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute(f"SELECT coalesce(kind, '?') AS kind, count(*) AS n FROM items WHERE {w} GROUP BY 1 ORDER BY 2 DESC", args)) or "nothing"))
+            lines.append("waiting for the rules (nothing in them for the AI): " + (", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute(
+                "SELECT coalesce(kind, '?') AS kind, count(*) AS n FROM items WHERE status = 'extracted' AND NOT " + reading._worth()[0] + " GROUP BY 1 ORDER BY 2 DESC", reading._worth()[1])) or "nothing"))
             vols = sorted(d["name"] for d in storage.configured(c))
             for v in vols:
                 n = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s", (v.replace("%", r"\%").replace("_", r"\_") + "/%",)).fetchone()
@@ -139,7 +179,8 @@ def build() -> str:
 
         def database() -> list[str]:
             size = c.execute("SELECT pg_size_pretty(pg_database_size(current_database())) AS s").fetchone()["s"]
-            lines = [f"size: {size}", f"connections: {c.execute('SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()').fetchone()['n']}"]
+            room = compact.look(c)
+            lines = [f"size: {size}", f"empty room that compacting would give back: about {room['free'] / 1e6:,.0f} MB ({', '.join(str(x['name']) + ' ' + format(x['free'] / 1e6, ',.0f') for x in room['tables'])}); last compacted: {room['last'] or 'never'}", f"connections: {c.execute('SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()').fetchone()['n']}"]
             for r in c.execute("""SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) AS size, n_live_tup, n_dead_tup, last_autovacuum
                                   FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 8"""):
                 lines.append(f"{r['relname']}: {r['size']}, {r['n_live_tup']:,} rows, {r['n_dead_tup']:,} to tidy, tidied {r['last_autovacuum'].isoformat(timespec='minutes') if r['last_autovacuum'] else 'never'}")

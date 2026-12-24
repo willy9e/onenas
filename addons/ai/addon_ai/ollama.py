@@ -106,11 +106,15 @@ def _chat_opts():
     return {**({"think": False} if not config.OLLAMA_THINK else {}), "keep_alive": _keep()}
 
 
-def classify(item, folders):
+def filing_model() -> str:
+    return getattr(config, "FILING_MODEL", "") or config.OLLAMA_MODEL
+
+
+def classify(item, folders, model: str | None = None):
     data = _post(
         "/api/chat",
         {
-            "model": config.OLLAMA_MODEL,
+            "model": model or filing_model(),
             "messages": [
                 {"role": "system", "content": system_prompt()},
                 {"role": "user", "content": build_prompt(item, folders)},

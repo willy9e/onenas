@@ -85,7 +85,7 @@ export async function viewSettings(params: Params, rest?: string) {
         ${wizard && !["welcome", "done"].includes(S.step) ? `<button class="ghost" data-act="wzGo" data-to="${steps[i + 1][0]}">Skip</button>` : ""}
         ${S.step === "appearance" ? "" : S.step === "done" ? `<button class="primary" data-act="wzFinish">Start scanning</button>`
           : `<button class="primary" data-act="wzSave" data-next="${wizard ? steps[i + 1][0] : ""}">${wizard ? "Save & continue" : "Save"}</button>`}
-      </span></div>`;
+      </span></div>${wizard && S.step !== "done" ? `<p class="small muted" style="text-align:right;margin-top:10px"><a href="javascript:void 0" data-act="wzLater">Not now: take me to OneNAS</a>. Everything here is in Settings too.</p>` : ""}`;
   view().innerHTML = wizard ? `<div class="wizard">
     <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
     <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
@@ -280,6 +280,9 @@ export const WZ: Record<string, () => string> = {
 export function wzCollect() {
   const o: Partial<Record<SettingKey, string | number | boolean | string[]>> = {};
   $$<HTMLInputElement>("#wz [data-k]").forEach(el => {
+    // Only what can hold a value. The Turn off buttons of Search by meaning and Photo search carried
+    // data-k too, so every Save of that page sent both as "" and turned them off.
+    if (!el.matches("input, select, textarea, [data-list]")) return;
     const raw = el.value;
     let v: string | number | boolean | string[] = raw;
     if (el.dataset.list === "lines") v = raw.split("\n").map(x => x.trim()).filter(Boolean);
@@ -304,11 +307,30 @@ async function smartDraw() {
   const [m, p] = await Promise.all([api<Smart>("/api/meaning").catch(() => null), api<Smart>("/api/pictures").catch(() => null)]), box = $maybe("#smart");
   if (!box) return;
   const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
-    ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-k="${key}">Turn off</button>`
+    ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-key="${key}">Turn off</button>`
       : `<button class="sm primary" data-act="smartOn" data-w="${act}">Turn on${d.ready ? "" : ` (${fmtBytes(d.bytes)})`}</button>`}</div>`;
   box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")
     + row(p, "Photo search and tags", "Search photos by what's in them, like “dog on the beach”, and tag the clear ones: beach, dog, birthday, food.", "pictures", "picture_search");
   if (m?.downloading || p?.downloading) setTimeout(smartDraw, 1500);
+  if (p?.ready && p.on) void chipDraw();
+}
+
+/** Photo search on an Intel graphics chip (pictures.py): opt-in, and only kept if it measures faster on this NAS */
+interface Chip { there: boolean; on: boolean; building: boolean; failed: boolean; test: { use: boolean; cpu_ms: number | null; chip_ms: number | null; why: string } | null }
+async function chipDraw() {
+  const c = await api<Chip>("/api/pictures/chip").catch(() => null), box = $maybe("#smart");
+  if (!box || !c || !(c.there || c.on || c.building)) return;
+  const t = c.test, times = t?.cpu_ms != null && t.chip_ms != null ? ` (8 photos: ${t.cpu_ms} ms on the processor, ${t.chip_ms} ms on the chip)` : "";
+  const said = c.building ? `<span class="spin"></span> Rebuilding the worker for it. This takes a few minutes; photo search carries on afterwards.`
+    : c.failed ? `<span class="err">The worker couldn't be built for it, so nothing changed.</span> The end of the update log (Settings → Updates) says why.`
+    : !c.on ? "Makes photos searchable faster on a big library. OneNAS rebuilds its worker for it (a few minutes, about 400 MB more on the drive, more memory while it runs), measures the chip against the processor on this NAS, and only uses it if it's clearly faster."
+    : !t ? `<span class="spin"></span> On. Measuring it against the processor…`
+    : t.use ? `In use: about ${(t.cpu_ms! / Math.max(1, t.chip_ms!)).toFixed(1)}× as fast as the processor here${times}.`
+    : `Built, but not used. ${esc(t.why)}${times}`;
+  $maybe("#chiprow")?.remove();
+  box.insertAdjacentHTML("beforeend", `<div class="it" id="chiprow"><div class="grow"><div class="name">Photo search on the graphics chip <span class="small muted">Intel, optional</span></div><div class="small muted">${said}</div></div>
+    ${c.building ? "" : `<button class="sm ${c.on ? "" : "primary"}" data-act="chipSet" data-on="${c.on ? "" : "1"}">${c.on ? "Turn off" : "Try it"}</button>`}</div>`);
+  if (c.building || (c.on && !t)) setTimeout(() => { if ($maybe("#chiprow")) void chipDraw(); }, 5000);
 }
 
 export const yesNo = (k: SettingKey, yes: string, no: string) => `<select data-k="${k}" data-bool="1"><option value="true" ${V(k) ? "selected" : ""}>${yes}</option><option value="false" ${V(k) ? "" : "selected"}>${no}</option></select>`;
@@ -340,8 +362,14 @@ export function inboxHTML() {
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  chipSet: el => guard(async () => {
+    const on = !!el.dataset.on;
+    if (on && !confirm("Try photo search on the graphics chip?\n\nOneNAS rebuilds its worker (a few minutes; background work pauses meanwhile), then measures the chip against the processor and only uses it if it's faster. You can turn it off again here.")) return;
+    await api("/api/pictures/chip", { method: "POST", body: { on } });
+    await chipDraw();
+  }),
   smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
-  smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.k ?? ""]: false } }); await smartDraw(); }),
+  smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.key ?? ""]: false } }); await smartDraw(); }),
   rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),
   cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim();
     $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';

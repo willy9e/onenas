@@ -14,7 +14,7 @@ from . import local
 
 log = logging.getLogger("onenas.ai")
 router = APIRouter()
-FIELDS = ("ollama_url", "ollama_model", "embed_model", "vision_model", "vision_mode")
+FIELDS = ("ollama_url", "ollama_model", "embed_model", "vision_model", "vision_mode", "filing_model", "ai_parallel")
 
 
 def _owner() -> None:
@@ -26,8 +26,9 @@ def _owner() -> None:
 def state():
     _owner()
     with db.connect() as c:
-        n = c.execute("""SELECT count(*) FILTER (WHERE read_by = 'ai') AS ai, count(*) FILTER (WHERE status = 'extracted' OR (read_by = 'rules' AND status = 'done'
-                         AND kind IN ('pdf', 'document', 'spreadsheet', 'presentation', 'image', 'email'))) AS waiting FROM items""").fetchone()
+        from onenas import reading
+        w, args = reading.waiting_sql()
+        n = c.execute(f"SELECT count(*) FILTER (WHERE read_by = 'ai') AS ai, count(*) FILTER (WHERE {w}) AS waiting FROM items", args).fetchone()
         return {"values": {k: config.current(k) for k in FIELDS}, "local": local.look(c), "answering": db.get_state(c, "ai_ok") != "0", "meaning": meaning.ready() and config.MEANING_SEARCH, "read": n["ai"], "waiting": n["waiting"]}
 
 
@@ -72,6 +73,54 @@ def test(body: dict = Body(...)):
     except (requests.RequestException, ValueError) as e:
         return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}"}
     return {"ok": True, "models": models, "message": f"Connected: {len(models)} models installed"}
+
+
+@router.post("/api/ai/speed")
+def speed(body: dict = Body(...)):
+    """How many files a minute a model manages on that computer, asked one or several at a time. It reads
+    a few documents that are already read, again, and saves nothing: a way to try a smaller model for
+    filing, or more at once, before settling on it."""
+    _owner()
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+
+    from . import ollama
+    model = str(body.get("model") or "").strip() or ollama.filing_model()
+    many = max(1, min(4, int(body.get("parallel") or 1)))
+    with db.connect() as c:
+        rows = [dict(r) for r in c.execute(
+            """SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by FROM items
+               WHERE kind = ANY(%s) AND octet_length(coalesce(text_content, '')) >= 400 ORDER BY mtime DESC NULLS LAST LIMIT 4""",
+            (["pdf", "document", "spreadsheet", "presentation", "email"],))]
+    if len(rows) < 2:
+        raise HTTPException(400, "There aren't enough documents with text in them yet to measure with.")
+
+    def ask(item) -> bool:
+        try:
+            ollama.classify(item, [], model)
+            return True
+        except ollama.OllamaDown:
+            raise
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                raise
+            return False
+        except Exception:
+            return False
+    try:
+        ask(rows[0])                       # once before the clock starts: a model that has to load isn't its speed
+        at = time.time()
+        with ThreadPoolExecutor(many) as pool:
+            got = list(pool.map(ask, rows))
+    except ollama.OllamaDown as e:
+        raise HTTPException(502, f"The AI isn't answering: {e}"[:300])
+    except requests.HTTPError:
+        raise HTTPException(400, f"{model} isn't downloaded on that computer.")
+    secs = max(0.01, time.time() - at)
+    ok = sum(got)
+    return {"model": model, "parallel": many, "files": ok, "failed": len(got) - ok, "seconds": round(secs, 1), "per_minute": round(ok / secs * 60, 1)}
 
 
 @router.post("/api/ai/check")

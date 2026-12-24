@@ -234,6 +234,7 @@ export const actions = {
     toast("Saved");
     if (el.dataset.next) go(parseHash().route, {}, el.dataset.next); else viewSettings({}, S.step);
   }),
+  wzLater: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); go("home"); }),
   wzFinish: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); toast("Scanning started"); go("status"); }),
   signOut: () => guard(async () => { await api("/api/logout", { method: "POST" }); await clearOffline(); location.href = "/login"; }),
   pwChange: () => guard(async () => {

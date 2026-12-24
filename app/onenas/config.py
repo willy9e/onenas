@@ -37,6 +37,8 @@ MAX_TEXT_CHARS = int(env("MAX_TEXT_CHARS", "200000"))
 OLLAMA_URL = env("OLLAMA_URL", "").rstrip("/")             # empty = no AI (everything else still works)
 OLLAMA_MODEL = env("OLLAMA_MODEL", "gemma4:26b")
 OLLAMA_THINK = env("OLLAMA_THINK", "false").lower() == "true"
+FILING_MODEL = env("FILING_MODEL", "")          # empty = OLLAMA_MODEL. A smaller one reads and files faster; Ask keeps the big one
+AI_PARALLEL = max(1, min(4, int(env("AI_PARALLEL", "1"))))      # files the AI is given at once (its computer has to allow as many)
 # How long Ollama keeps models loaded between files
 OLLAMA_KEEP_ALIVE = env("OLLAMA_KEEP_ALIVE", "30m")
 EMBED_MODEL = env("EMBED_MODEL", "nomic-embed-text")
@@ -270,6 +272,10 @@ def vision_model():
     return VISION_MODEL or OLLAMA_MODEL
 
 
+def filing_model():
+    return FILING_MODEL or OLLAMA_MODEL
+
+
 # ---------------------------------------------------------------------------
 # Settings saved from the web UI (setup wizard / Settings page) override .env.
 # Values live in the `settings` table; both containers refresh them every few seconds.
@@ -355,6 +361,8 @@ SETTINGS = {
     "ollama_model": ("OLLAMA_MODEL", str, False),
     "embed_model": ("EMBED_MODEL", str, False),
     "vision_model": ("VISION_MODEL", str, False),
+    "filing_model": ("FILING_MODEL", lambda v: str(v or "").strip(), False),
+    "ai_parallel": ("AI_PARALLEL", lambda v: max(1, min(4, int(v or 1))), False),
     "vision_mode": ("VISION_MODE", lambda v: v if v in ("off", "scans") else "scans", False),
     "photo_folders": ("PHOTO_FOLDERS", _as_list, False),
     "immich_url": ("IMMICH_URL", _url, False),

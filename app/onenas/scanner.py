@@ -63,13 +63,31 @@ def pseudo_mounts() -> frozenset[str]:
     return _pseudo[1]
 
 
-def walk(root, skip_paths=(), volumes=()):
+def walk(root, skip_paths=(), volumes=(), twice=None):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
-    locked folders. volumes: the names of the volumes added beside the main folder."""
+    locked folders. volumes: the names of the volumes added beside the main folder. twice: a set that
+    is given the places where the main folder itself turns up again inside one of those volumes (on a
+    UGREEN /home is a part of /volume2, on a Synology /volume1/homes): it's the same folder by another
+    road, so it isn't walked, or everything in it would be indexed twice."""
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
+    try:
+        me = os.stat(base)
+        main = (me.st_dev, me.st_ino)
+    except OSError:
+        main = None
     for dirpath, dirnames, filenames in os.walk(root):
         tasks.beat()                        # a long first scan is still work getting done
+        if main and volumes and dirpath != base and os.path.relpath(dirpath, base).split(os.sep)[0] in volumes:
+            for d in list(dirnames):
+                try:
+                    st = os.stat(os.path.join(dirpath, d))
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) == main:
+                    dirnames.remove(d)
+                    if twice is not None:
+                        twice.add(os.path.relpath(os.path.join(dirpath, d), base).replace(os.sep, "/"))
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
         if dirpath == base or (os.path.dirname(dirpath) == base and os.path.basename(dirpath) in volumes):
             dirnames[:] = [d for d in dirnames if not system_top(d)]
@@ -230,7 +248,13 @@ def scan(conn, sub=None):
     with conn.cursor() as cur:
         cur.execute("CREATE TEMP TABLE IF NOT EXISTS scan_seen (path text)")
         cur.execute("TRUNCATE scan_seen")
-        for full, st in walk(top, skip, {d["name"] for d in storage.configured(conn)}):
+        twice: set[str] = set()
+        try:           # where the NAS's own list of mounts says the main folder is, besides what the walk meets
+            twice |= {f"{v['name']}/{v['main_inside']}" for v in storage.overview(conn)["volumes"] if v.get("main_inside") and v.get("indexed") == "added"}
+        except Exception as e:
+            log.info("couldn't ask where the main folder is among the volumes: %s", e)
+        skip |= twice
+        for full, st in walk(top, skip, {d["name"] for d in storage.configured(conn)}, twice):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -243,6 +267,7 @@ def scan(conn, sub=None):
         if batch:
             _write(cur, start, batch)
         cur.execute("ANALYZE scan_seen")
+        forget_twice(conn, twice, bool(sub))
         # Anything not seen this pass is gone from disk
         unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path)"
         if sub:
@@ -262,6 +287,31 @@ def scan(conn, sub=None):
     if not sub:
         note_scan(conn, count, removed, took)
     return count
+
+
+def main_twice(conn) -> set[str]:
+    """Where the last full scan met the main folder again inside a volume ("Volume2/@home/me")."""
+    from . import db
+    try:
+        return set(json.loads(db.get_state(conn, "main_twice") or "[]"))
+    except ValueError:
+        return set()
+
+
+def forget_twice(conn, twice: set[str], part: bool = False) -> None:
+    """What was indexed there before OneNAS noticed is forgotten, not recorded as deleted: the files are
+    all still in the main folder, and thousands of "deletions" would set off the mass-change alarm."""
+    from . import db
+    n = 0
+    for p in sorted(twice):
+        args = (p, p.replace("%", r"\%").replace("_", r"\_") + "/%")
+        n += db.delete_many(conn, "items", "path = %s OR path LIKE %s", args)
+        db.delete_many(conn, "file_events", "path = %s OR path LIKE %s", args)
+    if n:
+        log.info("forgot %d files that were indexed twice: %s is the main folder itself, inside a volume", n, ", ".join(sorted(twice)))
+    known = main_twice(conn)
+    if (twice - known) if part else (twice != known):
+        db.set_state(conn, "main_twice", json.dumps(sorted(twice | known if part else twice)))
 
 
 def note_scan(conn, files: int, removed: int, seconds: float) -> None:

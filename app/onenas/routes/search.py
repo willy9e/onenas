@@ -270,12 +270,14 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
     from .. import storage
     with conn() as c:
         vols = {d["name"] for d in storage.configured(c)}
-    folders = [f for f in folders if not scanner.system_here(folder or "", f["name"], vols)]      # the NAS's own (@docker, @kvm…): never shown
+        again = scanner.main_twice(c)             # the main folder met again inside a volume: it's shown once, as itself
+    folders = [f for f in folders if not scanner.system_here(folder or "", f["name"], vols)      # the NAS's own (@docker, @kvm…): never shown
+               and f"{folder + '/' if folder else ''}{f['name']}" not in again]
     try:
         with os.scandir(full) as it:
             for e in it:
                 if e.name not in have and e.is_dir(follow_symlinks=False) and not scanner.excluded(e.name) and not scanner.system_here(folder or "", e.name, vols) \
-                        and not config.library_dir(e.name) and (hidden or not e.name.startswith(".")):
+                        and not config.library_dir(e.name) and f"{prefix}{e.name}" not in again and (hidden or not e.name.startswith(".")):
                     rel = f"{prefix}{e.name}"
                     if locked.is_locked(None, rel, lockd) and not accounts.is_owner():
                         continue
