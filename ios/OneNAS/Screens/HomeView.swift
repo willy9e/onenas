@@ -6,6 +6,7 @@ import SwiftUI
 /// greeting are chosen in Settings, Home.
 struct HomeView: View {
     @Environment(Session.self) private var session
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var home: Loaded<Home> = .waiting
     @State private var adding: Adding?
     @State private var prefs = Prefs.shared
@@ -181,12 +182,18 @@ struct HomeView: View {
                             CardDivider()
                             // A folder's row opens what's waiting for that folder, as on the web
                             NavigationLink(value: Route.reviewGroup(group.key ?? "")) {
-                                HStack(spacing: 10) {
+                                // With very large text the folder and the count can't share a line
+                                // without the folder losing its middle: then one goes under the other
+                                let stacked = typeSize.isAccessibilitySize
+                                let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 10))
+                                layout {
                                     Text(group.key?.isEmpty == false ? group.key! : "(top folder)")
-                                        .font(.subheadline).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 6)
+                                        .font(.subheadline).foregroundStyle(Theme.ink).lineLimit(stacked ? 3 : 1).truncationMode(.middle)
+                                        .multilineTextAlignment(.leading)
+                                    if !stacked { Spacer(minLength: 6) }
                                     Text(Self.sure(group)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 9)
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
