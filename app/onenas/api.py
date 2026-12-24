@@ -222,7 +222,10 @@ def _mind_reader() -> None:
 
 # What a page sends by itself while you watch or listen: no reason for the background loops to look again
 NO_WAKE = ("/api/login", "/api/logout", "/api/play/", "/api/library/progress", "/api/library/seen", "/api/music/position", "/api/prefs", "/api/ask", "/api/selfcheck")
-QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status")   # what an open tab asks on its own
+# What an open tab asks on its own. Not somebody using OneNAS: Settings watching how far search by meaning or
+# photo search has got (the last three) would hold off the very work it's watching.
+QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status",
+         "/api/meaning", "/api/pictures", "/api/pictures/chip")
 # Of what a page sends by itself, what moves, removes or marks no file: the Map's kept list stays good
 # through these (memo.touched). Ask isn't among them: what it's asked to do can move files.
 NO_TOUCH = ("/api/play/", "/api/library/progress", "/api/library/seen", "/api/music/position", "/api/prefs")
