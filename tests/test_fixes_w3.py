@@ -1,6 +1,7 @@
 """Faults found by reading and using the web app's pages: Analytics, Review, Duplicates, moving in,
 importing, automations, a file's details, Music, the Map and the PDF tools. Where the fault is in the
 page itself (app/web/src, which has no tests of its own) the test reads the page's source."""
+import json
 import os
 import re
 import shutil
@@ -12,12 +13,19 @@ from conftest import ROOT, client, reset_db
 
 @pytest.fixture()
 def cl():
-    from onenas import config
-    reset_db()
-    for d in ("W3", "_to_delete/W3"):
-        shutil.rmtree(os.path.join(config.DATA_ROOT, d), ignore_errors=True)
-    os.makedirs(os.path.join(config.DATA_ROOT, "W3"))
-    return client(addons=())
+    """A signed-in client on an empty library, with a folder of its own on the NAS (W3). Nothing of it is left
+    afterwards, on the NAS or in the answers OneNAS keeps: the test files after this one scan the whole NAS."""
+    from onenas import config, memo
+    mine = [os.path.join(config.DATA_ROOT, d) for d in ("W3", "_to_delete/W3")]
+
+    def clear():
+        for d in mine:
+            shutil.rmtree(d, ignore_errors=True)
+        memo.forget()
+    reset_db(); clear()
+    os.makedirs(mine[0])
+    yield client(addons=())
+    clear()
 
 
 def _page(name):
@@ -106,11 +114,10 @@ def test_search_takes_several_endings(cl):
 
 
 def test_show_them_lists_the_installers_the_card_counts(cl):
-    from onenas import analytics, memo
+    from onenas import analytics
     for i, ext in enumerate(analytics.INSTALLER_EXT):
         _file(f"W3/setup{i}{ext}", size=(i + 1) * MB)
     _file("W3/notes.pdf", size=50 * MB)
-    memo.forget()                                                        # Analytics keeps its numbers for two minutes
     card = cl.get("/api/analytics").json()["index"]["cleanup"]["installers"]
     assert card["files"] == len(analytics.INSTALLER_EXT) == 8
     link = _show_them("Installers and disk images")
@@ -121,10 +128,8 @@ def test_show_them_lists_the_installers_the_card_counts(cl):
 
 
 def test_show_them_lists_only_the_large_videos_largest_first(cl):
-    from onenas import memo
     for name, size in (("clip.mp4", 5 * MB), ("film.mkv", 3 * GB), ("long.mp4", 7 * GB), ("disk.iso", 9 * GB)):
         _file(f"W3/{name}", size=size)
-    memo.forget()
     card = cl.get("/api/analytics").json()["index"]["cleanup"]["big_videos"]
     assert card["files"] == 2
     link = _show_them("Large videos (over 1 GB)")
@@ -213,3 +218,28 @@ def test_a_song_after_a_book_starts_as_a_song():
     assert re.search(r"if \(!same\) \{ player\.shuffle = false; player\.orig = undefined; \}", play[now:])
     # loading a file puts the speed back to the audio's default one, which a book had set to its own
     assert re.search(r"au\.defaultPlaybackRate = player\.book \? [^;]+ : 1;", play[:play.index("au.src = ")])
+
+
+# ---------------------------------------------------------------- the Map: the NAS's own photos are photos
+def test_map_points_say_what_kind_each_file_is(cl):
+    """What the Map's "Photos & videos" goes by: the NAS's own pictures come among its files, each with its kind."""
+    place = json.dumps({"geo:lat": "35.2271", "geo:long": "-80.8431"})
+    for name in ("IMG_1.jpg", "clip.mov", "survey.pdf"):
+        _file(f"W3/trip/{name}", meta=place)
+    files = {f["name"]: f["kind"] for f in cl.get("/api/map/points").json()["files"] if f["folder"] == "W3/trip"}
+    assert files == {"IMG_1.jpg": "image", "clip.mov": "video", "survey.pdf": "pdf"}
+
+
+def test_map_shows_the_nas_own_photos_as_photos():
+    js = _page("photos.ts")
+    m = js[js.index("export async function viewMap("):js.index("// A thumbnail Immich hasn't made yet")]
+    # "Photos & videos" was Immich's alone: the NAS's own were under "Files", and without Immich the tab was empty
+    assert 'show !== "files" ? pts.immich : []), files = (show !== "media" ? pts.files : [])' not in m
+    assert re.search(r'\.kind === "image" \|\| \w+\.kind === "video"', m)                # the iPhone app's rule (MapPins.swift)
+    # they were counted as files too
+    assert "pts.immich.length.toLocaleString()} photos & videos" not in m and "pts.files.length.toLocaleString()} files" not in m
+    # what's left is "Other files", as the option has always called it
+    assert '["files", "Other files"]' in m and '["files", "Other files"]' in _page("prefs.ts")
+    # and an empty map speaks of Immich only where there is one
+    assert "; Immich needs to finish reading them first.\" : \"\"" not in m
+    assert re.search(r"S\.cfg\.immich \? \"[^\"]*Immich[^\"]*\" : \"", m)

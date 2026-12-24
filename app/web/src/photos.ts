@@ -1,4 +1,4 @@
-import type { Actions, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch, PictureHits, PictureState } from "./types";
+import type { Actions, MapFile, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch, PictureHits, PictureState } from "./types";
 import { $, $maybe, api, errText, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, ls } from "./dom";
 import { go, meRole, render, renderNav } from "./router";
 import { S, view } from "./state";
@@ -143,7 +143,7 @@ export async function viewMap(params: Params) {
   renderNav("map");
   const show = params.show || pref("map.show");
   view().innerHTML = `<div class="toolbar wrap"><h2 style="margin:0">Map</h2>
-      <div class="segl" id="mapseg">${[["all", "Everything"], ["media", "Photos & videos"], ["files", "Files"]].map(([k, l]) => `<a href="#/map?show=${k}" class="${show === k ? "on" : ""}">${l}</a>`).join("")}</div>
+      <div class="segl" id="mapseg">${[["all", "Everything"], ["media", "Photos & videos"], ["files", "Other files"]].map(([k, l]) => `<a href="#/map?show=${k}" class="${show === k ? "on" : ""}">${l}</a>`).join("")}</div>
       <span id="mapinfo" class="small muted"></span></div>
     <div id="map" class="mapbox"><div class="empty">Loading map…</div></div>`;
   let pts: MapPoints;
@@ -172,10 +172,22 @@ export async function viewMap(params: Params) {
   const veiled = (p: object) => blurred((p as { sensitive?: boolean | null }).sensitive);
   const card = (img: string, veil: boolean) => veil ? `<span class="sens">${img}</span>` : img;
   const bounds: [number, number][] = [];
-  const media = (show !== "files" ? pts.immich : []), files = (show !== "media" ? pts.files : []);
+  // The NAS's own photos and videos are photos and videos here too, not files: without Immich they're all there are
+  const isMedia = (f: MapFile) => f.kind === "image" || f.kind === "video";
+  const own = pts.files.filter(isMedia), other = pts.files.filter(f => !isMedia(f));
+  const media = show !== "files" ? pts.immich : [], mine = show !== "files" ? own : [], files = show !== "media" ? other : [];
+  // A file of the NAS's own: its thumbnail for a pin, and a card that opens it
+  const filePin = (p: MapFile, cls: string) => {
+    const thumb = `/api/thumb/${p.id}`, veil = veiled(p);
+    const m = L.marker([p.lat, p.lon], { icon: pin(thumb, cls, veil), thumb, veil } as ThumbMarkerOptions);
+    m.bindPopup(() => `<div class="mpop">${card(`<img src="/api/thumb/${p.id}" alt="" onerror="this.remove()">`, veil)}<b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`, { minWidth: 180 });
+    bounds.push([p.lat, p.lon]);
+    return m;
+  };
   // Pins go on the map in one go (addLayers), in slices that leave the page responsive: one at a time, tens of
   // thousands of them freeze it for seconds
-  if (media.length) {
+  if (media.length || mine.length) {
     const g = cluster("media"), ms: ReturnType<typeof L.marker>[] = [];
     for (const p of media) {
       const thumb = `/api/immich/thumb/${encodeURIComponent(p.id)}`, veil = veiled(p);
@@ -184,6 +196,7 @@ export async function viewMap(params: Params) {
         <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="mapPhoto" data-id="${esc(p.id)}">View</button>${S.cfg.immich_url ? `<a href="${esc(S.cfg.immich_url)}/photos/${esc(p.id)}" target="_blank" rel="noopener"><button class="sm">Open in Immich</button></a>` : ""}</div></div>`, { minWidth: 180 });
       ms.push(m); bounds.push([p.lat, p.lon]);
     }
+    for (const p of mine) ms.push(filePin(p, "media"));
     g.addLayers(ms);
     map.addLayer(g);
   }
@@ -200,21 +213,20 @@ export async function viewMap(params: Params) {
         ms.push(m); bounds.push([p.lat, p.lon]);
         continue;
       }
-      const thumb = `/api/thumb/${p.id}`, veil = veiled(p);
-      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "files", veil), thumb, veil } as ThumbMarkerOptions);
-      m.bindPopup(() => `<div class="mpop">${card(`<img src="/api/thumb/${p.id}" alt="" onerror="this.remove()">`, veil)}<b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
-        <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`, { minWidth: 180 });
-      ms.push(m); bounds.push([p.lat, p.lon]);
+      ms.push(filePin(p, "files"));
     }
     g.addLayers(ms);
     map.addLayer(g);
   }
   if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 }); else map.setView([30, -40], 2);
+  const nMedia = pts.immich.length + own.length;
   $("#mapinfo").innerHTML = [
-    pts.immich.length ? `<span class="mkey media"></span>${pts.immich.length.toLocaleString()} photos & videos` : "",
-    pts.files.length ? `<span class="mkey files"></span>${pts.files.length.toLocaleString()} files` : "",
+    nMedia ? `<span class="mkey media"></span>${nMedia === 1 ? "1 photo or video" : `${nMedia.toLocaleString()} photos & videos`}` : "",
+    other.length ? `<span class="mkey files"></span>${other.length.toLocaleString()} other file${other.length === 1 ? "" : "s"}` : "",
     pts.immich_error ? `<span class="err">${esc(pts.immich_error)}</span>` : "",
-    !bounds.length && !pts.immich_error ? "Nothing with a location yet. Photos from a phone usually have one; Immich needs to finish reading them first." : "",
+    // an empty map: is it this tab only, or does nothing have a place yet?
+    bounds.length || pts.immich_error ? "" : show === "files" && nMedia ? "No other files have a location."
+      : `${show === "media" && other.length ? "No photos or videos have a location yet" : "Nothing with a location yet"}. Photos from a phone usually have one; ${S.cfg.immich ? "Immich needs to finish reading them first" : "they show here once OneNAS has read them"}.`,
   ].filter(Boolean).join(" · ");
   S.cleanup = () => map.remove();
 }
