@@ -456,14 +456,20 @@ def set_drives(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         info = overview(c)
         can = {v["path"]: v for v in info["volumes"] if v["indexed"] in ("no", "added")}
+        # On the list, and not on the NAS right now (unplugged, not mounted yet after a restart): it can stay.
+        # Left off for a change to another volume, all its files would be forgotten, with their tags.
+        there = {v["path"] for v in info["volumes"]}
+        away = {d["path"]: d["name"] for d in configured(c) if d["path"] not in there}
         want: list[dict[str, str]] = []
         names: set[str] = set()
         top = set(os.listdir(config.DATA_ROOT)) if os.path.isdir(config.DATA_ROOT) else set()
         before = {d["name"] for d in configured(c)}
         for d in (body.get("drives") or [])[:16]:
             path, name = str(d.get("path") or ""), str(d.get("name") or "").strip()
-            if path not in can:
+            if path not in can and path not in away:
                 raise HTTPException(400, f"{path or 'That'} isn't a volume OneNAS can add")
+            if name != away.get(path, name):
+                raise HTTPException(400, f"{path} isn't connected right now. Connect it before giving its folder another name")
             if not NAME.match(name) or name.lower() in ("users", "imports", "photos") or name.startswith("_"):
                 raise HTTPException(400, f"“{name}” can't be used as a folder name: letters, numbers, spaces, dots and dashes")
             if name.lower() in names:
@@ -473,9 +479,13 @@ def set_drives(request: Request, body: dict = Body(...)):
             names.add(name.lower())
             want.append({"path": path, "name": name})
         for d in want:                     # the folder each one is mounted on
-            os.makedirs(os.path.join(config.DATA_ROOT, d["name"]), exist_ok=True)
+            try:
+                os.makedirs(os.path.join(config.DATA_ROOT, d["name"]), exist_ok=True)
+            except OSError:
+                if d["path"] not in away:  # a drive that was pulled out can leave a mount there that only gives errors
+                    raise
         # the main folder, where it's inside a volume being added: left out there, so nothing is indexed twice
-        twice = {f"{d['name']}/{can[d['path']]['main_inside']}" for d in want if can[d["path"]].get("main_inside")}
+        twice = {f"{d['name']}/{can[d['path']]['main_inside']}" for d in want if d["path"] in can and can[d["path"]].get("main_inside")}
         if twice - set(config.EXCLUDE_FOLDERS):
             from . import setup
             setup._save(c, "exclude_folders", sorted(set(config.EXCLUDE_FOLDERS) | twice))
