@@ -207,12 +207,20 @@ SQL
 
 # When this service starts, nothing is being backed up or restored. A "running" left behind is one that was
 # cut short (the NAS restarted, or this service was rebuilt): say so, or the page waits for it for ever with
-# its buttons off, and every new one is refused. A restore that was asked for and not begun still has its
-# request, and the first turn of the loop takes it.
+# its buttons off, and every new one is refused. A restore that was asked for a moment ago and not begun still
+# has its request, and the first turn of the loop takes it.
 left_running() { grep -Eq '"state": ?"running"' "$ST/$1" 2>/dev/null; }
 
 cut_short() {
   left_running backup-status.json && status failed "The backup was interrupted when the backup service restarted. Press Back up now to make a new one."
+  # One that was asked for just before this service was stopped, and it's started days later: OneNAS has gone on
+  # since, and all of that would make way for the backup. Only looked at here: in the loop below one can rightly
+  # have waited this long, behind a backup or a check.
+  if [ -n "$(find "$ST/restore-request" -mmin +15 2>/dev/null)" ]; then
+    rm -f "$ST/restore-request"
+    rstatus failed "The backup service wasn't running when you asked for this, so it wasn't done and nothing was changed. Ask for it again if you still want it."
+    return
+  fi
   [ ! -f "$ST/restore-swap" ] && [ ! -f "$ST/restore-request" ] && left_running restore-status.json || return 0
   # Up to the moment the two change places a restore only works next to what's here, and from then on there's a
   # note, by which settle says how it ended. An older version of this script made none. Whether they did change

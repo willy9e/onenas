@@ -201,6 +201,23 @@ def test_what_an_older_version_left_in_the_middle_is_put_right(nas):
     assert not (nas.st / "restore-swap").exists()
 
 
+def test_a_restore_asked_for_long_ago_isnt_carried_out_when_the_service_comes_back(nas):
+    """Asked for just as the backup service stopped, and it was started again days later: OneNAS has gone on meanwhile."""
+    asked = nas.st / "restore-request"
+    for ask in (nas.dump, "undo"):
+        nas.add("d")
+        was = _both(nas)
+        (nas.st / "restore-status.json").write_text('{"state":"running","message":"Waiting for the backup service","at":"2026-12-01T03:00:00Z"}')
+        asked.write_text(ask)
+        os.utime(asked, (time.time() - 3600,) * 2)
+        said, _ = nas.script()
+        assert said["state"] == "failed" and "nothing was changed" in said["message"] and "wasn't running" in said["message"], said
+        assert not asked.exists() and _both(nas) == was
+        # one from just before a restart is
+        said, _ = nas.script(ask)
+        assert said["state"] == "swapped" and _both(nas)[1] == was[0], said
+
+
 # ---------------------------------------------------------------- Move to another NAS (movein.py)
 THEN = datetime(2024, 5, 1, 12, 0, tzinfo=timezone.utc)
 LATER = THEN + timedelta(days=30)
