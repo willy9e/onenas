@@ -175,7 +175,7 @@ def test_a_page_the_owner_locked_off_comes_back_when_the_lock_is_lifted(cl):
     """An account's list of hidden pages reaches it with the pages the owner locked off already in it. Saving
     any change to the list wrote those in as the account's own choice, so they stayed hidden after the lock went."""
     kid = cl.post("/api/accounts", json={"name": "Kid", "role": "viewer", "password": OTHER}).json()["id"]
-    lock = lambda names: cl.put(f"/api/accounts/{kid}/prefs", json={"locked": {"menu.hidden": names} if names else {}})
+    lock = lambda names: cl.put(f"/api/accounts/{kid}/prefs", json={"locked": {"menu.hidden": names}})      # [] lets it go
     hidden = lambda t: t.get("/api/prefs").json()["prefs"]["menu.hidden"]
     assert lock(["map"]).status_code == 200
     k = _signin("Kid")
