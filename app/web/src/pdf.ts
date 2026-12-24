@@ -24,6 +24,8 @@ async function addFile(id: number) {
   pages.push(...f.pages.map(([w, h], page): Page => ({ item: f.id, page, turn: 0, marks: [], w, h, key: nextKey++ })));
 }
 
+/** How many pages the file really has: only the first 3,000 are listed. (api-types.ts has `total` once it's made again; this reads it until then.) */
+const total = (f: PdfInfo) => (f as PdfInfo & { total?: number }).total ?? f.pages.length;
 const shown = (p: Page) => p.turn % 180 ? { w: p.h, h: p.w } : { w: p.w, h: p.h };
 const marksHTML = (p: Page) => p.marks.map(m => `<span class="pdmark ${m.kind}" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${m.image ? `<img src="${m.image}" alt="">` : ""}</span>`).join("");
 /** A page's picture, turned the way it will be */
@@ -33,15 +35,16 @@ function faceHTML(p: Page, width: number) {
 }
 
 function draw() {
-  const first = files[0], multi = files.length > 1, pdf0 = first.pdf && !multi, n = sel.size;
+  const first = files[0], multi = files.length > 1, pdf0 = first.pdf && !multi, n = sel.size, cut = files.filter(f => total(f) > f.pages.length);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0" class="ellip">${multi ? "Combine into a PDF" : esc(first.name)}</h2><span class="muted small">${pages.length} page${pages.length === 1 ? "" : "s"}</span></div>
     ${files.some(f => f.signed) ? `<div class="note small">This PDF has a digital signature. Any change makes that signature invalid, so keep the original.</div>` : ""}
+    ${cut.map(f => `<div class="note small">Only the first ${f.pages.length.toLocaleString()} of ${multi ? `${esc(f.name)}'s` : "its"} ${total(f).toLocaleString()} pages are shown here. The rest won't be in what you save${pdf0 ? ", so it can't replace the original" : ""}.</div>`).join("")}
     ${pdf0 && first.form ? `<div class="note small row wrap"><span class="grow">This is a form with ${first.form} box${first.form === 1 ? "" : "es"} to fill in.</span><a class="btn sm" href="#/form/${first.id}">${icon("pen")} Fill it in</a></div>` : ""}
     <div class="toolbar pdbar"><button class="sm" data-act="pdAdd">${icon("plus")} Add pages…</button><span class="pdsep"></span>
       <button class="sm" data-act="pdAll">${n === pages.length ? "Select none" : "Select all"}</button><button class="sm" data-act="pdTurn" ${n ? "" : "disabled"}>${icon("repeat")} Turn</button>
       <button class="sm" data-act="pdDrop" ${n && n < pages.length ? "" : "disabled"}>${icon("trash")} Remove</button><button class="sm" data-act="pdTake" ${n && n < pages.length ? "" : "disabled"} title="Save just these pages as a file of their own">${n === 1 ? "Save this page apart" : `Save these ${n || ""} apart`}</button>
       ${pdf0 && pages.length > 1 && !changed ? `<button class="sm" data-act="pdSplit">Split into files…</button>` : ""}
-      <span class="right row"><button class="primary" data-act="pdSave" ${changed ? "" : "disabled"}>Save as a new file</button>${pdf0 ? `<button data-act="pdReplace" ${changed ? "" : "disabled"}>Replace the original</button>` : ""}</span></div>
+      <span class="right row"><button class="primary" data-act="pdSave" ${changed ? "" : "disabled"}>Save as a new file</button>${pdf0 && !cut.length ? `<button data-act="pdReplace" ${changed ? "" : "disabled"}>Replace the original</button>` : ""}</span></div>
     <p class="muted small">Tap a page to sign it, type on it or black something out. Drag pages to reorder them.</p>
     <div class="pdgrid">${pages.map((p, i) => `<div class="pdpage ${sel.has(p.key) ? "sel" : ""}" draggable="true" data-i="${i}"><a href="javascript:void 0" data-act="pdMark" data-i="${i}" aria-label="Page ${i + 1}: sign, type or black out">${faceHTML(p, 320)}</a>
       <div class="row small"><label class="row"><input type="checkbox" data-pick="${p.key}" ${sel.has(p.key) ? "checked" : ""} aria-label="Select page ${i + 1}"> ${i + 1}</label><span class="grow"></span>

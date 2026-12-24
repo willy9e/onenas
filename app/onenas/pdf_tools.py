@@ -90,10 +90,11 @@ def info(item_id: int):
         for p in pdf.pages[:MAX_PAGES]:
             w, h = _size(p)
             pages.append([round(w, 1), round(h, 1)])
+        total = len(pdf.pages)                 # a longer PDF is listed up to MAX_PAGES: this says there are more
         signed = "/AcroForm" in pdf.Root and any("/Sig" == str(f.get("/FT", "")) and "/V" in f for f in (pdf.Root.AcroForm.get("/Fields") or []))
         from . import pdf_forms
         form = pdf_forms.count(pdf) if it["ext"] == ".pdf" else 0
-    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "signed": bool(signed), "form": form}
+    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "total": total, "signed": bool(signed), "form": form}
 
 
 def _size(p) -> tuple[float, float]:
@@ -242,8 +243,10 @@ def _plain_pages(pdf) -> None:
 def build(c, pages: list[Any]) -> tuple[bytes, list[dict[str, Any]], bool]:
     """The new PDF from [{item, page, turn, marks}], the files it came from, and whether anything was blacked out."""
     import pikepdf
-    if not pages or len(pages) > MAX_PAGES:
+    if not pages:
         raise HTTPException(400, "Keep at least one page")
+    if len(pages) > MAX_PAGES:
+        raise HTTPException(400, f"A PDF made here can have {MAX_PAGES:,} pages at most, and this would have {len(pages):,}")
     srcs: dict[int, tuple[dict[str, Any], Any]] = {}
     out = pikepdf.new()
     blacked: dict[int, list[tuple[float, float, float, float]]] = {}
@@ -344,6 +347,18 @@ def replace(c, it: dict[str, Any], data: bytes) -> None:
     _write(it["full"], data)
 
 
+def _all_listed(it: dict[str, Any]) -> None:
+    """Refuse to put pages in place of a PDF that has more pages than info() lists. What is saved is
+    made of listed pages only, so every page after them would be gone from the file."""
+    if it["ext"] != ".pdf":
+        return                                 # replace() says that only a PDF can be replaced
+    with _open(it) as pdf:
+        n = len(pdf.pages)
+    if n > MAX_PAGES:
+        raise HTTPException(400, f"{it['name']} has {n:,} pages and only the first {MAX_PAGES:,} can be changed here, "
+                                 "so it can't be replaced. Save a new file instead")
+
+
 def save_new(c, folder: str, name: str, data: bytes) -> str:
     """A new PDF in that folder, never over another file. Returns its path."""
     rel_dir, full_dir = files._abs(folder)
@@ -359,6 +374,8 @@ def save_new(c, folder: str, name: str, data: bytes) -> str:
 def save(request: Request, body: dict = Body(...)):
     """{pages: [...], name, folder} makes a new file; {pages, replace: id} changes that PDF, keeping its earlier version."""
     with db.connect() as c:
+        if body.get("replace"):
+            _all_listed(_source(c, body["replace"]))       # before the work of making it
         data, srcs, blacked = build(c, body.get("pages") or [])
         if body.get("replace"):
             it = _source(c, body["replace"])
@@ -391,6 +408,8 @@ def split(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, "bad pages")
         if not 2 <= len(parts) <= 500:
             raise HTTPException(400, "That makes one file, or more than 500")
+        if any(len(p) > MAX_PAGES for p in parts):     # said now, not after the parts before it are written
+            raise HTTPException(400, f"A PDF made here can have {MAX_PAGES:,} pages at most. Put fewer pages in each file")
         rel_dir, full_dir = files._abs(organize.posixpath.dirname(it["path"]))
         files._guard(c, it["path"])
         stem, made = os.path.splitext(it["name"])[0], []

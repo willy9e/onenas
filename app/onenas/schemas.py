@@ -1475,7 +1475,8 @@ class PdfInfo(TypedDict):
     name: str
     path: str
     pdf: bool
-    pages: list[list[float]]       # each page's [width, height] as it shows
+    pages: list[list[float]]       # each page's [width, height] as it shows; the first 3,000 of a longer PDF
+    total: int                     # the pages the file really has
     signed: bool
     form: int                      # fields to fill in
 
