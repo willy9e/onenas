@@ -7,6 +7,7 @@ import hmac
 import secrets
 import struct
 import time
+import unicodedata
 
 from . import config, db
 
@@ -33,7 +34,7 @@ def digits(typed):
 
 def check_code(secret, code, conn=None, now=None):
     """True for a current code that hasn't been used yet (it's then marked used)."""
-    code = "".join(ch for ch in str(code or "") if ch.isdigit())
+    code = digits(code)
     if not secret or len(code) != DIGITS:
         return False
     t = int((now or time.time()) // STEP)
@@ -76,7 +77,8 @@ def new_recovery_codes(n=10):
 
 def use_recovery(conn, code, save):
     """True if `code` is an unused recovery code (it's then used up)."""
-    h = _hash(str(code or ""))
+    # What it was typed on doesn't matter here either: a wide ａ is an a, and an Arabic 3 is a 3
+    h = _hash("".join(digits(ch) or ch for ch in unicodedata.normalize("NFKC", str(code or ""))))
     left = list(config.AUTH.get("recovery") or [])
     for i, x in enumerate(left):
         if hmac.compare_digest(x, h):
