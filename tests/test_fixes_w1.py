@@ -75,6 +75,8 @@ def test_the_web_names_only_the_lock_it_changes():
     s = _web("menu-settings.ts")
     assert "...t.locked" not in s
     assert 'body: { locked: { "menu.hidden": [...lk] } }' in s and "body: { locked: { [k]: v } }" in s
+    # a lock that couldn't be saved isn't left on the page as if it had been
+    assert "finally { await redraw(); }" in s and 'finally { el.value = String(t.locked[k] ?? ""); }' in s
 
 
 def _file(rel, body=b"x", **cols):

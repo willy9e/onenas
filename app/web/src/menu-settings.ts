@@ -163,8 +163,10 @@ document.addEventListener("change", e => {
   } else if (el.dataset.lockpref && S.prefTarget) {
     const t = S.prefTarget, k = el.dataset.lockpref, v = el.value || null;
     lockSave(async () => {
-      const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { [k]: v } } });
-      t.locked = r.locked; toast("Saved", 1200);
+      try {
+        const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { [k]: v } } });
+        t.locked = r.locked; toast("Saved", 1200);
+      } finally { el.value = String(t.locked[k] ?? ""); }       // the box as well shows what holds
     });
   } else if (el.dataset.pref && el.closest("#ws-menu")) {
     setTimeout(() => guard(redraw), 400);       // headings or merges change what the list shows
