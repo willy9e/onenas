@@ -9,6 +9,7 @@ import posixpath
 import re
 import secrets
 import time
+import unicodedata
 from datetime import datetime
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -148,9 +149,36 @@ def page_image(pid: str):
     return FileResponse(_path(pid), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
+# A file's name can have 255 bytes, and a scan's gets " (999)", ".pdf" and, while it's written, ".part" after it
+NAME_BYTES = 240
+FLAG_LETTERS = "".join(map(chr, range(0x1F1E6, 0x1F200)))     # a flag is two of these
+
+
+def _joined(ch):
+    """Whether a character belongs to the one before it: an accent or another mark, the selector after
+    an emoji, a skin tone, the joiner between the people of a family, a tag (the flag of Wales ends in those)."""
+    return (unicodedata.category(ch) in ("Mn", "Mc", "Me") or ch == "\u200d"
+            or "\U0001f3fb" <= ch <= "\U0001f3ff" or "\U000e0020" <= ch <= "\U000e007f")
+
+
 def _name(raw):
-    n = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(raw or "")).strip(" .")[:120]
-    return n or "Scan " + datetime.now().strftime("%Y-%m-%d %H.%M")
+    """What a scan is called: at most 120 letters, as ever, and no more bytes than the disk takes for a
+    name (in most scripts a letter is two or three bytes, so 120 of them are too many). It's never cut
+    inside a letter with its accents, or inside an emoji made of several."""
+    whole = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(raw or "")).strip(" .")
+    whole = whole.encode("utf-8", "ignore").decode("utf-8")        # half of a pair of surrogates can't be written, in a name either
+    n = whole[:120].encode("utf-8")[:NAME_BYTES].decode("utf-8", "ignore")
+    cut = whole[len(n):len(n) + 1]                                  # the first character that didn't fit, if one didn't
+    if cut and (_joined(cut) or n.endswith("\u200d")):
+        while n:                                                    # the last letter or emoji goes whole: with its marks,
+            while n and _joined(n[-1]):                             # and with what it's joined to
+                n = n[:-1]
+            n = n[:-1]
+            if not n.endswith("\u200d"):
+                break
+    elif cut and cut in FLAG_LETTERS and (len(n) - len(n.rstrip(FLAG_LETTERS))) % 2:
+        n = n[:-1]                                                  # half a flag
+    return n.strip(" .") or "Scan " + datetime.now().strftime("%Y-%m-%d %H.%M")
 
 
 @router.post("/api/capture/save")

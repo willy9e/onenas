@@ -20,10 +20,14 @@ def cl():
 @pytest.fixture()
 def nas():
     from onenas import config
-    for n in os.listdir(config.DATA_ROOT) if os.path.isdir(config.DATA_ROOT) else []:
-        if n.startswith(("S4b", "Users", "_to_delete")):
-            shutil.rmtree(os.path.join(config.DATA_ROOT, n), ignore_errors=True)
-    return config.DATA_ROOT
+
+    def sweep():
+        for n in os.listdir(config.DATA_ROOT) if os.path.isdir(config.DATA_ROOT) else []:
+            if n.startswith(("S4b", "Users", "_to_delete")):
+                shutil.rmtree(os.path.join(config.DATA_ROOT, n), ignore_errors=True)
+    sweep()
+    yield config.DATA_ROOT
+    sweep()                 # nothing of these tests is left for another file's scan to find
 
 
 def _file(rel, body=b"x", **cols):
@@ -399,3 +403,47 @@ def test_the_map_drops_a_pin_as_soon_as_someone_changes_its_file(cl, nas, kept):
     # the next thing anyone changes through the web has the Map look again
     assert cl.post("/api/fs/folder", json={"path": "S4b", "name": "New"}).status_code == 200
     assert pins() == {b}
+
+
+# ---------------------------------------------------------------- a scan's name
+def test_a_scan_with_a_long_name_in_another_script_is_saved(cl, nas, tmp_path, monkeypatch):
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "cache"))
+    name = "領収書" * 40                                       # 120 letters, and 360 bytes: more than a file's name can have
+    for ending in (".pdf", " (2).pdf"):                         # a second scan of that name gets its number, and still fits
+        s = cl.post("/api/capture/save", json={"pages": [_page(cl)], "name": name, "folder": "S4b/Scans"})
+        assert s.status_code == 200, s.text
+        base = os.path.basename(s.json()["path"])
+        assert base.endswith(ending) and base.startswith(name[:80]) and len((base + ".part").encode()) <= 255, base
+        assert os.path.isfile(os.path.join(nas, s.json()["path"]))
+    # half of a pair of surrogates can't be written at all: it's left out, and the scan is saved
+    body = json.dumps({"pages": [_page(cl)], "name": "Beleg \ud83d Mai", "folder": "S4b/Scans"})
+    assert "\\ud83d" in body
+    s = cl.post("/api/capture/save", content=body.encode(), headers={"Content-Type": "application/json"})
+    assert s.status_code == 200 and s.json()["path"] == "S4b/Scans/Beleg  Mai.pdf", s.text
+
+
+def test_a_scans_name_is_never_cut_inside_a_letter_or_an_emoji():
+    from onenas.capture import _name
+    assert _name("Passport") == "Passport" and _name("  Lohn: März 2026. ") == "Lohn  März 2026"       # names that fit are as they were
+    assert _name("a" * 300) == "a" * 120 and _name("ä" * 300) == "ä" * 120                               # 120 letters at most, as before
+    cjk = "書" * 78                                             # 234 bytes
+    assert len(_name("書" * 120).encode()) == 240 and _name("書" * 120) == "書" * 80
+    # the cut falls between a letter and its accent: the letter goes too, not left bare
+    assert _name(cjk + "abcde\u0301x") == cjk + "abcd"
+    assert _name("a" * 119 + "e\u0301x") == "a" * 119                                                    # the same at 120 letters
+    # an accent on a letter that fits whole stays
+    assert _name(cjk + "abce\u0301x") == cjk + "abce\u0301"
+    # inside an emoji made of several, wherever in it the 240th byte falls: the name ends before the emoji
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"                                               # 18 bytes
+    for lead in ("書" * 76 + "a" * k for k in range(13)):
+        assert _name(lead + family + "x") == lead, len(lead.encode())
+    assert _name("書" * 74 + family + "x") == "書" * 74 + family                                           # one that fits whole stays
+    assert _name(cjk + "ab" + "\U0001f44d\U0001f3fdx") == cjk + "ab"                                     # a thumb and its skin tone
+    assert _name(cjk + "\u2764\ufe0fxx") == cjk + "\u2764\ufe0f"                                          # a heart that fits whole
+    assert _name(cjk + "a" + "\u2764\ufe0fx") == cjk + "a"                                               # and one that doesn't
+    # a flag is two letters: never one of them alone
+    assert _name(cjk + "ab" + "\U0001f1e9\U0001f1eax") == cjk + "ab"
+    assert _name("書" * 77 + "a" + "\U0001f1e9\U0001f1ea" + "\U0001f1eb\U0001f1f7") == "書" * 77 + "a" + "\U0001f1e9\U0001f1ea"
+    # nothing left to call it by: the usual name
+    endless = "\U0001f468" + "\u200d\U0001f469" * 40                                                     # one emoji, 284 bytes long
+    assert _name("\ud83d").startswith("Scan 20") and _name(endless).startswith("Scan 20") and _name(" . ").startswith("Scan 20")
