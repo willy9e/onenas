@@ -313,7 +313,7 @@ document.addEventListener("click", e => {
 /** For pages: whether a part is hidden by its options */
 export const hiddenPart = (k: "status.hidden" | "analytics.hidden" | "home.hidden", part: string) => pref(k).includes(part);
 
-/** Prefill helper for the scan name */
-export const scanName = () => { const p = pref("scan.name"); return p ? p.replace("{date}", new Date().toISOString().slice(0, 10)) : ""; };
+/** Prefill helper for the scan name. {date} is today's date where the person is, not the day it is in London. */
+export const scanName = () => { const p = pref("scan.name"), d = new Date(), two = (n: number) => String(n).padStart(2, "0"); return p ? p.replace("{date}", `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`) : ""; };
 
 export const prefsReady = () => !!$("#view");

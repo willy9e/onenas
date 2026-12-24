@@ -352,3 +352,12 @@ def test_signing_in_opens_the_page_the_link_was_for(cl):
     assert 'location.href = "/login" + (location.hash.startsWith("#/") ? location.hash : "");' in _part(_src("signed-out.ts"), "export async function toSignIn(", "\n}")
     # Sign out doesn't: the next person to sign in there starts on their own start page
     assert 'await signedOut(); location.href = "/login"; }' in _src("security.ts")
+
+
+def test_a_scan_named_by_date_gets_todays_date_where_you_are():
+    """{date} in a scan's name was the day in London: in the Americas in the evening tomorrow's, in Asia and
+    Australia in the morning yesterday's."""
+    name = next(line for line in _src("prefs.ts").splitlines() if line.startswith("export const scanName"))
+    assert "toISOString" not in name
+    assert "d.getFullYear()" in name and "d.getMonth() + 1" in name and "d.getDate()" in name and "padStart(2, " in name
+    assert name.count('"{date}"') == 1
