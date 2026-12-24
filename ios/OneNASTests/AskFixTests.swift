@@ -74,7 +74,8 @@ final class AskFixTests: XCTestCase {
 
     func testWhatCameOfTakingAChangeBack() {
         func undone(_ done: Int, left: Int = 0) -> String {
-            Asking.undone(.init(done: done, skipped: (0..<left).map { .init(id: $0, reason: "it's taken") }))
+            Asking.undone(.init(done: done, skipped: (0..<left).map { .init(id: $0, reason: "it's taken") }),
+                          of: .init(done: done + left, errors: [], actionId: 7, batch: "ask-1", message: ""))
         }
         XCTAssertEqual(undone(12), "Undone. Put back 12 files.")
         XCTAssertEqual(undone(1), "Undone. Put back 1 file.")
@@ -83,6 +84,15 @@ final class AskFixTests: XCTestCase {
         XCTAssertEqual(undone(11, left: 1), "11 of 12 put back. The other one couldn't be: it's taken.")
         XCTAssertEqual(undone(0, left: 12), "None of the 12 files could be put back: it's taken.")
         XCTAssertEqual(undone(0, left: 1), "The file couldn't be put back: it's taken.")
+        // A tag or a category that was changed by hand since stays, and the NAS counts what it took back
+        func back(_ done: Int, of all: Int) -> String {
+            Asking.undone(.init(done: done, skipped: []), of: .init(done: all, errors: [], actionId: 7, message: ""))
+        }
+        XCTAssertEqual(back(4, of: 4), "Undone. Put back 4 files.")
+        XCTAssertEqual(back(3, of: 4), "Undone. Put back 3 files. One was changed since and stays as it is.")
+        XCTAssertEqual(back(1, of: 4), "Undone. Put back 1 file. 3 were changed since and stay as they are.")
+        XCTAssertEqual(back(0, of: 1), "Nothing was put back: the file was changed since and stays as it is.")
+        XCTAssertEqual(back(0, of: 4), "Nothing was put back: the 4 files were changed since and stay as they are.")
     }
 
     /// The NAS ends its words with its program's own name for what went wrong.

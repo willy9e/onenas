@@ -87,6 +87,19 @@ extension OneNASClient {
         try await act("/api/move/folder", ["from": .s(old), "to": .s(new)], within: Self.movingFiles)
     }
 
+    /// The same for several folders, all told at once and by the names the backup had: the only way to tell
+    /// of two that have taken each other's names. No from a NAS that hears of one at a time (up to 0.23.13),
+    /// which has changed nothing then.
+    func movedFolders(_ moved: [(old: String, new: String)]) async throws -> Bool {
+        let pairs = moved.map { J.o(["from": .s($0.old), "to": .s($0.new)]) }
+        do {
+            try await act("/api/move/folder", ["pairs": .a(pairs)], within: Self.movingFiles)
+            return true
+        } catch APIError.server(status: 400, message: let words) where words.hasPrefix("Say which folder it was") {
+            return false
+        }
+    }
+
     /// The files are here: OneNAS scans again. It turns that down while many of them are missing,
     /// unless it's told `anyway`, since it forgets the ones it doesn't find.
     func filesAreHere(anyway: Bool) async throws { try await act("/api/move/ready", ["anyway": .b(anyway)], within: 90) }

@@ -242,17 +242,42 @@ final class DoorMoreTests: XCTestCase {
     func testAFolderThatMadeRoomForAnotherGoesFirst() {
         func order(_ places: [String: String], here: Int = 0) -> [String] {
             let folders = places.keys.map { MoveState.Folder(folder: $0, files: 10, found: here) }
-            return MoveInView.inOrder(places, of: folders).map { "\($0.old) > \($0.new)" }
+            let moved = MoveInView.inOrder(places, of: folders)
+            return moved.order.map { "\($0.old) > \($0.new)" } + moved.circle.map { "(\($0.old) > \($0.new))" }
         }
         XCTAssertEqual(order(["Photos": "Pictures", "Pictures": "Old", "Scans": "Photos"]), ["Pictures > Old", "Photos > Pictures", "Scans > Photos"])
         XCTAssertEqual(order(["Bills": "", "Music": "Music", "Books": "Library"]), ["Books > Library"])
-        // Two that changed places can't both be first
-        XCTAssertEqual(order(["A": "B", "B": "A"]).count, 2)
+        // Two that changed places can't both be first, and what goes to one of them can't either
+        XCTAssertEqual(order(["A": "B", "B": "A"]), ["(A > B)", "(B > A)"])
+        XCTAssertEqual(order(["0": "A", "A": "B", "B": "A", "Z": "Y"]), ["Z > Y", "(0 > A)", "(A > B)", "(B > A)"])
         // The same to the eye, and to Swift, but not to the NAS: "ü" as one letter, and as "u" with its dots
-        XCTAssertEqual(order(["B\u{FC}cher": "Bu\u{308}cher"]).count, 1)
+        XCTAssertEqual(order(["B\u{FC}cher": "Bu\u{308}cher"]), ["B\u{FC}cher > Bu\u{308}cher"])
         // It was copied to its old place after all, once "Pictures" had been chosen for it
         XCTAssertEqual(order(["Photos": "Pictures"], here: 100), [])
         XCTAssertEqual(order([:]), [])
+    }
+
+    /// Folders that took each other's names: a NAS that hears of several at once is told of them together. An
+    /// older one turns that down, and nothing is told to it: its files' tags would get mixed up.
+    func testFoldersThatChangedPlacesAreToldTogether() async throws {
+        let moved = [(old: "Photos", new: "Pictures"), (old: "Pictures", new: "Photos")]
+        let new = client(200, #"{"folders": []}"#)
+        let isTold = try await new.movedFolders(moved)
+        XCTAssertTrue(isTold)
+        XCTAssertEqual(Answering.asked.value.map { $0.url?.path }, ["/api/move/folder"])
+
+        let old = client(400, #"{"detail": "Say which folder it was, and where it is now"}"#)
+        let isTaken = try await old.movedFolders(moved)
+        XCTAssertFalse(isTaken)
+        // What else is wrong is said
+        let away = client(400, #"{"detail": "There's no folder Pictures on this NAS"}"#)
+        let why = await problem { _ = try await away.movedFolders(moved) }
+        XCTAssertEqual(why, .server(status: 400, message: "There's no folder Pictures on this NAS"))
+
+        // The words name the ones that have each other's names, and not the one that waits for them
+        let words = MoveInView.swapped([(old: "Bills", new: "Photos")] + moved)
+        XCTAssertTrue(words.hasPrefix("“Photos” is now “Pictures”, “Pictures” is now “Photos”: these folders have taken each other's names."), words)
+        XCTAssertFalse(words.contains("Bills"))
     }
 
     func testOnlyTheOwnerOfANewOneNASSetsItUp() throws {

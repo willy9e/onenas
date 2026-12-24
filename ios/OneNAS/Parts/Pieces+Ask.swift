@@ -500,9 +500,16 @@ extension Asking {
         applied.errors.count < 20 ? applied.errors.count : max(applied.errors.count, plan.count - applied.done)
     }
 
-    /// What came of taking a change back: a file whose old place is taken by now stays where it is.
-    static func undone(_ back: Filing.BatchUndone) -> String {
+    /// What came of taking a change back: a file whose old place is taken by now stays where it is, and one
+    /// whose tag or category was changed by hand since keeps that (the NAS doesn't count it, from 0.23.14 on).
+    static func undone(_ back: Filing.BatchUndone, of applied: Applied) -> String {
         guard let why = back.skipped.first?.reason else {
+            let kept = applied.batch == nil ? max(0, applied.done - back.done) : 0
+            if kept > 0 {
+                let since = "\(kept == 1 ? "was changed since and stays as it is" : "were changed since and stay as they are")."
+                if back.done == 0 { return kept == 1 ? "Nothing was put back: the file \(since)" : "Nothing was put back: the \(kept.formatted()) files \(since)" }
+                return "Undone. Put back \(Upkeep.count(back.done, "file", "files")). \(kept == 1 ? "One" : kept.formatted()) \(since)"
+            }
             return back.done > 0 ? "Undone. Put back \(Upkeep.count(back.done, "file", "files"))." : "That was undone already."
         }
         let left = back.skipped.count, all = back.done + left
@@ -1143,7 +1150,7 @@ extension Asking {
                     Text("\(Asking.failed(applied, of: plan).formatted()) couldn't: \(first)").font(.footnote).foregroundStyle(Theme.warn)
                 }
                 if let back = exchange.putBack {
-                    Text(Asking.undone(back)).font(.footnote).foregroundStyle(back.skipped.isEmpty ? Theme.muted : Theme.warn)
+                    Text(Asking.undone(back, of: applied)).font(.footnote).foregroundStyle(back.skipped.isEmpty ? Theme.muted : Theme.warn)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

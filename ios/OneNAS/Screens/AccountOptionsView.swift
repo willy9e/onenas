@@ -122,7 +122,7 @@ final class AccountOptions: OptionsKeeper {
                     self.take(reply)
                 }
                 if locks != Locks() {
-                    // The NAS lets go of what it isn't sent, so all that's fixed goes along, as it is now
+                    // Up to 0.23.13 the NAS lets go of what it isn't sent, so all that's fixed goes along, as it is now
                     let now = try await client.options(of: self.account.id).locked ?? [:]
                     let reply = try await client.fix(options: locks.made(to: now), for: self.account.id)
                     if self.unsentLocks == locks { self.unsentLocks = Locks() }
