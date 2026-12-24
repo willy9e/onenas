@@ -19,27 +19,24 @@ struct HomeView: View {
         var drives: DriveHealth?
         var integrity: Integrity?
         var going: [LibGoing]
-        var photos: [Snap]
+        var photos: [Shot]
     }
 
     /// Who's signed in: an account that isn't the owner's gets fewer cards, as on the web.
     private var me: Me? { session.config?.me }
-
-    /// A recent photo, for the strip.
-    struct Snap: Identifiable, Hashable, Sendable {
-        var id: String
-        var url: URL
-        /// The NAS found nudity in it, or someone said so.
-        var sensitive = false
-    }
+    private var mode: SensitiveMode { session.config?.sensitiveMode ?? .blur }
 
     /// How far ahead "Coming up" looks, and what it leaves out: the same choices as its own page's,
     /// made there or, until then, in the web app.
     @AppStorage("due.days") private var daysChoice: Int?
     @AppStorage("due.hidden_sources") private var leftOutChoice: String?
+    /// Where Photos has its pictures from, when that was chosen on this iPhone.
+    @AppStorage(PhotoFeed.sourceKey) private var photoSource = ""
     private var dueDays: Int { DuePieces.days(here: daysChoice, config: session.config) }
     /// The narrowest a shortcut may be: bigger type gets fewer across.
     @ScaledMetric(relativeTo: .subheadline) private var shortcutWidth: CGFloat = 150
+    /// Room for the first letters of a file's name, whatever size the type is.
+    @ScaledMetric(relativeTo: .caption) private var nameWidth: CGFloat = 64
     private let edge: CGFloat = 16
     private let gap: CGFloat = 14
 
@@ -140,7 +137,7 @@ struct HomeView: View {
         case .review: Page.review.isOpen(to: me)
         case .due: Page.due.isOpen(to: me)
         case .going: !home.going.isEmpty
-        case .photos: !home.photos.isEmpty
+        case .photos: !photos(in: home).isEmpty
         case .shortcuts: !shortcuts.isEmpty
         case .recent: prefs.recent > 0
         case .storage: home.sidebar != nil
@@ -156,9 +153,9 @@ struct HomeView: View {
         case .review: reviewCard(home.review)
         case .due: dueCard(home.due)
         case .going: goingCard(home.going)
-        case .photos: photosCard(home.photos)
+        case .photos: photosCard(photos(in: home))
         case .shortcuts: shortcutsCard
-        case .recent: recentCard(Array(home.recent.prefix(prefs.recent)))
+        case .recent: recentCard(Array(home.recent.filter { !mode.leavesOut($0.sensitive) }.prefix(prefs.recent)))
         case .storage:
             if let side = home.sidebar {
                 StorageCard(side: side, drives: home.drives, integrity: home.integrity, leads: Page.status.isOpen(to: me))
@@ -241,14 +238,16 @@ struct HomeView: View {
         TitledCard(title: "Carry on", to: Page.library.route) { GoingShelf(going: going) }
     }
 
-    private func photosCard(_ photos: [Snap]) -> some View {
-        let blurs = (session.config?.sensitiveMode ?? .blur) == .blur
-        return TitledCard(title: "Recent photos", to: Page.photos.route) {
+    /// The newest dozen. The NAS sends none that this account hides: this is for one that has only
+    /// just come to hide them.
+    private func photos(in home: Home) -> [Shot] { Array(home.photos.filter { !mode.leavesOut($0.sensitive) }.prefix(12)) }
+
+    private func photosCard(_ photos: [Shot]) -> some View {
+        TitledCard(title: "Recent photos", to: Page.photos.route) {
             Strip(bleed: 16) {
-                ForEach(photos) { snap in
+                ForEach(photos) { shot in
                     NavigationLink(value: Page.photos.route) {
-                        // Blurred for an account that blurs them, as in Photos; one that hides them isn't sent any
-                        PhotoTile(url: snap.url, veiled: snap.sensitive && blurs, tapShows: false, corner: 10)
+                        PhotoTile(url: shot.thumb, veiled: mode.veils(shot.sensitive), tapShows: false, corner: 10)
                             .frame(width: 96, height: 96)
                     }
                     .buttonStyle(.plain)
@@ -285,16 +284,19 @@ struct HomeView: View {
     }
 
     private func recentCard(_ items: [Item]) -> some View {
-        TitledCard(title: "Recently added", to: Route.search(SearchQuery(sort: .newest))) {
+        // Three across an iPhone held upright, and two with very large type
+        let least = min(150, max(96, nameWidth))
+        return TitledCard(title: "Recently added", to: Route.search(SearchQuery(sort: .newest))) {
             if items.isEmpty {
                 CardEmpty(icon: "folder", text: "Nothing indexed yet. OneNAS looks for new files every few minutes.")
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10, alignment: .top)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: least), spacing: 10, alignment: .top)], spacing: 12) {
                     ForEach(items) { item in
                         NavigationLink(value: Route.item(item)) {
                             VStack(alignment: .leading, spacing: 6) {
                                 ItemThumb(item: item, size: nil)
-                                Text(item.displayName).font(.caption).foregroundStyle(Theme.ink).lineLimit(1)
+                                Text(item.displayName).font(.caption).foregroundStyle(Theme.ink)
+                                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1).multilineTextAlignment(.leading)
                             }
                             .contentShape(Rectangle())
                             .accessibilityElement(children: .combine)
@@ -318,7 +320,10 @@ struct HomeView: View {
         await session.load($home) { c in
             // Read in here: when the app was opened without the NAS, who this is comes in as the
             // NAS is found again, which `load` waits for first
-            let immich = session.config?.immich == true
+            let feed = PhotoFeed(session.config, source: photoSource)
+            // With neither chosen, Photos shows Immich's where there is one. This card makes do with the
+            // NAS's own folders when Immich doesn't answer.
+            let either = PhotoFeed.source(photoSource, session.config) == "both"
             let me = me
             async let recent = c.recent(limit: 30)
             async let due = Self.unless(!Page.due.isOpen(to: me)) { try await c.deadlines(days: days, past: 0) }
@@ -327,7 +332,7 @@ struct HomeView: View {
             async let drives = Self.unless(me?.owner == false) { try await c.drives() }
             async let integrity = Self.unless(me?.owner == false) { try await c.integrity() }
             async let library = Self.unless(hidden.contains(.going)) { try await c.library() }
-            async let photos = Self.unless(!Page.photos.isOpen(to: me) || hidden.contains(.photos)) { await Self.photos(from: c, immich: immich) }
+            async let photos = Self.unless(!Page.photos.isOpen(to: me) || hidden.contains(.photos)) { await Self.photos(from: c, feed, orItsOwn: either) }
             let home = try await Home(due: due ?? [], recent: recent, sidebar: side, review: groups ?? SuggestionGroups(total: 0, groups: []),
                                       drives: drives, integrity: integrity, going: library?.going ?? [], photos: photos ?? [])
             // Left part-way (another tab, a card tapped): the cards that hadn't answered would
@@ -345,16 +350,20 @@ struct HomeView: View {
         skip ? nil : try? await ask()
     }
 
-    /// The newest dozen: from Immich where the NAS uses it, else the pictures among its own files.
-    /// Immich gets a few seconds: with its machine off the NAS waits half a minute on it, and Home
-    /// shouldn't sit on its spinner for one card.
-    private nonisolated static func photos(from c: OneNASClient, immich: Bool) async -> [Snap] {
-        // The NAS answers at once, with an error, when Immich refuses it: that falls back as a slow one does
-        if immich, let page = try? await Session.within(4, { try await c.photoTimeline() }), page.enabled, page.error == nil {
-            return page.items.prefix(12).map { Snap(id: $0.id, url: c.immichThumbURL($0.id), sensitive: $0.sensitive == true) }
+    /// The newest photos, asked for as Photos asks for its first page, so no picture stands here that
+    /// isn't there. Immich gets a few seconds: with its machine off the NAS waits half a minute on it,
+    /// and Home shouldn't sit on its spinner for one card. `orItsOwn` then takes the pictures among the
+    /// NAS's own files.
+    nonisolated static func photos(from c: OneNASClient, _ feed: PhotoFeed, orItsOwn: Bool) async -> [Shot] {
+        var feed = feed
+        if !feed.nas {
+            // The NAS answers at once, with an error, when Immich refuses it: that falls back as a slow one does
+            let asked = feed
+            if let page = try? await Session.within(4, { try await c.shots(asked).shots }) { return page }
+            guard orItsOwn else { return [] }
+            feed.nas = true
         }
-        guard let page = try? await c.nasPhotos() else { return [] }
-        return page.items.prefix(12).map { Snap(id: String($0.id), url: c.thumbURL($0.id), sensitive: $0.sensitive == true) }
+        return (try? await c.shots(feed).shots) ?? []
     }
 }
 

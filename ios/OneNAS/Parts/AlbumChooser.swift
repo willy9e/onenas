@@ -50,10 +50,13 @@ struct AlbumChooser: View {
     /// An album as Albums lists it: its cover, its name, and how much is in it.
     private func row(_ album: FileAlbum) -> some View {
         HStack(spacing: 12) {
-            AlbumChooserCover(album: album)
+            AlbumCover(album: album, corner: 8)
+                .frame(width: 44, height: 44)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(album.name).foregroundStyle(Theme.ink)
-                Text([FilesExtra.files(album.files), album.sharedBy.map { "Shared by \($0)" }].compactMap { $0 }.joined(separator: " · "))
+                Text([Upkeep.count(album.files, "file", "files"), album.sharedBy.map { "Shared by \($0)" }].compactMap { $0 }.joined(separator: " · "))
                     .font(.footnote).foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 0)
@@ -94,39 +97,5 @@ struct AlbumChooser: View {
 
     private func load() async {
         await session.load($albums) { try await $0.photoAlbums() }
-    }
-}
-
-/// An album's cover on a chooser's row, by the Albums page's rule: for an account that blurs
-/// sensitive pictures nothing is drawn until the NAS has said whether this is one, and one it
-/// won't answer for isn't shown.
-private struct AlbumChooserCover: View {
-    @Environment(Session.self) private var session
-    var album: FileAlbum
-    /// What the NAS said about the picture. Nil until it has, and when it wouldn't.
-    @State private var sensitive: Bool?
-    @State private var asked = false
-
-    var body: some View {
-        let blurs = album.cover != nil && (session.config?.sensitiveMode ?? .blur) == .blur
-        PhotoTile(url: blurs && asked && sensitive == nil ? nil : url, veiled: blurs && sensitive == true, tapShows: false,
-                  held: blurs && !asked, icon: "rectangle.stack", corner: 8)
-            .frame(width: 44, height: 44)
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
-            .accessibilityHidden(true)
-            .task {
-                guard blurs, !asked, let cover = album.cover, let client = session.client else { return }
-                let answer = await client.isSensitive(item: cover, in: album.id, mine: album.mine)
-                if Task.isCancelled { return }
-                sensitive = answer
-                asked = true
-            }
-    }
-
-    /// One that was shared is asked for through its album, which is the permission: the file may
-    /// be in a folder this account can't open.
-    private var url: URL? {
-        guard let client = session.client, let cover = album.cover else { return nil }
-        return album.mine ? client.thumbURL(cover) : client.albumThumbURL(album.id, item: cover)
     }
 }

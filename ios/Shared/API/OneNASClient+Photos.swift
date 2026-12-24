@@ -82,6 +82,23 @@ enum SensitiveMode: String, Sendable, CaseIterable, Identifiable {
         case .hide: "Hide them everywhere"
         }
     }
+
+    /// Whether a picture is drawn blurred: the one rule for it, wherever the app draws one. `sensitive`
+    /// is the NAS's mark, and `tapped` that somebody has just asked to see this one. An account that
+    /// hides them is sent none, but the choice can be made (by the owner too) while the app has some
+    /// on the screen: those stay blurred, whatever is tapped, until they've gone.
+    func veils(_ sensitive: Bool?, tapped: Bool = false) -> Bool {
+        guard sensitive == true else { return false }
+        return switch self {
+        case .show: false
+        case .blur: !tapped
+        case .hide: true
+        }
+    }
+
+    /// Whether a picture the app has already goes from its lists, without waiting for the NAS to send
+    /// them anew without it.
+    func leavesOut(_ sensitive: Bool?) -> Bool { self == .hide && sensitive == true }
 }
 
 extension ServerConfig {
@@ -104,6 +121,41 @@ extension ServerConfig {
 
     /// Folders this account keeps out of Photos.
     var photoExclusions: [String] { option("photos.exclude")?.words ?? [] }
+}
+
+/// What Photos asks for its timeline with, as this account's options have it. Home's recent photos
+/// are asked for with the same.
+struct PhotoFeed: Hashable, Sendable {
+    /// From the NAS's own folders, and not from Immich.
+    var nas: Bool
+    /// There's an Immich to ask.
+    var immich: Bool
+    /// The web's: "photos", "videos", or "" for both.
+    var kind: String
+    var screenshots: Bool
+    var exclude: [String]
+    var hide: Bool
+
+    /// Where this is kept on the iPhone, under the web's name for it.
+    static let sourceKey = "photos.source"
+
+    /// `source` is what was chosen on this iPhone, "" when nothing was.
+    init(_ config: ServerConfig?, source: String, kind: String = "") {
+        let source = Self.source(source, config)
+        immich = config?.immich == true
+        // The web's rule: the NAS's own folders when asked for, or when there's no Immich to ask
+        nas = source == "nas" || (source == "both" && !immich)
+        self.kind = kind
+        screenshots = config?.showsScreenshots ?? true
+        exclude = config?.photoExclusions ?? []
+        hide = config?.sensitiveMode == .hide
+    }
+
+    /// Where the pictures come from: "both", "immich" or "nas". Until one is chosen on this iPhone,
+    /// the account's own choice on the NAS stands.
+    static func source(_ here: String, _ config: ServerConfig?) -> String {
+        ["both", "immich", "nas"].contains(here) ? here : config?.photoSource ?? "both"
+    }
 }
 
 /// What the NAS's own picture search found, best match first. `on` is false until the owner has
@@ -206,6 +258,23 @@ extension OneNASClient {
     /// through the album: the file itself may be in a folder this account can't open.
     func albumThumbURL(_ album: Int, item: Int, large: Bool = false) -> URL {
         url("/api/albums/\(album)/thumb/\(item)", large ? ["size": "large"] : [:])
+    }
+
+    /// The whole file, by the same permission.
+    func albumFileURL(_ album: Int, item: Int) -> URL { url("/api/albums/\(album)/file/\(item)") }
+
+    /// Asks whether that can be had, before a player is given the address. One byte of it will do.
+    func checkAlbumFile(_ album: Int, item: Int) async throws {
+        var req = authorized(albumFileURL(album, item: item))
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let (data, http) = try await read(req)
+        if http.statusCode == 416 { return }        // an empty one has no first byte, and is there all the same
+        do {
+            try Self.check(http, data)
+        } catch APIError.notFound {
+            // Taken out of the album, or gone from the NAS. Its own words for both are "not found".
+            throw APIError.notFound("That file isn't there any more.")
+        }
     }
 
     /// What the camera wrote into a file on the NAS, and whether it's marked sensitive.

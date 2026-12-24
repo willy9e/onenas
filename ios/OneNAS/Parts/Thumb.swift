@@ -5,10 +5,20 @@ import SwiftUI
 final class Pictures {
     static let shared = Pictures()
     private let cache = NSCache<NSURL, UIImage>()
+    /// How often it has been emptied: a picture asked for before that isn't kept after it.
+    private var emptied = 0
+    private var hiding = false
 
     init() { cache.totalCostLimit = 80 << 20 }
 
     func cached(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
+
+    /// Once this account hides sensitive pictures, the NAS doesn't send them any more. Any that came
+    /// before may be one, and not every page is told which are: so none of those is kept.
+    func follow(hiding: Bool) {
+        if hiding, !self.hiding { clear() }
+        self.hiding = hiding
+    }
 
     /// `oneAtATime` is for thumbnails OneNAS draws from a document. Up to 0.23.4 it draws PDFs with
     /// a library that can't do two at once: asking for two together can stop the whole NAS's web page.
@@ -31,13 +41,19 @@ final class Pictures {
 
     private func fetch(_ url: URL, from client: OneNASClient) async -> UIImage? {
         if let hit = cached(url) { return hit }
+        let round = emptied
         guard let data = try? await client.data(url), let raw = UIImage(data: data) else { return nil }
         let ready = await raw.byPreparingForDisplay() ?? raw
-        cache.setObject(ready, forKey: url as NSURL, cost: Int(ready.size.width * ready.size.height * ready.scale * ready.scale * 4))
+        if round == emptied {
+            cache.setObject(ready, forKey: url as NSURL, cost: Int(ready.size.width * ready.size.height * ready.scale * ready.scale * 4))
+        }
         return ready
     }
 
-    func clear() { cache.removeAllObjects() }
+    func clear() {
+        cache.removeAllObjects()
+        emptied += 1
+    }
 }
 
 /// A picture from the NAS, or `placeholder` until it arrives (and when there isn't one).
@@ -56,11 +72,15 @@ struct RemoteImage<Placeholder: View>: View {
     /// What was last asked for.
     @State private var asked: Asking?
 
-    /// One that didn't come is asked for again once the NAS is back.
+    /// One that didn't come is asked for again once the NAS is back, and every one when this account
+    /// comes to hide sensitive pictures or to see them again: the NAS then sends others.
     private struct Asking: Equatable {
         var url: URL?
         var round: Int
+        var hides: Bool
     }
+
+    private var asking: Asking { Asking(url: url, round: session.returns, hides: session.config?.sensitiveMode == .hide) }
 
     var body: some View {
         ZStack {
@@ -76,11 +96,12 @@ struct RemoteImage<Placeholder: View>: View {
                 placeholder()
             }
         }
-        .task(id: Asking(url: url, round: session.returns)) {
-            let now = Asking(url: url, round: session.returns), before = asked
+        .task(id: asking) {
+            let now = asking, before = asked
             asked = now
             // The NAS is back, and this one wasn't missing
-            if image != nil, let before, before.url == url, before.round != now.round { return }
+            if image != nil, let before, before.url == url, before.hides == now.hides, before.round != now.round { return }
+            Pictures.shared.follow(hiding: now.hides)
             missed?.wrappedValue = false
             guard let url, let client = session.client else { return image = nil }
             image = Pictures.shared.cached(url)
@@ -144,11 +165,8 @@ struct ItemThumb: View {
             .accessibilityHidden(true)
     }
 
-    /// Blurred only for an account that asked for the blur (Photos' options, the same on the web):
-    /// one that shows them gets the picture, and one that hides them is never sent it.
-    private var hides: Bool {
-        item.sensitive == true && url != nil && (session.config?.sensitiveMode ?? .blur) == .blur
-    }
+    /// Whether it's drawn blurred, as this account chose in Photos' options (the same on the web).
+    private var hides: Bool { url != nil && (session.config?.sensitiveMode ?? .blur).veils(item.sensitive) }
 
     /// "PDF", "DOCX": a file's ending without its dot, else its kind, in at most five capitals.
     nonisolated static func badge(for item: Item) -> String {
@@ -193,9 +211,6 @@ enum Kind {
     static func isDrawn(_ kind: String?) -> Bool {
         !["image", "video", "audio"].contains(kind ?? "")
     }
-
-    /// One accent on quiet surfaces, as on the web: a kind is told by its icon, not a color of its own.
-    @MainActor static func color(_ kind: String?) -> Color { Theme.shared.accent }
 
     /// The web app's own name for a kind of file (KIND_LABEL in app/web/src/dom.ts), so a filter
     /// or a count reads the same on the iPhone as in a browser: "PDFs", "Code & config". A kind
@@ -336,21 +351,24 @@ struct ItemRow: View {
     }
 
     private var detail: String {
-        let where_ = showsFolder ? (item.folder.isEmpty ? "Top folder" : item.folder) : nil
-        return [where_, Words.day(item.mtime), showsFolder ? nil : Words.size(item.size)].compactMap { $0 }.joined(separator: " · ")
+        [showsFolder ? Upkeep.place(item.folder) : nil, Words.day(item.mtime), showsFolder ? nil : Words.size(item.size)]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 
 /// A file in a grid: its picture large, its name under it.
 struct ItemTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var item: Item
 
     var body: some View {
+        // Few letters of very large type fit across a tile, and there's room under it
+        let large = typeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: 6) {
             ItemThumb(item: item, size: nil)
-            Text(item.displayName).font(.caption).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
+            Text(item.displayName).font(.caption).foregroundStyle(Theme.ink).lineLimit(large ? 3 : 2).multilineTextAlignment(.leading)
             Text([item.type.isEmpty ? nil : item.type.uppercased(), Words.size(item.size)].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+                .font(.caption2).foregroundStyle(Theme.muted).lineLimit(large ? 2 : 1)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())

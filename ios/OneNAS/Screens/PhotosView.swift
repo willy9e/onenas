@@ -36,6 +36,8 @@ struct Shot: Identifiable, Hashable {
     var bytes: Int64?
     /// On the NAS: the file itself, for its own page.
     var file: Item?
+    /// In an album that somebody else shared: what it's played through, in place of `play`.
+    var inAlbum: AlbumFile?
 
     /// Immich writes when a photo was taken as the clock on the wall there read, sometimes with a
     /// zone on the end that isn't the photo's. As the web app does: read the clock, drop the zone.
@@ -115,6 +117,19 @@ extension OneNASClient {
         s.file = item
         return s
     }
+
+    /// A page of what Photos shows, newest first, and the page after it: from Immich or from the NAS's
+    /// own folders, as this account's options have it. Nothing when it's to be Immich and there is none.
+    func shots(_ feed: PhotoFeed, page: Int = 1) async throws -> (shots: [Shot], next: Int?) {
+        guard feed.nas || feed.immich else { return ([], nil) }
+        if feed.nas {
+            let p = try await nasPhotos(page: page, kind: feed.kind, screenshots: feed.screenshots, exclude: feed.exclude)
+            return (p.items.map { shot($0) }, p.next)
+        }
+        let p = try await photoTimeline(page: page, kind: feed.kind)
+        if let e = p.error, p.items.isEmpty { throw APIError.server(status: 502, message: e) }
+        return (p.items.filter { feed.screenshots || !Shot.isScreenshot($0.name) }.map { shot($0) }, p.next)
+    }
 }
 
 /// Every photo and video, newest first, under the day, month or year it was taken: the web app's
@@ -143,6 +158,8 @@ struct PhotosView: View {
     /// Why a search couldn't be made, when it couldn't: said in place of "nothing matched".
     @State private var searchNote: String?
     @State private var viewing: Viewing?
+    /// The timeline was to be read again while a picture was open: it is once that's closed.
+    @State private var owed = false
     /// What's picked at the top of the page: "photos", "videos", or "" for both. Nil until something is.
     @State private var picked: String?
     /// Sensitive pictures that were tapped to show. They stay shown until the page is refreshed.
@@ -151,10 +168,11 @@ struct PhotosView: View {
     @State private var pushed: Item?
     @State private var optionProblem: String?
     // Kept on this iPhone under the web's names for them, as the web keeps its tile size in each
-    // browser. Until one is chosen here, the account's own choice on the NAS stands.
+    // browser. Until one is chosen here, the account's own choice on the NAS stands. Not for the
+    // tiles: what the account has for those is a size for a computer's screen.
     @AppStorage("photos.group") private var groupChoice = ""
     @AppStorage(PhotoTile.Size.key) private var tileChoice = 0
-    @AppStorage("photos.source") private var sourceChoice = ""
+    @AppStorage(PhotoFeed.sourceKey) private var sourceChoice = ""
 
     /// The picture the viewer was opened on.
     struct Viewing: Identifiable {
@@ -193,21 +211,12 @@ struct PhotosView: View {
         }
     }
 
-    /// Everything the timeline is asked for with. When any of it changes, the timeline starts over.
-    private struct Feed: Hashable {
-        var nas: Bool
-        var immich: Bool
-        var kind: String
-        var screenshots: Bool
-        var exclude: [String]
-        var hide: Bool
-    }
-
     private var config: ServerConfig? { session.config }
-    private var immich: Bool { config?.immich == true }
-    private var source: String { ["both", "immich", "nas"].contains(sourceChoice) ? sourceChoice : config?.photoSource ?? "both" }
-    /// The web's rule: the NAS's own folders when asked for, or when there's no Immich to ask.
-    private var nas: Bool { source == "nas" || (source == "both" && !immich) }
+    /// Everything the timeline is asked for with. When any of it changes, the timeline starts over.
+    private var feed: PhotoFeed { PhotoFeed(config, source: sourceChoice, kind: kind) }
+    private var immich: Bool { feed.immich }
+    private var nas: Bool { feed.nas }
+    private var source: String { PhotoFeed.source(sourceChoice, config) }
     private var mode: SensitiveMode { config?.sensitiveMode ?? .blur }
     /// The NAS's owner has photos and videos on one page, to be told apart with All, Photos and
     /// Videos. Otherwise (the NAS's way until told) the web gives each a tab of its own. An older
@@ -225,9 +234,11 @@ struct PhotosView: View {
     private var what: String { kind == "videos" ? "videos" : kind == "photos" ? "photos" : "photos and videos" }
     private var columns: [GridItem] { PhotoTile.columns(tile, in: width) }
 
-    private var feed: Feed {
-        Feed(nas: nas, immich: immich, kind: kind, screenshots: config?.showsScreenshots ?? true,
-             exclude: config?.photoExclusions ?? [], hide: mode == .hide)
+    /// The timeline, as a page that's here or isn't. Once some of it is, it stays: how it goes with
+    /// the next page is said under it.
+    private var first: Loaded<Void> {
+        if !shots.isEmpty || next == nil { return .here(()) }
+        return problem.map { .failed($0) } ?? .waiting
     }
 
     /// Time for the next page: the end of the timeline is near, and the last asking didn't fail.
@@ -267,6 +278,8 @@ struct PhotosView: View {
         .onSubmit(of: .search) { Task { await search() } }
         .onChange(of: text) { _, now in if now.isEmpty { endSearch() } }
         .onChange(of: feed) {
+            // What this account hides from now on goes at once, not when the NAS has answered
+            found?.removeAll { mode.leavesOut($0.sensitive) }
             reload()
             // What a search found answers the page as it was: it's asked again as the page is now
             if found != nil, canSearch { Task { await search() } }
@@ -280,7 +293,11 @@ struct PhotosView: View {
         }
         .onChange(of: grouping) { groups = Self.grouped(shots, by: grouping) }
         .refreshable { await refresh() }
-        .fullScreenCover(item: $viewing) { v in
+        // Come back to, from another tab or a file's page, and when the app looks afresh. The first
+        // time there's nothing here yet, and the end of it asks (above).
+        .task { if first.value != nil { await renew() } }
+        .catchesUp { await renew() }
+        .fullScreenCover(item: $viewing, onDismiss: { if owed { Task { await renew() } } }) { v in
             PhotoViewer(shots: v.searching ? found ?? [] : shots, start: v.id, mode: mode, shown: $shown, showsLive: showsLive,
                         onNearEnd: { if !v.searching { Task { await more() } } },
                         onMark: session.canEdit ? { await mark($0, sensitive: $1) } : nil,
@@ -352,26 +369,29 @@ struct PhotosView: View {
         .padding(.bottom, 2)
     }
 
-    @ViewBuilder private var timeline: some View {
-        LazyVGrid(columns: columns, spacing: PhotoTile.gap, pinnedViews: .sectionHeaders) {
-            ForEach(groups) { group in
-                Section {
-                    ForEach(group.shots) { cell($0) }
-                } header: {
-                    heading(group.title)
+    private var timeline: some View {
+        LoadedPart(state: first, retry: more) { _ in
+            LazyVGrid(columns: columns, spacing: PhotoTile.gap, pinnedViews: .sectionHeaders) {
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.shots) { cell($0) }
+                    } header: {
+                        heading(group.title)
+                    }
                 }
             }
+            foot
         }
+    }
+
+    /// Under what's loaded: that more is on its way, why it couldn't be had, or that there's nothing.
+    @ViewBuilder private var foot: some View {
         if let problem {
-            ContentUnavailableView {
-                Label("Couldn't load photos", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(session.away ? "Your OneNAS isn't answering. This loads by itself when it's back." : problem)
-            } actions: {
-                Button("Try again") { retry() }
+            EmptyNote(icon: "wifi.exclamationmark", title: "Couldn't load more \(what)",
+                      text: session.away ? "Your OneNAS isn't answering. This loads by itself when it's back." : problem) {
+                PagingButton(title: "Try again", busy: inFlight == round) { Task { await more() } }
             }
-            .frame(maxWidth: .infinity)
-            .whenBack(retry)
+            .whenBack { Task { await more() } }
         } else if next != nil {
             ProgressView().frame(maxWidth: .infinity).padding(30)
         } else if shots.isEmpty {
@@ -389,12 +409,14 @@ struct PhotosView: View {
                 endSearch()
             }
         }
+        // The room its words have to be tapped in, and none of it on the first row of pictures
         .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.bottom, 12)
         if list.isEmpty, !searching {
             Group {
                 if let searchNote {
                     EmptyNote(icon: "wifi.exclamationmark", title: "Couldn't search", text: searchNote)
+                        .whenBack { Task { await search() } }
                 } else if nas {
                     EmptyNote(icon: "magnifyingglass", title: "No \(what) look like that", text: "Try simpler words, like the main thing in the picture.")
                 } else {
@@ -435,12 +457,12 @@ struct PhotosView: View {
             PhotoTile(url: shot.thumb, video: shot.isVideo, length: shot.length, live: shot.live != nil && showsLive, veiled: veiled)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel([veiled ? "Sensitive, blurred" : nil, shot.isVideo ? "Video" : "Photo",
-                             shot.taken?.formatted(date: .abbreviated, time: .shortened)].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(PhotoTile.spoken(video: shot.isVideo, length: shot.length, live: shot.live != nil && showsLive, veiled: veiled,
+                                             shot.taken?.formatted(date: .abbreviated, time: .shortened)))
         .accessibilityHint(veiled ? "Shows it" : "")
     }
 
-    private func isVeiled(_ shot: Shot) -> Bool { shot.sensitive && mode == .blur && !shown.contains(shot.id) }
+    private func isVeiled(_ shot: Shot) -> Bool { mode.veils(shot.sensitive, tapped: shown.contains(shot.id)) }
 
     /// What the page says when there's nothing to show, in the web's words for each case.
     @ViewBuilder private var nothing: some View {
@@ -489,25 +511,16 @@ struct PhotosView: View {
         // Read now and not before: with the NAS can come what this account's options are
         let feed = feed
         guard mine == round, let page = next, let c = session.client else { return }
-        guard feed.nas || feed.immich else { return next = nil }
         do {
-            let new: [Shot], after: Int?
-            if feed.nas {
-                let p = try await c.nasPhotos(page: page, kind: feed.kind, screenshots: feed.screenshots, exclude: feed.exclude)
-                new = p.items.map { c.shot($0) }
-                after = p.next
-            } else {
-                let p = try await c.photoTimeline(page: page, kind: feed.kind)
-                if let e = p.error, p.items.isEmpty { throw APIError.server(status: 502, message: e) }
-                new = p.items.filter { feed.screenshots || !Shot.isScreenshot($0.name) }.map { c.shot($0) }
-                after = p.next
-            }
+            let got = try await c.shots(feed, page: page)
             guard mine == round else { return }
-            add(new)
+            let new = Self.fresh(got.shots, seen: &seen, mode: mode)
+            shots += new
+            groups = Self.grouped(new, by: grouping, onto: groups)
             // The NAS says whether there's more, as the web takes it: a page can come with nothing
             // to show (all of it left out, by Immich or by this account's options) and still have
             // more after it. A next page that isn't further on would go round for ever: that's the end.
-            next = after.flatMap { $0 > page ? $0 : nil }
+            next = got.next.flatMap { $0 > page ? $0 : nil }
             problem = nil
         } catch APIError.notSignedIn {
             session.ended(for: c)
@@ -520,25 +533,73 @@ struct PhotosView: View {
         }
     }
 
-    /// Puts a page onto the timeline, leaving out what's there already: the same photo twice (a
-    /// repeat across pages, or an exact copy in Immich) shows once, as on the web.
-    private func add(_ page: [Shot]) {
-        var fresh: [Shot] = []
-        // The NAS leaves out what an account hides. This is for one that slipped through.
-        for shot in page where !(mode == .hide && shot.sensitive) {
+    /// Of a page's shots, those that aren't in the timeline yet: the same photo twice (a repeat across
+    /// pages, or an exact copy in Immich) shows once, as on the web. The NAS leaves out what an account
+    /// hides, and one that slipped through is left out here.
+    nonisolated static func fresh(_ page: [Shot], seen: inout Set<String>, mode: SensitiveMode) -> [Shot] {
+        var out: [Shot] = []
+        for shot in page where !mode.leavesOut(shot.sensitive) {
             let copy = shot.checksum ?? shot.id
             guard !seen.contains(shot.id), !seen.contains(copy) else { continue }
             seen.insert(shot.id)
             seen.insert(copy)
-            fresh.append(shot)
+            out.append(shot)
         }
-        shots += fresh
-        groups = Self.grouped(fresh, by: grouping, onto: groups)
+        return out
+    }
+
+    /// Reads the top of the timeline again, for what's new. When that's nothing the page stays exactly
+    /// as it is, at the place it was scrolled to. What's here also stays when the NAS doesn't answer:
+    /// the strip above the tab bar then says that it's from before. `over` keeps none of the pages under
+    /// the first, as loading the page again in a browser would.
+    private func renew(over: Bool = false) async {
+        guard first.value != nil else { return await more() }
+        // Pictures aren't moved about under the one that's open
+        guard viewing == nil else { return owed = true }
+        owed = false
+        let mine = round
+        await session.load(.constant(.here(()))) { c in
+            let got = try await c.shots(feed)
+            try Task.checkCancellation()
+            guard mine == round else { return }
+            guard viewing == nil else { return owed = true }
+            let rest = over || got.next == nil ? [] : Self.rest(of: shots, under: got.shots)
+            var had = Set<String>()
+            let all = Self.fresh(got.shots + rest, seen: &had, mode: mode)
+            let same = all.map(\.id) == shots.map(\.id)
+            if rest.isEmpty {
+                next = got.next
+            } else if !same {
+                // Something went from the top, maybe, and what was on the next page moved up onto the
+                // one before it. So that's asked for once more, and what's here already isn't put in twice.
+                next = next.map { max(2, $0 - 1) }
+            }
+            if !same {
+                round += 1
+                problem = nil
+            }
+            // The same pictures can have been marked, or read, since
+            guard all != shots else { return }
+            shots = all
+            seen = had
+            groups = Self.grouped(all, by: grouping)
+        }
+    }
+
+    /// What stays of a timeline under its first page once that has been read again: all that came
+    /// after the last of the page's shots. Nothing when the two have too little in common to say where
+    /// the one goes on in the other. The timeline then starts over from the page.
+    nonisolated static func rest(of old: [Shot], under page: [Shot]) -> ArraySlice<Shot> {
+        let places = Dictionary(old.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let known = page.compactMap { places[$0.id] }
+        guard let last = known.last, zip(known, known.dropFirst()).allSatisfy({ $0 < $1 }), last < page.count * 2 else { return [] }
+        return old[(last + 1)...]
     }
 
     /// Starts the timeline over. The first page is then asked for like any other.
     private func reload() {
         round += 1
+        viewing = nil           // the picture that's open goes with the rest
         problem = nil
         shots = []
         groups = []
@@ -553,15 +614,12 @@ struct PhotosView: View {
     /// Pulled down to refresh: as loading the page again in a browser, which reads this account's
     /// options again along with its pictures. One changed on the web, or by the owner, counts from here.
     private func refresh() async {
-        reload()
+        shown = []
         // Each asked on its own, so neither is called off with the pull if the page, which has
         // just changed, is drawn again before they answer
         Task { await session.refreshConfig() }
-        if found != nil { await Task { await search() }.value }
+        await Task { if found != nil { await search() } else { await renew(over: true) } }.value
     }
-
-    /// After a page couldn't be had: asks for that same page again.
-    private func retry() { problem = nil }
 
     private func search() async {
         let asked = text.trimmingCharacters(in: .whitespaces)
@@ -579,9 +637,10 @@ struct PhotosView: View {
             return
         }
         do {
-            var hits: [Shot], note: String?
+            let hits: [Shot], note: String?
             if nas {
                 hits = try await c.pictureSearch(asked, kind: kind).items.map { c.shot($0) }
+                note = nil
             } else {
                 let r = try await c.photoSearch(asked, kind: kind)
                 note = r.error
@@ -590,10 +649,8 @@ struct PhotosView: View {
             }
             // Something else has been asked for since: this answer is to an old question
             guard mine == searchRound else { return }
-            let hide = mode == .hide
             var had = Set<String>()
-            hits = hits.filter { !(hide && $0.sensitive) && had.insert($0.checksum ?? $0.id).inserted }
-            found = hits
+            found = Self.fresh(hits, seen: &had, mode: mode)
             searchNote = note
         } catch APIError.notSignedIn {
             session.ended(for: c)
@@ -626,7 +683,7 @@ struct PhotosView: View {
             }
         }
         if let failed { return failed }
-        if on, mode == .hide {
+        if mode.leavesOut(on) {
             // Hidden means gone: from the timeline, and from in front of whoever just marked it
             viewing = nil
             shots.removeAll { $0.id == shot.id }
@@ -676,13 +733,10 @@ private struct BackToTimeline: View {
     var clear: () -> Void
 
     var body: some View {
-        Button("Back to timeline") {
+        TextButton("Back to timeline") {
             clear()
             dismissSearch()
         }
-        .font(.subheadline)
-        .foregroundStyle(Theme.shared.accent)
-        .buttonStyle(.plain)
     }
 }
 
@@ -712,12 +766,14 @@ struct PhotoViewer: View {
     @State private var chrome = true
     @State private var details = false
     @State private var playing: Playable?
+    /// A video in an album that somebody else shared, which has a player of its own.
+    @State private var clip: AlbumFile?
     /// The picture that's zoomed into, if one is.
     @State private var zoomed: String?
 
     private var shot: Shot? { shots.first { $0.id == at } }
 
-    private func isVeiled(_ shot: Shot) -> Bool { shot.sensitive && mode == .blur && !shown.contains(shot.id) }
+    private func isVeiled(_ shot: Shot) -> Bool { mode.veils(shot.sensitive, tapped: shown.contains(shot.id)) }
 
     var body: some View {
         ZStack {
@@ -728,7 +784,7 @@ struct PhotoViewer: View {
                         ForEach(shots) { shot in
                             ZoomablePhoto(shot: shot, veiled: isVeiled(shot),
                                           onTap: { withAnimation { chrome.toggle() } },
-                                          onPlay: { playing = shot.play },
+                                          onPlay: { if let file = shot.inAlbum { clip = file } else { playing = shot.play } },
                                           onReveal: { withAnimation(.easeOut(duration: 0.2)) { _ = shown.insert(shot.id) } },
                                           onZoom: { big in
                                               if big { zoomed = shot.id } else if zoomed == shot.id { zoomed = nil }
@@ -808,6 +864,7 @@ struct PhotoViewer: View {
             if let shot { PhotoDetails(shot: shot, mode: mode, onMark: onMark, onFile: onFile) }
         }
         .fullScreenCover(item: $playing) { VideoScreen(what: $0) }
+        .fullScreenCover(item: $clip) { AlbumPlayer(file: $0) }
     }
 
     /// Under the picture, as the web's viewer has it: what's in it, in the NAS's words, and for a
@@ -878,7 +935,7 @@ struct PhotoDetails: View {
         let camera = [pick(shot.camera, extra?.camera), pick(shot.settings, extra?.settings), pick(shot.lens, extra?.lens)].filter { !$0.isEmpty }
         if let first = camera.first { out.append(Fact(icon: "camera", text: first, detail: camera.dropFirst().joined(separator: "\n"))) }
         if let caption = shot.caption, !caption.isEmpty { out.append(Fact(icon: "text.quote", text: caption)) }
-        if let file = shot.file { out.append(Fact(icon: "folder", text: file.folder.isEmpty ? "Top folder" : file.folder)) }
+        if let file = shot.file { out.append(Fact(icon: "folder", text: Upkeep.place(file.folder))) }
         let about = [extra?.format, shot.dims, Words.size(shot.bytes)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         if !shot.name.isEmpty {
             out.append(Fact(icon: shot.isVideo ? "film" : "photo", text: shot.name, detail: about))
@@ -935,7 +992,6 @@ struct PhotoDetails: View {
 
     private var lines: some View {
         let facts = Self.facts(for: shot, extra: extra)
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return VStack(spacing: 0) {
             ForEach(Array(facts.enumerated()), id: \.element.id) { i, fact in
                 if i > 0 { CardDivider(inset: 48) }
@@ -951,17 +1007,18 @@ struct PhotoDetails: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        .background(Theme.card, in: shape)
-        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+        .card(padding: 0)
     }
 
+    /// Whether the file itself is this account's to go to. One in an album that somebody else shared may
+    /// not be: it is once the NAS has said something about it.
+    private var reaches: Bool { shot.inAlbum == nil || extra != nil }
     /// Marking a picture is for the owner and editors, as on the web. The rest is for anyone.
-    private var canMark: Bool { onMark != nil && session.canEdit }
-    private var hasActions: Bool { canMark || shot.link != nil || (shot.file != nil && onFile != nil) }
+    private var canMark: Bool { onMark != nil && session.canEdit && reaches }
+    private var hasActions: Bool { canMark || shot.link != nil || (shot.file != nil && onFile != nil && reaches) }
 
     private var actions: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             if canMark {
                 Button { Task { await mark() } } label: {
                     HStack {
@@ -980,7 +1037,7 @@ struct PhotoDetails: View {
                     action("Open in Immich", icon: "arrow.up.forward.square").cardRow()
                 }
             }
-            if let file = shot.file, let onFile {
+            if let file = shot.file, let onFile, reaches {
                 if canMark || shot.link != nil { CardDivider(inset: 48) }
                 Button { onFile(file) } label: {
                     action("Go to the file", icon: "doc", detail: "Open it, share it, keep it on this iPhone, add it to an album.")
@@ -990,8 +1047,7 @@ struct PhotoDetails: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Theme.shared.accent)
-        .background(Theme.card, in: shape)
-        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+        .card(padding: 0)
     }
 
     /// Something to do about it, its mark and its words under those of the lines above.

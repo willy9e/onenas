@@ -27,12 +27,26 @@ struct PhotoTile: View {
     var corner: CGFloat = 6
     /// For a drawing the NAS makes of a document's first page: see `Pictures.image`.
     var oneAtATime = false
-    @State private var fetched: UIImage?
+    @State private var fetched: Fetched?
     @State private var missing = false
 
+    /// A picture, and the address it came from.
+    private struct Fetched {
+        var url: URL
+        var image: UIImage
+    }
+
+    /// A picture that didn't come is asked for again once the NAS is back.
+    private struct Asking: Equatable {
+        var url: URL?
+        var round: Int
+    }
+
     var body: some View {
-        // A tile scrolled back into view has its picture at once, not a frame later
-        let picture = held ? nil : fetched ?? url.flatMap { Pictures.shared.cached($0) }
+        // Only ever the picture of the address the tile has now. One whose address was taken away, or
+        // is another by now, goes at once, and not when the next has come: it may be one that isn't to
+        // be seen. A tile scrolled back into view has its picture at once, not a frame later.
+        let picture = held ? nil : url.flatMap { fetched?.url == $0 ? fetched?.image : Pictures.shared.cached($0) }
         Theme.shared.chip
             .aspectRatio(1, contentMode: .fit)
             .overlay {
@@ -52,7 +66,7 @@ struct PhotoTile: View {
             .overlay(alignment: .bottomTrailing) { if video, !held { videoMark } }
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .contentShape(Rectangle())          // a filled picture is wider than its tile; a tap outside isn't this tile's
-            .task(id: url) { await fetch() }
+            .task(id: Asking(url: url, round: session.returns)) { await fetch() }
     }
 
     // What's written over a picture is white on a dark patch, as on the web: over a photo, no color
@@ -109,18 +123,36 @@ struct PhotoTile: View {
     /// Fetches the picture, and notes when there isn't one. Scrolled away before it arrived, the
     /// tile hasn't learned anything.
     private func fetch() async {
+        // The NAS is back, and this one wasn't missing
+        if let url, fetched?.url == url { return }
         missing = false
         guard let url, let client = session.client else {
             fetched = nil
             missing = true
             return
         }
-        fetched = Pictures.shared.cached(url)
-        guard fetched == nil else { return }
+        Pictures.shared.follow(hiding: session.config?.sensitiveMode == .hide)
         let got = await Pictures.shared.image(url, from: client, oneAtATime: oneAtATime)
         if Task.isCancelled { return }
-        fetched = got
+        fetched = got.map { Fetched(url: url, image: $0) }
         missing = got == nil
+    }
+}
+
+extension PhotoTile {
+    /// What's drawn on a tile, for VoiceOver to say: that it's blurred, what it is and how long a
+    /// video runs. `rest` is what else there is to tell it by: when it was taken, or its name.
+    nonisolated static func spoken(video: Bool, length: String? = nil, live: Bool = false, veiled: Bool, _ rest: String?) -> String {
+        [veiled ? "Sensitive, blurred" : nil, video ? "Video" : live && !veiled ? "Live Photo" : "Photo",
+         video ? inWords(length) : nil, rest].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// A video's length as it's said and not as it's written: "1 minute, 5 seconds" for "1:05".
+    nonisolated static func inWords(_ length: String?) -> String? {
+        let parts = (length ?? "").split(separator: ":", omittingEmptySubsequences: false).map { Int($0) }
+        guard parts.count == 2 || parts.count == 3, !parts.contains(nil) else { return nil }
+        let seconds = parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+        return seconds > 0 ? Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)) : nil
     }
 }
 
@@ -173,5 +205,71 @@ extension PhotoTile {
     /// so turning or unfolding the iPhone moves the tiles and reloads nothing.
     nonisolated static func columns(_ size: Size, in width: CGFloat) -> [GridItem] {
         [GridItem(.adaptive(minimum: least(size, in: width)), spacing: gap)]
+    }
+}
+
+/// An album's cover, wherever albums are listed. The list names a picture for each and doesn't say
+/// whether that's one the NAS marked sensitive, and with "hide" it names one that's hidden all the
+/// same. So unless this account shows them, nothing is drawn until the NAS has been asked about the
+/// picture. A sensitive one is then blurred, and stays so (the album still opens, and in it the picture
+/// can be tapped to show), or isn't there at all, as this account chose.
+struct AlbumCover: View {
+    @Environment(Session.self) private var session
+    var album: FileAlbum
+    /// Goes up each time the list is read again: time to ask again, a picture may have been marked since.
+    var round = 0
+    var corner: CGFloat = 12
+    @State private var answer: Answer?
+
+    /// What the NAS said about a cover. Nil when it wouldn't say.
+    private struct Answer {
+        var cover: Int
+        var sensitive: Bool?
+    }
+
+    /// When there's something to ask: about another picture, with a list that was read again, and
+    /// once the NAS is back.
+    private struct Asking: Equatable {
+        var cover: Int?
+        var round: Int
+        var returns: Int
+    }
+
+    /// What stands where the picture would.
+    enum Look: Equatable {
+        case picture, blurred
+        /// A bare tile, until the NAS has said what the picture is.
+        case waiting
+        /// The mark albums have without a picture.
+        case mark
+    }
+
+    /// `asked` is that the NAS has answered for this very picture, and `sensitive` what it said, nil
+    /// when it wouldn't say. That isn't a picture to show either.
+    nonisolated static func look(_ mode: SensitiveMode, asked: Bool, sensitive: Bool?) -> Look {
+        if mode == .show { return .picture }
+        guard asked else { return .waiting }
+        guard sensitive != nil, !mode.leavesOut(sensitive) else { return .mark }
+        return mode.veils(sensitive) ? .blurred : .picture
+    }
+
+    var body: some View {
+        let mode = session.config?.sensitiveMode ?? .blur
+        let asks = album.cover != nil && mode != .show
+        let look = Self.look(mode, asked: !asks || answer?.cover == album.cover, sensitive: answer?.sensitive)
+        PhotoTile(url: look == .mark ? nil : url, veiled: look == .blurred, tapShows: false, held: look == .waiting,
+                  icon: album.smart ? "magnifyingglass" : "rectangle.stack", corner: corner)
+            .task(id: Asking(cover: asks ? album.cover : nil, round: round, returns: session.returns)) {
+                guard asks, let cover = album.cover, let client = session.client else { return }
+                let sensitive = await client.isSensitive(item: cover, in: album.id, mine: album.mine)
+                if !Task.isCancelled { answer = Answer(cover: cover, sensitive: sensitive) }
+            }
+    }
+
+    /// An album's own is this account's file. One that was shared is asked for through the album,
+    /// which is the permission: the file may be in a folder this account can't open.
+    private var url: URL? {
+        guard let client = session.client, let cover = album.cover else { return nil }
+        return album.mine ? client.thumbURL(cover) : client.albumThumbURL(album.id, item: cover)
     }
 }
