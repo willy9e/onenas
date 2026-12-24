@@ -1,6 +1,7 @@
 """Identical files, and setting the extra copies aside."""
 import os
 import stat
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
@@ -23,6 +24,25 @@ def on_disk(row) -> bool:
     if not stat.S_ISREG(st.st_mode) or (row["size"] is not None and st.st_size != row["size"]):
         return False
     return row["mtime"] is None or abs(st.st_mtime - row["mtime"].timestamp()) < 1.0
+
+
+def as_listed(r) -> None:
+    """Refuses (MoveError) a file that was edited or written over since OneNAS last looked at it: the row `r`
+    (path, size, mtime) is what the list it was picked from went by. That list is as old as the last scan. A copy
+    edited since is no copy any more but the newer of the two, and an old file saved again is in use."""
+    if os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) and not on_disk(r):
+        raise organize.MoveError("it changed since OneNAS last looked at it, so it stays where it is")
+
+
+def set_aside(c, r, kept) -> str:
+    """Move a file (its row `r`: id, path, size, mtime) to the Trash because another one like it stays: one of
+    the rows `kept`. Every place that offers that does it here. Both files are looked at on the disk right before
+    the move, since the index they were found in may be an hour behind. Raises MoveError when it isn't
+    done, in words for the person who asked."""
+    as_listed(r)
+    if not any(on_disk(k) for k in kept):
+        raise organize.MoveError("the one that would stay isn't on the disk as OneNAS last saw it, so this one stays")
+    return organize.quarantine(c, r["id"])
 
 
 def _hide(alias: str = "") -> str:
@@ -82,12 +102,12 @@ def resolve_duplicates(body: dict = Body(...)):
         failed += [{"id": i, "error": "not a copy of the kept file"} for i in remove if i not in seen]
         remove = [i for i in remove if i in seen]
         for rid in remove:
-            r = c.execute("SELECT hash FROM items WHERE id=%s", (rid,)).fetchone()
+            r = c.execute("SELECT id, path, hash, size, mtime FROM items WHERE id=%s", (rid,)).fetchone()
             if not r or r["hash"] != k["hash"]:
                 failed.append({"id": rid, "error": "not a copy of the kept file"})
                 continue
             try:
-                moved.append(organize.quarantine(c, rid))
+                moved.append(set_aside(c, r, [k]))
             except (organize.MoveError, OSError) as e:
                 failed.append({"id": rid, "error": str(e)})
     return {"moved": moved, "failed": failed}
@@ -140,18 +160,15 @@ def resolve_folder(body: dict = Body(...)):
         # copy of one the account is shown, as it doesn't in the lists). Not the empty files, which the lists leave
         # out too: they all have the one checksum, whatever they're called and are for.
         hide = _hide("r.") + _hide("k.")
-        stays: dict[int, list] = {}
-        for r in c.execute(f"""SELECT r.id, k.path, k.size, k.mtime FROM items r
+        goes: dict[int, tuple[Any, list[dict[str, Any]]]] = {}
+        for r in c.execute(f"""SELECT r.id, r.path, r.size, r.mtime, k.path AS k_path, k.size AS k_size, k.mtime AS k_mtime FROM items r
                                JOIN items k ON k.hash = r.hash AND k.size > 0 AND {PARENT.replace('path', 'k.path')} = %s
                                WHERE {PARENT.replace('path', 'r.path')} = %s AND r.hash IS NOT NULL AND r.size > 0{hide}
                                ORDER BY r.id""", (keep, rem)):
-            stays.setdefault(r["id"], []).append(r)
-        for rid, copies in stays.items():
-            if not any(on_disk(k) for k in copies):
-                failed.append({"id": rid, "error": "its copy in the folder you're keeping isn't on the disk as OneNAS last saw it"})
-                continue
+            goes.setdefault(r["id"], (r, []))[1].append({"path": r["k_path"], "size": r["k_size"], "mtime": r["k_mtime"]})
+        for r, kept in goes.values():
             try:
-                moved.append(organize.quarantine(c, rid))
+                moved.append(set_aside(c, r, kept))
             except (organize.MoveError, OSError) as e:
-                failed.append({"id": rid, "error": str(e)})
+                failed.append({"id": r["id"], "error": str(e)})
     return {"moved": moved, "failed": failed}

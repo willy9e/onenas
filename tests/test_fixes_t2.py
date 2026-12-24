@@ -1,0 +1,191 @@
+"""Copies: Duplicates, two folders with the same files, Similar photos and the clean-up plan never set
+aside the only good file there is."""
+import os
+import shutil
+from datetime import datetime, timezone
+
+import pytest
+
+from conftest import client, reset_db
+
+
+@pytest.fixture()
+def cl():
+    reset_db()
+    from onenas import config
+    for base in (config.DATA_ROOT, os.path.join(config.DATA_ROOT, "_to_delete")):
+        for n in os.listdir(base) if os.path.isdir(base) else []:
+            if n.startswith("T2"):
+                shutil.rmtree(os.path.join(base, n), ignore_errors=True)
+    return client(addons=())
+
+
+def _full(rel):
+    from onenas import config
+    return os.path.join(config.DATA_ROOT, rel)
+
+
+def _real_file(rel, body, days_old=0):
+    """A file on disk and in the index as the scanner and reader would leave it."""
+    from onenas import db, extract
+    full = _full(rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "wb") as f:
+        f.write(body)
+    if days_old:
+        long_ago = os.stat(full).st_mtime - days_old * 86400
+        os.utime(full, (long_ago, long_ago))
+    st = os.stat(full)
+    mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc)
+    with db.connect() as c:
+        return c.execute("""INSERT INTO items (path, name, ext, size, mtime, hash, status) VALUES (%s, %s, %s, %s, %s, %s, 'done')
+                            ON CONFLICT (path) DO UPDATE SET size = EXCLUDED.size, mtime = EXCLUDED.mtime, hash = EXCLUDED.hash, status = 'done'
+                            RETURNING id""",
+                         (rel, os.path.basename(rel), os.path.splitext(rel)[1].lower(), st.st_size, mtime, extract.file_hash(full, st.st_size))).fetchone()["id"]
+
+
+def _read(rel):
+    with open(_full(rel), "rb") as f:
+        return f.read()
+
+
+def _there(*rels):
+    """Which of these files are at their place."""
+    return [r for r in rels if os.path.isfile(_full(r))]
+
+
+def _trashed(folder="T2"):
+    """What's in the Trash from a folder, by the place it had."""
+    top = _full("_to_delete")
+    return sorted(os.path.relpath(os.path.join(d, n), top) for d, _, names in os.walk(os.path.join(top, folder)) for n in names)
+
+
+def _row(rel):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute("SELECT * FROM items WHERE path = %s", (rel,)).fetchone()
+
+
+# The four places where a file is set aside because another one like it stays
+ROADS = ("duplicates", "folders", "cleanup", "similar")
+
+
+def _aside(cl, road, keep, goes):
+    """Asks for the file `goes` to be set aside while `keep` stays, as one of those places does. How many were
+    moved, and what is said about the ones that weren't."""
+    a, b = (r["id"] if (r := _row(rel)) else 0 for rel in (keep, goes))
+    url, body = {"duplicates": ("/api/duplicates/resolve", {"keep_id": a, "remove_ids": [b]}),
+                 "folders": ("/api/duplicates/folders/resolve", {"keep": os.path.dirname(keep), "remove": os.path.dirname(goes)}),
+                 "cleanup": ("/api/cleanup/trash", {"ids": [b]}),
+                 "similar": ("/api/similar/keep", {"keep": a, "remove": [b]})}[road]
+    r = cl.post(url, json=body)
+    d = r.json()
+    if r.status_code != 200:
+        return 0, d["detail"]
+    return (len(d["moved"]) if "moved" in d else d["trashed"],
+            "; ".join(f["error"] for f in d["failed"]) if "failed" in d else "; ".join(d["errors"]))
+
+
+def _scene(seed, blur=0, shift=0):
+    """A made-up picture (the same one for the same seed), sharp, blurred or a little to one side: its JPEG."""
+    import cv2
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    img = np.zeros((600, 800, 3), np.uint8)
+    for _ in range(25):
+        x, y = rng.integers(0, 800), rng.integers(0, 600)
+        cv2.circle(img, (int(x) + shift, int(y)), int(rng.integers(20, 120)), tuple(int(v) for v in rng.integers(0, 255, 3)), -1)
+    if blur:
+        img = cv2.GaussianBlur(img, (0, 0), blur)
+    return cv2.imencode(".jpg", img)[1].tobytes()
+
+
+def _listed(cl):
+    """The clean-up plan: for each section, the places of the files in it."""
+    return {g["key"]: sorted(i["path"] for i in g["items"]) for g in cl.get("/api/cleanup").json()["groups"]}
+
+
+PHOTO = b"\xff\xd8 the beach, the same bytes in two places"
+KEEP, GOES = "T2/Album/beach.jpg", "T2/Desktop/beach.jpg"
+
+
+# ---------------------------------------------------------------- edited since the last scan
+@pytest.mark.parametrize("road", ROADS)
+def test_a_copy_edited_since_the_last_scan_stays(cl, road):
+    _real_file(KEEP, PHOTO), _real_file(GOES, PHOTO)
+    before = os.stat(_full(GOES))
+    # retouched over the share: until the next scan the index has the two down as the same
+    with open(_full(GOES), "ab") as f:
+        f.write(b", retouched for an hour")
+    n, said = _aside(cl, road, KEEP, GOES)
+    assert _there(KEEP, GOES) == [KEEP, GOES] and _read(GOES) == PHOTO + b", retouched for an hour"
+    assert n == 0 and "changed since OneNAS last looked at it" in said and _trashed() == []
+    # as big as it was, saved a minute later
+    with open(_full(GOES), "wb") as f:
+        f.write(PHOTO[::-1])
+    os.utime(_full(GOES), (before.st_atime, before.st_mtime + 60))
+    n, said = _aside(cl, road, KEEP, GOES)
+    assert n == 0 and "changed since" in said and _there(KEEP, GOES) == [KEEP, GOES]
+    # deleted since: that's another thing, and is called one
+    os.unlink(_full(GOES))
+    n, said = _aside(cl, road, KEEP, GOES)
+    assert n == 0 and "no longer exists" in said and "changed" not in said
+    # as OneNAS last saw it, it's a copy, and goes
+    with open(_full(GOES), "wb") as f:
+        f.write(PHOTO)
+    os.utime(_full(GOES), ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert _aside(cl, road, KEEP, GOES) == (1, "") and _trashed() == [GOES] and _there(KEEP, GOES) == [KEEP]
+
+
+def test_the_clean_up_leaves_a_file_that_was_used_again_since_it_was_listed(cl):
+    # an installer nobody has touched in 90 days, one of a kind. It's put on the list for its age...
+    old = _real_file("T2/Downloads/setup.exe", b"MZ an old installer", days_old=200)
+    other = _real_file("T2/Downloads/tool.exe", b"MZ another one", days_old=200)
+    listed = [i["id"] for g in cl.get("/api/cleanup").json()["groups"] for i in g["items"]]
+    assert sorted(listed) == sorted([old, other])
+    # ...and saved again before the next scan: it isn't the file that was listed any more
+    with open(_full("T2/Downloads/setup.exe"), "wb") as f:
+        f.write(b"MZ this week's version of it")
+    r = cl.post("/api/cleanup/trash", json={"ids": [old, other]}).json()
+    assert r["trashed"] == 1 and _trashed() == ["T2/Downloads/tool.exe"] and _there("T2/Downloads/setup.exe")
+    assert len(r["errors"]) == 1 and r["errors"][0].startswith("T2/Downloads/setup.exe: it changed since OneNAS last looked at it")
+
+
+def test_a_photo_saved_over_with_another_picture_isnt_alike_any_more(cl):
+    from onenas import db, scanner, similar
+    one, two = "T2/Trip/beach-1.jpg", "T2/Trip/beach-2.jpg"
+    _real_file(one, _scene(1)), _real_file(two, _scene(1, blur=4))
+    with db.connect() as c:
+        similar.compute_batch(c)
+        assert _listed(cl)["similar"] == [two]
+        # another picture is saved under that name, and a scan has seen it
+        with open(_full(two), "wb") as f:
+            f.write(_scene(99))
+        scanner.scan(c)
+        # what it looked like before says nothing now: it isn't the lesser one of two, it's one of a kind
+        assert "similar" not in _listed(cl) and cl.get("/api/similar").json()["groups"] == []
+        assert cl.get("/api/similar").json()["still_checking"] == 1                    # it's looked at again, and then too
+        similar.compute_batch(c)
+        assert _row(two)["phash"] and "similar" not in _listed(cl)
+        # the same for one file that's brought up to date by itself, outside a scan; one that didn't change is left as it is
+        looks = _row(one)["phash"]
+        scanner.index_one(c, one)
+        assert _row(one)["phash"] == looks
+        with open(_full(one), "wb") as f:
+            f.write(_scene(98))
+        scanner.index_one(c, one)
+        assert _row(one)["phash"] is None
+
+
+def test_photos_changed_before_this_are_looked_at_again_once(cl):
+    from onenas import db, similar
+    edited, never = "T2/Trip/edited.jpg", "T2/Trip/never.jpg"
+    _real_file(edited, _scene(1)), _real_file(never, _scene(2))
+    with db.connect() as c:
+        c.execute("DELETE FROM state WHERE key = 'similar_follows_edits'")
+        c.execute("UPDATE items SET phash = 12345, sharp = 1, px = 1")
+        c.execute("UPDATE items SET changed_at = now() - interval '1 month' WHERE path = %s", (edited,))
+        assert similar.compute_batch(c) == 1                # the one that changed since it was first seen, not every photo
+        assert _row(edited)["phash"] != 12345 and _row(never)["phash"] == 12345
+        c.execute("UPDATE items SET phash = 12345")
+        assert similar.compute_batch(c) == 0 and _row(edited)["phash"] == 12345       # once

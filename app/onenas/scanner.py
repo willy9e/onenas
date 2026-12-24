@@ -110,6 +110,7 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
 
 # One file, added or looked at again outside a scan. seen_at is the database's own time, as for everything
 # else that touches a file while a scan may be running: the scan tells by it what to leave alone (see scan).
+# What was known of a file's contents goes when it changed: its checksum, and what a photo looked like (phash).
 UPSERT = """
 INSERT INTO items (path, name, ext, size, mtime, seen_at)
 VALUES (%s, %s, %s, %s, %s, now())
@@ -121,6 +122,9 @@ ON CONFLICT (path) DO UPDATE SET
     hash   = CASE WHEN items.size IS DISTINCT FROM EXCLUDED.size
                     OR items.mtime IS DISTINCT FROM EXCLUDED.mtime
                   THEN NULL ELSE items.hash END,
+    phash  = CASE WHEN items.size IS DISTINCT FROM EXCLUDED.size
+                    OR items.mtime IS DISTINCT FROM EXCLUDED.mtime
+                  THEN NULL ELSE items.phash END,
     changed_at = CASE WHEN items.size IS DISTINCT FROM EXCLUDED.size
                         OR items.mtime IS DISTINCT FROM EXCLUDED.mtime
                       THEN now() ELSE items.changed_at END,
@@ -134,7 +138,7 @@ ON CONFLICT (path) DO UPDATE SET
 # each time, to say nothing had happened. What it saw is kept in a scratch table for the length of the
 # scan instead, and what's missing from that is what's gone.
 CHANGED = """
-UPDATE items i SET seen_at = %s, status = 'new', hash = NULL, changed_at = now(), size = s.size, mtime = s.mtime, updated_at = now()
+UPDATE items i SET seen_at = %s, status = 'new', hash = NULL, phash = NULL, changed_at = now(), size = s.size, mtime = s.mtime, updated_at = now()
 FROM unnest(%s::text[], %s::bigint[], %s::timestamptz[]) AS s(path, size, mtime)
 WHERE i.path = s.path AND (i.size IS DISTINCT FROM s.size OR i.mtime IS DISTINCT FROM s.mtime)
 """

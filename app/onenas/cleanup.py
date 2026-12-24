@@ -105,6 +105,7 @@ def _last_ones(conn, ids: list[int]) -> set[int]:
 @router.post("/api/cleanup/trash")
 def trash(request: Request, body: dict = Body(...)):
     """{"ids": [...]}: those files to the Trash."""
+    from .routes.duplicates import as_listed
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
     ids = [int(i) for i in (body.get("ids") or [])][:5000]
@@ -112,13 +113,14 @@ def trash(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         last = _last_ones(c, ids)
         for i in ids:
-            r = c.execute("SELECT path, size FROM items WHERE id = %s", (i,)).fetchone()
+            r = c.execute("SELECT path, size, mtime FROM items WHERE id = %s", (i,)).fetchone()
             if not r or config.in_library(r["path"]):
                 continue
             if i in last:
                 errors.append(f"{r['path']}: the copy (or the photo like it) that would be kept isn't on the disk as OneNAS last saw it, so this one stays")
                 continue
             try:
+                as_listed(r)            # an old installer that was saved again this morning isn't one either
                 organize.quarantine(c, i)
                 n += 1
                 freed += r["size"] or 0

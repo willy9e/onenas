@@ -58,8 +58,18 @@ def fingerprint(path):
 EXTS = (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".avif", ".jxl", ".jfif")
 
 
+def _forget_old_looks(conn) -> None:
+    """Once: photos that changed since they were first seen are fingerprinted again. They used to keep the one of
+    what they looked like before, so another picture saved under an old name still counted as like its neighbours.
+    (Since then the scanner drops the fingerprint of a photo that changed.)"""
+    if not db.get_state(conn, "similar_follows_edits"):
+        conn.execute("UPDATE items SET phash = NULL WHERE kind = 'image' AND phash IS NOT NULL AND changed_at IS NOT NULL")
+        db.set_state(conn, "similar_follows_edits", "1")
+
+
 def compute_batch(conn, limit=BATCH):
     """Fingerprint photos that don't have one yet. Returns how many were done."""
+    _forget_old_looks(conn)
     rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
                            AND ext = ANY(%s) ORDER BY id DESC LIMIT %s""",
                         (list(EXTS), limit)).fetchall()
@@ -168,7 +178,7 @@ def similar(limit: int = Query(60, ge=1, le=500)):
 def keep(request: Request, body: dict = Body(...)):
     """{"keep": id, "remove": [ids]}: the others go to the Trash. One that can't be moved doesn't stop
     the rest: it's named in `failed`, with why."""
-    from .routes.duplicates import on_disk
+    from .routes.duplicates import on_disk, set_aside
     remove = [int(i) for i in (body.get("remove") or [])][:200]
     best = int(body.get("keep") or 0)
     if best in remove:
@@ -184,11 +194,11 @@ def keep(request: Request, body: dict = Body(...)):
             raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
         remove = accounts.seen(c, remove)
         for i in remove:
-            row = c.execute("SELECT path FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
+            row = c.execute("SELECT id, path, size, mtime FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
             if not row or config.in_library(row["path"]):
                 continue
             try:
-                organize.quarantine(c, i)
+                set_aside(c, row, [k])
                 n += 1
             except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone
                 failed.append({"id": i, "error": getattr(e, "strerror", None) or str(e)})
