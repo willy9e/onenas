@@ -3,7 +3,7 @@ not-best of similar photos, big videos you haven't touched in years, installers,
 junk files. You tick what to clear; it goes to the Trash (nothing is deleted outright), where it
 waits for TRASH_DAYS days in case you want it back.
 """
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
@@ -19,10 +19,51 @@ def _not_trash() -> str:
     return f"path NOT LIKE '{files.TRASH}/%%' AND path NOT LIKE '\\_to\\_delete/%%'"
 
 
+class Section(NamedTuple):
+    """A section of files that are on the list for what they are, whatever else there is."""
+    key: str
+    label: str
+    why: str
+    which: str                      # the condition a file is listed by...
+    args: tuple[Any, ...] = ()      # ...and what fills its places
+
+
+# plan() lists files by these, and trash() knows by them which ones simply go when they're ticked
+ALONE = (
+    Section("old_videos", "Big videos not touched in 2 years", "Over 500 MB and unchanged for two years. Worth a look, not always worth keeping.",
+            "kind = 'video' AND size > 500*1024*1024 AND mtime < now() - interval '2 years'"),
+    Section("installers", "Old installers and disk images", "Installers (.dmg, .exe, .iso, …) older than 90 days; you can download them again.",
+            "lower(ext) = ANY(%s) AND mtime < now() - interval '90 days'", (list(analytics.INSTALLER_EXT),)),
+    Section("junk", "Leftover system files", "Thumbs.db, .DS_Store and similar files computers leave behind.",
+            "(name = ANY(%s) OR name LIKE '.\\_%%')", (list(JUNK_NAMES),)),
+)
+
+
+def _extra_copies(conn, hashes: list[str]) -> list[Any]:
+    """Of the files with each of these checksums, all but the one that's kept: the oldest-named copy (shortest
+    path, then first seen)."""
+    from . import sensitive
+    if not hashes:
+        return []
+    return conn.execute(f"""SELECT {COLS} FROM (
+              SELECT *, row_number() OVER (PARTITION BY hash ORDER BY length(path), id) AS n, count(*) OVER (PARTITION BY hash) AS c
+              FROM items WHERE hash = ANY(%s) AND size > 0 AND {_not_trash()}) d WHERE c > 1 AND n > 1{sensitive.sql()} ORDER BY size DESC""",
+                        (hashes,)).fetchall()
+
+
+def _copies_and_alike(conn, limit: int | None = 200) -> tuple[list[Any], list[dict[str, Any]]]:
+    """The extra copies there are, and the groups of similar photos. The extra copies are left out of the groups:
+    of a photo that's there twice, one could be the best of its group and the other an extra copy, and between
+    the two sections every one of them was listed."""
+    from .routes.duplicates import dupe_hashes
+    extra = [r for r in _extra_copies(conn, [h for h, _, _ in memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))])
+             if not config.in_library(r["path"])]
+    return extra, similar.groups(conn, limit, without={r["id"] for r in extra})[0]
+
+
 def plan(conn) -> dict[str, Any]:
     from . import sensitive
     groups = []
-    nt = _not_trash()
     hide = sensitive.sql()              # an owner who hides sensitive pictures isn't shown their names here either
 
     def add(key, label, why, rows, kept=0):
@@ -30,27 +71,14 @@ def plan(conn) -> dict[str, Any]:
         if rows:
             groups.append({"key": key, "label": label, "why": why, "files": len(rows),
                            "bytes": int(sum(r["size"] or 0 for r in rows)), "kept": kept, "items": rows[:SHOW]})
-    # Extra copies: keep the oldest-named copy (shortest path, then first seen) of each
-    from .routes.duplicates import dupe_hashes
-    hashes = [h for h, _, _ in memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))]
-    dup = conn.execute(f"""SELECT {COLS} FROM (
-              SELECT *, row_number() OVER (PARTITION BY hash ORDER BY length(path), id) AS n, count(*) OVER (PARTITION BY hash) AS c
-              FROM items WHERE hash = ANY(%s) AND size > 0 AND {nt}) d WHERE c > 1 AND n > 1{hide} ORDER BY size DESC""",
-                       (hashes,)).fetchall() if hashes else []
-    add("duplicates", "Extra copies", "Files exactly the same as another; one copy of each is kept.", dup)
+    extra, alike = _copies_and_alike(conn)
+    add("duplicates", "Extra copies", "Files exactly the same as another; one copy of each is kept.", extra)
     # Similar photos: all but the best of each group
-    sim_ids = [p["id"] for g in similar.groups(conn, limit=200)[0] for p in g["photos"] if p["id"] != g["best"]]
+    sim_ids = [p["id"] for g in alike for p in g["photos"] if p["id"] != g["best"]]
     sim = conn.execute(f"SELECT {COLS} FROM items WHERE id = ANY(%s) ORDER BY size DESC", (sim_ids,)).fetchall() if sim_ids else []
     add("similar", "Similar photos", "Near-identical shots (bursts, retakes); the sharpest of each is kept.", sim)
-    vids = conn.execute(f"""SELECT {COLS} FROM items WHERE kind = 'video' AND size > 500*1024*1024 AND mtime < now() - interval '2 years'
-                            AND {nt}{hide} ORDER BY size DESC""").fetchall()
-    add("old_videos", "Big videos not touched in 2 years", "Over 500 MB and unchanged for two years. Worth a look, not always worth keeping.", vids)
-    inst = conn.execute(f"""SELECT {COLS} FROM items WHERE lower(ext) = ANY(%s) AND mtime < now() - interval '90 days' AND {nt}{hide}
-                            ORDER BY size DESC""", (list(analytics.INSTALLER_EXT),)).fetchall()
-    add("installers", "Old installers and disk images", "Installers (.dmg, .exe, .iso, …) older than 90 days; you can download them again.", inst)
-    junk = conn.execute(f"SELECT {COLS} FROM items WHERE (name = ANY(%s) OR name LIKE '.\\_%%') AND {nt}{hide} ORDER BY size DESC",
-                        (list(JUNK_NAMES),)).fetchall()
-    add("junk", "Leftover system files", "Thumbs.db, .DS_Store and similar files computers leave behind.", junk)
+    for x in ALONE:
+        add(x.key, x.label, x.why, conn.execute(f"SELECT {COLS} FROM items WHERE {x.which} AND {_not_trash()}{hide} ORDER BY size DESC", x.args).fetchall())
     things, size = files.trash_size()                # all of it, not what its page lists
     return {"groups": groups, "bytes": sum(g["bytes"] for g in groups),
             "trash": {"files": things, "bytes": size}, "trash_days": config.TRASH_DAYS}
@@ -65,63 +93,81 @@ def get_plan():
         return memo.get(c, ("cleanup-plan", sensitive.hiding()), lambda: plan(c))
 
 
-def _last_ones(conn, ids: list[int]) -> set[int]:
-    """Of these files that are to go, the ones that would leave nothing in their place: files with
-    other copies (the same checksum) or, for a photo without any, others alike (its group of similar
-    photos), when none of those that stay is on the disk as OneNAS last saw it. The plan is made from
-    the index, which still lists a file deleted since the last scan or on a drive that's unplugged. A
-    file that's one of a kind (an old installer), or whose copies are all to go as well, isn't one of
-    these."""
-    from .routes.duplicates import on_disk
-    if not ids:
-        return set()
-    going = set(ids)
-    there: dict[int, bool] = {}           # for each file with others that stay: is one of those on the disk?
-    mine = {r["id"]: r["hash"] for r in conn.execute("SELECT id, hash FROM items WHERE id = ANY(%s) AND hash IS NOT NULL AND size > 0", (ids,))}
-    copies: dict[str, list[dict[str, Any]]] = {}
-    for r in conn.execute(f"SELECT id, hash, path, size, mtime FROM items WHERE hash = ANY(%s) AND size > 0 AND {_not_trash()}",
-                          (sorted(set(mine.values())),)).fetchall():
-        if r["id"] not in going:
-            copies.setdefault(r["hash"], []).append(r)
-    found = {h: any(on_disk(k) for k in rows) for h, rows in copies.items()}       # one look for each set of copies
-    for i, h in mine.items():
-        if h in found:
-            there[i] = found[h]
-    if conn.execute("SELECT 1 FROM items WHERE id = ANY(%s) AND kind = 'image' AND phash <> 0 LIMIT 1", (ids,)).fetchone():
-        alike = []                        # (the photos of a group that go, the ones that stay)
-        for g in similar.groups(conn, limit=200)[0]:
-            group = {p["id"] for p in g["photos"]}
-            if group & going and group - going:
-                alike.append((group & going, group - going))
-        rows = {r["id"]: r for r in conn.execute("SELECT id, path, size, mtime FROM items WHERE id = ANY(%s)",
-                                                 (sorted({i for _, stay in alike for i in stay}),))}
-        for go, stay in alike:
-            ok = any(on_disk(rows[i]) for i in stay if i in rows)
-            for i in go:
-                there.setdefault(i, ok)       # one with a copy that stays goes by that: a photo like it isn't that picture
-    return {i for i, ok in there.items() if not ok}
+def _alone(conn, ids: list[int]) -> set[int]:
+    """Which of these files are on the list for what they are."""
+    which = " OR ".join(x.which for x in ALONE)
+    return {r["id"] for r in conn.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND ({which}) AND {_not_trash()}",
+                                          (ids, *(a for x in ALONE for a in x.args)))}
+
+
+def _like(conn, asked: list[Any]) -> tuple[dict[int, list[Any]], set[int]]:
+    """For each of these files, the files of which one is to be left when it goes, itself among them: those with its
+    checksum and, for a photo, its group of similar photos with the copies of those. And which photos are the best
+    of their group."""
+    rows: dict[int, Any] = {}
+
+    def add(which: str, keys) -> None:
+        rows.update((r["id"], r) for r in conn.execute(
+            f"SELECT id, path, size, mtime, hash FROM items WHERE size > 0 AND {_not_trash()} AND {which} = ANY(%s)", (sorted(keys),)))
+    add("hash", {r["hash"] for r in asked if r["hash"]})
+    alike: list[list[int]] = []
+    best: set[int] = set()
+    if any(r["kind"] == "image" and r["phash"] for r in asked):
+        near = {r["id"] for r in asked} | set(rows)
+        for g in _copies_and_alike(conn, None)[1]:
+            ids = [p["id"] for p in g["photos"]]
+            if not near.isdisjoint(ids):
+                alike.append(ids)
+                best.add(g["best"])
+        add("id", {i for ids in alike for i in ids})
+        add("hash", {r["hash"] for r in rows.values() if r["hash"]})
+    # What hangs together, by a checksum or by a group, is one family
+    up: dict[Any, Any] = {}
+
+    def top(x):
+        while x in up:
+            x = up[x]
+        return x
+    for x, i in [(r["hash"], i) for i, r in rows.items() if r["hash"]] + [(ids[0], i) for ids in alike for i in ids]:
+        if top(x) != top(i):
+            up[top(i)] = top(x)
+    family: dict[Any, list[Any]] = {}
+    for i, r in rows.items():
+        family.setdefault(top(i), []).append(r)
+    return {r["id"]: family.get(top(r["id"]), []) for r in asked}, best
 
 
 @router.post("/api/cleanup/trash")
 def trash(request: Request, body: dict = Body(...)):
-    """{"ids": [...]}: those files to the Trash."""
-    from .routes.duplicates import as_listed
+    """{"ids": [...]}: those files to the Trash. An old video, an installer or a leftover file goes as asked. One
+    that's on the list because another like it stays goes only while one does, whatever was ticked with it: when all
+    of them were, or the list is older than what's on the disk, one stays and is named in `errors`."""
+    from .routes.duplicates import as_listed, set_aside
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
     ids = [int(i) for i in (body.get("ids") or [])][:5000]
     n, freed, errors = 0, 0, []
     with db.connect() as c:
-        last = _last_ones(c, ids)
-        for i in ids:
-            r = c.execute("SELECT path, size, mtime FROM items WHERE id = %s", (i,)).fetchone()
-            if not r or config.in_library(r["path"]):
-                continue
-            if i in last:
-                errors.append(f"{r['path']}: the copy (or the photo like it) that would be kept isn't on the disk as OneNAS last saw it, so this one stays")
-                continue
+        asked = {r["id"]: r for r in c.execute("SELECT id, path, size, mtime, hash, kind, phash FROM items WHERE id = ANY(%s)", (ids,))
+                 if not config.in_library(r["path"])}
+        alone = _alone(c, list(asked))
+        extra = {r["id"] for r in _extra_copies(c, sorted({r["hash"] for r in asked.values() if r["hash"]}))}
+        like, best = _like(c, list(asked.values()))
+        going = set(asked)              # until one turns out to be the last of its kind
+        # The one the plan would keep comes first: when all of its kind were ticked that one stays, and the rest can go
+        for i, r in sorted(asked.items(), key=lambda x: (x[0] not in best, len(x[1]["path"]), x[0])):
+            stay = [k for k in like[i] if k["id"] not in (asked if i in alone else going)]
+            if i in extra:              # listed as exactly the same as another: one that only looks like it will do when that one goes too
+                stay = [k for k in stay if k["hash"] == r["hash"]] or stay
             try:
-                as_listed(r)            # an old installer that was saved again this morning isn't one either
-                organize.quarantine(c, i)
+                if stay:
+                    set_aside(c, r, stay)
+                else:
+                    as_listed(r)
+                    if i not in alone:
+                        going.discard(i)
+                        raise organize.MoveError("nothing else like it would be left, so it stays" if len(like[i]) > 1 else "it isn't on this list any more, so it stays")
+                    organize.quarantine(c, i)
                 n += 1
                 freed += r["size"] or 0
             except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone

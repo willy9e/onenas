@@ -35,7 +35,7 @@ def _full(rel):
     return os.path.join(config.DATA_ROOT, rel)
 
 
-def _real_file(rel, body):
+def _real_file(rel, body, days_old=0):
     """A file on disk and in the index as the scanner and reader would leave it."""
     from onenas import db, extract
     full = _full(rel)
@@ -43,6 +43,9 @@ def _real_file(rel, body):
     with open(full, "wb") as f:
         f.write(body)
     st = os.stat(full)
+    if days_old:
+        os.utime(full, (st.st_atime, st.st_mtime - days_old * 86400))
+        st = os.stat(full)
     mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc)
     with db.connect() as c:
         return c.execute("""INSERT INTO items (path, name, ext, size, mtime, hash, status) VALUES (%s, %s, %s, %s, %s, %s, 'done')
@@ -404,11 +407,11 @@ def test_one_file_that_cant_be_moved_doesnt_stop_the_rest(cl, monkeypatch):
     assert os.path.isfile(_full(first["path"])) and _trashed("S4a/Burst") == [second["name"]]
     assert cl.get("/api/activity").json()["rows"][0]["detail"] == "Moved 1 similar photo to the Trash"
     # the same in the clean-up
-    ids = [_real_file(f"S4a/Junk/{n}", n.encode() * 40) for n in ("a.tmp", "b.tmp", "c.tmp")]
-    _stuck(monkeypatch, "S4a/Junk/b.tmp", OSError(28, "No space left on device"))
+    ids = [_real_file(f"S4a/Junk/{n}", n.encode() * 40) for n in ("._a.t", "._b.t", "._c.t")]         # leftovers of a Mac
+    _stuck(monkeypatch, "S4a/Junk/._b.t", OSError(28, "No space left on device"))
     r = cl.post("/api/cleanup/trash", json={"ids": ids})
-    assert r.status_code == 200 and r.json() == {"trashed": 2, "bytes": 400, "errors": ["S4a/Junk/b.tmp: No space left on device"]}
-    assert os.path.isfile(_full("S4a/Junk/b.tmp")) and _trashed("S4a/Junk") == ["a.tmp", "c.tmp"]
+    assert r.status_code == 200 and r.json() == {"trashed": 2, "bytes": 400, "errors": ["S4a/Junk/._b.t: No space left on device"]}
+    assert os.path.isfile(_full("S4a/Junk/._b.t")) and _trashed("S4a/Junk") == ["._a.t", "._c.t"]
     # nothing in the way: nothing is said to have stayed
     monkeypatch.undo()
     assert cl.post("/api/similar/keep", json={"keep": grp["best"], "remove": [first["id"]]}).json() == {"trashed": 1, "failed": []}
@@ -470,16 +473,16 @@ def test_copies_are_set_aside_only_while_the_one_kept_is_on_the_disk(cl):
 def test_cleanup_moves_a_copy_only_while_what_stays_is_on_the_disk(cl):
     a = _real_file("S4a/Clean/song.mp3", b"same bytes")
     b = _real_file("S4a/Clean/copy/song.mp3", b"same bytes")
-    inst = _real_file("S4a/Clean/setup.exe", b"MZ installer")
+    inst = _real_file("S4a/Clean/setup.exe", b"MZ installer", days_old=200)
     trash = lambda *ids: cl.post("/api/cleanup/trash", json={"ids": list(ids)}).json()
     # the copy the plan keeps was deleted over the share since the last scan: the other one is all there is
     os.unlink(_full("S4a/Clean/song.mp3"))
     r = trash(b, inst)
     assert r["trashed"] == 1 and len(r["errors"]) == 1 and r["errors"][0].startswith("S4a/Clean/copy/song.mp3: ")
     assert os.path.isfile(_full("S4a/Clean/copy/song.mp3")) and _trashed("S4a/Clean") == ["setup.exe"]
-    # both ticked (as old files, say): they go as asked
+    # both ticked: one of them stays (old files go as asked: test_fixes_t2.py)
     a = _real_file("S4a/Clean/song.mp3", b"same bytes")
-    assert trash(a, b)["trashed"] == 2
+    assert trash(a, b)["trashed"] == 1 and os.path.isfile(_full("S4a/Clean/song.mp3"))
 
     # photos that are alike: the others go only while one that stays is there
     grp = _burst("S4a/Trip")

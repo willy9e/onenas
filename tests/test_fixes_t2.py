@@ -2,6 +2,7 @@
 aside the only good file there is."""
 import os
 import shutil
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -25,7 +26,7 @@ def _full(rel):
     return os.path.join(config.DATA_ROOT, rel)
 
 
-def _real_file(rel, body, days_old=0):
+def _real_file(rel, body, days_old=0.0):
     """A file on disk and in the index as the scanner and reader would leave it."""
     from onenas import db, extract
     full = _full(rel)
@@ -33,8 +34,8 @@ def _real_file(rel, body, days_old=0):
     with open(full, "wb") as f:
         f.write(body)
     if days_old:
-        long_ago = os.stat(full).st_mtime - days_old * 86400
-        os.utime(full, (long_ago, long_ago))
+        then = time.time() - days_old * 86400
+        os.utime(full, (then, then))
     st = os.stat(full)
     mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc)
     with db.connect() as c:
@@ -189,3 +190,107 @@ def test_photos_changed_before_this_are_looked_at_again_once(cl):
         assert _row(edited)["phash"] != 12345 and _row(never)["phash"] == 12345
         c.execute("UPDATE items SET phash = 12345")
         assert similar.compute_batch(c) == 0 and _row(edited)["phash"] == 12345       # once
+
+
+# ---------------------------------------------------------------- the clean-up: one of each always stays
+def _shot(rel, body, minute, look, sharp):
+    """A photo taken in one minute of an afternoon ten days ago, already looked at: what it looks like (64 bits), how sharp it is."""
+    from onenas import db
+    i = _real_file(rel, body, days_old=10 - minute / 1440)
+    with db.connect() as c:
+        c.execute("UPDATE items SET phash = %s, sharp = %s, px = 12000000 WHERE id = %s", (look, sharp, i))
+    return i
+
+
+BACKUP, SHOT, RETAKE = "T2/Phone backup/IMG_1.jpg", "T2/P/IMG_1.jpg", "T2/P/IMG_2.jpg"
+
+
+def _retaken(sharp):
+    """A photo that's there twice, and the retake a minute later, this much as sharp: their numbers by their places."""
+    return {BACKUP: _shot(BACKUP, b"\xff\xd8 the first shot", 0, 0b1111, 100), SHOT: _shot(SHOT, b"\xff\xd8 the first shot", 1, 0b1111, 100),
+            RETAKE: _shot(RETAKE, b"\xff\xd8 the second shot, a retake", 2, 0b1100, 100 * sharp)}
+
+
+def _clear(cl, *ids):
+    r = cl.post("/api/cleanup/trash", json={"ids": list(ids)})
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_the_clean_up_never_lists_every_copy_of_a_photo(cl):
+    ids = _retaken(sharp=0.5)
+    # the first shot is the better one, and there twice: "Extra copies" names one of the two, so "Similar photos" can't name the other
+    assert _listed(cl) == {"duplicates": [BACKUP], "similar": [RETAKE]}
+    r = _clear(cl, *[i["id"] for g in cl.get("/api/cleanup").json()["groups"] for i in g["items"]])         # everything that's listed
+    assert r["trashed"] == 2 and r["errors"] == [] and _there(*ids) == [SHOT]
+
+
+def test_the_clean_up_leaves_one_when_all_that_are_alike_are_ticked(cl):
+    # an old list, or one another program put together: both copies of the better shot, and the other one
+    ids = _retaken(sharp=0.5)
+    r = _clear(cl, ids[BACKUP], ids[SHOT], ids[RETAKE])
+    assert _there(*ids) == [SHOT] and r["trashed"] == 2                      # the one the plan would keep
+    assert len(r["errors"]) == 1 and r["errors"][0].startswith(SHOT + ": ") and "it stays" in r["errors"][0]
+    # the same for files that are no photos: of three copies one stays, however they're sent
+    songs = [_real_file(f"T2/{d}song.mp3", b"the same song") for d in ("Music/Road mix/", "Music/", "Old phone/")]
+    r = _clear(cl, *songs)
+    assert r["trashed"] == 2 and _there("T2/Music/Road mix/song.mp3", "T2/Music/song.mp3", "T2/Old phone/song.mp3") == ["T2/Music/song.mp3"]
+    assert [e.split(": ")[0] for e in r["errors"]] == ["T2/Music/song.mp3"]
+    # one that can't be the one that stays (deleted since the last scan) isn't: the next one is
+    songs = [_real_file(f"T2/{d}tune.mp3", b"the same tune") for d in ("Music/Road mix/", "Music/", "Old phone/")]
+    os.unlink(_full("T2/Music/tune.mp3"))
+    r = _clear(cl, *songs)
+    assert r["trashed"] == 1 and _there("T2/Music/Road mix/tune.mp3", "T2/Old phone/tune.mp3") == ["T2/Old phone/tune.mp3"]
+    assert [e.split(": ")[0] for e in r["errors"]] == ["T2/Music/tune.mp3", "T2/Old phone/tune.mp3"]
+
+
+def test_both_sections_of_the_clean_up_ticked_leave_the_best_photo(cl):
+    # the retake is the sharpest: the first shot goes, its copy too, as each section says
+    ids = _retaken(sharp=3)
+    assert _listed(cl) == {"duplicates": [BACKUP], "similar": [SHOT]}
+    r = _clear(cl, ids[SHOT], ids[BACKUP])
+    assert r["trashed"] == 2 and r["errors"] == [] and _there(*ids) == [RETAKE]
+
+
+def test_an_extra_copy_goes_only_for_one_with_the_same_bytes(cl):
+    ids = _retaken(sharp=3)
+    # the copy that was to stay is deleted over the share. The retake is a better photo, but it's another one:
+    # "Extra copies" promises that one of the very same stays
+    os.unlink(_full(SHOT))
+    r = _clear(cl, ids[BACKUP])
+    assert r["trashed"] == 0 and _there(*ids) == [BACKUP, RETAKE] and "isn't on the disk" in r["errors"][0]
+
+
+def test_the_clean_up_leaves_what_isnt_on_the_list_any_more(cl):
+    from onenas import db, scanner
+    a, b = _real_file("T2/Docs/deed.pdf", b"%PDF the deed"), _real_file("T2/Docs/copy/deed.pdf", b"%PDF the deed")
+    assert _listed(cl) == {"duplicates": ["T2/Docs/copy/deed.pdf"]}
+    # the page stays open. Meanwhile the other one is deleted over the share, and a scan has seen that: this is the only deed now
+    os.unlink(_full("T2/Docs/deed.pdf"))
+    with db.connect() as c:
+        scanner.scan(c)
+        assert not c.execute("SELECT 1 FROM items WHERE id = %s", (a,)).fetchone()
+    r = _clear(cl, b)
+    assert r["trashed"] == 0 and _there("T2/Docs/copy/deed.pdf") and r["errors"][0].startswith("T2/Docs/copy/deed.pdf: it isn't on this list any more")
+    # or this one was edited, and the scan has seen it: no checksum yet, so nothing says it's a copy
+    a, b = _real_file("T2/Docs/will.pdf", b"%PDF the will"), _real_file("T2/Docs/copy/will.pdf", b"%PDF the will")
+    with open(_full("T2/Docs/copy/will.pdf"), "ab") as f:
+        f.write(b" and a page more")
+    with db.connect() as c:
+        scanner.scan(c)
+    r = _clear(cl, b)
+    assert r["trashed"] == 0 and _there("T2/Docs/copy/will.pdf") and "isn't on this list any more" in r["errors"][0]
+
+
+def test_old_files_go_from_the_clean_up_as_asked(cl):
+    # two copies of an old installer, both ticked as old installers: that's what was asked for, and none stays
+    old = [_real_file(f"T2/{d}setup.exe", b"MZ an old installer", days_old=200) for d in ("Downloads/", "Desktop/Old/")]
+    listed = _listed(cl)
+    assert listed["installers"] == ["T2/Desktop/Old/setup.exe", "T2/Downloads/setup.exe"] and listed["duplicates"] == ["T2/Desktop/Old/setup.exe"]
+    r = _clear(cl, *old)
+    assert r["trashed"] == 2 and r["errors"] == [] and _there("T2/Downloads/setup.exe", "T2/Desktop/Old/setup.exe") == []
+    # an old one and a copy made this week, which is listed only as a copy: the old one goes, and the copy is all there is then
+    old, new = _real_file("T2/Downloads/tool.exe", b"MZ a tool", days_old=200), _real_file("T2/Desktop/Tools/tool.exe", b"MZ a tool")
+    r = _clear(cl, new, old)
+    assert r["trashed"] == 1 and _there("T2/Downloads/tool.exe", "T2/Desktop/Tools/tool.exe") == ["T2/Desktop/Tools/tool.exe"]
+    assert [e.split(": ")[0] for e in r["errors"]] == ["T2/Desktop/Tools/tool.exe"]

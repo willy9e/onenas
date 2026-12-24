@@ -9,7 +9,7 @@ Nothing is removed unless you choose to; the others go to the Trash, where they 
 If Immich shows these photos from the NAS, it drops the ones moved to the Trash on its next scan."""
 import math
 import os
-from typing import Any
+from typing import Any, Collection
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
@@ -104,12 +104,15 @@ def _excluded_sql(folders: list[str]) -> str:
     return out
 
 
-def groups(conn, limit=200, strict: str = "normal", exclude: list[str] | None = None):
+def groups(conn, limit: int | None = 200, strict: str = "normal", exclude: list[str] | None = None, without: Collection[int] = ()):
+    """The groups of photos that are alike, the most space to save first, and how many there are. `without`: photos
+    (by id) that aren't looked at."""
     rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash, coalesce(sensitive, false) AS sensitive,
                                   extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
                                        THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
                            FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
                              AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + _excluded_sql(exclude or []) + " ORDER BY t").fetchall()
+    rows = [r for r in rows if r["id"] not in without]
     max_bits = STRICT_BITS.get(strict) or MAX_BITS
     parent = {r["id"]: r["id"] for r in rows}
 

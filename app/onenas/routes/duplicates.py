@@ -27,11 +27,12 @@ def on_disk(row) -> bool:
 
 
 def as_listed(r) -> None:
-    """Refuses (MoveError) a file that was edited or written over since OneNAS last looked at it: the row `r`
-    (path, size, mtime) is what the list it was picked from went by. That list is as old as the last scan. A copy
-    edited since is no copy any more but the newer of the two, and an old file saved again is in use."""
-    if os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) and not on_disk(r):
-        raise organize.MoveError("it changed since OneNAS last looked at it, so it stays where it is")
+    """Refuses (MoveError) a file that isn't on the disk any more as its row `r` (path, size, mtime) has it. The
+    list it was picked from is as old as the last scan: a copy that was edited since is no copy any more but the
+    newer of the two, and an old file that was saved again is in use."""
+    if not on_disk(r):
+        there = os.path.lexists(os.path.join(config.DATA_ROOT, r["path"]))
+        raise organize.MoveError("it changed since OneNAS last looked at it, so it stays where it is" if there else "it no longer exists")
 
 
 def set_aside(c, r, kept) -> str:
