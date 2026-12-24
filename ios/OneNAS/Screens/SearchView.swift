@@ -45,7 +45,11 @@ struct SearchView: View {
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(start == nil ? .large : .inline)
-        .searchable(text: $text, prompt: "Files, words, senders")
+        // The Search tab keeps its field showing: iOS would tuck it under the title until the page
+        // is pulled down, and a search page with nowhere to type reads as broken. A list opened by
+        // name has its files to show first, so its field stays a pull away.
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: start == nil ? .always : .automatic),
+                    prompt: "Files, words, senders")
         .searchFocused($typing)
         .autocorrectionDisabled()
         .onSubmit(of: .search) { search(for: text) }
