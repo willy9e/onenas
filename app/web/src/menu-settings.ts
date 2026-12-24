@@ -4,6 +4,7 @@
 import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
+import { addonNav } from "./addons";
 import { $, $$, $maybe, api, esc, guard, icon, toast } from "./dom";
 import { GROUPS, MERGES, MERGE_TAB, NAV, groupOf, mayOpen, meRole, navAll, parseHash } from "./router";
 import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
@@ -47,12 +48,13 @@ export function menuHTML() {
   const hidden = new Set(cur("menu.hidden")), t = S.prefTarget;
   const locked = new Set((t?.locked["menu.hidden"] as string[] | undefined) ?? (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? []);
   const groups = cur("menu.groups"), gof = cur("menu.group_of");
-  const merged = new Map<string, string>();
-  for (const [k, label, , members] of MERGES) if (cur(k)) members.slice(1).forEach(m => merged.set(m, label));
   const all = pages(), has = (r: string) => all.some(a => a[0] === r);
   // Someone who isn't the owner, at their own menu: what means nothing to their account is left out
   const own = !t && meRole() !== "owner";
   const sets = MERGES.map(([k, label, , members]) => [k, label, own ? members.filter(has) : members] as const).filter(m => m[2].length > 1);
+  // a tab of which item, going by the same sets: a page that's alone of its set for this account has an item of its own
+  const merged = new Map<string, string>();
+  for (const [k, label, members] of sets) if (cur(k)) members.slice(1).forEach(m => merged.set(m, label));
   // the start page that's saved stays a choice, so the box shows it and any other can be picked
   const start = cur("menu.start"), starts = navAll().filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0]) && (has(a[0]) || a[0] === start));
   // A tab's choices are the pages there are. A saved tab that isn't one of them (Ask, one of the usual four, without
@@ -75,7 +77,7 @@ export function menuHTML() {
     <div class="row"><button class="sm ghost" data-act="menuDefaults">Back to the usual menu</button></div>
     <h3>Groups and merged pages</h3>
     ${F({ k: "menu.groups", label: "Headings", opts: yes("Group the menu under headings (Main, Library, Organize, System, Add-ons); click one to fold it", "One plain list") })}
-    ${F({ k: "addons.group", label: "Add-ons' pages", opts: yes("Together at the end, under “Add-ons”", "Mixed in with the rest") })}
+    ${!own || addonNav().some(n => has(n[0])) ? F({ k: "addons.group", label: "Add-ons' pages", opts: yes("Together at the end, under “Add-ons”", "Mixed in with the rest") }) : ""}
     ${sets.length ? `<div class="field"><label>Pages that share one menu item, as tabs at the top</label><div class="chips">${sets.map(([k, label, members]) =>
       `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? (m === "cleanup" ? "Free up space" : m))).join(" + ")}</label>`).join("")}</div></div>` : ""}
     <h3>Start page, phone and badges</h3>

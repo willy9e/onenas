@@ -713,10 +713,12 @@ html.navcompact .side .nav a .badge{position:absolute;top:0;right:4px}
 .optpop .field{margin-bottom:10px}
 .prefgroup{border-bottom:1px solid var(--line);padding:10px 0}.prefgroup summary{cursor:pointer;padding:4px 0}.prefgroup .prefsec{padding-top:10px}
 .chip.check{cursor:pointer;gap:6px}.chip.check input{margin:0}
-.menuitems{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.menuitems{display:flex;flex-direction:column;gap:4px;margin-bottom:10px;container-type:inline-size}
 .menuitem{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
 .menuitem .grip{cursor:grab;color:var(--muted)}.menuitem.dragging{opacity:.5}.menuitem select{max-width:130px}
-.menuitem label.grow{gap:8px;align-items:center}
+.menuitem label.grow{gap:8px;align-items:center}.menuitem input{flex:none}
+/* a phone or a narrow window hasn't the width for the name, its group and the arrows side by side: the name gets a line of its own */
+@container (max-width:460px){.menuitem{flex-wrap:wrap;justify-content:flex-end}.menuitem label.grow{flex-basis:calc(100% - 30px)}}
 .whobar{gap:8px;margin-bottom:12px;padding:10px;border-radius:8px;background:var(--field)}
 .nosnip .snip{display:none}
 .sens img,.sens video{filter:blur(22px) saturate(.6);transform:scale(1.08)}

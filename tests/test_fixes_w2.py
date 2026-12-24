@@ -211,6 +211,19 @@ def test_everyone_gets_to_their_own_menu_and_the_options_for_everywhere(cl):
     # Each page's Options box sent them to Settings → Pages, which only the owner can open
     box = _part(_src("prefs.ts"), "  pageOpts: el => {", "\n  },")
     assert 'href="#/settings/pages"' in box and 'href="#/me"' in box and "S.cfg.me.owner" in box
+    # A page is "a tab in Photos" only where the account has that item: Lim can open Albums and not Photos, and
+    # Albums was called a tab of an item that isn't in Lim's menu
+    assert "for (const [k, label, members] of sets) if (cur(k)) members.slice(1).forEach(m => merged.set(m, label));" in form
+    assert form.index("const sets = MERGES.map(") < form.index("const merged = new Map")
+    assert '!own || addonNav().some(n => has(n[0])) ? F({ k: "addons.group",' in form
+    # Most people reach this on a phone. The names, their groups and the arrows didn't fit on one line there: the
+    # tick boxes shrank to nothing and couldn't be seen
+    with open(os.path.join(ROOT, "app", "onenas", "static", "app.css")) as f:
+        css = f.read()
+    assert ".menuitem input{flex:none}" in css
+    # (by the width of the list itself: in Settings, beside its own list of sections, it is as narrow in a window twice as wide)
+    assert re.search(r"^\.menuitems\{[^}]*container-type:inline-size", css, re.M)
+    assert "@container (max-width:460px){.menuitem{flex-wrap:wrap;justify-content:flex-end}.menuitem label.grow{flex-basis:calc(100% - 30px)}}" in css
 
 
 def test_a_page_the_owner_locked_off_comes_back_when_the_lock_is_lifted(cl):
