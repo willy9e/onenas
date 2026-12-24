@@ -306,7 +306,8 @@ interface Smart { on: boolean; ready: boolean; downloading: boolean; percent: nu
 async function smartDraw() {
   const [m, p] = await Promise.all([api<Smart>("/api/meaning").catch(() => null), api<Smart>("/api/pictures").catch(() => null)]), box = $maybe("#smart");
   if (!box) return;
-  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
+  // The NAS keeps what went wrong at the last Turn on until the next one: beside a part that's on and working it's old news
+  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error && !(d.ready && d.on) ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
     ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-key="${key}">Turn off</button>`
       : `<button class="sm primary" data-act="smartOn" data-w="${act}">Turn on${d.ready ? "" : ` (${fmtBytes(d.bytes)})`}</button>`}</div>`;
   box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")

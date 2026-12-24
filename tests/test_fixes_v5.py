@@ -3,6 +3,7 @@ password hints. The web app has no tests of its own, so what only a browser runs
 source (as test_lighter.py does), and whatever it leans on at the NAS is run for real."""
 import os
 import re
+import time
 
 import pytest
 
@@ -31,6 +32,8 @@ def nas(tmp_path, monkeypatch):
     (tmp_path / "state" / "storage").mkdir(parents=True)
     monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path / "files"))
     monkeypatch.setattr(config, "EXCLUDE_FOLDERS", [])
+    for k in ("MUSIC_FOLDER", "MEANING_SEARCH"):
+        monkeypatch.setattr(config, k, getattr(config, k))        # saved by a test here: put back afterwards
     monkeypatch.setattr(storage, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NAS_ROOT", "/volume1/homes/me")
     (tmp_path / "state" / "storage" / "checked").write_text("2026-12-24T09:00:00Z")
@@ -248,3 +251,35 @@ def test_the_first_passwords_hint_counts_characters_as_the_nas_does():
     hint = _part(_src("login.ts"), "  const weak = (p: string)", 'field("n1").oninput')
     assert "const n = [...p].length;" in hint and "p.length" not in hint
     assert "n < 12 ? `${12 - n} more character(s)`" in hint and "n < 16 && " in hint
+
+
+# ---------------------------------------------------------------- Smart features
+def test_an_old_error_isnt_shown_beside_a_smart_feature_thats_on(nas, tmp_path, monkeypatch):
+    """The NAS keeps why the last Turn on failed until the next one. The model can come another way meanwhile (the AI
+    add-on fetches the same one), and "Couldn't download it" then stayed in red beside a feature that says On."""
+    from onenas import meaning
+
+    def no_internet():
+        raise OSError("no internet")
+
+    for k, v in meaning._get.items():
+        monkeypatch.setitem(meaning._get, k, v)                   # put back afterwards
+    monkeypatch.setenv("MEANING_MODEL", str(tmp_path))
+    monkeypatch.setattr(meaning, "download", no_internet)
+    nas.put("/api/settings", json={"meaning_search": True})       # on, without its model yet: as a settings file brings it
+    assert nas.post("/api/meaning/setup").status_code == 200
+    for _ in range(100):
+        m = nas.get("/api/meaning").json()
+        if not m["downloading"]:
+            break
+        time.sleep(0.02)
+    assert m["on"] and not m["ready"] and m["error"] == "Couldn't download it: no internet"      # now it's worth saying
+    for _, name, size, _ in meaning.FILES.values():
+        with open(tmp_path / name, "wb") as f:
+            f.truncate(size)
+    m = nas.get("/api/meaning").json()
+    assert m["on"] and m["ready"] and m["error"]                  # it works, and the error is still there
+
+    row = _part(_src("settings.ts"), "  const row = (d: Smart | null", "  box.innerHTML = ")
+    assert '${d.error && !(d.ready && d.on) ? ` <span class="err">${esc(d.error)}</span>` : ""}' in row, row
+    assert ': d.ready && d.on ? `<span class="chip">On' in row    # the same two that make it say On
