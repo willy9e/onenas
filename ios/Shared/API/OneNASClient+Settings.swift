@@ -311,6 +311,19 @@ struct FoundService: Decodable, Sendable, Equatable {
     var url: String
     var port: Int
 
+    /// The address to open it at from outside the NAS: the NAS's own, as this iPhone reaches it,
+    /// with the program's port. The web app takes the browser's address the same way.
+    func forLinks(reaching nas: URL?) -> String? {
+        guard let nas, var parts = URLComponents(url: nas, resolvingAgainstBaseURL: false), parts.host?.isEmpty == false else { return nil }
+        parts.port = port
+        parts.path = ""
+        parts.query = nil
+        parts.fragment = nil
+        parts.user = nil
+        parts.password = nil
+        return parts.string
+    }
+
     /// What the web app says under its "Find it on this NAS".
     static func words(_ hit: FoundService?) -> String {
         guard let hit else { return "Not found on the usual ports. Enter the address yourself." }

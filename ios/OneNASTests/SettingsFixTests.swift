@@ -318,6 +318,11 @@ final class SettingsFixTests: XCTestCase {
         let hit = try await client.findImmich()
         XCTAssertEqual(hit, FoundService(url: "http://host.docker.internal:2283", port: 2283))
         XCTAssertEqual(FoundService.words(hit), "Found on port 2283. Save to use it.")
+        // The address for links is this NAS's own with Immich's port, however the NAS is reached
+        XCTAssertEqual(hit?.forLinks(reaching: URL(string: "http://nas.local:8484")), "http://nas.local:2283")
+        XCTAssertEqual(hit?.forLinks(reaching: URL(string: "https://nas.tailnet.ts.net/onenas/")), "https://nas.tailnet.ts.net:2283")
+        XCTAssertEqual(hit?.forLinks(reaching: URL(string: "http://[fd7a::1]:8484")), "http://[fd7a::1]:2283")
+        XCTAssertNil(hit?.forLinks(reaching: nil))
         XCTAssertEqual(Told.asked.value, ["/api/setup/detect"])
 
         client = nas { _ in (200, "{}") }

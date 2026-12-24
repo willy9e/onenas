@@ -1491,7 +1491,13 @@ struct SettingsForm: View {
             var asked = false
             problem = await session.attempt { hit = try await $0.findImmich(); asked = true }
             guard asked else { return }
-            if let hit { set("immich_url", .s(hit.url), settings) }
+            if let hit {
+                set("immich_url", .s(hit.url), settings)
+                // As the web does: where no address for links is set, it's this NAS's own with Immich's port
+                if value("immich_public_url", settings).text.isEmpty, let open = hit.forLinks(reaching: session.client?.base) {
+                    set("immich_public_url", .s(open), settings)
+                }
+            }
             found = FoundService.words(hit)
         }
     }
