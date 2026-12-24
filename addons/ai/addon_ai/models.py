@@ -130,13 +130,15 @@ def check_now():
     from onenas import tasks
 
     from . import ollama
-    ok = ollama.alive()
+    there = ollama.alive()
+    ok = there and ollama.answers(45)          # a question, as reading asks: "it's answering" was said of one that only opened the door
     with db.connect() as c:
         if ok and db.get_state(c, "ai_ok") == "0":
             db.set_state(c, "ai_check", "1")
     if ok:
         tasks.wake()
     return {"ok": ok, "message": "It's answering. Reading picks up in a moment." if ok else
+            "That computer is there, but the AI on it didn't answer a question. It may be busy with a file, or loading its model: try again in a few minutes." if there else
             f"Still no answer from {config.OLLAMA_URL or 'the AI'}. Is that computer awake, and is Ollama running?"}
 
 
