@@ -26,6 +26,11 @@ struct ItemView: View {
     @State private var unread = false
     /// How often it has been asked again after that, with the picture along with it.
     @State private var retries = 0
+    /// Counts the page's readings of the file, for `readFile`.
+    @State private var round = Round()
+    /// When the file was last read. Nil once the page has been covered by another, or something was
+    /// done to the file, after that: it may have changed then.
+    @State private var readAt: Date?
     /// The whole file on its way here, to open or to share.
     @State private var fetch = FileFetch()
     @State private var onScreen = false
@@ -34,6 +39,12 @@ struct ItemView: View {
     @State private var said: Said?
     @State private var playing: Playable?
     @State private var offline = Offline.shared
+    /// The switch for keeping the file was turned on, and the copy isn't here yet.
+    @State private var wanted = false
+    /// Whether to remove a copy that may be the last there is of the file.
+    @State private var removing = false
+    /// A copy that isn't the file any more, before it's handed over as if it were.
+    @State private var older: OlderCopy?
     @State private var sharing: Shared?
     @State private var renaming = false
     @State private var newName = ""
@@ -54,9 +65,12 @@ struct ItemView: View {
     private let gap: CGFloat = 14
 
     struct Shared: Identifiable { var url: URL; var id: URL { url } }
+    private struct OlderCopy { var file: URL; var toShare: Bool; var words: String }
 
     private var it: Item { full ?? item }
     private var opening: Bool { fetch.on }
+    /// The file was read a moment ago: what's shown of it is how it is on the NAS.
+    private var isFresh: Bool { readAt.map { $0.timeIntervalSinceNow > -60 } ?? false }
     private var me: Me? { session.config?.me }
 
     var body: some View {
@@ -94,7 +108,7 @@ struct ItemView: View {
             FilesExtra.SharedLinkSheet(to: .file(id: it.id, name: it.name)).presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $reminding, onDismiss: { Task { await readReminders() } }) { Filing.RemindersSheet(item: it, adding: reminders.isEmpty) }
-        .sheet(item: $editing) { DetailsEditor(item: $0) { full = $0 } }
+        .sheet(item: $editing) { DetailsEditor(item: $0) { saved($0) } }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -103,13 +117,20 @@ struct ItemView: View {
                 if !name.isEmpty, name != it.name { change(Said("Renamed", see: .moves, me: me)) { _ = try await $0.rename(item: it.id, to: name) } }
             }
         }
+        .alert("This copy is older", isPresented: Binding(get: { older != nil }, set: { if !$0 { older = nil } }), presenting: older) { copy in
+            Button(copy.toShare ? "Share the copy" : "Open the copy") { show(copy.file, toShare: copy.toShare) }
+            Button("Cancel", role: .cancel) {}
+        } message: { copy in
+            Text(copy.words)
+        }
         .quickLookPreview($preview)
         .fullScreenCover(item: $playing) { VideoScreen(what: $0) }
         .problem($problem)
         .said($said)
         .task { await load() }
-        // A file that finished coming while the page was out of sight is shown when it's back
-        .onAppear { onScreen = true; showWhatCame() }
+        // A file that finished coming while the page was out of sight is shown when it's back. A page
+        // opened over this one may have put another in its place, so it's read again too
+        .onAppear { onScreen = true; readAt = nil; showWhatCame() }
         .onDisappear { onScreen = false }
         .onChange(of: fetch.came) { showWhatCame() }
     }
@@ -122,28 +143,66 @@ struct ItemView: View {
             if !Task.isCancelled { unread = true }
             return
         }
+        // The picture couldn't be fetched either while the NAS wasn't answering
+        let alsoThePicture = again || unread
         do {
-            let page = try await c.itemPage(item.id)
-            full = page.item
-            extras = page.extras
-            // The picture couldn't be fetched either while the NAS wasn't answering
-            if again || unread { retries += 1 }
-            unread = false
-            asked = true
+            try await readFile(c)
+            if alsoThePicture { retries += 1 }
             await readVersions(c)
             await readRest(c)
-        } catch is CancellationError {
-        } catch APIError.notSignedIn {
-            session.ended()
-        } catch APIError.notFound {
-            asked = true
-            problem = "This file isn't on the NAS any more."
         } catch {
+            couldNotRead(error, c)
+        }
+    }
+
+    /// Reads the file from the NAS. Only what the last reading brings is shown: one from before a
+    /// change can come in after it, with the name or the folder that the file had then.
+    private func readFile(_ c: OneNASClient) async throws {
+        let mine = round.ask()
+        do {
+            let page = try await c.itemPage(item.id)
+            guard round.isLast(mine), session.client === c else { return }
+            full = page.item
+            extras = page.extras
+            unread = false
+            asked = true
+            readAt = .now
+            offline.heard(page.item)
+            // Another file in its place by now: the copy kept here is fetched again
+            if offline.kept(item.id)?.isOlder == true { offline.renew(for: session) }
+        } catch let calledOff as CancellationError {
+            round.takeBack(mine)
+            throw calledOff
+        } catch let error where error as? APIError != .notSignedIn && !round.isLast(mine) {
+            // An earlier one that failed is old news too
+        }
+    }
+
+    private func couldNotRead(_ error: any Error, _ c: OneNASClient) {
+        switch error {
+        case is CancellationError:
+            break
+        case APIError.notSignedIn:
+            session.ended(for: c)
+        case APIError.notFound:
+            guard session.client === c else { return }
+            asked = true
+            offline.missed(item.id)
+            // Where a copy is kept here, the page says so beside its switch
+            if !offline.has(item.id) { problem = "This file isn't on the NAS any more." }
+        default:
             // Not said as "No summary yet", which would be the NAS's answer: the page says it
             // couldn't ask, and offers to ask again
-            if case APIError.unreachable = error { session.wentQuiet() }
+            if case APIError.unreachable = error, session.client === c { session.wentQuiet() }
             unread = true
         }
+    }
+
+    /// The file as the NAS has it once its details are saved. A reading from before that is out of date.
+    private func saved(_ now: Item) {
+        _ = round.ask()
+        full = now
+        offline.heard(now)
     }
 
     /// What the web asks for after the rest, for an account that may change files: whether a PDF has
@@ -267,11 +326,7 @@ struct ItemView: View {
         let streams = it.kind == "video" || it.kind == "audio"
         return Button {
             guard !opening else { return }
-            switch it.kind {
-            case "video": playing = .file(it)
-            case "audio": if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
-            default: fetchFile(toShare: false)
-            }
+            if streams { play() } else { fetchFile(toShare: false) }
         } label: {
             FilePreview(item: it, url: bigThumb, retries: retries, most: height > 0 ? min(320, max(132, height * 0.5)) : 260)
                 .contentShape(Rectangle())
@@ -315,21 +370,10 @@ struct ItemView: View {
     /// whole file to open it is the quieter choice under that.
     private var actions: some View {
         VStack(spacing: 10) {
-            if it.kind == "video" {
-                Button { playing = .file(it) } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
+            if it.kind == "video" || it.kind == "audio" {
+                Button { play() } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
                     .buttonStyle(.primary)
                     .accessibilityIdentifier("play")
-            }
-            if it.kind == "audio" {
-                Button {
-                    if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
-                } label: {
-                    Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.primary)
-                .accessibilityIdentifier("play")
-            }
-            if it.kind == "video" || it.kind == "audio" {
                 Button {
                     fetchFile(toShare: false)
                 } label: {
@@ -376,26 +420,48 @@ struct ItemView: View {
     }
 
     private var keeping: some View {
-        Toggle(isOn: Binding(get: { offline.has(it.id) }, set: { on in
-            if on {
-                Task {
-                    guard let c = session.client else { return }
-                    do { try await offline.keep(it, from: c) } catch { problem = error.localizedDescription }
+        let copy = offline.kept(it.id), fetching = offline.fetching.contains(it.id)
+        // While it's on its way the strip at the foot of the screen has the way to stop it
+        let coming = copy == nil && (wanted || fetching)
+        return VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(get: { copy != nil || coming }, set: { keep($0) })) {
+                HStack(spacing: 10) {
+                    Label {
+                        Text("Keep on this iPhone").foregroundStyle(Theme.ink)
+                    } icon: {
+                        Image(systemName: "arrow.down.circle").foregroundStyle(Theme.shared.accent)
+                    }
+                    if coming { ProgressView().controlSize(.small) }
                 }
-            } else {
-                offline.remove(it)
             }
-        })) {
-            HStack(spacing: 10) {
-                Label {
-                    Text("Keep on this iPhone").foregroundStyle(Theme.ink)
-                } icon: {
-                    Image(systemName: "arrow.down.circle").foregroundStyle(Theme.shared.accent)
-                }
-                if offline.fetching.contains(it.id) { ProgressView().controlSize(.small) }
+            .disabled(coming)
+            .confirmationDialog(CopyNote.question, isPresented: $removing, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) { offline.remove(it) }
+            } message: {
+                Text(CopyNote.last)
             }
+            if let note = copy?.note { CopyNote(words: note, fetching: fetching) }
         }
-        .disabled(offline.fetching.contains(it.id))
+        .onChange(of: FilesExtra.BulkKeeper.shared.busy) { _, busy in if !busy { wanted = false } }
+    }
+
+    /// The switch. What fetches the copy is what also keeps many files at once: it can be stopped, and
+    /// it ends with the sign-in.
+    private func keep(_ on: Bool) {
+        wanted = on
+        guard on else {
+            if offline.kept(it.id)?.gone == true { removing = true } else { offline.remove(it) }
+            return
+        }
+        Task {
+            // A NAS that went quiet is asked for a few seconds whether it's there, not for half a minute
+            if await session.isBack() {
+                FilesExtra.BulkKeeper.shared.keep([it], with: session)
+            } else {
+                problem = "Your OneNAS isn't answering."
+            }
+            if !FilesExtra.BulkKeeper.shared.busy { wanted = false }
+        }
     }
 
     // ---------------------------------------------------------------- what OneNAS read in it
@@ -555,7 +621,10 @@ struct ItemView: View {
                     if me?.owner == true, let conversion = extras.conversion {
                         AskingButton("Restore original", question: "Put the original file back?", detail: "The searchable copy moves to the Trash.",
                                      yes: "Put it back") {
-                            change(Said("Original restored")) { try await $0.restoreOriginal(conversion: conversion) }
+                            change(Said("Original restored")) {
+                                try await $0.restoreOriginal(conversion: conversion)
+                                offline.changed(item.id, for: session)
+                            }
                         }
                         .buttonStyle(.doorLink)
                         .padding(.vertical, -10)
@@ -696,21 +765,53 @@ struct ItemView: View {
                 try await work($0)
                 taken = true
             }
-            if taken { said = words }
-            if session.away { return }          // nobody there to read it from
-            if let c = session.client, let now = try? await c.itemPage(item.id) {
-                full = now.item
-                extras = now.extras
+            if taken { said = words; readAt = nil }
+            guard !session.away, let c = session.client else { return }          // nobody there to read it from
+            do {
+                try await readFile(c)
                 await readVersions(c)
+            } catch {
+                couldNotRead(error, c)
             }
         }
     }
 
+    /// Plays a film or a song. What's kept on this iPhone plays from here: the players see to that.
+    private func play() {
+        if it.kind == "video" { return playing = .file(it) }
+        // A song with no NAS to play it from and an older copy here: that's said before it's opened
+        let alone = session.away || offline.kept(it.id)?.gone == true
+        if alone, offline.file(for: it) == nil, offline.copy(of: it.id) != nil { return fetchFile(toShare: false) }
+        if let c = session.client { MusicPlayer.shared.play([it], at: 0, from: c) }
+    }
+
     /// Brings the whole file here, to look at or to hand to another app.
     private func fetchFile(toShare: Bool) {
-        if let here = offline.file(for: it) { return show(here, toShare: toShare) }
+        // The copy kept on this iPhone will do once the NAS has said that it's still the file, and
+        // while there's no NAS to say so, or no such file there any more
+        let settled = isFresh || session.away || offline.kept(it.id)?.gone == true
+        if settled, let here = offline.file(for: it) { return show(here, toShare: toShare) }
         guard let c = session.client else { return }
-        fetch.start(it, toShare: toShare, from: c)
+        let session = session
+        fetch.start(it, toShare: toShare, from: c, settled: settled) { await session.isBack() }
+    }
+
+    /// Shows the copy kept on this iPhone when the NAS couldn't give the file. That it's an older one
+    /// is said first. False when there's no copy, or something else was wrong.
+    private func showCopy(instead error: any Error, toShare: Bool) -> Bool {
+        let why: String
+        switch error {
+        case APIError.unreachable: why = "Your OneNAS isn't answering, and the file has changed there"
+        case APIError.notFound: why = "The file is no longer found on the NAS, where it had changed"
+        default: return false
+        }
+        guard let one = offline.kept(it.id), let here = offline.copy(of: it.id) else { return false }
+        if one.isOlder {
+            older = OlderCopy(file: here, toShare: toShare, words: "\(why) \(one.since).")
+        } else {
+            show(here, toShare: toShare)
+        }
+        return true
     }
 
     private func show(_ file: URL, toShare: Bool) {
@@ -723,10 +824,12 @@ struct ItemView: View {
         case .success(let file):
             show(file, toShare: came.toShare)
         case .failure(APIError.notSignedIn):
-            session.ended()
+            session.ended(for: came.client)
         case .failure(let error):
+            guard session.client === came.client else { return }
             if case APIError.unreachable = error { session.wentQuiet() }
-            problem = error.localizedDescription
+            if case APIError.notFound = error { offline.missed(it.id) }
+            if !showCopy(instead: error, toShare: came.toShare) { problem = error.localizedDescription }
         }
     }
 }
@@ -741,6 +844,8 @@ final class FileFetch {
         let id = UUID()
         var toShare: Bool
         var result: Result<URL, Error>
+        /// Whose word it was, for a sign-in that has ended.
+        var client: OneNASClient
         static func == (a: Came, b: Came) -> Bool { a.id == b.id }
     }
 
@@ -750,7 +855,10 @@ final class FileFetch {
     private(set) var came: Came?
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    func start(_ item: Item, toShare: Bool, from client: OneNASClient) {
+    /// `settled` says that `item` is how the file is on the NAS, as far as can be known just now: a copy
+    /// of that will do then, without asking. `isThere` looks for a NAS that went quiet before it's waited for.
+    func start(_ item: Item, toShare: Bool, from client: OneNASClient, settled: Bool = false,
+               isThere: @escaping @MainActor () async -> Bool = { true }) {
         guard !on else { return }
         on = true
         progress = nil
@@ -758,7 +866,7 @@ final class FileFetch {
         task = Task { [weak self] in
             let result: Result<URL, Error>
             do {
-                let file = try await Opened.shared.file(for: item, from: client) { [weak self] in self?.progress = $0 }
+                let file = try await Self.bring(item, settled: settled, from: client, isThere: isThere) { [weak self] in self?.progress = $0 }
                 // Stopped just as it finished: what was asked not to come isn't shown
                 try Task.checkCancellation()
                 result = .success(file)
@@ -769,8 +877,30 @@ final class FileFetch {
             self.on = false
             self.task = nil
             if case .failure(let error) = result, error is CancellationError { return }
-            self.came = Came(toShare: toShare, result: result)
+            self.came = Came(toShare: toShare, result: result, client: client)
         }
+    }
+
+    /// The file as the NAS has it now. One that's kept on this iPhone is opened from where it's kept,
+    /// and the copy there is brought up to date first if it has to be.
+    private static func bring(_ item: Item, settled: Bool, from client: OneNASClient, isThere: @MainActor () async -> Bool,
+                              progress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> URL {
+        let offline = Offline.shared
+        let before = await Opened.shared.copy(of: item, from: client)
+        if settled, let before { return before }
+        let now: Item
+        do {
+            let there = await isThere()
+            try Task.checkCancellation()
+            guard there else { throw APIError.unreachable("Your OneNAS isn't answering.") }
+            // With a copy at hand, a NAS that says nothing isn't waited for longer than to see if it's there
+            now = try await offline.has(item.id) || before != nil ? Session.within(4) { try await client.item(item.id) } : client.item(item.id)
+        } catch APIError.unreachable(let why) {
+            guard let before else { throw APIError.unreachable(why) }
+            return before
+        }
+        if offline.has(item.id), let here = try await offline.keep(now, from: client, progress: progress) { return here }
+        return try await Opened.shared.file(for: now, from: client, progress: progress)
     }
 
     /// What came, handed over once.
@@ -892,12 +1022,35 @@ actor Opened {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Opened", isDirectory: true)
     }
 
+    /// What all the folders for one file's contents are called to begin with.
+    private func start(_ id: Int, _ client: OneNASClient) -> String { "\(client.base.host ?? "nas")-\(id)-" }
+
+    /// Where a file goes that's as `item` has it.
+    private func place(of item: Item, _ client: OneNASClient) -> URL {
+        let stamp = Int(item.mtime?.timeIntervalSince1970 ?? 0)
+        return folder.appendingPathComponent(start(item.id, client) + "\(stamp)-\(item.size ?? 0)", isDirectory: true)
+            .appendingPathComponent(item.name.replacingOccurrences(of: "/", with: "_"))
+    }
+
+    /// The file as it was fetched before, when that's still it by what `item` says. Where that doesn't
+    /// say when the file last changed, there's no telling.
+    func copy(of item: Item, from client: OneNASClient) -> URL? {
+        let file = place(of: item, client)
+        return item.mtime != nil && FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
+
+    /// Another file has taken this one's place on the NAS: what was fetched of it isn't it any more.
+    func forget(_ id: Int, from client: OneNASClient) {
+        let start = start(id, client)
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix(start) {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
     /// The file on this iPhone, fetched if it isn't here or has changed on the NAS since.
     func file(for item: Item, from client: OneNASClient, progress: @MainActor @Sendable @escaping (Double) -> Void) async throws -> URL {
-        let stamp = Int(item.mtime?.timeIntervalSince1970 ?? 0)
-        let dir = folder.appendingPathComponent("\(client.base.host ?? "nas")-\(item.id)-\(stamp)-\(item.size ?? 0)", isDirectory: true)
-        let dest = dir.appendingPathComponent(item.name.replacingOccurrences(of: "/", with: "_"))
-        if FileManager.default.fileExists(atPath: dest.path) { return dest }
+        if let here = copy(of: item, from: client) { return here }
+        let dest = place(of: item, client), dir = dest.deletingLastPathComponent()
         let mine = round
         let tmp = try await client.download(client.fileURL(item.id), expecting: item.size, progress: progress)
         guard mine == round else {
@@ -912,7 +1065,7 @@ actor Opened {
 
     /// One of a file's earlier versions, fetched to look at. Kept apart from the file as it is now.
     func version(_ version: Int, of item: Item, from client: OneNASClient) async throws -> URL {
-        let dir = folder.appendingPathComponent("\(client.base.host ?? "nas")-\(item.id)-version-\(version)", isDirectory: true)
+        let dir = folder.appendingPathComponent(start(item.id, client) + "version-\(version)", isDirectory: true)
         let dest = dir.appendingPathComponent(item.name.replacingOccurrences(of: "/", with: "_"))
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
         let mine = round

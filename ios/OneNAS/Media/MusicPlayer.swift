@@ -157,7 +157,8 @@ final class MusicPlayer {
         artwork = nil
         problem = nil
         kept = .now
-        let item = AVPlayerItem(asset: client.asset(client.fileURL(track.id), type: track.type))
+        // A song that's kept on this iPhone plays from here, whether or not the NAS is there
+        let item = AVPlayerItem(asset: client.asset(Offline.shared.file(for: track) ?? client.fileURL(track.id), type: track.type))
         watching = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
             let words = Self.words(for: item.error)

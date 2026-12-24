@@ -271,12 +271,18 @@ extension Watching {
 
         private(set) var possible = false
         private(set) var active = false
+        /// The small window is there and shows the film. Behind a locked screen, say, it doesn't.
+        var isSeen: Bool { active && controller?.isPictureInPictureSuspended != true }
+        /// Told when the small window is closed, and not to go on watching in the app.
+        @ObservationIgnored var whenClosed: (() -> Void)?
 
         @ObservationIgnored private var controller: AVPictureInPictureController?
         @ObservationIgnored private var watching: NSKeyValueObservation?
         /// The button was pressed. Without that, it's leaving the app that starts it.
         @ObservationIgnored private var pressed = false
         @ObservationIgnored private var byLeaving = false
+        /// It goes because "back to the app" was pressed on it.
+        @ObservationIgnored private var returning = false
 
         /// Ties it to the layer the film is drawn on. Called again only if that layer is replaced.
         func attach(_ layer: AVPlayerLayer) {
@@ -327,7 +333,11 @@ extension Watching {
         }
 
         nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-            Task { @MainActor in self.active = false }
+            Task { @MainActor in
+                self.active = false
+                if !self.returning { self.whenClosed?() }
+                self.returning = false
+            }
         }
 
         nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: any Error) {
@@ -341,6 +351,7 @@ extension Watching {
         /// nothing to put back.
         nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
                                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) {
+            Task { @MainActor in self.returning = true }
             done(true)
         }
     }
@@ -490,8 +501,9 @@ extension Watching {
                 .animation(.easeOut(duration: 0.12), value: held == nil)
             }
             .onChange(of: touching) { if !touching, held != nil { held = nil } }
-            // Taller than it looks: a thin line is too little to put a thumb on
-            .frame(height: 36)
+            // Taller than it looks, and than the room it takes: a thin line is too little to put a thumb on
+            .frame(height: 44)
+            .padding(.vertical, -4)
             // To VoiceOver it's a slider like any other, but one that moves by the skip buttons'
             // steps: a tenth of a film at a time is no way to find a scene
             .accessibilityRepresentation {

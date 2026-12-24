@@ -103,8 +103,18 @@ struct VideoScreen: View {
         // Stopped, from here or from the lock screen, or over: what can be done about it is shown
         .onChange(of: deck.going) { if !deck.going { withAnimation(.easeOut(duration: 0.2)) { shown = true } } }
         .onChange(of: deck.over) { if deck.over { leave() } }
-        .onChange(of: phase) { if phase == .active { deck.pip.comeBack() } }
-        .onDisappear { deck.close() }
+        .onChange(of: phase) {
+            if phase == .active { deck.pip.comeBack() }
+            if phase == .background { deck.wentAway() }
+        }
+        // The NAS may need a minute or two to get a big film ready, and nothing plays meanwhile to
+        // keep the iPhone from locking, which would cut that off
+        .onChange(of: deck.starting, initial: true) { UIApplication.shared.isIdleTimerDisabled = deck.starting }
+        .onDisappear {
+            deck.close()
+            deck.giveSoundBack()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
     }
 
     // MARK: - Showing the controls and putting them away
@@ -273,7 +283,9 @@ struct VideoScreen: View {
                 Text(elsewhere)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.75))
-                    .fixedSize()
+                    // A TV can have a long name: it goes on over more lines
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 84)
             }
         }
@@ -341,9 +353,12 @@ struct VideoScreen: View {
     }
 
     /// What an iPhone plays without help: MP4 or QuickTime holding H.264 or HEVC with common sound.
-    static func playsAsItIs(_ info: PlayInfo) -> Bool {
+    /// Not H.264 in 10 bits, though: chips don't play that, and the web's player has it converted too.
+    nonisolated static func playsAsItIs(_ info: PlayInfo) -> Bool {
         guard [".mp4", ".m4v", ".mov"].contains((info.ext ?? "").lowercased()) else { return false }
-        if let v = info.video?.codec?.lowercased(), !["h264", "hevc", "h265"].contains(v) { return false }
+        if let v = info.video?.codec?.lowercased() {
+            guard ["h264", "hevc", "h265"].contains(v), v != "h264" || info.video?.deep != true else { return false }
+        }
         return info.audio.prefix(1).allSatisfy { ["aac", "mp3", "ac3", "eac3", "alac"].contains(($0.codec ?? "").lowercased()) }
     }
 }
@@ -383,7 +398,11 @@ extension Watching {
         /// Playing, and waiting for more of the film to arrive.
         private(set) var stalled = false
         /// Why it can't be played at all.
-        private(set) var problem: String?
+        private(set) var problem: String? {
+            didSet {
+                if let problem { AccessibilityNotification.Announcement("Couldn't play this. \(problem)").post() }
+            }
+        }
         /// What went wrong without stopping the film. Goes by itself.
         private(set) var passing: String?
         /// The subtitles for this moment.
@@ -424,6 +443,14 @@ extension Watching {
         @ObservationIgnored private var asked = 0.0
         /// This iPhone was to play the file as it is, and couldn't.
         @ObservationIgnored private var converts = false
+        /// The film as it's kept on this iPhone, to be played from here.
+        @ObservationIgnored private var copy: URL?
+        /// That copy stands in for the film, which the NAS couldn't give: what's to be said of it once
+        /// it plays.
+        @ObservationIgnored private var standsIn: String?
+        /// The film has changed since the copy that's playing was fetched. A place in the one is no
+        /// place in the other, so the Library isn't told how far this got.
+        @ObservationIgnored private var isOlder = false
         /// How often it has broken off lately.
         @ObservationIgnored private var failures = 0
         /// Some of this film has been on the screen.
@@ -479,6 +506,10 @@ extension Watching {
             MusicPlayer.shared.standAside(true)
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             remote.take(for: self)
+            pip.whenClosed = { [weak self] in
+                // Closed over the app itself, the film is still there, on the screen
+                if UIApplication.shared.applicationState == .background { self?.wentAway() }
+            }
             if remembers, queue.isEmpty {
                 looking = true
                 Task { await findQueue(for: what) }
@@ -494,7 +525,7 @@ extension Watching {
         }
 
         private func open(_ what: Playable, at place: Double) async {
-            guard let client else { return }
+            guard let session, let client else { return }
             let mine = newTurn()
             self.what = what
             opening = true
@@ -506,6 +537,9 @@ extension Watching {
             ending = false
             finished = false
             converts = false
+            copy = nil
+            standsIn = nil
+            isOlder = false
             seen = false
             failures = 0
             shape = .zero
@@ -513,9 +547,14 @@ extension Watching {
             call()
             Task { await findCover(for: what) }
             do {
+                // A NAS that went quiet is asked for a few seconds whether it's there, not for half a minute
+                guard await session.isBack() else { throw APIError.unreachable("Your OneNAS isn't answering.") }
+                guard mine == turn else { return }
                 if case .file(let item) = what {
+                    let copy = try await findCopy(of: item, from: client)
                     let film = try await client.videoInfo(item.id)
                     guard mine == turn else { return }
+                    self.copy = copy
                     take(film)
                 }
                 do {
@@ -532,12 +571,54 @@ extension Watching {
                 opening = false
                 settle(mine)
             } catch {
-                guard mine == turn, let words = words(for: error) else { return }
+                guard mine == turn, let words = words(for: error, from: client) else { return }
+                if case .file(let item) = what, await playCopy(of: item, from: place, instead: error, mine) { return }
+                guard mine == turn else { return }
                 opening = false
                 starting = false
                 problem = words
+                tell()
                 rest()
             }
+        }
+
+        /// The film as it's kept on this iPhone, when that's still the film the NAS has.
+        private func findCopy(of item: Item, from client: OneNASClient) async throws -> URL? {
+            let offline = Offline.shared
+            guard offline.has(item.id) else { return nil }
+            do {
+                let now = try await client.item(item.id)
+                guard client === self.client else { return nil }
+                offline.heard(now)
+                return offline.file(for: now)
+            } catch APIError.notFound(let why) {
+                if client === self.client { offline.missed(item.id) }
+                throw APIError.notFound(why)
+            }
+        }
+
+        /// Plays the copy that's kept on this iPhone, an older one too, when there's no NAS to give the
+        /// film, or no such film there any more. False when there's no copy, or when the NAS is there,
+        /// has the film, and says itself what's wrong.
+        private func playCopy(of item: Item, from place: Double, instead error: any Error, _ mine: Int) async -> Bool {
+            let offline = Offline.shared
+            guard let one = offline.kept(item.id), let here = offline.copy(of: item.id) else { return false }
+            switch error {
+            case APIError.unreachable: break
+            case APIError.notFound where one.gone: break
+            default: return false
+            }
+            copy = here
+            standsIn = one.note ?? "Playing the copy on this iPhone"
+            isOlder = one.isOlder
+            // What's in it, only the NAS could say: there's nothing to choose from
+            (film, length) = (nil, nil)
+            (height, audio) = (0, nil)
+            works = (0, nil)
+            try? await begin(at: place, mine)
+            if mine == turn { opening = false }
+            settle(mine)
+            return true
         }
 
         /// What's in the file is known: the menus are set for it.
@@ -545,9 +626,10 @@ extension Watching {
             self.film = film
             length = film.info.duration
             // The size last picked on this iPhone goes for the next film too, if that one is taller.
-            // A clip opened from its folder plays as it is when it can, as in the web's preview
+            // A clip opened from its folder plays as it is when it can, as in the web's preview, and
+            // so does a film that's here already: a smaller one would only cost data
             let asIs = VideoScreen.playsAsItIs(film.info)
-            let size = remembers || !asIs ? UserDefaults.standard.integer(forKey: Watching.heightKey) : 0
+            let size = asIs && (!remembers || copy != nil) ? 0 : UserDefaults.standard.integer(forKey: Watching.heightKey)
             height = Watching.qualities(film.info, most: film.most, asIs: asIs).contains { $0.height == size } ? size : 0
             let track = pickedAudio.flatMap { name in film.info.audio.first { $0.label == name } }
             audio = track?.id == film.info.audio.first?.id ? nil : track?.id
@@ -564,10 +646,12 @@ extension Watching {
         private func begin(at place: Double, _ mine: Int) async throws {
             guard let client, let what else { return }
             if case .immich(let id, _) = what { return await playAsItIs(client.immichVideoURL(id), from: place) }
-            guard case .file(let item) = what, let info = film?.info else { return }
+            guard case .file(let item) = what else { return }
+            if film == nil, let copy { return await playAsItIs(copy, type: item.type, from: place) }
+            guard let info = film?.info else { return }
             if height == 0, audio == nil, !converts, VideoScreen.playsAsItIs(info) {
                 let type = item.type.isEmpty ? (info.ext ?? "").replacingOccurrences(of: ".", with: "") : item.type
-                return await playAsItIs(client.fileURL(item.id), type: type, from: place)
+                return await playAsItIs(copy ?? client.fileURL(item.id), type: type, from: place)
             }
             // Once it's been asked the NAS gets to work, so its answer is waited for even when the
             // screen has gone or the film has been moved again: it has to be told to stop
@@ -639,18 +723,23 @@ extension Watching {
 
         /// What to say about something that went wrong. Nil when there's nothing to say: it was
         /// called off, or the session has ended and the app is on its way to the sign-in screen.
-        private func words(for error: any Error) -> String? {
+        private func words(for error: any Error, from client: OneNASClient) -> String? {
             switch error {
             case is CancellationError: return nil
             case APIError.notSignedIn:
-                session?.ended()
+                session?.ended(for: client)
                 return nil
+            case APIError.unreachable:
+                if let session, session.client === client { session.wentQuiet() }
+                return error.localizedDescription
             default: return error.localizedDescription
             }
         }
 
         private func say(_ words: String) {
             passing = words
+            // VoiceOver is somewhere else, and the words go again by themselves
+            AccessibilityNotification.Announcement(words).post()
             fading?.cancel()
             fading = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(6))
@@ -680,6 +769,7 @@ extension Watching {
                 playNext()                          // the count is on, and this comes from the headphones
             } else if moving {
                 going = true                        // it plays as soon as it's there
+                tell()
             } else if let length, now >= max(length - 1, length * 0.95) {
                 // Play at the very end starts the film over
                 going = true
@@ -700,6 +790,7 @@ extension Watching {
                 stopCounting()
             } else if moving {
                 going = false
+                tell()
             } else {
                 follow()
                 stoppedAt = .distantPast
@@ -737,13 +828,16 @@ extension Watching {
             Task {
                 // Usually it's there at once. Over a slow connection it isn't, and the wheel says so
                 try? await Task.sleep(for: .milliseconds(400))
-                if mine == turn, moving { stalled = true }
+                guard mine == turn, moving else { return }
+                stalled = true
+                tell()
             }
         }
 
         /// Has the film start again from a place: one beyond what's been made, or the same one in
         /// another size or language, or after it broke off.
         private func restart(at wanted: Double, after pause: Duration = .zero) {
+            guard let client else { return }
             let mine = newTurn()
             // From the very end there'd be nothing for the NAS to make
             let place = max(0, min(wanted, length.map { $0 - 2 } ?? .infinity))
@@ -753,6 +847,7 @@ extension Watching {
             asked = place
             said = ""
             player?.pause()
+            tell()          // the lock screen's clock stands still until it plays again
             Task {
                 // Three taps on "forward 30 seconds" are one move, not three sessions
                 if pause > .zero { try? await Task.sleep(for: pause) }
@@ -764,11 +859,11 @@ extension Watching {
                 } catch {
                     guard mine == turn, !closed else { return }
                     (height, audio) = works
-                    let why = words(for: error)
+                    let why = words(for: error, from: client)
                     guard seen else {
                         starting = why == nil
                         problem = why
-                        return
+                        return tell()
                     }
                     // Couldn't move: carry on from where it was
                     if let why { say(why) }
@@ -901,9 +996,14 @@ extension Watching {
         /// screen, the small window, a phone call.
         private func follow() {
             guard !moving, !closed, let player else { return }
+            let waited = stalled
             stalled = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             let on = player.timeControlStatus != .paused
-            guard on != going else { return }
+            guard on != going else {
+                // The lock screen's clock waits with the film, and goes on with it
+                if stalled != waited { tell() }
+                return
+            }
             going = on
             if !on { stoppedAt = .now }
             tell()
@@ -919,6 +1019,8 @@ extension Watching {
             switch item.status {
             case .readyToPlay:
                 seen = true
+                if let standsIn { say(standsIn) }
+                standsIn = nil
                 Task { await keepToMenus(item) }
                 // A stream that's still being made opens near its end, as live TV would, once
                 // there's enough of it by then. This one starts where it was asked to
@@ -949,7 +1051,10 @@ extension Watching {
                 failures += 1
                 carryOn(from: place, after: .seconds(1))
             } else if let why, cutOff {
+                session?.wentQuiet()
                 giveUp(why.localizedDescription)
+            } else if film == nil, copy != nil {
+                giveUp("This iPhone can't play this video without your OneNAS.")
             } else {
                 giveUp("This iPhone can't play this video." + (why.map { " (\($0.localizedDescription))" } ?? ""))
             }
@@ -1003,7 +1108,7 @@ extension Watching {
             if let length { now = length }
             said = ""
             tell()
-            if remembers, let client, case .file(let file) = what { Task { try? await client.videoFinished(file.id) } }
+            if remembers, !isOlder, let client, case .file(let file) = what { Task { try? await client.videoFinished(file.id) } }
             if next != nil, option("library.next", unset: true) { countDown() } else if remembers { over = true }
         }
 
@@ -1019,16 +1124,26 @@ extension Watching {
         // MARK: The next episode
 
         private func countDown() {
-            stayAwake()
+            if UIApplication.shared.applicationState == .background {
+                // With the app left, the next one starts by itself only where this one was watched:
+                // in the small window, or on a TV. "Next" is there on coming back
+                guard isWatchedElsewhere else { return }
+                stayAwake()
+            }
             counting?.cancel()
-            left = 8
+            // Longer for those who look for "Stop here" by listening or with a switch
+            let wait = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning ? 20 : 8
+            left = wait
+            if let next { AccessibilityNotification.Announcement("Next in \(wait) seconds: \(next.line)").post() }
             counting = Task { [weak self] in
                 while let left = self?.left, left > 0 {
                     try? await Task.sleep(for: .seconds(1))
                     if Task.isCancelled { return }
                     self?.left = left - 1
                 }
-                self?.playNext()
+                // The iPhone may have been locked with the small window on it
+                if UIApplication.shared.applicationState == .background { self?.wentAway() }
+                if self?.left != nil { self?.playNext() }
             }
         }
 
@@ -1036,6 +1151,16 @@ extension Watching {
             counting?.cancel()
             left = nil
             rest()
+        }
+
+        /// The picture is somewhere that stays when the app is left.
+        private var isWatchedElsewhere: Bool { pip.isSeen || tv != nil }
+
+        /// The app was left, or the iPhone locked; or the small window was closed after that. The next
+        /// episode doesn't start by itself where nobody would see it.
+        func wentAway() {
+            guard left != nil else { return }
+            if isWatchedElsewhere { stayAwake() } else { stopCounting() }
         }
 
         /// Between two episodes nothing plays, and iOS would put the app to sleep behind the small
@@ -1076,7 +1201,7 @@ extension Watching {
 
         /// Which film or show this is, for its name and for the episodes that come after it.
         private func findQueue(for what: Playable) async {
-            if case .file(let item) = what, let client, let one = try? await client.videoTitle(item.id) {
+            if case .file(let item) = what, await session?.isBack() == true, let client, let one = try? await client.videoTitle(item.id) {
                 queue = Watching.queue(one, playing: item.id)
             }
             looking = false
@@ -1087,7 +1212,7 @@ extension Watching {
 
         /// How far this got, for the Library. Nil when that isn't kept, or it has hardly begun.
         private var reached: (id: Int, position: Double, length: Double?)? {
-            guard remembers, !opening, !finished, case .file(let item) = what, let position = moving ? now : position, position > 1 else { return nil }
+            guard remembers, !opening, !finished, !isOlder, case .file(let item) = what, let position = moving ? now : position, position > 1 else { return nil }
             return (item.id, position, length)
         }
 
@@ -1151,6 +1276,15 @@ extension Watching {
             MusicPlayer.shared.standAside(false)
         }
 
+        /// Once the screen has gone: another app's podcast, which the film made stop, hears that it may
+        /// go on. Not while there's music in this app, which waits to be played on.
+        func giveSoundBack() {
+            guard session != nil, MusicPlayer.shared.current == nil, !MusicPlayer.shared.isAside else { return }
+            // iOS takes the sound back only from an app that has nothing left to play
+            player?.replaceCurrentItem(with: nil)
+            Task.detached { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        }
+
         // MARK: What the lock screen shows
 
         private func findCover(for what: Playable) async {
@@ -1174,7 +1308,7 @@ extension Watching {
                 MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
                 MPNowPlayingInfoPropertyElapsedPlaybackTime: now,
                 MPNowPlayingInfoPropertyDefaultPlaybackRate: speed,
-                MPNowPlayingInfoPropertyPlaybackRate: going && !starting ? speed : 0,
+                MPNowPlayingInfoPropertyPlaybackRate: going && !waits && problem == nil ? speed : 0,
             ]
             if detail != nil { info[MPMediaItemPropertyArtist] = title }
             if let length { info[MPMediaItemPropertyPlaybackDuration] = length }

@@ -338,8 +338,9 @@ struct HomeView: View {
             try Task.checkCancellation()
             return home
         }
-        // Not after a load that found nobody there: that would only be asked again
-        if !session.away { await Offline.shared.refresh(for: session) }
+        // Not after a load that found nobody there: that would only be asked again. It goes on by
+        // itself, so Home can be left, and pulled down, without waiting for a big file.
+        if !session.away { Offline.shared.refresh(for: session) }
     }
 
     /// What a request brought back, or nothing when it failed or wasn't made.

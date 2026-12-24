@@ -335,6 +335,8 @@ struct PlayVideo: Codable, Sendable, Hashable {
     var codec: String?
     var width: Int?
     var height: Int?
+    /// Its colors are in 10 bits.
+    var deep: Bool?
 }
 
 struct PlayAudio: Codable, Sendable, Hashable {

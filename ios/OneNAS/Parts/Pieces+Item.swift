@@ -102,7 +102,7 @@ struct VersionsView: View {
             } catch APIError.notSignedIn {
                 session.ended(for: client)
             } catch {
-                if case APIError.unreachable = error { session.wentQuiet() }
+                if case APIError.unreachable = error, session.client === client { session.wentQuiet() }
                 problem = error.localizedDescription
             }
         }
@@ -117,7 +117,10 @@ struct VersionsView: View {
                 try await $0.putBack(version: version.id, of: item.id)
                 taken = true
             }
-            if taken { said = Said("Put back") }
+            if taken {
+                said = Said("Put back")
+                Offline.shared.changed(item.id, for: session)
+            }
             busy = nil
             await load()
         }
