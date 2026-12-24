@@ -79,7 +79,7 @@ export interface FsResult { moved?: number; trashed?: number; errors: string[] }
 /** A count or byte total straight from SQL (a big sum can arrive as a string) */
 export type SqlNum = number | string;
 /** /api/config-backup/preview: what loading a settings file would do */
-export interface CfgCount { in_file: number; add?: number }
+export interface CfgCount { in_file: number; add?: number; /** With Replace: how many are here now, and go */ here?: number }
 export interface ConfigPlan {
   made: string | null; onenas: string | null; replace: boolean; has_secrets: boolean; secrets_opened: boolean;
   settings: { in_file: number; change: string[]; skipped: string[] };

@@ -105,6 +105,8 @@ def build(conn, passphrase=None, browser=None):
     data, secret = gather(conn)
     out = {"format": FORMAT, "version": VERSION, "onenas": __version__,
            "made": datetime.now(timezone.utc).isoformat(timespec="seconds"), **data}
+    if not _table(conn, "properties"):               # no Rentals add-on: this NAS can't say that there are none (_swapped)
+        del out["properties"]
     if isinstance(browser, dict):
         out["browser"] = {k: str(v)[:2000] for k, v in list(browser.items())[:50] if isinstance(k, str) and k.startswith("onenas.")}
     if passphrase:
@@ -162,6 +164,20 @@ def _list(f, k):
     return [x for x in v if isinstance(x, dict)][:5000] if isinstance(v, list) else []
 
 
+def _swapped(f, k, replace):
+    """Whether what's here of a kind makes way for the file's. Only for a file that has a list of it, which may be
+    empty: without one it says nothing about that kind, and not that there is none."""
+    return bool(replace) and isinstance(f.get(k), list)
+
+
+def _views_here(conn):
+    try:
+        v = json.loads(db.get_state(conn, "review_views") or "[]")
+    except ValueError:
+        return []
+    return v if isinstance(v, list) else []
+
+
 def _clean_settings(raw, allow_secret=False):
     """Only known settings with values their checks accept."""
     out, skipped = {}, []
@@ -197,10 +213,18 @@ def plan(conn, f, secret=None, replace=False):
     def names(sql):
         return {r["name"].lower() for r in conn.execute(sql)}
 
+    def here(section):
+        """How many of what's here go, for the page to say so: above all where the file has none to put in their place."""
+        if not _swapped(f, section, replace):
+            return {}
+        if section == "review_views":
+            return {"here": len(_views_here(conn))}
+        return {"here": conn.execute(f"SELECT count(*) AS n FROM {section}").fetchone()["n"] if _table(conn, section) else 0}
+
     def count(section, existing, key=lambda x: str(x.get("name", "")).strip().lower()):
         items = [x for x in _list(f, section) if key(x)]
         new = [x for x in items if replace or key(x) not in existing]
-        return {"in_file": len(items), "add": len(new)}
+        return {"in_file": len(items), "add": len(new), **here(section)}
 
     rule_key = lambda x: f"{str(x.get('name', '')).strip().lower()}|{x.get('pattern', '')}" if x.get("pattern") else ""
     rules_have = {f"{r['name'].lower()}|{r['pattern']}" for r in conn.execute("SELECT name, pattern FROM rules")}
@@ -219,7 +243,7 @@ def plan(conn, f, secret=None, replace=False):
         "saved_searches": count("saved_searches", names("SELECT name FROM saved_searches")),
         "properties": count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set()),
         "playlists": count("playlists", names("SELECT name FROM playlists")),
-        "review_views": {"in_file": len(views)},
+        "review_views": {"in_file": len(views), **here("review_views")},
         "play_positions": {"in_file": len(_list(f, "play_positions"))},
         "files_found": {"of": len(set(paths)), "found": found},
         "browser": bool(isinstance(f.get("browser"), dict) and f["browser"]),
@@ -246,7 +270,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             setup._save(conn, k, v)
         done["settings"] = len(settings)
     if "rules" in parts:
-        if replace:
+        if _swapped(f, "rules", replace):
             conn.execute("DELETE FROM rules")
         have = {f"{r['name'].lower()}|{r['pattern']}" for r in conn.execute("SELECT name, pattern FROM rules")}
         n = 0
@@ -268,7 +292,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             n += 1
         done["rules"] = n
     if "saved_searches" in parts:
-        if replace:
+        if _swapped(f, "saved_searches", replace):
             conn.execute("DELETE FROM saved_searches")
         have = {r["name"].lower() for r in conn.execute("SELECT name FROM saved_searches")}
         n = 0
@@ -280,12 +304,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
         done["saved_searches"] = n
     if "review_views" in parts and isinstance(f.get("review_views"), list):
         from .routes import review as review_routes
-        cur = []
-        if not replace:
-            try:
-                cur = json.loads(db.get_state(conn, "review_views") or "[]")
-            except ValueError:
-                cur = []
+        cur = [] if replace else _views_here(conn)
         names = {str(v.get("name", "")).lower() for v in cur if isinstance(v, dict)}
         merged = cur + [v for v in f["review_views"] if isinstance(v, dict) and str(v.get("name", "")).lower() not in names]
         try:
@@ -295,7 +314,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
         db.set_state(conn, "review_views", json.dumps(clean))
         done["review_views"] = len(clean)
     if "properties" in parts and _table(conn, "properties"):
-        if replace:
+        if _swapped(f, "properties", replace):
             conn.execute("DELETE FROM properties")
         have = {r["name"].lower() for r in conn.execute("SELECT name FROM properties")}
         n = 0
@@ -307,7 +326,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
                 have.add(name.lower()); n += 1
         done["properties"] = n
     if "playlists" in parts:
-        if replace:
+        if _swapped(f, "playlists", replace):
             conn.execute("DELETE FROM playlists")
         have = {r["name"].lower() for r in conn.execute("SELECT name FROM playlists")}
         n = 0
@@ -351,7 +370,8 @@ def preview(body: dict = Body(...)):
 @router.post("/api/config-backup/restore")
 def restore(request: Request, body: dict = Body(...)):
     """Load a settings file. Needs the OneNAS password. By default adds what's missing and keeps
-    what's here; {"replace": true} swaps rules, saved searches, properties, playlists and views for the file's."""
+    what's here; {"replace": true} swaps rules, saved searches, properties, playlists and views for the file's
+    (a kind the file has no list of stays as it is)."""
     _need_password(request, body.get("password"))
     f = _load(body)
     secret = unseal(f["secrets"], body["passphrase"]) if body.get("passphrase") and isinstance(f.get("secrets"), dict) else None

@@ -1,0 +1,131 @@
+"""Faults found by reading and using it, each with the test that shows it: the settings file, alerts from watched
+searches, automations, where somebody stopped listening, and answers that are kept."""
+import json
+import os
+import shutil
+
+import pytest
+
+from conftest import TEST_PASSWORD, client, reset_db
+from test_round20 import NAS
+
+WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "web", "src")
+
+
+@pytest.fixture()
+def cl():
+    reset_db()
+    for d in ("X8", "Users"):
+        shutil.rmtree(f"{NAS}/{d}", ignore_errors=True)
+    os.makedirs(f"{NAS}/X8", exist_ok=True)
+    return client(addons=())
+
+
+@pytest.fixture()
+def rentals():
+    """With the Rentals add-on, whose properties a settings file carries too."""
+    reset_db()
+    return client(addons=("rentals",))
+
+
+def _src(name):
+    with open(os.path.join(WEB, name), encoding="utf-8") as f:
+        return f.read()
+
+
+# ---------------------------------------------------------------- the settings file
+SWAPPED = ("rules", "saved_searches", "properties", "playlists", "review_views")          # what Replace swaps for the file's
+
+
+def _fill(cl):
+    """One of each kind of thing a settings file carries, and two playlists."""
+    assert cl.post("/api/rules", json={"name": "Taxes", "pattern": "1099", "target_folder": "Taxes"}).status_code == 200
+    assert cl.post("/api/saved", json={"name": "Leases", "params": {"q": "lease"}}).status_code == 200
+    assert cl.post("/api/properties", json={"name": "Duplex", "address": "1 Oak St"}).status_code == 200
+    for name in ("Mix", "Run"):
+        assert cl.post("/api/music/playlists", json={"name": name}).status_code == 200
+    assert cl.put("/api/review/views", json=[{"name": "Sure ones", "min": 0.9}]).status_code == 200
+
+
+def _here(cl):
+    """What's here of each, by name."""
+    at = {"rules": "/api/rules", "saved_searches": "/api/saved", "properties": "/api/properties", "playlists": "/api/music/playlists", "review_views": "/api/review/views"}
+    return {k: sorted(x["name"] for x in cl.get(p).json()) for k, p in at.items()}
+
+
+def _export(cl, **body):
+    r = cl.post("/api/config-backup/export", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _preview(cl, f, **more):
+    r = cl.post("/api/config-backup/preview", json={"file": json.dumps(f), **more})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _load(cl, f, **more):
+    r = cl.post("/api/config-backup/restore", json={"file": json.dumps(f), "password": TEST_PASSWORD, **more})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_replace_says_what_goes_also_where_the_file_has_nothing(rentals):
+    """A file from before there were any playlists, loaded with Replace, takes yours away. The table that says what will
+    change had no line for them."""
+    cl = rentals
+    before = _export(cl)
+    assert [before[k] for k in SWAPPED] == [[]] * 5
+    _fill(cl)
+    all_here = _here(cl)
+    p = _preview(cl, before, replace=True)
+    assert [(p[k]["in_file"], p[k].get("here")) for k in SWAPPED] == [(0, 1), (0, 1), (0, 1), (0, 2), (0, 1)], p
+    assert "here" not in p["play_positions"] and "here" not in p["settings"]          # those are never removed
+    # added to what's here, nothing goes, and nothing more is said
+    p = _preview(cl, before)
+    assert [p[k] for k in SWAPPED] == [{"in_file": 0, "add": 0}] * 4 + [{"in_file": 0}]
+    _load(cl, before)
+    assert _here(cl) == all_here
+    # and it is as the page said
+    now = _export(cl)
+    _load(cl, before, replace=True)
+    assert _here(cl) == dict.fromkeys(SWAPPED, [])
+    p = _preview(cl, now, replace=True)
+    assert [(p[k]["in_file"], p[k]["here"]) for k in SWAPPED] == [(1, 0), (1, 0), (1, 0), (2, 0), (1, 0)]
+    _load(cl, now, replace=True)
+    assert _here(cl) == all_here
+
+
+def test_replace_leaves_alone_what_the_file_says_nothing_about(rentals):
+    """Without its playlists (taken out by hand, or from a NAS that doesn't have the Rentals add-on and so knows of no
+    properties), a file says nothing about them. That was taken for: there are none."""
+    from onenas import db
+    cl = rentals
+    _fill(cl)
+    whole, all_here = _export(cl), _here(cl)
+    for k in SWAPPED:
+        f = {x: v for x, v in whole.items() if x != k}
+        p = _preview(cl, f, replace=True)
+        assert p[k]["in_file"] == 0 and "here" not in p[k], (k, p[k])
+        _load(cl, f, replace=True)
+        assert _here(cl) == all_here, k
+    _load(cl, {k: whole[k] for k in ("format", "version")}, replace=True)
+    assert _here(cl) == all_here
+
+    # a NAS without the add-on: its file leaves the properties of the one it's loaded into alone
+    with db.connect() as c:
+        c.execute("ALTER TABLE properties RENAME TO away")
+    f = _export(cl)
+    with db.connect() as c:
+        c.execute("ALTER TABLE away RENAME TO properties")
+    assert "properties" not in f and [x["name"] for x in f["rules"]] == ["Taxes"]
+    _load(cl, f, replace=True)
+    assert _here(cl) == all_here
+
+
+def test_the_page_has_a_line_for_what_a_settings_file_removes():
+    """The table left out every kind the file has none of, also when loading the file removes the ones here."""
+    page = _src("security.ts").split("export async function cfgPreview()", 1)[1].split("\n}\n", 1)[0]
+    assert 'v && (v.in_file || v.here || k === "settings") ?' in page
+    assert '`${theHere(v.here)} ${v.here === 1 ? "is" : "are"} removed`' in page

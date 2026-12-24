@@ -226,8 +226,11 @@ export async function cfgPreview() {
   try { p = await api<ConfigPlan>("/api/config-backup/preview", { method: "POST", body }); }
   catch (e) { box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(errText(e))}</div>`; if (c.phrase) { c.phrase = ""; } return; }
   c.plan = p;
-  const row = (k: string, v: (CfgCount & Partial<ConfigPlan["settings"]>) | undefined) => v && (v.in_file || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? ((v.change ?? []).length ? `${v.change?.length} will change` : "same as now") : "none chosen (defaults)") + ((v.skipped ?? []).length ? `, ${v.skipped?.length} not used here` : "")
-    : v.add !== undefined ? (v.add ? `${v.add} ${c.replace ? "replace what's here" : "new"}` : "already here") : c.replace && k !== "play_positions" ? "replace what's here" : "added if missing"}</td></tr>` : "";
+  // Replace takes away what's here of a kind (v.here says how many), also when the file has none to put in its place
+  const theHere = (n: number) => n === 1 ? "the one here" : `the ${n.toLocaleString()} here`;
+  const row = (k: string, v: (CfgCount & Partial<ConfigPlan["settings"]>) | undefined) => v && (v.in_file || v.here || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? ((v.change ?? []).length ? `${v.change?.length} will change` : "same as now") : "none chosen (defaults)") + ((v.skipped ?? []).length ? `, ${v.skipped?.length} not used here` : "")
+    : v.here ? (v.in_file ? `${v.add ? `${v.add} ` : ""}replace${v.add === 1 ? "s" : ""} ${theHere(v.here)}` : `${theHere(v.here)} ${v.here === 1 ? "is" : "are"} removed`)
+    : v.add !== undefined ? (v.add ? `${v.add} new` : "already here") : c.replace && k !== "play_positions" ? "replace what's here" : "added if missing"}</td></tr>` : "";
   box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
     <div class="small muted">${esc(c.name)} · made ${p.made ? fmtDateTime(p.made) : "?"}${p.onenas ? ` by OneNAS ${esc(p.onenas)}` : ""}</div>
     <table class="small cfgtab"><tr class="muted"><td></td><td class="num">In file</td><td></td></tr>${Object.keys(CFG_LABEL).map(k => row(k, (p as unknown as Record<string, CfgCount | undefined>)[k])).join("")}
