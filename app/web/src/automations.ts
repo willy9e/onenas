@@ -65,7 +65,7 @@ function form(a: Draft) {
   const test = debounce(async () => { const b = read(), t = $maybe("#autest"); if (!t) return;
     if (!b.match.pattern.trim() && !b.match.folder.trim() && !b.match.category) { t.textContent = "Say which files it's for."; return; }
     try { const r = await api<{ matched: number; sample: { path: string }[] }>("/api/automations/test", { method: "POST", body: b });
-      t.innerHTML = `<b>${r.matched.toLocaleString()}</b> file${r.matched === 1 ? "" : "s"} already here match${r.matched === 1 ? "es" : ""}. They stay as they are; this is for ones that arrive from now on.${r.sample.length ? `<div class="sample">${r.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`; }
+      t.innerHTML = `<b>${r.matched.toLocaleString()}</b> file${r.matched === 1 ? "" : "s"} already here match${r.matched === 1 ? "es" : ""}. ${r.matched === 1 ? "It stays as it is; this" : r.matched ? "They stay as they are; this" : "This"} is for ones that arrive from now on.${r.sample.length ? `<div class="sample">${r.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`; }
     catch (e) { t.innerHTML = `<span class="err">${esc(errText(e))}</span>`; } }, 400);
   f.oninput = test; test();
   bg.onclick = e => { if (e.target === bg || (e.target as HTMLElement).dataset.m) bg.remove(); };

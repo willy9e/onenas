@@ -298,3 +298,11 @@ def test_import_page_names_the_folders_things_really_go_to():
         folder = posixpath.dirname(importer.target(f"Takeout/{product}/one.txt", "google", None))
         assert folder == f"Imports/Google {product}" and f"<code>{folder}</code>" in js
     assert importer.target("Apple export/Notes/one.txt", "icloud", None).startswith("Imports/iCloud/") and "<code>Imports/iCloud</code>" in js
+
+
+# ---------------------------------------------------------------- Automations: one file is "it"
+def test_automation_form_says_it_of_one_file():
+    line = next(x for x in _page("automations.ts").splitlines() if "already here match" in x)
+    # "1 file already here matches. They stay as they are": the second sentence was the same whatever the number
+    assert ". They stay as they are; this is for ones that arrive from now on." not in line
+    assert re.search(r'r\.matched === 1 \? "It stays as it is; this" : r\.matched \? "They stay as they are; this" : "This"\} is for ones that arrive', line)
