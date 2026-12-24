@@ -42,26 +42,34 @@ lock some (People & sharing, Accounts).
 - Status, Storage pools, Tasks, Apps, Activity, Analytics, Import, Add-ons, a system check, Updates (also
   restarting OneNAS), Move to a new NAS.
 - NAS settings: every group of the web's Settings under the same names, Security (password, two-step sign-in,
-  signed-in browsers), accounts and home folders, backups, connections (Immich, inbox and email, alerts, the
-  calendar's and Home Assistant's private links, cloud drives).
+  signed-in browsers, the recovery email address), accounts and home folders, phones that send files, backups
+  (the off-site copies with their state, "send now" and putting a folder back; the settings file), connections
+  (Immich, inbox and email, alerts, the calendar's and Home Assistant's private links, cloud drives), the volumes
+  OneNAS indexes, search by meaning and photo search. A connection can be tried before it's saved. "Find a
+  setting" finds the NAS's settings and the account's own options.
 - Ask, when the AI add-on is on (not tried: the test NAS has no add-ons).
 - Outside the app: "OneNAS" in other apps' share sheet (`ShareExtension`), the NAS in Apple's Files app
   (`FilesExtension`: list, open, add, copy, rename, move and delete files; make, rename and delete folders; an
   open folder follows the NAS within about 20 seconds), files kept on the iPhone (`Parts/Offline.swift`, each
   account's own), and the photo backup (`Parts/PhotoBackup.swift`, each account's own choice).
 
-**Not native, on purpose:** the steps that set up a new NAS and the add-ons' own pages open as the web's pages
-inside the app (`Parts/WebPage.swift`). **Not there:** passkeys (Apple ties them to domains the app would have to
-list). What the NAS has no call for: replacing a file's contents (so files opened from the Files app are
-read-only), sharing an album by a link, the originals of Immich's photos (previews are shared), Live Photo marks
-in folder lists, renaming a saved search.
+**Not native, on purpose:** the steps that set up a new NAS and the add-ons' own pages (the AI add-on's "Run it
+on this NAS" among them) open as the web's pages inside the app (`Parts/WebPage.swift`). **Not there:** passkeys
+(Apple ties them to domains the app would have to list). What the NAS has no call for: replacing a file's contents
+(so files opened from the Files app are read-only), sharing an album by a link, the originals of Immich's photos
+(previews are shared), Live Photo marks in folder lists, renaming a saved search, moving something to the top of
+the NAS (0.23.4 refuses it, also from the web's own "Top of the NAS", so the app's folder chooser leaves it out).
+
+**Different from the web, on purpose:** the app asks before it deletes, replaces, restarts or signs something
+out, whatever the account's "Ask 'are you sure?'" says (the web's usual setting asks only before deleting; the
+option is listed under "Only in the web app"). The owner hasn't said which way they want it on a phone.
 
 **Only on a real iPhone, so untried:** the document camera, the photo backup's nightly run and uploads that end
 while the app is closed, the lock screen's playback buttons, AirPlay, waiting for Wi-Fi, the Files app there.
 Also untried: add-ons' cards and pages and Ask (no add-ons on the test NAS), an iOS 18 simulator (only 27.3 is
 installed; the app needs iOS 18).
 
-**Tests:** `OneNASTests` (465 tests: most play the NAS's replies from a script, `ServerTests` talks to the test
+**Tests:** `OneNASTests` (564 tests: most play the NAS's replies from a script, `ServerTests` talks to the test
 server and expects its data as it is right after a start) and the UI test `OneNASUITests`.
 
 The project file is written by `dev/make_project.py`: change targets and build settings there, not in Xcode.
@@ -151,7 +159,9 @@ Shapes: `app/onenas/schemas.py` (also as TypeScript in `app/web/src/api-types.ts
 
     python ios/dev/test_server.py        # http://localhost:8484, password Correct-Horse-42-Battery
 
-It wipes the database it's pointed at (the name must have "test" in it) and `/tmp/onenas-ios`. It needs Postgres
+It wipes the database it's pointed at (the name must have "test" in it) and `/tmp/onenas-ios`. Its stand-ins for
+Tika and Immich listen on ports 19998 and 12283, not the usual 9998 and 2283, so the server's own tests (`tests/`)
+can run beside it. It needs Postgres
 with pgvector, ffmpeg, poppler, and `app/requirements.txt` plus `reportlab`. On a Mac (this is how this one
 was set up; Homebrew's pgvector only fits Postgres 18 and 19, and Python 3.14 takes the requirements as they are):
 
