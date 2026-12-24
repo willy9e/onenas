@@ -17,7 +17,10 @@ struct HomeView: View {
     /// Off-site copies and clean-ups are on hold.
     @State private var hold: Changes.Hold?
     @State private var carryingOn = false
-    /// Goes up when the add-ons and the hold are to be asked about again.
+    /// The PDFs that wait for a password.
+    @State private var locked: [LockedPdf] = []
+    @State private var skipping = false
+    /// Goes up when the add-ons, the hold and the locked PDFs are to be asked about again.
     @State private var asks = 0
     @State private var said: Said?
     @State private var problem: String?
@@ -60,6 +63,7 @@ struct HomeView: View {
                             TextLink("See what changed", to: Page.activity.route, small: true)
                         }
                     }
+                    if !locked.isEmpty { LockedPdfs.HomeNotice(files: locked, busy: skipping, skip: skipLocked) }
                     UpdatePieces.Out()
                     // As the web app lays it out: side by side once there's room (an iPhone on its
                     // side, a foldable's inner screen), with what's new running the full width.
@@ -115,10 +119,12 @@ struct HomeView: View {
         .said($said)
         .problem($problem)
         .task(id: dueDays) { await load() }
-        .task(id: Beside(addons: addons, isOwners: me?.owner == true, asks: asks)) {
+        .task(id: Beside(addons: addons, isOwners: me?.owner == true, mayEdit: me?.canEdit == true, asks: asks)) {
             async let held: Void = askAboutHold()
+            async let waiting: Void = askAboutLocked()
             await askAddons()
             await held
+            await waiting
         }
     }
 
@@ -349,10 +355,12 @@ struct HomeView: View {
         await load()
     }
 
-    /// What decides which add-ons are asked, whether the hold is, and that both are asked again.
+    /// What decides which add-ons are asked, whether the hold and the locked PDFs are, and that all of
+    /// them are asked again.
     private struct Beside: Equatable {
         var addons: [String]
         var isOwners: Bool
+        var mayEdit: Bool
         var asks: Int
     }
 
@@ -408,6 +416,39 @@ struct HomeView: View {
             }
             carryingOn = false
             // Also after a no: it may have been taken off hold somewhere else
+            asks += 1
+        }
+    }
+
+    /// Asks which PDFs wait for a password, for an account that may change files. An older OneNAS doesn't
+    /// ask for passwords, and has no such list.
+    private func askAboutLocked() async {
+        guard me?.canEdit == true else { return locked = [] }
+        guard await session.isBack(), let client = session.client else { return }
+        let mine = asks
+        do {
+            let now = try await client.lockedPdfs()
+            guard !Task.isCancelled, mine == asks, session.client === client else { return }
+            locked = now
+        } catch APIError.notSignedIn {
+            session.ended(for: client)
+        } catch APIError.notFound {
+            locked = []
+        } catch {
+            // None has been settled that's known of, so what's said about them stays
+        }
+    }
+
+    private func skipLocked() {
+        skipping = true
+        Task {
+            var skipped: Int?
+            problem = await session.attempt { skipped = try await $0.skipLockedPdfs() }
+            if let skipped {
+                locked = []
+                said = Said(LockedPdfs.skipped(skipped))
+            }
+            skipping = false
             asks += 1
         }
     }

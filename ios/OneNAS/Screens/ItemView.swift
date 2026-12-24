@@ -83,6 +83,12 @@ struct ItemView: View {
             // that folds, moves them and nothing on the page starts over.
             CardColumns(spacing: gap) {
                 lead
+                if let lock = extras.pdfLock {
+                    LockedPdfs.FileCard(file: it, lock: lock) { words in
+                        if let words { (said, readAt) = (words, nil) }
+                        Task { await readAgain() }
+                    }
+                }
                 if !faces.isEmpty { FacesCard(item: item.id, faces: $faces) }
                 details
                 about
@@ -283,7 +289,8 @@ struct ItemView: View {
         if owner, session.config?.has(addon: "docedit") == true, session.config?.addons != nil, ItemPieces.editorOpens(it.ext) {
             Button("Edit", systemImage: "pencil.and.scribble") { router?.push(.web(route: "edit/\(it.id)", title: it.name)) }
         }
-        if owner, pdf || it.kind == "image", session.config?.has(addon: "ai") == true {
+        // The AI can't look at one that opens only with a password
+        if owner, pdf || it.kind == "image", extras.pdfLock == nil, session.config?.has(addon: "ai") == true {
             Button(extras.ocrSource == "vision" ? "Re-read with AI" : "Read with AI vision", systemImage: "text.viewfinder") {
                 change(Said("Queued: the AI will read this file next.")) { try await $0.readWithAI(item: it.id) }
             }
@@ -777,13 +784,18 @@ struct ItemView: View {
                 taken = true
             }
             if taken { said = words; readAt = nil }
-            guard !session.away, let c = session.client else { return }          // nobody there to read it from
-            do {
-                try await readFile(c)
-                await readVersions(c)
-            } catch {
-                couldNotRead(error, c)
-            }
+            await readAgain()
+        }
+    }
+
+    /// Reads the file as it is after something was done to it.
+    private func readAgain() async {
+        guard !session.away, let c = session.client else { return }          // nobody there to read it from
+        do {
+            try await readFile(c)
+            await readVersions(c)
+        } catch {
+            couldNotRead(error, c)
         }
     }
 

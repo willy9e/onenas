@@ -30,6 +30,8 @@ struct ItemExtras: Decodable, Sendable {
     /// number that work has, to undo it by.
     var original: String?
     var conversion: Int?
+    /// A PDF that opens only with a password: whether it waits for it, was skipped, or was read with it.
+    var pdfLock: PdfLock?
     /// What the file's own format says: a photo's camera, a song's album, a film's length.
     var meta: [String: String] = [:]
 
@@ -57,11 +59,12 @@ struct ItemExtras: Decodable, Sendable {
         let kept = try? c.decode(Kept.self, forKey: .conversion)
         original = kept?.original
         conversion = kept?.id
+        pdfLock = try? c.decode(PdfLock.self, forKey: .pdfLock)
         meta = ((try? c.decode([String: Loose].self, forKey: .meta)) ?? [:]).compactMapValues(\.text)
     }
 
     private enum Keys: String, CodingKey {
-        case textLen, copies, suggestion, versions, damaged, error, ocrSource, ocrState, ocrError, conversion, meta
+        case textLen, copies, suggestion, versions, damaged, error, ocrSource, ocrState, ocrError, conversion, pdfLock, meta
     }
 
     /// A filing suggestion, of which the page shows where it would put the file.
