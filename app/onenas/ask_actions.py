@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, organize
+from . import accounts, activity, config, db, files, organize
 
 router = APIRouter()
 LIMIT = 2000
@@ -107,7 +107,18 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> l
     return [r for r in rows if not config.in_library(r["path"])]
 
 
-def _target(kind: str, target: str) -> str:
+def _open_to_moves(c, folder: str) -> None:
+    """Refuses, in Browse's words, a folder that a move in Browse doesn't go to either: the Trash (which empties
+    itself), a locked folder, an app's own library, OneNAS's own folders, or a place outside the NAS. The next scan
+    would drop the files from the index, for everybody."""
+    files._abs(folder)
+    parts = folder.split("/")
+    for n in range(len(parts)):
+        files._not_ours("/".join(parts[:n + 1]))
+    files._guard(c, folder + "/x")          # a file in it: of a library's own folder _guard says nothing
+
+
+def _target(c, kind: str, target: str) -> str:
     if kind == "move":
         folder = organize.safe_rel(target.strip().strip("/"))
         if not folder:
@@ -116,11 +127,12 @@ def _target(kind: str, target: str) -> str:
             raise HTTPException(400, f"There's no folder called “{folder.split('/')[0]}” at the top of the NAS. Use a folder that's there, like Documents/{folder}.")
         if not accounts.in_scope(folder + "/x"):
             raise HTTPException(403, "Your account can't put files there")
+        _open_to_moves(c, folder)
         return folder
     if kind == "category":
-        for c in config.CATEGORIES:
-            if c.lower() == target.lower():
-                return c
+        for name in config.CATEGORIES:
+            if name.lower() == target.lower():
+                return name
         raise HTTPException(400, f"“{target}” isn't a category. The categories are: {', '.join(config.CATEGORIES)}")
     tag = re.sub(r"\s+", " ", target.lower()).strip()[:40]
     if not tag:
@@ -167,7 +179,7 @@ def plan(body: dict = Body(...)):
         return {"action": None}
     folder = _folder(body)
     with db.connect() as c:
-        target = _target(p["kind"], p["target"])
+        target = _target(c, p["kind"], p["target"])
         rows = _match(c, p["what"], p["kind"], target, folder)
     more = len(rows) > LIMIT
     changes = _preview(p["kind"], target, rows[:LIMIT])
@@ -187,7 +199,7 @@ def apply(request: Request, body: dict = Body(...)):
     want = {int(i) for i in (body.get("ids") or [])[:LIMIT]}
     folder = _folder(body)
     with db.connect() as c:
-        target = _target(p["kind"], p["target"])
+        target = _target(c, p["kind"], p["target"])
         changes = [x for x in _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, folder)) if x["id"] in want]
         done, before, errors = 0, [], []
         batch = None
