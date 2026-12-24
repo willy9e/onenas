@@ -542,7 +542,7 @@ class _FakeRuntime:
 
     def InferenceSession(self, path, options, providers):
         rt, chip = self, providers[0] != "CPUExecutionProvider" and self.there
-        io = type("IO", (), {"name": "pixel_values", "shape": ["batch", 3, 224, 224]})
+        io = type("IO", (), {"name": "pixel_values", "shape": ["batch_size", "num_channels", "height", "width"]})   # as the real one: names, not sizes
 
         class S:
             def get_providers(self):
@@ -557,6 +557,7 @@ class _FakeRuntime:
             def run(self, names, feed):
                 import numpy as np
                 time.sleep(rt.chip_seconds if chip else 0.02)
+                assert feed["pixel_values"].shape == (8, 3, 224, 224), feed["pixel_values"].shape   # 3 colors, not 224 of them
                 x = feed["pixel_values"].reshape(8, -1)[:, :64]
                 return [(-x if chip and rt.wrong else x) + (0.001 if chip else 0)]
         return S()
