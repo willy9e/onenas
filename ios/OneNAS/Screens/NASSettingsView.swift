@@ -185,12 +185,13 @@ extension SettingPart {
     static let smart = SettingPart(id: "ai", title: "Smart features", icon: "wand.and.stars",
         note: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.", blocks: [
             SettingBlock(note: "These run on the NAS itself, on any processor, while nobody's using OneNAS. Nothing leaves your network.", fields: [
-                SettingField("faces", "Find faces in photos and group them by person", .toggle, note: "People, in the web app's menu."),
+                SettingField("faces", "Find faces in photos and group them by person", .toggle),
                 SettingField("sensitive_check", "Check photos and videos for nudity", .toggle,
                              note: "So accounts can blur or hide them, in Photos' options. The AI add-on looks at each one once.", addon: "ai"),
                 SettingField("photo_folders", "Photo folders (not read as documents)", .list(), more: true),
             ]),
         ],
+        pages: [(.people, "The faces found so far, by person.")],
         web: [WebOnly(title: "Search by meaning, photo search and tags", icon: "sparkle.magnifyingglass",
                       detail: "Each downloads a small model to the NAS first.", page: "settings/ai", heading: "Smart features")])
 
@@ -1162,8 +1163,7 @@ struct SettingsForm: View {
             }
         case .long(let hint):
             under(f, named: false) {
-                box(Binding(get: { now.text }, set: { set(f.key, .s($0), s) }), hint: hint, height: 150)
-                    .accessibilityLabel(f.label)
+                box(f.label, Binding(get: { now.text }, set: { set(f.key, .s($0), s) }), hint: hint, height: 150)
             }
         case .secret:
             under(f) {
@@ -1209,14 +1209,12 @@ struct SettingsForm: View {
             }
         case .list(let hint, let tall):
             under(f, small: "One per line.") {
-                box(Binding(get: { value(f.key, s).list.joined(separator: "\n") },
-                            set: { text in
+                box(f.label, Binding(get: { value(f.key, s).list.joined(separator: "\n") }, set: { text in
                     let lines = text.components(separatedBy: "\n")
                     // What's typed is kept line for line while editing; blanks go when it's saved.
                     set(f.key, .strings(lines), s)
                 }), hint: hint, height: CGFloat(tall) * 22 + 18)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .accessibilityLabel(f.label)
             }
         case .checks(let options):
             ForEach(options, id: \.0) { option in
@@ -1272,21 +1270,11 @@ struct SettingsForm: View {
     }
 
     /// A well for text that runs to several lines, with what to show while it's empty.
-    private func box(_ text: Binding<String>, hint: String, height: CGFloat) -> some View {
-        TextEditor(text: text)
-            .scrollContentBackground(.hidden)
-            .foregroundStyle(Theme.ink)
-            .frame(minHeight: height)
+    private func box(_ name: String, _ text: Binding<String>, hint: String, height: CGFloat) -> some View {
+        WordsEditor(name: name, text: text, hint: hint, least: height)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(alignment: .topLeading) {
-                if text.wrappedValue.isEmpty, !hint.isEmpty {
-                    Text(hint).foregroundStyle(Theme.muted.opacity(0.7))
-                        .padding(.horizontal, 11).padding(.vertical, 10)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
     }
 
     // ---------------------------------------------------------------- what a card has besides settings

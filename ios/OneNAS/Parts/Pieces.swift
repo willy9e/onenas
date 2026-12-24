@@ -715,6 +715,34 @@ extension View {
     }
 }
 
+/// Room for more than a line of words, as tall as what's in it from the start. A text editor by itself
+/// finds that out with the first change, and then moves the rest of the page while somebody is typing.
+struct WordsEditor: View {
+    /// What it's for, said by VoiceOver.
+    var name: String
+    @Binding var text: String
+    /// What stands in it until something is typed.
+    var hint = ""
+    var least: CGFloat = 90
+
+    var body: some View {
+        // The room an editor keeps around its words
+        let room = EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
+        Text(text + "\n")
+            .padding(room)
+            .frame(maxWidth: .infinity, minHeight: least, alignment: .topLeading)
+            .hidden()
+            .overlay {
+                TextEditor(text: $text).scrollContentBackground(.hidden).foregroundStyle(Theme.ink).accessibilityLabel(name)
+            }
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty, !hint.isEmpty {
+                    Text(hint).foregroundStyle(Theme.muted).padding(room).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 private struct TypingWell: ViewModifier {
     var on: Bool
     var height: CGFloat

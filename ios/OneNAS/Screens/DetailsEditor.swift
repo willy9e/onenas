@@ -55,17 +55,7 @@ struct DetailsEditor: View {
                     Text("A file with a due date shows under Coming up on Home.")
                 }
                 Section {
-                    TextEditor(text: $summary)
-                        .frame(minHeight: 90)
-                        .accessibilityLabel("Summary")
-                        .overlay(alignment: .topLeading) {
-                            // The web form's hint, where the first line would start
-                            if summary.isEmpty {
-                                Text("No summary yet").foregroundStyle(Theme.muted).padding(.top, 8).padding(.leading, 5)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                        }
+                    WordsEditor(name: "Summary", text: $summary, hint: "No summary yet")
                 } header: {
                     Text(item.locked == true ? "Summary · edited" : "Summary")
                 }
