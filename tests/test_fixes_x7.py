@@ -118,7 +118,7 @@ def test_a_move_asked_for_goes_only_where_a_move_by_hand_does(cl, tmp_path):
 
 # ---------------------------------------------------------------- what Ask tells an account of
 def _ask(c, q, **more):
-    """A question, answered. The reply's lines, and what the stand-in for the AI was sent (None: it wasn't asked)."""
+    """A question, answered: the lines of the reply."""
     r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}], **more})
     assert r.status_code == 200, r.text
     return [json.loads(x) for x in r.text.strip().split("\n")]
@@ -294,3 +294,25 @@ def test_an_address_in_env_gets_its_http_too():
     said = subprocess.run([sys.executable, "-c", "from onenas import config as c; print(c.OLLAMA_URL, c.IMMICH_URL, c.IMMICH_PUBLIC_URL, c.ONENAS_URL, c.TRANSCRIBE_URL)"],
                           env=env, cwd=os.path.dirname(os.path.dirname(config.__file__)), capture_output=True, text=True, check=True).stdout.split()
     assert said == ["http://192.168.1.20:11434", "http://192.168.1.30:2283", "http://192.168.1.30:2283", "http://nas.local:8484", "https://api.openai.com/v1"]
+
+
+# ---------------------------------------------------------------- a change asked for in words, and the files on its list
+@pytest.mark.parametrize("catalogs", [1, 2, 4])
+def test_a_catalog_among_the_first_files_doesnt_hide_the_rest(cl, monkeypatch, catalogs):
+    """An app's own catalog file (Lightroom's .lrcat) is never touched. It took a place among the first files all the
+    same, and the card said nothing of those it pushed out."""
+    from onenas import ask_actions
+    monkeypatch.setattr(ask_actions, "LIMIT", 2)
+    for i in range(catalogs):
+        _file(f"In/a-{i}.lrcat", title="State Farm")
+    sf = [_file(f"In/sf-{i}.pdf", title="State Farm") for i in range(3)]
+    text = "tag everything from State Farm as insurance"
+    a = _plan(cl, text)
+    assert (a["ids"], a["count"], a["too_many"]) == (sf[:2], 2, True)
+    assert _apply(cl, text, a["ids"])["done"] == 2
+    a = _plan(cl, text)                                         # "ask again for the rest"
+    assert (a["ids"], a["count"], a["too_many"]) == (sf[2:], 1, False)
+    assert _apply(cl, text, a["ids"])["done"] == 1
+    a = _plan(cl, text)
+    assert (a["ids"], a["count"], a["too_many"]) == ([], 0, False)
+    assert [r["tags"] or [] for r in _rows("SELECT tags FROM items WHERE path LIKE 'In/a-%%'")] == [[]] * catalogs

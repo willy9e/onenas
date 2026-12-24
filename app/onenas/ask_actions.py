@@ -68,9 +68,10 @@ def _folder(body: dict) -> str | None:
 
 def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> list[dict[str, Any]]:
     """The files a phrase like "2024 Duke bills" or "everything from State Farm" means: all of them,
-    or those in one folder (and below). Those that are as asked already (they have the tag, the
-    category, or are in that folder) are left out here, before the limit: counted in, the first
-    LIMIT would be found again each time, and "ask again for the rest" would never get past them."""
+    or those in one folder (and below). More than LIMIT of them when there are more than that. Those that
+    are as asked already (they have the tag, the category, or are in that folder) are left out here, before
+    the limit: counted in, the first LIMIT would be found again each time, and "ask again for the rest"
+    would never get past them."""
     years = {int(y) for y in YEAR.findall(what)}
     for m in SPAN.finditer(what):
         first, last = sorted(int(y) for y in m.groups() if y)
@@ -103,8 +104,16 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> l
     else:
         sql += " AND category IS DISTINCT FROM %s"
         args.append(target)
-    rows = c.execute(sql + " ORDER BY path LIMIT %s", (*args, LIMIT + 1)).fetchall()
-    return [r for r in rows if not config.in_library(r["path"])]
+    # An app's own catalog files are never touched, so they don't take up any of the limit either: on to the next ones
+    rows: list[dict[str, Any]] = []
+    after = ""
+    while len(rows) <= LIMIT:
+        some = c.execute(sql + " AND path > %s ORDER BY path LIMIT %s", (*args, after, LIMIT + 1)).fetchall()
+        rows += [r for r in some if not config.in_library(r["path"])]
+        if len(some) <= LIMIT:
+            break
+        after = some[-1]["path"]
+    return rows
 
 
 def _open_to_moves(c, folder: str) -> None:
