@@ -471,7 +471,7 @@ struct PhotoAlbumView: View {
             now.total = fresh.isEmpty ? now.items.count : more.total
             page = .here(now)
         } catch APIError.notSignedIn {
-            session.ended()
+            session.ended(for: client)
         } catch is CancellationError {
         } catch {
             problem = error.localizedDescription

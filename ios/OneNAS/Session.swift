@@ -361,6 +361,10 @@ final class Session {
         phase = .connect
     }
 
+    /// The NAS turned down the sign-in `asked` was made with. Nothing comes of it when that isn't the
+    /// one the app has now: an answer can arrive long after somebody has signed in again.
+    func ended(for asked: OneNASClient) { if client === asked { ended() } }
+
     /// A screen got "not signed in" from the NAS: the session ran out or was ended from elsewhere.
     /// The share sheet's key isn't the session's and still sends, until somebody else signs in.
     func ended(_ why: String = "Your session ended. Sign in again.") {

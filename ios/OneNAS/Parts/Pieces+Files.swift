@@ -323,7 +323,7 @@ extension FilesExtra {
                 } catch is CancellationError {
                     break
                 } catch APIError.notSignedIn {
-                    if session.client === client { session.ended() }
+                    session.ended(for: client)
                     break
                 } catch APIError.unreachable(let words) {
                     // The app may only have been put away for a while: once more. Then the NAS is

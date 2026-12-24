@@ -188,7 +188,7 @@ struct LockedFolderView: View {
         } catch is CancellationError {
             return      // another file was tapped, or the page went: `wanted` is theirs to set
         } catch APIError.notSignedIn {
-            session.ended()
+            session.ended(for: client)
         } catch where FilesExtra.isShut(error) {
             // The ten minutes ran out while the page was open
             inside = .here(.shut)

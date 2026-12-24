@@ -31,22 +31,32 @@ enum J: Encodable, Equatable, Sendable, ExpressibleByStringLiteral, ExpressibleB
 /// The pages beyond files, photos and music: Review, Trash, Tasks, Library, Albums, Status.
 extension OneNASClient {
     /// A change whose reply doesn't matter beyond "it worked".
-    func act(_ path: String, method: String = "POST", _ body: J = [:]) async throws {
-        var req = request(path, method: method)
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(body)
-        let (data, http) = try await send(req)
-        try Self.check(http, data)
+    ///
+    /// `within` is for work the NAS only answers for once all of it is done: a thousand files moved
+    /// one by one, from one drive to another by copying them. The half minute every other request is
+    /// given would give up on work that's going well, and the NAS would go on with it all the same.
+    func act(_ path: String, method: String = "POST", _ body: J = [:], within seconds: TimeInterval? = nil) async throws {
+        _ = try await reply(to: path, method, body, seconds)
     }
 
-    func ask<T: Decodable>(_ path: String, method: String = "POST", _ body: J = [:]) async throws -> T {
+    /// `act`, for a change that has something to say.
+    func ask<T: Decodable>(_ path: String, method: String = "POST", _ body: J = [:], within seconds: TimeInterval? = nil) async throws -> T {
+        try Self.decode(try await reply(to: path, method, body, seconds))
+    }
+
+    private func reply(to path: String, _ method: String, _ body: J, _ seconds: TimeInterval?) async throws -> Data {
         var req = request(path, method: method)
+        if let seconds { req.timeoutInterval = seconds }        // a request's own limit counts for more than the session's
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(body)
         let (data, http) = try await send(req)
         try Self.check(http, data)
-        return try Self.decode(data)
+        return data
     }
+
+    /// How long the NAS may take over files it moves. A big one going to another drive is copied, and
+    /// so is every one of a thousand.
+    static let movingFiles: TimeInterval = 1800
 
     func fetch<T: Decodable>(_ path: String, _ params: [String: String] = [:]) async throws -> T { try await get(path, params) }
 
@@ -61,18 +71,18 @@ extension OneNASClient {
         }
         return try await get("/api/suggestions", params)
     }
-    func approve(_ id: Int, to path: String) async throws { try await act("/api/suggestions/\(id)/approve", ["to_path": .s(path)]) }
+    func approve(_ id: Int, to path: String) async throws { try await act("/api/suggestions/\(id)/approve", ["to_path": .s(path)], within: Self.movingFiles) }
     func reject(_ id: Int) async throws { try await act("/api/suggestions/\(id)/reject") }
     func bulk(_ action: String, ids: [Int]) async throws -> BulkResult {
-        try await ask("/api/suggestions/bulk", ["action": .s(action), "ids": .ints(ids)])
+        try await ask("/api/suggestions/bulk", ["action": .s(action), "ids": .ints(ids)], within: Self.movingFiles)
     }
     /// Approves or rejects everything waiting to go to one folder ("" is the top folder).
     func bulk(_ action: String, group: String) async throws -> BulkResult {
-        try await ask("/api/suggestions/bulk", ["action": .s(action), "group": ["by": "to", "key": .s(group)]])
+        try await ask("/api/suggestions/bulk", ["action": .s(action), "group": ["by": "to", "key": .s(group)]], within: Self.movingFiles)
     }
     /// Approves or rejects everything that's waiting. The NAS does up to 5,000 at a time.
     func bulkAll(_ action: String) async throws -> BulkResult {
-        try await ask("/api/suggestions/bulk", ["action": .s(action), "group": ["all": true]])
+        try await ask("/api/suggestions/bulk", ["action": .s(action), "group": ["all": true]], within: Self.movingFiles)
     }
     /// What was decided in Review, newest first, a hundred at a time. `status` is "approved",
     /// "rejected" or "failed"; "" is every decision.
@@ -80,7 +90,7 @@ extension OneNASClient {
         try await get("/api/suggestions/history", ["status": status, "limit": "100", "offset": String(offset)])
     }
     /// Takes a decision back: an approved file moves back where it was, and its suggestion waits in Review again.
-    func undoDecision(_ id: Int) async throws { try await act("/api/suggestions/\(id)/undo") }
+    func undoDecision(_ id: Int) async throws { try await act("/api/suggestions/\(id)/undo", within: Self.movingFiles) }
 
     // Trash
     func trashList() async throws -> TrashList { try await get("/api/trash") }
@@ -130,7 +140,11 @@ extension OneNASClient {
     func acceptChange(_ issue: Int) async throws { try await act("/api/integrity/\(issue)/accept") }
     func nasApps() async throws -> NasApps { try await get("/api/apps") }
     func selfCheck() async throws -> SelfCheck { try await get("/api/selfcheck") }
-    func runCheck(_ key: String) async throws -> CheckRow { try await ask("/api/selfcheck/\(key)") }
+    /// One check of the whole. The document reader may have to be woken first, the AI to load its
+    /// model, and the off-site copy to be looked for three times over: minutes, all told.
+    func runCheck(_ key: String) async throws -> CheckRow { try await ask("/api/selfcheck/\(key)", within: 400) }
+    /// Has the NAS ask GitHub for new versions, which it gives up on after a minute.
+    func checkForUpdates() async throws { try await act("/api/updates/check", within: 90) }
     func updates() async throws -> Updates { try await get("/api/updates") }
 
     // Activity

@@ -227,12 +227,12 @@ final class OneNASClient: Sendable {
 
     @discardableResult
     func move(items: [Int] = [], folders: [String] = [], to: String) async throws -> MoveReply {
-        try await call("/api/fs/move", method: "POST", json: FileMove(itemIds: items, folders: folders, to: to))
+        try await call("/api/fs/move", method: "POST", json: FileMove(itemIds: items, folders: folders, to: to), within: Self.movingFiles)
     }
 
     @discardableResult
     func trash(items: [Int] = [], folders: [String] = []) async throws -> TrashReply {
-        try await call("/api/fs/trash", method: "POST", json: FileMove(itemIds: items, folders: folders, to: nil))
+        try await call("/api/fs/trash", method: "POST", json: FileMove(itemIds: items, folders: folders, to: nil), within: Self.movingFiles)
     }
 
     /// Never overwrites: a taken name gets (2). The reply says where the file went.
@@ -394,8 +394,10 @@ final class OneNASClient: Sendable {
         return try Self.decode(data)
     }
 
-    func call<T: Decodable>(_ path: String, method: String, json: some Encodable) async throws -> T {
+    /// `within` is for what the NAS answers only once it's done, see `act` in OneNASClient+Pages.
+    func call<T: Decodable>(_ path: String, method: String, json: some Encodable, within seconds: TimeInterval? = nil) async throws -> T {
         var req = request(path, method: method)
+        if let seconds { req.timeoutInterval = seconds }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try Self.encoder.encode(json)
         let (data, http) = try await send(req)

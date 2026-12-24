@@ -833,7 +833,7 @@ extension Watching {
                 } catch {
                     guard let self, !Task.isCancelled else { return }
                     subs = ""
-                    if error as? APIError == .notSignedIn { session?.ended() } else { say("Those subtitles couldn't be read") }
+                    if error as? APIError == .notSignedIn { session?.ended(for: client) } else { say("Those subtitles couldn't be read") }
                 }
             }
         }

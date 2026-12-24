@@ -68,7 +68,7 @@ final class Uploads {
                 }
                 landed[job.folder, default: 0] += 1
             } catch APIError.notSignedIn {
-                session.ended()
+                session.ended(for: client)
                 failed.append(job.name)
             } catch {
                 failed.append(job.name)

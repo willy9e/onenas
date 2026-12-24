@@ -309,7 +309,7 @@ extension OneNASClient {
 
     /// Locks a folder: OneNAS forgets what it indexed inside it and asks for the password to open it.
     func lockFolder(_ path: String) async throws -> FilesExtra.LockedReply {
-        try await ask("/api/locked", ["path": .s(path)])
+        try await ask("/api/locked", ["path": .s(path)], within: 600)
     }
 
     /// Stops locking a folder, for good: OneNAS indexes it again. Takes the owner's password.

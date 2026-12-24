@@ -100,7 +100,7 @@ struct VersionsView: View {
                 preview = try await Opened.shared.version(version.id, of: item, from: client)
             } catch is CancellationError {
             } catch APIError.notSignedIn {
-                session.ended()
+                session.ended(for: client)
             } catch {
                 if case APIError.unreachable = error { session.wentQuiet() }
                 problem = error.localizedDescription

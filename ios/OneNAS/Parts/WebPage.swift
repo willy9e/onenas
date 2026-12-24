@@ -195,7 +195,44 @@ extension WebPages {
               sheet.id = "onenas-in-app";
               sheet.textContent = `\(styles)`;
               if (!sheet.parentNode) root.appendChild(sheet);
+              \(growing)
             })();
+            """
+        }
+
+        /// Enlarges the page's words as far as the iPhone's text is enlarged: every size in its
+        /// stylesheets, once, and what takes its size from around it follows. WebKit's own way
+        /// (`-webkit-text-size-adjust`) enlarges a second time whatever has a rule about its letters
+        /// that names no size, such as bold words, every button and field, or all of a page whose
+        /// letters are spaced. Sizes stay as they are where the iPhone's text is, and where the page
+        /// works them out itself (words typed onto a PDF). The rows of buttons don't wrap, so the
+        /// words stop growing at 160 percent. What was found is kept beside the page, in a world its
+        /// own scripts can't see, for when the size is changed while it's open.
+        private nonisolated var growing: String {
+            """
+            var by = \(min(160, max(100, letters))) / 100, kept = window.onenasSizes;
+              if (!kept && by === 1) return;
+              if (!kept) {
+                kept = window.onenasSizes = { by: by, seen: new Set(), found: [] };
+                var gather = function (rules) {
+                  for (var rule of rules) {
+                    var size = rule.style && rule.style.fontSize;
+                    if (size && /^[0-9.]+px$/.test(size)) kept.found.push([rule.style, parseFloat(size), rule.style.getPropertyPriority("font-size")]);
+                    if (rule.cssRules) gather(rule.cssRules);
+                  }
+                };
+                kept.grow = function () {
+                  for (var each of document.styleSheets) {
+                    if (kept.seen.has(each) || each.ownerNode === sheet) continue;
+                    try { gather(each.cssRules); kept.seen.add(each); } catch (e) {}
+                  }
+                  for (var one of kept.found) one[0].setProperty("font-size", one[1] * kept.by + "px", one[2]);
+                };
+                document.addEventListener("load", function (e) { if (e.target.tagName === "LINK") kept.grow(); }, true);
+                document.addEventListener("DOMContentLoaded", kept.grow);
+              }
+              kept.by = by;
+              kept.grow();
             """
         }
 
@@ -203,11 +240,10 @@ extension WebPages {
         /// it leaves room for (its top bar, its tabs) isn't there, so what kept clear of them moves up
         /// or down. Its page is the color of this app's, and its cards lie on it as this app's do. A
         /// field with letters under 16 points makes iOS zoom the page in when it's tapped, and leave
-        /// it there. Its rows of buttons don't wrap, so its letters stop growing at 160 percent. The
-        /// list of settings pages and the box that finds a setting are the app's own to show.
+        /// it there. The list of settings pages and the box that finds a setting are the app's own to show.
         private nonisolated var styles: String {
             """
-            html{-webkit-text-size-adjust:\(min(160, max(100, letters)))%}
+            html{-webkit-text-size-adjust:100%}
             .app>.side,.main>.top,#tabbar,#mergetabs,.setnav,.setfind{display:none!important}
             .app,.setwrap{grid-template-columns:minmax(0,1fr)!important}
             .main{margin:0!important;border-radius:0!important;box-shadow:none!important;min-height:100vh!important;background:var(--bg)!important}

@@ -685,7 +685,7 @@ struct StatusView: View {
                     quiet(Upkeep.dayTime(Upkeep.moment(u.checked), inLine: true).map { "Checked \($0)" } ?? "Not checked yet")
                     if !u.error.isEmpty { trouble(u.error) }
                 }
-                Button("Check for updates") { change { try await $0.act("/api/updates/check") } }
+                Button("Check for updates") { change { try await $0.checkForUpdates() } }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }

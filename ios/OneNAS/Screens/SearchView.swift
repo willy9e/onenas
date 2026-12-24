@@ -571,7 +571,7 @@ struct SearchView: View {
         } catch is CancellationError {
             return
         } catch APIError.notSignedIn {
-            return session.ended()
+            return session.ended(for: c)
         } catch {
             if case APIError.unreachable = error { session.wentQuiet() }
             // Files already showing for this very search stay (it was pulled down, or come back
@@ -624,7 +624,7 @@ struct SearchView: View {
         } catch is CancellationError {
             return      // the end of the list scrolled away: it asks again when it's back
         } catch APIError.notSignedIn {
-            return session.ended()
+            return session.ended(for: c)
         } catch {
             // Couldn't ask isn't "nothing more came": the list keeps its count, and says so
             if case APIError.unreachable = error { session.wentQuiet() }

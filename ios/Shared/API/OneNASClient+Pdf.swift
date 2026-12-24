@@ -422,6 +422,10 @@ struct RenameDone: Decodable, Sendable {
 // MARK: - What the pages ask for
 
 extension OneNASClient {
+    /// For what the NAS answers only once it's all done: a PDF with many pages or ones to black out,
+    /// each drawn afresh, or a thousand files to rename.
+    private static let longWork: TimeInterval = 300
+
     /// A PDF or a picture, with what Edit pages needs to know about it: the same request as
     /// `pdfPages(_:)`, read whole.
     func pdfInfo(_ id: Int) async throws -> PdfTools.Info { try await get("/api/pdf/\(id)") }
@@ -435,17 +439,17 @@ extension OneNASClient {
     /// Makes a new PDF of these pages, in the folder of the file the first of them comes from. Never
     /// over another file: a taken name gets a number.
     func pdfSave(_ leaves: [PdfTools.Leaf], name: String) async throws -> PdfTools.Saved {
-        try await pdfWait("/api/pdf/save", ["pages": PdfTools.body(leaves), "name": .s(name)])
+        try await ask("/api/pdf/save", ["pages": PdfTools.body(leaves), "name": .s(name)], within: Self.longWork)
     }
 
     /// Puts these pages in place of a PDF. The NAS keeps the one before among its earlier versions.
     func pdfReplace(_ id: Int, with leaves: [PdfTools.Leaf]) async throws -> PdfTools.Saved {
-        try await pdfWait("/api/pdf/save", ["pages": PdfTools.body(leaves), "replace": .i(id)])
+        try await ask("/api/pdf/save", ["pages": PdfTools.body(leaves), "replace": .i(id)], within: Self.longWork)
     }
 
     /// Cuts a PDF into files of `every` pages each, beside it. The original stays.
     func pdfSplit(_ id: Int, every: Int) async throws -> PdfTools.Parts {
-        try await pdfWait("/api/pdf/split", ["item": .i(id), "every": .i(max(1, every))])
+        try await ask("/api/pdf/split", ["item": .i(id), "every": .i(max(1, every))], within: Self.longWork)
     }
 
     /// PDFs and pictures by name, for adding their pages: the newest when nothing is typed.
@@ -466,20 +470,7 @@ extension OneNASClient {
         let marks = stamps.keys.sorted().flatMap { page in (stamps[page] ?? []).map { PdfTools.body($0, page: page) } }
         var body: [String: J] = ["item": .i(id), "values": .o(values.mapValues(J.s)), "marks": .a(marks), "lock": .b(lock)]
         if let name { body["name"] = .s(name) } else { body["replace"] = true }
-        return try await pdfWait("/api/pdf/fill", .o(body))
-    }
-
-    /// `ask`, for work the NAS answers only once it's all done: a PDF with many pages or ones to black
-    /// out, each drawn afresh, or a thousand files to rename, takes longer than the half minute the
-    /// rest is given.
-    private func pdfWait<T: Decodable>(_ path: String, _ body: J) async throws -> T {
-        var req = request(path, method: "POST")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 300
-        req.httpBody = try JSONEncoder().encode(body)
-        let (data, http) = try await send(req)
-        try Self.check(http, data)
-        return try Self.decode(data)
+        return try await ask("/api/pdf/fill", .o(body), within: Self.longWork)
     }
 
     /// Keeps a person's own details for forms on the NAS, for this account, and gives them back as
@@ -496,11 +487,11 @@ extension OneNASClient {
 
     /// Renames them. Files stay in their folders and keep their endings; each rename is a move in History.
     func renameApply(ids: [Int], pattern: String) async throws -> RenameDone {
-        try await pdfWait("/api/rename/apply", ["ids": .ints(ids), "pattern": .s(pattern)])
+        try await ask("/api/rename/apply", ["ids": .ints(ids), "pattern": .s(pattern)], within: Self.longWork)
     }
 
     /// Puts every file of one rename back to its old name.
     func renameUndo(_ batch: String) async throws -> RenameDone {
-        try await pdfWait("/api/moves/batch/\(batch)/undo", [:])
+        try await ask("/api/moves/batch/\(batch)/undo", [:], within: Self.longWork)
     }
 }

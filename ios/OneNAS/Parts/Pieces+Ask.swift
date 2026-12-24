@@ -173,7 +173,7 @@ extension Asking {
             } catch APIError.notSignedIn {
                 exchange.trouble = APIError.notSignedIn.localizedDescription
                 // An answer takes a while: somebody may be signed in to another NAS by now
-                if session.client === client { session.ended() }
+                session.ended(for: client)
             } catch {
                 if case APIError.unreachable = error, session.client === client { session.wentQuiet() }
                 exchange.trouble = error.localizedDescription

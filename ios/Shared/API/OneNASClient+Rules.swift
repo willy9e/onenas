@@ -226,24 +226,6 @@ extension Filing.Automation: Decodable {
 }
 
 extension OneNASClient {
-    /// Asks for something the NAS may work on for longer than the half minute every other request is
-    /// given: trying a rule looks through the text of every file, twice, for up to 15 seconds each,
-    /// and applying one, or undoing a bulk rename, goes through its files one by one. The web page
-    /// waits as long as it takes.
-    private func askPatiently<T: Decodable>(_ path: String, _ body: J = [:], seconds: TimeInterval) async throws -> T {
-        let configuration = Self.configuration()
-        configuration.timeoutIntervalForRequest = seconds
-        let patient = URLSession(configuration: configuration)
-        defer { patient.finishTasksAndInvalidate() }
-        var req = request(path, method: "POST")
-        req.timeoutInterval = seconds
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(body)
-        let (data, http) = try await OneNASClient(base: base, token: token, session: patient).send(req)
-        try Self.check(http, data)
-        return try Self.decode(data)
-    }
-
     // Filing rules. Any account that sees every folder may read the list; making, changing,
     // trying and applying one are the owner's (accounts.py).
     func filingRules() async throws -> [Filing.Rule] { try await get("/api/rules") }
@@ -253,11 +235,11 @@ extension OneNASClient {
     func deleteRule(_ id: Int) async throws { try await act("/api/rules/\(id)", method: "DELETE") }
     /// How many files a rule would match, saved or not. Nothing is changed.
     func testRule(_ rule: Filing.Rule) async throws -> Filing.Matches {
-        try await askPatiently("/api/rules/test", rule.body, seconds: 45)
+        try await ask("/api/rules/test", rule.body, within: 45)
     }
     /// Gives the rule's category and tags to every file already here that matches (20,000 at most),
     /// and sends its moves to Review.
-    func applyRule(_ id: Int) async throws -> Filing.Applied { try await askPatiently("/api/rules/\(id)/apply", seconds: 300) }
+    func applyRule(_ id: Int) async throws -> Filing.Applied { try await ask("/api/rules/\(id)/apply", within: 300) }
 
     // Automations. All of it is the owner's.
     func automations() async throws -> [Filing.Automation] { try await get("/api/automations") }
@@ -268,7 +250,7 @@ extension OneNASClient {
     func deleteAutomation(_ id: Int) async throws { try await act("/api/automations/\(id)", method: "DELETE") }
     /// How many files already here match, whatever it would do to them. Nothing is changed.
     func testAutomation(_ automation: Filing.Automation) async throws -> Filing.Matches {
-        try await askPatiently("/api/automations/test", automation.body, seconds: 45)
+        try await ask("/api/automations/test", automation.body, within: 45)
     }
     /// Has it look at the files already here too. The NAS works through them in the background.
     func runAutomationOnExisting(_ id: Int) async throws { try await act("/api/automations/\(id)/existing") }
@@ -292,9 +274,9 @@ extension OneNASClient {
         try await get("/api/moves", ["days": String(days), "limit": String(limit)])
     }
     /// Puts a file back where it was. The NAS says why when it can't (409).
-    func undoMoveRecord(_ id: Int) async throws { try await act("/api/moves/\(id)/undo") }
+    func undoMoveRecord(_ id: Int) async throws { try await act("/api/moves/\(id)/undo", within: Self.movingFiles) }
     /// Undoes every move of one bulk rename that hasn't been undone yet: up to 2,000, one by one.
     func undoMoveRecords(batch: String) async throws -> Filing.BatchUndone {
-        try await askPatiently("/api/moves/batch/\(batch)/undo", seconds: 180)
+        try await ask("/api/moves/batch/\(batch)/undo", within: Self.movingFiles)
     }
 }

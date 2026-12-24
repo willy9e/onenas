@@ -516,7 +516,7 @@ struct PhotosView: View {
             next = after.flatMap { $0 > page ? $0 : nil }
             problem = nil
         } catch APIError.notSignedIn {
-            if session.client === c { session.ended() }     // not for a session that has been replaced since
+            session.ended(for: c)
         } catch is CancellationError {
         } catch {
             if case APIError.unreachable = error, session.client === c { session.wentQuiet() }
@@ -602,7 +602,7 @@ struct PhotosView: View {
             found = hits
             searchNote = note
         } catch APIError.notSignedIn {
-            session.ended()
+            session.ended(for: c)
         } catch is CancellationError {
         } catch {
             if case APIError.unreachable = error, session.client === c { session.wentQuiet() }

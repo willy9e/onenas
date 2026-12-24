@@ -65,7 +65,8 @@ final class WebPageTests: XCTestCase {
     func testThePageIsToldOnlyHowToLook() {
         let script = WebPages.Look(mode: .dark, pick: 0x8b7cf6, letters: 900).script
         XCTAssertTrue(script.contains(#"mode = "dark""#))
-        XCTAssertTrue(script.contains("text-size-adjust:160%"))        // the largest its rows of buttons can take
+        XCTAssertTrue(script.contains("var by = 160 / 100"))           // the largest its rows of buttons can take
+        XCTAssertTrue(WebPages.Look(mode: .light, pick: 0, letters: 82).script.contains("var by = 100 / 100"))
         XCTAssertFalse(script.contains("onenas_session"))
         XCTAssertEqual(WebPages.printing, "window.print=function(){location.href='onenas-app:print'}")
     }
