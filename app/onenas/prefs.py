@@ -329,7 +329,9 @@ def get_account_prefs(uid: int):
 
 @router.put("/api/accounts/{uid}/prefs")
 def put_account_prefs(uid: int, body: dict = Body(...)):
-    """body: {prefs: {...}, locked: {"menu.hidden": [...], "photos.sensitive": "hide" | null}}"""
+    """body: {prefs: {...}, locked: {"menu.hidden": [...], "photos.sensitive": "hide" | null}}
+    Only the locks named in `locked` change: null, "" or [] lets one go, and one left out stays as
+    it is. A page opened a while ago doesn't know the locks set since, and must not undo them."""
     with db.connect() as c:
         u = _account(c, uid)
         if "prefs" in body:
@@ -338,12 +340,16 @@ def put_account_prefs(uid: int, body: dict = Body(...)):
             _save(c, _who(u), cur)
         if "locked" in body:
             lk = body.get("locked") or {}
-            out: dict[str, Any] = {}
+            out: dict[str, Any] = {k: v for k, v in _load(c, "lock:" + _who(u)).items() if k in LOCKABLE}
             for k in LOCKABLE:
-                if lk.get(k):
-                    try:
-                        out[k] = _one(k, lk[k])
-                    except ValueError as e:
-                        raise HTTPException(400, f"{k}: {e}")
+                if k not in lk:
+                    continue
+                if not lk[k]:
+                    out.pop(k, None)
+                    continue
+                try:
+                    out[k] = _one(k, lk[k])
+                except ValueError as e:
+                    raise HTTPException(400, f"{k}: {e}")
             _save(c, "lock:" + _who(u), out)
     return get_account_prefs(uid)

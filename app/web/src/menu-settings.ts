@@ -127,23 +127,33 @@ document.addEventListener("change", e => {
     const tabs = $$<HTMLSelectElement>("select[data-menutab]").map(s => s.value);
     guard(async () => { await setPrefs({ "menu.tabs": tabs }); toast("Saved", 1200); });
   } else if (el.dataset.menulock && S.prefTarget) {
-    const t = S.prefTarget;
-    const lk = new Set((t.locked["menu.hidden"] as string[] | undefined) ?? []);
-    if (el.checked) lk.add(el.dataset.menulock); else lk.delete(el.dataset.menulock);
-    guard(async () => {
-      const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { ...t.locked, "menu.hidden": [...lk] } } });
-      t.locked = r.locked; toast(el.checked ? "Locked off for them" : "Unlocked", 1500); await redraw();
+    const t = S.prefTarget, page = el.dataset.menulock, on = el.checked;       // read now: the row is drawn again before the save is through
+    lockSave(async () => {
+      try {
+        t.locked = (await api<PrefsReply>(`/api/accounts/${t.id}/prefs`)).locked;
+        const lk = new Set((t.locked["menu.hidden"] as string[] | undefined) ?? []);
+        if (on) lk.add(page); else lk.delete(page);
+        const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { "menu.hidden": [...lk] } } });
+        t.locked = r.locked; toast(on ? "Locked off for them" : "Unlocked", 1500);
+      } finally { await redraw(); }             // also when it couldn't be saved: the ticks show what holds
     });
   } else if (el.dataset.lockpref && S.prefTarget) {
-    const t = S.prefTarget, k = el.dataset.lockpref;
-    guard(async () => {
-      const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { ...t.locked, [k]: el.value || null } } });
+    const t = S.prefTarget, k = el.dataset.lockpref, v = el.value || null;
+    lockSave(async () => {
+      const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { [k]: v } } });
       t.locked = r.locked; toast("Saved", 1200);
     });
   } else if (el.dataset.pref && el.closest("#ws-menu")) {
     setTimeout(() => guard(redraw), 400);       // headings or merges change what the list shows
   }
 });
+
+// The owner's locks. This page may have been open a while, and a lock may have been set since in
+// another tab or on the phone: so a save names only the lock it changes (the NAS keeps the rest),
+// the pages locked off are read from the NAS just before one is added or taken away, and one save
+// is through before the next begins (two quick ticks would each leave the other's page out).
+let lockSaves: Promise<unknown> = Promise.resolve();
+function lockSave(save: () => Promise<void>) { lockSaves = lockSaves.then(() => guard(save)); }
 
 /** For the owner editing a child's account: lock the sensitive-photo setting */
 export function lockSensitiveHTML() {
