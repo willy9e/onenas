@@ -536,6 +536,7 @@ struct PhotoAlbumView: View {
             guard let key = keys.first(where: { smart[$0] != nil }), let value = smart[key] else { continue }
             // A person is a number to the NAS, which says nothing to anyone, and "no category" a word of its own
             let words = key == "person" ? AlbumRule(["person": value]).people.map { people[$0] ?? "someone" }
+                : key == "tag" || key == "correspondent" ? SearchQuery.names(in: value)
                 : value.split(separator: ",").map { $0 == AlbumRule.uncategorized ? "uncategorized" : String($0) }
             out.append("\(label): \(key == "q" || key == "folder" ? value : words.joined(separator: ", "))")
         }

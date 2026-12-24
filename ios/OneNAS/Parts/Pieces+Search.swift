@@ -67,18 +67,13 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
 
     /// The values in force. All but a folder and a person can be several at once: a file is of any
     /// one of the kinds, senders and so on, but has to carry every tag. They stand one after another
-    /// with commas between them. A sender with a comma of its own ("Acme, Inc.") has a space after
-    /// it, and stays in one piece.
+    /// with commas between them.
     func values(in query: SearchQuery) -> [String] {
         let all = value(in: query)
         switch self {
         case .person, .folder: return all.isEmpty ? [] : [all]
-        case .tag: return query.tags
-        case .kind, .docType, .correspondent, .category:
-            return all.split(separator: ",", omittingEmptySubsequences: false).reduce(into: [String]()) { list, part in
-                if part.hasPrefix(" "), let last = list.popLast() { list.append("\(last),\(part)") } else { list.append(String(part)) }
-            }
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        case .tag, .correspondent: return SearchQuery.names(in: all)
+        case .kind, .docType, .category: return all.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         }
     }
 

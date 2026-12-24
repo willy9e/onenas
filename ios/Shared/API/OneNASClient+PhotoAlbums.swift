@@ -62,13 +62,13 @@ struct AlbumRule: Equatable, Sendable {
         words = value("q")
         kinds = list("kind")
         categories = list("category")
-        tags = list("tag")
+        tags = SearchQuery.names(in: value("tag"))
         folder = value("folder")
         ending = value("ext")
         from = Dates.day(value("date_from", "dateFrom"))
         to = Dates.day(value("date_to", "dateTo"))
         docTypes = list("doc_type", "docType")
-        senders = list("correspondent")
+        senders = SearchQuery.names(in: value("correspondent"))
         people = list("person").compactMap(Int.init)
         order = Order(rawValue: value("sort")) ?? .newest
     }

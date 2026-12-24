@@ -331,6 +331,14 @@ final class PhotosMoreTests: XCTestCase {
         XCTAssertEqual(all.map(\.words), ["Bills", "Uncategorized", "Travel"])
         XCTAssertEqual(all.map(\.count), [12, 2, nil])
         XCTAssertEqual(AlbumRuleLists.choices(counted: nil, all: ["Travel"]) { $0 }.map(\.value), ["Travel"])
+        // Among senders and tags the NAS takes "Acme, Inc." for one name, and only "Smith,John" for two
+        let senders = [FacetRow(v: "Acme, Inc.", n: 9), FacetRow(v: "Smith,John", n: 4), FacetRow(v: "", n: 1)]
+        XCTAssertEqual(AlbumRuleLists.choices(counted: senders, all: [], canHoldCommas: true) { $0 }.map(\.value), ["Acme, Inc."])
+        let rule = AlbumRule(["tag": "bank, joint,2026", "correspondent": "Acme, Inc."])
+        XCTAssertEqual(rule.tags, ["bank, joint", "2026"])
+        XCTAssertEqual(rule.senders, ["Acme, Inc."])
+        XCTAssertEqual(rule.sent["tag"], "bank, joint,2026")
+        XCTAssertEqual(PhotoAlbumView.rules(["correspondent": "Acme, Inc.,Roofers"]), ["from: Acme, Inc., Roofers"])
     }
 
     func testAnAlbumIsMadeChangedAndSharedAsTheNASTakesIt() async throws {

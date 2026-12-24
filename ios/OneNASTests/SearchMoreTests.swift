@@ -78,6 +78,21 @@ final class SearchMoreTests: XCTestCase {
         XCTAssertEqual([search.from, search.to], ["", ""])
     }
 
+    func testATagOrASenderWithACommaOfItsOwnStaysInOnePiece() {
+        for (line, names) in [("Acme, Inc.,Roofers", ["Acme, Inc.", "Roofers"]), ("bill,water", ["bill", "water"]), ("", []),
+                              // Cut to fit when the NAS kept it, right after the comma or the space
+                              ("A very long name,", ["A very long name,"]), ("A very long name, ", ["A very long name, "]),
+                              ("a,,b", ["a,", "b"]), (",, ,", [])] {
+            XCTAssertEqual(SearchQuery.names(in: line), names, line)
+        }
+        var search = FullSearch(SearchQuery(tag: "bank, joint,2026"))
+        XCTAssertEqual(SearchFilter.tag.values(in: search.base), ["bank, joint", "2026"])
+        Narrowing.value(.tag, "2026").takeOff(&search)
+        XCTAssertEqual(search.tag, "bank, joint")
+        // Kinds and categories are parted at every comma, as on the NAS
+        XCTAssertEqual(SearchFilter.category.values(in: SearchQuery(category: "Bills, Home")), ["Bills", "Home"])
+    }
+
     func testEachFilterInForceIsAChipOfItsOwn() {
         var search = FullSearch(SearchQuery(text: "roof", kind: "pdf,image", tag: "bill,water", correspondent: "Acme, Inc.,Roofers", folder: "Home/Bills"))
         search.year = 2024

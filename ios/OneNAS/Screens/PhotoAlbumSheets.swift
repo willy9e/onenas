@@ -378,9 +378,9 @@ final class AlbumRuleLists {
         switch what {
         case .kinds: Self.choices(counted: facets?.kind, all: Self.kinds) { Kind.name($0) }
         case .categories: Self.choices(counted: facets?.category, all: (config?.categories ?? []) + [AlbumRule.uncategorized], words: Self.category)
-        case .tags: Self.choices(counted: facets?.tag, all: []) { $0 }
+        case .tags: Self.choices(counted: facets?.tag, all: [], canHoldCommas: true) { $0 }
         case .docTypes: Self.choices(counted: facets?.docType, all: config?.docTypes ?? []) { $0.capitalized }
-        case .senders: Self.choices(counted: facets?.correspondent, all: []) { $0 }
+        case .senders: Self.choices(counted: facets?.correspondent, all: [], canHoldCommas: true) { $0 }
         case .people: people.map { Choice(value: String($0.id), words: $0.name ?? "", count: $0.photos) }
         }
     }
@@ -399,11 +399,13 @@ final class AlbumRuleLists {
     nonisolated private static func category(_ value: String) -> String { value == AlbumRule.uncategorized ? "Uncategorized" : value }
 
     /// What's counted, as the NAS sorts it, then the rest there can be. The NAS takes several with commas
-    /// between them, so one with a comma in it can't be asked for.
-    nonisolated static func choices(counted: [FacetRow]?, all: [String], words: (String) -> String) -> [Choice] {
-        let rows = (counted ?? []).filter { !$0.v.isEmpty && !$0.v.contains(",") }, had = Set(rows.map(\.v))
+    /// between them, so one it would read as two can't be asked for: among tags and senders "Acme, Inc." is
+    /// one name and "Smith,John" two, and everywhere else every comma counts.
+    nonisolated static func choices(counted: [FacetRow]?, all: [String], canHoldCommas: Bool = false, words: (String) -> String) -> [Choice] {
+        func isOne(_ value: String) -> Bool { canHoldCommas ? SearchQuery.names(in: value) == [value] : !value.isEmpty && !value.contains(",") }
+        let rows = (counted ?? []).filter { isOne($0.v) }, had = Set(rows.map(\.v))
         return rows.map { Choice(value: $0.v, words: words($0.v), count: $0.n) }
-            + all.filter { !had.contains($0) && !$0.contains(",") }.map { Choice(value: $0, words: words($0)) }
+            + all.filter { !had.contains($0) && isOne($0) }.map { Choice(value: $0, words: words($0)) }
     }
 
     /// Every kind of file the NAS tells apart.
@@ -482,7 +484,7 @@ private struct AlbumRulePage: View {
 
     private func add() {
         let more = what == .tags ? DetailsEditor.adding(typed, to: chosen)
-            : typed.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            : SearchQuery.names(in: typed).map { $0.trimmingCharacters(in: .whitespaces) }
                 .reduce(into: chosen) { all, one in if !all.contains(one) { all.append(one) } }
         if more != chosen { chosen = more }
         typed = ""

@@ -718,8 +718,26 @@ struct SearchQuery: Sendable, Hashable {
     /// The tags a search is narrowed by, kept as the NAS takes them: one after another with commas.
     /// A file has to carry every one of them, which is also what the NAS's counts beside each tag mean.
     var tags: [String] {
-        get { tag.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+        get { Self.names(in: tag) }
         set { tag = newValue.joined(separator: ",") }
+    }
+
+    /// The tags or the senders in one line, as the NAS parts them (`_csv` in app/onenas/routes/common.py). One
+    /// can hold a comma of its own ("Acme, Inc."): a comma with a space after it, or nothing, is part of the
+    /// name, and only a bare one stands between two. A long name is cut to fit when the NAS keeps it, and
+    /// what's left can end in a space, so they stay just as they came.
+    static func names(in line: String) -> [String] {
+        let all = Array(line)
+        var names: [String] = [], now = ""
+        for (i, letter) in all.enumerated() {
+            if letter == ",", i + 1 < all.count, all[i + 1] != " ", all[i + 1] != "," {
+                names.append(now)
+                now = ""
+            } else {
+                now.append(letter)
+            }
+        }
+        return (names + [now]).filter { !$0.allSatisfy { $0 == "," || $0.isWhitespace } }
     }
 
     /// This search for other words, still narrowed to what it was. The best matches come first where
