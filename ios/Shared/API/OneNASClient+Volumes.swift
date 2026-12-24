@@ -78,11 +78,18 @@ enum Volumes {
         var isSystem: Bool { system?.isEmpty == false }
     }
 
+    /// Whether a folder is among those the NAS leaves out. Letter for letter, as the NAS and the web
+    /// app go by it: an "ü" written as one letter and one written as two are the same word to
+    /// Swift and two folders to the NAS, which goes on indexing the one that isn't on its list.
+    static func isLeftOut(_ folder: String, in list: [String]) -> Bool {
+        list.contains { $0.unicodeScalars.elementsEqual(folder.unicodeScalars) }
+    }
+
     /// The folders to leave out with one more among them, as the web app adds one to its list. Nil
     /// when it's there already.
     static func leavingOut(_ folder: String, from now: [String]) -> [String]? {
         let list = now.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return list.contains(folder) ? nil : list + [folder]
+        return isLeftOut(folder, in: list) ? nil : list + [folder]
     }
 
     /// What's said in place of what a OneNAS from before all this answers with.
@@ -195,6 +202,12 @@ extension OneNASClient {
     func index(volumes: [Volumes.Choice]) async throws {
         let list = J.a(volumes.map { .o(["path": .s($0.path), "name": .s($0.name)]) })
         try await ifThere { try await self.act("/api/storage/drives", ["drives": list], within: 120) }
+    }
+
+    /// What the NAS sees of its volumes and drives, as text for a bug report. A OneNAS can list its
+    /// volumes and still be from before it wrote this: that's said in words, not as "Not Found".
+    func volumesDetails() async throws -> String {
+        try await ifThere { try await self.storageDetails() }
     }
 
     /// The folders at the top of the main folder, which the web app offers to leave out with a tap.

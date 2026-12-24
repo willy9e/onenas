@@ -269,6 +269,29 @@ final class VolumesTests: XCTestCase {
         XCTAssertNil(Volumes.leavingOut("Media", from: ["A", " Media "]))
     }
 
+    /// An "é" that's one letter and one that's an e with its accent after it read alike, and are two
+    /// folders to the NAS: with one of them on its list it goes on indexing the other. Taken for the
+    /// same, the page said "Left out" of that one and offered no way to leave it out.
+    func testAFolderWrittenAnotherWayIsntTakenForOneThatsLeftOut() async throws {
+        let one = "Caf\u{E9}", two = "Cafe\u{301}"
+        XCTAssertEqual(one, two, "To Swift they're one word")
+        func letters(_ list: [String]?) -> [[Unicode.Scalar]]? { list?.map { Array($0.unicodeScalars) } }
+
+        XCTAssertTrue(Volumes.isLeftOut(one, in: ["Backups", one]))
+        XCTAssertFalse(Volumes.isLeftOut(two, in: ["Backups", one]))
+        XCTAssertFalse(Volumes.isLeftOut(one, in: []))
+        XCTAssertEqual(letters(Volumes.leavingOut(two, from: [one])), letters([one, two]))
+        XCTAssertNil(Volumes.leavingOut(two, from: [one, " \(two) "]))
+
+        // It goes to the NAS as it's written, beside the other one
+        let settings = Reply(#"{"values": {"exclude_folders": ["\#(one)"]}}"#)
+        let client = nas(["GET /api/settings": [settings], "PUT /api/settings": [settings]])
+        let went = try await client.leaveOut(folder: two)
+        XCTAssertTrue(went)
+        guard case .o(let saved) = try sent("PUT /api/settings") else { return XCTFail("Not a list of settings") }
+        XCTAssertEqual(letters(saved["exclude_folders"]?.list), letters([one, two]))
+    }
+
     // ---------------------------------------------------------------- the calls: cloud drives
 
     func testTheCloudDrivesAreAskedForAndRead() async throws {
@@ -386,6 +409,25 @@ final class VolumesTests: XCTestCase {
         }
         await refused("a number it won't take") { try await client.copyCloudDrives(everyHours: 6) } _: {
             XCTAssertEqual($0 as? APIError, .server(status: 400, message: "bad value for cloud_interval_hours"))
+        }
+    }
+
+    /// A OneNAS can list its volumes and be from before it wrote them up for a bug report (that came
+    /// with 0.23.1): the page is there, and "Copy details" said the NAS's bare "Not Found".
+    func testTheDetailsForABugReportOnANASFromBeforeThem() async throws {
+        var client = nas(["GET /api/storage/details": [Reply(#"{"text": "OneNAS 0.23.4, main folder /volume1/onenas"}"#)]])
+        let text = try await client.volumesDetails()
+        XCTAssertEqual(text, "OneNAS 0.23.4, main folder /volume1/onenas")
+        XCTAssertEqual(asked, ["GET /api/storage/details"])
+
+        client = nas(["GET /api/storage": [Reply(Self.storage)]])
+        await refused("the details") { _ = try await client.volumesDetails() } _: {
+            XCTAssertEqual($0 as? APIError, .notFound(Volumes.notYet))
+        }
+        // Another account's refusal keeps the NAS's words
+        client = nas(["GET /api/storage/details": [Reply(#"{"detail": "Only the owner can change drives"}"#, status: 403)]])
+        await refused("another account's") { _ = try await client.volumesDetails() } _: {
+            XCTAssertEqual($0 as? APIError, .notAllowed("Only the owner can change drives"))
         }
     }
 

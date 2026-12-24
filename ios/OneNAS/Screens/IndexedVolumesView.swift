@@ -268,7 +268,7 @@ struct IndexedVolumesView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     facts(volume, away: false).accessibilityElement(children: .combine)
                     if volume.indexed == "inside", let folder = volume.rel, !folder.isEmpty {
-                        leavesOut(folder, isOut: s.excludeFolders.contains(folder))
+                        leavesOut(folder, isOut: Volumes.isLeftOut(folder, in: s.excludeFolders))
                     }
                 }
             }
@@ -585,7 +585,7 @@ struct IndexedVolumesView: View {
     /// The web app's shortcut under its list of folders to leave out: the folders at the top of the
     /// main folder, each left out with a tap. The list itself is with the settings this page is among.
     @ViewBuilder private func leftOut(_ s: Volumes.Layout, _ folders: [String]) -> some View {
-        let offered = folders.filter { !s.excludeFolders.contains($0) }
+        let offered = folders.filter { !Volumes.isLeftOut($0, in: s.excludeFolders) }
         if !offered.isEmpty || !s.excludeFolders.isEmpty {
             TitledCard(title: "Folders to leave out") {
                 Insight.Note("\(Self.leavingOutWords) To skip names wherever they are (like node_modules), use Rules, Organizing.")
@@ -653,7 +653,7 @@ struct IndexedVolumesView: View {
         let client = session.client
         Task {
             var text: String?
-            let why = await session.attempt { text = try await $0.storageDetails() }
+            let why = await session.attempt { text = try await $0.volumesDetails() }
             guard session.client === client else { return }
             if let why { problem = why }
             guard let text else { return }
