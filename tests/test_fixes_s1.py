@@ -167,3 +167,101 @@ def test_an_upload_is_in_its_folder_at_once_and_says_which_file_it_became(cl, mo
         before = _ids(c)
         scanner.scan(c)
         assert _ids(c) == before and before["Up/renamed.txt"] == up["id"] and len(before) == 3
+
+
+# ---------------------------------------------------------------- the top of the NAS
+def _pdf(pages=2):
+    import io
+    import pikepdf
+    pdf = pikepdf.new()
+    for _ in range(pages):
+        pdf.add_blank_page(page_size=(612, 792))
+    b = io.BytesIO()
+    pdf.save(b)
+    return b.getvalue()
+
+
+def test_the_top_of_the_nas_takes_folders_uploads_and_pdfs(cl):
+    """Nothing could be written at the top: New folder, Upload, and saving or splitting a PDF that sits there
+    all answered "That isn't a place inside OneNAS", though the web offers every one of them."""
+    from onenas import db
+    assert cl.post("/api/fs/folder", json={"path": "", "name": "Top"}).json() == {"path": "Top"}
+    assert cl.post("/api/fs/folder", json={"path": "/", "name": "Also"}).json() == {"path": "Also"}
+    assert os.path.isdir(os.path.join(_root(), "Top")) and os.path.isdir(os.path.join(_root(), "Also"))
+    up = cl.post("/api/fs/upload?path=&name=a.txt", content=b"x")
+    assert up.status_code == 200 and up.json()["path"] == "a.txt" and os.path.isfile(os.path.join(_root(), "a.txt"))
+    assert cl.get(f"/api/items/{up.json()['id']}").json()["path"] == "a.txt"
+    doc = _file("top.pdf", _pdf())
+    made = cl.post("/api/pdf/split", json={"item": doc, "every": 1})
+    assert made.status_code == 200 and [x["path"] for x in made.json()["made"]] == ["top - part 1.pdf", "top - part 2.pdf"]
+    saved = cl.post("/api/pdf/save", json={"name": "one page", "pages": [{"item": doc, "page": 0}]})
+    assert saved.status_code == 200 and saved.json()["path"] == "one page.pdf"
+    assert cl.post("/api/pdf/save", json={"name": "there", "folder": "", "pages": [{"item": _file("Top/in.pdf", _pdf()), "page": 0}]}).json()["path"] == "there.pdf"
+
+    # not what's outside, and not when the request doesn't say where at all
+    assert cl.post("/api/fs/folder", json={"path": "../..", "name": "x"}).status_code == 400
+    assert cl.post("/api/fs/folder", json={"name": "Nowhere"}).status_code == 400
+    assert not os.path.exists(os.path.join(_root(), "Nowhere"))
+
+    # OneNAS's own names there stay its own. A folder called _to_delete at the top would be the Trash from
+    # then on (and what's in the Trash is emptied by its date); a file of that name would be in the Trash's way.
+    assert not os.path.exists(os.path.join(_root(), "_to_delete"))
+    for own in ("_to_delete", "_originals"):
+        no = cl.post("/api/fs/folder", json={"path": "", "name": own})
+        assert no.status_code == 400 and no.json()["detail"] == "OneNAS keeps that name for itself"
+        assert cl.post("/api/fs/upload", params={"path": "", "name": own}, content=b"x").status_code == 400
+        assert cl.post("/api/fs/rename", json={"path": "Top", "name": own}).status_code == 400
+        assert cl.post("/api/fs/rename", json={"item_id": up.json()["id"], "name": own}).status_code == 400
+        assert not os.path.lexists(os.path.join(_root(), own))
+    assert os.path.isdir(os.path.join(_root(), "Top")) and os.path.isfile(os.path.join(_root(), "a.txt"))
+    assert cl.post("/api/fs/folder", json={"path": "Top", "name": "_to_delete"}).status_code == 200      # only the top is the Trash's
+
+    # an editor may, like everywhere else; somebody who can only look may not
+    from onenas import auth
+    from fastapi.testclient import TestClient
+    from onenas import api
+    for name, role in (("Ed", "editor"), ("Vi", "viewer")):
+        cl.post("/api/accounts", json={"name": name, "password": PW, "role": role})
+    auth.reset_limits()
+    ed, vi = TestClient(api.app), TestClient(api.app)
+    assert ed.post("/api/login", json={"name": "Ed", "password": PW}).status_code == 200
+    assert vi.post("/api/login", json={"name": "Vi", "password": PW}).status_code == 200
+    assert ed.post("/api/fs/folder", json={"path": "", "name": "Eds"}).status_code == 200
+    assert vi.post("/api/fs/folder", json={"path": "", "name": "Vis"}).status_code == 403
+    with db.connect() as c:
+        assert c.execute("SELECT count(*) AS n FROM activity WHERE detail = 'Made the folder Top'").fetchone()["n"] == 1
+
+
+def test_files_and_folders_can_be_moved_to_the_top(cl):
+    """The folder chooser's first choice, "Top of the NAS", always failed."""
+    a = _file("In/a.txt")
+    inner = _file("In/Sub/inner.txt")
+    r = cl.post("/api/fs/move", json={"item_ids": [a], "folders": ["In/Sub"], "to": ""})
+    assert r.status_code == 200 and r.json() == {"moved": 2, "errors": []}
+    assert os.path.isfile(os.path.join(_root(), "a.txt")) and os.path.isfile(os.path.join(_root(), "Sub/inner.txt"))
+    assert cl.get(f"/api/items/{a}").json()["path"] == "a.txt" and cl.get(f"/api/items/{inner}").json()["path"] == "Sub/inner.txt"
+    assert not os.path.exists(os.path.join(_root(), "In/a.txt")) and not os.path.exists(os.path.join(_root(), "In/Sub"))
+    os.makedirs(os.path.join(_root(), "In/Other"))
+    assert cl.post("/api/fs/move", json={"folders": ["In/Other"], "to": "/"}).json()["moved"] == 1      # "/" is the top too
+
+    # a move that doesn't say where to is still refused, and moves nothing
+    b = _file("In/b.txt")
+    assert cl.post("/api/fs/move", json={"item_ids": [b]}).status_code == 400
+    assert cl.get(f"/api/items/{b}").json()["path"] == "In/b.txt"
+    # the top itself is no folder to move, rename or put in the Trash
+    assert cl.post("/api/fs/move", json={"folders": ["", "/"], "to": "In"}).json() == {"moved": 0, "errors": []}
+    assert cl.post("/api/fs/trash", json={"folders": ["", "/"]}).json() == {"trashed": 0, "errors": []}
+    assert cl.post("/api/fs/rename", json={"path": "", "name": "Mine"}).status_code == 400
+    assert sorted(os.listdir(_root())) == ["In", "Other", "Sub", "a.txt"]
+
+    # a thing keeps its name when it moves, so OneNAS's own names are looked for where it would land
+    own = _file("In/_originals")                                 # a file that happens to be called that
+    for d in ("In/_to_delete", "In/.onenas-versions/objects"):
+        os.makedirs(os.path.join(_root(), d))
+    r = cl.post("/api/fs/move", json={"item_ids": [own], "folders": ["In/_to_delete", "In/.onenas-versions"], "to": ""}).json()
+    assert r["moved"] == 0 and len(r["errors"]) == 3 and all("OneNAS keeps that name for itself" in e for e in r["errors"])
+    assert sorted(os.listdir(os.path.join(_root(), "In"))) == [".onenas-versions", "_originals", "_to_delete", "b.txt"]
+    assert not os.path.exists(os.path.join(_root(), "_to_delete")) and not os.path.exists(os.path.join(_root(), "_originals"))
+    # and what OneNAS names its own working files can't be carried anywhere else either
+    os.makedirs(os.path.join(_root(), "Else"))
+    assert cl.post("/api/fs/move", json={"folders": ["In/.onenas-versions"], "to": "Else"}).json()["errors"]

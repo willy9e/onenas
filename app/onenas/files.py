@@ -44,8 +44,11 @@ def _root():
 
 
 def _abs(rel):
-    """The real path of a relative one, refusing anything outside the NAS, in the Trash, or locked."""
-    rel = organize.safe_rel(rel or "")
+    """The real path of a relative one, refusing anything outside the NAS, in the Trash, or locked.
+    An empty path (or just "/") is the top of the NAS; a request that names no place at all is refused."""
+    if not isinstance(rel, str):
+        raise HTTPException(400, "That isn't a place inside OneNAS")
+    rel = organize.safe_rel(rel) if rel.replace("\\", "/").strip().strip("/") else ""
     if rel is None:
         raise HTTPException(400, "That isn't a place inside OneNAS")
     if rel == TRASH or rel.startswith(TRASH + "/"):
@@ -62,6 +65,14 @@ def _name(n):
     if not n or n in (".", "..") or any(ch in BAD_NAME for ch in n) or len(n) > 200 or n.startswith(".onenas-"):
         raise HTTPException(400, 'Names can\'t be empty or use \\ / : * ? " < > |')
     return n
+
+
+def _not_ours(rel):
+    """Where something new, renamed or moved would land mustn't be one of OneNAS's own names. A folder called
+    _to_delete at the top is the Trash, and what's in the Trash is emptied by its date; a file of that name
+    is in the Trash's way. The same for _originals, and for what OneNAS names its working files anywhere."""
+    if rel in scanner.ALWAYS_SKIP or posixpath.basename(rel).startswith(".onenas-"):
+        raise HTTPException(400, "OneNAS keeps that name for itself")
 
 
 def _guard(conn, rel):
@@ -105,6 +116,7 @@ def _move_folder_rows(conn, old, new):
 def new_folder(request: Request, body: dict = Body(...)):
     rel, full = _abs(body.get("path"))
     name = _name(body.get("name"))
+    _not_ours(posixpath.join(rel, name))
     with db.connect() as c:
         _guard(c, posixpath.join(rel, name))
     dest = os.path.join(full, name)
@@ -127,6 +139,7 @@ def rename(request: Request, body: dict = Body(...)):
             rel, _ = _abs(it["path"])
             _guard(c, rel)
             dst = posixpath.join(posixpath.dirname(rel), name)
+            _not_ours(dst)
             if os.path.exists(os.path.join(_root(), dst)):
                 raise HTTPException(409, "There's already something with that name here")
             final = organize._move(rel, dst)
@@ -138,6 +151,7 @@ def rename(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, "Pick a folder")
             _guard(c, rel)
             final = posixpath.join(posixpath.dirname(rel), name)
+            _not_ours(final)
             if os.path.exists(os.path.join(_root(), final)):
                 raise HTTPException(409, "There's already something with that name here")
             _not_drive(c, rel)
@@ -167,6 +181,7 @@ def move(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if posixpath.dirname(rel) == to:
                     continue
+                _not_ours(posixpath.join(to, posixpath.basename(rel)))
                 final = organize._move(rel, posixpath.join(to, posixpath.basename(rel)))
                 c.execute("UPDATE items SET path = %s, name = %s, seen_at = now(), updated_at = now() WHERE id = %s", (final, os.path.basename(final), i))
                 c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (i, rel, final))
@@ -181,6 +196,7 @@ def move(request: Request, body: dict = Body(...)):
                     continue
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
+                _not_ours(posixpath.join(to, posixpath.basename(rel)))
                 dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)))
                 _not_drive(c, rel)
                 _mv(full, dst)
@@ -237,6 +253,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
     Answers where it is now and its id (schemas.Uploaded)."""
     rel, full = _abs(path)
     fname = _name(name)
+    _not_ours(posixpath.join(rel, fname))
     if not os.path.isdir(full):
         raise HTTPException(400, "Upload into an existing folder")
     with db.connect() as c:
