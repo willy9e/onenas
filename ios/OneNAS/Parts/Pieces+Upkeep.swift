@@ -318,7 +318,8 @@ extension Upkeep {
                 Text(label).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
                 Text(value).font(.title2.weight(.semibold)).foregroundStyle(warns ? Theme.warn : Theme.ink)
                     .lineLimit(1).minimumScaleFactor(0.6)
-                Text(note).font(.footnote).foregroundStyle(leads ? Theme.shared.accent : Theme.muted)
+                // Words that are empty would keep no room for the two rows
+                Text(note.isEmpty ? " " : note).font(.footnote).foregroundStyle(leads ? Theme.shared.accent : Theme.muted)
                     .lineLimit(2, reservesSpace: true)
             }
             .card(padding: 14)

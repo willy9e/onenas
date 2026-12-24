@@ -155,7 +155,8 @@ struct AnalyticsView: View {
                 if owner { measureButton("Measure again", running: running) }
             }
             if let said { Insight.Note(said) }
-            if !parts.isEmpty { split(parts, total: total) }
+            // Before anything is measured the bar would say all of it is free
+            if parts.contains(where: { !$0.free }) { split(parts, total: total) }
             if volume.wholeVolume == false {
                 Insight.Note("Only your OneNAS folder is measured. Update OneNAS (it adds a read-only view of the whole volume) to include Immich, apps and backups stored elsewhere.")
             }

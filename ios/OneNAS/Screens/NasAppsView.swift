@@ -214,7 +214,7 @@ struct AppDetailView: View {
             }
             .refreshable { await load() }
         }
-        .navigationTitle(app.value?.title ?? name)
+        .navigationTitle("App")         // its name is the heading right under this
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let one = app.value {
@@ -341,17 +341,14 @@ struct AppDetailView: View {
                     .containerRelativeFrame(.vertical) { tall, _ in min(440, max(180, tall * 0.62)) }
                     .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                Upkeep.Flow(spacing: 18) {
-                    Insight.TextButton("Ask again") { logAsked = .now }
+                Filing.Buttons {
+                    Button("Ask again") { logAsked = .now }
                     NavigationLink("Full page") { AppDetailLogView(title: one.title, text: text) }
                         .accessibilityIdentifier("appDetailLogPage")
                     ShareLink("Share", item: text)
-                    Insight.TextButton("Close") { log = .closed }
+                    Button("Close") { log = .closed }
                 }
-                .font(.subheadline.weight(.medium))
-                .buttonStyle(.borderless)
                 .labelStyle(.titleOnly)
-                .tint(Theme.shared.accent)
             }
         }
     }
