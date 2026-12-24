@@ -2,6 +2,7 @@
 from watched searches, automations and filing rules."""
 import json
 import os
+import re
 import shutil
 
 import pytest
@@ -12,6 +13,7 @@ from test_round20 import NAS, _one, _pdf, _put, _texts
 from test_round21 import ANSWERS, _form
 
 OTHER = "Another-Strong-Pass-88"
+WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "web", "src")
 
 
 @pytest.fixture()
@@ -105,6 +107,31 @@ def test_a_pdf_that_changed_since_it_was_opened_is_not_saved_over(cl):
     assert _texts("S5b/a.pdf") == ["zero", "one"] and len(cl.get(f"/api/items/{a}/versions").json()) == 1
     assert cl.post("/api/pdf/save", json={"replace": a, "pages": [{"item": a, "page": 1}]}).status_code == 200
     assert _texts("S5b/a.pdf") == ["one"]
+    # the PDF that is replaced is looked at too when none of the pages come from it
+    b = _put("S5b/b.pdf", _pdf("mine"))
+    seen = {str(i): cl.get(f"/api/pdf/{i}").json()["state"] for i in (a, b)}
+    _rewrite("S5b/b.pdf", _pdf("mine", "theirs"))
+    r = cl.post("/api/pdf/save", json={"replace": b, "pages": [{"item": a, "page": 0}], "seen": seen})
+    assert r.status_code == 409 and r.json()["detail"].startswith("b.pdf has changed"), r.text
+    assert _texts("S5b/b.pdf") == ["mine", "theirs"] and cl.get(f"/api/items/{b}/versions").json() == []
+
+
+def test_edit_pages_and_the_form_show_the_pages_of_the_file_as_it_was_read(cl):
+    """A browser keeps a page's picture for ten minutes. Right after a save Edit pages still showed the pages from before
+    it, so taking out "the first page" once more took out another page than the one on the screen."""
+    from onenas import pdf_tools
+    a = _put("S5b/a.pdf", _pdf("one", "two"))
+    r = cl.get(f"/api/pdf/{a}/page/0?w=320&state={cl.get(f'/api/pdf/{a}').json()['state']}")
+    assert r.status_code == 200 and "max-age" in r.headers["cache-control"]
+    src = {}
+    for name in ("pdf.ts", "form.ts"):
+        with open(os.path.join(WEB, name), encoding="utf-8") as f:
+            src[name] = f.read()
+        pictures = re.findall(r"/api/pdf/\$\{[^}]+\}/page/[^\"`]+", src[name])
+        assert pictures and all("&state=${" in p for p in pictures), (name, pictures)
+    # the form is read again when the NAS says that the PDF changed, and only then: the page goes by these words
+    words = re.search(r'errText\(e\)\.includes\("([^"]+)"\)', src["form.ts"])
+    assert words and words.group(1) in pdf_tools.Changed("form.pdf").detail
 
 
 def test_a_pdf_that_changes_while_it_is_being_saved_is_not_written_over(cl, monkeypatch):

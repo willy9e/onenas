@@ -2,7 +2,7 @@
 // Answers stay in this tab until they're saved into the PDF.
 import type { Actions, FormBox, FormField, Params, PdfForm } from "./types";
 import type { PrefKey } from "./prefs";
-import { $, $$, $maybe, api, dirOf, esc, guard, icon, toast } from "./dom";
+import { $, $$, $maybe, api, dirOf, errText, esc, guard, icon, toast } from "./dom";
 import { signature } from "./pdf";
 import { optsButton, pref } from "./prefs";
 import { openPreview } from "./preview";
@@ -95,7 +95,7 @@ function controlHTML(f: FormField) {
 function pagesHTML() {
   if (!D) return "";
   const d = D;
-  return `<div class="fmpages">${d.form.pages.map(([w, h], p) => `<div class="pdface fmpage" data-p="${p}" data-w="${w}" style="aspect-ratio:${w}/${h}"><img loading="lazy" alt="Page ${p + 1}" src="/api/pdf/${d.form.id}/page/${p}?w=1400" style="width:100%;transform:translate(-50%,-50%)">
+  return `<div class="fmpages">${d.form.pages.map(([w, h], p) => `<div class="pdface fmpage" data-p="${p}" data-w="${w}" style="aspect-ratio:${w}/${h}"><img loading="lazy" alt="Page ${p + 1}" src="/api/pdf/${d.form.id}/page/${p}?w=1400&state=${d.form.state}" style="width:100%;transform:translate(-50%,-50%)">
     ${d.form.fields.flatMap(f => f.boxes.filter(b => b.page === p).map(b => boxHTML(f, b, h))).join("")}
     ${d.stamps.map((s, i) => s.page === p ? `<span class="pdmark live stamp" data-s="${i}" style="${at(s.x, s.y, s.w, s.h)}"><img src="${s.image}" alt="Signature" draggable="false"><button data-sx="${i}" aria-label="Take it off">×</button><i data-sr="${i}"></i></span>` : "").join("")}</div>`).join("")}</div>`;
 }
@@ -208,11 +208,12 @@ export const actions = {
     let r: { id: number; path: string };
     try { r = await api<{ id: number; path: string }>("/api/pdf/fill", { method: "POST", body: { item: d.form.id, state: d.form.state, values: Object.fromEntries(d.values), marks: d.stamps.map(s => ({ kind: "stamp", ...s })), lock: o.lock, ...(o.replace ? { replace: true } : { name: o.name }) } }); }
     catch (e) {
-      // Refused because the PDF is no longer the one these boxes were read from? A draft is kept for as long as the tab is open,
-      // so without this it could never be saved. Read the form as it is now and keep what was filled in, to check and save again.
-      const now = await api<Form>(`/api/pdf/${d.form.id}/form`).catch(() => null);
-      if (!now || now.state === d.form.state) throw e;
-      d.form = now; if (D === d) draw();
+      // Refused because the PDF is no longer the one these boxes were read from (pdf_tools.Changed, by its words)? A draft is kept for
+      // as long as the tab is open, so without this it could never be saved. Read the form as it is now and keep what was filled in, to
+      // check and save again. Any other failure is told as it is: when only the NAS's answer got lost, the PDF has been saved.
+      const now = errText(e).includes("has changed on the NAS") ? await api<Form>(`/api/pdf/${d.form.id}/form`).catch(() => null) : null;
+      if (!now) throw e;
+      d.form = now; d.stamps = d.stamps.filter(s => s.page < now.pages.length); if (D === d) draw();
       toast(`${now.name} changed on the NAS since you opened it, so nothing was saved. This is the form as it is now, with what you filled in: check it, then save again.`, 9000); return;
     }
     drafts.delete(d.form.id); toast(`Saved ${r.path}`, 5000);

@@ -30,10 +30,13 @@ async function addFile(id: number) {
 const total = (f: Info) => f.total ?? f.pages.length;
 const shown = (p: Page) => p.turn % 180 ? { w: p.h, h: p.w } : { w: p.w, h: p.h };
 const marksHTML = (p: Page) => p.marks.map(m => `<span class="pdmark ${m.kind}" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${m.image ? `<img src="${m.image}" alt="">` : ""}</span>`).join("");
+/** Where a page's picture is. The browser keeps one for ten minutes, so its address says what the file was when it was read: after a save, or a change
+ *  on the NAS, page 3 is another page, and with the old picture on it the wrong page would be taken out. */
+const picture = (p: Page, width: number) => `/api/pdf/${p.item}/page/${p.page}?w=${width}&state=${files.find(f => f.id === p.item)?.state ?? ""}`;
 /** A page's picture, turned the way it will be */
 function faceHTML(p: Page, width: number) {
   const s = shown(p), side = p.turn % 180;
-  return `<span class="pdface" style="aspect-ratio:${s.w}/${s.h}"><img loading="lazy" draggable="false" alt="" src="/api/pdf/${p.item}/page/${p.page}?w=${width}" style="${p.turn ? `transform:translate(-50%,-50%) rotate(${p.turn}deg);` : "transform:translate(-50%,-50%);"}width:${side ? s.h / s.w * 100 : 100}%">${marksHTML(p)}</span>`;
+  return `<span class="pdface" style="aspect-ratio:${s.w}/${s.h}"><img loading="lazy" draggable="false" alt="" src="${picture(p, width)}" style="${p.turn ? `transform:translate(-50%,-50%) rotate(${p.turn}deg);` : "transform:translate(-50%,-50%);"}width:${side ? s.h / s.w * 100 : 100}%">${marksHTML(p)}</span>`;
 }
 
 function draw() {
@@ -96,7 +99,7 @@ function markPage(i: number) {
   const box = $("#pmP", bg);
   const paint = () => {
     const z = shown(p);
-    box.innerHTML = `<span class="pdface" style="aspect-ratio:${z.w}/${z.h};width:min(100%,calc((90vh - 150px) * ${z.w / z.h}))"><img draggable="false" alt="" src="/api/pdf/${p.item}/page/${p.page}?w=1400" style="transform:translate(-50%,-50%) rotate(${p.turn}deg);width:${p.turn % 180 ? z.h / z.w * 100 : 100}%">
+    box.innerHTML = `<span class="pdface" style="aspect-ratio:${z.w}/${z.h};width:min(100%,calc((90vh - 150px) * ${z.w / z.h}))"><img draggable="false" alt="" src="${picture(p, 1400)}" style="transform:translate(-50%,-50%) rotate(${p.turn}deg);width:${p.turn % 180 ? z.h / z.w * 100 : 100}%">
       ${p.marks.map((m, k) => `<span class="pdmark live ${m.kind}" data-k="${k}" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${m.image ? `<img src="${m.image}" alt="${esc(m.label ?? "")}" draggable="false">` : ""}<button data-x="${k}" aria-label="Take it off">×</button><i data-r="${k}"></i></span>`).join("")}</span>`;
     const face = $(".pdface", box);
     face.classList.toggle("draw", tool === "black");
