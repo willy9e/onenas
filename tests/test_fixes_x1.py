@@ -369,3 +369,31 @@ def test_the_way_back_is_there_for_as_long_as_the_copy_is(cl, tmp_path, monkeypa
     # and the page goes by that, not by how the last one ended
     js = _page("movein.ts")
     assert "${d.kept && !busy ? " in js[:js.index('data-act="mvUndo"')].splitlines()[-1]
+
+
+def test_folders_that_arent_here_come_first_after_a_restore(cl):
+    """The pages show the first forty. A small folder with another name here was past those, so nobody could say so."""
+    from onenas import db
+    for n in range(120):
+        for f in "ab":
+            _known(f"X1/{n:03}/{f}.jpg", 3, THEN, "mine")
+    _known("X1/gone/one.jpg", 3, THEN, "mine")
+    with db.connect() as c:                 # as folders at the top, which is what's listed
+        c.execute("UPDATE items SET path = replace(path, 'X1/', 'X1 ')")
+    try:
+        for n in range(120):
+            for f in "ab":
+                _on_disk(f"X1 {n:03}/{f}.jpg", 3, THEN)
+        d = cl.get("/api/move").json()
+        assert len(d["folders"]) == 121 and d["folders"][0] == {"folder": "X1 gone", "files": 1, "found": 0}, d["folders"][:3]
+        assert {f["found"] for f in d["folders"][1:]} == {100} and d["found"] == 100      # 240 of 241: it says "They're here", so this is all there is to see
+        # the other way round it isn't far down either: the largest of those that aren't here is first
+        for n in range(3):
+            shutil.rmtree(f"{NAS}/X1 {n:03}")
+        assert sorted(f["folder"] for f in cl.get("/api/move").json()["folders"][:4]) == ["X1 000", "X1 001", "X1 002", "X1 gone"]
+        assert cl.get("/api/move").json()["folders"][3]["folder"] == "X1 gone"
+    finally:
+        for n in range(120):
+            shutil.rmtree(f"{NAS}/X1 {n:03}", ignore_errors=True)
+    # more of them than that aren't cut off either
+    assert "d.folders.filter((f, n) => n < 40 || f.found < 50)" in _page("movein.ts")

@@ -151,13 +151,15 @@ def _scanned(conn, folders: list[str]) -> list[str]:
 
 
 def _folders(conn) -> list[dict[str, Any]]:
-    """Each top folder in the index: how many files, and how many of a sample are on this NAS."""
+    """Each top folder in the index: how many files, and how many of a sample are on this NAS. Those that aren't here
+    come first, also when they're small: the pages show the first of a long list, and only there can it be said
+    where they are now. The files of one that nobody sees are forgotten once scanning starts."""
     out = []
     for r in conn.execute("""SELECT CASE WHEN position('/' in path) > 0 THEN split_part(path, '/', 1) ELSE '' END AS folder, count(*) AS n
-                             FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 100""").fetchall():
+                             FROM items GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 200""").fetchall():
         got = _sample(conn, r["folder"])
         out.append({"folder": r["folder"], "files": r["n"], "found": round(100 * _here(got) / max(1, len(got)))})
-    return out
+    return sorted(out, key=lambda f: f["found"] >= 50)
 
 
 def _found(fs: list[dict[str, Any]], empty: int = 0) -> int:
