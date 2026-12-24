@@ -270,6 +270,16 @@ def security(request: Request):
                           "agent": r["agent"], "current": r["token_hash"] == me} for r in rows]}
 
 
+# Before the route for one session: the first route that fits a path takes it, and below that one
+# "others" was read as a session's id and refused as a bad one, so nobody was ever signed out.
+@router.post("/api/security/sessions/others/end")
+def end_others(request: Request):
+    with db.connect() as c:
+        n = c.execute("DELETE FROM sessions WHERE token_hash <> %s", (auth._digest(request.cookies.get(COOKIE, "")),)).rowcount
+        activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
+    return {"ended": n}
+
+
 @router.post("/api/security/sessions/{sid}/end")
 def end_one(sid: str, request: Request):
     if not sid.isalnum() or len(sid) != 16:
@@ -279,14 +289,6 @@ def end_one(sid: str, request: Request):
                       (sid, auth._digest(request.cookies.get(COOKIE, "")))).rowcount
         if n:
             activity.log("security", "Signed out another browser", request, conn=c)
-    return {"ended": n}
-
-
-@router.post("/api/security/sessions/others/end")
-def end_others(request: Request):
-    with db.connect() as c:
-        n = c.execute("DELETE FROM sessions WHERE token_hash <> %s", (auth._digest(request.cookies.get(COOKIE, "")),)).rowcount
-        activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
     return {"ended": n}
 
 
