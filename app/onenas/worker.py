@@ -43,7 +43,7 @@ def analytics_loop():
     """Measures the whole volume once a day (and when asked from the Analytics page), in its own
     thread so a long walk never holds up reading and filing new files."""
     time.sleep(90)
-    conn = db.connect()
+    conn = db.reconnect()
     last = 0.0
     while True:
         try:
@@ -57,11 +57,7 @@ def analytics_loop():
                 last = time.time()
         except Exception as e:
             log.exception("volume scan failed: %s", e)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
         time.sleep(30)
 
 
@@ -69,7 +65,7 @@ def connections_loop():
     """Notifications, transcripts and photo descriptions, in their own thread so a long
     transcript never holds up reading and filing new files."""
     time.sleep(60)
-    conn = db.connect()
+    conn = db.reconnect()
     next_notify = 0.0
     next_drives = 0.0
     quiet = 0
@@ -108,24 +104,20 @@ def connections_loop():
             worked += min(1, tasks.run_for("pictures", pictures.next_batch, conn))
             worked += min(1, tasks.run_for("small", photo_tags.next_batch, conn, seconds=5))
             worked += min(1, tasks.run_for("meaning", reading.embed_older, conn, seconds=5))
+            quiet = 0 if worked else quiet + 1
+            if not worked:
+                tasks.idle_wait(conn, 30, quiet)
         except Exception as e:
             log.exception("connections loop: %s", e)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
             time.sleep(60)
-        quiet = 0 if worked else quiet + 1
-        if not worked:
-            tasks.idle_wait(conn, 30, quiet)
 
 
 def long_loop():
     """Jobs where one item takes minutes or waits for another computer: a recording put into words, and
     the AI describing or checking a photo. In a thread of their own, so the quick jobs don't queue behind them."""
     time.sleep(90)
-    conn = db.connect()
+    conn = db.reconnect()
     quiet = 0
     while True:
         worked = 0
@@ -135,17 +127,13 @@ def long_loop():
             if db.get_state(conn, "ai_ok") != "0":
                 worked += tasks.run_rested("captions", media_text.captions_next, conn)
                 worked += tasks.run_rested("sensitive", sensitive.next_batch, conn)
+            quiet = 0 if worked else quiet + 1
+            if not worked:
+                tasks.idle_wait(conn, 30, quiet)
         except Exception as e:
             log.exception("long jobs loop: %s", e)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
             time.sleep(60)
-        quiet = 0 if worked else quiet + 1
-        if not worked:
-            tasks.idle_wait(conn, 30, quiet)
 
 
 _folders: list = []                      # where files can be filed, from the last scan (the AI's thread reads it)
@@ -158,7 +146,7 @@ def ai_loop():
     computer; while that was a step of the main loop, new files were only read from disk one batch per
     AI batch, about a minute apart."""
     _scanned.wait(1800)
-    conn = db.connect()
+    conn = db.reconnect()
     ai_retry_at = 0.0
     ai_ok = None                          # written down only when it changes: every write wakes the disk
     quiet = 0
@@ -198,23 +186,19 @@ def ai_loop():
                 if now_ok != ai_ok:
                     ai_ok = now_ok
                     db.set_state(conn, "ai_ok", ai_ok)
+            quiet = 0 if worked else quiet + 1
+            if not worked:
+                tasks.beat()
+                end = time.time() + (20 if quiet < 5 else 120)
+                was = db.get_state(conn, "wake") if quiet >= 5 else None
+                while time.time() < end and not _ai_more.wait(min(10.0, max(0.1, end - time.time()))):
+                    if (quiet >= 5 and db.get_state(conn, "wake") != was) or time.time() >= ai_retry_at > 0 and ai_ok == "0":
+                        break
+                _ai_more.clear()
         except Exception as e:
             log.exception("AI loop: %s", e)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
             time.sleep(30)
-        quiet = 0 if worked else quiet + 1
-        if not worked:
-            tasks.beat()
-            end = time.time() + (20 if quiet < 5 else 120)
-            was = db.get_state(conn, "wake") if quiet >= 5 else None
-            while time.time() < end and not _ai_more.wait(min(10.0, max(0.1, end - time.time()))):
-                if (quiet >= 5 and db.get_state(conn, "wake") != was) or time.time() >= ai_retry_at > 0 and ai_ok == "0":
-                    break
-            _ai_more.clear()
 
 
 def main():
@@ -226,7 +210,7 @@ def main():
         except Exception as e:
             log.info("waiting for database (%s)", e)
             time.sleep(2)
-    conn = db.connect()
+    conn = db.reconnect()
     try:
         scanner.forget_libraries(conn)
         scanner.reread_new_images(conn)
@@ -294,11 +278,7 @@ def main():
         except Exception as e:
             log.exception("worker loop error: %s", e)
             time.sleep(30)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
 
 
 if __name__ == "__main__":

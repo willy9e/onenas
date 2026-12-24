@@ -92,7 +92,7 @@ def run_batch(conn, budget_s=60.0) -> int:
 def loop():
     """The worker's thread for it."""
     time.sleep(120)
-    conn = db.connect()
+    conn = db.reconnect()
     while True:
         try:
             config.refresh(conn)
@@ -101,11 +101,7 @@ def loop():
         except Exception as e:
             log.exception("bit-rot check: %s", e)
             n = 0
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
         time.sleep(30 if n else 600)
 
 

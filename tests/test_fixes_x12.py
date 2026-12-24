@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from conftest import ROOT
+from conftest import ROOT, reset_db
 from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture, like the last three below)
 from test_fixes_s6b import _until
 from test_fixes_v3 import T7, _choose, _indexed, _mounted, drive, nas, updater  # noqa: F401
@@ -233,3 +233,85 @@ def test_while_onenas_is_updated_no_app_is_restarted(apps_dir, monkeypatch):
     assert not (tmp / "apps-request.json").exists() and c.get("/api/apps").json()["online"] is True
     (tmp / "system-refresh.json").write_text(json.dumps({"state": "done", "message": "x"}))
     assert ask("restart").status_code == 200
+
+
+# ---------------------------------------------------------------- loops whose database is away for a moment
+class _Enough(BaseException):
+    """Ends a loop that goes on for ever, as it should."""
+
+
+@pytest.fixture()
+def restarting(monkeypatch):
+    """The database is started again (a restart, or a backup that's put in its place): called with nothing, it cuts off
+    whoever is asking it something, and can't be reached the next three times. Nothing here waits for real."""
+    from types import SimpleNamespace
+    import psycopg
+    from onenas import db, integrity, intake, tasks, worker
+    reset_db()
+    db.init()
+    away = [0]
+
+    def connect():
+        if away[0]:
+            away[0] -= 1
+            raise psycopg.OperationalError("connection failed: FATAL: the database system is starting up")
+        return db._open()                                               # the worker and the inbox have no pool, as the pages do
+
+    def cut_off(*a, **k):
+        away[0] = 3
+        raise psycopg.OperationalError("terminating connection due to administrator command")
+    monkeypatch.setattr(db, "connect", connect)
+    for mod in (db, integrity, intake, tasks, worker):
+        monkeypatch.setattr(mod, "time", SimpleNamespace(**{**vars(time), "sleep": lambda s: None}))
+    monkeypatch.setattr(worker, "_scanned", SimpleNamespace(wait=lambda s=0: True, is_set=lambda: False))
+    monkeypatch.setattr(worker, "_ai_more", SimpleNamespace(wait=lambda s=0: True, clear=lambda: None))
+    return cut_off
+
+
+LOOPS = ("worker.analytics_loop", "worker.connections_loop", "worker.long_loop", "worker.ai_loop", "worker.main", "integrity.loop", "intake.cloud_loop", "intake.main")
+
+
+@pytest.mark.parametrize("loop", LOOPS)
+def test_a_database_thats_away_for_a_moment_ends_no_loop(restarting, monkeypatch, loop):
+    """These run in threads of OneNAS's worker and inbox, and nothing starts one again that has ended: no notifications, no
+    transcripts, no copies of the cloud drives until OneNAS itself was restarted."""
+    import importlib
+    from onenas import background, config, tasks
+    mod, name = loop.split(".")
+    began = []
+
+    def next_round(conn, *a, **k):                                      # what each of them begins a round with
+        began.append(conn)
+        if len(began) == 1:
+            restarting()
+        assert conn.execute("SELECT 1 AS n").fetchone()["n"] == 1       # with a connection that works
+        raise _Enough
+    monkeypatch.setattr(*((background, "wait_while_busy") if name == "long_loop" else (config, "refresh")), next_round)
+    for started in ("threading.Thread.start", "onenas.tasks.start", "onenas.keeplog.start", "onenas.background.lower_priority"):
+        monkeypatch.setattr(started, lambda *a: None)                   # (the two mains start the others)
+    with pytest.raises(_Enough):
+        getattr(importlib.import_module(f"onenas.{mod}"), name)()
+    assert len(began) == 2 and began[0].closed
+
+
+@pytest.mark.parametrize("name", ["connections_loop", "long_loop", "ai_loop"])
+def test_nor_one_that_has_nothing_to_do(restarting, monkeypatch, name):
+    """As they are most of the day: then they ask the database every ten seconds whether there's something new."""
+    from onenas import addons, background, db, health, notify, reading, tasks, worker
+    for mod, what in ((addons, "load_installed"), (background, "wait_while_busy"), (health, "record"), (notify, "run"), (notify, "weekly"), (reading, "ai")):
+        monkeypatch.setattr(mod, what, lambda *a: None)
+    for run in ("run", "run_for", "run_rested"):
+        monkeypatch.setattr(tasks, run, lambda *a, **k: 0)
+    asked, real = [], db.get_state
+
+    def get_state(conn, key, default=None):
+        if key == "wake":
+            asked.append(conn)
+            if len(asked) == 1:
+                restarting()
+            raise _Enough
+        return real(conn, key, default)
+    monkeypatch.setattr(db, "get_state", get_state)
+    with pytest.raises(_Enough):
+        getattr(worker, name)()
+    assert len(asked) == 2 and asked[0].closed and not asked[1].closed

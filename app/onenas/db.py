@@ -153,6 +153,26 @@ def connect() -> Any:          # a psycopg connection (dict rows), or one borrow
     return _open()
 
 
+def reconnect(conn=None) -> Any:
+    """For the loops in the background: a connection in place of the one that failed (or a first one), as soon as there's a
+    database to connect to. It's away for a moment when it's started again, or when a backup is put in its place. A loop
+    that ended over that left its work undone until OneNAS was restarted: nothing else starts its thread again."""
+    try:
+        if conn is not None:
+            conn.close()
+    except Exception:
+        pass
+    said = False
+    while True:
+        try:
+            return connect()
+        except Exception as e:
+            if not said:
+                log.warning("the database can't be reached (%s); trying until it can", e)
+                said = True
+            time.sleep(5)
+
+
 def get_state(conn, key, default=None):
     row = conn.execute("SELECT value FROM state WHERE key = %s", (key,)).fetchone()
     return row["value"] if row else default

@@ -296,7 +296,7 @@ def process_queue(conn, limit=2):
 # ---------------------------------------------------------------- loop
 def cloud_loop():
     """Copies connected cloud drives onto the NAS every few hours (and when asked)."""
-    conn = db.connect()
+    conn = db.reconnect()
     db.set_state(conn, "cloud_running", "0")      # one that was under way when OneNAS was restarted isn't any more
     time.sleep(45)
     while True:
@@ -309,11 +309,7 @@ def cloud_loop():
                 tasks.done("cloud", 1)
         except Exception as e:
             log.exception("cloud copy failed: %s", e)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
         time.sleep(60)
 
 
@@ -325,7 +321,7 @@ def main():
         except Exception as e:
             log.info("waiting for database (%s)", e)
             time.sleep(2)
-    conn = db.connect()
+    conn = db.reconnect()
     tasks.start("intake")
     keeplog.start("intake")
     threading.Thread(target=cloud_loop, name="cloud", daemon=True).start()
@@ -350,11 +346,7 @@ def main():
         except Exception as e:
             log.exception("intake loop error: %s", e)
             time.sleep(30)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = db.connect()
+            conn = db.reconnect(conn)
 
 
 if __name__ == "__main__":
