@@ -1,5 +1,5 @@
 {
-  "version": "0.23.11",
+  "version": "0.23.12",
   "addons": [
     {
       "id": "ai",
@@ -7,7 +7,7 @@
       "icon": "ask",
       "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",
       "description": "OneNAS already sorts files by rules, finds faces and searches photos and files by meaning without this. The AI reads better: it writes a summary of each file, copes with odd layouts and messy scans, picks a folder and a name, describes Immich photos, checks photos for nudity if you want them blurred, and answers questions in Ask with links to the files. Two ways to run it: on this NAS, with one click (a small model; about 8 GB to download and 13 GB on disk, for a NAS with 8 GB of memory or more; it reads a file in roughly 15 to 30 seconds, in the background), or with Ollama on another computer on your network, like a Mac or a PC with a graphics card, which is faster and can use a bigger model.",
-      "sha256": "5382c8b6e90282c7c891d080f0ba7222f528fa47e776424aa817eb32f735d91d"
+      "sha256": "91595e24d81e2b9933298f5513bccc942a7101ddf26f37d5fa8167d014018c8b"
     },
     {
       "id": "binder",
@@ -15,7 +15,7 @@
       "icon": "shield",
       "summary": "What someone would need if something happened to you: who to call, where things are, and the key documents.",
       "description": "Write down who to call, where things are kept, which accounts exist and where their sign-ins are kept (never the passwords themselves), insurance and wishes, and link the key documents: the will, policies, deeds, titles. It pulls in your family's records from Family & pets and what you own from Household, if you have them. Print it, or save it into an \u201cEmergency binder\u201d folder with copies of the documents, ready to share with someone you trust through a share link.",
-      "sha256": "3e870cb97a076c327782c7b8d735d36aa956b8428ff7ee5ed57f5a1717c036ca"
+      "sha256": "e99286d5f63524d3459a0e8e1ebc4057f52c456496f42e71918dec0300d39be5"
     },
     {
       "id": "business",
@@ -23,7 +23,7 @@
       "icon": "briefcase",
       "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",
       "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
-      "sha256": "ff9ed25cb2f02db7f97e51026539dad6a9e4a425452d78cb64f133bd92be4af2"
+      "sha256": "7b2ac005c3c5a26db6154c730115e70943fc65aa06d00674e1d1934c7e734266"
     },
     {
       "id": "docedit",
@@ -31,7 +31,7 @@
       "icon": "pen",
       "summary": "Edit Word, Excel, PowerPoint and PDF files right in OneNAS, on the computer or the phone.",
       "description": "Adds an Edit button to documents, spreadsheets, presentations and PDFs. They open in ONLYOFFICE, a full office suite that runs on the NAS in a container of its own (OneNAS downloads and starts it when you add this; about 1.5 GB to download, and it uses about 1.5 GB of memory while it runs). Changes save back to the file on the NAS, and the file as it was is kept among its earlier versions, so an edit can be undone. Older formats (.doc, .xls, .ppt) open to read, with a button to save a copy as .docx, .xlsx or .pptx to edit.",
-      "sha256": "6a76f169fb28a714aa1656191a4028e0f79c3d41982311a8dc31a9cae2f76132"
+      "sha256": "e8f324e32592f56dc614f1909e060ac34ded015fab75faedb3dcd3cf38df2438"
     },
     {
       "id": "family",
@@ -39,7 +39,7 @@
       "icon": "people",
       "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
       "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
-      "sha256": "351e2cb0ce8e9ea934a85d86b9850be5a7c4db8314a719d776cbd7936ec5e24a"
+      "sha256": "969fcc2c7bd415e60806f21c7057c008dd8b0a08fdf7bf4b096c334b8ccc6a19"
     },
     {
       "id": "household",
@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "df7a66ab4a44f3bfdd6483cb6fb0a1678f71be53d03ba1d3e07568ff94cf7348"
+      "sha256": "1db1353ea47c7e884d6f97db79282ee7854aa287466a424e7b861c10306d3ce1"
     },
     {
       "id": "recipes",
@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "fce9368f9018090874852e16828745b2b76a079dd75b84377dca7acdceb780f2"
+      "sha256": "3aefcbf28791b7b02b4c800de549379ca53baedfb08615c5fd0ca6cadcaf72c5"
     },
     {
       "id": "remote",
@@ -63,7 +63,7 @@
       "icon": "link",
       "summary": "Open OneNAS away from home without opening ports on your router: Tailscale, Cloudflare Tunnel or Pangolin.",
       "description": "Pick how to reach OneNAS from outside, and it sets that up in a small container of its own. Tailscale is private: OneNAS gets an https address that only your own devices can open, so you can also sign in with Face ID or Windows Hello, keep files offline and add it to your phone's home screen. Cloudflare Tunnel and Pangolin are public: an address on a domain of your own that anyone can open, so share links work for everyone; those need two-step sign-in on. You can use more than one at a time. Each needs an account with that service, and nothing is opened on your router.",
-      "sha256": "89c4d42234bec7175a0a713204d7dbdd0f8b1ff086797888c8a583214a3c78b2"
+      "sha256": "10b3811631cbc8149b8c04674c64ec805cd695707f71a3186986bb3589f608cd"
     },
     {
       "id": "rentals",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "101419b7c78555d3de2a0b975e840dbc8c03ca66c988d4b4241cc851fc51dd8c"
+      "sha256": "f34a3415a11cdf66a4fc4ecf0d849271e0b99c1b928d64a0580122279cc3f95b"
     },
     {
       "id": "resumes",
@@ -79,7 +79,7 @@
       "icon": "briefcase",
       "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
       "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
-      "sha256": "839b9cbfdd111ec64a91337380d49ba7adc621d10ee15eae1e762c762946168a"
+      "sha256": "57576814ce571185276ab32c88e9fff2c9c1ee7e2f271f190a69d83cabc3bae6"
     },
     {
       "id": "subscriptions",
@@ -87,7 +87,7 @@
       "icon": "repeat",
       "summary": "Recurring charges found in your bills and bank exports, with what they cost a year.",
       "description": "Finds what charges you again and again (streaming, software, memberships, insurance) from receipts and bills OneNAS has read, and from bank exports if you have the Rentals add-on. Shows each one's cost per month and per year, when the next charge is due, and when a price went up. Free trials that end soon and yearly renewals show in Coming up.",
-      "sha256": "2e3e9b9d1ecd39560d7e91f043b5a465613498498f9ea8997d22f7b8587c3ff5"
+      "sha256": "194c944e29f027b119b42b06875d98928f84068ced6979da39c5f048879f0bfa"
     },
     {
       "id": "taxes",
@@ -95,7 +95,7 @@
       "icon": "taxes",
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
-      "sha256": "2dd3fc8155c1ea3e30fbaec94ed68dd16f886a8ea6a4a9c6e742c742512b083b"
+      "sha256": "8c3e3f59dd1b6cee982fccb8d355981eb13a16d34d663dcad7687212e0b26d58"
     },
     {
       "id": "travel",
@@ -103,7 +103,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "8c863699e2e2dfad95e5bfe0fce888a809d98cca0c4b8bd973288b3e251e8911"
+      "sha256": "c0d410b67e4b9012b302a17f94a19068ccacb7fad663151b9045b2006e432314"
     },
     {
       "id": "vehicles",
@@ -111,7 +111,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "9ddb5cabe7c6f48fe779f36630da277bc5105df830eedc1c84454cf7ea3c6d15"
+      "sha256": "cc5a523f028678f755c21b97400ee5ff3b9bbbaf361c08644ed9c56f239c4cb1"
     }
   ]
 }
