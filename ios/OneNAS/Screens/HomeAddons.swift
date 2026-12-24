@@ -130,7 +130,7 @@ struct HoldNotice: View {
     var body: some View {
         Upkeep.Notice(icon: "exclamationmark.shield", title: "Off-site copies and clean-ups are on hold.", text: Self.words(hold), warn: true) {
             if Self.isMove(hold) {
-                TextLink("Finish the move", to: .web(route: "settings/move", title: "Move to a new NAS"))
+                TextLink("Finish the move", to: .web(route: "settings/move", title: "Move to a new NAS"), small: true)
                     .accessibilityIdentifier("homeFinishMove")
             } else {
                 Flow(spacing: 16) {
@@ -138,9 +138,10 @@ struct HoldNotice: View {
                                  question: "Let the off-site copy and clean-ups carry on? Files changed or deleted here will change there too.",
                                  yes: "Carry on", action: carryOn)
                         .buttonStyle(.primary)
+                        .controlSize(.small)
                         .disabled(busy)
                         .accessibilityIdentifier("homeCarryOn")
-                    TextLink("See what changed", to: Page.activity.route)
+                    TextLink("See what changed", to: Page.activity.route, small: true)
                 }
             }
         }

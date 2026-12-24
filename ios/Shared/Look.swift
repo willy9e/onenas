@@ -215,18 +215,22 @@ extension View {
 /// The filled button: the accent, with what reads on it (white in light, near-black in dark, as on the web).
 struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.controlSize) private var controlSize
     /// The plain button's too: they often stand side by side.
     @ScaledMetric(relativeTo: .body) private var height = 40.0
+    @ScaledMetric(relativeTo: .footnote) private var smallHeight = 30.0
 
     func makeBody(configuration: Configuration) -> some View {
+        let small = controlSize == .small || controlSize == .mini
         configuration.label
-            .font(.body.weight(.semibold))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .frame(minHeight: height)
+            .font((small ? Font.footnote : .body).weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, small ? 12 : 16)
+            .padding(.vertical, small ? 5 : 8)
+            .frame(minHeight: small ? smallHeight : height)
             .foregroundStyle(Theme.shared.accentInk)
             .background(Theme.shared.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .contentShape(Rectangle().inset(by: -2))
+            .contentShape(Rectangle().inset(by: small ? -7 : -2))
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
     }
 }
@@ -247,6 +251,7 @@ struct QuietButton: ButtonStyle {
         let small = controlSize == .small || controlSize == .mini
         configuration.label
             .font((small ? Font.footnote : .subheadline).weight(.medium))
+            .multilineTextAlignment(.center)
             .padding(.horizontal, small ? 10 : 14)
             .padding(.vertical, small ? 5 : 8)
             .frame(minHeight: small ? smallHeight : height)
