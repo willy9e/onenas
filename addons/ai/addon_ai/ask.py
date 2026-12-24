@@ -225,6 +225,12 @@ def ask(body: dict = Body(...)):
                     if not line:
                         continue
                     d = json.loads(line)
+                    if not isinstance(d, dict):
+                        raise ValueError("not a line of the AI's")
+                    if d.get("error"):                  # how Ollama says it broke down once the reply has begun: out of memory, say
+                        yield json.dumps({"error": ("The AI stopped in the middle of the answer: " if begun else "The AI couldn't answer: ")
+                                          + str(d["error"]).strip()[:200]}) + "\n"
+                        break
                     t = (d.get("message") or {}).get("content")
                     if t:
                         begun = True
@@ -234,7 +240,7 @@ def ask(body: dict = Body(...)):
         except (requests.exceptions.MissingSchema, requests.exceptions.InvalidSchema, requests.exceptions.InvalidURL):
             yield json.dumps({"error": "The AI's address isn't one OneNAS can use: it should look like http://192.168.1.20:11434. "
                               + ("Change it on the AI page." if owner else "The owner of this NAS can change it.")}) + "\n"
-        except requests.RequestException:               # in words, not by the name its program has for what went wrong
+        except (requests.RequestException, ValueError):  # ValueError: a line that isn't the AI's. In words, not by the name its program has for what went wrong
             yield json.dumps({"error": "The AI stopped answering." if begun else "The AI isn't answering right now."}) + "\n"
         yield json.dumps({"done": True}) + "\n"
 

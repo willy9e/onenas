@@ -332,3 +332,33 @@ def test_ask_gives_the_ai_ten_seconds_to_be_there_and_passes_on_why_it_refused(c
         _ai_says(monkeypatch, _Reply(status=502, said=said))
         lines, errors, text = _ask(cl)
         assert errors == ["The AI couldn't answer."] and lines[-1] == {"done": True}, said
+
+
+def test_ask_says_so_when_the_ai_breaks_down_in_the_middle_of_an_answer(cl, monkeypatch):
+    """The answer ended empty or half, without a word about why."""
+    _file("W1/In/duke.pdf", title="Duke Energy bill", text_content="Duke Energy bill, due March 3")
+    why = "model requires more system memory (5.6 GiB) than is available (3.2 GiB)"
+    part = {"message": {"content": "Your bill "}, "done": False}
+    # after part of the answer: the part stays, and the reason comes under it
+    _ai_says(monkeypatch, _Reply([part, {"error": why}, {"message": {"content": "never said"}, "done": False}]))
+    lines, errors, text = _ask(cl)
+    assert text == "Your bill " and errors == ["The AI stopped in the middle of the answer: " + why] and lines[-1] == {"done": True}
+    assert [k for x in lines for k in x] == ["sources", "t", "error", "done"]
+    # before any of it
+    _ai_says(monkeypatch, _Reply([{"error": why}]))
+    lines, errors, text = _ask(cl)
+    assert text == "" and errors == ["The AI couldn't answer: " + why] and lines[-1] == {"done": True}
+    _ai_says(monkeypatch, _Reply([{"error": "y" * 500}]))
+    assert _ask(cl)[1] == ["The AI couldn't answer: " + "y" * 200]
+    # something that isn't the AI's kind of line: the reply ends properly, with a word about it
+    for odd in (b"<html>", b"[1]"):
+        _ai_says(monkeypatch, _Reply([odd]))
+        lines, errors, text = _ask(cl)
+        assert errors == ["The AI isn't answering right now."] and lines[-1] == {"done": True}, odd
+        _ai_says(monkeypatch, _Reply([part, odd]))
+        lines, errors, text = _ask(cl)
+        assert text == "Your bill " and errors == ["The AI stopped answering."] and lines[-1] == {"done": True}, odd
+    # an answer that comes whole is as it was
+    _ai_says(monkeypatch, _Reply([part, {"message": {"content": "is due March 3 [1]."}, "done": False}, {"done": True}, {"error": "after the end"}]))
+    lines, errors, text = _ask(cl)
+    assert text == "Your bill is due March 3 [1]." and errors == [] and lines[-1] == {"done": True}
