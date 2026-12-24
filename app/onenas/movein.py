@@ -18,6 +18,7 @@ import logging
 import os
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 from typing import Any
@@ -147,31 +148,53 @@ def info():
             "uploaded": os.path.isfile(_p("restore/upload.dump")), "data_root": config.DATA_ROOT}
 
 
+# One backup file arrives at a time: the page says "Received" for the one that is then restored, so a
+# second one mustn't take its place meanwhile. _arriving is the one on its way, with when it last got a
+# piece. A sender that left without closing its connection (a phone out of range) would hold the place
+# for ever, so one that has been quiet for QUIET seconds makes way for the next.
+QUIET = 30
+_arriving: dict[str, float] | None = None
+
+
 @router.put("/api/move/upload")
 async def upload(request: Request):
     """The backup file from the old NAS, as the request's body."""
+    global _arriving
     from starlette.concurrency import run_in_threadpool as pool
     _owner()
-    d = _p("restore")
-    os.makedirs(d, exist_ok=True)
-    room = shutil.disk_usage(d).free - (1 << 30)
-    tmp, size = os.path.join(d, ".upload.part"), 0
+    if _arriving and time.monotonic() - _arriving["at"] < QUIET:
+        raise HTTPException(409, "A backup file is already being sent to this NAS. Wait for it to finish.")
+    mine = _arriving = {"at": time.monotonic()}      # nothing waits between the look and this, so two can't both get in
+    tmp, size = "", 0
     try:
-        with open(tmp, "wb") as f:
-            os.chmod(tmp, 0o600)
+        d = _p("restore")
+        os.makedirs(d, exist_ok=True)
+        for old in os.listdir(d):                    # the half-sent files of sends that never ended: they'd take up the room
+            if old.startswith(".upload") and old.endswith(".part"):
+                os.unlink(os.path.join(d, old))
+        room = shutil.disk_usage(d).free - (1 << 30)
+        # a file of its own (made so that only OneNAS can read it): two sends never write into the same one
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".upload-", suffix=".part")
+        with os.fdopen(fd, "wb") as f:
             async for chunk in request.stream():
+                mine["at"] = time.monotonic()
                 if not size and not chunk.startswith(b"PGDMP"):
                     raise HTTPException(400, "That isn't a OneNAS backup. Pick the file named onenas-….dump")
                 size += len(chunk)
                 if size > room:
                     raise HTTPException(413, "There isn't enough free space on this NAS for that file")
                 await pool(f.write, chunk)
+                mine["at"] = time.monotonic()
         if not size:
             raise HTTPException(400, "Nothing was sent")
+        if _arriving is not mine:
+            raise HTTPException(409, "This file stopped arriving for a while, and another backup file was sent to this NAS meanwhile. If this is the one you want, send it again.")
         os.replace(tmp, os.path.join(d, "upload.dump"))
     finally:
-        if os.path.exists(tmp):
+        if tmp and os.path.exists(tmp):
             os.unlink(tmp)
+        if _arriving is mine:
+            _arriving = None
     return {"ok": True, "bytes": size}
 
 

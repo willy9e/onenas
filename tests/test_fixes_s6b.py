@@ -1,4 +1,6 @@
-"""Fixes to moving to a new NAS, accounts and the backup script: two accounts never get one private folder."""
+"""Fixes to moving to a new NAS, accounts and the backup script: two accounts never get one private folder,
+and two backup files sent at once don't mix."""
+import asyncio
 import os
 import shutil
 
@@ -69,3 +71,74 @@ def test_two_accounts_never_get_one_private_folder(cl):
     assert open(f"{NAS}/Users/Bo/diary.txt", "rb").read() == b"bo's diary" and os.listdir(f"{NAS}/Users/Zed") == []
     with db.connect() as c:
         assert c.execute("SELECT path FROM items WHERE id = %s", (kept,)).fetchone()["path"] == "Users/Bo/diary.txt"
+
+
+# ---------------------------------------------------------------- moving to a new NAS
+class _Sent:
+    """Stands in for the request of PUT /api/move/upload: the file comes in pieces, and after the first
+    one the sender can be kept waiting (the test client hands a whole body over at once)."""
+
+    def __init__(self, *pieces, wait=None):
+        self.pieces, self.wait = pieces, wait
+
+    async def stream(self):
+        for i, piece in enumerate(self.pieces):
+            if i and self.wait:
+                await self.wait.wait()
+            yield piece
+
+
+def _refused(e):
+    return e.value.status_code, e.value.detail
+
+
+def test_two_backup_files_at_once_dont_mix(cl, monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from onenas import backups, movein
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path))
+    kept = tmp_path / "restore" / "upload.dump"
+    parts = lambda: [p.name for p in (tmp_path / "restore").iterdir() if p.name != "upload.dump"]
+
+    async def side_by_side():
+        go = asyncio.Event()
+        first = asyncio.create_task(movein.upload(_Sent(b"PGDMP aaaa", b"-tail", wait=go)))
+        await asyncio.sleep(0.1)                       # its first piece is written, and it waits for the rest
+        for body in (b"PGDMP bbbb", b"hello"):         # the same file picked again, or another device; and one that would be refused anyway
+            with pytest.raises(HTTPException) as e:
+                await movein.upload(_Sent(body))
+            assert _refused(e) == (409, "A backup file is already being sent to this NAS. Wait for it to finish."), body
+        assert not kept.exists() and len(parts()) == 1
+        go.set()
+        return await first
+    assert asyncio.run(side_by_side()) == {"ok": True, "bytes": 15}
+    assert kept.read_bytes() == b"PGDMP aaaa-tail" and parts() == []
+    # one after the other goes as before, whether the one before it was taken or not
+    assert cl.put("/api/move/upload", content=b"hello").status_code == 400
+    assert cl.put("/api/move/upload", content=b"PGDMP cccc").json() == {"ok": True, "bytes": 10}
+    assert kept.read_bytes() == b"PGDMP cccc" and parts() == []
+
+
+def test_a_sender_that_went_away_doesnt_hold_the_place(cl, monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from onenas import backups, movein
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path))
+    os.makedirs(tmp_path / "restore")
+    for left in (".upload.part", ".upload-dead1.part"):       # from a send that never ended, before a restart
+        (tmp_path / "restore" / left).write_bytes(b"PGDMP half of")
+    kept = tmp_path / "restore" / "upload.dump"
+    parts = lambda: [p.name for p in (tmp_path / "restore").iterdir() if p.name != "upload.dump"]
+
+    async def one_goes_quiet():
+        go = asyncio.Event()
+        first = asyncio.create_task(movein.upload(_Sent(b"PGDMP aaaa", b"-tail", wait=go)))
+        await asyncio.sleep(0.1)
+        assert len(parts()) == 1                       # what the dead ones left is cleared away
+        movein._arriving["at"] -= movein.QUIET + 1     # a phone that left the network: nothing for half a minute
+        assert await movein.upload(_Sent(b"PGDMP bbbb")) == {"ok": True, "bytes": 10}
+        go.set()                                       # and then it comes back with the rest
+        with pytest.raises(HTTPException) as e:
+            await first
+        assert e.value.status_code == 409 and "send it again" in e.value.detail
+    asyncio.run(one_goes_quiet())
+    assert kept.read_bytes() == b"PGDMP bbbb" and parts() == []
+    assert cl.put("/api/move/upload", content=b"PGDMP cccc").json() == {"ok": True, "bytes": 10}
