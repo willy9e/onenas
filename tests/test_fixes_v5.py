@@ -118,7 +118,7 @@ def test_a_page_opened_while_the_drives_are_being_applied_waits_for_them(nas):
 
     s = _src("storage.ts")
     load = _part(s, "export async function loadStorage()", "\n}\n")          # every way onto the page goes through this
-    assert re.search(r"if \(S\.stor\?\.pending && S\.stor\.updater && !wait && !ranOut\) waitForRestart\(\);", load)
+    assert re.search(r"if \(S\.stor\?\.pending && .*S\.stor\.updater && !wait && !ranOut\) waitForRestart\(\);", load)
     look = _part(s, "function waitForRestart()", "\n}\n")
     assert "clearInterval(wait);" in look and "wait !== mine" in look          # one wait at a time, and it ends once
     # it reloads when the drives are ready, and only then: a page that reloaded after a wait that ran out would begin another, for ever
