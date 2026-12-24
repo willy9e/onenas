@@ -1387,7 +1387,7 @@ struct SettingsForm: View {
         case .alertTest:
             sender("Send a test", working: testing) { test() }
             if let tested {
-                outcome(tested.message ?? (tested.ok ? "Sent. Check your phone." : "It couldn't be sent."), ok: tested.ok)
+                outcome(Self.words(sent: tested), ok: tested.ok)
             } else if let error = around?.notifyError, !error.isEmpty {
                 SettingsWarning(text: "Last error: \(error)")
             }
@@ -1465,11 +1465,10 @@ struct SettingsForm: View {
             .opacity(stops == nil ? 1 : 0.55)
             .accessibilityIdentifier("test|\(what)")
             // Only while the fields still hold what was tried: how another address did says nothing of this one,
-            // and an answer that comes after a field was changed is about what stood there before
-            if let tried = tries[what], tried.test == test {
-                let words = ConnectionTest.words(tried.tested)
-                // It can come minutes after the tap, and under the row VoiceOver is on
-                outcome(words, ok: tried.tested.ok).aloud(words)
+            // and an answer that comes after a field was changed is about what stood there before. Not under a
+            // port that's no port either: what was tried then was the saved one
+            if stops == nil, let tried = tries[what], tried.test == test {
+                outcome(ConnectionTest.words(tried.tested), ok: tried.tested.ok)
             }
         }
     }
@@ -1508,11 +1507,17 @@ struct SettingsForm: View {
         trying = what
         tries[what] = nil
         Task {
-            defer { trying = nil }
             var reply: Tested?
             // What the NAS refuses outright ("Enter the server's address first") is said in the same place
             let refused = await session.attempt { reply = try await $0.test(test) }
-            tries[what] = (reply ?? refused.map { Tested(ok: false, message: $0) }).map { Tried(test: test, tested: $0) }
+            trying = nil
+            guard let tested = reply ?? refused.map({ Tested(ok: false, message: $0) }) else { return }
+            tries[what] = Tried(test: test, tested: tested)
+            // It can come minutes after the tap, under the row VoiceOver is on: said once, when it comes, and
+            // only if it's on the page (the fields may hold something else by now). Not at once, or VoiceOver
+            // drops it for the row's own change
+            guard connection(what) == test, cantTry(what) == nil, (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
+            AccessibilityNotification.Announcement(ConnectionTest.words(tested)).post()
         }
     }
 
@@ -1622,6 +1627,9 @@ struct SettingsForm: View {
                 _ = round.ask()         // what the page asked before this isn't to be shown over it
                 loaded = .here(now)
                 isIn = unsaved.settle(with: now.values, saved: took)
+                // What the NAS has saved is part of what's tried: a key it has goes only to the address it was
+                // saved with. "Enter the API key to test this address" isn't true of that address once it's saved
+                tries = [:]
                 // The menu, the tabs, Photos and where uploads go follow what the settings say
                 Task { await session.refreshConfig() }
             } else {
@@ -1677,12 +1685,21 @@ struct SettingsForm: View {
         testing = true
         tested = nil
         Task {
-            defer { testing = false }
             var reply: Tested?
             problem = await session.attempt { reply = try await $0.testAlerts() }
             tested = reply
             await lookAround()
+            testing = false
+            // Said once, when it comes: the row VoiceOver is on only gets a line under it
+            guard let reply, (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
+            AccessibilityNotification.Announcement(Self.words(sent: reply)).post()
         }
+    }
+
+    /// How sending a test alert went, in the NAS's words where it gave any.
+    nonisolated static func words(sent tested: Tested) -> String {
+        if let said = tested.message, !said.isEmpty { return said }
+        return tested.ok ? "Sent. Check your phone." : "It couldn't be sent."
     }
 
     private func preview() {
