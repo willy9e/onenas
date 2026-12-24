@@ -225,6 +225,11 @@ NO_WAKE = ("/api/login", "/api/logout", "/api/play/", "/api/library/progress", "
 # photo search has got (the last three) would hold off the very work it's watching.
 QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status",
          "/api/meaning", "/api/pictures", "/api/pictures/chip")
+# The same for the pages that ask again by themselves for as long as they're open: Status as often as you've set it,
+# Import, Move in, Analytics, off-site copies and Apps while something is under way. Only the asking (GET): pressing a
+# button on one of them is using OneNAS.
+WATCHED = ("/api/analytics", "/api/apps", "/api/backups", "/api/drives", "/api/import", "/api/intake", "/api/integrity",
+           "/api/move", "/api/offsite", "/api/offsite/files", "/api/storage")
 # Of what a page sends by itself, what moves, removes or marks no file: the Map's kept list stays good
 # through these (memo.touched). Ask isn't among them: what it's asked to do can move files.
 NO_TOUCH = ("/api/play/", "/api/library/progress", "/api/library/seen", "/api/music/position", "/api/prefs")
@@ -232,7 +237,7 @@ NO_TOUCH = ("/api/play/", "/api/library/progress", "/api/library/seen", "/api/mu
 
 def _to_record(request, path):
     """The line in the activity log a request is worth, as a function to run, or None (most requests)."""
-    if path.startswith("/api/") and path not in QUIET:
+    if path.startswith("/api/") and path not in QUIET and not (request.method == "GET" and path in WATCHED):
         background.seen()                    # someone is using the page: background work holds off
     if request.method == "GET":
         m = FILE_PATH.match(path)

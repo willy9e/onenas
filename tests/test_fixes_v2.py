@@ -55,6 +55,26 @@ def test_watching_how_far_it_got_isnt_using_onenas(cl, monkeypatch):
     assert held_off_by("/api/pictures/search?q=dog") and held_off_by("/api/browse")        # somebody searching or looking around is using it
 
 
+def test_a_page_that_asks_again_by_itself_isnt_somebody_using_onenas(cl, monkeypatch):
+    """Status left open on a wall (it can refresh every 15 seconds), or Import watched for an evening, counted as
+    somebody using OneNAS each time: thumbnails, faces and search by meaning did one batch a minute meanwhile."""
+    from types import SimpleNamespace
+
+    from onenas import api, background, db
+
+    def held_off_by(use):
+        monkeypatch.setattr(background, "_last_seen", 0.0)
+        with db.connect() as c:
+            db.set_state(c, "ui_seen", "0")
+        said = use()
+        with db.connect() as c:
+            return background.busy(c), getattr(said, "status_code", 200)
+    asked = {p: held_off_by(lambda p=p: cl.get(p)) for p in api.WATCHED}
+    assert {p: got for p, got in asked.items() if got != (False, 200)} == {}      # each of them is a page's own question
+    assert held_off_by(lambda: cl.get("/api/moves"))[0]                            # opening History isn't
+    assert held_off_by(lambda: api._to_record(SimpleNamespace(method="POST", headers={}), "/api/import"))[0]       # and neither is a button on such a page
+
+
 BILL = "Statement for March 2026. Total amount due $131.60."
 
 
