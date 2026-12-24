@@ -27,11 +27,14 @@ NAS = f"{WORK}/nas"
 PASSWORD = "Correct-Horse-42-Battery"
 PORT = int(os.environ.get("PORT", "8484"))
 IMMICH = os.environ.get("NO_IMMICH") != "1"
+# Where the stand-ins for Tika and Immich listen. Not their usual 9998 and 2283: the server's own tests
+# (tests/conftest.py) put theirs there, and the two can then run side by side.
+TIKA_PORT, IMMICH_PORT = 19998, 12283
 
 os.environ.setdefault("DATABASE_URL", "postgresql://onenas:onenas@localhost:5432/onenas_test")
 os.environ.update(DATA_ROOT=NAS, CACHE_DIR=f"{WORK}/cache", STATE_DIR=f"{WORK}/state", ADDONS_DIR=f"{WORK}/addons",
-                  TIKA_URL="http://127.0.0.1:9998", UPDATE_CHECK="off", OLLAMA_URL="",
-                  IMMICH_URL="http://127.0.0.1:2283" if IMMICH else "", IMMICH_API_KEY="k" if IMMICH else "",
+                  TIKA_URL=f"http://127.0.0.1:{TIKA_PORT}", UPDATE_CHECK="off", OLLAMA_URL="",
+                  IMMICH_URL=f"http://127.0.0.1:{IMMICH_PORT}" if IMMICH else "", IMMICH_API_KEY="k" if IMMICH else "",
                   NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
 sys.path.insert(0, os.path.join(ROOT, "app"))
 
@@ -219,7 +222,7 @@ def make_library():
 
 
 class Fake(BaseHTTPRequestHandler):
-    """Tika (port 9998) and Immich (port 2283), just enough of each."""
+    """Tika (TIKA_PORT) and Immich (IMMICH_PORT), just enough of each."""
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a): pass
@@ -350,7 +353,7 @@ def index():
 if __name__ == "__main__":
     make_files()
     make_immich()
-    for port in (9998, 2283):
+    for port in (TIKA_PORT, IMMICH_PORT):
         threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Fake).serve_forever, daemon=True).start()
     index()
     import uvicorn
