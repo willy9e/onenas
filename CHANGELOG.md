@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.10 - 2026-12-23
+
 ### Faster
 - **Files that need no AI no longer wait in line behind it.** With the AI add-on, files with nothing in them
   for it (a laptop backup's settings and caches, files of no kind OneNAS knows) were finished 200 at a time
