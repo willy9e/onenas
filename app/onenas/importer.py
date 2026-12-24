@@ -43,6 +43,7 @@ SKIP = re.compile(r"(^|/)(archive_browser\.html|print-subscriptions\.json|shared
                   r"metadata(\(\d+\))?\.json|\.DS_Store|Thumbs\.db)$|\.json$", re.I)
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
+         re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
          re.compile(r"^(.*icloud[^/]* )\d+( [^/\d]+ \d+\.zip)$", re.I))                   # iCloud Photos Part 1 of 3.zip
 RECORD = re.compile(r"^(.+?)(\(\d+\))?\.json$", re.I)
 STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")      # a Live Photo's two halves (routes/common.py pairs them)
@@ -79,6 +80,9 @@ def _tar(full: str) -> tuple[list[Entry], Callable[[], None]]:
 
 def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
     out = []
+    # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
+    # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
+    top = re.sub(r"^(Takeout) \d+$", r"\1", os.path.basename(full), flags=re.I)
 
     def opener(p: str) -> Callable[[], IO[bytes]]:
         return lambda: open(p, "rb")
@@ -87,7 +91,7 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
         for n in names:
             p = os.path.join(dp, n)
             st = os.stat(p)
-            out.append(Entry(os.path.relpath(p, os.path.dirname(full)), st.st_size, st.st_mtime, opener(p)))
+            out.append(Entry(os.path.join(top, os.path.relpath(p, full)), st.st_size, st.st_mtime, opener(p)))
     return out, lambda: None
 
 
@@ -449,13 +453,14 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- API
 def candidates(conn) -> list[dict[str, Any]]:
-    """Exports OneNAS can see: archives named like Takeout's or iCloud's, and folders called Takeout."""
+    """Exports OneNAS can see: archives named like Takeout's or iCloud's, and folders called Takeout (or
+    "Takeout 2" and so on: see _folder)."""
     sc, sp = accounts.scope_sql()
     rows = conn.execute(f"""SELECT path, size FROM items WHERE (lower(name) ~ '^(takeout|icloud)[^/]*\\.(zip|tgz|tar\\.gz|tar)$')
                             AND path NOT LIKE '\\_to\\_delete/%%'{sc} ORDER BY path""", sp).fetchall()
     out = [{"path": r["path"], "size": r["size"], "folder": False} for r in rows]
     # All of them: a big export has dozens of parts, and one that's unpacked but isn't on the page looks imported
-    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*?/Takeout)/') AS p FROM items WHERE path ~ '/Takeout/'{sc} ORDER BY p""", sp).fetchall()
+    dirs = conn.execute(f"""SELECT DISTINCT substring(path from '^(.*?/Takeout(?: [0-9]+)?)/') AS p FROM items WHERE path ~ '/Takeout( [0-9]+)?/'{sc} ORDER BY p""", sp).fetchall()
     for d in dirs:
         if d["p"] and not d["p"].startswith(("Imports/", "_to_delete/")):
             out.append({"path": d["p"], "size": None, "folder": True})

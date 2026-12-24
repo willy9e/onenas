@@ -550,6 +550,33 @@ def test_two_iphone_photos_of_one_name_each_go_by_their_own_date(imp):
                           f"{i}/2021/08/IMG_0001.JPG", f"{i}/2021/08/IMG_0001.MOV"]
 
 
+def _unpacked(files):
+    """Files of an export that was unpacked onto the NAS, and read into the index since."""
+    from onenas import db
+    for path, body in files.items():
+        os.makedirs(os.path.dirname(os.path.join(NAS, path)), exist_ok=True)
+        with open(os.path.join(NAS, path), "wb") as f:
+            f.write(body)
+    with db.connect() as conn:
+        for path in files:
+            conn.execute("INSERT INTO items (path, name, size, status) VALUES (%s, %s, 1, 'done')", (path, os.path.basename(path)))
+
+
+def test_what_a_mac_unpacks_an_export_into_is_offered_and_goes_where_the_rest_does(imp):
+    """A Mac unpacks every part of an export beside the last one: Takeout, "Takeout 2", "Takeout 3". Only
+    the first was on the page, and the others looked imported with it."""
+    c, year = imp, "Google Photos/Photos from 2019"
+    _unpacked({f"S6a/Takeout/{year}/IMG_0001.PNG": _jpeg(), "S6a/Takeout/Drive/one.txt": b"one",
+               f"S6a/Takeout 2/{year}/{_record_name('IMG_0001.PNG')}": _record(datetime(2019, 7, 4, 12)).encode(),
+               "S6a/Takeout 12/Drive/twelve.txt": b"twelve", "S6a/Takeout 12/Drive/Takeout notes 2/x.txt": b"x"})
+    offered = c.get("/api/import").json()["candidates"]
+    assert [(x["path"], x["folder"]) for x in offered] == [("S6a/Takeout", True), ("S6a/Takeout 12", True), ("S6a/Takeout 2", True)]
+    st = _run(c, [x["path"] for x in offered])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree(["Photos", "Imports"]) == ["Imports/Google Drive/Takeout notes 2/x.txt", "Imports/Google Drive/one.txt", "Imports/Google Drive/twelve.txt",
+                                            "Photos/Imported/Google/2019/07/IMG_0001.PNG"]
+
+
 def test_every_unpacked_part_is_offered_and_every_failure_counted(imp):
     """What wasn't imported has to be said, in two more places. Of the parts of an export that had been
     unpacked only 20 were on the page, any 20; and with more than 50 files that failed, the page said 50 had."""
