@@ -848,11 +848,15 @@ struct UnsavedSettings {
     private(set) var unfinished: Set<String> = []
     /// What's on its way to the NAS.
     private var sent: [String: J] = [:]
+    /// What went there and was never answered: the NAS may have it by now, or not.
+    private var inDoubt: Set<String> = []
 
     /// A setting was given a value; `now` is the one the NAS has. Without a new one it's left as it is.
     mutating func set(_ key: String, _ new: J?, from now: J?) {
-        // Going back to the NAS's own value is a change too while another one is on its way there
-        edits[key] = new == now && sent[key] == nil ? nil : new
+        // Going back to the NAS's own value is a change too while another one is on its way there, or may
+        // have got there: the Trash's 3 days, with its old 30 back in the field, would still be 3
+        let isSure = sent[key] == nil && !inDoubt.contains(key)
+        edits[key] = new == now && isSure ? nil : new
     }
 
     /// Something was typed in a number field.
@@ -876,15 +880,24 @@ struct UnsavedSettings {
         return edits.mapValues(Self.tidied)
     }
 
-    /// The NAS has answered, and has `now`. What it took is no longer a change, nor is what turns out
-    /// to be as it has it. What was changed after it was sent still is.
-    mutating func settle(with now: [String: J], saved: Bool) {
+    /// The NAS has said that it has `now`. What it took is no longer a change, nor is what turns out to
+    /// be as it has it. What was changed after it was sent still is. True when all that was sent is in.
+    @discardableResult
+    mutating func settle(with now: [String: J], saved: Bool) -> Bool {
+        let isIn = saved || sent.allSatisfy { Self.tidied($0.value) == now[$0.key] }
         for (key, new) in edits {
             let arrived = sent[key] == new && (saved || Self.tidied(new) == now[key])
             if arrived || new == now[key] { edits[key] = nil }
         }
-        sent = [:]
+        (sent, inDoubt) = ([:], [])
         typed = typed.filter { edits[$0.key] != nil || unfinished.contains($0.key) }
+        return isIn
+    }
+
+    /// The NAS hasn't said what it has. If what was to be sent `went` at all, some of it may be in.
+    mutating func lose(went: Bool) {
+        if went { inDoubt.formUnion(sent.keys) }
+        sent = [:]
     }
 
     /// The number that was typed, or nil when it's none that can be saved, or not yet: nothing typed,
@@ -910,7 +923,7 @@ struct SettingsForm: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var loaded: Loaded<NasSettings> = .waiting
-    /// The page is read again on coming back to it, and after the NAS has refused a change.
+    /// The page is read again on coming back to it, and a change may be saved meanwhile.
     @State private var round = Round()
     @State private var unsaved = UnsavedSettings()
     @State private var problem: String?
@@ -1397,30 +1410,35 @@ struct SettingsForm: View {
         saving = true
         Task {
             defer { saving = false }
-            var reply: NasSettings?
-            var refused = false
+            var now: NasSettings?, went = false
             let why = await session.attempt {
-                do {
-                    reply = try await $0.save(settings: changes)
-                } catch let error as APIError {
-                    if case .server = error { refused = true }
-                    throw error
-                }
+                went = true
+                now = try await $0.save(settings: changes)
+            }
+            let took = now != nil
+            if went, !took, session.client === client {
+                // The NAS stores one change after another until it comes to one it refuses, and one whose
+                // answer got lost on the way may have stored them all: it's asked what it has now
+                _ = await session.attempt { now = try await $0.nasSettings() }
             }
             // Signed out, or gone to another NAS, while it was being saved
             guard session.client === client else { return }
-            problem = why.map { Self.refusal($0, of: onPage + part.blocks.flatMap(\.fields)) }
-            if let reply {
+            var isIn = false
+            if let now {
                 _ = round.ask()         // what the page asked before this isn't to be shown over it
-                loaded = .here(reply)
-            } else if refused {
-                // The NAS stores one change after another until it comes to the one it refuses
-                await session.load($loaded, round: $round) { try await $0.nasSettings() }
+                loaded = .here(now)
+                isIn = unsaved.settle(with: now.values, saved: took)
+                // The menu, the tabs, Photos and where uploads go follow what the settings say
+                Task { await session.refreshConfig() }
+            } else {
+                unsaved.lose(went: went)
             }
-            unsaved.settle(with: loaded.value?.values ?? [:], saved: reply != nil)
-            saved = reply != nil
-            // The menu, the tabs, Photos and where uploads go follow what the settings say
-            if reply != nil || refused { Task { await session.refreshConfig() } }
+            saved = isIn
+            // All of it may be in whatever came back, and then nothing is wrong
+            problem = isIn ? nil : why.map {
+                Self.refusal($0, of: onPage + part.blocks.flatMap(\.fields))
+                    + (went && now == nil ? " Some of your changes may be saved all the same." : "")
+            }
         }
     }
 
@@ -1543,13 +1561,15 @@ struct PasswordSections: View {
 
     private func change() {
         working = true
-        let owner = owner
+        // As they were at the tap: a NAS that was quiet is looked for first, and what's typed here
+        // meanwhile was never typed twice
+        let owner = owner, typed = (current: current, new: new)
         Task {
             defer { working = false }
             var done = false
-            problem = await session.attempt {
-                if owner { try await $0.changeOwnerPassword(current: current, new: new) }
-                else { try await $0.changeMyPassword(current: current, new: new) }
+            problem = await session.attempt(inDoubt: "It may be changed all the same: if the old password isn't taken any more, use the new one.") {
+                if owner { try await $0.changeOwnerPassword(current: typed.current, new: typed.new) }
+                else { try await $0.changeMyPassword(current: typed.current, new: typed.new) }
                 done = true
             }
             if done {

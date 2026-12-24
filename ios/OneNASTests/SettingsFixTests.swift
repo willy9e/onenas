@@ -138,6 +138,45 @@ final class SettingsFixTests: XCTestCase {
         XCTAssertEqual(page.edits, [:])
     }
 
+    /// The Trash's 3 days were sent and the answer got lost: the NAS may have them. The old 30 typed
+    /// again is a change to send then, or the Trash would be emptied by the 3.
+    func testGoingBackAfterALostAnswerIsAChange() {
+        var page = UnsavedSettings()
+        page.type("3", for: "trash_days", in: 0...3650, from: 30)
+        _ = page.send()
+        page.lose(went: true)
+        XCTAssertEqual(page.edits, ["trash_days": 3], "It's still to be saved")
+        page.type("30", for: "trash_days", in: 0...3650, from: 30)
+        XCTAssertEqual(page.send(), ["trash_days": 30])
+        XCTAssertTrue(page.settle(with: ["trash_days": 30], saved: true))
+        // The NAS has said what it has, so its own number is no change any more
+        page.type("3", for: "trash_days", in: 0...3650, from: 30)
+        page.type("30", for: "trash_days", in: 0...3650, from: 30)
+        XCTAssertEqual(page.edits, [:])
+        // Nor is it when nothing ever left this iPhone
+        page.type("3", for: "trash_days", in: 0...3650, from: 30)
+        _ = page.send()
+        page.lose(went: false)
+        page.type("30", for: "trash_days", in: 0...3650, from: 30)
+        XCTAssertEqual(page.edits, [:])
+    }
+
+    /// The answer got lost, and the NAS was asked what it has: all of it is there, or some.
+    func testWhatIsThereAfterALostAnswerIsSaved() {
+        var page = UnsavedSettings()
+        page.type("60", for: "trash_days", in: 0...3650, from: 30)
+        page.set("photo_folders", ["Photos", " Camera ", ""], from: ["Photos"])
+        _ = page.send()
+        XCTAssertTrue(page.settle(with: ["trash_days": 60, "photo_folders": ["Photos", "Camera"]], saved: false))
+        XCTAssertEqual(page.edits, [:])
+        XCTAssertEqual(page.typed, [:])
+        page.set("music_menu", false, from: true)
+        page.set("inbox_folder", "In", from: "Inbox")
+        _ = page.send()
+        XCTAssertFalse(page.settle(with: ["music_menu": false, "inbox_folder": "Inbox"], saved: false))
+        XCTAssertEqual(page.edits, ["inbox_folder": "In"])
+    }
+
     /// The NAS stores one after another until it comes to one it can't use.
     func testAfterARefusalOnlyWhatIsntStoredIsLeft() {
         var page = UnsavedSettings()
@@ -170,6 +209,29 @@ final class SettingsFixTests: XCTestCase {
                        "OneNAS can't use what's in “Skip files and folders with these names, wherever they are (* wildcards ok)”. Change it, then save again.")
         XCTAssertEqual(SettingsForm.refusal("OneNAS had a problem (500).", of: alerts), "OneNAS had a problem (500).")
         XCTAssertEqual(SettingsForm.refusal("bad value for something_new", of: alerts), "bad value for something_new")
+    }
+
+    /// A new password or new recovery codes that may be in force although nothing was heard of it. A
+    /// refusal is only that, and what never left this iPhone didn't happen.
+    @MainActor
+    func testAnAnswerThatGotLostLeavesADoubtThatIsSaid() async {
+        let session = Session(signedInTo: nas { path in
+            switch path {
+            case "/api/health": (200, #"{"ok": true, "version": "0.23.4"}"#)
+            case "/api/security/2fa/recovery": nil
+            case "/api/security/2fa/disable": (403, #"{"detail": "Your password isn't right"}"#)
+            default: (500, "")
+            }
+        })
+        let refused = await session.attempt(inDoubt: "It may be done.") { try await $0.twoStepOff(password: "x") }
+        XCTAssertEqual(refused, "Your password isn't right")
+        let lost = await session.attempt(inDoubt: "It may be done.") { _ = try await $0.twoStepNewCodes(password: "x") }
+        XCTAssertEqual(lost, "OneNAS didn't answer at that address. It may be done.")
+
+        let gone = Session(signedInTo: nas { _ in nil })
+        let unsent = await gone.attempt(inDoubt: "It may be done.") { _ = try await $0.twoStepNewCodes(password: "x") }
+        XCTAssertEqual(unsent, "Your OneNAS isn't answering.")
+        XCTAssertFalse(Told.asked.value.contains("/api/security/2fa/recovery"))
     }
 
     // ---------------------------------------------------------------- signing everyone else out

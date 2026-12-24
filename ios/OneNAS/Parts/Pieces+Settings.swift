@@ -290,3 +290,20 @@ struct SettingsPageRow: View {
         NavigationLink(value: page.route) { SettingsLabel(title: page.title, icon: page.icon, detail: detail) }
     }
 }
+
+extension Session {
+    /// `attempt`, for a change that nobody may be left in the dark about. When the NAS may have made it
+    /// although its answer never came, `doubt` says so after what went wrong, and what to do about it.
+    func attempt(inDoubt doubt: String, _ work: (OneNASClient) async throws -> Void) async -> String? {
+        var unheard = false
+        let why = await attempt {
+            do {
+                try await work($0)
+            } catch where OneNASClient.mayHaveDone(error) {
+                unheard = true
+                throw error
+            }
+        }
+        return unheard ? why.map { "\($0) \(doubt)" } : why
+    }
+}

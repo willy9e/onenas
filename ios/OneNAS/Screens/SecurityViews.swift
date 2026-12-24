@@ -10,11 +10,13 @@ import CoreImage.CIFilterBuiltins
 struct SecurityView: View {
     @Environment(Session.self) private var session
     @State private var security: Loaded<Security> = .waiting
+    /// One browser can be signed out while the page is still being read after another.
+    @State private var round = Round()
     @State private var problem: String?
     @State private var asking: Ask?
     @State private var password = ""
     @State private var setup: TwoStepSetup?
-    @State private var codes: NewCodes?
+    @State private var remaking = false
     @State private var endingOthers = false
     /// Everyone else is being signed out, one after another.
     @State private var signingOut = false
@@ -25,13 +27,12 @@ struct SecurityView: View {
     private nonisolated static let few = 5
 
     enum Ask: String, Identifiable {
-        case on, off, codes
+        case on, off
         var id: String { rawValue }
         var title: String {
             switch self {
             case .on: "Turn on two-step sign-in"
             case .off: "Turn off two-step sign-in"
-            case .codes: "Make new recovery codes"
             }
         }
         /// What the web app says the change does, before it asks for the password.
@@ -39,7 +40,6 @@ struct SecurityView: View {
             switch self {
             case .on: "Type your OneNAS password to go on."
             case .off: "Signing in will need only your password. Type your OneNAS password to go on."
-            case .codes: "The old ones stop working. Type your OneNAS password to go on."
             }
         }
     }
@@ -61,7 +61,7 @@ struct SecurityView: View {
                         if s.twofa { Chip(text: "On") } else { ToneChip(text: "Off") }
                     }
                     if s.twofa {
-                        Button { asking = .codes } label: { SettingsLabel(title: "New recovery codes", icon: "arrow.triangle.2.circlepath") }
+                        Button { remaking = true } label: { SettingsLabel(title: "New recovery codes", icon: "arrow.triangle.2.circlepath") }
                         Button("Turn off", role: .destructive) { asking = .off }
                     } else {
                         Button("Turn on two-step sign-in") { asking = .on }
@@ -80,9 +80,11 @@ struct SecurityView: View {
                         GlanceRow(icon: Self.icon(row.agent), title: Self.device(row.agent), detail: Self.detail(row)) {
                             if row.current { Chip(text: "this iPhone") }
                         }
+                        // Not the destructive role: the list would take the row away before the answer, and
+                        // one that couldn't be signed out would look as if it were
                         .swipeActions {
                             if !row.current {
-                                Button("Sign out", role: .destructive) { change { try await $0.endSession(row.id) } }
+                                Button("Sign out") { signOut(row) }.tint(Theme.critical)
                             }
                         }
                     }
@@ -127,10 +129,11 @@ struct SecurityView: View {
         } message: {
             Text(asking?.message ?? "Type your OneNAS password to go on.")
         }
-        .sheet(item: Binding(get: { setup.map(SetupSheet.init) }, set: { if $0 == nil { setup = nil } })) { sheet in
+        // However it was closed, the page looks again: it may be on although the answer never came
+        .sheet(item: Binding(get: { setup.map(SetupSheet.init) }, set: { if $0 == nil { setup = nil } }), onDismiss: { Task { await load() } }) { sheet in
             TwoStepSetupView(setup: sheet.setup) { Task { await load() } }
         }
-        .sheet(item: $codes) { RecoveryCodesView(codes: $0.codes) }
+        .sheet(isPresented: $remaking, onDismiss: { Task { await load() } }) { NewCodesView() }
     }
 
     /// This iPhone first, then whichever was used last.
@@ -144,12 +147,6 @@ struct SecurityView: View {
     private struct SetupSheet: Identifiable {
         var setup: TwoStepSetup
         var id: String { setup.secret }
-    }
-
-    /// Recovery codes that were just made.
-    private struct NewCodes: Identifiable {
-        let id = UUID()
-        var codes: [String]
     }
 
     /// What two-step sign-in is doing or would do, in the web app's words.
@@ -191,22 +188,19 @@ struct SecurityView: View {
         let typed = password
         password = ""
         asking = nil
-        // What comes up while the question is still going away may never be seen, and these codes are
-        // shown only this once
+        // What comes up while the question is still going away may never be seen
         let gone = ContinuousClock.now + .milliseconds(600)
         Task {
-            var start: TwoStepSetup?, made: [String]?
+            var start: TwoStepSetup?
             let why = await session.attempt { c in
                 switch what {
                 case .on: start = try await c.twoStepStart(password: typed)
                 case .off: try await c.twoStepOff(password: typed)
-                case .codes: made = try await c.twoStepNewCodes(password: typed).recoveryCodes
                 }
             }
             try? await Task.sleep(until: gone)
             problem = why
             setup = start
-            codes = made.map { NewCodes(codes: $0) }
             await load()
         }
     }
@@ -235,15 +229,20 @@ struct SecurityView: View {
         return "Signed out \(out.ended.formatted()) of \((out.ended + out.left).formatted()) other browsers and phones. The rest couldn't be: \(why)"
     }
 
-    private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
+    private func signOut(_ row: Security.Row) {
         Task {
-            problem = await session.attempt(work)
+            var done = false
+            problem = await session.attempt {
+                try await $0.endSession(row.id)
+                done = true
+            }
+            if done { said = Said("Signed out") }
             await load()
         }
     }
 
     private func load() async {
-        await session.load($security) { try await $0.security() }
+        await session.load($security, round: $round) { try await $0.security() }
     }
 }
 
@@ -350,18 +349,96 @@ struct TwoStepSetupView: View {
         working = true
         Task {
             defer { working = false }
-            var made: [String]?
-            var why = await session.attempt { made = try await $0.twoStepConfirm(code: code).recoveryCodes }
-            var isOn = made != nil
-            // The NAS may have turned it on before this, and its answer been lost on the way: asked once
-            // more, it says no more than that the set-up has expired
-            if why != nil, !session.away, let client = session.client, (try? await client.security())?.twofa == true {
-                isOn = true
-                why = "Two-step sign-in is on, but its recovery codes were lost on the way here. Close this, then tap New recovery codes to make others."
+            var made: [String]?, unheard = false
+            var why = await session.attempt {
+                do {
+                    made = try await $0.twoStepConfirm(code: code).recoveryCodes
+                } catch where OneNASClient.mayHaveDone(error) {
+                    unheard = true
+                    throw error
+                }
             }
+            var isOn = made != nil
+            // The NAS may have turned it on, now or the time before, and its answer been lost on the way:
+            // asked once more, it says no more than that the set-up has expired. So it's asked if it's on.
+            if why != nil, await session.isBack(), let client = session.client, let now = try? await client.security() {
+                unheard = false
+                if now.twofa {
+                    isOn = true
+                    why = "Two-step sign-in is on, but its recovery codes were lost on the way here. Close this, then tap New recovery codes to make others."
+                }
+            }
+            if unheard { why? += " It may be on all the same. Tap Turn on again once it answers." }
             codes = made
             problem = why
             if isOn { turnedOn() }
+        }
+    }
+}
+
+/// New recovery codes in place of the old ones, which stop working the moment the NAS has made others.
+/// So the sheet that will show them is up before it's asked, and stays until it has answered: a page
+/// that was left meanwhile would have nowhere to show them.
+struct NewCodesView: View {
+    @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var codes: [String]?
+    @State private var problem: String?
+    @State private var working = false
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        if let codes { RecoveryCodesView(codes: codes).aloud("Save your new recovery codes.") } else { question }
+    }
+
+    private var question: some View {
+        NavigationStack {
+            CardForm {
+                Section {
+                    SecureField("Your NAS password", text: $password)
+                        .textContentType(.password)
+                        .foregroundStyle(Theme.ink)
+                        .focused($typing)
+                        .submitLabel(.go)
+                        .onSubmit(make)
+                } footer: {
+                    Text("The old ones stop working. Type your OneNAS password to go on.")
+                }
+                Section {
+                    Button(action: make) {
+                        HStack(spacing: 8) {
+                            if working { ProgressView().tint(Theme.shared.accentInk) }
+                            Text("Make new codes")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .filledRow(enabled: !working && !password.isEmpty)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("New recovery codes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) } }
+            .onAppear { typing = true }
+            .problem($problem)
+        }
+        .interactiveDismissDisabled(working)
+    }
+
+    private func make() {
+        let typed = password
+        guard !typed.isEmpty, !working else { return }
+        password = ""
+        working = true
+        Task {
+            defer { working = false }
+            var made: [String]?
+            problem = await session.attempt(inDoubt: "It may have made new codes all the same, and then the old ones don't work any more. Make new ones once it answers.") {
+                made = try await $0.twoStepNewCodes(password: typed).recoveryCodes
+            }
+            codes = made
         }
     }
 }
@@ -828,7 +905,8 @@ struct UploadLinksView: View {
                         } accessory: {
                             SendLink(url: link.url)
                         }
-                        .swipeActions { Button("Turn off", role: .destructive) { change { try await $0.endUploadLink(link.id) } } }
+                        // Not the destructive role: the list would take the row away before the answer
+                        .swipeActions { Button("Turn off") { change { try await $0.endUploadLink(link.id) } }.tint(Theme.critical) }
                     }
                     Button { choosing = true } label: { SettingsLabel(title: "New upload link", icon: "plus") }
                 } footer: {
