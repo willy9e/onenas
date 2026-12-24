@@ -260,6 +260,18 @@ def test_a_song_after_a_book_starts_as_a_song():
     assert re.search(r"au\.defaultPlaybackRate = player\.book \? [^;]+ : 1;", play[:play.index("au.src = ")])
 
 
+def test_a_file_that_had_not_loaded_yet_does_not_hand_its_place_to_the_next():
+    """Where to start, and whether a place is kept, belong to one file. A book passed over while its disk was still
+    waking up left both behind: the song played instead began at the book's place, or was skipped when it isn't
+    that long; and another book, paused before it had loaded, had 0:00 saved over the place it was at."""
+    js = _page("music.ts")
+    play = js[js.index("export function playQueue("):js.index("// Audiobooks, podcasts and other long audio")]
+    begin = play[play.index("S.player = {"):play.index("$maybe(")]
+    assert "player.long = false; player.resumeAt = how?.at ?? null;" in begin
+    # one that carries on from Music says where after the call, so that isn't lost
+    assert re.search(r"playQueue\(\[x\], 0\); if \(S\.player\) S\.player\.resumeAt = x\.position;", js)
+
+
 # ---------------------------------------------------------------- the Map: the NAS's own photos are photos
 def test_map_points_say_what_kind_each_file_is(cl):
     """What the Map's "Photos & videos" goes by: the NAS's own pictures come among its files, each with its kind."""

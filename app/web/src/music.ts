@@ -106,7 +106,9 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
   // another list is a song again after an audiobook, and plays in its own order: Shuffle belonged to the old list
   if (how || !same) player.book = !!how?.book;
   if (!same) { player.shuffle = false; player.orig = undefined; }
-  if (how?.at) player.resumeAt = how.at;
+  // Where to start and whether its place is kept are for each file anew: one that hadn't loaded yet (its disk was
+  // waking up) would hand its place to this one, or have 0:00 saved over the place this one is at
+  player.long = false; player.resumeAt = how?.at ?? null;
   let bar = $maybe("#player");
   if (!bar) {
     bar = document.createElement("div"); bar.id = "player"; bar.className = "player";
