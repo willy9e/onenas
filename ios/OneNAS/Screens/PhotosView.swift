@@ -276,6 +276,7 @@ struct PhotosView: View {
             if wantsMore { Task { await more() } }
         }
         .background(Theme.bg.ignoresSafeArea())
+        .coveredWhenPutAway(mode == .blur && !shown.isEmpty)
         .shotDesk(deeds, $picks, of: onPage, heard)
         .navigationTitle(picks.on ? picks.title(kind == "videos" ? "videos" : "photos") : "Photos")
         .toolbar {
@@ -555,9 +556,13 @@ struct PhotosView: View {
         }
         // Read now and not before: with the NAS can come what this account's options are
         let feed = feed
-        guard mine == round, let page = next, let c = session.client else { return }
+        guard mine == round, var page = next, let c = session.client else { return }
         do {
-            let got = try await c.shots(feed, page: page)
+            let got = try await deeds.latest {
+                // Something trashed meanwhile has moved it: see `next(_:without:)`
+                page = next ?? page
+                return try await c.shots(feed, page: page)
+            }
             guard mine == round else { return }
             let new = Self.fresh(got.shots, seen: &seen, mode: mode)
             shots += new
@@ -604,7 +609,7 @@ struct PhotosView: View {
         owed = false
         let mine = round, over = over || stale
         await session.load(.constant(.here(()))) { c in
-            let got = try await c.shots(feed)
+            let got = try await deeds.latest { try await c.shots(feed) }
             try Task.checkCancellation()
             guard mine == round else { return }
             guard viewing == nil else { return owed = true }
@@ -688,15 +693,10 @@ struct PhotosView: View {
             return
         }
         do {
-            let hits: [Shot], note: String?
-            if nas {
-                hits = try await c.pictureSearch(asked, kind: kind).items.map { c.shot($0) }
-                note = nil
-            } else {
-                let r = try await c.photoSearch(asked, kind: kind)
-                note = r.error
-                let screenshots = feed.screenshots
-                hits = r.results.filter { screenshots || !Shot.isScreenshot($0.name) }.map { c.shot($0) }
+            let (hits, note) = try await deeds.latest { () -> ([Shot], String?) in
+                if nas { return (try await c.pictureSearch(asked, kind: kind).items.map { c.shot($0) }, nil) }
+                let r = try await c.photoSearch(asked, kind: kind), screenshots = feed.screenshots
+                return (r.results.filter { screenshots || !Shot.isScreenshot($0.name) }.map { c.shot($0) }, r.error)
             }
             // Something else has been asked for since: this answer is to an old question
             guard mine == searchRound else { return }
@@ -741,6 +741,7 @@ struct PhotosView: View {
 
     /// Something was done with pictures, and the page shows it at once.
     private func heard(_ news: ShotDeeds.News) {
+        deeds.noted()
         if news.isGone(mode) { return drop(news.ids) }
         switch news.what {
         case .marked(let on):
@@ -953,6 +954,7 @@ struct PhotoViewer: View {
         }
         // The pictures are on black whatever the app's look, so what's drawn over them is the dark kind
         .environment(\.colorScheme, .dark)
+        .coveredWhenPutAway(mode == .blur && !shown.isEmpty)
         .shotAsks(deeds, heard)
         .problem($live.problem)
         .statusBarHidden(!chrome)

@@ -80,8 +80,9 @@ final class LivePlayer {
         }
         isWaiting = wanted && player.timeControlStatus != .playing
         // Over another app's music, not in place of it, and silent when the iPhone is. The app's own song
-        // needs the sound the way it has it, to go on when the iPhone is locked.
-        if MusicPlayer.shared.current == nil { try? AVAudioSession.sharedInstance().setCategory(.ambient) }
+        // needs the sound the way it has it while it plays, to go on when the iPhone is locked. One that's
+        // paused takes it again when it goes on: another app's may be playing by now.
+        if !MusicPlayer.shared.isPlaying { try? AVAudioSession.sharedInstance().setCategory(.ambient) }
         player.isMuted = !aloud
         player.play()
     }
@@ -194,7 +195,7 @@ struct ShotPeek: View {
         guard !Task.isCancelled, let clip = shot.isVideo ? LivePlayer.video(shot, on: client) : live.clip(of: shot, on: client) else { return }
         self.live = live
         // A video goes on for as long as the menu is up: not over the app's own song
-        live.play(clip, in: shot, aloud: !shot.isVideo || MusicPlayer.shared.current == nil, wanted: false, from: client)
+        live.play(clip, in: shot, aloud: !shot.isVideo || !MusicPlayer.shared.isPlaying, wanted: false, from: client)
     }
 }
 

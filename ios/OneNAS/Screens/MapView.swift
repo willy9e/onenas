@@ -11,6 +11,7 @@ struct MapView: View {
     var from: MapPin?
     @State private var places: Loaded<Places> = .waiting
     @State private var round = Round()
+    @State private var lately = MapNews()
     @State private var picked: [MapPin] = []
     /// What the map is told to look at, and how often it was told.
     @State private var target: [MapPin] = []
@@ -223,12 +224,18 @@ struct MapView: View {
         await session.load($places, round: $round) { client in
             async let points = client.mapPoints()
             async let marked = blurs ? client.sensitiveItems() : []
-            let now = try await Self.places(points, marked: marked, with: from)
+            var now = try await Self.places(points, marked: marked, with: from)
+            if !lately.isEmpty { now = Places(lately.puttingRight(now.all, mode), trouble: now.trouble) }
             // As it was: the map needn't be made again under somebody's finger
-            return now == before ? before ?? now : now
+            if let there = places.value, there == now { return there }
+            return now
         }
-        guard before == nil, let now = places.value else { return }
-        if let from {
+        guard let now = places.value else { return }
+        if before != nil {
+            // What isn't on the map any more can't stay on the card
+            let ids = Set(picked.map(\.id))
+            if !ids.isEmpty { picked = now.all.filter { ids.contains($0.id) } }
+        } else if let from {
             let there = PlaceWords.same(as: from, in: now.all)
             if !Set(now.pins(show)).isSuperset(of: there) { showChoice = .all }
             aim(at: there)
@@ -264,6 +271,7 @@ struct MapView: View {
         // Nothing a map shows: it needn't be made again
         case .changed, .cover: break
         case .gone, .marked, .moved:
+            lately.hear(news)
             if let before = places.value { places = .here(Places(before.all.after(news, mode), trouble: before.trouble)) }
             picked = picked.after(news, mode)
         }
@@ -281,6 +289,30 @@ extension [MapPin] {
             if case .marked(let on) = news.what { pin.sensitive = on }
             if case .moved(let folder) = news.what { pin.folder = folder }
             return pin
+        }
+    }
+}
+
+/// What was done lately with what's on the map. The NAS sends its files as they were for up to five minutes,
+/// whatever becomes of them, and of Immich's pictures it never says which are marked: the next answer would
+/// put back what's in the Trash, and show what has just been blurred. So each answer is put right with this.
+struct MapNews {
+    private var heard: [(news: ShotDeeds.News, at: Date)] = []
+    var isEmpty: Bool { heard.isEmpty }
+
+    /// Those five minutes, and what an answer may be on its way.
+    private static let most: TimeInterval = 7 * 60
+
+    mutating func hear(_ news: ShotDeeds.News, at: Date = .now) { heard.append((news, at)) }
+
+    func puttingRight(_ pins: [MapPin], _ mode: SensitiveMode, now: Date = .now) -> [MapPin] {
+        heard.reduce(pins) { pins, one in
+            if now.timeIntervalSince(one.at) < Self.most { return pins.after(one.news, mode) }
+            // The NAS knows by now, but for the marks on Immich's own
+            guard case .marked = one.news.what else { return pins }
+            var news = one.news
+            news.ids = news.ids.filter { $0.hasPrefix("i") }
+            return pins.after(news, mode)
         }
     }
 }
@@ -412,7 +444,7 @@ private struct PlaceViewer: ViewModifier {
     @State private var said: Said?
 
     func body(content: Content) -> some View {
-        content.said($said).fullScreenCover(item: $viewing) { v in
+        content.said($said).coveredWhenPutAway(mode == .blur && !gallery.shown.isEmpty).fullScreenCover(item: $viewing) { v in
             PhotoViewer(shots: gallery.shots, start: v.id, mode: mode, shown: $gallery.shown,
                         showsLive: session.config?.showsLivePhotos ?? true,
                         onArrive: { shot in
@@ -521,7 +553,8 @@ private struct PlaceCard: View {
         .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
         .frame(maxWidth: isNarrow ? 300 : 520)
         .aloud(pins.count == 1 ? "" : "\(title), \(detail)")
-        .task(id: pins.first?.id) {
+        // Not by the first alone: the one that's tapped next can be the first of those that were here
+        .task(id: pins.count == 1 ? pins.first?.id : nil) {
             one = nil
             guard pins.count == 1, let pin = pins.first, case .immich(let id) = pin.home, let client = session.client else { return }
             let photo = try? await client.immichPhoto(id)

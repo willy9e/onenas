@@ -44,6 +44,18 @@ final class PhotosMoreTests: XCTestCase {
         return OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc", session: URLSession(configuration: setup))
     }
 
+    /// Somebody signed in to a NAS that's there, and takes what it's told.
+    @MainActor private func session() -> Session {
+        Session(signedInTo: nas { request in
+            (200, request.url?.path == "/api/health" ? #"{"ok": true, "version": "0.24.0"}"# : #"{"ok": true}"#)
+        })
+    }
+
+    @MainActor private func until(_ line: UInt = #line, _ isSo: () -> Bool) async {
+        for _ in 0..<200 where !isSo() { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(isSo(), "It never came to that", line: line)
+    }
+
     /// What was sent, read back: in whatever order its parts were written.
     private func sent(_ i: Int = 0) throws -> NSDictionary {
         let body = try XCTUnwrap(Told.sent.value.indices.contains(i) ? Told.sent.value[i] : nil)
@@ -167,6 +179,55 @@ final class PhotosMoreTests: XCTestCase {
         XCTAssertEqual(pins.after(.init(what: .changed, ids: ["n1"]), .hide), pins)
     }
 
+    /// The NAS sends the map's files as they were for up to five minutes, and never says of Immich's pictures
+    /// that they're marked.
+    func testAnOldAnswerDoesNotPutBackOnTheMapWhatHasGone() {
+        let now = Date.now, pins = [MapPin(home: .file(1), lat: 1, lon: 1), MapPin(home: .file(2), lat: 1, lon: 1), MapPin(home: .immich("x"), lat: 1, lon: 1)]
+        var lately = MapNews()
+        XCTAssertEqual(lately.puttingRight(pins, .blur, now: now), pins)
+        lately.hear(.init(what: .gone, ids: ["n1"]), at: now)
+        lately.hear(.init(what: .marked(true), ids: ["n2", "ix"]), at: now)
+        let soon = lately.puttingRight(pins, .blur, now: now + 300)
+        XCTAssertEqual(soon.map(\.id), ["n2", "ix"])
+        XCTAssertEqual(soon.map(\.sensitive), [true, true])
+        // An hour on, what the NAS says of its own files counts again: one may be back from the Trash
+        let later = lately.puttingRight(pins, .blur, now: now + 3600)
+        XCTAssertEqual(later.map(\.id), ["n1", "n2", "ix"])
+        XCTAssertEqual(later.map(\.sensitive), [false, false, true])
+        XCTAssertEqual(lately.puttingRight(pins, .hide, now: now + 3600).map(\.id), ["n1", "n2"])
+    }
+
+    /// Something goes to the Trash while the NAS is still putting together what's on the page.
+    @MainActor func testAnAnswerFromBeforeAChangeIsAskedForAgain() async throws {
+        let deeds = ShotDeeds()
+        var asked = 0
+        let got = try await deeds.latest {
+            asked += 1
+            if asked == 1 { deeds.noted() }
+            return asked
+        }
+        XCTAssertEqual(got, 2)
+        let next = try await deeds.latest {
+            asked += 1
+            return asked
+        }
+        XCTAssertEqual(next, 3)                             // nothing was done meanwhile: once will do
+    }
+
+    /// The viewer has a `ShotDeeds` of its own, which goes with it.
+    @MainActor func testAPictureIsMarkedThoughTheViewerWasClosedAtOnce() async {
+        let session = session()
+        var heard: [ShotDeeds.News] = [], deeds: ShotDeeds? = ShotDeeds()
+        weak let gone = deeds
+        deeds?.mark([file(1), immich("a")], true, with: session) { heard.append($0) }
+        deeds = nil
+        await until { !heard.isEmpty }
+        XCTAssertEqual(heard.first?.what, .marked(true))
+        XCTAssertEqual(heard.first?.ids, ["n1", "ia"])
+        XCTAssertEqual(Told.asked.value.filter { $0.hasSuffix("/sensitive") }, ["POST /api/items/1/sensitive", "POST /api/immich/asset/a/sensitive"])
+        await until { gone == nil }
+    }
+
     /// As many as went move up from the pages after, which come 120 at a time.
     func testNoPictureIsSkippedOnceOthersAreGone() {
         XCTAssertEqual(PhotosView.next(4, without: 0), 4)
@@ -209,6 +270,19 @@ final class PhotosMoreTests: XCTestCase {
         rule.to = Dates.day("2026-05-01")
         XCTAssertTrue(rule.isBackwards)
         XCTAssertFalse(rule.isFit)
+    }
+
+    /// "." and ".." are no folders to the NAS. It would leave them out, and the album hold every file there is.
+    func testAFolderThatIsNoneIsNothingToLookFor() {
+        var rule = AlbumRule()
+        for none in [".", "..", "/", " ./ ", "/./.", "Bills/..", "../Bills", "Bills/../../Scans", "..old"] {
+            rule.folder = none
+            XCTAssertTrue(rule.isEmpty, none)
+        }
+        for (typed, read) in ["/Bills//2026/./": "Bills/2026", "Bills/../Scans": "Scans", "Bills/...and more": "Bills/...and more"] {
+            rule.folder = typed
+            XCTAssertEqual(rule.sent["folder"], read)
+        }
     }
 
     func testASearchBecomesAnAlbum() {
@@ -315,6 +389,26 @@ final class PhotosMoreTests: XCTestCase {
         XCTAssertEqual(ShotCopy.ending(of: Data([0, 0, 0, 0x18]) + Data("ftypisom".utf8)), "mp4")
         XCTAssertNil(ShotCopy.ending(of: Data("<html>".utf8)))
         XCTAssertNil(ShotCopy.ending(of: Data()))
+    }
+
+    /// The share sheet draws at its top what it's given.
+    @MainActor func testTheShareSheetDoesNotDrawABlurredPicture() async throws {
+        let session = session(), deeds = ShotDeeds()
+        var blurred = immich("a", name: "IMG_0068.HEIC")
+        blurred.sensitive = true
+        deeds.share([blurred, immich("b", name: "IMG_0069.HEIC")], with: session)
+        await until { deeds.handing != nil }
+        let copies = try XCTUnwrap(deeds.handing).copies
+        XCTAssertEqual(copies.map(\.isVeiled), [true, false])
+        let copy = VeiledCopy(copies[0].file), sheet = UIActivityViewController(activityItems: [copy], applicationActivities: nil)
+        let about = try XCTUnwrap(copy.activityViewControllerLinkMetadata(sheet))
+        XCTAssertEqual(about.title, "IMG_0068.jpg")
+        XCTAssertNotNil(about.iconProvider)
+        XCTAssertNil(about.imageProvider)
+        XCTAssertNil(about.originalURL ?? about.url)        // from a file's address iOS draws the file
+        // And it's the picture that's shared
+        XCTAssertEqual(copy.activityViewControllerPlaceholderItem(sheet) as? URL, copies[0].file)
+        XCTAssertEqual(copy.activityViewController(sheet, itemForActivityType: .airDrop) as? URL, copies[0].file)
     }
 
     // ---------------------------------------------------------------- searching by what's in them

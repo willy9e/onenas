@@ -159,6 +159,21 @@ final class PeopleMapTests: XCTestCase {
         XCTAssertEqual(faces.map(\.isNamed), [true, false, false])
     }
 
+    /// Two hundred come at a time, and those that are showing are all read again.
+    func testAPersonsNextPhotosAreJoinedOn() {
+        func page(_ ids: ClosedRange<Int>, of total: Int) -> PersonPage {
+            PersonPage(person: Person(id: 1, name: "Mira", hidden: false),
+                       photos: ids.map { .init(id: $0, name: "\($0).jpg", path: "\($0).jpg", face: $0) }, total: total)
+        }
+        let some = PersonView.joined(page(1...3, of: 6), with: page(3...5, of: 6))
+        XCTAssertEqual(some.photos.map(\.id), [1, 2, 3, 4, 5])
+        XCTAssertEqual(some.total, 6)
+        // Nothing new came: there are no more, whatever the count says
+        let all = PersonView.joined(some, with: page(4...5, of: 6))
+        XCTAssertEqual(all.photos.count, 5)
+        XCTAssertEqual(all.total, 5)
+    }
+
     func testReadsPlaces() throws {
         let points: MapPoints = try read(#"""
         {"immich": [{"id": "a-1", "lat": 35.5, "lon": -82.5, "place": "Asheville, North Carolina, USA"}, {"id": "a-2", "lat": 35, "lon": -82, "place": null}],

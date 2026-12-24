@@ -211,7 +211,8 @@ struct PersonView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     head(page)
                     if page.photos.isEmpty {
-                        EmptyNote(icon: "photo.on.rectangle", title: "No photos left of them")
+                        // All that was loaded has gone, and there's more: that's asked for
+                        if page.total == 0 { EmptyNote(icon: "photo.on.rectangle", title: "No photos left of them") }
                     } else {
                         LazyVGrid(columns: PhotoTile.columns(.nearest(tileChoice), in: width), spacing: PhotoTile.gap) {
                             ForEach(page.photos) { tile($0, of: page.person) }
@@ -229,8 +230,15 @@ struct PersonView: View {
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
-            .pulledDown { await load() }
+            .pulledDown {
+                // As in Photos: this account's options are read again too, and a picture tapped to show goes
+                // back to blurred
+                Task { await session.refreshConfig() }
+                await load()
+                shown = []
+            }
         }
+        .coveredWhenPutAway(mode == .blur && !shown.isEmpty)
         .shotDesk(deeds, $picks, of: picks.on ? shots : [], heard)
         .navigationTitle(picks.on ? picks.title("photos") : called ?? "Someone")
         .navigationBarTitleDisplayMode(.inline)
@@ -269,11 +277,8 @@ struct PersonView: View {
         }
         .opens($pushed) { Route.item($0) }
         .problem($problem)
-        .task {
-            // Back from a photo they're read again: it may have been moved or trashed. Not once more than
-            // the first lot is showing, which reading again would roll back up.
-            if (page.value?.photos.count ?? 0) <= Self.pageSize { await load() }
-        }
+        // Back from a photo they're read again: it may have been moved or trashed
+        .task { await load() }
         .onChange(of: mode) {
             // What this account hides from now on goes at once, and the NAS sends the rest
             if mode == .hide {
@@ -381,19 +386,35 @@ struct PersonView: View {
 
     // ---------------------------------------------------------------- what's done
 
+    /// Reads their photos, or as many of them again as were showing: whoever has scrolled down in them, or
+    /// is picking some, finds them where they were.
     private func load() async {
-        let who = who, blurs = mode == .blur
-        var marked: Set<Int> = []
+        let who = who, hides = mode == .hide
         await session.load($page, round: $round) { client in
-            async let page = client.person(who, limit: Self.pageSize)
-            async let sensitive = blurs ? client.sensitiveItems(person: who) : []
-            marked = try await sensitive
-            let got = try await page
-            // Known before the photos are drawn, not after
-            self.sensitive = marked
+            let (got, marked) = try await deeds.latest {
+                // For an account that sees them all, too: its menu says of each what can be done about it
+                async let sensitive = hides ? [] : client.sensitiveItems(person: who)
+                var now = try await client.person(who, limit: Self.pageSize)
+                while now.photos.count < min(page.value?.photos.count ?? 0, now.total) {
+                    now = Self.joined(now, with: try await client.person(who, offset: now.photos.count, limit: Self.pageSize))
+                }
+                return (now, try await sensitive)
+            }
+            // Known before the photos are drawn, not after. An answer about whoever they were before two
+            // were put together, or to an account that hid them, says nothing about these.
+            if who == self.who, !hides { self.sensitive = marked }
             return got
         }
         picks.keep(only: (page.value?.photos ?? []).map(Self.key))
+    }
+
+    /// Their photos with the next lot. When nothing new came there's no more to show, whatever the count said.
+    nonisolated static func joined(_ page: PersonPage, with more: PersonPage) -> PersonPage {
+        var out = page
+        let had = Set(page.photos.map(\.id)), fresh = more.photos.filter { !had.contains($0.id) }
+        out.photos += fresh
+        out.total = fresh.isEmpty ? out.photos.count : more.total
+        return out
     }
 
     private func fetchMore() async {
@@ -404,12 +425,8 @@ struct PersonView: View {
         var more: PersonPage?
         if let failed = await session.attempt({ more = try await $0.person(who, offset: offset, limit: Self.pageSize) }) { problem = failed }
         // Read again meanwhile, it may be another list by now
-        guard let more, who == self.who, var now = page.value, now.photos.count == offset else { return }
-        let had = Set(now.photos.map(\.id)), fresh = more.photos.filter { !had.contains($0.id) }
-        now.photos += fresh
-        // Nothing new came: there's no more to show, whatever the count said
-        now.total = fresh.isEmpty ? now.photos.count : more.total
-        page = .here(now)
+        guard let more, who == self.who, let now = page.value, now.photos.count == offset else { return }
+        page = .here(Self.joined(now, with: more))
     }
 
     private func ask() {
@@ -473,6 +490,7 @@ struct PersonView: View {
 
     private func takeOut(_ photo: PersonPage.Picture) async {
         if let failed = await session.attempt({ try await $0.takeOut(face: photo.face) }) { return problem = failed }
+        deeds.noted()
         deeds.said = Said(called.map { "Taken out of \($0)'s photos" } ?? "Taken out of that person")
         guard var now = page.value else { return }
         now.photos.removeAll { $0.id == photo.id }
@@ -491,6 +509,7 @@ struct PersonView: View {
 
     /// Something was done with photos of theirs, and the page shows it at once.
     private func heard(_ news: ShotDeeds.News) {
+        deeds.noted()
         // Which of them went isn't known
         if news.what == .partly || news.what == .unsure {
             Task { await load() }
@@ -511,6 +530,7 @@ struct PersonView: View {
             }
         }
         withAnimation(.easeOut(duration: 0.2)) { page = .here(now) }
+        if now.photos.isEmpty, now.total > 0 { Task { await load() } }
     }
 
     /// The same from the viewer, which closes with the photo that was open in it.

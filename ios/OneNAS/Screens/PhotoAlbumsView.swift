@@ -194,6 +194,7 @@ struct PhotoAlbumView: View {
     @Environment(\.dismiss) private var dismiss
     var album: FileAlbum
     @State private var page: Loaded<AlbumPage> = .waiting
+    @State private var round = Round()
     @State private var problem: String?
     /// Sensitive pictures that were tapped to show, by the name the viewer knows each by.
     @State private var shown: Set<String> = []
@@ -244,7 +245,8 @@ struct PhotoAlbumView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     head(page)
                     if items.isEmpty {
-                        nothing(page)
+                        // All that was loaded has gone, and there's more: that's asked for
+                        if page.items.count >= page.total { nothing(page) }
                     } else {
                         LazyVGrid(columns: PhotoTile.columns(.nearest(tileChoice), in: width), spacing: PhotoTile.gap) {
                             ForEach(items) { tile($0, in: page) }
@@ -268,6 +270,7 @@ struct PhotoAlbumView: View {
                 shown = []
             }
         }
+        .coveredWhenPutAway(mode == .blur && !shown.isEmpty)
         .shotDesk(deeds, $picks, of: picks.on ? shots : [], in: page.value?.album, heard)
         .navigationTitle(picks.on ? picks.title("files") : title)
         .navigationBarTitleDisplayMode(.inline)
@@ -563,12 +566,14 @@ struct PhotoAlbumView: View {
     /// Reads the album, or as much of it again as was showing: a long one isn't rolled back up under
     /// whoever has scrolled down in it.
     private func load() async {
-        await session.load($page) { c in
-            var now = try await c.photoAlbum(album.id)
-            while now.items.count < min(page.value?.items.count ?? 0, now.total) {
-                now = Self.joined(now, with: try await c.photoAlbum(album.id, offset: now.items.count))
+        await session.load($page, round: $round) { c in
+            try await deeds.latest {
+                var now = try await c.photoAlbum(album.id)
+                while now.items.count < min(page.value?.items.count ?? 0, now.total) {
+                    now = Self.joined(now, with: try await c.photoAlbum(album.id, offset: now.items.count))
+                }
+                return now
             }
-            return now
         }
         picks.keep(only: items.map(Self.key))
     }
@@ -603,6 +608,7 @@ struct PhotoAlbumView: View {
     /// Something was done with files of the album, and the page shows it at once.
     private func heard(_ news: ShotDeeds.News) {
         let ids = news.ids
+        deeds.noted()
         change { now in
             if news.isGone(mode) {
                 let before = now.items.count
@@ -624,8 +630,9 @@ struct PhotoAlbumView: View {
         case .partly, .unsure: Task { await load() }
         default:
             if news.what == .marked(true) { shown.subtract(ids) }
-            // A smart album may not find them any more, or find others
-            if now.smart { Task { await load() } }
+            // A smart album may not find them any more, or find others. And of a long album there can be more
+            // when all of it that was here has gone.
+            if now.smart || items.isEmpty { Task { await load() } }
         }
     }
 

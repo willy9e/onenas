@@ -80,11 +80,21 @@ struct AlbumRule: Equatable, Sendable {
     /// As the NAS takes it: only the parts that say something.
     var sent: [String: String] {
         ["q": words.trimmingCharacters(in: .whitespacesAndNewlines), "kind": kinds.joined(separator: ","), "category": categories.joined(separator: ","),
-         "tag": tags.joined(separator: ","), "folder": folder.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),
+         "tag": tags.joined(separator: ","), "folder": place,
          "ext": ending.trimmingCharacters(in: .whitespaces),
          "date_from": from.map { Dates.dayText($0) } ?? "", "date_to": to.map { Dates.dayText($0) } ?? "",
          "doc_type": docTypes.joined(separator: ","), "correspondent": senders.joined(separator: ","),
          "person": people.map(String.init).joined(separator: ","), "sort": order.rawValue].filter { !$0.value.isEmpty }
+    }
+
+    /// The folder as the NAS reads it (`safe_rel` in organize.py). One that leads to none there, as "." and ".."
+    /// do, it leaves out without a word, and looks in all of them.
+    private var place: String {
+        var parts: [Substring] = []
+        for part in folder.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")).split(separator: "/") where part != "." {
+            if part != ".." { parts.append(part) } else if parts.popLast() == nil { return "" }
+        }
+        return parts.first?.hasPrefix("..") == true ? "" : parts.joined(separator: "/")
     }
 
     /// Nothing to look for. An order alone isn't: the album would hold every file on the NAS.

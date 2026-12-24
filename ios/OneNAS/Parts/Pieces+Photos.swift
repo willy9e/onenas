@@ -133,6 +133,16 @@ struct PhotoTile: View {
     }
 }
 
+extension View {
+    /// For a page with sensitive pictures that were tapped to show, while there are any. iOS takes a picture
+    /// of the app for the app switcher as it's put away: OneNAS's mark is over them in that.
+    func coveredWhenPutAway(_ shows: Bool) -> some View {
+        onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { note in
+            if shows, let scene = note.object as? UIWindowScene { FilesExtra.Curtain.shared.draw(over: scene) }
+        }
+    }
+}
+
 /// For the NAS's owner, over the pictures in its own folders: that they can be searched by what's in them,
 /// with the way to turn that on, and then how far the NAS is with it.
 struct PictureSearchNote: View {

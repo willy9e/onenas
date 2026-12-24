@@ -1,3 +1,4 @@
+import LinkPresentation
 import SwiftUI
 
 // Picking photos and videos, many at once, and what can be done with one of them or with many: the web
@@ -228,6 +229,21 @@ final class ShotDeeds {
     var said: Said?
     var problem: String?
     let work = OneByOne()
+    /// Goes up with each thing that became of the page's pictures: see `latest`.
+    @ObservationIgnored private var changes = 0
+
+    /// Something was done with pictures of the page, here or in the viewer.
+    func noted() { changes += 1 }
+
+    /// Asks the NAS for what's on the page. When something is done with pictures before the answer comes, it
+    /// may have been put together before that: what's in the Trash now would be back on the page, and what
+    /// was just marked sensitive be shown. So then it's asked again.
+    func latest<T>(_ ask: () async throws -> T) async throws -> T {
+        while true {
+            let before = changes, got = try await ask()
+            if before == changes { return got }
+        }
+    }
 
     /// Where the pages of pictures look for what the NAS is at. No folder's path starts with a slash.
     static let here = "/photos"
@@ -247,9 +263,11 @@ final class ShotDeeds {
 
     /// Fetches a copy of each and hands them to the system's share sheet.
     func share(_ shots: [Shot], with session: Session) {
-        let copies = Handover(), all = shots.count
+        let copies = Handover(), all = shots.count, mode = session.config?.sensitiveMode ?? .blur
         work.run(all, words: { all == 1 ? "Fetching a copy…" : "Fetching \($0.formatted()) of \(all.formatted())…" }, with: session) { i, client, part in
-            copies.add(try await ShotCopy.of(shots[i], from: client, progress: part))
+            var copy = try await ShotCopy.of(shots[i], from: client, progress: part)
+            copy.isVeiled = mode.veils(shots[i].sensitive)
+            copies.add(copy)
         } then: { [weak self] out in
             guard let self, !out.stopped else { return }
             if copies.isEmpty {
@@ -262,13 +280,14 @@ final class ShotDeeds {
         }
     }
 
-    /// Says that pictures are sensitive, or aren't. The NAS takes these one at a time.
+    /// Says that pictures are sensitive, or aren't. The NAS takes these one at a time. That goes on when the
+    /// viewer or the page is closed over it, as a move to the Trash does: this is held on to until it's done.
+    /// Stopped with them, a picture somebody has just marked would be left as it was, without a word.
     func mark(_ shots: [Shot], _ on: Bool, with session: Session, _ tell: @escaping Teller) {
         let these = shots.filter { $0.sensitive != on }, all = these.count
         work.run(all, words: { all == 1 ? "Marking it…" : "Marking \($0.formatted()) of \(all.formatted())…" }, with: session) { i, client, _ in
             try await client.mark(these[i], sensitive: on)
-        } then: { [weak self] out in
-            guard let self else { return }
+        } then: { [self] out in
             let n = out.done.count, mode = session.config?.sensitiveMode ?? .blur
             let words = Said(n == all ? Self.words(marked: n, on, mode: mode) : "Marked \(n.formatted()) of \(all.formatted())")
             // Where some weren't marked it's said why, unless somebody stopped it, who knows that
@@ -385,8 +404,8 @@ extension OneNASClient {
 // MARK: - One after another
 
 /// Something done with many pictures one after another, where the NAS takes them one at a time: copies
-/// fetched to be shared, pictures marked sensitive. It goes on while its page is covered, and stops when
-/// the page is closed or by Stop.
+/// fetched to be shared, pictures marked sensitive. It goes on while its page is covered, and stops by Stop
+/// or when the page is closed. What's to be finished without the page holds on to this in its `then`.
 @MainActor @Observable
 final class OneByOne {
     /// What came of it.
@@ -416,8 +435,13 @@ final class OneByOne {
         self.words = words(1)
         // Held weakly: a page that's closed lets go of this, which stops the work
         task = Task { [weak self] in
-            let hold = Hold()
-            defer { hold.end() }
+            // Locked by itself meanwhile, the iPhone would cut off a long video each time
+            let hold = Hold(), awake = UUID().uuidString
+            Awake.stay(true, for: awake)
+            defer {
+                Awake.stay(false, for: awake)
+                hold.end()
+            }
             var out = Outcome(), again = false, at = 0
             loop: while at < count, session.client === client, client.token != nil, !Task.isCancelled {
                 let now = at
@@ -498,6 +522,8 @@ struct ShotCopy: Sendable {
     /// Made only to be handed on, so it goes when that's done. What's kept on this iPhone stays, and what
     /// was fetched to look at has a place and an end of its own.
     var isPassing: Bool
+    /// It's drawn blurred for this account, unless it's tapped: see `VeiledCopy`.
+    var isVeiled = false
 
     /// Fetches it, unless it's here already. A file of the NAS's comes whole. Of a photo in Immich the NAS
     /// has only the size a screen shows to give; a video comes whole.
@@ -583,13 +609,36 @@ final class Handover: Identifiable {
 
 /// The system's share sheet for several files at once: AirDrop, Save to Files, other apps.
 private struct ShareFiles: UIViewControllerRepresentable {
-    var files: [URL]
+    var copies: [ShotCopy]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: files, applicationActivities: nil)
+        UIActivityViewController(activityItems: copies.map { $0.isVeiled ? VeiledCopy($0.file) : $0.file as Any }, applicationActivities: nil)
     }
 
     func updateUIViewController(_ sheet: UIActivityViewController, context: Context) {}
+}
+
+/// A copy of a picture that this account has blurred. The share sheet draws at its top what it's given, sharp:
+/// of this one it has only the name and a mark. Whoever it's shared with gets it like any other.
+final class VeiledCopy: NSObject, UIActivityItemSource {
+    let file: URL
+
+    init(_ file: URL) { self.file = file }
+
+    func activityViewControllerPlaceholderItem(_ sheet: UIActivityViewController) -> Any { file }
+    func activityViewController(_ sheet: UIActivityViewController, itemForActivityType activity: UIActivity.ActivityType?) -> Any? { file }
+
+    func activityViewControllerLinkMetadata(_ sheet: UIActivityViewController) -> LPLinkMetadata? { about }
+
+    /// Without the file's address: iOS would draw the picture from that.
+    var about: LPLinkMetadata {
+        let about = LPLinkMetadata()
+        about.title = file.lastPathComponent
+        // Gray, which can be seen on a light sheet and on a dark one
+        let mark = UIImage(systemName: "eye.slash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 40))
+        about.iconProvider = mark.map { NSItemProvider(object: $0.withTintColor(.systemGray, renderingMode: .alwaysOriginal)) }
+        return about
+    }
 }
 
 // MARK: - The bar, the menu and what they ask
@@ -652,7 +701,7 @@ private struct ShotAsks: ViewModifier {
                     }
                 }
             }
-            .sheet(item: $deeds.handing) { ShareFiles(files: $0.copies.map(\.file)) }
+            .sheet(item: $deeds.handing) { ShareFiles(copies: $0.copies) }
     }
 }
 
