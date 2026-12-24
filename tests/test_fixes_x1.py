@@ -1,6 +1,7 @@
 """Fixes to the backup service, restoring a backup and Move to another NAS: a restore or its undo that fails or is
 cut short while two databases change places leaves OneNAS as it was, or says that it's in place, and loses none of
-the copies that are kept."""
+the copies that are kept; and when two folders had a file of the same name, the tags stay that belong to the one
+that's really there."""
 import contextlib
 import json
 import os
@@ -8,11 +9,24 @@ import shutil
 import signal
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 
-from conftest import ROOT
+import pytest
+
+from conftest import ROOT, client, reset_db
 from test_fixes_t3 import nas  # noqa: F401  (nas is a fixture: a small OneNAS database, and backup/backup.sh working on it)
 
+NAS = "/tmp/nas2"
 SCRIPT = os.path.join(ROOT, "backup", "backup.sh")
+
+
+@pytest.fixture()
+def cl():
+    reset_db()
+    shutil.rmtree(f"{NAS}/X1", ignore_errors=True)
+    os.makedirs(f"{NAS}/X1")
+    yield client(addons=())
+    shutil.rmtree(f"{NAS}/X1", ignore_errors=True)
 
 
 # ---------------------------------------------------------------- two databases change places (backup/backup.sh)
@@ -185,3 +199,78 @@ def test_what_an_older_version_left_in_the_middle_is_put_right(nas):
     said, _ = nas.script()
     assert said["state"] == "failed" and "nothing was changed" in said["message"] and _both(nas) == ("abc", "abcd")
     assert not (nas.st / "restore-swap").exists()
+
+
+# ---------------------------------------------------------------- Move to another NAS (movein.py)
+THEN = datetime(2024, 5, 1, 12, 0, tzinfo=timezone.utc)
+LATER = THEN + timedelta(days=30)
+
+
+def _on_disk(rel, size, at=LATER):
+    os.makedirs(os.path.dirname(f"{NAS}/{rel}"), exist_ok=True)
+    with open(f"{NAS}/{rel}", "wb") as f:
+        f.write(b"x" * size)
+    os.utime(f"{NAS}/{rel}", (at.timestamp(), at.timestamp()))
+
+
+def _known(rel, size, at, tag):
+    """A file as the backup knew it."""
+    from onenas import db
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+        return c.execute("INSERT INTO items (path, name, ext, size, mtime, tags, status) VALUES (%s, %s, 'jpg', %s, %s, %s, 'done') RETURNING id",
+                         (rel, os.path.basename(rel), size, at, [tag])).fetchone()["id"]
+
+
+def _index():
+    from onenas import db
+    with db.connect() as c:
+        return {r["path"]: (r["id"], r["tags"]) for r in c.execute("SELECT id, path, tags FROM items").fetchall()}
+
+
+def test_of_two_files_with_one_name_the_one_thats_here_keeps_its_tags(cl):
+    """Photos is now Pictures, and the old NAS had a file of the same name in both."""
+    from onenas import db, scanner
+    names = {   # Photos had, Pictures had, on this NAS there's, whose it is
+        "photos size": ((3, THEN), (5, LATER), (3, LATER), "Photos"),
+        "pictures size": ((3, THEN), (5, LATER), (5, THEN), "Pictures"),
+        "photos time": ((4, THEN), (4, LATER), (4, THEN + timedelta(seconds=1)), "Photos"),           # some disks only know every other second
+        "pictures time": ((4, THEN), (4, LATER), (4, LATER), "Pictures"),
+        # what's there doesn't tell: the one that was there already stays, as it always did
+        "changed since": ((3, THEN), (5, LATER), (9, LATER), "Pictures"),
+        "not here yet": ((3, THEN), (5, LATER), None, "Pictures"),
+        "the same in both": ((3, THEN), (3, THEN), (3, THEN), "Pictures"),
+        "photos only": ((3, THEN), None, (3, THEN), "Photos"),
+        "pictures only": (None, (5, LATER), (5, LATER), "Pictures")}
+    ids = {}
+    for name, (photos, pictures, here, _) in names.items():
+        for folder, had in (("Photos", photos), ("Pictures", pictures)):
+            if had:
+                ids[folder, name] = _known(f"X1/{folder}/{name}.jpg", *had, folder)
+        if here:
+            _on_disk(f"X1/Pictures/{name}.jpg", *here)
+    with db.connect() as c:
+        album = c.execute("INSERT INTO albums (name, owner) VALUES ('Best', 'owner') RETURNING id").fetchone()["id"]
+        c.execute("INSERT INTO album_items (album_id, item_id) VALUES (%s, %s)", (album, ids["Photos", "photos size"]))
+    r = cl.post("/api/move/folder", json={"from": "X1/Photos", "to": "X1/Pictures"})
+    assert r.status_code == 200, r.text
+    want = {f"X1/Pictures/{name}.jpg": (ids[whose, name], [whose]) for name, (*_, whose) in names.items()}
+    assert _index() == want
+    with db.connect() as c:
+        assert [i["item_id"] for i in c.execute("SELECT item_id FROM album_items").fetchall()] == [ids["Photos", "photos size"]]
+        scanner.scan(c, "X1")                           # and the scan that follows leaves them their tags
+    want.pop("X1/Pictures/not here yet.jpg")
+    assert _index() == want
+
+
+def test_of_two_folders_that_are_now_one_each_file_keeps_its_tags(cl):
+    from onenas import db
+    _on_disk("X1/All/a.jpg", 3)
+    _on_disk("X1/All/b.jpg", 5)
+    for order in (("One", "Two"), ("Two", "One")):
+        with db.connect() as c:
+            c.execute("DELETE FROM items")
+        ids = {(folder, name): _known(f"X1/{folder}/{name}.jpg", size, THEN, folder) for folder, size in (("One", 3), ("Two", 5)) for name in ("a", "b")}
+        r = cl.post("/api/move/folder", json={"pairs": [{"from": f"X1/{folder}", "to": "X1/All"} for folder in order]})
+        assert r.status_code == 200, r.text
+        assert _index() == {"X1/All/a.jpg": (ids["One", "a"], ["One"]), "X1/All/b.jpg": (ids["Two", "b"], ["Two"])}

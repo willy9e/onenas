@@ -21,6 +21,7 @@ import shutil
 import tempfile
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
@@ -271,6 +272,23 @@ def _renamed(body: dict) -> list[tuple[str, str]]:
     return pairs
 
 
+def _in_the_way(conn, was: str, new: str) -> list[int]:
+    """Where both folders had a file of the same name, there's room for one of the two, with its tags: the ids of the
+    others. The one that stays is the one that's really here, told by its size and then its time, as a scan tells
+    whether a file has changed. Where that says nothing, it's the one that was in this place already."""
+    def fits(path: str, size: int | None, mtime: datetime | None) -> int:
+        try:
+            st = os.stat(os.path.join(config.DATA_ROOT, path))
+        except OSError:
+            return 0
+        # not every disk knows the time to the second
+        return 0 if st.st_size != size else 2 if mtime and abs(st.st_mtime - mtime.timestamp()) <= 2 else 1
+    both = conn.execute("""SELECT a.id, a.size, a.mtime, b.id AS there, b.size AS there_size, b.mtime AS there_mtime, b.path
+                           FROM items a JOIN items b ON b.path = %s || substr(a.path, %s) WHERE a.path LIKE %s""",
+                        (new, len(was) + 1, files._like(was) + "/%")).fetchall()
+    return [r["there"] if fits(r["path"], r["size"], r["mtime"]) > fits(r["path"], r["there_size"], r["there_mtime"]) else r["id"] for r in both]
+
+
 @router.post("/api/move/folder")
 def folder(request: Request, body: dict = Body(...)):
     """A folder from the old NAS is somewhere else here: point its files (and their tags) at the new place.
@@ -302,8 +320,7 @@ def folder(request: Request, body: dict = Body(...)):
                 files._move_folder_rows(c, old, to)
             for old, new in pairs:
                 was = away.get(old, old)
-                # where both places have the same file, the one that's already right stays
-                c.execute("""DELETE FROM items a USING items b WHERE a.path LIKE %s AND b.path = %s || substr(a.path, %s)""", (files._like(was) + "/%", new, len(was) + 1))
+                c.execute("DELETE FROM items WHERE id = ANY(%s)", (_in_the_way(c, was, new),))
                 files._move_folder_rows(c, was, new)
         fs = _folders(c)
     for old, new in pairs:
