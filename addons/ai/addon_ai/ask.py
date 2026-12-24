@@ -199,6 +199,7 @@ def ask(body: dict = Body(...)):
             return
         if not src:
             yield json.dumps({"t": f"I couldn't find any indexed files about that{' in ' + folder if folder else ''} yet."}) + "\n"
+            yield json.dumps({"done": True}) + "\n"
             return
         context = "\n\n".join(_fmt(i + 1, r, search_q) for i, r in enumerate(src))
         if tot:

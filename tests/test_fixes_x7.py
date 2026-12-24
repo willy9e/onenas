@@ -229,3 +229,11 @@ def test_ask_says_so_when_the_files_cant_be_searched(cl, monkeypatch):
         _file(f"Bills/duke-{i}.pdf", title="Duke bill", text_content="Duke bill", amount=80, doc_date="2026-03-01")
     lines = _ask(cl, "How much did I pay Duke?")
     assert _one(lines, "totals")["n"] == 10 and len(_one(lines, "sources")) == 10 and lines[-1] == {"done": True}
+
+
+def test_ask_ends_its_reply_when_it_finds_nothing_too(cl):
+    """It left out the line that says it's finished, so the iPhone app had to guess that this answer wasn't cut short."""
+    _file("Bills/duke.pdf", title="Duke bill", text_content="Duke bill")
+    assert _ask(cl, "Where are the zebras?") == [{"sources": []}, {"t": "I couldn't find any indexed files about that yet."}, {"done": True}]
+    lines = _ask(cl, "Where are the zebras?", folder="Bills")
+    assert lines[1:] == [{"t": "I couldn't find any indexed files about that in Bills yet."}, {"done": True}]
