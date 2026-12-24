@@ -213,6 +213,32 @@ def check_path(path):
         raise HTTPException(404, "not found")
 
 
+# A suggestion or a move names two places: where a file was and where it goes. An account may know of it only
+# when it may see both, and to all but the owner a locked folder isn't there (locked.py).
+def view_sql(conn, *cols):
+    """SQL (and parameters) that keeps rows whose paths in all these columns this account may see. Empty for
+    the owner. The same answer as in_view, also for a folder's own path."""
+    if is_owner():
+        return "", []
+    from . import locked
+    shut = [_esc(f) + "/%" for f in locked.folders(conn)]
+    sql, args = "", []
+    for col in cols:
+        sc, sp = scope_sql(f"({col} || '/')")
+        sql += sc + f" AND NOT ({col} || '/') LIKE ANY(%s::text[])"
+        args += [*sp, shut]
+    return sql, args
+
+
+def in_view(conn, *paths):
+    """Whether this account may see all of these paths."""
+    if is_owner():
+        return True
+    from . import locked
+    shut = locked.folders(conn)
+    return all(in_scope(p or "") and not locked.is_locked(conn, p, shut) for p in paths)
+
+
 # ---------------------------------------------------------------- the owner manages accounts
 def _owner_only():
     if not is_owner():

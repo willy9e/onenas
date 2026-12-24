@@ -182,9 +182,9 @@ def test_a_file_isnt_approved_into_a_place_a_move_in_browse_refuses(cl):
     j = _file("S3b/In/passport.pdf")
     into = _suggest(j, "S3b/Vault/passport.pdf")
     for body in ({}, {"to_path": "S3b/Vault/passport.pdf"}):
-        r = ed.post(f"/api/suggestions/{into}/approve", json=body)
+        r = cl.post(f"/api/suggestions/{into}/approve", json=body)
         assert r.status_code == 400 and r.json()["detail"] == "That's in a locked folder"
-    r = ed.post("/api/suggestions/bulk", json={"action": "approve", "ids": [into, sid]}).json()
+    r = cl.post("/api/suggestions/bulk", json={"action": "approve", "ids": [into, sid]}).json()
     assert r == {"done": [sid], "failed": [{"id": into, "error": "That's in a locked folder"}]}
     assert _there("S3b/In/passport.pdf") and _there("S3b/Bills/bill.pdf")
     # one that was decided already says just that, whatever place is sent with it (the iPhone app goes by these words)
@@ -223,3 +223,128 @@ def test_a_file_approved_under_a_changed_place_keeps_its_ending(cl):
     i = _file("S3b/In/letter")
     sid = _suggest(i, "S3b/Letters/letter")
     assert cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "S3b/Letters/letter.md"}).json() == {"to_path": "S3b/Letters/letter.md"}
+
+
+# ---------------------------------------------------------------- Review and History, for an account that may not see everything
+def _review_of_two(cl):
+    """Mom and Dad, and five files that wait in Review. Mom may know of one of them: S3b/In/a.pdf."""
+    _account(cl, "Mom"); _account(cl, "Dad")
+    _folder("S3b/Vault")
+    assert cl.post("/api/locked", json={"path": "S3b/Vault"}).status_code == 200
+    sids = {}
+    for name, now, frm, to, sure in (("a", "S3b/In/a.pdf", None, "S3b/Bills/a.pdf", 0.8),
+                                     ("his", "Users/Dad/Inbox/lab result.pdf", None, "S3b/Bills/lab result.pdf", 0.95),
+                                     ("to him", "S3b/In/b.pdf", None, "Users/Dad/Divorce/b.pdf", 0.94),
+                                     ("his by now", "Users/Dad/c.pdf", "S3b/In/c.pdf", "S3b/Bills/c.pdf", 0.93),
+                                     ("vault", "S3b/In/d.pdf", None, "S3b/Vault/d.pdf", 0.92)):
+        i = _file(now, correspondent="Dr. Secret", text_content="a letter from Dr. Secret", summary="about " + name, category="Medical")
+        sids[name] = _suggest(i, to, frm, sure)
+    return sids
+
+
+def _still_waiting():
+    return {r["id"] for r in _rows("SELECT id FROM suggestions WHERE status = 'pending'")}
+
+
+def test_review_lists_and_moves_only_what_the_account_may_see(cl):
+    sids = _review_of_two(cl)
+    a = sids["a"]
+    hidden = [s for n, s in sids.items() if n != "a"]
+    mom = _signin("Mom")
+    assert [s["id"] for s in mom.get("/api/suggestions").json()] == [a]
+    # the ones above it in the list, which she isn't shown, don't use up the room either
+    assert [s["id"] for s in mom.get("/api/suggestions?limit=1").json()] == [a]
+    assert [s["id"] for s in mom.get("/api/suggestions?limit=1&min_conf=0.5&kind=document").json()] == [a]
+    for by, key in (("to", "S3b/Bills"), ("from", "S3b/In"), ("category", "Medical")):
+        g = mom.get(f"/api/suggestions/groups?by={by}").json()
+        assert g["total"] == g["matching"] == 1 and [(x["key"], x["n"], x["examples"]) for x in g["groups"]] == [(key, 1, ["a.pdf"])], g
+    assert mom.get(f"/api/suggestions?by=to&key=Users/Dad/Divorce").json() == []
+
+    # by number: to her those suggestions aren't there, and she's told what she'd be told of a number that never was
+    for sid in hidden:
+        for what in ("approve", "reject", "undo"):
+            r, never = mom.post(f"/api/suggestions/{sid}/{what}"), mom.post(f"/api/suggestions/987654321/{what}")
+            assert r.status_code == never.status_code == 409 and r.json() == never.json(), r.text
+        r, never = mom.get(f"/api/suggestions/{sid}/rule?folder=S3b/Bills"), mom.get("/api/suggestions/987654321/rule?folder=S3b/Bills")
+        assert r.status_code == never.status_code == 404 and r.json() == never.json(), r.text
+    for action in ("approve", "reject"):
+        r = mom.post("/api/suggestions/bulk", json={"action": action, "ids": hidden}).json()
+        assert r["done"] == [] and [f["id"] for f in r["failed"]] == hidden and {f["error"] for f in r["failed"]} == {"suggestion not pending"}
+    # a rule for the sender of hers would send one more file there, as far as she may know; the owner is told of all
+    assert mom.get(f"/api/suggestions/{a}/rule?folder=S3b/Bills").json()["waiting"] == 0
+    assert cl.get(f"/api/suggestions/{a}/rule?folder=S3b/Bills").json()["waiting"] == 4
+    assert _still_waiting() == set(sids.values())
+
+    # "Approve all" took the files out of Dad's private folder
+    assert mom.post("/api/suggestions/bulk", json={"action": "reject", "group": {"by": "to", "key": "Users/Dad/Divorce"}}).json() == {"done": [], "failed": []}
+    assert mom.post("/api/suggestions/bulk", json={"action": "approve", "group": {"all": True}}).json() == {"done": [a], "failed": []}
+    assert _there("Users/Dad/Inbox/lab result.pdf") and _there("Users/Dad/c.pdf") and _there("S3b/In/b.pdf") and _there("S3b/In/d.pdf")
+    assert _still_waiting() == set(hidden)
+
+    # the owner has them all, and Dad his own and what everybody has
+    assert [s["id"] for s in cl.get("/api/suggestions").json()] == hidden and cl.get("/api/suggestions/groups").json()["total"] == 4
+    assert [s["id"] for s in _signin("Dad").get("/api/suggestions").json()] == [s for s in hidden if s != sids["vault"]]
+
+
+def test_history_shows_and_takes_back_only_what_the_account_may_see(cl):
+    sids = _review_of_two(cl)
+    mom = _signin("Mom")
+    assert mom.post(f"/api/suggestions/{sids['a']}/approve").status_code == 200
+    # the owner files the two of Dad's folder: one comes out of it, one goes in
+    for name in ("his", "to him"):
+        assert cl.post(f"/api/suggestions/{sids[name]}/approve").status_code == 200
+    assert cl.post(f"/api/suggestions/{sids['vault']}/reject").status_code == 200
+    theirs = [sids["his"], sids["to him"]]
+    h = mom.get("/api/suggestions/history").json()
+    assert [r["id"] for r in h["rows"]] == [sids["a"]] and h["counts"] == {"approved": 1} and h["total"] == 1, h
+    assert mom.get("/api/suggestions/history?q=Divorce").json()["total"] == 0
+    assert mom.get("/api/suggestions/history?status=rejected").json()["rows"] == []           # it names the locked folder
+    h = cl.get("/api/suggestions/history").json()
+    assert h["counts"] == {"approved": 3, "rejected": 1} and h["total"] == 4 and len(h["rows"]) == 4
+
+    everything = cl.get("/api/moves").json()
+    assert len(everything) == 3
+    moves = mom.get("/api/moves").json()
+    assert [(m["from_path"], m["to_path"]) for m in moves] == [("S3b/In/a.pdf", "S3b/Bills/a.pdf")]
+    assert mom.get("/api/moves?limit=1").json() == moves                     # newer ones she isn't shown don't use up the room
+
+    # taking back by number, by a list of numbers or by what's shown leaves the others' files where they are
+    never = mom.post("/api/moves/987654321/undo")
+    for m in everything:
+        if m["suggestion_id"] in theirs:
+            r = mom.post(f"/api/moves/{m['id']}/undo")
+            assert r.status_code == never.status_code == 409 and r.json() == never.json(), r.text
+    for sid in theirs:
+        assert mom.post(f"/api/suggestions/{sid}/undo").json() == mom.post("/api/suggestions/987654321/undo").json()
+    r = mom.post("/api/suggestions/undo", json={"ids": [*theirs, sids["a"]]}).json()
+    assert (r["done"], r["moved_back"], r["skipped"]) == (1, 1, 0) and _there("S3b/In/a.pdf")
+    assert mom.post("/api/suggestions/undo", json={"filter": {"status": "", "q": ""}}).json()["done"] == 0
+    assert _there("S3b/Bills/lab result.pdf") and _there("Users/Dad/Divorce/b.pdf")
+    # the owner takes everything back
+    assert cl.post("/api/suggestions/undo", json={"filter": {"status": "approved", "q": ""}}).json()["moved_back"] == 2
+    assert _there("Users/Dad/Inbox/lab result.pdf") and _there("S3b/In/b.pdf")
+
+
+def test_a_file_in_a_locked_folder_isnt_named_or_taken_out_by_history(cl):
+    """Moved there first, and the folder locked after: History went on naming it to every account, and Undo took it out."""
+    _account(cl, "Ed")
+    i = _file("S3b/In/passport.pdf")
+    sid = _suggest(i, "S3b/Private/passport.pdf")
+    ed = _signin("Ed")
+    assert ed.post(f"/api/suggestions/{sid}/approve").status_code == 200
+    move = ed.get("/api/moves").json()[0]
+    assert cl.post("/api/locked", json={"path": "S3b/Private"}).status_code == 200
+    assert ed.get("/api/moves").json() == [] and ed.get("/api/suggestions/history").json()["rows"] == []
+    r = ed.post(f"/api/moves/{move['id']}/undo")
+    assert r.status_code == 409 and _there("S3b/Private/passport.pdf"), r.text
+    assert [m["id"] for m in cl.get("/api/moves").json()] == [move["id"]]                      # the owner is told as before
+
+
+def test_a_files_page_names_no_private_folder_it_might_go_to(cl):
+    sids = _review_of_two(cl)
+    ids = {r["id"]: r["item_id"] for r in _rows("SELECT id, item_id FROM suggestions")}
+    mom = _signin("Mom")
+    assert mom.get(f"/api/items/{ids[sids['a']]}").json()["suggestion"] == {"id": sids["a"], "to_path": "S3b/Bills/a.pdf"}
+    for name in ("to him", "vault"):
+        assert mom.get(f"/api/items/{ids[sids[name]]}").json()["suggestion"] is None
+        assert cl.get(f"/api/items/{ids[sids[name]]}").json()["suggestion"]["id"] == sids[name]

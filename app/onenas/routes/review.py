@@ -55,11 +55,28 @@ def _view_filter(f):
     return sql, params
 
 
-def _group_filter(by, key, min_conf, extra=None):
+def _seen(c):
+    """SQL and parameters that keep a list of suggestions (s, with their files i) to those this account may see:
+    where the file was when it was suggested, where it would go, and where it is now."""
+    return accounts.view_sql(c, "s.from_path", "s.to_path", "i.path")
+
+
+def _number(c, sid):
+    """The number of a suggestion, or 0, which none ever has, when this account may not see it: whatever is
+    asked of it then gets the answer it would get if there were no such suggestion."""
+    s = c.execute("""SELECT s.from_path, s.to_path, CASE WHEN s.status = 'pending' THEN i.path ELSE s.from_path END AS now
+                     FROM suggestions s JOIN items i ON i.id = s.item_id WHERE s.id=%s""", (sid,)).fetchone()
+    return sid if s and accounts.in_view(c, s["from_path"], s["to_path"], s["now"]) else 0
+
+
+def _group_filter(c, by, key, min_conf, extra=None):
     """SQL and parameters for "pending suggestions in this group" (by must be a GROUP_BY key)."""
     sql: str
     params: list[Any]
     sql, params = "s.status = 'pending' AND s.confidence >= %s - 1e-6", [min_conf]   # REAL: 0.9 is 0.8999…
+    sc, sp = _seen(c)
+    sql += sc
+    params += sp
     if extra:
         x, xp = _view_filter(extra)
         sql += x
@@ -81,14 +98,15 @@ def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000),
     extra = {"max_conf": max_conf, "kind": kind, "src": src, "q": q}
     with conn() as c:
         if by or min_conf or any(extra[k] for k in ("kind", "src", "q")) or max_conf < 1:
-            where, params = _group_filter(by, key, min_conf, extra)
+            where, params = _group_filter(c, by, key, min_conf, extra)
         else:
-            where, params = "s.status = %s", [status]
-        return accounts.visible(c.execute(
+            sc, sp = _seen(c)
+            where, params = "s.status = %s" + sc, [status, *sp]
+        return c.execute(
             f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind, i.correspondent, i.doc_type
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where} ORDER BY s.confidence DESC, s.created_at DESC LIMIT %s""",
-            (*params, limit)).fetchall(), key="from_path")
+            (*params, limit)).fetchall()
 
 
 @router.get("/api/suggestions/groups")
@@ -97,8 +115,8 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
     """Pending suggestions grouped, so a whole group can be approved or rejected at once."""
     if by not in GROUP_BY:
         raise HTTPException(400, "unknown grouping")
-    where, params = _group_filter("", None, min_conf, {"max_conf": max_conf, "kind": kind, "src": src, "q": q})
     with conn() as c:
+        where, params = _group_filter(c, "", None, min_conf, {"max_conf": max_conf, "kind": kind, "src": src, "q": q})
         groups = c.execute(
             f"""SELECT {GROUP_BY[by]} AS key, count(*) AS n, round(avg(s.confidence)::numeric, 2)::float AS avg_conf,
                        (array_agg(regexp_replace(s.from_path, '^.*/', '') ORDER BY s.confidence DESC))[1:3] AS examples
@@ -109,8 +127,15 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
         # newest of them, for it to stop at
         fit = c.execute(f"SELECT count(*) AS n, max(s.id) AS newest FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}",
                         params).fetchone()
-        total = c.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
+        total = waiting(c)
     return {"total": total, "matching": fit["n"], "newest": fit["newest"], "groups": groups}
+
+
+def waiting(c) -> int:
+    """How many suggestions wait in Review, of those this account may see: the number beside its name in the menu."""
+    sc, sp = _seen(c)
+    return c.execute(f"SELECT count(*) AS n FROM suggestions s JOIN items i ON i.id = s.item_id WHERE s.status = 'pending'{sc}",
+                     sp).fetchone()["n"]
 
 
 # ---------------------------------------------------------------- saved Review views
@@ -167,7 +192,7 @@ def _rule_from(c, sid, folder):
     """A rule that files files like this suggestion's into `folder`, matched on the sender the AI
     found or else the folder the file is in now. Returns (rule, description)."""
     s = c.execute("""SELECT s.*, i.correspondent, i.name FROM suggestions s JOIN items i ON i.id = s.item_id
-                     WHERE s.id = %s""", (sid,)).fetchone()
+                     WHERE s.id = %s""", (_number(c, sid),)).fetchone()
     if not s:
         raise HTTPException(404, "no such suggestion")
     folder = organize.picked(folder or posixpath.dirname(s["to_path"]))
@@ -197,8 +222,9 @@ def rule_preview(sid: int, folder: str = Query("", max_length=500)):
     with conn() as c:
         rule, describe = _rule_from(c, sid, folder)
         where, params = rules.sql_where(rule)
-        n = c.execute(f"""SELECT count(*) AS n FROM suggestions WHERE status = 'pending' AND id <> %s
-                          AND item_id IN (SELECT id FROM items WHERE {where})""", (sid, *params)).fetchone()["n"]
+        sc, sp = _seen(c)
+        n = c.execute(f"""SELECT count(*) AS n FROM suggestions s JOIN items i ON i.id = s.item_id WHERE s.status = 'pending' AND s.id <> %s
+                          AND s.item_id IN (SELECT id FROM items WHERE {where}){sc}""", (sid, *params, *sp)).fetchone()["n"]
     return {"rule": rule, "describe": describe, "folder": rule["target_folder"], "waiting": n}
 
 
@@ -257,7 +283,7 @@ def _destination(c, sid, to_path=None):
     locked folder, someone else's private one, the Trash or an app's library. A folder means into it, under
     the name suggested, and a name typed without the file's ending, or with another, gets it added: no app
     could tell any more what's in the file."""
-    s = c.execute("SELECT from_path, to_path FROM suggestions WHERE id=%s AND status='pending'", (sid,)).fetchone()
+    s = c.execute("SELECT from_path, to_path FROM suggestions WHERE id=%s AND status='pending'", (_number(c, sid),)).fetchone()
     if not s:
         raise organize.MoveError("suggestion not pending")
     typed = str(to_path or "").strip()
@@ -291,7 +317,7 @@ def approve(sid: int, body: dict = Body(default={})):
 def reject(sid: int):
     with conn() as c:
         try:
-            organize.reject(c, sid)
+            organize.reject(c, _number(c, sid))
         except organize.MoveError as e:
             raise HTTPException(409, str(e))
     return {"ok": True}
@@ -314,7 +340,7 @@ def bulk(body: dict = Body(...)):
                 raise HTTPException(400, "bad min_conf")
             if g.get("key") is None and not g.get("all"):
                 raise HTTPException(400, "pick a group")
-            where, params = _group_filter(g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf,
+            where, params = _group_filter(c, g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf,
                                           {k: g.get(k) for k in ("max_conf", "kind", "src", "q")})
             if g.get("upto") is not None:
                 try:
@@ -330,7 +356,7 @@ def bulk(body: dict = Body(...)):
                 if action == "approve":
                     organize.approve(c, int(sid), _destination(c, int(sid)))
                 elif action == "reject":
-                    organize.reject(c, int(sid))
+                    organize.reject(c, _number(c, int(sid)))
                 done.append(sid)
             except Exception as e:
                 failed.append({"id": sid, "error": str(getattr(e, "detail", e))})
@@ -340,8 +366,9 @@ def bulk(body: dict = Body(...)):
 HISTORY_STATUSES = ("", "approved", "rejected", "failed")
 
 
-def _history_where(status, q):
-    """The WHERE clause for Review's History: a status (or every decision) and text in either path."""
+def _history_where(c, status, q):
+    """The WHERE clause for Review's History: a status (or every decision) and text in either path, of the
+    decisions this account may see."""
     if status not in HISTORY_STATUSES:
         raise HTTPException(400, "unknown status")
     where, params = ["s.status = %s" if status else "s.status <> 'pending'"], [status] if status else []
@@ -349,7 +376,8 @@ def _history_where(status, q):
         like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         where.append("(s.from_path ILIKE %s OR s.to_path ILIKE %s)")
         params += [like, like]
-    return " AND ".join(where), params
+    sc, sp = accounts.view_sql(c, "s.from_path", "s.to_path")
+    return " AND ".join(where) + sc, [*params, *sp]
 
 
 @router.get("/api/suggestions/history")
@@ -357,7 +385,7 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
                        limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
     """Decisions made in Review, newest first, each with whether it can be undone."""
     with conn() as c:
-        where, params = _history_where(status, q)
+        where, params = _history_where(c, status, q)
         rows = c.execute(
             f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
                        i.ext, i.kind, m.id AS move_id, m.undone_at,
@@ -366,8 +394,9 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
                 LEFT JOIN LATERAL (SELECT id, undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) m ON true
                 WHERE {where} ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s OFFSET %s""",
             (*params, limit, offset)).fetchall()
+        sc, sp = accounts.view_sql(c, "from_path", "to_path")
         counts = {r["status"]: r["n"] for r in c.execute(
-            "SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending' GROUP BY status")}
+            f"SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending'{sc} GROUP BY status", sp)}
         total = c.execute(f"SELECT count(*) AS n FROM suggestions s WHERE {where}", params).fetchone()["n"]
     for r in rows:
         r["can_undo"] = not r["has_pending"] and r["item_id"] is not None
@@ -386,10 +415,11 @@ def undo_decisions(body: dict = Body(...)):
         if isinstance(ids, list) and ids and not flt:
             if len(ids) > BULK_UNDO_MAX or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
                 raise HTTPException(400, f"ids must be up to {BULK_UNDO_MAX} numbers")
-            order = c.execute("""SELECT id FROM suggestions WHERE id = ANY(%s) AND status <> 'pending'
-                                 ORDER BY decided_at DESC NULLS LAST, id DESC""", (ids,)).fetchall()
+            sc, sp = accounts.view_sql(c, "from_path", "to_path")
+            order = c.execute(f"""SELECT id FROM suggestions WHERE id = ANY(%s) AND status <> 'pending'{sc}
+                                  ORDER BY decided_at DESC NULLS LAST, id DESC""", (ids, *sp)).fetchall()
         elif isinstance(flt, dict) and not ids:
-            where, params = _history_where(str(flt.get("status") or ""), str(flt.get("q") or "")[:300])
+            where, params = _history_where(c, str(flt.get("status") or ""), str(flt.get("q") or "")[:300])
             order = c.execute(f"""SELECT s.id FROM suggestions s WHERE {where}
                                   ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s""",
                               (*params, BULK_UNDO_MAX)).fetchall()
@@ -411,7 +441,7 @@ def undo_decisions(body: dict = Body(...)):
 def undo_decision(sid: int):
     with conn() as c:
         try:
-            return {"ok": True, "result": organize.reopen(c, sid)}
+            return {"ok": True, "result": organize.reopen(c, _number(c, sid))}
         except (organize.MoveError, OSError) as e:
             raise HTTPException(409, str(e))
 
@@ -419,14 +449,17 @@ def undo_decision(sid: int):
 @router.get("/api/moves")
 def moves(limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, le=3650)):
     with conn() as c:
-        return c.execute("SELECT * FROM moves WHERE moved_at > now() - make_interval(days => %s) ORDER BY moved_at DESC LIMIT %s",
-                         (days, limit)).fetchall()
+        sc, sp = accounts.view_sql(c, "from_path", "to_path")
+        return c.execute(f"SELECT * FROM moves WHERE moved_at > now() - make_interval(days => %s){sc} ORDER BY moved_at DESC LIMIT %s",
+                         (days, *sp, limit)).fetchall()
 
 
 @router.post("/api/moves/{mid}/undo")
 def undo(mid: int):
     with conn() as c:
+        m = c.execute("SELECT from_path, to_path FROM moves WHERE id=%s", (mid,)).fetchone()
         try:
-            return {"path": organize.undo(c, mid)}
+            # one this account may not see gets the answer of one that isn't there, which is what number 0 is
+            return {"path": organize.undo(c, mid if m and accounts.in_view(c, m["from_path"], m["to_path"]) else 0)}
         except (organize.MoveError, OSError) as e:
             raise HTTPException(409, str(e))

@@ -28,9 +28,10 @@ def item(item_id: int):
         row["conversion"] = c.execute(
             "SELECT id, original, at FROM conversions WHERE item_id=%s AND restored_at IS NULL ORDER BY id DESC LIMIT 1",
             (item_id,)).fetchone()
+        sc, sp = accounts.view_sql(c, "from_path", "to_path")      # it may point into someone else's private folder
         row["suggestion"] = c.execute(
-            "SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'",
-            (item_id,)).fetchone()
+            f"SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'{sc}",
+            (item_id, *sp)).fetchone()
         _live_pairs(c, [row])
         row["versions"] = c.execute("SELECT count(*) AS n FROM file_versions WHERE item_id = %s", (item_id,)).fetchone()["n"]
         row["damaged"] = bool(c.execute("SELECT 1 FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (item_id,)).fetchone())
