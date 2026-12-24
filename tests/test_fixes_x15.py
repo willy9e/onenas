@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -332,3 +333,36 @@ def test_a_folder_of_ones_own_with_the_trashs_name_is_copied_too(cl, there, monk
     os.symlink(f"{NAS}/X15/Docs/a.txt", f"{NAS}/X15/Docs/link.txt")
     went, page = _night(cl)
     assert len(there.has()) == 3 and went and page["status"]["check"] == {"ok": True, "checked": 3, "bad": []}
+
+
+# ---------------------------------------------------------------- the nights kept there
+def test_an_old_night_the_storage_wont_delete_doesnt_make_the_copy_fail(cl, there):
+    """With a key that isn't allowed to delete, a copy that went well "failed", and wasn't marked as done: it was made again every
+    quarter of an hour until seven in the morning, every night. Old backups it won't delete were passed over already."""
+    from onenas import db, offsite
+
+    def done():
+        with db.connect() as c:
+            return db.get_state(c, "files_offsite_day") == date.today().isoformat()
+    for night in ("2020-01-01", "2020-01-02", "2020-01-03"):
+        os.makedirs(there.path(f"files:versions/{night}/X15"))
+    refused = []
+
+    def refuses(args):
+        if args == ["purge", "files:versions/2020-01-02"]:
+            refused.append(args)
+            raise RuntimeError("Failed to purge: AccessDenied: this key can't delete")
+    there.meanwhile = refuses
+    went, page = _night(cl)
+    assert refused and went and page["status"]["state"] == "done" and page["status"]["versions_removed"] == 2 and done()
+    assert os.listdir(there.path("files:versions")) == ["2020-01-02"]
+    # one that isn't heard of again isn't one that said no
+    with db.connect() as c:
+        db.set_state(c, "files_offsite_day", None)
+
+    def silent(args):
+        if args[0] == "purge":
+            raise offsite.Slow("It took longer than 1 hour, so OneNAS stopped it")
+    there.meanwhile = silent
+    went, page = _night(cl)
+    assert went is False and page["status"]["message"] == "It took longer than 1 hour, so OneNAS stopped it" and not done()

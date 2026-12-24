@@ -238,8 +238,11 @@ def prune() -> int:
         return 0
     for d in nights:
         if d < cut:
-            offsite._rclone(["purge", f"files:versions/{d}"], timeout=3600)
-            n += 1
+            try:
+                offsite._rclone(["purge", f"files:versions/{d}"], timeout=3600)
+                n += 1
+            except RuntimeError as e:        # it won't (a key that isn't allowed to delete), and tonight's copy is there all the same
+                log.info("the night of %s stays off-site: %s", d, e)
     return n
 
 
