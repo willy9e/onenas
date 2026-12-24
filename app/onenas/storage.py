@@ -26,6 +26,7 @@ from . import accounts, activity, config, db
 log = logging.getLogger("onenas.storage")
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
+MOUNTS = "/proc/self/mountinfo"        # what's mounted in OneNAS's own container
 SYSTEM = re.compile(r"^/(proc|sys|dev|run|boot|etc|usr|bin|sbin|lib|lib64|opt|tmp|var|snap|rom|overlay|root|home/root)(/|$)")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$")
 MOST = 16              # volumes besides the main folder
@@ -426,6 +427,18 @@ def _digest(drives: list[dict[str, str]]) -> str:
     return hashlib.sha256(json.dumps(sorted((d["path"], d["name"]) for d in drives)).encode()).hexdigest()[:16]
 
 
+def _is_mounted(full: str) -> bool:
+    """Whether a volume is mounted on this folder. ismount() can't tell when it's the volume that the main folder is a part
+    of: it goes by the filesystem's number, and that's the same for both then. The container's own list of mounts can."""
+    if os.path.ismount(full):
+        return True
+    try:
+        with open(MOUNTS, errors="replace") as f:
+            return os.path.realpath(full) in {m["mp"] for m in parse_mountinfo(f.read())}
+    except OSError:
+        return False
+
+
 def offline(conn) -> list[str]:
     """Added volumes that aren't there right now (unplugged, not mounted yet): the scanner leaves their
     files in the index instead of counting them as deleted."""
@@ -436,7 +449,7 @@ def offline(conn) -> list[str]:
             empty = not os.listdir(full)
         except OSError:
             empty = True
-        if empty or not os.path.ismount(full):
+        if empty or not _is_mounted(full):
             out.append(d["name"])
     return out
 
@@ -595,7 +608,7 @@ def tidy_removed(conn) -> None:
     left = []
     for n in removed(conn):
         full = os.path.join(config.DATA_ROOT, n)
-        if os.path.ismount(full):
+        if _is_mounted(full):
             left.append(n)
             continue
         try:
