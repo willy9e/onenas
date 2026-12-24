@@ -42,6 +42,7 @@ BEST_MIN = 0.23          # a best match under this isn't about the words at all
 NEAR_BEST = 0.05         # others count while they're this close to the best
 
 _lock = threading.Lock()
+_starting = threading.Lock()         # looking whether a download runs and noting that one does, in one go
 _sessions: dict[str, Any] = {}
 _get: dict[str, Any] = {"running": False, "done": 0, "error": None}
 
@@ -422,9 +423,10 @@ def _chip_asked() -> bool:
 def chip_model() -> None:
     """Download the chip's model when the chip is wanted and it isn't here (asked for from Settings, and
     looked at again every few minutes by the pages: an update can bring the need for it)."""
-    if _chip_get["running"] or time.time() - _chip_get["at"] < 300 or not _chip_asked() or not ready() or chip_ready():
-        return                            # (a download that failed is tried again after five minutes)
-    _chip_get.update(running=True, done=0, error=None, at=time.time())
+    with _starting:
+        if _chip_get["running"] or time.time() - _chip_get["at"] < 300 or not _chip_asked() or not ready() or chip_ready():
+            return                        # (a download that failed is tried again after five minutes)
+        _chip_get.update(running=True, done=0, error=None, at=time.time())
 
     def go():
         try:
@@ -499,9 +501,10 @@ def setup():
     """Turn it on: download the model (once), then the worker starts on the photos."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can turn this on")
-    if _get["running"]:
-        return {"ok": True}
-    _get.update(running=True, done=0, error=None)
+    with _starting:
+        if _get["running"]:
+            return {"ok": True}
+        _get.update(running=True, done=0, error=None)
 
     def go():
         try:

@@ -31,6 +31,8 @@ FILES = {"model": ("onnx/model_quantized.onnx", "nomic-embed-text-v1.5.onnx", 13
 SIZE = sum(f[2] for f in FILES.values())
 LONGEST = 512            # tokens looked at: about the first page
 _lock = threading.Lock()
+_starting = threading.Lock()         # looking whether a download runs and noting that one does, in one go
+_fetching = threading.Lock()         # held for a whole download: one at a time
 _session: Any = None
 _used = 0.0
 _get: dict[str, Any] = {"running": False, "done": 0, "error": None}
@@ -45,28 +47,32 @@ def ready() -> bool:
 
 
 def download() -> None:
-    d = folder()
-    d.mkdir(parents=True, exist_ok=True)
-    before = 0
-    for path, name, size, want in FILES.values():
-        dest = d / name
-        if not (dest.is_file() and dest.stat().st_size == size):
-            h, tmp = hashlib.sha256(), dest.with_suffix(".part")
-            with requests.get(BASE + path, stream=True, timeout=(15, 120)) as r:
-                r.raise_for_status()
-                with open(tmp, "wb") as f:
-                    for chunk in r.iter_content(1 << 18):
-                        f.write(chunk)
-                        h.update(chunk)
-                        _get["done"] = before + f.tell()
-                        if f.tell() > size:
-                            break
-            if h.hexdigest() != want:
-                tmp.unlink(missing_ok=True)
-                raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
-            os.replace(tmp, dest)
-        before += size
-        _get["done"] = before
+    """Fetch the files that aren't here yet, checked against their checksums. Settings starts this, and so does
+    setting up the AI on this NAS (addons/ai): the second one waits for the first, and finds them here. Two at
+    once wrote into the same file, and one of them ended in "No such file or directory"."""
+    with _fetching:
+        d = folder()
+        d.mkdir(parents=True, exist_ok=True)
+        before = 0
+        for path, name, size, want in FILES.values():
+            dest = d / name
+            if not (dest.is_file() and dest.stat().st_size == size):
+                h, tmp = hashlib.sha256(), dest.with_suffix(".part")
+                with requests.get(BASE + path, stream=True, timeout=(15, 120)) as r:
+                    r.raise_for_status()
+                    with open(tmp, "wb") as f:
+                        for chunk in r.iter_content(1 << 18):
+                            f.write(chunk)
+                            h.update(chunk)
+                            _get["done"] = before + f.tell()
+                            if f.tell() > size:
+                                break
+                if h.hexdigest() != want:
+                    tmp.unlink(missing_ok=True)
+                    raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
+                os.replace(tmp, dest)
+            before += size
+            _get["done"] = before
 
 
 # ---------------------------------------------------------------- words → tokens (BERT's, uncased)
@@ -165,9 +171,10 @@ def setup():
     """Turn it on: download the model (once); new files and searches use it from then on, older files follow."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can turn this on")
-    if _get["running"]:
-        return {"ok": True}
-    _get.update(running=True, done=0, error=None)
+    with _starting:
+        if _get["running"]:
+            return {"ok": True}
+        _get.update(running=True, done=0, error=None)
 
     def go():
         try:

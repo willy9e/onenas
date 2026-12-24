@@ -1,8 +1,10 @@
 """Search by meaning and photo search, the bookkeeping around them: watching how far they've got isn't
-using OneNAS, what's to go is counted only while it's being done, and Tasks says of each job what the
-worker really does with it."""
+using OneNAS, what's to go is counted only while it's being done, their models are downloaded once
+however many ask, and Tasks says of each job what the worker really does with it."""
+import hashlib
 import os
 import re
+import threading
 import time
 
 import pytest
@@ -69,6 +71,143 @@ def test_whats_to_go_is_counted_only_while_its_being_done(cl, monkeypatch):
             assert (d["on"], d["ready"]) == (on, here)
             left[on, here] = d["left"]
         assert left == {(True, True): 1, (True, False): None, (False, True): None, (False, False): None}, path
+
+
+# ---------------------------------------------------------------- one download at a time
+class Net:
+    """Stands in for where search by meaning's model comes from: two small files. The first one asked for comes in
+    two halves, with half a second in between for somebody else to have started on it too."""
+
+    def __init__(self, monkeypatch, folder):
+        import requests
+        from onenas import meaning
+        self.files = {"nomic-embed-text-v1.5.onnx": b"the model " * 900, "nomic-embed-text-v1.5.txt": b"roof\n##ing\n" * 90}
+        self.folder, self.asked, self.began, self.two = folder, [], threading.Event(), threading.Event()
+        monkeypatch.setenv("MEANING_MODEL", str(folder))
+        monkeypatch.setattr(meaning, "FILES", {k: (n, n, len(self.files[n]), hashlib.sha256(self.files[n]).hexdigest()) for k, n in zip(("model", "words"), self.files)})
+        monkeypatch.setattr(meaning, "_get", {"running": False, "done": 0, "error": None})
+        monkeypatch.setattr(requests, "get", self.get)
+
+    def get(self, url, **kw):
+        net, name = self, url.rsplit("/", 1)[1]
+
+        class R:
+            def raise_for_status(self): pass
+            def json(self): return {"models": [{"name": "gemma4:e2b"}]}        # the AI's own model is here already
+            def iter_content(self, n):
+                body, alone = net.files[name], not net.began.is_set()
+                net.asked.append(name)
+                (net.began if alone else net.two).set()
+                yield body[:len(body) // 2]
+                if alone:
+                    net.two.wait(0.5)
+                yield body[len(body) // 2:]
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        return R()
+
+    def right(self):
+        """Each file asked for once, here, whole, and nothing left over."""
+        assert self.asked == list(self.files)
+        assert {p.name: p.read_bytes() for p in self.folder.iterdir()} == self.files
+
+
+def test_two_downloads_of_one_model_dont_write_into_the_same_file(monkeypatch, tmp_path):
+    """The second emptied the file the first was writing, whichever was done first took it away, and the other
+    ended in "No such file or directory"."""
+    from onenas import meaning
+    net, wrong = Net(monkeypatch, tmp_path), []
+
+    def fetch():
+        try:
+            meaning.download()
+        except Exception as e:
+            wrong.append(repr(e))
+    both = [threading.Thread(target=fetch) for _ in range(2)]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join(10)
+    assert wrong == []
+    net.right()
+
+
+@pytest.mark.parametrize("first", ["the AI", "Turn on"])
+def test_setting_up_the_ai_and_turn_on_share_one_download(monkeypatch, tmp_path, first):
+    """Setting up the AI on this NAS downloads search by meaning's model as its last step, without a look at whether
+    Settings is at it. The one that lost said "No such file or directory": the AI's set-up stopped there, or Turn on did."""
+    from onenas import config, meaning
+    reset_db()
+    monkeypatch.setenv("STATE_DIR", str(tmp_path / "state"))
+    for k in ("OLLAMA_URL", "OLLAMA_MODEL", "VISION_MODEL", "SENSITIVE_CHECK", "MEANING_SEARCH"):
+        monkeypatch.setattr(config, k, getattr(config, k))                     # put back afterwards
+    cl = client(addons=("ai",))
+    from addon_ai import local
+    monkeypatch.setattr(local, "_up", {"running": False, "step": "", "pct": None, "error": None})
+    monkeypatch.setattr(local, "bring_up", lambda: None)                       # started below, when it's its turn
+    assert cl.post("/api/ai/local", json={"on": True}).json()["local"]["on"]
+    models = tmp_path / "models"
+    net, ai = Net(monkeypatch, models), threading.Thread(target=local._go)
+    starts = [ai.start, lambda: cl.post("/api/meaning/setup")]
+    for start in (starts if first == "the AI" else starts[::-1]):
+        start()
+        assert net.began.wait(5)                                               # it has begun on the model
+    ai.join(10)
+    for _ in range(200):
+        d = cl.get("/api/meaning").json()
+        if not d["downloading"]:
+            break
+        time.sleep(0.05)
+    assert (local._up["error"], d["error"], d["ready"], d["downloading"]) == (None, None, True, False)
+    assert cl.get("/api/ai").json()["local"]["step"] == "ready"
+    net.right()
+
+
+class Together(dict):
+    """What's noted of a download, for two who look at the same instant whether one is running: each look waits a
+    moment for the other's. (If the other is kept out until this one has noted its start, it's alone and goes on.)"""
+
+    def __init__(self, was):
+        super().__init__(was)
+        self.both = threading.Barrier(2)
+
+    def __getitem__(self, key):
+        v = super().__getitem__(key)
+        if key in ("running", "at"):                                           # (the chip's is also looked at for when it was last tried)
+            try:
+                self.both.wait(0.3)
+            except threading.BrokenBarrierError:
+                pass
+        return v
+
+
+@pytest.mark.parametrize("which", ["search by meaning", "photo search", "the graphics chip"])
+def test_pressed_twice_at_the_same_instant_one_download_starts(monkeypatch, which):
+    from onenas import meaning, pictures
+    enough = threading.Event()
+
+    def download(*a):
+        enough.wait(10)
+        raise RuntimeError("the test has seen enough")                         # so nothing is turned on after it
+    monkeypatch.setattr(meaning, "download", download)
+    monkeypatch.setattr(pictures, "download", download)
+    monkeypatch.setattr(pictures, "_fetch", download)
+    for name, says in (("_chip_asked", True), ("ready", True), ("chip_ready", False)):
+        monkeypatch.setattr(pictures, name, lambda says=says: says)
+    part, noted, press, thread = {"search by meaning": (meaning, "_get", meaning.setup, "meaning-download"),
+                                  "photo search": (pictures, "_get", pictures.setup, "clip-download"),
+                                  "the graphics chip": (pictures, "_chip_get", pictures.chip_model, "chip-model")}[which]
+    monkeypatch.setattr(part, noted, Together({"running": False, "done": 0, "error": None, "at": 0.0}))
+    two = [threading.Thread(target=press) for _ in range(2)]
+    for t in two:
+        t.start()
+    for t in two:
+        t.join(5)
+    begun = [t for t in threading.enumerate() if t.name == thread]
+    enough.set()
+    for t in begun:
+        t.join(5)
+    assert len(begun) == 1
 
 
 # ---------------------------------------------------------------- Tasks
