@@ -121,7 +121,7 @@ def trash(request: Request, body: dict = Body(...)):
                 organize.quarantine(c, i)
                 n += 1
                 freed += r["size"] or 0
-            except organize.MoveError as e:
-                errors.append(f"{r['path']}: {e}")
+            except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone
+                errors.append(f"{r['path']}: {getattr(e, 'strerror', None) or e}")
     activity.log("delete", f"Clean-up: moved {n} file{'s' if n != 1 else ''} to the Trash", request)
     return {"trashed": n, "bytes": freed, "errors": errors[:20]}

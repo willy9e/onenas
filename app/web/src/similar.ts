@@ -25,6 +25,13 @@ export async function viewSimilar() {
 export const actions = {
   simPick: el => { const g = need(S.sim?.[Number(el.dataset.g)]); g.best = Number(el.value); el.closest(".simrow")?.querySelectorAll(".simph").forEach(x => x.classList.toggle("best", !!x.querySelector("input")?.checked)); },
   simKeep: el => guard(async () => { const g = need(S.sim?.[Number(el.dataset.g)]), rm = g.photos.map(p => p.id).filter(i => i !== g.best);
-    const r = await api<{ trashed: number }>("/api/similar/keep", { method: "POST", body: { keep: g.best, remove: rm } }); toast(`Kept one; ${r.trashed} in the Trash`); el.closest(".simg")?.remove(); }),
+    const r = await api<{ trashed: number; failed?: { id: number; error: string }[] }>("/api/similar/keep", { method: "POST", body: { keep: g.best, remove: rm } });
+    const stuck = r.failed ?? [], card = el.closest(".simg");
+    if (!stuck.length) { toast(`Kept one; ${r.trashed} in the Trash`); card?.remove(); return; }
+    // Some couldn't be moved: they stay on the card beside the one that's kept, and the toast says why
+    g.photos = g.photos.filter(p => p.id === g.best || stuck.some(f => f.id === p.id));
+    card?.querySelectorAll<HTMLInputElement>(".simph input").forEach(i => { if (!g.photos.some(p => p.id === Number(i.value))) i.closest(".simph")?.remove(); });
+    const head = card?.querySelector("b"); if (head) head.textContent = `${g.photos.length} photos`;
+    toast(`Kept one; ${r.trashed} in the Trash · ${stuck.length} couldn't be moved: ${stuck[0]?.error}`, 9000); }),
   simSkip: el => { el.closest(".simg")?.remove(); },
 } satisfies Actions;

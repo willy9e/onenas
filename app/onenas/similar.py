@@ -166,13 +166,14 @@ def similar(limit: int = Query(60, ge=1, le=500)):
 
 @router.post("/api/similar/keep")
 def keep(request: Request, body: dict = Body(...)):
-    """{"keep": id, "remove": [ids]}: the others go to the Trash."""
+    """{"keep": id, "remove": [ids]}: the others go to the Trash. One that can't be moved doesn't stop
+    the rest: it's named in `failed`, with why."""
     from .routes.duplicates import on_disk
     remove = [int(i) for i in (body.get("remove") or [])][:200]
     best = int(body.get("keep") or 0)
     if best in remove:
         raise HTTPException(400, "Can't keep and remove the same photo")
-    n = 0
+    n, failed = 0, []
     with db.connect() as c:
         # The others go only while the one that stays is really there. A photo deleted from the share since
         # the last scan, or on a drive that's unplugged, is still in the list: then the others are all there is.
@@ -188,7 +189,7 @@ def keep(request: Request, body: dict = Body(...)):
             try:
                 organize.quarantine(c, i)
                 n += 1
-            except organize.MoveError:
-                pass
+            except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone
+                failed.append({"id": i, "error": getattr(e, "strerror", None) or str(e)})
     activity.log("delete", f"Moved {n} similar photo{'s' if n != 1 else ''} to the Trash", request)
-    return {"trashed": n}
+    return {"trashed": n, "failed": failed}

@@ -246,6 +246,38 @@ def test_similar_photos_keeper_has_to_be_one_the_account_sees(cl):
     assert _signin("Dad").post("/api/similar/keep", json={"keep": grp["best"], "remove": others}).json()["trashed"] == 2
 
 
+def _stuck(monkeypatch, rel, why):
+    """The move to the Trash fails for this one file, as on a full disk or without the rights to it."""
+    from onenas import organize
+    real = organize._move
+
+    def move(src, dst):
+        if src == rel:
+            raise why
+        return real(src, dst)
+    monkeypatch.setattr(organize, "_move", move)
+
+
+def test_one_file_that_cant_be_moved_doesnt_stop_the_rest(cl, monkeypatch):
+    grp = _burst("S4a/Burst")
+    first, second = [p for p in grp["photos"] if p["id"] != grp["best"]]
+    _stuck(monkeypatch, first["path"], PermissionError(13, "Permission denied", _full(first["path"])))
+    r = cl.post("/api/similar/keep", json={"keep": grp["best"], "remove": [first["id"], second["id"]]})
+    # the one after it still goes, and the answer says which one stayed and why
+    assert r.status_code == 200 and r.json() == {"trashed": 1, "failed": [{"id": first["id"], "error": "Permission denied"}]}
+    assert os.path.isfile(_full(first["path"])) and _trashed("S4a/Burst") == [second["name"]]
+    assert cl.get("/api/activity").json()["rows"][0]["detail"] == "Moved 1 similar photo to the Trash"
+    # the same in the clean-up
+    ids = [_real_file(f"S4a/Junk/{n}", n.encode() * 40) for n in ("a.tmp", "b.tmp", "c.tmp")]
+    _stuck(monkeypatch, "S4a/Junk/b.tmp", OSError(28, "No space left on device"))
+    r = cl.post("/api/cleanup/trash", json={"ids": ids})
+    assert r.status_code == 200 and r.json() == {"trashed": 2, "bytes": 400, "errors": ["S4a/Junk/b.tmp: No space left on device"]}
+    assert os.path.isfile(_full("S4a/Junk/b.tmp")) and _trashed("S4a/Junk") == ["a.tmp", "c.tmp"]
+    # nothing in the way: nothing is said to have stayed
+    monkeypatch.undo()
+    assert cl.post("/api/similar/keep", json={"keep": grp["best"], "remove": [first["id"]]}).json() == {"trashed": 1, "failed": []}
+
+
 # ---------------------------------------------------------------- duplicates and the clean-up
 def test_copies_are_set_aside_only_while_the_one_kept_is_on_the_disk(cl):
     a = _real_file("S4a/Docs/will.pdf", b"%PDF the will")
