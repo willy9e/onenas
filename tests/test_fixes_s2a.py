@@ -257,3 +257,33 @@ def test_a_file_copied_to_another_drive_never_lands_on_one_that_took_its_name(mo
             assert organize._move("S2a/Here/a.txt", "S2a/Other/a.txt") == "S2a/Other/a.txt"
         assert _names("S2a/Other") == ["a.txt"] and _names("S2a/Here") == []
         assert organize._move("S2a/Other/a.txt", "S2a/Here/a.txt") == "S2a/Here/a.txt"      # back, for the other way
+
+
+# ---------------------------------------------------------------- a Reject that rejects nothing
+def test_reject_says_so_when_there_was_nothing_to_reject():
+    _setup()
+    cl = client()
+    page = _waiting(cl)
+    a, b, c, d, e = (page[f"S2a/Downloads/{n}.pdf"]["id"] for n in "abcde")
+    assert cl.post(f"/api/suggestions/{a}/approve").status_code == 200
+    os.remove(f"{_root()}/S2a/Downloads/c.pdf")
+    assert cl.post(f"/api/suggestions/{c}/approve").status_code == 409            # nothing to move: it failed
+
+    def decided():
+        return sorted((x["id"], x["status"]) for x in cl.get("/api/suggestions/history").json()["rows"])
+    assert decided() == [(a, "approved"), (c, "failed")]
+    # a page read before that still shows them: "Rejected" would be untrue, the file moved (or couldn't be)
+    for gone in (a, c, 999999):
+        r = cl.post(f"/api/suggestions/{gone}/reject")
+        assert r.status_code == 409 and r.json()["detail"] == "suggestion not pending"
+    assert decided() == [(a, "approved"), (c, "failed")]
+    # rejected a second time (a double tap, a go again after a lost answer) is still what was asked for
+    for _ in range(2):
+        r = cl.post(f"/api/suggestions/{d}/reject")
+        assert r.status_code == 200 and r.json() == {"ok": True}
+    assert decided() == [(a, "approved"), (c, "failed"), (d, "rejected")]
+    # many at once: the ones nothing came of are told apart
+    r = cl.post("/api/suggestions/bulk", json={"action": "reject", "ids": [a, e, d, 999999]}).json()
+    assert r["done"] == [e, d]
+    assert r["failed"] == [{"id": a, "error": "suggestion not pending"}, {"id": 999999, "error": "suggestion not pending"}]
+    assert set(_waiting(cl)) == {"S2a/Downloads/b.pdf"}

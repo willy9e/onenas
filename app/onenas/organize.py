@@ -201,10 +201,15 @@ def _approve(conn, suggestion_id, to_path):
 
 def reject(conn, suggestion_id):
     with _deciding(conn, suggestion_id):        # not while an approve is still moving the file
-        conn.execute(
+        done = conn.execute(
             "UPDATE suggestions SET status='rejected', decided_at=now() WHERE id=%s AND status='pending'",
             (suggestion_id,),
-        )
+        ).rowcount
+        # Rejected already (a second tap, a go again after a lost answer) is what was asked for. Approved,
+        # failed or gone is not: the file moved, or the suggestion isn't there, and saying "rejected" hid that.
+        if not done and not conn.execute("SELECT 1 FROM suggestions WHERE id=%s AND status='rejected'",
+                                         (suggestion_id,)).fetchone():
+            raise MoveError("suggestion not pending")
 
 
 def undo(conn, move_id):
