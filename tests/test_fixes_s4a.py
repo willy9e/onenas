@@ -332,6 +332,20 @@ def test_cleanup_moves_a_copy_only_while_what_stays_is_on_the_disk(cl):
     assert trash(others[0]["id"])["trashed"] == 1 and os.path.isfile(_full(others[1]["path"]))
 
 
+def test_two_folders_with_the_same_files_leave_each_others_empty_files_alone(cl):
+    # a phone's photos, imported twice. Each folder has an empty file of its own, and every empty file has the one checksum
+    for folder in ("S4a/Phone", "S4a/Backup/Phone"):
+        for n in ("a.jpg", "b.jpg"):
+            _real_file(f"{folder}/{n}", f"photo {n}".encode() * 9)
+    _real_file("S4a/Phone/.nomedia", b"")
+    _real_file("S4a/Backup/Phone/done.txt", b"")
+    pairs = cl.get("/api/duplicates/folders").json()["pairs"]
+    assert [(p["a"], p["b"], p["files"]) for p in pairs] == [("S4a/Backup/Phone", "S4a/Phone", 2)]       # as the list counts them
+    r = cl.post("/api/duplicates/folders/resolve", json={"keep": "S4a/Phone", "remove": "S4a/Backup/Phone"}).json()
+    assert sorted(r["moved"]) == ["_to_delete/S4a/Backup/Phone/a.jpg", "_to_delete/S4a/Backup/Phone/b.jpg"] and r["failed"] == []
+    assert os.path.isfile(_full("S4a/Backup/Phone/done.txt")) and _trashed("S4a/Backup/Phone") == ["a.jpg", "b.jpg"]
+
+
 # ---------------------------------------------------------------- sensitive pictures
 def _hiding(cl, name):
     """An account the owner has set to hide sensitive pictures: its number, and signed in."""
