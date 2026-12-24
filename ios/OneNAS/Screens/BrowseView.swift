@@ -7,6 +7,8 @@ struct BrowseView: View {
     @Environment(Session.self) private var session
     @Environment(Router.self) private var router
     var path: String
+    /// How many pages lie under this one, known from the first time it came up.
+    @State private var depth: Int?
     @State private var listing: Loaded<Listing> = .waiting
     @State private var round = Round()
     // The web's Browse options, remembered on this iPhone under the web's names for them
@@ -130,6 +132,11 @@ struct BrowseView: View {
             if listing.value?.locked == true { LockedFolderView(path: path) } else { sheets }
         }
         // Loaded again when how it's sorted or what it shows changes
+        .onAppear {
+            let mine = depth ?? router.path.count
+            depth = mine
+            router.folders[mine] = path
+        }
         .task(id: "\(sort.rawValue) \(showsHidden)") { await load() }
         .task(id: Uploads.shared.landed[path]) {
             // What was sent shows once the NAS has looked at the folder again: ask a few times
@@ -473,7 +480,7 @@ struct BrowseView: View {
         Group {
             if isDeep {
                 // Words stand in from the cards' edge, as the headings do; a chip has an edge of its own
-                FilesExtra.Crumbs(path: path) { router.push(.folder($0)) }.padding(.horizontal, 4)
+                FilesExtra.Crumbs(path: path) { router.go(to: $0) }.padding(.horizontal, 4)
             } else {
                 Flow(spacing: 8, lineSpacing: 8) {
                     Button { router.push(.page(.shared)) } label: { SearchChip(text: "Shared", icon: "person.2") }

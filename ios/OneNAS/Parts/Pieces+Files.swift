@@ -385,11 +385,15 @@ extension FilesExtra {
             var words: String
             /// Some of them aren't here: the words stay until they've been read.
             var short: Bool
+            /// Because somebody stopped it, who knows that.
+            var stopped: Bool
         }
 
         /// How many files were asked for since it was last idle, and how many of those it's done with.
         private(set) var total = 0
         private(set) var done = 0
+        /// How much of the one it's at is here, 0 to 1.
+        private(set) var part = 0.0
         private(set) var busy = false
         private(set) var outcome: Outcome?
         /// Whose files these are: nobody else is told what came of them.
@@ -444,7 +448,8 @@ extension FilesExtra {
             while session.client === client, client.token != nil, !Task.isCancelled, !waiting.isEmpty {
                 let file = waiting.removeFirst()
                 do {
-                    if !Self.isHere(file) { try await Offline.shared.keep(file, from: client) }
+                    part = 0
+                    if !Self.isHere(file) { try await Offline.shared.keep(file, from: client) { [weak self] in self?.part = $0 } }
                     kept += 1
                     triedAgain = false
                 } catch is CancellationError {
@@ -471,6 +476,7 @@ extension FilesExtra {
                     why = "\(file.name): \(error.localizedDescription)"
                 }
                 done += 1
+                part = 0
             }
             waiting = []
             busy = false
@@ -480,9 +486,14 @@ extension FilesExtra {
         }
 
         private func finish(stopped: Bool) {
+            let stopped = stopped && kept < total
             var words = FilesExtra.kept(kept, of: total)
-            if !stopped, kept < total, let why { words += ". \(why)" }
-            let now = Outcome(words: words, short: !stopped && kept < total)
+            if stopped {
+                words = kept == 0 ? "Stopped" : "Stopped. \(words)"
+            } else if kept < total, let why {
+                words += ". \(why)"
+            }
+            let now = Outcome(words: words, short: !stopped && kept < total, stopped: stopped)
             outcome = now
             // VoiceOver is somewhere else by now
             AccessibilityNotification.Announcement(words).post()
@@ -503,7 +514,7 @@ extension FilesExtra {
             let keeper = BulkKeeper.shared
             if keeper.busy {
                 strip(tall: false) {
-                    ProgressView(value: Double(keeper.done), total: Double(max(keeper.total, 1)))
+                    ProgressView(value: min(Double(keeper.done) + keeper.part, Double(keeper.total)), total: Double(max(keeper.total, 1)))
                         .tint(Theme.shared.accent).frame(width: 60)
                     words(keeper.total == 1 ? "Keeping 1 file on this iPhone…"
                                             : "Keeping \(min(keeper.done + 1, keeper.total).formatted()) of \(keeper.total.formatted()) on this iPhone…")
@@ -513,8 +524,8 @@ extension FilesExtra {
                 }
             } else if let outcome = keeper.outcome, keeper.client === session.client {
                 strip(tall: !outcome.short) {
-                    Image(systemName: outcome.short ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(outcome.short ? Theme.warn : Theme.shared.accent)
+                    Image(systemName: outcome.stopped ? "stop.circle.fill" : outcome.short ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(outcome.stopped ? Theme.muted : outcome.short ? Theme.warn : Theme.shared.accent)
                         .accessibilityHidden(true)
                     words(outcome.words)
                     if outcome.short { button("OK") { keeper.dismiss() } }

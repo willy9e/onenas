@@ -93,11 +93,26 @@ struct MainView: View {
 /// (a List draws each as a row with an arrow, and gives the whole row's tap to it) pushes here.
 @MainActor @Observable
 final class Router {
-    var path = NavigationPath()
+    var path = NavigationPath() {
+        // What was gone back from isn't on the way any more
+        didSet { folders = folders.filter { $0.key <= path.count } }
+    }
+    /// The folders among the open pages, by how many pages lie under each.
+    @ObservationIgnored var folders: [Int: String] = [:]
 
     func push(_ route: Route) { path.append(route) }
     /// To a page that isn't one of the routes: a title in the Library.
     func push<Place: Hashable>(_ place: Place) { path.append(place) }
+
+    /// To a folder on the way to this one: back to its page when that's among those open, as Back
+    /// would get there, else on to a new one.
+    func go(to folder: String) {
+        if let depth = folders.filter({ $0.key < path.count && $0.value == folder }).keys.max() {
+            path.removeLast(path.count - depth)
+        } else {
+            push(.folder(folder))
+        }
+    }
 }
 
 /// A page that isn't one of the routes, on its way onto a tab's stack. Every page is pushed as a
@@ -237,14 +252,20 @@ extension View {
                 case .web(let route, let title): WebPageView(route: route, title: title)
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .opened()
         }
         // A title in the Library opens from Home's "Carry on" as well as from the Library itself,
         // and an album from the Library's Music shelf as well as from Music.
-        .navigationDestination(for: LibTab.self) { LibraryListView(tab: $0).background(Theme.bg.ignoresSafeArea()) }
-        .navigationDestination(for: LibRef.self) { LibraryOneView(ref: $0).background(Theme.bg.ignoresSafeArea()) }
-        .navigationDestination(for: Album.self) { AlbumView(album: $0).background(Theme.bg.ignoresSafeArea()) }
-        .navigationDestination(for: FileAlbum.self) { PhotoAlbumView(album: $0).background(Theme.bg.ignoresSafeArea()) }
-        .navigationDestination(for: Pushed.self) { $0.page().background(Theme.bg.ignoresSafeArea()) }
+        .navigationDestination(for: LibTab.self) { LibraryListView(tab: $0).opened() }
+        .navigationDestination(for: LibRef.self) { LibraryOneView(ref: $0).opened() }
+        .navigationDestination(for: Album.self) { AlbumView(album: $0).opened() }
+        .navigationDestination(for: FileAlbum.self) { PhotoAlbumView(album: $0).opened() }
+        .navigationDestination(for: Pushed.self) { $0.page().opened() }
+    }
+
+    /// A page opened from another, on the app's own background, with its title in the bar: unless it's
+    /// told, that's as big as the title of the page it was opened from.
+    private func opened() -> some View {
+        background(Theme.bg.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline)
     }
 }

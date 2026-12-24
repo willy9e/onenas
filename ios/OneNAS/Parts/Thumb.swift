@@ -314,6 +314,8 @@ struct ItemRow: View {
                     .padding(.top, 3)
                 }
             }
+            // The line under a row starts at its name, whatever else is said below that
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
     }
 

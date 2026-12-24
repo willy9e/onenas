@@ -254,6 +254,18 @@ final class Offline {
         if unsaved { save() }
     }
 
+    /// The file at the place a lost one had: one that was put back, from the Trash or with the drive
+    /// it's on, is known to the NAS by another number. It's taken for the same file when it's just
+    /// what the copy is of; another one of that name leaves what may be the last copy alone.
+    func back(_ now: Item, for id: Int) {
+        guard let at = place(of: id), !has(now.id), kept[at].isCopy(of: now) else { return }
+        kept[at].item = now
+        kept[at].gone = false
+        unsaved = true
+        note(now)
+        if unsaved { save() }
+    }
+
     /// A file was just changed on the NAS from this iPhone, by a page that put another in its place.
     /// What's here of it isn't it any more, though the NAS hasn't described the new one yet: what was
     /// only opened goes, and a copy that's kept is fetched again.
@@ -311,6 +323,7 @@ final class Offline {
         // A NAS that went quiet is asked for a few seconds whether it's there, not for half a minute
         guard !list.isEmpty, await session.isBack(), let client = session.client, mine == round else { return }
         defer { if mine == round, unsaved { save() } }
+        var folders: [String: [Item]] = [:]
         for id in list.map(\.id) where has(id) {
             do {
                 let now = try await client.item(id)
@@ -318,6 +331,12 @@ final class Offline {
                 note(now)
             } catch {
                 guard mine == round, goesOn(after: error, about: id, session, client) else { return }
+                guard let lost = kept(id), lost.gone else { continue }
+                // What's there now, asked once for each folder that something is missing from
+                let place = lost.item.folder
+                if folders[place] == nil { folders[place] = (try? await client.browse(place))?.files ?? [] }
+                guard mine == round, session.client === client else { return }
+                if let now = folders[place]?.first(where: { $0.name == lost.item.name }) { back(now, for: id) }
             }
         }
         renew(for: session)

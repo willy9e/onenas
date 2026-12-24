@@ -587,7 +587,8 @@ extension Watching {
             let offline = Offline.shared
             guard offline.has(item.id) else { return nil }
             do {
-                let now = try await client.item(item.id)
+                // With a copy here, a NAS that says nothing isn't waited for longer than to see if it's there
+                let now = try await Session.within(4) { try await client.item(item.id) }
                 guard client === self.client else { return nil }
                 offline.heard(now)
                 return offline.file(for: now)

@@ -377,7 +377,7 @@ struct ItemView: View {
                 Button {
                     fetchFile(toShare: false)
                 } label: {
-                    Label("Download and open", systemImage: "eye")
+                    Label(offline.file(for: it) == nil ? "Download and open" : "Open", systemImage: "eye")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Theme.shared.accent)
                         .frame(maxWidth: .infinity, minHeight: 44)

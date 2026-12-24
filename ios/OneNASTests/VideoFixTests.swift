@@ -176,6 +176,26 @@ final class VideoFixTests: XCTestCase {
     }
 
     @MainActor
+    func testAFileThatWasPutBackIsFoundAgain() throws {
+        try write([copy(of: file(1), for: nil)])
+        let offline = open()
+        offline.missed(1)
+        // Another file under the same name: what may be the last copy of the lost one stays as it is
+        var other = file(8)
+        other.size = 4
+        offline.back(other, for: 1)
+        XCTAssertNil(offline.kept(8))
+        XCTAssertEqual(offline.kept(1)?.gone, true)
+        // The same file, which has a new number since it was put back
+        offline.back(file(9), for: 1)
+        XCTAssertNil(offline.kept(1))
+        XCTAssertNil(offline.kept(9)?.note)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(offline.file(for: file(9)))), Data("old".utf8))
+        XCTAssertEqual(open().list.map(\.id), [9])
+        XCTAssertNil(open().kept(9)?.note)
+    }
+
+    @MainActor
     func testARenamedFileKeepsItsCopy() throws {
         try write([copy(of: file(1), for: nil)])
         let offline = open()
