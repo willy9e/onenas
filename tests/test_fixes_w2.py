@@ -328,6 +328,19 @@ def test_back_to_the_defaults_resets_what_its_box_shows(cl):
     assert "sectionFields(sec)" in again and "PREF_DEFAULTS[f.k]" in again and "setPrefs(" in again
     assert "S.prefTarget || !isLocked(f.k)" in again        # what the owner fixed for this account is left out, or the NAS refuses the lot
     assert "${sectionFields(id).map(fieldHTML).join(\"\")}" in web      # the box and its button go by one list
+    # a number typed right before the button is pressed isn't saved after it, over the usual value the box then shows
+    assert again.index("changed.delete(f.k)") < again.index("await setPrefs(")
+
+
+def test_two_options_changed_in_one_moment_are_both_saved(cl):
+    """A number is saved when its box is left, and the click that leaves it may tick the next box. Two changes
+    within a moment: only the second was saved, though the page said "Saved" and showed both."""
+    got = cl.put("/api/prefs", json={"due.days": 45, "due.hidden_sources": ["document"]}).json()["prefs"]      # what is sent now: both
+    assert (got["due.days"], got["due.hidden_sources"]) == (45, ["document"])
+    save = _part(_src("prefs.ts"), 'document.addEventListener("change", e => {', "\n});")
+    assert save.index("changed.set(el.dataset.pref as PrefKey, el);") < save.index("pend = setTimeout(")
+    assert "[...changed].map(([k, box]) => [k, valueOf(box)])" in save and save.index("changed.clear();") < save.index("await setPrefs(")
+    assert "[k]: valueOf(el)" not in save
 
 
 # ---------------------------------------------------------------- whose options a change is saved to

@@ -257,13 +257,18 @@ function valueOf(el: HTMLInputElement): unknown {
 }
 
 let pend: ReturnType<typeof setTimeout> | undefined;
+const changed = new Map<PrefKey, HTMLInputElement>();        // the boxes the next save takes
 document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (!el.dataset?.pref) return;
-  const k = el.dataset.pref as PrefKey;
+  // The click that finishes a number being typed may tick the next box: then two change within a moment, and both are saved.
+  changed.set(el.dataset.pref as PrefKey, el);
   clearTimeout(pend);
   pend = setTimeout(() => guard(async () => {
-    await setPrefs({ [k]: valueOf(el) } as Partial<PrefValues>);
+    if (!changed.size) return;                                // put back to the defaults meanwhile (prefReset)
+    const patch = Object.fromEntries([...changed].map(([k, box]) => [k, valueOf(box)]));
+    changed.clear();
+    await setPrefs(patch as Partial<PrefValues>);
     toast("Saved", 1200);
     if (!S.prefTarget && rerender && $maybe(".optpop")) rerender();
   }), 150);
@@ -296,8 +301,10 @@ export const actions: Actions = {
     // Exactly the options this box shows, each saved at its usual value. Going by the start of their names took
     // options set elsewhere with it (Coming up's reminder times) and missed ones named otherwise (Emptying the Trash).
     // What the owner fixed for this account is left out: the NAS would refuse the lot.
-    const patch = Object.fromEntries(sectionFields(sec).filter(f => S.prefTarget || !isLocked(f.k)).map(f => [f.k, PREF_DEFAULTS[f.k]]));
-    if (Object.keys(patch).length) await setPrefs(patch as Partial<PrefValues>);
+    const fields = sectionFields(sec).filter(f => S.prefTarget || !isLocked(f.k));
+    fields.forEach(f => changed.delete(f.k));                 // a number typed right before this was pressed isn't saved after it
+    const patch = Object.fromEntries(fields.map(f => [f.k, PREF_DEFAULTS[f.k]]));
+    if (fields.length) await setPrefs(patch as Partial<PrefValues>);
     toast("Back to the defaults");
     const box = el.closest(".prefsec"); if (box) box.outerHTML = sectionHTML(sec);
     if (rerender && $maybe(".optpop")) rerender();
