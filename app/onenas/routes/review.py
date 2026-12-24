@@ -213,6 +213,7 @@ def rule_create(sid: int, body: dict = Body(default={})):
         # rule was made from keeps its number (its card is where the folder was chosen), and so does one that
         # goes there anyway. One that's being approved or rejected at this very moment is left to that: the
         # lock is organize's, taken for a few hundred at a time, as the database has room for only so many.
+        # One whose file is in the rule's folder already has nothing left to suggest, and goes.
         moved = 0
         for i in range(0, len(ids), 500):
             moved += c.execute(f"""
@@ -221,13 +222,16 @@ def rule_create(sid: int, body: dict = Body(default={})):
                     FROM suggestions WHERE id = ANY(%(ids)s) AND status = 'pending'
                 ), free AS MATERIALIZED (
                     SELECT id, dest FROM hit WHERE pg_try_advisory_xact_lock({organize.DECIDING}, (id %% 2147483648)::int)
+                ), there AS (
+                    DELETE FROM suggestions s USING free f
+                    WHERE s.id = f.id AND s.status = 'pending' AND s.from_path = f.dest
                 ), kept AS (
                     UPDATE suggestions s SET to_path = f.dest, reason = %(why)s, confidence = 1.0 FROM free f
-                    WHERE s.id = f.id AND s.status = 'pending' AND (s.to_path = f.dest OR s.id = %(sid)s)
+                    WHERE s.id = f.id AND s.status = 'pending' AND s.from_path <> f.dest AND (s.to_path = f.dest OR s.id = %(sid)s)
                     RETURNING s.id
                 ), old AS (
                     DELETE FROM suggestions s USING free f
-                    WHERE s.id = f.id AND s.status = 'pending' AND s.to_path <> f.dest AND s.id <> %(sid)s
+                    WHERE s.id = f.id AND s.status = 'pending' AND s.from_path <> f.dest AND s.to_path <> f.dest AND s.id <> %(sid)s
                     RETURNING s.item_id, s.from_path, f.dest, s.created_at
                 ), new AS (
                     INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence, created_at)

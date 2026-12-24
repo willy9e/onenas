@@ -287,3 +287,39 @@ def test_reject_says_so_when_there_was_nothing_to_reject():
     assert r["done"] == [e, d]
     assert r["failed"] == [{"id": a, "error": "suggestion not pending"}, {"id": 999999, "error": "suggestion not pending"}]
     assert set(_waiting(cl)) == {"S2a/Downloads/b.pdf"}
+
+
+# ---------------------------------------------------------------- approved to the place the file is in
+def test_approving_to_the_place_the_file_is_in_renames_nothing():
+    c = _setup()
+    cl = client()
+    page = _waiting(cl)
+    a, b, d = (page[f"S2a/Downloads/{n}.pdf"]["id"] for n in "abd")
+    # the folder typed back to the one the file is in (the web sends what's in the box)
+    for there in ("S2a/Downloads/a.pdf", "/S2a/Downloads/./a.pdf"):
+        r = cl.post(f"/api/suggestions/{a}/approve", json={"to_path": there})
+        assert r.status_code == 409 and r.json()["detail"] == "the file is already there"
+    assert sorted(os.listdir(f"{_root()}/S2a/Downloads")) == [f"{n}.pdf" for n in "abcde"]       # no "a (2).pdf"
+    assert cl.get("/api/moves").json() == []
+    # it still waits, as it was, and can go where it was meant to
+    assert [_waiting(cl)["S2a/Downloads/a.pdf"][k] for k in ("id", "to_path")] == [a, "S2a/Bills/Duke/a.pdf"]
+    # the place it would go to is another name the disk has for this very file
+    os.makedirs(f"{_root()}/S2a/Bills/Duke"); os.link(f"{_root()}/S2a/Downloads/b.pdf", f"{_root()}/S2a/Bills/Duke/b.pdf")
+    r = cl.post("/api/suggestions/bulk", json={"action": "approve", "ids": [b, a]}).json()
+    assert r == {"done": [a], "failed": [{"id": b, "error": "the file is already there"}]}
+    assert sorted(os.listdir(f"{_root()}/S2a/Bills/Duke")) == ["a.pdf", "b.pdf"] and "S2a/Downloads/b.pdf" in _waiting(cl)
+
+    # A rule for the folder its files are in already: none of them is left waiting to be "moved" there.
+    # One of the same sender in another folder does go there.
+    c.execute("UPDATE items SET correspondent='Tax Office', text_content='Tax Office letter' WHERE name IN ('d.pdf', 'e.pdf')")
+    os.makedirs(f"{_root()}/S2a/Post"); open(f"{_root()}/S2a/Post/f.pdf", "w").write("f")
+    f = c.execute("""INSERT INTO items (path, name, ext, status, correspondent, text_content)
+                     VALUES ('S2a/Post/f.pdf', 'f.pdf', '.pdf', 'done', 'Tax Office', 'Tax Office letter') RETURNING id""").fetchone()["id"]
+    c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, 'S2a/Post/f.pdf', 'S2a/Taxes/2025/f.pdf', 0.7, 'x')", (f,))
+    r = cl.post(f"/api/suggestions/{d}/rule", json={"folder": "S2a/Downloads"}).json()
+    assert r["name"] == "Tax Office → S2a/Downloads" and r["retargeted"] == 1
+    now = _waiting(cl)
+    assert set(now) == {"S2a/Downloads/b.pdf", "S2a/Downloads/c.pdf", "S2a/Post/f.pdf"}
+    assert now["S2a/Post/f.pdf"]["to_path"] == "S2a/Downloads/f.pdf" and not [s for s in now.values() if s["to_path"] == s["from_path"]]
+    # they weren't decided, so History has nothing of them
+    assert [x["id"] for x in cl.get("/api/suggestions/history").json()["rows"]] == [a]

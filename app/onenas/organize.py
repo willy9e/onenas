@@ -98,6 +98,17 @@ def _unique(dst_full, folder=False):
     return f"{base} ({n}){ext}"
 
 
+def _same_file(a_rel, b_rel):
+    """Do two paths lead to one and the same file? Also when they're spelled differently and the disk
+    takes them for the same (capitals, on a Mac's or a Windows drive; a second name for the file)."""
+    if a_rel == b_rel:
+        return True
+    try:
+        return os.path.samefile(os.path.join(config.DATA_ROOT, a_rel), os.path.join(config.DATA_ROOT, b_rel))
+    except (OSError, ValueError):       # one of them isn't there
+        return False
+
+
 def _move(src_rel, dst_rel):
     root = config.DATA_ROOT
     src = os.path.join(root, src_rel)
@@ -180,6 +191,10 @@ def _approve(conn, suggestion_id, to_path):
         raise MoveError("that's part of an app library (like a Lightroom catalog); moving it would break the app")
     if s["current_path"] != s["from_path"]:
         raise MoveError("file has moved since this suggestion was made")
+    # Said before anything is tried, so the suggestion goes on waiting: _move would find the name taken,
+    # by the file itself, and rename it to "name (2)"
+    if _same_file(s["from_path"], target):
+        raise MoveError("the file is already there")
     try:
         final = _move(s["from_path"], target)
     except Exception as e:
