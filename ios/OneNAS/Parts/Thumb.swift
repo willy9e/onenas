@@ -209,6 +209,10 @@ enum Kind {
 }
 
 enum Words {
+    /// The same words with their spaces unbreakable, so a line that wraps never leaves a number at
+    /// the end of one line and its unit at the start of the next.
+    static func unbroken(_ words: String) -> String { words.replacingOccurrences(of: " ", with: "\u{00A0}") }
+
     /// A size the way the web app writes it, so a file or a disk reads the same in both: in steps
     /// of 1024, one decimal from KB up.
     static func size(_ bytes: Int64?) -> String? {
@@ -219,10 +223,10 @@ enum Words {
             amount /= 1024
             unit += 1
         }
-        guard unit > 0 else { return "\(Int(amount)) B" }
+        guard unit > 0 else { return unbroken("\(Int(amount)) B") }
         // A half goes up, as the web's toFixed sends it: 1,280 bytes is "1.3 KB" in both
         let tenths = Int((amount * 10).rounded())
-        return "\(tenths / 10).\(tenths % 10) " + units[unit]
+        return unbroken("\(tenths / 10).\(tenths % 10) " + units[unit])
     }
 
     static func day(_ date: Date?) -> String? {
@@ -230,7 +234,7 @@ enum Words {
         if Calendar.current.isDateInToday(date) { return "Today" }
         if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
         let sameYear = Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
-        return date.formatted(sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
+        return unbroken(date.formatted(sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year()))
     }
 
     /// Whole days from today to a date; negative once it's past.

@@ -382,20 +382,20 @@ final class ModelTests: XCTestCase {
     /// app/web/src/dom.ts, fmtBytes: the same file has to read the same size in both.
     func testSizesReadAsTheWebAppWritesThem() {
         // A size that falls on a half goes up, as the web's toFixed sends it
-        XCTAssertEqual(Words.size(1280), "1.3 KB")
-        XCTAssertEqual(Words.size(68_419_584), "65.3 MB")
-        XCTAssertEqual(Words.size(1023), "1023 B")
-        XCTAssertEqual(Words.size(1_048_575), "1024.0 KB")
+        XCTAssertEqual(Words.size(1280), "1.3\u{00A0}KB")      // the space doesn't break, so a wrapped line keeps the number with its unit
+        XCTAssertEqual(Words.size(68_419_584), Words.unbroken("65.3 MB"))
+        XCTAssertEqual(Words.size(1023), Words.unbroken("1023 B"))
+        XCTAssertEqual(Words.size(1_048_575), Words.unbroken("1024.0 KB"))
         XCTAssertNil(Words.size(nil))
-        XCTAssertEqual(Words.size(0), "0 B")
-        XCTAssertEqual(Words.size(119), "119 B")
-        XCTAssertEqual(Words.size(1023), "1023 B")
-        XCTAssertEqual(Words.size(1024), "1.0 KB")
-        XCTAssertEqual(Words.size(1536), "1.5 KB")
-        XCTAssertEqual(Words.size(68_366_336), "65.2 MB")
-        XCTAssertEqual(Words.size(8_000_000_000_000), "7.3 TB")
-        XCTAssertEqual(Words.size(16_000_000_000_000_000), "14551.9 TB")      // nothing above TB, as on the web
-        XCTAssertEqual(Words.size(-5), "0 B")
+        XCTAssertEqual(Words.size(0), Words.unbroken("0 B"))
+        XCTAssertEqual(Words.size(119), Words.unbroken("119 B"))
+        XCTAssertEqual(Words.size(1023), Words.unbroken("1023 B"))
+        XCTAssertEqual(Words.size(1024), Words.unbroken("1.0 KB"))
+        XCTAssertEqual(Words.size(1536), Words.unbroken("1.5 KB"))
+        XCTAssertEqual(Words.size(68_366_336), Words.unbroken("65.2 MB"))
+        XCTAssertEqual(Words.size(8_000_000_000_000), Words.unbroken("7.3 TB"))
+        XCTAssertEqual(Words.size(16_000_000_000_000_000), Words.unbroken("14551.9 TB"))      // nothing above TB, as on the web
+        XCTAssertEqual(Words.size(-5), Words.unbroken("0 B"))
     }
 
     /// Home's cards: one column on a phone held upright, two on its side or unfolded, as the web's grid.
