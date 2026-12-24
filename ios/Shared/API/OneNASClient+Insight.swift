@@ -661,7 +661,6 @@ extension OneNASClient {
     }
 
     // Import
-    func importState() async throws -> Insight.ImportState { try await get("/api/import") }
     /// Starts importing exports: archives or unpacked folders, by their paths from the top of the NAS.
     func startImport(_ paths: [String]) async throws { try await act("/api/import", ["paths": .strings(paths)]) }
     /// Stops the import after the file it's on. What was imported stays.

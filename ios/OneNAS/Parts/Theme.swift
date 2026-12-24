@@ -93,6 +93,7 @@ extension View {
 
 /// A small label in the accent on its tint, the web's chip: tags, kinds, counts.
 struct Chip: View {
+    @Environment(\.isTicked) private var isTicked
     var text: String
     var filled = false
 
@@ -100,6 +101,6 @@ struct Chip: View {
         let theme = Theme.shared
         Text(text)
             .foregroundStyle(filled ? theme.accentInk : theme.accent)
-            .modifier(ChipGround(back: filled ? theme.accent : theme.soft))
+            .modifier(ChipGround(back: filled ? theme.accent : isTicked ? Theme.card : theme.soft))
     }
 }

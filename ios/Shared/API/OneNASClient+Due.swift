@@ -172,6 +172,9 @@ extension OneNASClient {
         return reply.leads
     }
 
-    /// Puts a new key in the calendar's private link. Whatever asks at the old link gets nothing from then on.
-    func renewCalendarLink() async throws { try await act("/api/connections/rotate", ["which": .s("calendar")]) }
+    /// What reads from the NAS by a private link.
+    enum PrivateLink: String, Sendable { case calendar, homeAssistant = "ha" }
+
+    /// Puts a new key in a private link. Whatever asks at the old one gets nothing from then on.
+    func renewLink(_ which: PrivateLink) async throws { try await act("/api/connections/rotate", ["which": .s(which.rawValue)]) }
 }

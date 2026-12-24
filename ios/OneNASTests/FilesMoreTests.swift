@@ -415,6 +415,27 @@ final class FilesMoreTests: XCTestCase {
     }
 
     /// The address of a file has its "ü" in two pieces. The NAS keeps a name as it's sent, and looks for it as it's typed.
+    /// What worked in part isn't told as if nothing had.
+    func testAnAlertAboutAPartHasATitleOfItsOwn() {
+        let part = Problem.parts(of: Problem.titled("Moved 3; 2 couldn't move", "It isn't there any more."))
+        XCTAssertEqual(part.title, "Moved 3; 2 couldn't move")
+        XCTAssertEqual(part.words, "It isn't there any more.")
+        XCTAssertEqual(Problem.parts(of: "Your OneNAS isn't answering.").title, "That didn't work")
+        XCTAssertEqual(Problem.parts(of: "One\nTwo").words, "One\nTwo", "The NAS's own line breaks stay")
+    }
+
+    /// Those that are called what was typed come first, and what's only somewhere in one of them last.
+    func testAFolderIsFoundByAPartOfItsName() {
+        let all = ["Audiobooks", "Audiobooks/The Quiet Shore", "Documents", "Documents/Home", "Documents/M\u{fc}ller", "Photos", "Photos/2026", "Photos/2026/Home"]
+        XCTAssertEqual(FolderPicker.found(by: "ho", among: all),
+                       ["Documents/Home", "Photos/2026/Home", "Audiobooks/The Quiet Shore", "Photos", "Photos/2026"])
+        XCTAssertEqual(FolderPicker.found(by: "Mu\u{308}l", among: all), ["Documents/M\u{fc}ller"], "However the \"ü\" is written")
+        XCTAssertEqual(FolderPicker.found(by: "muller", among: all), ["Documents/M\u{fc}ller"])
+        XCTAssertEqual(FolderPicker.found(by: "documents/h", among: all), ["Documents/Home"])
+        XCTAssertEqual(FolderPicker.found(by: "ho", among: all, but: ["Photos"]), ["Documents/Home", "Audiobooks/The Quiet Shore"], "It can't go into itself")
+        XCTAssertEqual(FolderPicker.found(by: "zebra", among: all), [])
+    }
+
     func testANameIsSentAsItIsTyped() async throws {
         let uploads = Uploads(scans: Scans(root: try folder())), file = try folder().appendingPathComponent("Pr\u{fc}fung.pdf")
         try Data("scan".utf8).write(to: file)

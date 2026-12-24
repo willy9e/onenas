@@ -934,6 +934,8 @@ struct SettingsForm: View {
     @State private var more: Set<String> = []
     /// What the part shows besides its settings: the private links and the counts.
     @State private var around: Connections?
+    /// The private link that's being changed for a new one.
+    @State private var renewing: OneNASClient.PrivateLink?
     @State private var testing = false
     @State private var tested: Tested?
     /// The weekly email as it would read now, once it's asked for.
@@ -1297,11 +1299,13 @@ struct SettingsForm: View {
             if let subscribe = Self.subscription(around?.calendarUrl) {
                 Link(destination: subscribe) { SettingsLabel(title: "Add to this iPhone's calendar", icon: "calendar.badge.plus") }
             }
+            newLink(.calendar)
         case .homeAssistant:
             link(around?.haUrl, send: "Send or copy the link").id(what.anchor)
             if let yaml = around?.haYaml, !yaml.isEmpty {
                 ShareLink(item: yaml) { SettingsLabel(title: "Send or copy the YAML", icon: "doc.on.doc") }
             }
+            newLink(.homeAssistant)
         case .transcripts:
             if let counts = around?.transcripts {
                 Text(Self.transcribed(counts)).font(.footnote).foregroundStyle(Theme.muted)
@@ -1346,6 +1350,22 @@ struct SettingsForm: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    @ViewBuilder private func newLink(_ which: OneNASClient.PrivateLink) -> some View {
+        if around != nil { NewLinkButton(making: renewing == which) { renew(which) } }
+    }
+
+    /// The links go off the page meanwhile, however it goes: with the answer lost on the way, only the NAS
+    /// knows whether the old one still works.
+    private func renew(_ which: OneNASClient.PrivateLink) {
+        renewing = which
+        Task {
+            problem = await session.attempt { try await $0.renewLink(which) }
+            around = nil
+            await lookAround()
+            renewing = nil
+        }
     }
 
     /// A private link, to read and to send on: in a well, since it's long and all of it matters.

@@ -25,6 +25,22 @@ struct FolderPicker: View {
     }
 }
 
+extension FolderPicker {
+    /// The folders with `words` in their path, as on the web: first those whose name begins with it, then those
+    /// that have it in their name, then what's in such a folder. `hidden` ones aren't among them, nor what's in them.
+    nonisolated static func found(by words: String, among all: [String], but hidden: Set<String> = []) -> [String] {
+        func has(_ text: String, _ how: String.CompareOptions = []) -> Bool {
+            text.range(of: words, options: [.caseInsensitive, .diacriticInsensitive, how]) != nil
+        }
+        let left = all.filter { path in !hidden.contains { path.onDisk == $0.onDisk || path.onDisk.starts(with: ($0 + "/").onDisk) } }
+        let ranked = Dictionary(grouping: left) { path in
+            let name = Upkeep.name(path)
+            return has(name, .anchored) ? 0 : has(name) ? 1 : has(path) ? 2 : 3
+        }
+        return (0...2).flatMap { ranked[$0] ?? [] }
+    }
+}
+
 /// One folder's folders, as rows like the ones in Files: the folder's icon on a tile, its name and
 /// how much is in it.
 private struct FolderLevel: View {
@@ -90,8 +106,7 @@ private struct FolderLevel: View {
     /// The folders with what's typed in their path, as on the web. A tap opens one, as in the list, so what's
     /// in it can be seen before it's chosen.
     private func found(among all: [String]) -> some View {
-        let most = 100, hits = SearchFiltersSheet.offered(words, among: all, orItself: true, most: most)
-            .filter { path in !hidden.contains { path.onDisk == $0.onDisk || path.onDisk.starts(with: ($0 + "/").onDisk) } }
+        let most = 100, hits = FolderPicker.found(by: words, among: all, but: hidden).prefix(most)
         return CardList {
             if hits.isEmpty {
                 Section {
@@ -156,6 +171,8 @@ private struct FolderLevel: View {
     }
 
     private func loadAll() async {
-        await session.load($all) { try await $0.folders(deep: 4) }
+        // An account kept to some folders isn't given the list of all: it has its own to look among
+        let own = session.config.flatMap { $0.me.isLimited ? ($0.me.folders ?? []) + [$0.me.home].compactMap(\.self) : nil }
+        await session.load($all) { if let own { own } else { try await $0.folders(deep: 4) } }
     }
 }

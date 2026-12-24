@@ -459,6 +459,7 @@ extension Filing {
                 if !typed.isEmpty { Upkeep.Cross("Clear the filter") { typed = "" } }
             }
             .font(.subheadline)
+            .padding(.vertical, 8)      // for the largest type: other words leave that much by themselves
             .typingWell(on: typing) { typing = true }
         }
     }

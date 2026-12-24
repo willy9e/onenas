@@ -452,6 +452,7 @@ struct BrowseView: View {
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
+                .environment(\.isTicked, on)
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(on ? .isSelected : [])
@@ -829,7 +830,7 @@ struct BrowseView: View {
                 }
                 if let result {
                     if let why = result.why {
-                        problem = "\(result.words). \(why)"
+                        problem = Problem.titled(result.words, why)
                         if let left = result.left { picked.subtract(Set(ids).subtracting(left)) }
                     } else {
                         said = result.page.map { Said(result.words, see: $0, me: me) } ?? Said(result.words)

@@ -148,10 +148,17 @@ enum Tone: Sendable, Equatable {
     }
 }
 
+extension EnvironmentValues {
+    /// The row is ticked, and stands on the accent's tint. What's quiet on it takes the card's color, and
+    /// an edge a stronger one, or they'd be gone.
+    @Entry var isTicked = false
+}
+
 /// A small label's words on their ground, round at the ends. They're on one line, but with the largest
 /// type a row has room for a word or two: there they may take a second line, and the ends are no rounder.
 struct ChipGround: ViewModifier {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.isTicked) private var isTicked
     @ScaledMetric(relativeTo: .caption) private var round: CGFloat = 11
     var back: Color = .clear
     /// A line around it instead: whole, or in dashes.
@@ -165,17 +172,18 @@ struct ChipGround: ViewModifier {
     }
 
     private func drawn(_ words: some View, in shape: some InsettableShape) -> some View {
-        words.background(back, in: shape).overlay { if let edge { shape.strokeBorder(Theme.line, style: edge) } }
+        words.background(back, in: shape).overlay { if let edge { shape.strokeBorder(isTicked ? Theme.muted.opacity(0.6) : Theme.line, style: edge) } }
     }
 }
 
 /// A small label colored by how pressing it is.
 struct ToneChip: View {
+    @Environment(\.isTicked) private var isTicked
     var text: String
     var tone: Tone = .quiet
 
     var body: some View {
-        Text(text).foregroundStyle(tone.ink).modifier(ChipGround(back: tone.back))
+        Text(text).foregroundStyle(tone.ink).modifier(ChipGround(back: isTicked && tone == .quiet ? Theme.card : tone.back))
     }
 }
 

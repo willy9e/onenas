@@ -36,16 +36,8 @@ struct DueCalendarView: View {
                     }
                 }
                 Section {
-                    AskingButton(question: "Make a new private link?", detail: "The old one stops working, so anything using it needs the new one.",
-                                 yes: "Make a new link", action: renew) {
-                        HStack(spacing: 8) {
-                            SettingsLabel(title: "Make a new link", icon: "key", detail: "For when somebody has it who shouldn't.")
-                            Spacer(minLength: 8)
-                            if renewing { ProgressView() }
-                        }
-                    }
-                    .disabled(renewing)
-                    .accessibilityIdentifier("dueCalendarRenew")
+                    NewLinkButton(making: renewing, make: renew)
+                        .accessibilityIdentifier("dueCalendarRenew")
                 }
             }
         }
@@ -71,12 +63,30 @@ struct DueCalendarView: View {
     private func renew() {
         renewing = true
         Task {
-            let failed = await session.attempt { try await $0.renewCalendarLink() }
+            let failed = await session.attempt { try await $0.renewLink(.calendar) }
             problem = failed
             link = .waiting
             await load()
             renewing = false
             if failed == nil, link.value != nil { said = Said("New link made") }
         }
+    }
+}
+
+/// Changes a private link that somebody has who shouldn't: the calendar's, or Home Assistant's. It asks first.
+struct NewLinkButton: View {
+    var making: Bool
+    var make: () -> Void
+
+    var body: some View {
+        AskingButton(question: "Make a new private link?", detail: "The old one stops working, so anything using it needs the new one.",
+                     yes: "Make a new link", action: make) {
+            HStack(spacing: 8) {
+                SettingsLabel(title: "Make a new link", icon: "key", detail: "For when somebody has it who shouldn't.")
+                Spacer(minLength: 8)
+                if making { ProgressView() }
+            }
+        }
+        .disabled(making)
     }
 }

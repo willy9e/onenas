@@ -649,7 +649,8 @@ struct ReviewScreen: View {
             let went = await underway.many(which) { c in
                 let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: given, from: old, on: c)
                 done = result.done
-                return (result.done, Self.trouble(result, approve: approve, stopped: stopped))
+                let trouble = Self.trouble(result, approve: approve, stopped: stopped)
+                return (result.done, result.done.isEmpty ? trouble : trouble.map { Problem.titled("Not all of them", $0) })
             }
             for id in done { places[id] = nil }
             // When something went wrong that's said instead, with how many went well
@@ -801,6 +802,17 @@ struct ReviewScreen: View {
         total = isAll ? now.rows.count : now.groups?.total ?? total ?? now.rows.count
         picks.keep(now.rows.map(\.id))
         offers.removeAll { offered in !offered.moved && !now.rows.contains { $0.id == offered.id } }
+        await recount()
+    }
+
+    /// An offer says how many others wait that would go where it goes. That was so when it was made: some
+    /// may have been decided since.
+    private func recount() async {
+        for offered in offers {
+            guard let now = try? await session.client?.ruleOffer(for: offered.id, into: offered.offer.folder),
+                  let at = offers.firstIndex(where: { $0.id == offered.id }) else { continue }
+            offers[at].offer.waiting = now.waiting
+        }
     }
 
     /// As many again under those that are here.

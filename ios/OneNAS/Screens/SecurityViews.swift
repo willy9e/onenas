@@ -211,7 +211,7 @@ struct SecurityView: View {
             defer { signingOut = false }
             var out: SignedOut?
             let why = await session.attempt { out = try await $0.endOtherSessions() }
-            problem = why ?? out.flatMap(Self.stillIn)
+            problem = why ?? out.flatMap { out in Self.stillIn(out).map { out.ended > 0 ? Problem.titled("Some are still signed in", $0) : $0 } }
             if let out, problem == nil { said = Said(Self.signedOut(out.ended)) }
             await load()
         }

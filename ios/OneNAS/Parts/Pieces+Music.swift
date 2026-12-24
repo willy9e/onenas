@@ -447,8 +447,9 @@ struct TrackList: View {
                     .contextMenu { actions(track, at: i) }
                     more(track, at: i)
                 }
-                // The web's marked row: the accent, faint, behind the song that's playing
-                .background(track.id == playing ? Theme.shared.soft : Color.clear)
+                // The web's marked row: the accent, faint, behind the song that's playing. As a shape:
+                // a background that's only a color gets round corners of its own from iOS 27
+                .background { if track.id == playing { Rectangle().fill(Theme.shared.soft) } }
                 if i < tracks.count - 1 { CardDivider(inset: 14 + lead + 12) }
             }
         }

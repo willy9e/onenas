@@ -501,6 +501,7 @@ extension Upkeep {
     /// A choice with a menu of the rest: the web app's small selects. Above a list it's drawn as
     /// a chip; `bare`, at the end of a row on a card, as the chosen words in the accent.
     struct Choice<Value: Hashable>: View {
+        @Environment(\.dynamicTypeSize) private var typeSize
         /// What is being chosen, for VoiceOver: "Period".
         var name: String
         @Binding var value: Value
@@ -511,6 +512,8 @@ extension Upkeep {
 
         var body: some View {
             let chosen = options.first { $0.value == value }?.label ?? name
+            // Round at the ends. In two lines, with the largest type, that would run through the words
+            let shape = RoundedRectangle(cornerRadius: typeSize.isAccessibilitySize ? 16 : 100, style: .continuous)
             Menu {
                 Picker(name, selection: $value) {
                     ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
@@ -536,8 +539,8 @@ extension Upkeep {
                     .foregroundStyle(Theme.ink)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .background(Theme.card, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Theme.line))
+                    .background(Theme.card, in: shape)
+                    .overlay(shape.strokeBorder(Theme.line))
                     // The chip is drawn less than a finger high, and is hit just above and below it too
                     .padding(.vertical, 7)
                     .contentShape(Rectangle())

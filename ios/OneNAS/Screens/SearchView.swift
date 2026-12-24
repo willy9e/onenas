@@ -725,7 +725,7 @@ struct SearchView: View {
                                 row
                             }
                             .cardRow(tight: prefs.compact)
-                            .background(on ? Theme.shared.soft : .clear)
+                            .environment(\.isTicked, on)
                         }
                         .accessibilityAddTraits(on ? .isSelected : [])
                     } else {
@@ -734,6 +734,10 @@ struct SearchView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                // As a shape: a background that's only a color gets round corners of its own from
+                // iOS 27, which leaves a notch between two ticked rows. And a little further down than
+                // the row: under the part of the line below it that isn't drawn
+                .background { if picks.isOn && on { Rectangle().fill(Theme.shared.soft).padding(.bottom, -1) } }
                 .modifier(OnItsWay(yes: picks.isOnItsWay(item, on: session.client)))
                 if item.id != found.results.last?.id { CardDivider(inset: (prefs.compact ? 64 : 74) + (picks.isOn ? 36 : 0)) }
             }
@@ -742,6 +746,7 @@ struct SearchView: View {
                 rest(found, asked)
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .card(padding: 0)
         .opacity(fetching == nil ? 1 : 0.45)
     }

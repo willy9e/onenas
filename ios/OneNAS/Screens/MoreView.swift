@@ -196,6 +196,18 @@ struct Problem: ViewModifier {
     @State private var words = ""
     @State private var isUp = false
 
+    /// Words with a title of their own, for what did work in part: "Moved 3; 2 couldn't move" over why.
+    nonisolated static func titled(_ title: String, _ words: String) -> String { title + between + words }
+
+    /// The title an alert gets, and what's under it.
+    nonisolated static func parts(of text: String) -> (title: String, words: String) {
+        guard let cut = text.range(of: between) else { return ("That didn't work", text) }
+        return (String(text[..<cut.lowerBound]), String(text[cut.upperBound...]))
+    }
+
+    /// Nothing the NAS says has this in it.
+    nonisolated private static let between = "\u{2028}"
+
     func body(content: Content) -> some View {
         content
             .onChange(of: text, initial: true) {
@@ -203,10 +215,10 @@ struct Problem: ViewModifier {
                 words = text
                 isUp = true
             }
-            .alert("That didn't work", isPresented: $isUp) {
+            .alert(Self.parts(of: words).title, isPresented: $isUp) {
                 Button("OK") { text = nil }
             } message: {
-                Text(words)
+                Text(Self.parts(of: words).words)
             }
     }
 }

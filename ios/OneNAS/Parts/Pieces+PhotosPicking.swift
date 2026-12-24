@@ -377,7 +377,7 @@ final class ShotDeeds {
                 guard session.client === client else { return }
                 if let result {
                     if let why = result.why {
-                        problem = "\(result.words). \(why)"
+                        problem = Problem.titled(result.words, why)
                         tell(News(what: .partly, ids: []))
                     } else {
                         let words = result.page.map { Said(result.words, see: $0, me: session.config?.me) } ?? Said(result.words)

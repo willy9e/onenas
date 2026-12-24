@@ -258,7 +258,7 @@ struct SearchPicking: ViewModifier {
                 }
                 if let result {
                     if let why = result.why {
-                        problem = "\(result.words). \(why)"
+                        problem = Problem.titled(result.words, why)
                         if let left = result.left { picks.putAway(ids.filter { !left.contains($0) }) }
                     } else {
                         said = result.page.map { Said(result.words, see: $0, me: session.config?.me) } ?? Said(result.words)
