@@ -315,7 +315,7 @@ struct StoragePoolsView: View {
                 }
                 .padding(.top, 6)
             }
-            // Another choice restarts OneNAS, so it stays with the web app's page and its warnings
+            // Another choice restarts OneNAS: that's a page of its own, with the web's warnings
             TextLink("Choose which volumes are indexed", to: .web(route: "settings/drives", title: "Drives and volumes"), small: true)
         }
     }

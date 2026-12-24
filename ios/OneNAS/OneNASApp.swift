@@ -288,6 +288,8 @@ extension View {
                 case .web("settings/reset", _): RecoveryEmailView()
                 case .web("settings/phones", _): AddPhoneView()
                 case .web("settings/ai", _): SmartFeaturesView()
+                case .web("settings/drives", _): IndexedVolumesView()
+                case .web("settings/cloud", _): CloudDrivesView()
                 case .web(let route, let title): WebPageView(route: route, title: title)
                 }
             }
