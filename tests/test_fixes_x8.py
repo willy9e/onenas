@@ -174,6 +174,26 @@ def test_one_review_view_that_cant_be_used_doesnt_empty_the_list(cl):
     assert len(views()) == 30 and views()[-1] == good
 
 
+def test_a_settings_file_carries_how_a_browser_looks_and_nothing_of_a_person(cl):
+    """It took along the recent searches, and the saved signature cut off at 2,000 characters: loaded, that broken one
+    went over the good one."""
+    from onenas import configbackup
+    sign = "data:image/png;base64," + "iVBORw0KGgo" * 500
+    kept = {"onenas.accent": "#5b5bd6", "onenas.layout": "list"}
+    theirs = {"onenas.sign": sign, "onenas.recentSearches": '["divorce lawyer"]', "onenas.renamePattern": "Smith {date}"}
+    f = _export(cl, browser={**theirs, "onenas.accentCss": "x" * 3000, **kept, "other": "x"})
+    assert f["browser"] == kept                         # and what's too long is left out, not cut
+    # one that an older version made doesn't bring them back either
+    old = {**f, "browser": {**theirs, "onenas.sign": sign[:2000], **kept}}
+    assert _preview(cl, old)["browser"] is True and _load(cl, old)["browser"] == kept
+    old["browser"] = {**theirs, "onenas.sign": sign[:2000]}
+    assert _preview(cl, old)["browser"] is False and not _load(cl, old)["browser"]
+    assert not _load(cl, {k: v for k, v in f.items() if k != "browser"})["browser"]
+    # the same three that a browser forgets when somebody signs out there
+    three = _src("signed-out.ts").split("const THEIRS = ", 1)[1].split(";", 1)[0]
+    assert {f"onenas.{k}" for k in json.loads(three)} == configbackup.THEIRS == set(theirs)
+
+
 # ---------------------------------------------------------------- music
 def _listeners(cl):
     """The owner, Ann and Bob, and a long recording all three may hear."""

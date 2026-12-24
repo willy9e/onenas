@@ -30,6 +30,7 @@ VERSION = 1
 MAX_BYTES = 5_000_000
 NEVER = {"password_hash", "totp_secret", "totp_recovery"}     # never leaves this install
 EXTRA_SECRETS = ("calendar_token", "ha_token")                # links that work without signing in
+THEIRS = {"onenas.recentSearches", "onenas.sign", "onenas.renamePattern"}      # a person's, not how a browser looks: signed-out.ts names the same
 STATE_KEYS = ("review_views",)
 SNAPSHOT = os.path.join(os.environ.get("STATE_DIR", "/state"), "onenas-settings.json")
 SECTIONS = ("settings", "rules", "saved_searches", "review_views", "properties", "playlists", "play_positions")
@@ -102,6 +103,15 @@ def unseal(box, passphrase):
     return out
 
 
+def _look(browser):
+    """How OneNAS looks in a browser, for the file and back out of it: not what somebody left there for themselves, and
+    nothing longer than such a choice ever is. That was cut to fit, and a signature cut in two went over a good one."""
+    if not isinstance(browser, dict):
+        return {}
+    look = {k: v for k, v in browser.items() if k.startswith("onenas.") and k not in THEIRS and isinstance(v, str) and len(v) <= 2000}
+    return dict(list(look.items())[:50])
+
+
 def build(conn, passphrase=None, browser=None):
     data, secret = gather(conn)
     out = {"format": FORMAT, "version": VERSION, "onenas": __version__,
@@ -109,7 +119,7 @@ def build(conn, passphrase=None, browser=None):
     if not _table(conn, "properties"):               # no Rentals add-on: this NAS can't say that there are none (_swapped)
         del out["properties"]
     if isinstance(browser, dict):
-        out["browser"] = {k: str(v)[:2000] for k, v in list(browser.items())[:50] if isinstance(k, str) and k.startswith("onenas.")}
+        out["browser"] = _look(browser)
     if passphrase:
         out["secrets"] = seal(secret, passphrase)
     return out
@@ -259,7 +269,7 @@ def plan(conn, f, secret=None, replace=False):
         "review_views": {"in_file": len(_views(f)), **here("review_views")},
         "play_positions": {"in_file": len(_list(f, "play_positions"))},
         "files_found": {"of": len(set(paths)), "found": found},
-        "browser": bool(isinstance(f.get("browser"), dict) and f["browser"]),
+        "browser": bool(_look(f.get("browser"))),
     }
 
 
@@ -391,7 +401,7 @@ def restore(request: Request, body: dict = Body(...)):
         setup._reload(c)
     activity.log("settings", "Loaded a settings file (" + ", ".join(f"{v} {LABEL[k]}" for k, v in done.items()) + ")"
                  + (" with passwords and keys" if secret else ""), request)
-    return {"done": done, "browser": f.get("browser") if isinstance(f.get("browser"), dict) and "browser" in (body.get("parts") or ["browser"]) else None}
+    return {"done": done, "browser": _look(f["browser"]) if isinstance(f.get("browser"), dict) and "browser" in (body.get("parts") or ["browser"]) else None}
 
 
 # ---------------------------------------------------------------- hourly copy for the backups
