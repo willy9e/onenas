@@ -29,6 +29,9 @@ PATTERNS = [
     ("tag", re.compile(LEAD + r"(?:tag|label|mark) " + ALL + r"(?P<what>.+?) (?:as|with)(?: a tag| the tag)? (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
     ("category", re.compile(LEAD + r"(?:set|change|make) (?:the )?category (?:of|for) " + ALL + r"(?P<what>.+?) (?:to|as) (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
     ("category", re.compile(LEAD + r"(?:put|file) " + ALL + r"(?P<what>.+?) (?:in|under) (?:the )?category (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
+    # "move all 2024 bills to Taxes". Last, so it only gets what none of the others took, and the
+    # folder is what follows the last "to": the files may have one too ("the letters to grandma").
+    ("move", re.compile(LEAD + r"(?:move|put|file) " + ALL + r"(?P<what>.+) to (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
 ]
 STOP = {"all", "the", "my", "of", "from", "files", "file", "documents", "document", "docs", "everything", "anything", "stuff",
         "things", "and", "for", "that", "are", "is", "in", "on", "with", "any", "every", "each", "ones", "which", "those"}

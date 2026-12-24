@@ -74,3 +74,43 @@ def test_the_web_names_only_the_lock_it_changes():
     s = _web("menu-settings.ts")
     assert "...t.locked" not in s
     assert 'body: { locked: { "menu.hidden": [...lk] } }' in s and "body: { locked: { [k]: v } }" in s
+
+
+def _file(rel, body=b"x", **cols):
+    from onenas import config, db
+    full = os.path.join(config.DATA_ROOT, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(body)
+    keys = ["path", "name", "ext", "status", "size", *cols]
+    vals = [rel, os.path.basename(rel), os.path.splitext(rel)[1].lower(), "done", len(body), *cols.values()]
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))}) "
+                         "ON CONFLICT (path) DO UPDATE SET status='done' RETURNING id", vals).fetchone()["id"]
+
+
+# ---------------------------------------------------------------- doing things by asking
+def test_ask_moves_to_a_folder_as_its_own_tip_says(cl):
+    """"move all 2024 bills to Taxes" was answered as a question: only into, in and under were known."""
+    import re
+    from onenas import ask_actions
+    assert ask_actions.parse("move all 2024 bills to Taxes") == {"kind": "move", "what": "2024 bills", "target": "Taxes"}
+    assert ask_actions.parse("Please move my tax returns to the Documents/Taxes folder.") == {"kind": "move", "what": "tax returns", "target": "Documents/Taxes"}
+    # the folder is what comes after the last "to": the files can have one of their own
+    assert ask_actions.parse("move the letters to grandma to Family/Letters") == {"kind": "move", "what": "letters to grandma", "target": "Family/Letters"}
+    assert ask_actions.parse("move everything to do with taxes to Archive") == {"kind": "move", "what": "everything to do with taxes", "target": "Archive"}
+    # what was understood before is read as before
+    assert ask_actions.parse("move letters to mom into Family") == {"kind": "move", "what": "letters to mom", "target": "Family"}
+    assert ask_actions.parse("move everything to do with taxes into Archive") == {"kind": "move", "what": "everything to do with taxes", "target": "Archive"}
+    assert ask_actions.parse("move the bills in Inbox to Taxes") == {"kind": "move", "what": "bills", "target": "Inbox to Taxes"}
+    assert ask_actions.parse("tag the letters to grandma as family") == {"kind": "tag", "what": "letters to grandma", "target": "family"}
+    assert ask_actions.parse("how do I move bills to Taxes?") is None
+    # every example the pages give is one Ask understands
+    said = re.findall(r"“([Mm]ove [^”]+)”", _web("tips.ts") + _web("prefs.ts")) + re.findall(r'"(Move [^"]+)"', _web("ask.ts"))
+    assert len(said) >= 3
+    for s in said:
+        assert (ask_actions.parse(s) or {}).get("kind") == "move", s
+    bill = _file("W1/In/bill.pdf", doc_type="bill", doc_date="2024-03-01", text_content="electric bill")
+    _file("W1/In/older.pdf", doc_type="bill", doc_date="2023-03-01", text_content="electric bill")
+    p = cl.post("/api/ask/plan", json={"text": "move all 2024 bills to W1/Taxes"}).json()["action"]
+    assert p and p["kind"] == "move" and p["target"] == "W1/Taxes" and p["ids"] == [bill]
+    assert p["items"] == [{"id": bill, "path": "W1/In/bill.pdf", "to": "W1/Taxes/bill.pdf"}]
