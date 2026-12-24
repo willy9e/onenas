@@ -254,3 +254,30 @@ def test_without_an_email_account_the_refusal_says_what_is_missing_and_where_it_
     assert r.status_code == 400 and sent == [] and cl.get("/api/reset/setup").json()["pending"] is None
     assert said.startswith("Set up sending email first")        # iPhone apps that are out there know the refusal by these words
     assert "above" not in said and "(Settings → Security → Password reset by email)" in said, said
+
+
+# ---------------------------------------------------------------- what a phone's key sends
+def test_a_file_sent_under_a_name_the_nas_doesnt_take_arrives(cl):
+    """A page is called what its title is. One with a question mark or a colon in it was refused, and nobody at the
+    phone hears that or is asked for another name: the Shortcut just goes on. Only a / was put right."""
+    pdf, there = b"%PDF-1.7 a page of the news", lambda: sorted(os.listdir(f"{NAS}/V1/Phone"))
+    header = lambda name: {"Authorization": "Bearer " + cl.post("/api/phone", json={"name": name, "folder": "V1/Phone"}).json()["key"]}
+    a, h = _tc(), header("iPhone")
+    # as a form's file, the way the Shortcut sends
+    form = lambda: a.post("/api/send", files={"file": ("What is this? News: 5 > 4 | Today.pdf", pdf, "application/pdf")}, headers=h)
+    r = form()
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "message": "Saved to V1/Phone", "name": "What is this- News- 5 - 4 - Today.pdf"}
+    assert open(f"{NAS}/V1/Phone/What is this- News- 5 - 4 - Today.pdf", "rb").read() == pdf
+    assert form().json()["name"] == r.json()["name"] and there() == [r.json()["name"]]          # sent again, it's still known
+    # as the body, with the name beside it; every character a name can't have, and an ending where there was none
+    body = lambda name, key=h: a.post("/api/send", params={"name": name}, content=pdf + name.encode(), headers={**key, "Content-Type": "application/pdf"})
+    r = body('\\ / : * ? " < > |')
+    assert r.status_code == 200 and r.json()["name"] == "- - - - - - - - -.pdf", r.text
+    # what comes without a name is called after the phone, which may be called anything
+    r = body("", header('Kit: "old" phone?'))
+    assert r.status_code == 200 and re.fullmatch(r"From Kit- -old- phone- [\d. -]+\.pdf", r.json()["name"]), r.text
+    # a name with nothing wrong is kept to the letter, and what can't be put right is refused as before
+    assert body("Übersicht (2) & more, 100% #1.pdf").json()["name"] == "Übersicht (2) & more, 100% #1.pdf"
+    assert [body(name).status_code for name in (".onenas-upload-x.pdf", "x" * 197 + ".pdf")] == [400, 422]
+    assert len(there()) == 4

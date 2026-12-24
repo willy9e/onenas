@@ -239,7 +239,9 @@ async def send(request: Request, name: str = Query("", max_length=200)):
         base = f"{'Note' if ctype == 'text/plain' else 'From ' + d['name']} {datetime.now():%Y-%m-%d %H.%M.%S}"
     if ext and bare:
         base += ext
-    fname = files._name(base.replace("/", "-"))
+    # What a name can't have becomes a dash. A page is called what its title is, with a question mark or a colon in it,
+    # and nobody at the phone sees a refusal or is asked for another name.
+    fname = files._name("".join("-" if ch in files.BAD_NAME else ch for ch in base))
     size, head, (fd, tmp) = 0, b"", tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
     whole, placed = hashlib.sha256(), False     # a hash of every byte; whether the temporary file became the stored one
     try:
