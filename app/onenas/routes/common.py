@@ -2,6 +2,7 @@
 import logging
 import math
 import os
+import posixpath
 import re
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -87,6 +88,8 @@ def build_where(f, skip=()):
         sql.append("correspondent = ANY(%s)"); params.append(_csv(f["correspondent"], names=True))
     if f.get("folder"):
         folder = organize.safe_rel(f["folder"])
+        if not folder and posixpath.normpath(f["folder"].replace("\\", "/").strip().lstrip("/")) != ".":
+            sql.append("false")          # "..", "../x": not a place on the NAS, so nothing is in it ("/" and "." are all of it)
         if folder:
             sql.append("path LIKE %s"); params.append(_like_prefix(folder))
     if f.get("ext"):                # one ending or several, with the dot or without: "pdf", ".dmg,.iso"

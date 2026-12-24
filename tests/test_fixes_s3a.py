@@ -306,3 +306,35 @@ def test_a_size_or_date_that_cant_be_read_is_named(cl):
     assert found("date_to=9999-12-31") == ["large.bin", "small.txt"]               # the last day there is: nothing is after it
     years = cl.get("/api/facets?folder=S3a/D&date_from=2026-01-01&date_to=2026-12-31&size_min=0.5").json()["year"]
     assert years == [{"v": 2026, "n": 1}]
+
+
+# ---------------------------------------------------------------- a folder that isn't a place on the NAS
+def test_a_folder_that_isnt_on_the_nas_finds_nothing(cl):
+    """Such a folder was quietly left out of the search, which then found every file there is."""
+    from onenas import db, notify
+    _file("S3a/P/a.txt", category="Work", tags=["one"], mtime="2026-03-10T12:00:00+00:00")
+    _file("S3a/Q/b.txt")
+    ask = lambda route, **p: cl.get(f"/api/{route}", params=p).json()
+    for nowhere in ("..", "../etc", "/../etc", "a/../../b", "..\\etc", " .. ", "..hidden", "..."):
+        r = ask("search", folder=nowhere)
+        assert r["total"] == 0 and r["results"] == [], (nowhere, r["total"])
+        assert ask("search", folder=nowhere, q="a.txt", mode="keyword", exact="1")["total"] == 0, nowhere
+        assert not any(ask("facets", folder=nowhere).values()), nowhere
+        assert not any(ask("facets", folder=nowhere, q="a.txt", exact="1").values()), nowhere
+    # the top of the NAS still means all of it, however it's written, and a real folder is what it was
+    for top in ("/", ".", "./", "S3a/.."):
+        assert ask("search", folder=top)["total"] == 2, top
+        assert ask("facets", folder=top)["kind"] == ask("facets")["kind"] != [], top
+    for p in ("S3a/P", "/S3a/P/", "S3a/Q/../P"):
+        assert [x["name"] for x in ask("search", folder=p)["results"]] == ["a.txt"], p
+    assert ask("search", folder="S3a/Nope")["total"] == 0
+
+    # the same for what was saved with one: a smart album, and a saved search with the bell on, which told of every new file
+    aid = cl.post("/api/albums", json={"name": "S3a nowhere", "smart": {"folder": "../Photos"}}).json()["id"]
+    assert cl.get(f"/api/albums/{aid}").json()["total"] == 0
+    for name, folder in (("nowhere", "../Photos"), ("there", "S3a/P")):
+        sid = cl.post("/api/saved", json={"name": name, "params": {"folder": folder}}).json()["id"]
+        assert cl.put(f"/api/saved/{sid}/watch", json={"on": True}).status_code == 200
+    _file("S3a/P/c.txt")
+    with db.connect() as c:
+        assert [title for title, *_ in notify.watch_alerts(c)] == ["1 new in “there”"]
