@@ -5,9 +5,10 @@ Each file is unpacked into place: photos and videos into Photos/Imported/<Google
 (by the date they were taken), Google Drive and iCloud Drive files into Imports/<…> as they were
 organized there, everything else into Imports/<source>/<product>. A file already on the NAS (the
 same contents anywhere) is skipped, so albums that repeat a photo, or a second export, add nothing
-twice. Photo dates come from the export's own records (Google's .json beside each photo, iCloud's
-"Photo Details.csv"), then the photo's EXIF, then the date in the archive, and are set as the file's
-date, which is what OneNAS and most photo apps sort by.
+twice. Photo dates come from the export's own records (Google's .json beside each photo, which can be
+in another part of an export that came in several; iCloud's "Photo Details.csv"), then the photo's
+EXIF, then the date in the archive, and are set as the file's date, which is what OneNAS and most
+photo apps sort by.
 
 The exports themselves are left where they are; delete them when you're happy with the result.
 Runs in the background; its progress is on the Import page.
@@ -40,6 +41,7 @@ MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".t
 SKIP = re.compile(r"(^|/)(archive_browser\.html|print-subscriptions\.json|shared_album_comments\.json|user-generated-memory-titles\.json|"
                   r"metadata(\(\d+\))?\.json|\.DS_Store|Thumbs\.db)$|\.json$", re.I)
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
+PART = re.compile(r"^(.+)-\d{3}(\.zip|\.tgz|\.tar\.gz|\.tar)$", re.I)
 
 
 class Entry:
@@ -143,6 +145,14 @@ def _stays(path: str, dest_rel: str) -> bool:
     return ".." not in dest_rel.split("/") and dest_rel.startswith(("Imports/", "Photos/Imported/"))
 
 
+def _place(path: str, kind: str, when: float | None) -> str:
+    """Where a file of an export goes (target()), refused when that isn't inside the import's folders."""
+    dest_rel = target(path, kind, when) or ""
+    if not _stays(path, dest_rel):
+        raise ValueError("its name leads out of the folders an import fills")
+    return dest_rel
+
+
 def google_dates(entries: list[Entry]) -> dict[str, float]:
     """photo path → when it was taken, from the .json Google writes beside each photo."""
     out = {}
@@ -169,11 +179,20 @@ def google_dates(entries: list[Entry]) -> dict[str, float]:
 def _photo_date(by_name: dict[str, float], e: Entry) -> float | None:
     if e.path in by_name:
         return by_name[e.path]
-    # Google cuts long names to 46 characters in the .json's name
-    for k, v in by_name.items():
-        if len(k) >= 40 and e.path.startswith(k):
-            return v
+    # Google cuts long names to 46 characters in the .json's name: the longest record the photo's path
+    # begins with. Found by shortening the path, not by going through the records: with every part of a
+    # big export read together there are hundreds of thousands of them.
+    for n in range(len(e.path) - 1, 39, -1):
+        if e.path[:n] in by_name:
+            return by_name[e.path[:n]]
     return None
+
+
+def _export(src: str) -> str | None:
+    """Which export an archive is a part of. A big Takeout comes as takeout-…-001.zip, -002.zip and so
+    on: its path without the part's number. None for one that isn't a part."""
+    m = PART.match(src)
+    return f"{m[1]}{m[2].lower()}" if m else None
 
 
 ICLOUD_FORMATS = ("%A %B %d,%Y %I:%M %p %Z", "%A %B %d,%Y %I:%M %p", "%B %d,%Y %I:%M %p %Z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ")
@@ -249,52 +268,94 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     have = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL")}
     folders: set[str] = set()
     db.set_state(conn, "import_cancel", None)
+
+    def stopped() -> bool:
+        if not db.get_state(conn, "import_cancel"):
+            return False
+        st["state"] = "cancelled"
+        st["message"] = "Stopped. What was imported stays."
+        return True
+
     try:
+        # A big Google export comes in parts, and the record of a photo's date is often in another part
+        # than the photo. So the records of every part of such an export are read before any of it is
+        # unpacked. (Of that export only: two people's exports, picked together, hold the same paths.)
+        parts: dict[str, list[str]] = {}
+        for src in sources:
+            if key := _export(src):
+                parts.setdefault(key, []).append(src)
+        own: dict[str, dict[str, float]] = {}            # each part's records
+        shared: dict[str, dict[str, float]] = {}         # and those of all the parts of its export
+        for key, group in parts.items():
+            if len(group) < 2:
+                continue                                 # only one part of it was picked: read when its turn comes
+            for src in group:
+                st["message"] = f"Reading the dates in {src}"
+                _save(conn, st)
+                if stopped():
+                    return st
+                try:
+                    entries, close = _open(os.path.join(root, src))
+                    try:
+                        own[src] = google_dates(entries) if kind_of([e.path for e in entries]) == "google" else {}
+                    finally:
+                        close()
+                    shared.setdefault(key, {}).update(own[src])
+                except Exception as ex:          # one that can't be read fails the import when its turn comes, as before
+                    log.info("couldn't read the dates in %s: %s", src, ex)
         for src in sources:
             full = os.path.join(root, src)
             entries, close = _open(full)
             try:
                 kind = kind_of([e.path for e in entries])
-                dates = google_dates(entries) if kind == "google" else {}
+                dates = own.get(src)
+                if dates is None:
+                    dates = google_dates(entries) if kind == "google" else {}
+                others = shared.get(_export(src) or "", {})
                 icloud = icloud_dates(entries) if kind == "icloud" else {}
-                todo = [(e, target(e.path, kind, None)) for e in entries]
-                todo = [(e, t) for e, t in todo if t]
+                todo = [(e, t) for e in entries if (t := target(e.path, kind, None))]
                 need = sum(e.size for e, _ in todo)
                 free = shutil.disk_usage(root).free
                 if need + (1 << 30) > free:
                     raise RuntimeError(f"{src} needs {need / 1e9:.1f} GB unpacked and the NAS has {free / 1e9:.1f} GB free")
                 st["total"] += len(todo)
                 st["message"] = f"Importing {src}"
-                for n, (e, _) in enumerate(todo):
+                for n, (e, plain) in enumerate(todo):
                     if n % 50 == 0:
                         _save(conn, st)
-                        if db.get_state(conn, "import_cancel"):
-                            st["state"] = "cancelled"
-                            st["message"] = "Stopped. What was imported stays."
+                        if stopped():
                             return st
-                    when = _photo_date(dates, e) or icloud.get(posixpath.basename(e.path))
-                    dest_rel = target(e.path, kind, when or e.when) or ""
+                    when = _photo_date(dates, e) or _photo_date(others, e) or icloud.get(posixpath.basename(e.path))
+                    media = os.path.splitext(plain)[1].lower() in MEDIA
                     tmp = ""
                     try:
-                        if not _stays(e.path, dest_rel):
-                            raise ValueError("its name leads out of the folders an import fills")
-                        dest = organize._unique(os.path.join(root, dest_rel))
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        tmp = dest + ".onenas-import"
+                        dest_rel = _place(e.path, kind, when or e.when)
+                        # Unpacked in the folder it's bound for, under a name that scans leave out. Except a photo
+                        # with no record of its date: the date inside it says which year and month it belongs
+                        # in, so it's unpacked beside the year folders and read before one is chosen. (The folder
+                        # used to be chosen first, from the archive's date, and the photo read only afterwards.)
+                        undated = media and not when and plain.startswith("Photos/Imported/")
+                        folder = os.path.join(root, plain.rsplit("/", 2)[0] if undated else posixpath.dirname(dest_rel))
+                        os.makedirs(folder, exist_ok=True)
+                        tmp = os.path.join(folder, ".onenas-import-" + posixpath.basename(dest_rel))
                         with e.open() as fi, open(tmp, "wb") as fo:
                             shutil.copyfileobj(fi, fo, 1 << 20)
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
+                        if media and not when and h not in have:
+                            when = exif_date(tmp)
+                            if undated:
+                                dest_rel = _place(e.path, kind, when or e.when)
                         if h in have or _here(os.path.join(root, dest_rel), size, h):
                             os.unlink(tmp)
                             have.add(h)
                             st["duplicates"] += 1
                         else:
+                            dest = organize._unique(os.path.join(root, dest_rel))
+                            os.makedirs(os.path.dirname(dest), exist_ok=True)
                             os.replace(tmp, dest)
                             have.add(h)
-                            if not when and os.path.splitext(dest)[1].lower() in MEDIA:
-                                when = exif_date(dest)
-                            if when and os.path.splitext(dest)[1].lower() in MEDIA:
+                            if when and media:
                                 os.utime(dest, (when, when))
                                 st["dated"] += 1
                             elif e.when:

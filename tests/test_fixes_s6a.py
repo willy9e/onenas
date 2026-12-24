@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 import zipfile
+from datetime import datetime
 
 import pytest
 
@@ -88,6 +89,18 @@ def _run(c, paths):
     raise AssertionError("import didn't finish")
 
 
+def _jpeg(color=(200, 10, 10), **save):
+    from io import BytesIO
+    from PIL import Image
+    b = BytesIO()
+    Image.new("RGB", (8, 8), color).save(b, "JPEG", **save)
+    return b.getvalue()
+
+
+def _tree(top):
+    return sorted(os.path.relpath(os.path.join(dp, n), NAS) for t in top for dp, _, names in os.walk(os.path.join(NAS, t)) for n in names)
+
+
 def test_import_never_writes_outside_its_folders(imp):
     """An export's own file names decide where each file goes, and "../" in one led anywhere OneNAS can write."""
     c = imp
@@ -102,13 +115,10 @@ def test_import_never_writes_outside_its_folders(imp):
     try:
         st = _run(c, ["S6a/takeout-evil.zip"])
         assert st["state"] == "done", st
-        assert os.path.isfile(os.path.join(NAS, "Imports/Google Drive/ok.txt"))
         assert not os.path.exists(outside)
-        assert not os.path.exists(os.path.join(NAS, "S6a/planted.txt"))
+        assert _tree(["Photos", "Imports", "S6a"]) == ["Imports/Google Drive/ok.txt", "S6a/takeout-evil.zip"]
         assert st["imported"] == 1 and st["done"] == st["total"] == 5
         assert len(st["errors"]) == 4 and all(e.endswith("leads out of the folders an import fills") for e in st["errors"]), st["errors"]
-        found = [os.path.join(dp, n) for dp, _, names in os.walk(NAS) for n in names if n in ("evil.txt", "evil2.txt", "planted.txt", "photo.jpg")]
-        assert found == []
     finally:
         shutil.rmtree(outside, ignore_errors=True)
     # and the place a file would go is checked as well, whatever its name was
@@ -143,18 +153,6 @@ def test_import_takes_every_export_ticked(imp):
         assert r.status_code == 400 and r.json()["detail"] == "Choose an export", r.text
 
 
-def _jpeg(color=(200, 10, 10), **save):
-    from io import BytesIO
-    from PIL import Image
-    b = BytesIO()
-    Image.new("RGB", (8, 8), color).save(b, "JPEG", **save)
-    return b.getvalue()
-
-
-def _tree(top):
-    return sorted(os.path.relpath(os.path.join(dp, n), NAS) for t in top for dp, _, names in os.walk(os.path.join(NAS, t)) for n in names)
-
-
 def test_an_import_cut_short_by_a_restart_says_so_and_can_go_again(imp):
     """The import is a thread of the web app and writes "running" in the database. After a restart in the
     middle nothing ever changed that: the page said Importing for ever, Stop did nothing, the exports stayed hidden."""
@@ -187,6 +185,102 @@ def test_an_import_cut_short_by_a_restart_says_so_and_can_go_again(imp):
     st = _run(c, ["S6a/takeout-20261201T000000Z-001.zip"])
     assert st["state"] == "done" and (st["imported"], st["duplicates"]) == (0, 3), st
     assert _tree(["Photos", "Imports"]) == there
+
+
+def _exif(when):
+    from PIL import Image
+    ex = Image.Exif()
+    ex[306] = when
+    return ex
+
+
+def test_photos_go_in_the_month_they_were_taken(imp):
+    """A photo's year and month folder was chosen from the records in its own archive, or else from the
+    archive's date. A big Takeout comes in parts and a photo's record is often in another one; and
+    the date inside the photo was read only after the folder had been chosen."""
+    c = imp
+    taken = datetime(2019, 7, 4, 15, 30).timestamp()
+    record = lambda name, at=taken: json.dumps({"title": name, "photoTakenTime": {"timestamp": str(int(at))}})
+    long = "A photo with a name so long that Google cuts its record short 0001.jpg"
+    photos = "Takeout/Google Photos/Photos from 2019"
+    # one export in two parts: photos in the first, the records of their dates in the second
+    with zipfile.ZipFile(os.path.join(NAS, "S6a", "takeout-20261201T000000Z-001.zip"), "w") as zf:
+        zf.writestr(f"{photos}/IMG_0001.jpg", _jpeg())
+        zf.writestr(f"{photos}/{long}", _jpeg((1, 2, 3)))
+        zf.writestr(f"{photos}/IMG_0002.jpg", _jpeg((10, 200, 10), exif=_exif("2018:05:06 07:08:09")))     # no record: the date is in the photo
+        zf.writestr(f"{photos}/IMG_0003.jpg", _jpeg((10, 10, 200)))                                       # no record, and no date in it
+        zf.writestr(f"{photos}/IMG_0005.jpg", _jpeg((50, 50, 50)))                                        # its record is beside it
+        zf.writestr(f"{photos}/IMG_0005.jpg.supplemental-metadata.json", record("IMG_0005.jpg"))
+    with zipfile.ZipFile(os.path.join(NAS, "S6a", "takeout-20261201T000000Z-002.zip"), "w") as zf:
+        zf.writestr(f"{photos}/IMG_0001.jpg.supplemental-metadata.json", record("IMG_0001.jpg"))
+        zf.writestr(f"{photos}/{long[:46]}.json", record(long))
+        zf.writestr(f"{photos}/IMG_0005.jpg.supplemental-metadata.json", record("IMG_0005.jpg", datetime(2001, 1, 1).timestamp()))   # the one beside it counts
+        zf.writestr("Takeout/Drive/notes.txt", b"notes")
+    # another export picked along with it, with a photo of the same name: the first one's records aren't about it
+    with zipfile.ZipFile(os.path.join(NAS, "S6a", "takeout-20261215T000000Z-001.zip"), "w") as zf:
+        zf.writestr(f"{photos}/IMG_0001.jpg", _jpeg((7, 7, 7)))
+    st = _run(c, ["S6a/takeout-20261201T000000Z-001.zip", "S6a/takeout-20261201T000000Z-002.zip", "S6a/takeout-20261215T000000Z-001.zip"])
+    assert st["state"] == "done" and not st["errors"], st
+    now = datetime.now().strftime("%Y/%m")                         # the archives' own date: they were made just now
+    g = "Photos/Imported/Google"
+    assert _tree(["Photos", "Imports"]) == sorted([f"{g}/2019/07/IMG_0001.jpg", f"{g}/2019/07/{long}", f"{g}/2018/05/IMG_0002.jpg", f"{g}/2019/07/IMG_0005.jpg",
+                                                   f"{g}/{now}/IMG_0003.jpg", f"{g}/{now}/IMG_0001.jpg", "Imports/Google Drive/notes.txt"])
+    when = lambda rel: os.path.getmtime(os.path.join(NAS, rel))
+    assert abs(when(f"{g}/2019/07/IMG_0001.jpg") - taken) < 2 and abs(when(f"{g}/2019/07/{long}") - taken) < 2
+    assert abs(when(f"{g}/2018/05/IMG_0002.jpg") - datetime(2018, 5, 6, 7, 8, 9).timestamp()) < 2
+    assert (st["imported"], st["duplicates"], st["dated"]) == (7, 0, 4)
+    # the same again in the other order (the records' part first) brings nothing twice
+    st = _run(c, ["S6a/takeout-20261201T000000Z-002.zip", "S6a/takeout-20261215T000000Z-001.zip", "S6a/takeout-20261201T000000Z-001.zip"])
+    assert (st["imported"], st["duplicates"]) == (0, 7), st
+    assert len(_tree(["Photos", "Imports"])) == 7                  # and nothing half-unpacked is left lying about
+
+
+def test_dates_for_tar_exports_and_unpacked_folders_too(imp):
+    """The same two roads to a photo's date, for the other shapes an export comes in."""
+    import io, tarfile
+    c = imp
+    taken = datetime(2019, 7, 4, 15, 30).timestamp()
+    photos = "Takeout/Google Photos/Photos from 2019"
+
+    def tgz(name, files):
+        with tarfile.open(os.path.join(NAS, "S6a", name), "w:gz") as t:
+            for path, body in files.items():
+                info = tarfile.TarInfo(path)
+                info.size, info.mtime = len(body), int(time.time())
+                t.addfile(info, io.BytesIO(body))
+    tgz("takeout-20270101T000000Z-001.tgz", {f"{photos}/IMG_0001.jpg": _jpeg(), "Takeout/Drive/a.txt": b"a"})
+    tgz("takeout-20270101T000000Z-002.tgz", {f"{photos}/IMG_0001.jpg.supplemental-metadata.json":
+                                             json.dumps({"photoTakenTime": {"timestamp": str(int(taken))}}).encode()})
+    folder = os.path.join(NAS, "S6a", "unpacked", "Takeout", "Google Photos", "Photos from 2018")
+    os.makedirs(folder)
+    open(os.path.join(folder, "IMG_0002.jpg"), "wb").write(_jpeg((10, 200, 10), exif=_exif("2018:05:06 07:08:09")))
+    st = _run(c, ["S6a/takeout-20270101T000000Z-001.tgz", "S6a/takeout-20270101T000000Z-002.tgz", "S6a/unpacked/Takeout"])
+    assert st["state"] == "done" and not st["errors"], st
+    g = "Photos/Imported/Google"
+    assert _tree(["Photos", "Imports"]) == ["Imports/Google Drive/a.txt", f"{g}/2018/05/IMG_0002.jpg", f"{g}/2019/07/IMG_0001.jpg"]
+    assert abs(os.path.getmtime(os.path.join(NAS, f"{g}/2019/07/IMG_0001.jpg")) - taken) < 2
+    assert (st["imported"], st["dated"]) == (3, 2)
+
+
+def test_an_iphone_photo_goes_by_the_date_inside_it(imp):
+    """The same for HEIC, an iPhone's kind of photo, in an iCloud export with no record of it."""
+    from io import BytesIO
+    from PIL import Image
+    try:
+        import pillow_heif
+        im = Image.new("RGB", (64, 64), (10, 200, 10))
+        im.info["exif"] = _exif("2017:03:04 05:06:07").tobytes()
+        b = BytesIO()
+        pillow_heif.from_pillow(im).save(b)
+    except Exception as e:
+        pytest.skip(f"can't make a HEIC photo here: {e}")
+    c = imp
+    with zipfile.ZipFile(os.path.join(NAS, "S6a", "iCloud Photos Part 1 of 1.zip"), "w") as zf:
+        zf.writestr("iCloud Photos Part 1 of 1/Photos/IMG_0004.HEIC", b.getvalue())
+    st = _run(c, ["S6a/iCloud Photos Part 1 of 1.zip"])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree(["Photos", "Imports"]) == ["Photos/Imported/iCloud/2017/03/IMG_0004.HEIC"] and st["dated"] == 1
+    assert abs(os.path.getmtime(os.path.join(NAS, "Photos/Imported/iCloud/2017/03/IMG_0004.HEIC")) - datetime(2017, 3, 4, 5, 6, 7).timestamp()) < 2
 
 
 # ---------------------------------------------------------------- Apps
