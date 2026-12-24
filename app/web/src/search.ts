@@ -200,13 +200,14 @@ export function closeFacets() { $("#facets")?.classList.remove("open"); $(".draw
 export const actions = {
   clearRecent: el => { ls(RECENT, "[]"); el.closest(".recent")?.remove(); },
   detect: el => guard(async () => {
-    $("#detectMsg").textContent = "Looking…";
-    const f = await api<Record<string, { url: string; port: number }>>("/api/setup/detect", { method: "POST" }); const hit = f[el.dataset.svc ?? ""];
-    if (!hit) { $("#detectMsg").textContent = "Not found on the usual ports. Enter the address yourself."; return; }
+    const msg = $("#detectMsg"); msg.textContent = "Looking…";
+    const f = await api<Record<string, { url: string; port: number }>>("/api/setup/detect", { method: "POST" }).catch((e: unknown) => { msg.textContent = ""; throw e; }); const hit = f[el.dataset.svc ?? ""];
+    if (!msg.isConnected) return;               // it takes a few seconds: another page is open by now
+    if (!hit) { msg.textContent = "Not found on the usual ports. Enter the address yourself."; return; }
     const pre = "immich";
     $<HTMLInputElement>(`[data-k="${pre}_url"]`).value = hit.url;
     const pub = $<HTMLInputElement>(`[data-k="${pre}_public_url"]`); if (!pub.value) pub.value = `${location.protocol}//${location.hostname}:${hit.port}`;
-    $("#detectMsg").textContent = `Found on port ${hit.port}.`;
+    msg.textContent = `Found on port ${hit.port}.`;
   }),
   more: () => guard(() => loadResults(false)),
   exactSearch: (el, e) => { e?.preventDefault?.(); setParams({ exact: "1" }); },

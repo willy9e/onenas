@@ -1,7 +1,7 @@
 import type { ConnectionsState } from "./state";
 import type { Actions, TestResult } from "./types";
 import { ago } from "./analytics";
-import { $, api, errText, esc, guard, need, toast } from "./dom";
+import { $, $maybe, api, errText, esc, guard, need, toast } from "./dom";
 import { A } from "./events";
 import { V } from "./settings";
 import { S } from "./state";
@@ -103,13 +103,20 @@ export function cloudHTML() {
  *  answer would have gone, instead of "Testing…" staying there. */
 export const failed = (e: unknown): TestResult => ({ ok: false, message: errText(e) });
 
+/** A test's answer, beside its button. Some take a minute: when another page is open by then, it comes as a message. */
+const answer = (t: TestResult, where: string) => {
+  const at = $maybe(where);
+  if (at) at.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+  else toast(t.ok ? t.message : `The test failed: ${t.message}`, 5000);
+};
+
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   testMail: () => guard(async () => {
     const g = (k: string) => $<HTMLInputElement>(`[data-k="${k}"]`).value.trim();
     $("#mailMsg").innerHTML = '<span class="muted">Testing…</span>';
     const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: "mail", host: g("mail_host"), port: Number(g("mail_port")) || 993, user: g("mail_user"), token: $<HTMLInputElement>('[data-k="mail_password"]').value, folder: g("mail_folder") } }).catch(failed);
-    $("#mailMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    answer(t, "#mailMsg");
   }),
   vision: () => guard(async () => { await api(`/api/items/${need(S.current, "The file").id}/vision`, { method: "POST" }); toast("Queued: the AI will read this file next."); }),
   testSvc: el => guard(async () => {
@@ -117,12 +124,12 @@ export const actions = {
     const tok = $<HTMLInputElement>('[data-k="immich_api_key"]').value.trim();
     $("#svcMsg").innerHTML = '<span class="muted">Testing…</span>';
     const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: svc, url: $<HTMLInputElement>(`[data-k="${pre}_url"]`).value.trim(), token: tok } }).catch(failed);
-    $("#svcMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    answer(t, "#svcMsg");
   }),
-  notifyTest: () => guard(async () => { await A.wzSaveQuiet(); $("#ntMsg").innerHTML = '<span class="muted">Sending…</span>'; const t = await api<TestResult>("/api/notify/test", { method: "POST" }).catch(failed); $("#ntMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`; }),
+  notifyTest: () => guard(async () => { await A.wzSaveQuiet(); $("#ntMsg").innerHTML = '<span class="muted">Sending…</span>'; const t = await api<TestResult>("/api/notify/test", { method: "POST" }).catch(failed); answer(t, "#ntMsg"); }),
   sttTest: () => guard(async () => { const g = (k: string) => $<HTMLInputElement>(`[data-k="${k}"]`).value.trim(); $("#sttMsg").innerHTML = '<span class="muted">Testing… (a first run can take a minute while the server loads its model)</span>';
     const t = await api<TestResult>("/api/transcribe/test", { method: "POST", body: { url: g("transcribe_url"), model: g("transcribe_model"), key: $<HTMLInputElement>('[data-k="transcribe_key"]').value } }).catch(failed);
-    $("#sttMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`; }),
+    answer(t, "#sttMsg"); }),
   cloudTest: el => guard(async () => { const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}/test`, { method: "POST" }); toast(t.ok ? t.message : "Failed: " + t.message, 5000); }),
   calSub: () => guard(async () => {
     const c = await api<ConnectionsState>("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");

@@ -238,6 +238,13 @@ def test_a_connection_test_that_cant_be_asked_for_says_so_where_its_answer_goes(
     acts = s[s.index("export const actions = {"):]
     asked = re.findall(r"…[^`']*</span>';\s+(const t = await api<TestResult>\(.*)", acts)
     assert len(asked) == 4 and all(".catch(failed);" in a for a in asked), asked       # email, Immich, notifications, speech to text
+    # Some take a minute. With another page open by then, "Cannot set properties of null" came up in place of the answer
+    says = _part(s, "const answer = (t: TestResult, where: string)", "\n};\n")
+    assert "if (at) at.innerHTML = " in says and "else toast(" in says
+    assert acts.count("answer(t, \"#") == 4 and ".innerHTML = t.ok" not in acts
+    # and "Looking…" on the same page, which finds Immich on the NAS
+    look = _part(_src("search.ts"), "  detect: ", "\n  more: ")
+    assert '.catch((e: unknown) => { msg.textContent = ""; throw e; })' in look and "if (!msg.isConnected) return;" in look
 
 
 def test_the_line_about_system_volumes_says_whether_theyre_shown():
