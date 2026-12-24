@@ -277,6 +277,8 @@ struct InBrowserRow: View {
         if !parts.path.hasSuffix("/") { parts.path += "/" }
         parts.query = nil
         parts.fragment = "/" + page
+        // What's escaped in it already ("search?q=R%26D") isn't escaped twice
+        if page.contains("%"), page.removingPercentEncoding != nil { parts.percentEncodedFragment = parts.percentEncodedFragment?.replacing("%25", with: "%") }
         return parts.url
     }
 }

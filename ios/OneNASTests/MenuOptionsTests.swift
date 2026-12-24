@@ -68,11 +68,11 @@ final class MenuOptionsTests: XCTestCase {
     // ---------------------------------------------------------------- moving a page
 
     /// The rows of `few`: 0 Main, 1 Browse, 2 Library, 3 Photos, 4 Map, 5 Organize, 6 Coming up, 7 Review,
-    /// 8 System, 9 Analytics, 10 Status, 11 Add-ons, 12 nothing there.
+    /// 8 System, 9 Analytics, 10 Status, 11 Add-ons, with nothing under it.
     func testMovingAPageUnderItsHeading() {
         let plan = MenuPlan(), rows = plan.rows(few)
-        XCTAssertEqual(rows.count, 13)
-        XCTAssertEqual(rows.last, .nothing(.addons))
+        XCTAssertEqual(rows.count, 12)
+        XCTAssertEqual(rows.last, .heading(.addons))
         let moved = plan.moving(4, to: 3, in: rows)
         XCTAssertEqual(names(moved.parts(few))[1], ["map", "photos"])
         XCTAssertEqual(moved.groupOf, [:])
@@ -91,7 +91,7 @@ final class MenuOptionsTests: XCTestCase {
         XCTAssertEqual(moved.changes(from: plan)["menu.group_of"], .named(["review": .text("Library")]))
         XCTAssertEqual(moved.place(of: .page(.review), among: few), "under Library, 2 of 3")
         // Under one that has nothing yet
-        let apart = plan.moving(10, to: 13, in: rows)
+        let apart = plan.moving(10, to: 12, in: rows)
         XCTAssertEqual(apart.groupOf, ["status": "Add-ons"])
         XCTAssertEqual(apart.order, [])
         XCTAssertEqual(apart.parts(few).last, MenuPlan.Part(group: .addons, items: [.page(.status)]))
@@ -101,11 +101,36 @@ final class MenuOptionsTests: XCTestCase {
 
     func testAPageLetGoWhereItWasIsNoChange() {
         let plan = MenuPlan(order: ["status"], groupOf: ["map": "Library"]), rows = plan.rows(few)
-        // Above the first heading is under it all the same; a heading itself doesn't move
-        for (from, to) in [(1, 0), (1, 1), (1, 2), (4, 4), (4, 5), (0, 5), (12, 1), (99, 0)] {
+        // Above the first heading is under it all the same, and that one doesn't move
+        for (from, to) in [(1, 0), (1, 1), (1, 2), (4, 4), (4, 5), (0, 5), (2, 2), (2, 3), (12, 1), (99, 0)] {
             XCTAssertEqual(plan.moving(from, to: to, in: rows), plan, "\(from) to \(to)")
         }
         XCTAssertEqual(plan.changes(from: plan), [:])
+    }
+
+    /// What's below a heading is under it: dragged itself, it takes pages in, or leaves them.
+    func testMovingAHeading() {
+        let plan = MenuPlan(), rows = plan.rows(few)
+        // Organize, above Photos. Further up is no different: it can't pass Library's heading
+        for to in [3, 2, 0] {
+            let up = plan.moving(5, to: to, in: rows)
+            XCTAssertEqual(names(up.parts(few)), [["browse"], ["photos", "map", "deadlines", "review"], ["analytics", "status"]], "to \(to)")
+            XCTAssertEqual(up.groupOf, ["photos": "Organize", "map": "Organize"])
+            // Back between them, Library has both again
+            XCTAssertEqual(up.moving(3, to: 6, in: up.rows(few)), plan)
+        }
+        // Below Coming up, that page is Library's
+        XCTAssertEqual(names(plan.moving(5, to: 7, in: rows).parts(few)), [["browse"], ["photos", "map", "deadlines"], ["review"], ["analytics", "status"]])
+        // As far down as it goes, it has nothing, and is still there to drag back
+        let empty = plan.moving(5, to: 12, in: rows)
+        XCTAssertEqual(names(empty.parts(few)), [["browse"], ["photos", "map", "deadlines", "review"], ["analytics", "status"]])
+        XCTAssertEqual(empty.rows(few)[7], .heading(.organize))
+        XCTAssertEqual(empty.moving(7, to: 5, in: empty.rows(few)), plan)
+        // The last one takes in what's above it
+        XCTAssertEqual(plan.moving(11, to: 9, in: rows).parts(few).last, MenuPlan.Part(group: .addons, items: [.page(.analytics), .page(.status)]))
+        // A page can be the last under its heading, and the first under one that's empty
+        XCTAssertEqual(names(plan.moving(6, to: 2, in: rows).parts(few))[0], ["browse", "deadlines"])
+        XCTAssertEqual(names(empty.moving(1, to: 8, in: empty.rows(few)).parts(few)), [["photos", "map", "deadlines", "review"], ["browse"], ["analytics", "status"]])
     }
 
     /// The pages an account hasn't got, or that are off for now, keep the places they were given.

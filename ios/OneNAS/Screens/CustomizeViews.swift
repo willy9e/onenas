@@ -5,6 +5,7 @@ struct HomeCardsView: View {
     @State private var editing = EditMode.active
     @AccountOption("home.greeting") private var greeting: Bool
     @AccountOption("home.recent") private var recent: Int
+    @Environment(Router.self) private var router: Router?
 
     var body: some View {
         @Bindable var prefs = Prefs.shared
@@ -21,7 +22,7 @@ struct HomeCardsView: View {
             } header: {
                 Text("Cards")
             } footer: {
-                Text("Drag to change the order. Carry on, Recent photos and Shortcuts step aside when they have nothing to show. Every page is in the menu at the top of Home, whatever is here.")
+                Text("Drag to change the order. Carry on, Recent photos, Add-on cards and Shortcuts step aside when they have nothing to show. Every page is in the menu at the top of Home, whatever is here.")
             }
 
             Section {
@@ -34,6 +35,14 @@ struct HomeCardsView: View {
                 }
             } footer: {
                 Text("The greeting is “Good morning” and the date at the top. The web app's Home goes by these two as well.")
+            }
+
+            Section {
+                // A link does nothing in a list that's being arranged: a button that goes there does
+                Button { router?.push(.options("home")) } label: {
+                    SettingsLabel(title: "Which add-ons have a card", icon: Page.addons.icon)
+                }
+                .accessibilityIdentifier("homeAddonCards")
             }
 
             Section {

@@ -83,13 +83,13 @@ final class InsightMoreTests: XCTestCase {
 
     func testTheHoldNoticeSaysWhyAndWhatToDo() {
         let many = Changes.Hold(text: "412 files changed in an hour.", by: "changes")
-        XCTAssertFalse(HoldNotice.isMove(many))
-        XCTAssertTrue(HoldNotice.words(many).hasPrefix("412 files changed in an hour. So good copies aren't replaced by damaged ones."))
+        XCTAssertFalse(many.isMove)
+        XCTAssertTrue(many.words.hasPrefix("412 files changed in an hour. So good copies aren't replaced by damaged ones."))
         // A move that isn't finished has a way on of its own: nobody is to say the changes were theirs
         let move = Changes.Hold(text: "This NAS took over from another one.", by: "move")
-        XCTAssertTrue(HoldNotice.isMove(move))
-        XCTAssertEqual(HoldNotice.words(move), "This NAS took over from another one.")
-        XCTAssertTrue(HoldNotice.words(Changes.Hold(text: nil, by: "owner")).hasPrefix("So good copies"))
+        XCTAssertTrue(move.isMove)
+        XCTAssertEqual(move.words, "This NAS took over from another one.")
+        XCTAssertTrue(Changes.Hold(text: nil, by: "owner").words.hasPrefix("So good copies"))
     }
 
     // ---------------------------------------------------------------- Coming up

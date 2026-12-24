@@ -54,30 +54,58 @@ struct MenuOptionsView: View {
 
     // ---------------------------------------------------------------- the pages
 
-    private func pages(_ plan: MenuPlan, _ items: [MenuItem]) -> some View {
+    @ViewBuilder private func pages(_ plan: MenuPlan, _ items: [MenuItem]) -> some View {
         let rows = plan.rows(items)
-        return Section {
-            ForEach(rows) { row in
-                switch row {
-                case .heading(let group):
-                    Text(group.title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                        .accessibilityAddTraits(.isHeader)
-                        .moveDisabled(true)
-                case .nothing:
-                    Text("Nothing here").foregroundStyle(Theme.muted).moveDisabled(true)
-                case .item(let item):
-                    switcher(item.name, title: item.title, icon: item.icon, isTab: item.page.map(Prefs.shared.isTab) == true, plan)
-                        .accessibilityActions { moves(row, item, in: rows, items, plan) }
-                }
-            }
-            .onMove { from, to in
-                if let from = from.first { arrange(plan.moving(from, to: to, in: rows), from: plan) }
-            }
+        // The add-ons' pages at the end of a plain list are a list of their own: nothing crosses into it
+        let end = plan.headings ? rows.count : rows.firstIndex { $0.item == nil } ?? rows.count
+        Section {
+            arranging(0..<end, of: rows, items, plan)
         } header: {
             Text("Pages")
         } footer: {
-            Text((others == nil ? "Switch a page off to hide it. " : "“Locked off” hides it for them for good: they can't turn it back on. ")
-                 + (plan.headings ? "Drag a page to change the order, or to put it under another heading." : "Drag a page to change the order."))
+            if end == rows.count { hint(plan) }
+        }
+        if end < rows.count {
+            Section {
+                arranging(end + 1..<rows.count, of: rows, items, plan)
+            } header: {
+                Text(Page.Group.addons.title)
+            } footer: {
+                hint(plan)
+            }
+        }
+    }
+
+    private func hint(_ plan: MenuPlan) -> some View {
+        Text((others == nil ? "Switch a page off to hide it. " : "“Locked off” hides it for them for good: they can't turn it back on. ")
+             + (plan.headings ? "Drag a page to change the order, or to put it under another heading. A heading can be dragged too: what's below it is under it."
+                : "Drag a page to change the order."))
+    }
+
+    /// Some of the rows, to be dragged among each other.
+    private func arranging(_ part: Range<Int>, of rows: [MenuPlan.Row], _ items: [MenuItem], _ plan: MenuPlan) -> some View {
+        ForEach(Array(rows[part])) { row in
+            switch row {
+            case .heading(let group):
+                let next = rows.firstIndex(of: row).map { $0 + 1 } ?? 0
+                let isEmpty = next >= rows.count || rows[next].item == nil
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(group.title).fontWeight(.semibold)
+                    if isEmpty { Text("Nothing here") }
+                }
+                .font(.footnote).foregroundStyle(Theme.muted)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                // iOS lets nothing go in the place of a row that can't be moved itself. Only the first
+                // stays where it is, with nothing above it
+                .moveDisabled(row == rows.first)
+            case .item(let item):
+                switcher(item.name, title: item.title, icon: item.icon, isTab: item.page.map(Prefs.shared.isTab) == true, plan)
+                    .accessibilityActions { moves(row, item, in: rows, items, plan) }
+            }
+        }
+        .onMove { from, to in
+            if let from = from.first { arrange(plan.moving(part.lowerBound + from, to: part.lowerBound + to, in: rows), from: plan) }
         }
     }
 

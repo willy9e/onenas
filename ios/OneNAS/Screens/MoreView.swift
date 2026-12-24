@@ -249,6 +249,8 @@ struct ActivityView: View {
     /// and clean-ups can be put on hold (they aren't already).
     @State private var failedSignIns = 0
     @State private var canHold = false
+    /// It's being put on hold, or taken off it.
+    @State private var holding = false
 
     private enum Pane: String {
         case changes, log
@@ -336,7 +338,9 @@ struct ActivityView: View {
     @ViewBuilder
     private func changed(_ d: Changes) -> some View {
         if let hold = d.hold {
-            held(hold)
+            HoldNotice(hold: hold, busy: holding, isOwner: owner, carryOn: { self.hold(false) }) {
+                if days != 1 { TextButton("See what changed", small: true) { days = 1 } }
+            }
         } else if let alert = d.alert, !alert.isEmpty {
             Upkeep.Notice(icon: "exclamationmark.shield", title: "Lots changed at once.", text: alert, warn: true)
         }
@@ -410,27 +414,6 @@ struct ActivityView: View {
         .padding(.vertical, -5)
         .accessibilityLabel("Only \(folder)")
         .accessibilityHint("Shows every folder again")
-    }
-
-    /// Off-site copies and clean-ups are on hold: why, and the way on.
-    private func held(_ hold: Changes.Hold) -> some View {
-        let moving = hold.by == "move"
-        let next = moving ? "Finish the move in OneNAS in a browser."
-            : "So good copies aren't replaced by damaged ones. If these changes were yours, carry on. If not, turn off the computer that made them first."
-        return Upkeep.Notice(icon: "exclamationmark.shield", title: "Off-site copies and clean-ups are on hold.",
-                             text: [hold.text, next].compactMap { $0 }.joined(separator: " "), warn: true) {
-            if !moving, owner {
-                Flow(spacing: 16) {
-                    AskingButton("These changes were mine: carry on",
-                                 question: "Let the off-site copy and clean-ups carry on? Files changed or deleted here will change there too.",
-                                 yes: "Carry on") { self.hold(false) }
-                        .buttonStyle(.primary)
-                    if days != 1 {
-                        TextButton("See what changed") { days = 1 }
-                    }
-                }
-            }
-        }
     }
 
     /// A day or a folder and what changed in it, in the web app's order. `leads` when tapping
@@ -589,9 +572,11 @@ struct ActivityView: View {
     // ---------------------------------------------------------------- asking and loading
 
     private func hold(_ on: Bool) {
+        holding = true
         Task {
             problem = await session.attempt { try await $0.holdChanges(on) }
             await load()
+            holding = false
         }
     }
 

@@ -141,20 +141,20 @@ struct MenuPlan: Equatable, Sendable {
 
     // ---------------------------------------------------------------- the list it's arranged in
 
-    /// A row of that list. The headings are rows of it too, so that a page can be dragged past one.
+    /// A row of that list. The headings are rows of it too: what's below one is under it, so a page can
+    /// be dragged past one, and so can a heading past a page.
     enum Row: Identifiable, Hashable, Sendable {
         case heading(Page.Group)
         case item(MenuItem)
-        /// Under a heading that has nothing: somewhere to drag a page to.
-        case nothing(Page.Group)
 
         var id: String {
             switch self {
             case .heading(let group): "heading-\(group.rawValue)"
             case .item(let item): "item-\(item.name)"
-            case .nothing(let group): "nothing-\(group.rawValue)"
             }
         }
+
+        var item: MenuItem? { if case .item(let item) = self { item } else { nil } }
     }
 
     func rows(_ items: [MenuItem]) -> [Row] {
@@ -162,16 +162,15 @@ struct MenuPlan: Equatable, Sendable {
         guard headings else {
             return parts.flatMap { part in (part.group.map { [Row.heading($0)] } ?? []) + part.items.map(Row.item) }
         }
-        return Page.Group.allCases.flatMap { group in
-            let under = parts.first { $0.group == group }?.items ?? []
-            return [.heading(group)] + (under.isEmpty ? [.nothing(group)] : under.map(Row.item))
-        }
+        // One with nothing under it as well: there's to be somewhere to drag a page to
+        return Page.Group.allCases.flatMap { group in [.heading(group)] + (parts.first { $0.group == group }?.items ?? []).map(Row.item) }
     }
 
     /// What it becomes when the row at `from` is let go before the one at `to`, both counted as the
     /// list was: the page goes under the heading it was let go below, and next to what stands there.
     func moving(_ from: Int, to: Int, in rows: [Row]) -> MenuPlan {
-        guard rows.indices.contains(from), case .item(let item) = rows[from] else { return self }
+        guard rows.indices.contains(from) else { return self }
+        guard let item = rows[from].item else { return movingHeading(from, to: to, in: rows) }
         var rest = rows
         rest.remove(at: from)
         var at = min(max(to > from ? to - 1 : to, 0), rest.count)
@@ -187,7 +186,7 @@ struct MenuPlan: Equatable, Sendable {
             // The add-ons' pages are at the end whatever the order says: nothing crosses their heading
             at = item.isAddon ? max(at, line + 1) : min(at, line)
         }
-        let items = rows.compactMap { if case .item(let one) = $0 { one } else { nil } }
+        let items = rows.compactMap(\.item)
         let usual = Self.usual(added: items.filter(\.isAddon).map(\.name)), before = inOrder(usual)
         var names = before.filter { $0 != item.name }
         /// Whether a page that isn't in this list usually comes earlier than this one. Nil for one that is.
@@ -211,6 +210,22 @@ struct MenuPlan: Equatable, Sendable {
         if names != before { new.order = names == usual ? [] : names }
         // Let go where it was, that's no change
         return new.rows(items) == rows ? self : new
+    }
+
+    /// A heading that's dragged up has the pages it passes under it then, and one that's dragged down
+    /// leaves them to the one before it. It stops at the next: the headings' own order is always the same.
+    private func movingHeading(_ from: Int, to: Int, in rows: [Row]) -> MenuPlan {
+        guard headings, from > 0 else { return self }       // nothing can be above the first
+        let isUp = to < from, items = rows.compactMap(\.item)
+        // The nearest first: so they stay in their order as one after another changes sides
+        let passed = isUp ? Array(rows[max(to, 0)..<from].reversed()) : Array(rows[(from + 1)..<max(from + 1, min(to, rows.count))])
+        var new = self
+        for page in passed.prefix(while: { $0.item != nil }) {
+            let now = new.rows(items)
+            guard let at = now.firstIndex(of: page), let line = now.firstIndex(of: rows[from]) else { continue }
+            new = new.moving(at, to: isUp ? line + 1 : line, in: now)
+        }
+        return new
     }
 
     /// Where a page is in the list, in words: "under Library, 3 of 8".

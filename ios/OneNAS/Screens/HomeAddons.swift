@@ -119,17 +119,23 @@ struct AddonHomeCard: View {
     }
 }
 
-/// Off-site copies and clean-ups are on hold: why, and the way on. The Activity page has the same notice;
-/// it's on Home as well, as on the web, because nobody goes looking for it.
-struct HoldNotice: View {
+/// Off-site copies and clean-ups are on hold: why, and the way on. It's on the Activity page, and on
+/// Home as well, as on the web, because nobody goes looking for it.
+struct HoldNotice<Seeing: View>: View {
     var hold: Changes.Hold
     /// It's being taken off hold.
     var busy: Bool
+    /// Only the owner can do something about it.
+    var isOwner = true
     var carryOn: () -> Void
+    /// The way to what changed.
+    @ViewBuilder var seeing: Seeing
 
     var body: some View {
-        Upkeep.Notice(icon: "exclamationmark.shield", title: "Off-site copies and clean-ups are on hold.", text: Self.words(hold), warn: true) {
-            if Self.isMove(hold) {
+        Upkeep.Notice(icon: "exclamationmark.shield", title: "Off-site copies and clean-ups are on hold.", text: hold.words, warn: true) {
+            if !isOwner {
+                EmptyView()
+            } else if hold.isMove {
                 TextLink("Finish the move", to: .web(route: "settings/move", title: "Move to a new NAS"), small: true)
                     .accessibilityIdentifier("homeFinishMove")
             } else {
@@ -141,17 +147,19 @@ struct HoldNotice: View {
                         .controlSize(.small)
                         .disabled(busy)
                         .accessibilityIdentifier("homeCarryOn")
-                    TextLink("See what changed", to: Page.activity.route, small: true)
+                    seeing
                 }
             }
         }
     }
+}
 
+extension Changes.Hold {
     /// It's this NAS that isn't finished taking over from another.
-    nonisolated static func isMove(_ hold: Changes.Hold) -> Bool { hold.by == "move" }
+    var isMove: Bool { by == "move" }
 
-    nonisolated static func words(_ hold: Changes.Hold) -> String {
-        [hold.text, isMove(hold) ? nil
+    var words: String {
+        [text, isMove ? nil
             : "So good copies aren't replaced by damaged ones. If these changes were yours, carry on. If not, turn off the computer that made them first."]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }

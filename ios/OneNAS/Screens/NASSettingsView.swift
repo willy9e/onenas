@@ -664,7 +664,7 @@ struct NASSettingsView: View {
                 }
             }
         } footer: {
-            Text("The web app's Menu and Pages are in this app's Settings, under Your options. How this iPhone looks is set there too, apart from the web app.")
+            Text("The web app's Menu, Pages and Appearance aren't here: how you like the menu and each page is one step back, in Settings, under Your options, and how this app looks is under This iPhone.")
         }
         Section {
             // On the web, Add-ons is a page of its own in the menu.
@@ -682,7 +682,7 @@ struct NASSettingsView: View {
         if hits.isEmpty {
             Section {
                 EmptyNote(icon: "magnifyingglass", title: "No setting matches that",
-                              text: "How this app looks, and your options for each page, are one step back, in Settings.")
+                              text: "How this app looks, and your options for the menu and each page, are one step back, in Settings.")
             }
         } else {
             Section {

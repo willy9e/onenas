@@ -67,6 +67,7 @@ struct RootView: View {
 /// The signed-in app: Home, the sections chosen as tabs in Settings, and Search.
 struct MainView: View {
     @Environment(Session.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
     @State private var prefs = Prefs.shared
     @State private var tab = Prefs.shared.opensOn
     /// Home's own pages: the app can open a step in, on the files kept on this iPhone.
@@ -85,12 +86,14 @@ struct MainView: View {
                 Tab(page.title, systemImage: page.icon, value: page.rawValue) {
                     TabPages { PageView(page: page) }
                 }
+                .badge(MenuCounts.shared.count(page, in: session))
             }
             Tab("Search", systemImage: "magnifyingglass", value: "search", role: .search) {
                 TabPages { SearchView() }
             }
         }
         .problem($session.optionTrouble)
+        .task(id: scenePhase == .active ? tabs : []) { await MenuCounts.shared.follow(session, tabs: scenePhase == .active ? tabs : []) }
         .onChange(of: tabs, initial: true) {
             // The tab that was open, or the one to open on, may not be in the bar (any more).
             if tab != "home", tab != "search", !tabs.contains(where: { $0.rawValue == tab }) { tab = "home" }
