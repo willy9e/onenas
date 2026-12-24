@@ -78,7 +78,7 @@ struct MusicView: View {
         .alert("New playlist", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
-            Button("Create") { makePlaylist() }
+            Button("Create") { makePlaylist() }.disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: {
             Text("Name the playlist")
         }
@@ -126,7 +126,7 @@ struct MusicView: View {
         if found.albums.isEmpty {
             EmptyNote(musicSearching: !query.isEmpty)
         } else {
-            note("\(MusicWords.count(found.tracks, "song")) · \(MusicWords.count(found.artists, "artist"))")
+            note("\(Upkeep.count(found.tracks, "song", "songs")) · \(Upkeep.count(found.artists, "artist", "artists"))")
             MusicGrid(albums: found.albums)
         }
     }
@@ -146,8 +146,7 @@ struct MusicView: View {
         if found.isEmpty {
             EmptyNote(musicSearching: !query.isEmpty)
         } else {
-            note(MusicWords.count(found.count, "artist"))
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            note(Upkeep.count(found.count, "artist", "artists"))
             let tight = Prefs.shared.compact
             LazyVStack(spacing: 0) {
                 ForEach(found) { one in
@@ -156,7 +155,7 @@ struct MusicView: View {
                             MusicCover(id: one.cover, corner: 8).frame(width: tight ? 38 : 44, height: tight ? 38 : 44)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(one.artist).foregroundStyle(Theme.ink).lineLimit(1)
-                                Text("\(MusicWords.count(one.albums, "album")) · \(MusicWords.count(one.n, "song"))")
+                                Text("\(Upkeep.count(one.albums, "album", "albums")) · \(Upkeep.count(one.n, "song", "songs"))")
                                     .font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
                             }
                         }
@@ -166,8 +165,7 @@ struct MusicView: View {
                     if one.id != found.last?.id { CardDivider(inset: tight ? 64 : 70) }
                 }
             }
-            .background(Theme.card, in: shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+            .card(padding: 0)
         }
     }
 
@@ -176,7 +174,7 @@ struct MusicView: View {
         if found.isEmpty {
             EmptyNote(musicSearching: !query.isEmpty)
         } else {
-            note(MusicWords.count(found.count, "song") + (found.count == 1000 ? " (first 1,000)" : ""))
+            note(Upkeep.count(found.count, "song", "songs") + (found.count == 1000 ? " (first 1,000)" : ""))
             PlayButtons(tracks: found, play: "playsongs", shuffle: "shufflesongs")
             TrackList(tracks: found, numbers: .tag, showsAlbum: true)
         }
@@ -194,10 +192,10 @@ struct MusicView: View {
             EmptyNote(icon: "music.note.list", title: "No playlists yet",
                        text: session.canEdit ? "Make one here, or choose “Add to a playlist” beside any song." : "Playlists made in OneNAS show up here.")
         } else {
-            LazyVGrid(columns: MusicGrid.columns, spacing: 18) {
+            MusicTiles {
                 ForEach(found) { one in
                     Button { playlist = one } label: {
-                        MusicTile(cover: one.cover, icon: "music.note.list", title: one.name, detail: MusicWords.count(one.n, "song"))
+                        MusicTile(cover: one.cover, icon: "music.note.list", title: one.name, detail: Upkeep.count(one.n, "song", "songs"))
                     }
                     .buttonStyle(.plain)
                 }
@@ -243,7 +241,7 @@ struct MusicView: View {
             problem = await session.attempt { made = try await $0.findWhereMusicBelongs() }
             guard let made else { return }
             filed = made == 0 ? "Your audio files are already where they belong."
-                : "\(MusicWords.count(made, "suggestion")) waiting in Review. Nothing moves until you approve."
+                : "\(Upkeep.count(made, "suggestion", "suggestions")) waiting in Review. Nothing moves until you approve."
         }
     }
 }
@@ -261,7 +259,7 @@ struct AlbumCard: View {
     /// "artist · year", as the web app's tiles have it.
     private var detail: String {
         let first = showsArtist ? (album.artist.isEmpty ? "Unknown artist" : album.artist) : (album.year ?? "")
-        let second = showsArtist ? (album.year ?? "") : MusicWords.count(album.n, "song")
+        let second = showsArtist ? (album.year ?? "") : Upkeep.count(album.n, "song", "songs")
         return [first, second].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
@@ -297,8 +295,13 @@ struct AlbumView: View {
                             .foregroundStyle(Theme.shared.accent)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
+                            // Easier to hit than it looks: the lines above and below it take the tap too
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .padding(.vertical, -12)
+                    .zIndex(1)          // over those lines, which would keep the tap to themselves
                     .disabled(album.artist.isEmpty)
                     .accessibilityHint("Shows this artist's albums")
                     Text(about).font(.footnote).foregroundStyle(Theme.muted)
@@ -389,7 +392,7 @@ struct ArtistView: View {
                     if found.albums.isEmpty {
                         EmptyNote(icon: "music.note", title: "No albums here now", text: "This artist's files may have been moved or renamed.")
                     } else {
-                        Text("\(MusicWords.count(found.albums.count, "album")) · \(MusicWords.count(found.albums.reduce(0) { $0 + $1.n }, "song"))")
+                        Text("\(Upkeep.count(found.albums.count, "album", "albums")) · \(Upkeep.count(found.albums.reduce(0) { $0 + $1.n }, "song", "songs"))")
                             .font(.footnote).foregroundStyle(Theme.muted)
                         MusicGrid(albums: found.albums, showsArtist: false)
                     }
@@ -440,7 +443,7 @@ struct PlaylistView: View {
             VStack(alignment: .leading, spacing: 18) {
                 MusicHeading(kind: "Playlist", name: name, cover: loaded == nil ? playlist.cover : songs.first?.id,
                              icon: "music.note.list", tracks: songs, play: "playplaylist", shuffle: "shuffleplaylist") {
-                    Text(MusicWords.count(loaded == nil ? playlist.n : songs.count, "song"))
+                    Text(Upkeep.count(loaded == nil ? playlist.n : songs.count, "song", "songs"))
                         .font(.subheadline).foregroundStyle(Theme.muted)
                 }
                 LoadedPart(state: detail, retry: load) { found in
@@ -473,18 +476,18 @@ struct PlaylistView: View {
                         Label("More", systemImage: "ellipsis.circle")
                     }
                     .accessibilityIdentifier("playlistMore")
+                    .confirmationDialog("Delete the playlist “\(name)”?", isPresented: $deleting, titleVisibility: .visible) {
+                        Button("Delete playlist", role: .destructive) { delete() }
+                    } message: {
+                        Text("The songs stay where they are.")
+                    }
                 }
             }
         }
         .alert("Rename the playlist", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
-            Button("Rename") { rename() }
-        }
-        .confirmationDialog("Delete the playlist “\(name)”?", isPresented: $deleting, titleVisibility: .visible) {
-            Button("Delete playlist", role: .destructive) { delete() }
-        } message: {
-            Text("The songs stay where they are.")
+            Button("Rename") { rename() }.disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .problem($problem)
         .task { await load() }

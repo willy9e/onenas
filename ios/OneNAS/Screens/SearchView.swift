@@ -21,7 +21,7 @@ struct SearchView: View {
     @State private var offered: Suggestions?
     @State private var recent = RecentSearches.kept()
     /// How many files of each kind the NAS has, for the page before a search.
-    @State private var everything: [FacetRow] = []
+    @State private var everything: Loaded<[FacetRow]> = .waiting
     @State private var counted: Date?
     @State private var prefs = Prefs.shared
     /// The search field has the keyboard.
@@ -35,7 +35,7 @@ struct SearchView: View {
     var body: some View {
         Group {
             if let query {
-                LoadedView(state: results, retry: { await run(query) }) { found in
+                LoadedView(state: results, retry: { await refresh(query) }) { found in
                     page { matches(found, for: query) }
                         .refreshable { await run(query) }
                 }
@@ -47,6 +47,9 @@ struct SearchView: View {
             } else {
                 page { landing }
                     .task { await prepare() }
+                    .catchesUp { await prepare() }
+                    // Counts that couldn't be had are no card at all: they come when the NAS is back
+                    .whenBack { if everything.value == nil { Task { await prepare() } } }
             }
         }
         .background(Theme.bg.ignoresSafeArea())
@@ -73,9 +76,7 @@ struct SearchView: View {
             if let s = try? await c.suggest(t, limit: 6), !Task.isCancelled { offered = s }
         }
         .task(id: query) {
-            guard let query else { return }
-            // Coming back from a file finds the list as it was left, and reads it again quietly
-            if shown == query, results.value != nil { await renew(query) } else { await run(query) }
+            if let query { await refresh(query) }
         }
         .onAppear {
             if query == nil, let start {
@@ -93,7 +94,7 @@ struct SearchView: View {
         if let named = [SearchFilter.category.name(q.category), q.tags.joined(separator: ", "), q.correspondent, q.text]
             .first(where: { !$0.isEmpty }) { return named }
         if !q.docType.isEmpty { return q.docType.capitalized }
-        if let last = q.folder.split(separator: "/").last { return String(last) }
+        if !q.folder.isEmpty { return Upkeep.name(q.folder) }
         if !q.kind.isEmpty { return SearchWords.kind(q.kind) }
         return q.sort == .newest ? "Recently added" : "Search"
     }
@@ -121,7 +122,7 @@ struct SearchView: View {
             // the counts), it sits further down the page, where the eye lands
             .padding(.top, recent.isEmpty && session.config?.me.isLimited == true ? 56 : 0)
         if !recent.isEmpty { recentCard }
-        if !everything.isEmpty { kindsCard }
+        if let kinds = everything.value, !kinds.isEmpty { kindsCard(kinds) }
     }
 
     /// The web's "Recent" line: the last searches as chips, and a way to forget them.
@@ -139,9 +140,9 @@ struct SearchView: View {
                         .padding(.horizontal, 8)
                         .frame(minHeight: 34)
                         // As the chips beside it: the gap around it takes the tap too
-                        .padding(4)
+                        .padding(.horizontal, 4).padding(.vertical, 5)
                         .contentShape(Rectangle())
-                        .padding(-4)
+                        .padding(.horizontal, -4).padding(.vertical, -5)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear recent searches")
@@ -150,10 +151,10 @@ struct SearchView: View {
     }
 
     /// The web's File type list, for the whole NAS: each kind leads to its files, newest first.
-    private var kindsCard: some View {
+    private func kindsCard(_ kinds: [FacetRow]) -> some View {
         TitledCard(title: "File type") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: 10, alignment: .top)], spacing: 10) {
-                ForEach(everything, id: \.v) { row in
+            TileGrid(least: tile) {
+                ForEach(kinds, id: \.v) { row in
                     NavigationLink(value: Route.search(SearchQuery(kind: row.v, sort: .newest))) {
                         HStack(spacing: 10) {
                             Image(systemName: SearchWords.icon(row.v))
@@ -170,7 +171,7 @@ struct SearchView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .frame(minHeight: 52)
+                        .frame(maxWidth: .infinity, minHeight: 52, maxHeight: .infinity, alignment: .leading)
                         .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(Rectangle())
                         .accessibilityElement(children: .combine)
@@ -186,11 +187,12 @@ struct SearchView: View {
     private func prepare() async {
         recent = RecentSearches.kept()
         if let counted, counted.timeIntervalSinceNow > -60 { return }
-        // An account kept to some folders isn't told the counts, so it isn't asked for them
-        guard session.config?.me.isLimited != true, let c = session.client else { return }
-        if let all = try? await c.facets(SearchQuery()) {
-            everything = all.kind.filter { $0.n > 0 }
+        await session.load($everything) { c in
+            // An account kept to some folders isn't told the counts, so it isn't asked for them
+            guard session.config?.me.isLimited != true else { return [] }
+            let all = try await c.facets(SearchQuery())
             counted = .now
+            return all.kind.filter { $0.n > 0 }
         }
     }
 
@@ -227,7 +229,7 @@ struct SearchView: View {
         let elsewhere = leads(in: offered)
         if !offered.files.isEmpty {
             SectionHeading("Files")
-            SearchCard {
+            VStack(spacing: 0) {
                 ForEach(offered.files) { item in
                     NavigationLink(value: Route.item(item)) {
                         ItemRow(item: item, showsFolder: true).cardRow(chevron: true, tight: prefs.compact)
@@ -236,22 +238,24 @@ struct SearchView: View {
                     if item.id != offered.files.last?.id { CardDivider(inset: prefs.compact ? 64 : 74) }
                 }
             }
+            .card(padding: 0)
         }
         if !elsewhere.isEmpty {
             SectionHeading("Folders and more")
-            SearchCard {
+            VStack(spacing: 0) {
                 ForEach(elsewhere) { lead in
                     NavigationLink(value: lead.route) { line(lead.icon, lead.words, note: lead.note) }
                         .buttonStyle(.plain)
                     if lead.id != elsewhere.last?.id { CardDivider(inset: 48) }
                 }
             }
+            .card(padding: 0)
         }
         if offered.files.isEmpty && elsewhere.isEmpty {
             EmptyNote(icon: "magnifyingglass", title: "Nothing matches yet",
                         text: "Press Search on the keyboard to search everything.")
         }
-        SearchCard {
+        VStack(spacing: 0) {
             Button { search(for: typed) } label: { line("magnifyingglass", "All results for “\(typed)”", note: nil) }
                 .buttonStyle(.plain)
             if Page.ask.isOffered(by: session.config) {
@@ -261,6 +265,7 @@ struct SearchView: View {
                     .accessibilityIdentifier("searchAsk")
             }
         }
+        .card(padding: 0)
     }
 
     /// The web's "Folders and more", in its order: folders with how many files matched in each,
@@ -490,8 +495,7 @@ struct SearchView: View {
     }
 
     private func files(_ found: SearchResult, _ query: SearchQuery) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return LazyVStack(spacing: 0) {
+        LazyVStack(spacing: 0) {
             ForEach(found.results) { item in
                 NavigationLink(value: Route.item(item)) {
                     ResultRow(item: item).cardRow(chevron: true, tight: prefs.compact)
@@ -521,12 +525,17 @@ struct SearchView: View {
                 }
             }
         }
-        .background(Theme.card, in: shape)
-        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+        .card(padding: 0)
         .opacity(fetching == nil ? 1 : 0.45)
     }
 
     // ---------------------------------------------------------------- asking the NAS
+
+    /// Coming back from a file, or to a NAS that was away, finds the list as it was left and reads it
+    /// again quietly. A search that isn't on the screen yet is made.
+    private func refresh(_ q: SearchQuery) async {
+        if shown == q, results.value != nil { await renew(q) } else { await run(q) }
+    }
 
     private func run(_ q: SearchQuery) async {
         guard let c = session.client else { return }
@@ -541,13 +550,7 @@ struct SearchView: View {
             countedFor = nil
         }
         defer { if fetching == q { fetching = nil } }
-        // After the NAS went quiet a search doesn't sit out a whole request to learn that it still
-        // is: it asks first, for a few seconds, as every other screen does
-        guard await session.isBack() else {
-            if !Task.isCancelled, q == query, shown != q || results.value == nil { results = .failed("Your OneNAS isn't answering.") }
-            return
-        }
-        guard !Task.isCancelled else { return }
+        guard await isThere(for: q, asking: c) else { return }
         // The counts are asked for alongside the files. Each filter's counts leave that filter out,
         // so one request serves the kinds and the rest. An account kept to some folders isn't given
         // them: it searches without the filters.
@@ -564,11 +567,7 @@ struct SearchView: View {
         } catch APIError.notSignedIn {
             return session.ended(for: c)
         } catch {
-            if case APIError.unreachable = error { session.wentQuiet() }
-            // Files already showing for this very search stay (it was pulled down, or come back
-            // to). A different search that couldn't be had says so, in place of files that aren't its own.
-            if q == query, shown != q || results.value == nil { results = .failed(error.localizedDescription) }
-            return
+            return missed(q, error, asking: c)
         }
         // The files are in, so the page is whole again and can go on to its next page. The counts
         // take the NAS longer: the filters catch up when they come.
@@ -579,17 +578,45 @@ struct SearchView: View {
         }
     }
 
+    /// After the NAS went quiet a search doesn't sit out a whole request to learn that it still is:
+    /// it asks first, for a few seconds, as every other screen does.
+    private func isThere(for q: SearchQuery, asking c: OneNASClient) async -> Bool {
+        if await session.isBack() { return !Task.isCancelled }
+        if !Task.isCancelled { missed(q, APIError.unreachable("Your OneNAS isn't answering."), asking: c) }
+        return false
+    }
+
+    /// Files already showing for this very search stay when it couldn't be made again (it was pulled
+    /// down, or come back to), and the strip above the tab bar says they're from before. A different
+    /// search that couldn't be had says so, in place of files that aren't its own.
+    private func missed(_ q: SearchQuery, _ error: Error, asking c: OneNASClient) {
+        guard session.client === c else { return }
+        let stays = shown == q && results.value != nil
+        if case APIError.unreachable = error {
+            session.wentQuiet()
+            if stays, q == query { session.fellBehind() }
+        }
+        if !stays, q == query { results = .failed(error.localizedDescription) }
+    }
+
     /// Reads again what's on screen, as far as it was loaded, so a file that was renamed or
     /// trashed from its own page is right in the list without the list starting over.
     private func renew(_ q: SearchQuery) async {
-        guard let c = session.client else { return }
+        guard let c = session.client, await isThere(for: q, asking: c) else { return }
         // The NAS gives at most 300 at a time; a longer list waits to be pulled down
         if let have = results.value?.results.count, have <= 300 {
             var again = q
             again.limit = max(q.limit, have)
-            // Only if nothing else changed the list meanwhile: another search, or more of this one
-            if let fresh = try? await c.search(again), q == query, shown == q, results.value?.results.count == have {
-                results = .here(fresh)
+            do {
+                let fresh = try await c.search(again)
+                // Only if nothing else changed the list meanwhile: another search, or more of this one
+                if q == query, shown == q, results.value?.results.count == have { results = .here(fresh) }
+            } catch is CancellationError {
+                return
+            } catch APIError.notSignedIn {
+                return session.ended(for: c)
+            } catch {
+                return missed(q, error, asking: c)
             }
         }
         // Counts that never came (the page was left while they were out) are asked for again, or

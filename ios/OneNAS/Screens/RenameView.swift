@@ -6,6 +6,7 @@ import SwiftUI
 struct RenameView: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var items: [Item]
     /// Told when files have been renamed or put back, for the list they were picked in.
     private var done: (() -> Void)?
@@ -77,7 +78,6 @@ struct RenameView: View {
 
     private var patternCard: some View {
         TitledCard(title: "New name") {
-            let well = RoundedRectangle(cornerRadius: 10, style: .continuous)
             TextField("New name", text: $pattern, selection: $cursor, prompt: Text(verbatim: RenamePlan.presets[0]))
                 .focused($typing)
                 .font(.body.monospaced())
@@ -85,10 +85,7 @@ struct RenameView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 48)
-                .background { well.fill(Theme.field).onTapGesture { typing = true }.accessibilityHidden(true) }
-                .overlay { well.strokeBorder(typing ? Theme.shared.accent : Theme.line, lineWidth: typing ? 1.5 : 1).allowsHitTesting(false) }
+                .typingWell(on: typing, height: 48) { typing = true }
                 .disabled(working)
                 .accessibilityIdentifier("renamePattern")
             Text("Files stay in their folders and keep their extension. Tap to add:")
@@ -105,18 +102,7 @@ struct RenameView: View {
                 }
                 .fontDesign(.monospaced)
                 DisclosureGroup(isExpanded: $explains) {
-                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
-                        ForEach(tokens) { token in
-                            GridRow {
-                                Text(verbatim: "{\(token.name)}").font(.footnote.monospaced()).foregroundStyle(Theme.ink).fixedSize()
-                                Text(token.about).font(.footnote).foregroundStyle(Theme.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
-                    }
-                    .padding(.top, 10)
+                    meanings(tokens).padding(.top, 10)
                 } label: {
                     Text("What they stand for").font(.footnote.weight(.medium)).foregroundStyle(Theme.shared.accent)
                 }
@@ -142,6 +128,31 @@ struct RenameView: View {
             }
         }
         .disabled(working)
+    }
+
+    /// What each token stands for: beside it, or under it where the type is too large for two columns.
+    @ViewBuilder private func meanings(_ tokens: [RenamePlan.Token]) -> some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(tokens) { token in
+                    VStack(alignment: .leading, spacing: 2) { meaning(token) }.accessibilityElement(children: .combine)
+                }
+            }
+        } else {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+                ForEach(tokens) { token in
+                    GridRow { meaning(token) }.accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func meaning(_ token: RenamePlan.Token) -> some View {
+        Text(verbatim: "{\(token.name)}").font(.footnote.monospaced()).foregroundStyle(Theme.ink)
+            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+        Text(token.about).font(.footnote).foregroundStyle(Theme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Puts a token where the cursor is, or in place of what's selected. With the keyboard away it

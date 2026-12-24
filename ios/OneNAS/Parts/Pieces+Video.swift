@@ -100,6 +100,12 @@ extension Watching {
         return name.prefix(1).uppercased() + name.dropFirst()
     }
 
+    /// Whether a tap soon after another is the second of two. It has to land near the first: taps at
+    /// either side of the picture are one and one.
+    static func isDouble(_ first: CGPoint, _ second: CGPoint) -> Bool {
+        hypot(second.x - first.x, second.y - first.y) <= 60
+    }
+
     /// How long before its end a film counts as finished, where the credits run: the NAS's own
     /// rule for marking one as watched. The next episode is offered from there.
     static func credits(of length: Double) -> Double { min(180, max(5, length * 0.04)) }
@@ -453,12 +459,12 @@ extension Watching {
             if let length = deck.length, length > 0 {
                 let now = min(held ?? deck.now, length)
                 HStack(spacing: 10) {
-                    Text(VideoScreen.clock(now))
+                    Text(MusicPlayer.clock(now))
                     Scrubber(now: deck.now, length: length, held: $held) { place in
                         held = nil
                         deck.jump(to: place)
                     }
-                    Text("-" + VideoScreen.clock(length - now))
+                    Text("-" + MusicPlayer.clock(length - now))
                 }
                 .font(.footnote.monospacedDigit())
                 .lineLimit(1)
@@ -512,7 +518,7 @@ extension Watching {
             .accessibilityRepresentation {
                 Slider(value: Binding(get: { min(held ?? now, length) }, set: { drop($0) }), in: 0...length)
                     .accessibilityLabel("Position")
-                    .accessibilityValue(VideoScreen.clock(held ?? now))
+                    .accessibilityValue(MusicPlayer.clock(held ?? now))
                     .accessibilityAdjustableAction { direction in
                         switch direction {
                         case .increment: drop(min(length, now + 30))

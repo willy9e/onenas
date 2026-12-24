@@ -350,7 +350,7 @@ struct ItemView: View {
             NavigationLink(value: Route.folder(it.folder)) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "folder").accessibilityHidden(true)
-                    Text(it.folder.isEmpty ? "Top folder" : it.folder).multilineTextAlignment(.leading)
+                    Text(Upkeep.place(it.folder)).multilineTextAlignment(.leading)
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).accessibilityHidden(true)
                 }
                 .font(.subheadline)
@@ -362,7 +362,7 @@ struct ItemView: View {
             }
             .buttonStyle(.plain)
             .padding(.vertical, -8)
-            .accessibilityLabel("Folder: \(it.folder.isEmpty ? "Top folder" : it.folder)")
+            .accessibilityLabel("Folder: \(Upkeep.place(it.folder))")
         }
     }
 
@@ -406,15 +406,9 @@ struct ItemView: View {
                     }
                     .tint(Theme.shared.accent)
                     .accessibilityLabel("Fetching the file")
-                    Button("Cancel") { fetch.stop() }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.shared.accent)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Stop fetching the file")
+                    TextButton("Cancel") { fetch.stop() }.accessibilityLabel("Stop fetching the file")
                 }
-                .padding(.vertical, -6)
+                .padding(.vertical, 6)
             }
         }
     }
@@ -561,16 +555,17 @@ struct ItemView: View {
 
     /// Tags as the web's chips. Each leads to the files that carry it.
     private func chips(_ tags: [String]) -> some View {
-        Flow(spacing: 6, lineSpacing: 0) {
+        Flow(spacing: 6, lineSpacing: 11) {
             ForEach(tags, id: \.self) { tag in
                 NavigationLink(value: Route.search(SearchQuery(tag: tag, sort: .newest))) {
-                    Chip(text: tag).padding(.vertical, 5).contentShape(Rectangle())
+                    // Easier to hit than it looks: the gaps above and below a chip take the tap too
+                    Chip(text: tag).padding(.vertical, 11).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -11)
                 .accessibilityLabel("Tag: \(tag)")
             }
         }
-        .padding(.vertical, -5)
     }
 
     /// The file's next reminder. All of them, and setting another, are a tap away.
@@ -679,7 +674,7 @@ struct ItemView: View {
     /// Other files with the very same contents. Each leads to its own page.
     private var copies: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Identical copies (\(extras.copies.count))").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+            Text("Identical copies (\(extras.copies.count.formatted()))").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
                 .padding(.bottom, 2)
                 .accessibilityAddTraits(.isHeader)
             ForEach(extras.copies) { copy in
@@ -700,7 +695,7 @@ struct ItemView: View {
 
     /// Enough of a copy to open its page, which fetches the rest.
     nonisolated static func item(for copy: ItemExtras.Copy) -> Item {
-        let name = (copy.path as NSString).lastPathComponent
+        let name = Upkeep.name(copy.path)
         let ending = (name as NSString).pathExtension.lowercased()
         return Item(id: copy.id, path: copy.path, name: name, ext: ending.isEmpty ? nil : ".\(ending)")
     }
@@ -732,15 +727,7 @@ struct ItemView: View {
                     .padding(12)
                     .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 if showsAllText || wholeTextHeight > textHeight + 1 {
-                    Button { showsAllText.toggle() } label: {
-                        Text(showsAllText ? "Show less" : "Show all of it")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Theme.shared.accent)
-                            .padding(.vertical, 13)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.vertical, -13)
+                    TextButton(showsAllText ? "Show less" : "Show all of it", small: true) { showsAllText.toggle() }
                 }
             }
         }

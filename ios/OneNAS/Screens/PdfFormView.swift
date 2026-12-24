@@ -747,7 +747,7 @@ extension PdfTools {
                         }
                     } label: {
                         Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                            .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .padding(.trailing, -12)
                     .accessibilityLabel("Choices for \(field.label)")

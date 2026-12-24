@@ -983,7 +983,7 @@ extension WebPages {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(file.name.isEmpty ? "Fetching the file" : "Fetching \(file.name)")
                 .accessibilityValue(file.share.map { "\(Int(($0 * 100).rounded())) percent" } ?? "")
-                Button(action: stop) { Text("Stop").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44) }
+                Button(action: stop) { Text("Stop").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                     .buttonStyle(.borderless)
                     .tint(Theme.shared.accent)
                     .accessibilityIdentifier("webPageStopFile")
@@ -1016,7 +1016,7 @@ extension WebPages {
                     .accessibilityElement(children: .combine)
                     Button(action: drop) {
                         Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                            .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(one ? "Don't keep it" : "Don't keep them")

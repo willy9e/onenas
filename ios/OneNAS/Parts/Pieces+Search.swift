@@ -183,9 +183,9 @@ struct SearchChip: View {
         .foregroundStyle(on ? theme.accentInk : theme.accent)
         .background(on ? theme.accent : theme.soft, in: Capsule())
         // Easier to hit than it looks: the gap around a chip takes the tap too, up to the next chip
-        .padding(4)
+        .padding(.horizontal, 4).padding(.vertical, 5)
         .contentShape(Rectangle())
-        .padding(-4)
+        .padding(.horizontal, -4).padding(.vertical, -5)
     }
 }
 
@@ -229,7 +229,7 @@ struct ResultRow: View {
     nonisolated static func place(_ item: Item) -> String {
         [item.title?.isEmpty == false ? item.name : nil,
          item.correspondent?.isEmpty == false ? item.correspondent : nil,
-         item.folder.isEmpty ? "Top folder" : item.folder,
+         Upkeep.place(item.folder),
          Words.size(item.size),
          Words.day(item.docDate ?? item.mtime)].compactMap { $0 }.joined(separator: " · ")
     }
@@ -301,19 +301,7 @@ private struct CategoryChip: View {
     }
 }
 
-// MARK: - Cards and what goes on them
-
-/// Rows on one card that runs from edge to edge, as Files draws a folder's files.
-struct SearchCard<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        VStack(spacing: 0) { content }
-            .background(Theme.card, in: shape)
-            .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
-    }
-}
+// MARK: - Words set apart
 
 /// A few words set apart on the accent's tint, the web's `.note`: a search that was put right,
 /// a move that's waiting in Review. `warn` is for something wrong with the file.
@@ -361,14 +349,20 @@ struct FileFact: Hashable, Sendable {
 
 /// A line of a file's facts, the web's `.kv` row by row: what it is, quietly, then its value.
 struct FileFactRow<Value: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var label: String
     @ViewBuilder var value: Value
     /// The web keeps the names in a column of their own, so the values line up under each other.
     @ScaledMetric(relativeTo: .footnote) private var column: CGFloat = 108
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(Theme.muted).frame(width: column, alignment: .leading)
+        // With the largest type that column would be most of the card, or more than all of it, and a
+        // value would break up into single letters: there the value goes under its name.
+        let under = typeSize.isAccessibilitySize
+        let layout = under ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                           : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            Text(label).foregroundStyle(Theme.muted).frame(width: under ? nil : column, alignment: .leading)
             value.foregroundStyle(Theme.ink).frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.footnote)

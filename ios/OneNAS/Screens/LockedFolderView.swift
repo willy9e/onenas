@@ -23,7 +23,7 @@ struct LockedFolderView: View {
     /// The narrowest a folder's tile may be, as in Files.
     @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = 158
 
-    private var name: String { (path as NSString).lastPathComponent }
+    private var name: String { Upkeep.name(path) }
 
     private var isOpen: Bool {
         if case .here(.open) = inside { return true }

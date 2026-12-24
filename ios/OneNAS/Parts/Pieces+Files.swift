@@ -47,7 +47,7 @@ extension FilesExtra {
     static func name(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? "Files" }
 
     /// "1 file", "1,204 files"
-    static func files(_ n: Int) -> String { "\(n.formatted()) \(n == 1 ? "file" : "files")" }
+    static func files(_ n: Int) -> String { Upkeep.count(n, "file", "files") }
 
     /// The title while files are being selected: how many are.
     static func selected(_ n: Int) -> String { n == 0 ? "Select files" : "\(n.formatted()) selected" }
@@ -504,9 +504,12 @@ extension FilesExtra {
         }
 
         private func button(_ title: String, _ action: @escaping () -> Void) -> some View {
-            Button(title, action: action)
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.shared.accent)
-                .frame(minWidth: 44, minHeight: 44)
+            Button(action: action) {
+                // The room is inside the button: outside it only the word itself would take the tap
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.shared.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
         }
 
         /// `tall` gives a strip with no button on it the height of one that has.

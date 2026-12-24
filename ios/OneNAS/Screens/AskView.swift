@@ -155,7 +155,7 @@ struct AskView: View {
             .onChange(of: room) { was, _ in if holds { showLast(in: page, gently: was > 0) } }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Asking.Field(prompt: scope.isEmpty ? "Ask about your files…" : "Ask about \(Asking.end(of: scope))…", busy: talk.isAsking,
+            Asking.Field(prompt: scope.isEmpty ? "Ask about your files…" : "Ask about \(Upkeep.name(scope))…", busy: talk.isAsking,
                          ask: { talk.ask($0, in: session) }, stop: { talk.stop() })
         }
         .environment(\.openURL, OpenURLAction { follow($0) })
@@ -225,12 +225,12 @@ struct AskView: View {
             EmptyNote(icon: "questionmark.bubble", title: "Ask your files",
                         text: "Answers come only from your own indexed files, with links to the sources.")
                 .padding(.vertical, -10)
-            SearchCard {
+            VStack(spacing: 0) {
                 ForEach(examples) { example in
                     if example.id != examples.first?.id { CardDivider(inset: 50) }
                     Button { talk.ask(example.text, in: session) } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: example.icon).foregroundStyle(Theme.shared.accent).frame(width: 24).accessibilityHidden(true)
+                            Image(systemName: example.icon).foregroundStyle(Theme.shared.accent).iconColumn(24).accessibilityHidden(true)
                             Text(example.text).foregroundStyle(Theme.ink).multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.7))
@@ -242,6 +242,7 @@ struct AskView: View {
                     .accessibilityHint("Asks this")
                 }
             }
+            .card(padding: 0)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("askExamples")
             if mayChange {

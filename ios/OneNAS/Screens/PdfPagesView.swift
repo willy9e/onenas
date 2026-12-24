@@ -163,7 +163,8 @@ struct PdfPagesView: View {
     }
 
     private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(least, 300)), spacing: 12, alignment: .top)], spacing: 12) {
+        // 280 fits the page of the narrowest iPhone: a card asked to be wider would run off it
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(least, 280)), spacing: 12, alignment: .top)], spacing: 12) {
             ForEach(Array(stack.pages.enumerated()), id: \.element.id) { index, leaf in
                 PdfTools.PageCard(leaf: leaf, stack: stack.key, number: index + 1, isLast: index == stack.pages.count - 1,
                                   chosen: stack.chosen.contains(leaf.id),
@@ -243,7 +244,7 @@ struct PdfPagesView: View {
             .disabled(!some)
             .accessibilityIdentifier("pdfPagesRemove")
         if session.canEdit {
-            Button(stack.chosen.count == 1 ? "Save this page apart" : "Save these \(stack.chosen.count) apart") { naming = .chosen }
+            Button(stack.chosen.count == 1 ? "Save this page apart" : "Save these \(stack.chosen.count.formatted()) apart") { naming = .chosen }
                 .disabled(!some)
                 .accessibilityHint("Saves them as a file of their own")
                 .accessibilityIdentifier("pdfPagesApart")
@@ -632,7 +633,8 @@ extension PdfTools {
         private func arrow(_ icon: String, _ name: String, by step: Int) -> some View {
             Button { move(step) } label: {
                 Image(systemName: icon).font(.subheadline.weight(.semibold))
-                    .frame(width: 44, height: 44)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(ArrowLook())

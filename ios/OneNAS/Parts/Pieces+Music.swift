@@ -27,16 +27,12 @@ enum MusicTab: String, CaseIterable, Identifiable, Sendable {
 
 /// How Music writes its counts and names, the same as the web app.
 enum MusicWords {
-    /// "1 song", "1,204 songs".
-    static func count(_ n: Int, _ one: String) -> String {
-        n == 1 ? "1 \(one)" : "\(n.formatted()) \(one)s"
-    }
-
     /// How many songs an album has. The list of albums says it first, and the songs know better once
     /// they're here, unless the NAS stopped at the most it gives: "3,210 songs (first 2,000)".
     static func songs(_ here: Int?, of all: Int, most: Int) -> String {
-        guard let here else { return count(all, "song") }
-        return here >= most && all > here ? "\(count(all, "song")) (first \(here.formatted()))" : count(here, "song")
+        guard let here else { return Upkeep.count(all, "song", "songs") }
+        guard here >= most, all > here else { return Upkeep.count(here, "song", "songs") }
+        return "\(Upkeep.count(all, "song", "songs")) (first \(here.formatted()))"
     }
 
     /// A song's number on its album, from a tag that may read "3/12". Nil when its tags don't say.
@@ -174,7 +170,8 @@ struct MusicCover: View {
     }
 }
 
-/// A cover with a name and a line under it, the web app's .mucard: an album, or a playlist.
+/// A cover with a name and a line under it, the web app's .mucard: an album, or a playlist. How many
+/// lines the words may take is up to where the tile stands.
 struct MusicTile: View {
     /// The song whose picture is the cover.
     var cover: Int?
@@ -185,26 +182,38 @@ struct MusicTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             MusicCover(id: cover, icon: icon).padding(.bottom, 6)
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-            Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+            Text(detail).font(.footnote).foregroundStyle(Theme.muted)
         }
+        .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Albums as tiles, as many across as fit: two on an iPhone held upright, more with more room.
+/// Tiles, as many across as fit: two on an iPhone held upright, more with more room. The largest type
+/// gets one across there, and more lines: beside another, a name would be its first few letters. The
+/// width doesn't grow with the type before that: at the first step up two wouldn't fit any more.
+struct MusicTiles<Tiles: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder var tiles: Tiles
+
+    var body: some View {
+        let large = typeSize.isAccessibilitySize
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: large ? 220 : 150), spacing: 14, alignment: .top)], spacing: 18) { tiles }
+            .lineLimit(large ? 3 : 1)
+    }
+}
+
+/// Albums as tiles.
 struct MusicGrid: View {
     var albums: [Album]
     /// Off on an artist's own page, where every album is theirs.
     var showsArtist = true
 
-    /// The same columns for playlists' tiles.
-    static let columns = [GridItem(.adaptive(minimum: 150), spacing: 14, alignment: .top)]
-
     var body: some View {
-        LazyVGrid(columns: Self.columns, spacing: 18) {
+        MusicTiles {
             ForEach(albums, id: \.self) { album in
                 NavigationLink(value: album) { AlbumCard(album: album, showsArtist: showsArtist) }
                     .buttonStyle(.plain)
@@ -470,7 +479,8 @@ struct TrackList: View {
             .labelStyle(.iconOnly)
             .font(.body.weight(.medium))
             .foregroundStyle(Theme.muted)
-            .frame(width: 42, height: 44)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
     }
 
@@ -551,7 +561,7 @@ struct PlaylistChooser: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name).foregroundStyle(Theme.ink)
                                     // As the web says "Already in…" rather than add a song twice
-                                    Text(has ? "Already in this playlist" : MusicWords.count(playlist.n, "song"))
+                                    Text(has ? "Already in this playlist" : Upkeep.count(playlist.n, "song", "songs"))
                                         .font(.footnote).foregroundStyle(Theme.muted)
                                 }
                                 Spacer(minLength: 0)

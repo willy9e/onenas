@@ -8,6 +8,7 @@ struct ReachView: View {
     @State private var readdressing = false
     @State private var asking = false
     @Environment(\.verticalSizeClass) private var vertical
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -25,8 +26,10 @@ struct ReachView: View {
             .card(padding: 20)
 
             // One under another, or side by side on a phone held on its side, where it's height
-            // that is short. The same buttons either way, so turning doesn't close what one opened.
-            let choices = vertical == .compact ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            // that is short, unless the type is too large for that. The same buttons either way, so
+            // turning doesn't close what one opened.
+            let beside = vertical == .compact && !typeSize.isAccessibilitySize
+            let choices = beside ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             choices {
                 Button("Change the address") { readdressing = true }
                 Button(Offline.shared.items.isEmpty ? "Open the app anyway" : "Open the files kept on this iPhone") { session.carryOn() }

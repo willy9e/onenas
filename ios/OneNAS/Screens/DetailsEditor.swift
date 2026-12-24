@@ -8,6 +8,7 @@ struct DetailsEditor: View {
     var saved: (Item) -> Void
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var title = ""
     @State private var summary = ""
     @State private var from = ""
@@ -37,15 +38,15 @@ struct DetailsEditor: View {
         NavigationStack {
             CardForm {
                 Section("Title") {
-                    TextField(item.name, text: $title)
+                    TextField("Title", text: $title, prompt: Text(item.name))
                 }
                 Section {
                     Picker("Document type", selection: $docType) {
                         Text("(none)").tag("")
                         ForEach(options(session.config?.docTypes ?? [], docType), id: \.self) { Text($0.capitalized).tag($0) }
                     }
-                    LabeledContent("From") { TextField("Company or person", text: $from).multilineTextAlignment(.trailing) }
-                    LabeledContent("Amount") { TextField("0.00", text: $amount).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+                    LabeledContent("From") { TextField("From", text: $from, prompt: Text("Company or person")).multilineTextAlignment(.trailing) }
+                    LabeledContent("Amount") { TextField("Amount", text: $amount, prompt: Text("0.00")).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
                 }
                 Section {
                     day("Document date", $dated)
@@ -139,12 +140,16 @@ struct DetailsEditor: View {
     @ViewBuilder private func day(_ label: String, _ date: Binding<Date?>, counts: Bool = false) -> some View {
         Toggle(label, isOn: Binding(get: { date.wrappedValue != nil }, set: { date.wrappedValue = $0 ? Date() : nil }))
         if let picked = date.wrappedValue {
-            HStack(spacing: 10) {
+            // How soon it is stands under the day where the type is too large for one line
+            let under = typeSize.isAccessibilitySize
+            let line = under ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+            line {
                 DatePicker(label, selection: Binding(get: { date.wrappedValue ?? picked }, set: { date.wrappedValue = $0 }), in: Self.days,
                            displayedComponents: .date)
                     .labelsHidden()
-                Spacer(minLength: 0)
-                if counts { DueChip(expires: picked, daysLeft: Words.daysUntil(picked)) }
+                if counts {
+                    DueChip(expires: picked, daysLeft: Words.daysUntil(picked)).frame(maxWidth: .infinity, alignment: under ? .leading : .trailing)
+                }
             }
         }
     }

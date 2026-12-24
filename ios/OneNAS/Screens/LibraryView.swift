@@ -42,7 +42,7 @@ struct LibraryView: View {
                         TitledCard(title: "Music", to: Page.music.route) {
                             Strip(bleed: 16) {
                                 ForEach(shelves.albums, id: \.self) { album in
-                                    NavigationLink(value: album) { AlbumCard(album: album).frame(width: min(albumWidth, LibPoster.widest)) }
+                                    NavigationLink(value: album) { AlbumCard(album: album).lineLimit(1).frame(width: min(albumWidth, LibPoster.widest)) }
                                         .buttonStyle(.plain)
                                 }
                             }
@@ -115,7 +115,7 @@ extension LibCard {
     /// length, a book's author.
     var detail: String {
         switch kind {
-        case "show": n == 1 ? "1 episode" : "\(n) episodes"
+        case "show": Upkeep.count(n, "episode", "episodes")
         case "movie": [year.map(String.init), Words.length(duration)].compactMap { $0 }.joined(separator: " · ")
         default: author?.nilIfEmpty ?? year.map(String.init) ?? ""
         }
@@ -143,6 +143,7 @@ struct CoverBlank: View {
 
 struct LibPoster: View {
     @Environment(Session.self) private var session
+    @Environment(\.dynamicTypeSize) private var typeSize
     var card: LibCard
     /// Nil fills the width it's given (a grid's cell).
     var width: CGFloat?
@@ -153,6 +154,8 @@ struct LibPoster: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        // In a grid the largest type may take more lines. On a strip a poster is as tall as the others.
+        let wraps = width == nil && typeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: 4) {
             Color.clear
                 .aspectRatio(card.isSquare ? 1 : 2 / 3, contentMode: .fit)
@@ -164,9 +167,9 @@ struct LibPoster: View {
                 .overlay(alignment: .topTrailing) { badge }
                 .contentShape(Rectangle())          // a filled picture is wider than its frame; a tap outside isn't this poster's
                 .accessibilityHidden(true)
-            Text(card.title ?? "Untitled").font(.caption.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
+            Text(card.title ?? "Untitled").font(.caption.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(wraps ? 4 : 2)
             if !card.detail.isEmpty {
-                Text(card.detail).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(card.detail).font(.caption2).foregroundStyle(Theme.muted).lineLimit(wraps ? 2 : 1)
             }
         }
         .frame(width: width, alignment: .leading)
@@ -343,7 +346,7 @@ struct LibraryListView: View {
                     if list.items.isEmpty {
                         empty.frame(maxWidth: .infinity).padding(.top, 40)
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: coverWidth), spacing: 12, alignment: .top)], spacing: 18) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(coverWidth, LibPoster.widest)), spacing: 12, alignment: .top)], spacing: 18) {
                             ForEach(list.items) { card in
                                 NavigationLink(value: LibRef(tab: tab.tab, id: card.id, title: card.title ?? "")) { LibPoster(card: card) }
                                     .buttonStyle(.plain)
@@ -400,18 +403,11 @@ struct LibraryListView: View {
     }
 
     private func genres(_ all: [String]) -> some View {
-        Strip(bleed: 16, reach: 4) {
+        Strip(bleed: 16, reach: 5) {
             ForEach([""] + all, id: \.self) { name in
-                Button { genre = name } label: {
-                    // Easier to hit than it looks: the gap around a chip takes the tap too
-                    Chip(text: name.isEmpty ? "Every genre" : name, filled: genre == name)
-                        .frame(minHeight: 36)
-                        .padding(4)
-                        .contentShape(Rectangle())
-                        .padding(-4)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(genre == name ? .isSelected : [])
+                Button { genre = name } label: { SearchChip(text: name.isEmpty ? "Every genre" : name, on: genre == name) }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(genre == name ? .isSelected : [])
             }
         }
     }

@@ -40,6 +40,20 @@ enum DuePieces {
     /// The sources left out, the way this iPhone keeps them.
     static func kept(_ leftOut: Set<String>) -> String { leftOut.sorted().joined(separator: ",") }
 
+    /// Whose choices the ones kept on this iPhone are: a NAS and an account on it.
+    static let ownerKey = "due.owner"
+
+    /// Says who is signed in. How far ahead the page looks, what it leaves out and whether it's a list
+    /// or a month are one account's choices: when another comes in, the page goes by that one's own
+    /// options on the NAS, and the same person signing in again finds it as they left it.
+    static func belong(to owner: String, in defaults: UserDefaults = .standard) {
+        let was = defaults.string(forKey: ownerKey)
+        guard was != owner else { return }
+        // Choices from before this was kept track of are the account's that's still signed in
+        if was != nil { for key in ["due.days", "due.view", "due.hidden_sources"] { defaults.removeObject(forKey: key) } }
+        defaults.set(owner, forKey: ownerKey)
+    }
+
     /// The entries that stay once the sources left out are gone.
     static func shown(_ rows: [DueEntry], leftOut: Set<String>) -> [DueEntry] {
         leftOut.isEmpty ? rows : rows.filter { !leftOut.contains($0.source) }
@@ -400,7 +414,8 @@ extension DuePieces {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.shared.accent)
-                    .frame(width: 44, height: 44)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(name)

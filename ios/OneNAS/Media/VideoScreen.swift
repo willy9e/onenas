@@ -47,6 +47,8 @@ struct VideoScreen: View {
     /// The picture fills the screen and loses its edges, instead of showing whole.
     @State private var fills = false
     @State private var skipped: Watching.Skip?
+    /// A tap on the picture that may be the first of two: where it was, and what it does by itself.
+    @State private var tap: (place: CGPoint, alone: Task<Void, Never>)?
     /// How tall the bar at the foot is, for what stands above it.
     @State private var foot: CGFloat = 0
 
@@ -157,11 +159,7 @@ struct VideoScreen: View {
         GeometryReader { box in
             Color.clear
                 .contentShape(Rectangle())
-                .gesture(
-                    SpatialTapGesture(count: 2)
-                        .onEnded { tapTwice(at: $0.location.x / max(1, box.size.width)) }
-                        .exclusively(before: TapGesture().onEnded { tapOnce() })
-                )
+                .gesture(SpatialTapGesture().onEnded { tapped(at: $0.location, across: box.size.width) })
                 .simultaneousGesture(MagnifyGesture().onEnded { pinch in
                     withAnimation(.easeOut(duration: 0.2)) { fills = pinch.magnification > 1 }
                 })
@@ -172,6 +170,24 @@ struct VideoScreen: View {
         .accessibilityLabel(shown ? "Hide the controls" : "Show the controls")
         .accessibilityAction { tapOnce() }
         .accessibilityIdentifier("videoPicture")
+    }
+
+    /// A tap waits a moment for a second one. That has to land near it, which SwiftUI's own double tap
+    /// can't be told: one at the left and one at the right are two taps, and don't skip. Of those only
+    /// the last counts, or the controls would come and go again at once.
+    private func tapped(at place: CGPoint, across width: CGFloat) {
+        let before = tap
+        before?.alone.cancel()
+        if let before, Watching.isDouble(before.place, place) {
+            tap = nil
+            return tapTwice(at: place.x / max(1, width))
+        }
+        tap = (place, Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            tap = nil
+            tapOnce()
+        })
     }
 
     private func tapOnce() {
@@ -239,7 +255,8 @@ struct VideoScreen: View {
                         .accessibilityIdentifier("videoAirPlay")
                     if Watching.Pip.supported {
                         Button { deck.pip.toggle(); touched = .now } label: {
-                            Image(systemName: deck.pip.active ? "pip.exit" : "pip.enter").font(.title3).frame(width: 44, height: 44)
+                            Image(systemName: deck.pip.active ? "pip.exit" : "pip.enter").font(.title3)
+                                .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
                         }
                         .buttonStyle(Watching.Glyph())
                         .disabled(!deck.pip.possible && !deck.pip.active)
@@ -302,7 +319,8 @@ struct VideoScreen: View {
                 Spacer(minLength: 0)
                 if deck.next != nil {
                     Button { touched = .now; deck.playNext() } label: {
-                        Image(systemName: "forward.end.fill").font(.title3).frame(width: 44, height: 44)
+                        Image(systemName: "forward.end.fill").font(.title3)
+                            .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(Watching.Glyph())
                     .accessibilityLabel("Next")
@@ -343,14 +361,11 @@ struct VideoScreen: View {
                 .accessibilityIdentifier("videoTryAgain")
             Button("Close") { leave() }
         }
+        // As the controls: on a phone on its side larger type would push Close, the only way out, off the screen
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     // MARK: - Words and rules
-
-    static func clock(_ seconds: Double) -> String {
-        let s = Int(max(0, seconds))
-        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
-    }
 
     /// What an iPhone plays without help: MP4 or QuickTime holding H.264 or HEVC with common sound.
     /// Not H.264 in 10 bits, though: chips don't play that, and the web's player has it converted too.

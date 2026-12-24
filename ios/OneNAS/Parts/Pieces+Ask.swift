@@ -418,9 +418,6 @@ extension Asking {
         Example(icon: "folder", text: "Move all 2024 Duke bills into Bills/Duke", changes: true),
     ]
 
-    /// The end of a folder's path: "Duke" for "Bills/Duke".
-    static func end(of folder: String) -> String { folder.split(separator: "/").last.map(String.init) ?? folder }
-
     /// The words in the question's box once Return was typed in them, without the line it broke; nil
     /// for any other change. The box grows as it's typed in, and to a box that grows Return is a new
     /// line: here, as on the web, it asks. Lines that were pasted stay as they are.
@@ -841,7 +838,7 @@ extension Asking {
                 ItemThumb(item: Asking.file(file.id, path: file.path), size: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(file.title).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
-                    Text(Upkeep.folder(file.path).isEmpty ? "Top folder" : Upkeep.folder(file.path))
+                    Text(Upkeep.place(Upkeep.folder(file.path)))
                         .font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -898,15 +895,16 @@ extension Asking {
                 ForEach(totals.items) { one in
                     CardDivider()
                     FileLink(id: one.id, path: files.first { $0.id == one.id }?.path, title: one.title) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        NameAndAmount(spacing: 10) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(one.title).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
                                 if let day = Words.day(one.date.flatMap { Dates.day($0) }) {
                                     Text(day).font(.footnote).foregroundStyle(Theme.muted)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } amount: {
                             Text(Words.money(Double(one.amount.description)) ?? "").font(.subheadline).monospacedDigit().foregroundStyle(Theme.ink)
+                                .lineLimit(1)
                         }
                         .padding(.vertical, 9)
                         .contentShape(Rectangle())
@@ -1112,8 +1110,8 @@ extension Asking {
         }
 
         private func place(_ one: Change) -> String {
-            let from = Upkeep.folder(one.path).isEmpty ? "Top folder" : Upkeep.folder(one.path)
-            return plan.kind == "move" ? "\(from) → \(Upkeep.folder(one.to))" : from
+            let from = Upkeep.place(Upkeep.folder(one.path))
+            return plan.kind == "move" ? "\(from) → \(Upkeep.place(Upkeep.folder(one.to)))" : from
         }
 
         /// The NAS's answer got lost, and what is left to do is all there is to go by.

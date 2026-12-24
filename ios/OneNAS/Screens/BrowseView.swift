@@ -44,6 +44,9 @@ struct BrowseView: View {
     @State private var password = ""
     /// The narrowest a folder's tile may be: bigger type gets fewer across, down to one.
     @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = 158
+    /// The same for a file's picture in the grid, whose name stands under it, and in the compact look.
+    @ScaledMetric(relativeTo: .caption) private var pictureWidth: CGFloat = 104
+    @ScaledMetric(relativeTo: .caption) private var compactWidth: CGFloat = 84
     private let edge: CGFloat = 16
     private var me: Me? { session.config?.me }
 
@@ -396,7 +399,7 @@ struct BrowseView: View {
                                 // Trash asks first, so the row stays where it is until the answer
                                 if session.canEdit, !selecting, !away {
                                     Button("Trash", systemImage: "trash") { trashing = .file(item) }.tint(Theme.critical)
-                                    Button("Move", systemImage: "folder") { moving = .file(item) }.tint(Theme.shared.accent)
+                                    Button("Move", systemImage: "folder") { moving = .file(item) }.tint(Theme.shared.underWhite)
                                 }
                             }
                     }
@@ -600,7 +603,9 @@ struct BrowseView: View {
     }
 
     private func grid(_ files: [Item]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: prefs.compact ? 84 : 104), spacing: 10, alignment: .top)], spacing: 14) {
+        // No wider than the Library's covers get: on a narrow screen one has to fit
+        let least = min(prefs.compact ? compactWidth : pictureWidth, LibPoster.widest)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: least), spacing: 10, alignment: .top)], spacing: 14) {
             ForEach(files) { item in
                 let away = isOnItsWay(item.id)
                 if selecting {
@@ -899,6 +904,7 @@ private struct NameBox: ViewModifier {
                 TextField("Name", text: $name)
                 Button("Cancel", role: .cancel) {}
                 Button(isNew ? "Create" : "Rename") { Task { await rename(what) } }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
     }
 }
@@ -918,6 +924,7 @@ private struct BulkTagBox: ViewModifier {
                     .autocorrectionDisabled()
                 Button("Cancel", role: .cancel) {}
                 Button(which.action) { apply(which) }
+                    .disabled(tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } message: { which in
                 Text(which.question)
             }
@@ -949,7 +956,7 @@ private struct LockedBoxes: ViewModifier {
                 SecureField("Your OneNAS password", text: $password)
                     .textContentType(.password)
                 Button("Cancel", role: .cancel) { password = "" }
-                Button("Stop locking") { stopLocking(folder) }
+                Button("Stop locking") { stopLocking(folder) }.disabled(password.isEmpty)
             } message: { _ in
                 Text("OneNAS will index it again. Type your OneNAS password.")
             }
@@ -958,6 +965,7 @@ private struct LockedBoxes: ViewModifier {
 
 /// A folder, as a tile: its icon, its name, and how much is in it.
 struct FolderTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var folder: BrowseFolder
     /// One of the NAS's own top folders: the well-known ones get an icon of their own.
     var top = false
@@ -972,7 +980,8 @@ struct FolderTile: View {
         HStack(spacing: 10) {
             IconTile(icon: locked ? "lock.fill" : drive ? "externaldrive.fill" : top ? Self.icon(for: folder.name) : "folder.fill", size: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(folder.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
+                Text(folder.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2).multilineTextAlignment(.leading)
                 if !facts.isEmpty {
                     Group {
                         if facts.count == 2 {
@@ -994,8 +1003,7 @@ struct FolderTile: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 60, maxHeight: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.line.opacity(0.7)))
+        .card(padding: 0)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel([folder.name, locked ? "locked folder" : "folder", locked ? "" : detail].filter { !$0.isEmpty }.joined(separator: ", "))
@@ -1006,7 +1014,7 @@ struct FolderTile: View {
         if folder.locked == true { return ["Locked"] }
         if !sizes { return [] }
         if folder.files == 0 { return ["Empty"] }
-        return [folder.files == 1 ? "1 file" : "\(folder.files.formatted()) files", Words.size(folder.bytes)].compactMap { $0 }
+        return [Upkeep.count(folder.files, "file", "files"), Words.size(folder.bytes)].compactMap { $0 }
     }
 
     private var detail: String { facts.joined(separator: " · ") }

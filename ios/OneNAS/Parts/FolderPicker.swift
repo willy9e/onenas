@@ -38,7 +38,7 @@ private struct FolderLevel: View {
     @State private var problem: String?
 
     private func child(_ name: String) -> String { path.isEmpty ? name : "\(path)/\(name)" }
-    private var name: String { (path as NSString).lastPathComponent }
+    private var name: String { Upkeep.name(path) }
 
     var body: some View {
         LoadedView(state: folders, retry: load, onItsOwn: true) { list($0) }
@@ -109,7 +109,7 @@ private struct FolderLevel: View {
     /// "12 files · 3.4 MB", as Files says under a folder.
     nonisolated static func detail(_ folder: BrowseFolder) -> String {
         if folder.files == 0 { return "Empty" }
-        return [folder.files == 1 ? "1 file" : "\(folder.files.formatted()) files", Words.size(folder.bytes)].compactMap { $0 }.joined(separator: " · ")
+        return [Upkeep.count(folder.files, "file", "files"), Words.size(folder.bytes)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func load() async {

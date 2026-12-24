@@ -478,7 +478,7 @@ struct MiniPlayer: View {
                     .accessibilityLabel("Ahead 30 seconds")
                 } else {
                     Button { music.next() } label: {
-                        Image(systemName: "forward.fill").font(.body).frame(width: 38, height: 44)
+                        Image(systemName: "forward.fill").font(.body).frame(width: 44, height: 44)
                     }
                     .disabled(!music.hasNext)
                     .accessibilityLabel("Next song")

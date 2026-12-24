@@ -328,9 +328,22 @@ struct LibraryOneView: View {
     }
 
     nonisolated static func seasonNote(count: Int, left: Int) -> String {
-        let episodes = count == 1 ? "1 episode" : "\(count) episodes"
+        let episodes = Upkeep.count(count, "episode", "episodes")
         if left == 0 { return episodes + " · watched" }
-        return left < count ? episodes + " · \(left) left" : episodes
+        return left < count ? episodes + " · \(left.formatted()) left" : episodes
+    }
+
+    /// How far into an episode, from 0 to 1, when it was left part-way.
+    nonisolated static func share(of file: LibFile) -> Double? {
+        guard let d = file.duration, d > 0, file.position > 0, !file.done else { return nil }
+        return min(1, file.position / d)
+    }
+
+    /// The same for VoiceOver: the bar across an episode's picture, and the dimming of one that's
+    /// been watched, are only there to be seen.
+    nonisolated static func seenWords(_ file: LibFile) -> String {
+        if file.done { return "Watched" }
+        return share(of: file).map { "\(max(1, Int(($0 * 100).rounded())))% watched" } ?? ""
     }
 
     /// The file the big button starts: the one the NAS says is next, else the first.
@@ -388,9 +401,9 @@ struct LibraryOneView: View {
         if let year = one.year { facts.append(String(year)) }
         let count = one.n ?? one.files.count
         if tab == "shows" {
-            facts.append(count == 1 ? "1 episode" : "\(count) episodes")
+            facts.append(Upkeep.count(count, "episode", "episodes"))
         } else if tab == "audiobooks", count > 1 {
-            facts.append("\(count) parts")
+            facts.append(Upkeep.count(count, "part", "parts"))
         }
         if tab != "shows", let length = Words.length(one.duration) { facts.append(length) }
         if let rating = one.rating, rating > 0 { facts.append("★ " + rating.formatted(.number.precision(.fractionLength(1)))) }
@@ -546,7 +559,7 @@ private struct EpisodeRow: View {
                 layout {
                     still
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(2)
+                        Text(name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                         if let length = Words.length(file.duration) {
                             Text(length).font(.caption).foregroundStyle(Theme.muted)
                         }
@@ -561,6 +574,7 @@ private struct EpisodeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(LibraryOneView.seenWords(file))
             .accessibilityHint("Plays")
             Button(action: mark) {
                 Image(systemName: file.done ? "checkmark.circle.fill" : "circle")
@@ -587,12 +601,6 @@ private struct EpisodeRow: View {
         (file.episode.map { "\($0.formatted()). " } ?? "") + file.title
     }
 
-    /// How far into it, from 0 to 1, when it was left part-way.
-    private var share: Double? {
-        guard let d = file.duration, d > 0, file.position > 0, !file.done else { return nil }
-        return min(1, file.position / d)
-    }
-
     private var still: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return Color.clear
@@ -603,7 +611,7 @@ private struct EpisodeRow: View {
                     .background(.black.opacity(0.55), in: Circle()).padding(5)
             }
             .overlay(alignment: .bottom) {
-                if let share { Meter(share: share, warns: false).padding(.horizontal, 5).padding(.bottom, 4) }
+                if let share = LibraryOneView.share(of: file) { Meter(share: share, warns: false).padding(.horizontal, 5).padding(.bottom, 4) }
             }
             .frame(width: 112)
             .clipShape(shape)
@@ -639,12 +647,15 @@ private struct LineRow: View {
     var done = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             if let lead {
                 Text(lead).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.muted).frame(minWidth: 20, alignment: .leading)
             }
-            Text(title).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-            if !note.isEmpty { Text(note).font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted) }
+            NameAndAmount(spacing: 10) {
+                Text(title).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2)
+            } amount: {
+                if !note.isEmpty { Text(note).font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted) }
+            }
             if done {
                 Image(systemName: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.shared.accent).accessibilityLabel("Finished")
             }

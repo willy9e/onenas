@@ -208,10 +208,10 @@ struct DueView: View {
             if let picked {
                 let onDay = rows.filter { calendar.isDate($0.expires, inSameDayAs: picked) }
                 Upkeep.Lines(leading: true) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    NameAndAmount {
                         Text(picked.formatted(.dateTime.weekday(.wide).month(.wide).day()))
                             .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                        Spacer(minLength: 8)
+                    } amount: {
                         Text(onDay.isEmpty ? "Nothing on this day" : Upkeep.count(onDay.count, "date", "dates"))
                             .font(.footnote).foregroundStyle(Theme.muted)
                     }
@@ -233,7 +233,6 @@ struct DueView: View {
     /// The web page's last part, "Reminder times". Only the owner's times count, so only the owner
     /// is led to them; anyone else is told whose they are.
     private var leadTimes: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let label = HStack(spacing: 12) {
             IconTile(icon: "bell", size: 36)
             VStack(alignment: .leading, spacing: 2) {
@@ -253,8 +252,7 @@ struct DueView: View {
                 label.cardRow()
             }
         }
-        .background(Theme.card, in: shape)
-        .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
+        .card(padding: 0)
         .padding(.top, 6)
     }
 
@@ -304,7 +302,7 @@ struct DueRow: View {
         let left = due.left
         // At the largest type the chip goes under the words: beside them it would leave no room for the title
         let under = typeSize.isAccessibilitySize
-        let ink = left < 0 ? Theme.warn : left <= 30 ? Color(light: 0x6b4a06, dark: 0xf4d68a) : Theme.shared.accent
+        let ink = left < 0 ? Theme.warn : left <= 30 ? Tone.soon.ink : Theme.shared.accent
         HStack(spacing: 12) {
             VStack(spacing: 0) {
                 Text(due.expires.formatted(.dateTime.month(.abbreviated))).font(.caption2.weight(.semibold)).textCase(.uppercase)
@@ -316,8 +314,8 @@ struct DueRow: View {
             .background(ink.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(due.title?.isEmpty == false ? due.title! : due.name).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(2)
-                Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(due.title?.isEmpty == false ? due.title! : due.name).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(under ? 4 : 2)
+                Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(under ? 2 : 1)
                 if under { DueChip(expires: due.expires, daysLeft: left).padding(.top, 2) }
             }
             Spacer(minLength: 6)
@@ -351,6 +349,8 @@ struct DueLeadsView: View {
     @State private var problem: String?
     @State private var saving = false
     @State private var saved = false
+    /// Room for "usual", which an empty field says, as the text grows.
+    @ScaledMetric(relativeTo: .body) private var hint: CGFloat = 60
 
     private var changed: Bool {
         guard let times = stored.value else { return false }
@@ -363,19 +363,20 @@ struct DueLeadsView: View {
                 SettingsIntro(text: "How far ahead each kind warns you.")
                 Section {
                     ForEach(DuePieces.leadKinds, id: \.key) { kind in
-                        LabeledContent {
+                        NameAndAmount {
+                            // The field says it to VoiceOver
+                            Text(kind.name).foregroundStyle(Theme.ink).accessibilityHidden(true)
+                        } amount: {
                             HStack(spacing: 6) {
                                 TextField("usual", text: days(kind.key, times))
                                     .keyboardType(.numberPad)
                                     .multilineTextAlignment(.trailing)
                                     .foregroundStyle(Theme.ink)
-                                    .frame(maxWidth: 90)
+                                    .frame(maxWidth: max(90, hint))
                                     .accessibilityLabel("\(kind.name), days ahead")
                                     .accessibilityIdentifier("dueLead" + kind.key.capitalized)
                                 Text("days").foregroundStyle(Theme.muted).accessibilityHidden(true)
                             }
-                        } label: {
-                            Text(kind.name).foregroundStyle(Theme.ink)
                         }
                     }
                 } footer: {
