@@ -175,6 +175,16 @@ def test_import_never_writes_outside_its_folders(imp):
     assert not importer._stays("Takeout/Drive/a.txt", "")
 
 
+def test_a_file_with_a_very_long_name_is_imported(imp):
+    """A disk takes names of up to 255 letters. A file was unpacked under its own name with 15 more before
+    it, so one of 241 or more couldn't be imported at all: "File name too long"."""
+    names = [f"{n}{'x' * (n - 7)}.txt" for n in (240, 241, 242, 255)]
+    assert [len(n) for n in names] == [240, 241, 242, 255]
+    st = _run(imp, [_pack("takeout-20261201T000000Z-001.zip", {f"Takeout/Drive/{n}": n.encode() for n in names})])
+    assert st["state"] == "done" and not st["errors"], st["errors"]
+    assert _tree(["Photos", "Imports"]) == sorted(f"Imports/Google Drive/{n}" for n in names)      # and nothing half-unpacked beside them
+
+
 def test_import_takes_every_export_ticked(imp):
     """A big Takeout comes in dozens of parts, the page ticks them all, and only the first 50 were imported:
     nothing said so, and "delete the exports when you're happy" was the next thing it read."""

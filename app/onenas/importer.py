@@ -389,7 +389,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         undated = media and not when and plain.startswith("Photos/Imported/")
                         folder = os.path.join(root, plain.rsplit("/", 2)[0] if undated else posixpath.dirname(dest_rel))
                         os.makedirs(folder, exist_ok=True)
-                        tmp = os.path.join(folder, ".onenas-import-" + posixpath.basename(dest_rel))
+                        tmp = os.path.join(folder, ".onenas-import")      # one at a time, so one name does: its own with more to it can be too long
                         with e.open() as fi, open(tmp, "wb") as fo:
                             shutil.copyfileobj(fi, fo, 1 << 20)
                         size = os.path.getsize(tmp)
