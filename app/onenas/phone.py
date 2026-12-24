@@ -34,7 +34,9 @@ READ_AGAIN = 64 << 20       # no more than this of what's stored is read again t
 # as they arrived. A second try of the same send is known by it without reading the stored file again, which
 # for a film would take longer than the phone waits for its answer. Gone when OneNAS restarts.
 _stored: dict[str, tuple[int, int, str]] = {}
-_stored_lock = threading.Lock()
+# One send at a time looks for its name and takes it. Two at the same moment were both told that a name is
+# free, and the second replaced the first; and a second try that overlaps the first wouldn't find it.
+_placing = threading.Lock()
 
 
 def _who() -> str:
@@ -110,11 +112,10 @@ def _sha(path: str) -> str:
 
 
 def _remember(path: str, size: int, mtime: int, whole: str) -> None:
-    with _stored_lock:
-        _stored.pop(path, None)
-        _stored[path] = (size, mtime, whole)
-        while len(_stored) > 1000:              # the oldest go first
-            del _stored[next(iter(_stored))]
+    _stored.pop(path, None)
+    _stored[path] = (size, mtime, whole)
+    while len(_stored) > 1000:                  # the oldest go first
+        del _stored[next(iter(_stored))]
 
 
 def _earlier(want: str, size: int, whole: str) -> str | None:
@@ -247,15 +248,16 @@ async def send(request: Request, name: str = Query("", max_length=200)):
 
         def finish():
             nonlocal placed
-            dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
-            again = dest is not None            # already here from an earlier try: answered as then, and not stored twice
-            if dest is None:
-                os.chmod(tmp, 0o644)
-                mtime = os.stat(tmp).st_mtime_ns        # the file's own time, which it keeps under its new name
-                dest = organize._unique(os.path.join(full, fname))
-                os.replace(tmp, dest)
-                placed = True
-                _remember(dest, size, mtime, whole.hexdigest())
+            with _placing:
+                dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
+                again = dest is not None        # already here from an earlier try: answered as then, and not stored twice
+                if dest is None:
+                    os.chmod(tmp, 0o644)
+                    mtime = os.stat(tmp).st_mtime_ns    # the file's own time, which it keeps under its new name
+                    dest = organize._unique(os.path.join(full, fname))
+                    os.replace(tmp, dest)
+                    placed = True
+                    _remember(dest, size, mtime, whole.hexdigest())
             rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
             with db.connect() as c:
                 scanner.index_one(c, rel)       # the earlier try's file as well: it may have been cut off before this

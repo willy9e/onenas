@@ -312,3 +312,47 @@ def test_a_second_try_of_a_big_file_is_known_only_by_every_byte(cl, monkeypatch)
     assert send(b"short", "clip.mov") == "clip.mov"
     phone._stored.clear()
     assert send(b"short", "clip.mov") == "clip.mov" and [n for n in there() if n.startswith("clip")] == ["clip.mov"]
+
+
+def test_sends_that_arrive_together_dont_take_each_others_name(cl, monkeypatch):
+    """Looking for a name and taking it are one step. In between, a second picture of the same name was told
+    that name is free too and replaced the first one, though both were answered as saved; and a second try
+    that overlaps the first didn't see it, and was stored again."""
+    import threading
+    import time
+    from onenas import organize, phone
+    a, h = _phone(cl)
+    there = lambda: sorted(os.listdir(f"{NAS}/S5a/Phone"))
+
+    def dawdle(patch, module, name, waits):
+        """The real function, and then a wait before its answer is acted on, which makes that moment a long one."""
+        real = getattr(module, name)
+
+        def slow(*args, **kw):
+            found = real(*args, **kw)
+            time.sleep(waits.pop(0))
+            return found
+        patch.setattr(module, name, slow)
+
+    def together(name, *bodies):
+        gate, names = threading.Barrier(len(bodies)), []
+
+        def go(body):
+            gate.wait()
+            names.append(a.post("/api/send", params={"name": name}, content=body, headers={**h, "Content-Type": "image/jpeg"}).json()["name"])
+        threads = [threading.Thread(target=go, args=(body,)) for body in bodies]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return sorted(names)
+    # two pictures that are both called IMG_1.jpg, from two phones or from two albums
+    with monkeypatch.context() as m:
+        dawdle(m, organize, "_unique", [.2, .2])
+        assert together("IMG_1.jpg", JPEG, JPEG + b"another") == ["IMG_1 (2).jpg", "IMG_1.jpg"] == there()
+    assert {open(f"{NAS}/S5a/Phone/{n}", "rb").read() for n in there()} == {JPEG, JPEG + b"another"}
+    # one picture whose second try sets out while the first is still being put in place
+    with monkeypatch.context() as m:
+        dawdle(m, phone, "_earlier", [.1, .3])
+        assert together("IMG_2.jpg", JPEG, JPEG) == ["IMG_2.jpg", "IMG_2.jpg"]
+    assert there() == ["IMG_1 (2).jpg", "IMG_1.jpg", "IMG_2.jpg"] and cl.get("/api/phone").json()["devices"][0]["files"] == 3
