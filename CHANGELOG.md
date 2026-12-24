@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.13 - 2026-12-24
+
 ### Fixed
 - **One file could stop the AI for good, and it said "Not answering".** On some pictures a model starts
   repeating itself and never stops. OneNAS cut it off after ten minutes, took the AI for gone, and began
