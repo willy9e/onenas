@@ -165,9 +165,10 @@ def test_a_photo_saved_over_with_another_picture_isnt_alike_any_more(cl):
         scanner.scan(c)
         # what it looked like before says nothing now: it isn't the lesser one of two, it's one of a kind
         assert "similar" not in _listed(cl) and cl.get("/api/similar").json()["groups"] == []
-        assert cl.get("/api/similar").json()["still_checking"] == 1                    # it's looked at again, and then too
+        assert _row(two)["phash"] is None and cl.get("/api/similar").json()["still_checking"] > 0      # it's looked at again, and then too
         similar.compute_batch(c)
-        assert _row(two)["phash"] and "similar" not in _listed(cl)
+        # (the scan has also found what other tests left on the disk: their pictures may well be alike)
+        assert _row(two)["phash"] and not [p for p in _listed(cl).get("similar", []) if p.startswith("T2/")]
         # the same for one file that's brought up to date by itself, outside a scan; one that didn't change is left as it is
         looks = _row(one)["phash"]
         scanner.index_one(c, one)
