@@ -30,8 +30,8 @@ extension J {
     var isSet: Bool { if case .o(let v) = self { v["set"]?.flag ?? false } else { false } }
 }
 
-/// The NAS's own settings, and the pages around them: security, accounts, add-ons, links.
-/// All of it is the owner's, except changing your own password.
+/// The NAS's own settings, and the pages around them: security, accounts, add-ons, links, phones.
+/// All of it is the owner's, except changing your own password and listing your own phones' keys.
 extension OneNASClient {
     func nasSettings() async throws -> NasSettings { try await get("/api/settings") }
 
@@ -105,6 +105,22 @@ extension OneNASClient {
         try await ask("/api/upload-links", ["folder": .s(folder), "title": .s(title), "days": .i(days)])
     }
     func endUploadLink(_ id: Int) async throws { try await act("/api/upload-links/\(id)/end") }
+
+    // Phones
+    /// The keys this account's phones send files with (`makeDeviceKey` makes one), and where each one's files land.
+    func phones() async throws -> PhoneKeys { try await get("/api/phone") }
+
+    // Connections
+    /// The private links other apps read OneNAS through, and how far transcripts and photo descriptions have got.
+    func connections() async throws -> Connections { try await get("/api/connections") }
+
+    /// Sends a test alert with the settings that are saved. The reply says in words how it went.
+    func testAlerts() async throws -> Tested { try await ask("/api/notify/test") }
+
+    /// The weekly email as it would read now.
+    func weeklyEmail() async throws -> WeeklyEmail { try await get("/api/weekly/preview") }
+    /// Sends the weekly email now, without waiting for Monday.
+    func sendWeeklyEmail() async throws { try await act("/api/weekly/send") }
 }
 
 struct NasSettings: Decodable, Sendable {
@@ -159,14 +175,22 @@ struct Addon: Decodable, Sendable, Identifiable {
 struct Addons: Decodable, Sendable {
     var addons: [Addon]
     var error: String?
+    /// Add-ons this NAS has data for but couldn't download.
+    var pending: [String]?
 }
 
 struct SharedLink: Decodable, Sendable, Identifiable {
     var id: Int
     var path: String
     var isDir: Bool?
+    /// A few words the person who made it wrote beside it.
+    var note: String?
+    /// False for a link that shows the file without letting it be saved.
+    var download: Bool?
     var createdBy: String?
     var expiresAt: Date?
+    /// When it was turned off, if it was before its time.
+    var revokedAt: Date?
     var views: Int?
     var live: Bool
     var url: String?
@@ -178,10 +202,49 @@ struct UploadLink: Decodable, Sendable, Identifiable {
     var title: String?
     var expiresAt: Date?
     var files: Int?
+    var bytes: Int64?
+    var lastUsed: Date?
     var live: Bool
     var url: String?
 }
 
 struct MadeLink: Decodable, Sendable {
     var url: String?
+}
+
+/// The keys an account's phones send files with. A key can only add files to its one folder.
+struct PhoneKeys: Decodable, Sendable {
+    /// One phone's key: its name, where its files land, and how much it has sent.
+    struct Row: Decodable, Sendable, Identifiable {
+        var id: Int
+        var name: String
+        var folder: String?
+        var createdAt: Date?
+        var lastUsed: Date?
+        var files: Int?
+    }
+    var devices: [Row]
+}
+
+/// What Settings, Connections shows besides its settings: the private links, and the counts so far.
+struct Connections: Decodable, Sendable {
+    var calendarUrl: String?
+    var haUrl: String?
+    var haYaml: String?
+    /// How many recordings are "done", "waiting" or "failed".
+    var transcripts: [String: Int]?
+    var captions: Int?
+    /// Why the last alert couldn't be sent, if it couldn't.
+    var notifyError: String?
+}
+
+/// How a test went, in words.
+struct Tested: Decodable, Sendable {
+    var ok: Bool
+    var message: String?
+}
+
+/// The weekly email, as the text it would be sent as.
+struct WeeklyEmail: Decodable, Sendable {
+    var text: String
 }

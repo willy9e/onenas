@@ -85,7 +85,8 @@ final class Offline {
     var bytes: Int64 { items.reduce(0) { $0 + ($1.size ?? 0) } }
 }
 
-/// The list of what's kept here.
+/// The list of what's kept here: how much room it takes as the page's number, then the files as
+/// Files shows them.
 struct OfflineView: View {
     @Environment(Session.self) private var session
     @State private var offline = Offline.shared
@@ -93,16 +94,33 @@ struct OfflineView: View {
     var body: some View {
         CardList {
             if offline.items.isEmpty {
-                ContentUnavailableView("Nothing kept on this iPhone", systemImage: "arrow.down.circle",
-                                       description: Text("Open a file and turn on Keep on this iPhone to have it with no connection."))
+                Section {
+                    SettingsEmpty(icon: "arrow.down.circle", title: "Nothing kept on this iPhone",
+                                  text: "Open a file and turn on Keep on this iPhone to have it with no connection.")
+                }
+                Section {
+                    NavigationLink(value: Page.files.route) { SettingsLabel(title: "Look through your files", icon: Page.files.icon) }
+                }
             } else {
                 Section {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Words.size(offline.bytes) ?? "").font(.largeTitle.weight(.semibold)).foregroundStyle(Theme.ink)
+                        Text(offline.items.count == 1 ? "1 file kept here, to open with no connection"
+                                                      : "\(offline.items.count.formatted()) files kept here, to open with no connection")
+                            .font(.subheadline).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .accessibilityElement(children: .combine)
+                }
+                Section {
                     ForEach(offline.items) { item in
-                        NavigationLink(value: Route.item(item)) { ItemRow(item: item, showsFolder: true) }
+                        NavigationLink(value: Route.item(item)) { ItemRow(item: item, showsFolder: true, chips: true) }
                     }
                     .onDelete { rows in rows.map { offline.items[$0] }.forEach(offline.remove) }
                 } footer: {
-                    Text("\(Words.size(offline.bytes) ?? "") on this iPhone. Swipe a file to remove its copy here; it stays on the NAS.")
+                    Text("Swipe a file to remove its copy here; it stays on the NAS. Pull down to fetch again what changed there.")
                 }
             }
         }

@@ -1,7 +1,12 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 
-/// Two-step sign-in, and where the NAS is signed in.
+// The owner's pages around the NAS's settings, each drawn as the web app's page of the same name:
+// Security, People & sharing with what it holds (accounts, share links, upload links, phones),
+// and Add-ons.
+
+/// The web app's Security page: the password and how to reset it, two-step sign-in, passkeys, the
+/// browsers and phones signed in, and the way to everything that happened.
 struct SecurityView: View {
     @Environment(Session.self) private var session
     @State private var security: Loaded<Security> = .waiting
@@ -10,6 +15,7 @@ struct SecurityView: View {
     @State private var password = ""
     @State private var setup: TwoStepSetup?
     @State private var codes: [String]?
+    @State private var endingOthers = false
 
     enum Ask: String, Identifiable {
         case on, off, codes
@@ -21,30 +27,50 @@ struct SecurityView: View {
             case .codes: "Make new recovery codes"
             }
         }
+        /// What the web app says the change does, before it asks for the password.
+        var message: String {
+            switch self {
+            case .on: "Type your OneNAS password to go on."
+            case .off: "Signing in will need only your password. Type your OneNAS password to go on."
+            case .codes: "The old ones stop working. Type your OneNAS password to go on."
+            }
+        }
     }
 
     var body: some View {
-        LoadedView(state: security, retry: load) { s in
+        LoadedView(state: security, retry: load, showsWayOut: false) { s in
             CardList {
+                Section { SettingsNote(text: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.") }
                 Section {
-                    LabeledContent("Two-step sign-in", value: s.twofa ? "On" : "Off")
+                    NavigationLink { PasswordView() } label: {
+                        SettingsLabel(title: "Password", icon: "key", detail: "A password protects OneNAS. Changing it signs out every other browser.")
+                    }
+                    NavigationLink { SettingsForm(part: .reset) } label: {
+                        SettingsLabel(title: "Password reset by email", icon: "envelope", detail: "“Forgot password?” on the sign-in page emails a one-time code. This is the account that sends it.")
+                    }
+                }
+                Section {
+                    GlanceRow(icon: "lock.shield", title: "Two-step sign-in", detail: Self.twoStep(s)) {
+                        if s.twofa { Chip(text: "On") } else { ToneChip(text: "Off") }
+                    }
                     if s.twofa {
-                        LabeledContent("Recovery codes left", value: "\(s.recoveryLeft)")
-                        Button("Make new recovery codes") { asking = .codes }
+                        Button { asking = .codes } label: { SettingsLabel(title: "New recovery codes", icon: "arrow.triangle.2.circlepath") }
                         Button("Turn off", role: .destructive) { asking = .off }
                     } else {
-                        Button("Turn on") { asking = .on }
+                        Button("Turn on two-step sign-in") { asking = .on }
+                            .buttonStyle(.primary)
+                            .padding(.vertical, 2)
                     }
-                } footer: {
-                    Text("With it on, signing in as the owner takes the password and a six-digit code from an authenticator app.")
+                }
+                Section {
+                    InBrowserRow(title: "Passkeys", icon: "person.badge.key",
+                                 detail: "Sign in with Face ID, Touch ID or a security key instead of typing your password. A passkey is added in a browser, on an https address.",
+                                 page: "settings/passkeys")
                 }
                 Section {
                     ForEach(s.sessions) { row in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(Self.device(row.agent) + (row.current ? " (this iPhone)" : ""))
-                            Text([row.ip, row.lastSeen.map { "last used " + $0.formatted(.relative(presentation: .named)) }]
-                                .compactMap { $0 }.joined(separator: " · "))
-                                .font(.footnote).foregroundStyle(.secondary)
+                        GlanceRow(icon: Self.icon(row.agent), title: Self.device(row.agent), detail: Self.detail(row)) {
+                            if row.current { Chip(text: "this iPhone") }
                         }
                         .swipeActions {
                             if !row.current {
@@ -53,12 +79,22 @@ struct SecurityView: View {
                         }
                     }
                     if s.sessions.count > 1 {
-                        Button("Sign out everywhere else", role: .destructive) { change { try await $0.endOtherSessions() } }
+                        Button("Sign out everywhere else", role: .destructive) { endingOthers = true }
+                            .confirmationDialog("Sign out every other browser and phone?", isPresented: $endingOthers, titleVisibility: .visible) {
+                                Button("Sign out everywhere else", role: .destructive) { change { try await $0.endOtherSessions() } }
+                            } message: {
+                                Text("They'll need the password again.")
+                            }
                     }
                 } header: {
-                    Text("Signed in")
+                    Text("Signed-in browsers")
                 } footer: {
-                    Text("Swipe a row to sign that device out.")
+                    Text("Swipe a row to sign that browser or phone out.")
+                }
+                Section {
+                    NavigationLink(value: Page.activity.route) {
+                        SettingsLabel(title: Page.activity.title, icon: Page.activity.icon, detail: "Everything that happened: sign-ins, downloads, moves, deletions and changed settings. Kept for a year.")
+                    }
                 }
             }
             .refreshable { await load() }
@@ -72,7 +108,7 @@ struct SecurityView: View {
             Button("Continue") { confirmed() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Type your OneNAS password to go on.")
+            Text(asking?.message ?? "Type your OneNAS password to go on.")
         }
         .sheet(item: Binding(get: { setup.map(SetupSheet.init) }, set: { if $0 == nil { setup = nil } })) { sheet in
             TwoStepSetupView(setup: sheet.setup) { made in
@@ -91,8 +127,15 @@ struct SecurityView: View {
         var id: String { setup.secret }
     }
 
+    /// What two-step sign-in is doing or would do, in the web app's words.
+    nonisolated static func twoStep(_ s: Security) -> String {
+        s.twofa
+            ? "Signing in needs your password and a code from your authenticator app. \(s.recoveryLeft) recovery code\(s.recoveryLeft == 1 ? "" : "s") left."
+            : "Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in."
+    }
+
     /// "OneNAS-iOS/0.1.0" or a browser's long name, in a word or two.
-    static func device(_ agent: String?) -> String {
+    nonisolated static func device(_ agent: String?) -> String {
         guard let agent, !agent.isEmpty else { return "A device" }
         if agent.hasPrefix("OneNAS-iOS") { return "OneNAS on an iPhone" }
         for (mark, name) in [("iPhone", "A browser on an iPhone"), ("iPad", "A browser on an iPad"), ("Android", "A browser on Android"),
@@ -100,6 +143,22 @@ struct SecurityView: View {
             return name
         }
         return String(agent.prefix(40))
+    }
+
+    /// A picture for the kind of device that is signed in.
+    nonisolated static func icon(_ agent: String?) -> String {
+        guard let agent, !agent.isEmpty else { return "globe" }
+        if agent.hasPrefix("OneNAS-iOS") || agent.contains("iPhone") || agent.contains("Android") { return "iphone" }
+        if agent.contains("iPad") { return "ipad" }
+        if agent.contains("Macintosh") || agent.contains("Windows") || agent.contains("Linux") { return "laptopcomputer" }
+        return "globe"
+    }
+
+    /// "192.168.1.20 · signed in Dec 3 · last used 2 hours ago"
+    nonisolated static func detail(_ row: Security.Row) -> String {
+        [row.ip, row.created.map { "signed in " + AccountWords.day($0) },
+         row.lastSeen.map { "last used " + $0.formatted(.relative(presentation: .named)) }]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func confirmed() {
@@ -146,21 +205,47 @@ struct TwoStepSetupView: View {
             CardForm {
                 Section {
                     if let url = URL(string: setup.uri) {
-                        Button("Add to an authenticator app on this iPhone") { openURL(url) }
+                        Button { openURL(url) } label: {
+                            SettingsLabel(title: "Add to an authenticator app on this iPhone", icon: "plus.app")
+                        }
                     }
                     if let image = Self.qr(setup.uri) {
-                        Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 220)
-                            .frame(maxWidth: .infinity).accessibilityLabel("QR code to scan with another phone")
+                        VStack(spacing: 8) {
+                            // A code is read dark on light, whatever the app's look, with a clear edge around it.
+                            Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 200)
+                                .padding(10)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .accessibilityLabel("QR code to scan with another phone")
+                            Text("Or scan this with your authenticator app on another phone.")
+                                .font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
                     }
-                    LabeledContent("Or type this key") {
-                        Text(setup.secret).font(.footnote.monospaced()).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Can't scan? Add an account by hand with this key:").font(.footnote).foregroundStyle(Theme.muted)
+                        Text(Self.grouped(setup.secret))
+                            .font(.callout.monospaced())
+                            .foregroundStyle(Theme.ink)
+                            .textSelection(.enabled)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .padding(.vertical, 2)
                 } header: { Text("1. Add OneNAS to your authenticator") }
                 Section {
                     TextField("123456", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                    Button("Turn on") { confirm() }.disabled(code.count < 6)
-                } header: { Text("2. Type the code it shows") }
+                        .font(.title3.monospacedDigit())
+                        .foregroundStyle(Theme.ink)
+                        .accessibilityLabel("The 6-digit code")
+                    Button { confirm() } label: { Text("Turn on").frame(maxWidth: .infinity) }
+                        .buttonStyle(.primary)
+                        .disabled(code.count < 6)
+                        .padding(.vertical, 2)
+                } header: { Text("2. Then type the 6-digit code it shows") }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Two-step sign-in")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -174,6 +259,17 @@ struct TwoStepSetupView: View {
         guard let out = filter.outputImage?.transformed(by: .init(scaleX: 8, y: 8)),
               let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+
+    /// The key in fours, as the web app shows it: easier to read across to another screen.
+    nonisolated static func grouped(_ secret: String) -> String {
+        var groups: [String] = []
+        var rest = Substring(secret)
+        while !rest.isEmpty {
+            groups.append(String(rest.prefix(4)))
+            rest = rest.dropFirst(4)
+        }
+        return groups.joined(separator: " ")
     }
 
     private func confirm() {
@@ -194,18 +290,99 @@ struct RecoveryCodesView: View {
         NavigationStack {
             CardList {
                 Section {
-                    ForEach(codes, id: \.self) { Text($0).font(.body.monospaced()).textSelection(.enabled) }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], spacing: 8) {
+                        ForEach(codes, id: \.self) { code in
+                            Text(code)
+                                .font(.callout.monospaced())
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9).padding(.horizontal, 6)
+                                .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Save your recovery codes")
                 } footer: {
-                    Text("Each code signs you in once if you lose your authenticator. Keep them somewhere safe: they aren't shown again.")
+                    Text("If you lose your phone, each of these lets you sign in once. Keep them somewhere safe, like your password manager. They won't be shown again.")
                 }
                 Section {
-                    ShareLink("Save or print them", item: codes.joined(separator: "\n"))
+                    ShareLink(item: codes.joined(separator: "\n")) { SettingsLabel(title: "Save or print them", icon: "square.and.arrow.up") }
                 }
             }
             .navigationTitle("Recovery codes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+}
+
+// MARK: - People & sharing
+
+/// The web app's People & sharing page: accounts and their home folders, the links that share
+/// something with anyone, and the phones that send files in. Each row says how many there are.
+struct PeopleSharingView: View {
+    @Environment(Session.self) private var session
+    @State private var counts = Counts()
+
+    /// How many of each there are. One the NAS didn't answer for is left out of its row.
+    struct Counts {
+        var accounts: Int?
+        var shares: Int?
+        var uploads: Int?
+        var phones: Int?
+    }
+
+    var body: some View {
+        CardList {
+            Section { SettingsNote(text: "Accounts for family or friends, and links that share a file or folder with anyone.") }
+            Section {
+                NavigationLink { AccountsView() } label: {
+                    row("Accounts", "person.2", "Give family or a friend their own sign-in.", counts.accounts)
+                }
+                NavigationLink { SettingsForm(part: .homes) } label: {
+                    row("Home folders", "house", "Each account's own folder, which other accounts can't see.", nil)
+                }
+            }
+            Section {
+                NavigationLink { LinksView() } label: {
+                    row("Share links", "link", "Links that open one file or folder without signing in.", counts.shares)
+                }
+                NavigationLink { UploadLinksView() } label: {
+                    row("Upload links", "tray.and.arrow.up", "Links someone without an account can use to put files into one folder.", counts.uploads)
+                }
+                NavigationLink { PhonesView() } label: {
+                    row("Send from your phone", "iphone", "The phones that send photos and files in from their share menu.", counts.phones)
+                }
+            }
+        }
+        .navigationTitle("People & sharing")
+        .navigationBarTitleDisplayMode(.inline)
+        // Again each time the page shows: coming back from one of its pages may have changed a number.
+        .task { await count() }
+    }
+
+    private func row(_ title: String, _ icon: String, _ detail: String, _ count: Int?) -> some View {
+        HStack(spacing: 8) {
+            SettingsLabel(title: title, icon: icon, detail: detail)
+            Spacer(minLength: 8)
+            if let count, count > 0 { Chip(text: "\(count)") }
+        }
+    }
+
+    private func count() async {
+        guard let client = session.client else { return }
+        async let accounts = try? client.accounts()
+        async let shares = try? client.shares()
+        async let uploads = try? client.uploadLinks()
+        async let phones = try? client.phones()
+        let (a, s, u, p) = await (accounts, shares, uploads, phones)
+        // Leaving the page stops the requests; what the rows said then is left as it was.
+        guard !Task.isCancelled else { return }
+        counts = Counts(accounts: a?.count ?? counts.accounts, shares: s?.filter(\.live).count ?? counts.shares,
+                        uploads: u?.filter(\.live).count ?? counts.uploads, phones: p?.devices.count ?? counts.phones)
     }
 }
 
@@ -218,22 +395,27 @@ struct AccountsView: View {
     @State private var removing: Account?
 
     var body: some View {
-        LoadedView(state: accounts, retry: load) { list in
+        LoadedView(state: accounts, retry: load, showsWayOut: false) { list in
             CardList {
-                if list.isEmpty {
-                    ContentUnavailableView("Only you", systemImage: "person", description: Text("Add an account for someone else, with the folders they may see."))
+                Section {
+                    SettingsNote(text: "Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.")
                 }
-                ForEach(list) { account in
-                    NavigationLink { AccountEditor(account: account) { await load() } } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(account.name)
-                            Text([account.disabled == true ? "Turned off" : nil, account.role == "editor" ? "Can change files" : "Can look",
-                                  (account.folders ?? []).isEmpty ? "home folder only" : (account.folders ?? []).joined(separator: ", ")]
-                                .compactMap { $0 }.joined(separator: " · "))
-                                .font(.footnote).foregroundStyle(.secondary)
+                if list.isEmpty {
+                    Section { SettingsEmpty(icon: "person.2", title: "Only you", text: "Add an account for someone else, with the folders they may see.") }
+                } else {
+                    Section {
+                        ForEach(list) { account in
+                            NavigationLink { AccountEditor(account: account) { await load() } } label: {
+                                GlanceRow(icon: "person", person: account.name, title: account.name, detail: Self.detail(account), quiet: account.disabled == true) {
+                                    if account.disabled == true { ToneChip(text: "off") }
+                                }
+                            }
+                            .swipeActions { Button("Delete", role: .destructive) { removing = account } }
                         }
                     }
-                    .swipeActions { Button("Delete", role: .destructive) { removing = account } }
+                }
+                Section {
+                    Button { adding = true } label: { SettingsLabel(title: "Add an account", icon: "person.badge.plus") }
                 }
             }
             .refreshable { await load() }
@@ -252,9 +434,20 @@ struct AccountsView: View {
                     await load()
                 }
             }
+        } message: {
+            Text("They're signed out everywhere. Their share links keep working until they end.")
         }
         .problem($problem)
         .task { await load() }
+    }
+
+    /// "Can look and file · only Photos, Taxes · last signed in Dec 3", as the web app's row says it.
+    nonisolated static func detail(_ account: Account) -> String {
+        let folders = account.folders ?? []
+        return [AccountWords.role(account.role),
+                folders.isEmpty ? "every folder" : "only " + folders.joined(separator: ", "),
+                account.lastLogin.map { "last signed in " + AccountWords.day($0) } ?? "hasn't signed in yet"]
+            .joined(separator: " · ")
     }
 
     private func load() async {
@@ -262,7 +455,7 @@ struct AccountsView: View {
     }
 }
 
-/// A new account, or changes to one.
+/// A new account, or changes to one: the web app's form, in its order and words.
 struct AccountEditor: View {
     var account: Account?
     var changed: () async -> Void
@@ -274,33 +467,60 @@ struct AccountEditor: View {
     @State private var off = false
     @State private var folders: [String] = []
     @State private var choosing = false
+    @State private var removing = false
     @State private var problem: String?
     @State private var working = false
 
     var body: some View {
         CardForm {
-            Section("Name") {
+            Section("Name they sign in with") {
                 TextField("Name", text: $name).textInputAutocapitalization(.words).autocorrectionDisabled()
+                    .foregroundStyle(Theme.ink)
+            }
+            Section("What they can do") {
+                can(false, "Look at everything, change nothing")
+                can(true, "Look and file (Review, moves, renames, playlists)")
             }
             Section {
-                SecureField(account == nil ? "Password" : "New password (blank keeps it)", text: $password).textContentType(.newPassword)
-            } footer: {
-                Text("They can change it themselves after signing in.")
-            }
-            Section {
-                Toggle("Can add, change and delete files", isOn: $editor)
-                if account != nil { Toggle("Turned off (can't sign in)", isOn: $off) }
-            }
-            Section {
-                ForEach(folders, id: \.self) { Text($0) }
-                    .onDelete { folders.remove(atOffsets: $0) }
-                Button("Add a folder") { choosing = true }
+                ForEach(folders, id: \.self) { folder in
+                    Label {
+                        Text(folder).foregroundStyle(Theme.ink)
+                    } icon: {
+                        Image(systemName: "folder.fill").foregroundStyle(Theme.shared.accent)
+                    }
+                }
+                .onDelete { folders.remove(atOffsets: $0) }
+                Button { choosing = true } label: { SettingsLabel(title: "Add a folder", icon: "plus") }
             } header: {
-                Text("Folders they can open")
+                Text("Folders")
             } footer: {
-                Text("Besides their own home folder.")
+                Text(folders.isEmpty
+                     ? "Leave empty for every folder. With folders, they can only search, browse and open files inside them, besides their own home folder."
+                     : "They can only search, browse and open files inside these, besides their own home folder. Swipe one to take it away.")
+            }
+            Section {
+                SecureField(account == nil ? "Password" : "New password (leave empty to keep it)", text: $password).textContentType(.newPassword)
+                    .foregroundStyle(Theme.ink)
+            } header: {
+                Text("Password")
+            } footer: {
+                Text("At least 12 characters. Give it to them in person or in a password manager; they can change it after signing in.")
+            }
+            if let account {
+                Section {
+                    Toggle(isOn: $off) { Text("Turned off (can't sign in)").foregroundStyle(Theme.ink) }
+                }
+                Section {
+                    Button("Delete account", role: .destructive) { removing = true }
+                        .confirmationDialog("Delete \(account.name)? Their files stay on the NAS.", isPresented: $removing, titleVisibility: .visible) {
+                            Button("Delete the account", role: .destructive) { remove(account) }
+                        } message: {
+                            Text("They're signed out everywhere. Their share links keep working until they end.")
+                        }
+                }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(account?.name ?? "New account")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -321,6 +541,22 @@ struct AccountEditor: View {
             off = account.disabled == true
             folders = account.folders ?? []
         }
+    }
+
+    /// One of the two things an account can do, ticked when it's the one chosen. The web app's
+    /// words for each run to a line or two, so they are rows and not a picker.
+    private func can(_ files: Bool, _ words: String) -> some View {
+        Button { editor = files } label: {
+            HStack(spacing: 8) {
+                Text(words).foregroundStyle(Theme.ink).multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Theme.shared.accent)
+                    .opacity(editor == files ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(editor == files ? .isSelected : [])
     }
 
     private func save() {
@@ -345,63 +581,122 @@ struct AccountEditor: View {
             }
         }
     }
+
+    private func remove(_ account: Account) {
+        working = true
+        Task {
+            defer { working = false }
+            var done = false
+            problem = await session.attempt {
+                try await $0.deleteAccount(account.id)
+                done = true
+            }
+            if done {
+                await changed()
+                dismiss()
+            }
+        }
+    }
 }
 
-/// Links to files and folders that work without signing in, and links people send files through.
-struct LinksView: View {
-    @Environment(Session.self) private var session
-    @State private var links: Loaded<([SharedLink], [UploadLink])> = .waiting
-    @State private var problem: String?
-    @State private var choosing = false
+/// When a link stops working, as a chip: quiet while there's time, amber on its last day.
+private struct EndsChip: View {
+    var expires: Date?
 
     var body: some View {
-        LoadedView(state: links, retry: load) { shares, uploads in
+        if let expires {
+            ToneChip(text: "until " + AccountWords.day(expires), tone: Words.daysUntil(expires) <= 1 ? .soon : .quiet)
+        } else {
+            ToneChip(text: "no end date")
+        }
+    }
+}
+
+/// The button on a link's row that sends the link on.
+private struct SendLink: View {
+    var url: String?
+
+    var body: some View {
+        if let url, let link = URL(string: url) {
+            ShareLink(item: link) {
+                Image(systemName: "square.and.arrow.up").foregroundStyle(Theme.shared.accent).frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Send the link")
+        }
+    }
+}
+
+/// The web app's Share links: links to one file or folder that open without signing in. The ones
+/// that work come first; the ended ones are folded away under them.
+struct LinksView: View {
+    @Environment(Session.self) private var session
+    @State private var links: Loaded<[SharedLink]> = .waiting
+    @State private var problem: String?
+    @State private var showsEnded = false
+
+    var body: some View {
+        LoadedView(state: links, retry: load, showsWayOut: false) { shares in
+            let live = shares.filter(\.live), ended = shares.filter { !$0.live }
             CardList {
                 Section {
-                    if shares.filter(\.live).isEmpty { Text("Nothing is shared.").foregroundStyle(.secondary) }
-                    ForEach(shares.filter(\.live)) { link in
-                        row(title: link.path, detail: [link.expiresAt.map { "until " + $0.formatted(date: .abbreviated, time: .omitted) } ?? "no end date",
-                                                        "opened \(link.views ?? 0) times"].joined(separator: " · "), url: link.url)
-                            .swipeActions { Button("End", role: .destructive) { change { try await $0.endShare(link.id) } } }
-                    }
-                } header: { Text("Shared with a link") } footer: {
-                    Text("Share a file from its page (Actions, then Share a link). Swipe to end a link.")
+                    SettingsNote(text: "Links that open one file or folder without signing in. Anyone with the link can see what it points to until it ends.")
                 }
-                Section {
-                    ForEach(uploads.filter(\.live)) { link in
-                        row(title: link.title ?? link.folder, detail: ["into " + link.folder, "\(link.files ?? 0) files so far",
-                                                                      link.expiresAt.map { "until " + $0.formatted(date: .abbreviated, time: .omitted) }].compactMap { $0 }.joined(separator: " · "), url: link.url)
-                            .swipeActions { Button("End", role: .destructive) { change { try await $0.endUploadLink(link.id) } } }
+                if live.isEmpty {
+                    Section { SettingsEmpty(icon: "link", title: "No links yet", text: "Share a file from its page: Actions, then Share a link.") }
+                } else {
+                    Section {
+                        ForEach(live) { link in
+                            GlanceRow(icon: link.isDir == true ? "folder.fill" : "link", title: Self.name(link), detail: Self.detail(link)) {
+                                EndsChip(expires: link.expiresAt)
+                            } accessory: {
+                                SendLink(url: link.url)
+                            }
+                            .swipeActions { Button("Turn off", role: .destructive) { change { try await $0.endShare(link.id) } } }
+                        }
+                    } footer: {
+                        Text("Share a file from its page (Actions, then Share a link). Swipe a link to turn it off: it stops working right away.")
                     }
-                    Button("New link for sending you files") { choosing = true }
-                } header: { Text("Links people send files through") } footer: {
-                    Text("Anyone with the link can add files to that folder for two weeks. They can't see what's in it.")
+                }
+                if !ended.isEmpty {
+                    Section {
+                        DisclosureGroup(isExpanded: $showsEnded) {
+                            ForEach(ended.prefix(50)) { link in
+                                GlanceRow(icon: link.isDir == true ? "folder.fill" : "link", title: Self.name(link), detail: Self.detail(link), quiet: true)
+                            }
+                        } label: {
+                            Text("\(ended.count) ended").foregroundStyle(Theme.muted)
+                        }
+                    }
                 }
             }
             .refreshable { await load() }
         }
-        .navigationTitle("Links")
+        .navigationTitle("Share links")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $choosing) {
-            FolderPicker(title: "Where the files land") { folder in
-                change { _ = try await $0.makeUploadLink(folder: folder, title: "Send files", days: 14) }
-            }
-        }
         .problem($problem)
         .task { await load() }
     }
 
-    private func row(title: String, detail: String, url: String?) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).lineLimit(2)
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if let url, let u = URL(string: url) {
-                ShareLink(item: u) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Send the link")
-            }
+    /// What a link shares: the file's or folder's own name, and the note beside it if it has one.
+    nonisolated static func name(_ link: SharedLink) -> String {
+        let last = link.path.split(separator: "/").last.map(String.init) ?? ""
+        let name = last.isEmpty ? (link.path.isEmpty ? "The main folder" : link.path) : last
+        guard let note = link.note, !note.isEmpty else { return name }
+        return "\(name) · \(note)"
+    }
+
+    /// "opened 3 times · view only · by Ann · Documents/Lease.pdf", with how it ended in front once it has.
+    nonisolated static func detail(_ link: SharedLink) -> String {
+        var parts: [String] = []
+        if !link.live {
+            parts.append(link.revokedAt.map { "turned off " + AccountWords.day($0) } ?? link.expiresAt.map { "ended " + AccountWords.day($0) } ?? "ended")
         }
+        let views = link.views ?? 0
+        parts.append("opened \(views) time\(views == 1 ? "" : "s")")
+        if link.download == false { parts.append("view only") }
+        if let by = link.createdBy, !by.isEmpty { parts.append("by \(by)") }
+        if !link.path.isEmpty { parts.append(link.path) }
+        return parts.joined(separator: " · ")
     }
 
     private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
@@ -412,15 +707,170 @@ struct LinksView: View {
     }
 
     private func load() async {
-        await session.load($links) { c in
-            async let a = c.shares()
-            async let b = c.uploadLinks()
-            return try await (a, b)
-        }
+        await session.load($links) { try await $0.shares() }
     }
 }
 
-/// Extras that can be added to OneNAS.
+/// The web app's Upload links: links someone without an account can put files into one folder through.
+struct UploadLinksView: View {
+    @Environment(Session.self) private var session
+    @State private var links: Loaded<[UploadLink]> = .waiting
+    @State private var problem: String?
+    @State private var choosing = false
+    @State private var showsEnded = false
+
+    var body: some View {
+        LoadedView(state: links, retry: load, showsWayOut: false) { uploads in
+            let live = uploads.filter(\.live), ended = uploads.filter { !$0.live }
+            CardList {
+                Section {
+                    SettingsNote(text: "A link someone without an account can use to put files into one folder: a tenant's move-in photos, a contractor's invoices, papers for a lender. They can add files and nothing else, and can't see what's already there.")
+                }
+                Section {
+                    ForEach(live) { link in
+                        GlanceRow(icon: "tray.and.arrow.up", title: link.title ?? link.folder, detail: Self.detail(link)) {
+                            EndsChip(expires: link.expiresAt)
+                        } accessory: {
+                            SendLink(url: link.url)
+                        }
+                        .swipeActions { Button("Turn off", role: .destructive) { change { try await $0.endUploadLink(link.id) } } }
+                    }
+                    Button { choosing = true } label: { SettingsLabel(title: "New upload link", icon: "plus") }
+                } footer: {
+                    Text(live.isEmpty
+                         ? "Choose the folder the files land in. The link works for two weeks."
+                         : "A new link works for two weeks. Swipe a link to turn it off: it stops working right away.")
+                }
+                if !ended.isEmpty {
+                    Section {
+                        DisclosureGroup(isExpanded: $showsEnded) {
+                            ForEach(ended.prefix(50)) { link in
+                                GlanceRow(icon: "tray.and.arrow.up", title: link.title ?? link.folder, detail: Self.detail(link), quiet: true)
+                            }
+                        } label: {
+                            Text("\(ended.count) ended").foregroundStyle(Theme.muted)
+                        }
+                    }
+                }
+            }
+            .refreshable { await load() }
+        }
+        .navigationTitle("Upload links")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $choosing) {
+            FolderPicker(title: "Where the files land") { folder in
+                change { _ = try await $0.makeUploadLink(folder: folder, title: "Send files", days: 14) }
+            }
+        }
+        .problem($problem)
+        .task { await load() }
+    }
+
+    /// "into Inbox/Tenants · 3 files, 4.2 MB, last Dec 3 at 2:10 PM", and when it ended once it has.
+    nonisolated static func detail(_ link: UploadLink) -> String {
+        var parts = ["into \(link.folder)"]
+        if let files = link.files, files > 0 {
+            parts.append(["\(files) file\(files == 1 ? "" : "s")", Words.size(link.bytes),
+                          link.lastUsed.map { "last " + $0.formatted(date: .abbreviated, time: .shortened) }]
+                .compactMap { $0 }.joined(separator: ", "))
+        } else {
+            parts.append("nothing sent yet")
+        }
+        if !link.live { parts.append(link.expiresAt.map { "ended " + AccountWords.day($0) } ?? "ended") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func change(_ work: @escaping (OneNASClient) async throws -> Void) {
+        Task {
+            problem = await session.attempt(work)
+            await load()
+        }
+    }
+
+    private func load() async {
+        await session.load($links) { try await $0.uploadLinks() }
+    }
+}
+
+/// The web app's "Send from your phone": the keys this account's phones send files in with, from
+/// their share menu. This iPhone made its own when it signed in; it goes when the app signs out.
+struct PhonesView: View {
+    @Environment(Session.self) private var session
+    @State private var phones: Loaded<PhoneKeys> = .waiting
+    @State private var problem: String?
+    @State private var removing: PhoneKeys.Row?
+
+    var body: some View {
+        // This iPhone's own key, when the one it holds is for this NAS.
+        let mine = SharedStore().sending.flatMap { $0.address == session.client?.base ? $0.keyID : nil }
+        LoadedView(state: phones, retry: load, showsWayOut: false) { keys in
+            CardList {
+                Section {
+                    SettingsNote(text: "Send a photo, video or file to OneNAS from the iPhone's share menu, without opening it. Each phone gets its own key, which can only add files to one folder.")
+                }
+                if keys.devices.isEmpty {
+                    Section { SettingsEmpty(icon: "iphone", title: "No phones yet", text: "A phone shows here once it has a key to send with. This app makes its own when it signs in.") }
+                } else {
+                    Section {
+                        ForEach(keys.devices) { phone in
+                            GlanceRow(icon: "iphone", title: phone.name, detail: Self.detail(phone)) {
+                                if phone.id == mine { Chip(text: "this iPhone") }
+                            }
+                            .swipeActions {
+                                // This iPhone's own key is the app's to look after: signing out here turns it off.
+                                if phone.id != mine {
+                                    Button("Turn off", role: .destructive) { removing = phone }
+                                }
+                            }
+                        }
+                    } footer: {
+                        Text("Swipe another phone to turn off sending from it. Signing out of the app turns off this iPhone's.")
+                    }
+                }
+                Section {
+                    InBrowserRow(title: "Add a phone", icon: "plus", detail: "Makes a key and a shortcut for a phone without this app. In a browser.", page: "settings/phones")
+                }
+            }
+            .refreshable { await load() }
+        }
+        .navigationTitle("Send from your phone")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Turn off sending from \(removing?.name ?? "this phone")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+            Button("Turn off", role: .destructive) {
+                guard let phone = removing else { return }
+                Task {
+                    problem = await session.attempt { try await $0.removeDeviceKey(phone.id) }
+                    await load()
+                }
+            }
+        } message: {
+            Text("Its shortcut stops working.")
+        }
+        .problem($problem)
+        .task { await load() }
+    }
+
+    /// "into Inbox/Phone · 12 sent, last Dec 3 at 2:10 PM"
+    nonisolated static func detail(_ phone: PhoneKeys.Row) -> String {
+        var parts: [String] = []
+        if let folder = phone.folder, !folder.isEmpty { parts.append("into \(folder)") }
+        if let files = phone.files, files > 0 {
+            parts.append(["\(files) sent", phone.lastUsed.map { "last " + $0.formatted(date: .abbreviated, time: .shortened) }]
+                .compactMap { $0 }.joined(separator: ", "))
+        } else {
+            parts.append("nothing sent yet")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func load() async {
+        await session.load($phones) { try await $0.phones() }
+    }
+}
+
+// MARK: - Add-ons
+
+/// The web app's Add-ons page: pages for particular jobs, each on a card that says whether it's added.
 struct AddonsView: View {
     @Environment(Session.self) private var session
     @State private var addons: Loaded<Addons> = .waiting
@@ -429,22 +879,33 @@ struct AddonsView: View {
     @State private var removing: Addon?
 
     var body: some View {
-        LoadedView(state: addons, retry: load) { list in
+        LoadedView(state: addons, retry: load, showsWayOut: false) { list in
             CardList {
-                if let e = list.error, !e.isEmpty { Section { Text(e).foregroundStyle(.secondary) } }
+                Section {
+                    SettingsNote(text: "OneNAS keeps to what everyone needs: files, photos, music, search and backups. Add-ons add pages for particular jobs. They come from the same place as OneNAS's updates and update with it. Removing one keeps its data unless you say otherwise.")
+                }
+                if let e = list.error, !e.isEmpty { Section { SettingsWarning(text: e) } }
+                if let pending = list.pending, !pending.isEmpty { Section { SettingsWarning(text: Self.waiting(pending)) } }
+                if list.addons.isEmpty {
+                    Section { SettingsEmpty(icon: "puzzlepiece.extension", title: "No add-ons listed", text: "Pull down to look again.") }
+                }
                 ForEach(list.addons) { addon in
                     Section {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(addon.name).font(.headline)
-                            if let s = addon.summary { Text(s).font(.subheadline).foregroundStyle(.secondary) }
-                            if let p = addon.problem, !p.isEmpty { Text(p).font(.footnote).foregroundStyle(.red) }
+                        GlanceRow(icon: "puzzlepiece.extension", title: addon.name, detail: addon.summary ?? "", quiet: false) {
+                            if addon.installed {
+                                if addon.running == false { ToneChip(text: "added, not running", tone: .soon) } else { Chip(text: "added") }
+                            }
                         }
+                        if let more = addon.description, !more.isEmpty, more != addon.summary {
+                            Text(more).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let p = addon.problem, !p.isEmpty { SettingsWarning(text: p) }
                         if busy == addon.id {
-                            HStack { ProgressView(); Text("Working…").foregroundStyle(.secondary) }
+                            HStack(spacing: 10) { ProgressView(); Text("Working…").foregroundStyle(Theme.muted) }
                         } else if addon.installed {
                             Button("Remove", role: .destructive) { removing = addon }
                         } else {
-                            Button("Add") { change(addon.id) { try await $0.addAddon(addon.id) } }
+                            Button { change(addon.id) { try await $0.addAddon(addon.id) } } label: { SettingsLabel(title: "Add", icon: "plus") }
                         }
                     }
                 }
@@ -454,11 +915,19 @@ struct AddonsView: View {
         .navigationTitle("Add-ons")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Remove, and keep what it made") { if let r = removing { change(r.id) { try await $0.removeAddon(r.id, deleteData: false) } } }
-            Button("Remove and delete what it made", role: .destructive) { if let r = removing { change(r.id) { try await $0.removeAddon(r.id, deleteData: true) } } }
+            Button("Remove, and keep what you entered") { if let r = removing { change(r.id) { try await $0.removeAddon(r.id, deleteData: false) } } }
+            Button("Remove and delete what you entered", role: .destructive) { if let r = removing { change(r.id) { try await $0.removeAddon(r.id, deleteData: true) } } }
+        } message: {
+            Text("Its pages go away. What you entered stays, in case you add it back, unless you delete it here, which can't be undone. Your files on the NAS aren't touched either way.")
         }
         .problem($problem)
         .task { await load() }
+    }
+
+    /// The web app's note about add-ons this NAS has data for but couldn't download.
+    nonisolated static func waiting(_ names: [String]) -> String {
+        let one = names.count == 1
+        return "This NAS has data for \(names.joined(separator: ", ")), but OneNAS couldn't download \(one ? "that add-on" : "those add-ons") yet. Add \(one ? "it" : "them") below to see that data again."
     }
 
     private func change(_ id: String, _ work: @escaping (OneNASClient) async throws -> Void) {

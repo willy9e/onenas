@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The app's own settings: the account, how the app looks and is laid out, photo backup, sending
-/// from other apps, and the way to the NAS's own settings and upkeep.
+/// The app's own settings: who is signed in, how the app looks and is laid out, photo backup,
+/// sending from other apps, and the way to the NAS's own settings and upkeep.
 struct SettingsView: View {
     @Environment(Session.self) private var session
     @State private var backup = PhotoBackup.shared
@@ -9,23 +9,25 @@ struct SettingsView: View {
     @State private var asking = false
     @State private var readdressing = false
 
+    private var me: Me? { session.config?.me }
+    private var owner: Bool { me?.owner == true }
+
     var body: some View {
         @Bindable var backup = backup
         @Bindable var prefs = Prefs.shared
         CardForm {
-            Section("Account") {
-                LabeledContent("Signed in as", value: session.config?.me.name ?? "You")
+            Section {
+                profile
                 Button { readdressing = true } label: {
-                    LabeledContent("NAS address", value: session.shortAddress)
+                    SettingsValue(title: "NAS address", icon: "network", value: session.shortAddress, leads: true)
                 }
-                .tint(.primary)
                 .accessibilityIdentifier("nasAddress")
                 if session.warnsAboutHTTP {
-                    Label("This address isn't encrypted and isn't on your home network. Use Tailscale or https away from home.", systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                    SettingsWarning(text: "This address isn't encrypted and isn't on your home network. Use Tailscale or https away from home.")
                 }
-                Button("Sign out", role: .destructive) { asking = true }
+                Button(role: .destructive) { asking = true } label: {
+                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                }
             }
 
             Section {
@@ -45,7 +47,7 @@ struct SettingsView: View {
 
             if session.canEdit {            // backing up adds files, which a look-only account can't
             Section {
-                Toggle("Back up photos", isOn: Binding(get: { backup.isOn }, set: { on in
+                Toggle(isOn: Binding(get: { backup.isOn }, set: { on in
                     if on {
                         Task {
                             guard await backup.askForAccess() else { return backup.isOn = false }
@@ -55,18 +57,19 @@ struct SettingsView: View {
                     } else {
                         backup.isOn = false
                     }
-                }))
-                Button { choosing = true } label: {
-                    LabeledContent("Folder on the NAS", value: backup.folder.isEmpty ? "Choose" : backup.folder)
+                })) {
+                    SettingsLabel(title: "Back up photos", icon: "photo.on.rectangle.angled")
                 }
-                .tint(.primary)
+                Button { choosing = true } label: {
+                    SettingsValue(title: "Folder on the NAS", icon: "folder", value: backup.folder.isEmpty ? "Choose" : backup.folder, leads: true)
+                }
                 if backup.isOn {
-                    Toggle("Include videos", isOn: $backup.videos)
-                    Toggle("Use mobile data", isOn: $backup.mobileData)
-                    HStack(spacing: 10) {
-                        if case .sending = backup.status { ProgressView() }
-                        if case .checking = backup.status { ProgressView() }
-                        Text(backup.words).font(.footnote).foregroundStyle(.secondary)
+                    Toggle(isOn: $backup.videos) { SettingsLabel(title: "Include videos", icon: "video") }
+                    Toggle(isOn: $backup.mobileData) { SettingsLabel(title: "Use mobile data", icon: "antenna.radiowaves.left.and.right") }
+                    Label {
+                        Text(backup.words).font(.footnote).foregroundStyle(Theme.muted)
+                    } icon: {
+                        backupMark
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("backupStatus")
@@ -80,7 +83,7 @@ struct SettingsView: View {
             }
 
             Section {
-                LabeledContent("Lands in", value: SharedStore().sending?.folder ?? session.config?.inbox ?? "Inbox")
+                SettingsValue(title: "Lands in", icon: "tray.and.arrow.down", value: SharedStore().sending?.folder ?? session.config?.inbox ?? "Inbox")
             } header: {
                 Text("Sharing from other apps")
             } footer: {
@@ -88,19 +91,24 @@ struct SettingsView: View {
             }
 
             Section {
-                NavigationLink { NASSettingsView() } label: { Label("NAS settings", systemImage: "server.rack") }
+                // The owner's is the web app's Settings; anyone else's is its "Your account".
+                NavigationLink { NASSettingsView() } label: {
+                    SettingsLabel(title: owner ? "NAS settings" : "Your account", icon: owner ? "server.rack" : "person.crop.circle")
+                }
                 ForEach(Page.upkeep.filter { $0.isOpen(to: session.config?.me) }) { page in
-                    NavigationLink(value: page.route) { Label(page.title, systemImage: page.icon) }
+                    NavigationLink(value: page.route) { SettingsLabel(title: page.title, icon: page.icon) }
                 }
             } header: {
                 Text("Your NAS")
             } footer: {
-                Text("NAS settings holds your password, and for the owner: security, accounts, add-ons and how OneNAS works.")
+                Text(owner
+                     ? "NAS settings holds what the web app's Settings does, under the same names: connections, rules, security, people and sharing, updates and backups. Add-ons are there too."
+                     : "Your account holds your password. The rest of the NAS's settings are the owner's.")
             }
 
             Section("About") {
-                LabeledContent("App", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-                LabeledContent("OneNAS on the NAS", value: session.config?.version ?? "")
+                SettingsValue(title: "App", icon: "iphone", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                SettingsValue(title: "OneNAS on the NAS", icon: "externaldrive", value: session.config?.version ?? "")
             }
         }
         .navigationTitle("Settings")
@@ -111,6 +119,38 @@ struct SettingsView: View {
         }
         .confirmationDialog("Sign out of OneNAS on this iPhone?", isPresented: $asking, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await session.signOut() } }
+        }
+    }
+
+    /// Who is signed in, as the web app's "Your account" says it: the name, and what the account is.
+    /// The owner gets the NAS's own mark; anyone else, their initial.
+    private var profile: some View {
+        let name = me?.name ?? "You"
+        let what = me.map { AccountWords.what($0) }
+        return HStack(spacing: 14) {
+            AccountAvatar(name: name, owner: me?.owner ?? true, size: 52)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.title3.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(2)
+                if let what {
+                    Text(what).font(.subheadline).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Signed in as \(name)" + (what.map { ", \($0)" } ?? ""))
+    }
+
+    /// How the backup is going, as a mark before its words: turning while it works, a tick when it
+    /// has caught up, a warning when something has to be done first.
+    @ViewBuilder private var backupMark: some View {
+        switch backup.status {
+        case .checking, .sending: ProgressView()
+        case .upToDate: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.good).accessibilityHidden(true)
+        case .needsAccess, .needsFolder, .signedOut, .stopped:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.caution).accessibilityHidden(true)
+        case .off: Image(systemName: "pause.circle").foregroundStyle(Theme.muted).accessibilityHidden(true)
         }
     }
 }

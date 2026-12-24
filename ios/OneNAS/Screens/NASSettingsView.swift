@@ -1,19 +1,30 @@
 import SwiftUI
 
-/// One setting of the NAS, as the form shows it.
+// The NAS's own settings, laid out as the web app's Settings lays them out (app/web/src/settings.ts):
+// the same pages under the same names, each with the same parts in the same order and the web's
+// own words for every setting. What a page holds is written down here as data; the views below
+// draw it.
+
+/// One setting of the NAS, as a form shows it.
 struct SettingField: Identifiable {
     enum Kind {
+        /// One line of text, with what to show while it's empty.
         case text(String = "")
-        case long
+        /// Many lines of free text.
+        case long(String = "")
         case number(ClosedRange<Int>)
         /// 0 to 1 on the NAS, shown as a percentage.
         case percent
         case toggle
+        /// Yes or no on the NAS, shown as the web app's words for each.
+        case either(on: String, off: String)
         case choice([(String, String)])
-        /// One per line.
-        case list
+        /// One per line, in a box about `lines` tall.
+        case list(String = "", lines: Int = 3)
         case checks([(String, String)])
         case secret
+        /// Not a setting: a line of small print among them. The label is the line.
+        case words
     }
 
     var key: String
@@ -21,200 +32,796 @@ struct SettingField: Identifiable {
     var kind: Kind
     /// Shown only while another setting has one of these values.
     var when: (String, [String])?
-    var id: String { key }
+    /// Small print under it, in the web app's words.
+    var note: String
+    /// Folded under "More options", as the web app folds it.
+    var more: Bool
+    /// The same setting can be on a page twice under two names (a secret key, or a password).
+    var id: String { "\(key)|\(label)" }
 
-    init(_ key: String, _ label: String, _ kind: Kind = .text(), when: (String, [String])? = nil) {
-        self.key = key; self.label = label; self.kind = kind; self.when = when
+    init(_ key: String, _ label: String, _ kind: Kind = .text(), when: (String, [String])? = nil, note: String = "", more: Bool = false) {
+        self.key = key; self.label = label; self.kind = kind; self.when = when; self.note = note; self.more = more
     }
 }
 
-/// A page of the NAS's settings.
-struct SettingGroup: Identifiable, Hashable {
+/// Settings under one heading: a card.
+struct SettingBlock: Identifiable {
+    /// What a card shows besides settings.
+    enum Extra {
+        /// A button that sends a test alert.
+        case alertTest
+        /// The weekly email as it would read now, and a button that sends one.
+        case weekly
+        /// The private link to Coming up as a calendar.
+        case calendar
+        /// The private link and YAML for Home Assistant.
+        case homeAssistant
+        /// How many recordings have a transcript so far.
+        case transcripts
+        /// How many photos have a description so far.
+        case captions
+    }
+
+    var title: String
+    var note: String
+    var extra: Extra?
+    var fields: [SettingField]
+    var id: String { "\(title)|\(fields.first?.id ?? "")" }
+
+    init(_ title: String = "", note: String = "", extra: Extra? = nil, fields: [SettingField] = []) {
+        self.title = title; self.note = note; self.extra = extra; self.fields = fields
+    }
+}
+
+/// Something in the web app's Settings that this app leaves to a browser.
+struct WebOnly: Identifiable {
+    var title: String
+    var icon: String
+    var detail: String
+    /// Its page in the web app: "settings/cloud".
+    var page: String
+    var id: String { page + title }
+}
+
+/// A part of one of the web app's Settings pages: "Inbox & email", on Connections.
+struct SettingPart: Identifiable {
+    /// The web app's own key for it.
     var id: String
     var title: String
     var icon: String
-    var note: String = ""
-    var fields: [SettingField]
+    /// The web app's line about it.
+    var note = ""
+    /// A shorter line for the list of parts, when the note runs to a paragraph.
+    var brief: String?
+    var blocks: [SettingBlock]
+    /// Pages of this app that hold what the web app shows in this part, and what's there.
+    var pages: [(Page, String)] = []
+    var web: [WebOnly] = []
+}
 
-    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
-    func hash(into h: inout Hasher) { h.combine(id) }
+/// One of the web app's Settings pages.
+struct SettingGroup: Identifiable {
+    var id: String
+    var title: String
+    var icon: String
+    var note: String
+    /// Empty for Security and People & sharing, whose pages are drawn by themselves.
+    var parts: [SettingPart] = []
+    var web: [WebOnly] = []
 
-    static let yesNo: SettingField.Kind = .toggle
-
+    /// The web app's pages in the web app's order. Its Menu, Pages and Appearance arrange the web
+    /// app itself, so they aren't here: this app's own are in Settings, under Look and layout.
     static let all: [SettingGroup] = [
-        .init(id: "about", title: "About your files", icon: "text.quote",
-              note: "Describe yourself and what's on this NAS. The AI add-on uses this to file things the way you think.",
-              fields: [.init("about", "About", .long)]),
-        .init(id: "folders", title: "Folders", icon: "folder", fields: [
-            .init("inbox_folder", "Inbox folder"),
-            .init("homes_folder", "Folder for everyone's home folders"),
-            .init("photo_folders", "Photo folders (not read as documents)", .list),
-            .init("music_folder", "Music folder"),
-            .init("recordings_folder", "Recordings folder"),
-            .init("exclude_folders", "Folders OneNAS doesn't index", .list),
-            .init("exclude_patterns", "Skip files and folders with these names (* wildcards ok)", .list),
-        ]),
-        .init(id: "filing", title: "Reading and filing", icon: "tray.and.arrow.down", fields: [
-            .init("categories", "Categories", .list),
-            .init("suggest_min_confidence", "Only suggest moves when it's at least", .percent),
-            .init("auto_file", "File inbox items without asking, when OneNAS is sure enough", .toggle),
-            .init("auto_file_min", "…when it's at least", .percent, when: ("auto_file", ["true"])),
-            .init("ocr_inbox", "Turn scans into searchable PDFs (original kept in _originals)", .toggle),
-            .init("ocr_lang", "Language of scans", .text("eng")),
-            .init("tidy_names", "Suggest tidy names like “2026-03 Duke Energy bill.pdf”", .toggle),
-            .init("photo_text", "Read words in photos, so search finds receipts and signs", .toggle),
-            .init("scan_interval_min", "Look for new files every (minutes)", .number(1...1440)),
-            .init("extract_workers", "Files to read at once", .number(1...16)),
-            .init("reader_rests", "Stop the document reader while there's nothing to read (saves memory)", .toggle),
-            .init("trash_days", "Empty the Trash of things older than (days; 0 keeps everything)", .number(0...3650)),
-        ]),
-        .init(id: "media", title: "Photos, music and Library", icon: "photo.on.rectangle", fields: [
-            .init("media_tabs", "Show photos and videos as", .choice([("separate", "Separate Photos and Videos tabs"), ("together", "One Photos tab with both")])),
-            .init("faces", "Find faces in photos and group them by person", .toggle),
-            .init("sensitive_check", "Check photos and videos for nudity, so accounts can blur or hide them", .toggle),
-            .init("photo_captions", "Describe photos", .toggle),
-            .init("music_menu", "Show Music in the menu", .toggle),
-            .init("music_organize", "Suggest where music and recordings go, in Review", .toggle),
-            .init("library_menu", "Show the Library in the menu", .toggle),
-            .init("movie_folders", "Movies", .list),
-            .init("tv_folders", "TV shows", .list),
-            .init("book_folders", "Books and comics", .list),
-            .init("audiobook_folders", "Audiobooks", .list),
-            .init("tmdb_key", "TMDB key, for posters and descriptions (optional)", .secret),
-            .init("video_hw", "Convert videos on the graphics chip when there is one (faster)", .toggle),
-        ]),
-        .init(id: "mail", title: "Email import", icon: "envelope", fields: [
-            .init("mail_enabled", "Import email attachments", .toggle),
-            .init("mail_host", "Mail server (IMAP)", .text("imap.example.com")),
-            .init("mail_port", "Port", .number(1...65535)),
-            .init("mail_user", "Email address / username"),
-            .init("mail_password", "App password", .secret),
-            .init("mail_folder", "Mail folder to read", .text("INBOX")),
-            .init("mail_only_unread", "Unread only (off: everything from the last 30 days)", .toggle),
-            .init("mail_from", "Only from these senders (optional)", .list),
-            .init("mail_after", "After importing an email", .choice([("read", "Mark it read"), ("move", "Move it to a mail folder"), ("none", "Leave it as it is")])),
-            .init("mail_move_to", "Folder to move it to", when: ("mail_after", ["move"])),
-            .init("mail_interval_min", "Check every (minutes)", .number(1...1440)),
-        ]),
-        .init(id: "alerts", title: "Notifications", icon: "bell",
-              note: "Get alerts on your phone, plus one short summary a day. Nothing is sent when there's nothing to say.", fields: [
-            .init("notify_provider", "Send notifications with", .choice([("off", "Off"), ("ntfy", "ntfy (free phone app)"), ("pushover", "Pushover"), ("telegram", "Telegram"), ("webhook", "Webhook (Home Assistant, Discord, …)")])),
-            .init("notify_url", "Topic or webhook URL", .text("https://ntfy.sh/my-nas-8f3k2"), when: ("notify_provider", ["ntfy", "webhook"])),
-            .init("notify_token", "Token / API key", .secret, when: ("notify_provider", ["ntfy", "pushover", "telegram"])),
-            .init("notify_user", "User key / chat id", when: ("notify_provider", ["pushover", "telegram"])),
-            .init("notify_events", "Tell me about", .checks([("due", "Things coming due"), ("review", "Files waiting in Review or the inbox"), ("backup", "A backup is overdue"), ("disk", "The NAS is almost full"), ("update", "A OneNAS update is out"), ("signin", "Someone signs in from a new browser, or keeps typing a wrong password")])),
-            .init("notify_digest_hour", "Daily summary at (hour, 0–23, NAS time)", .number(0...23)),
-            .init("notify_due_days", "“Coming due” means within (days)", .number(1...90)),
-            .init("onenas_url", "Address you open OneNAS at (for tap-to-open links)"),
-            .init("notify_email", "Email address for alerts"),
-            .init("weekly_email", "Send me the weekly email", .toggle),
-            .init("weekly_email_to", "Send it to", when: ("weekly_email", ["true"])),
-        ]),
-        .init(id: "smtp", title: "Sending email", icon: "paperplane",
-              note: "The account OneNAS sends its emails with.", fields: [
-            .init("smtp_host", "Server", .text("smtp.example.com")),
-            .init("smtp_port", "Port", .number(1...65535)),
-            .init("smtp_user", "User name"),
-            .init("smtp_password", "App password", .secret),
-            .init("smtp_from", "Send as (optional)"),
-        ]),
-        .init(id: "safety", title: "Safety", icon: "shield.lefthalf.filled", fields: [
-            .init("integrity_days", "Re-check every file's contents every (days; 0 turns it off)", .number(0...365)),
-            .init("mass_change", "Alert when this many files change or disappear within an hour (0 turns it off)", .number(0...100000)),
-            .init("hold_on_change", "When that happens, hold the off-site copy and clean-ups until I say", .toggle),
-            .init("versions", "Keep earlier versions of PDFs and Office documents", .toggle),
-            .init("versions_keep", "Versions to keep of each file", .number(1...100), when: ("versions", ["true"])),
-            .init("versions_max_mb", "Leave out documents bigger than (MB)", .number(1...1000), when: ("versions", ["true"])),
-            .init("backup_warn_days", "Flag scheduled backups older than (days)", .number(1...90)),
-        ]),
-        .init(id: "offsite", title: "Off-site backup", icon: "externaldrive.badge.icloud", fields: [
-            .init("offsite_kind", "Send backups to", .choice([("", "Nowhere (off)"), ("s3", "S3-compatible storage (Backblaze B2, Wasabi, …)"), ("sftp", "Another computer, over SFTP")])),
-            .init("offsite_endpoint", "Endpoint", .text("https://s3.us-west-002.backblazeb2.com"), when: ("offsite_kind", ["s3"])),
-            .init("offsite_region", "Region", when: ("offsite_kind", ["s3"])),
-            .init("offsite_bucket", "Bucket", when: ("offsite_kind", ["s3"])),
-            .init("offsite_key_id", "Key ID", when: ("offsite_kind", ["s3"])),
-            .init("offsite_host", "Host", when: ("offsite_kind", ["sftp"])),
-            .init("offsite_port", "Port", .number(1...65535), when: ("offsite_kind", ["sftp"])),
-            .init("offsite_user", "User name", when: ("offsite_kind", ["sftp"])),
-            .init("offsite_secret", "Secret key or password", .secret, when: ("offsite_kind", ["s3", "sftp"])),
-            .init("offsite_path", "Folder there", .text("onenas"), when: ("offsite_kind", ["s3", "sftp"])),
-            .init("offsite_passphrase", "Encryption passphrase (10+ characters)", .secret, when: ("offsite_kind", ["s3", "sftp"])),
-            .init("offsite_keep", "Copies to keep there", .number(1...365), when: ("offsite_kind", ["s3", "sftp"])),
-            .init("files_offsite", "Folders of files to copy too", .list, when: ("offsite_kind", ["s3", "sftp"])),
-            .init("files_offsite_days", "Keep earlier versions and deleted files for (days)", .number(0...3650), when: ("offsite_kind", ["s3", "sftp"])),
-        ]),
-        .init(id: "ai", title: "AI and transcription", icon: "sparkles",
-              note: "Used by the AI add-on, and for turning recordings into text.", fields: [
-            .init("ollama_url", "AI server address (Ollama)", .text("http://192.168.1.20:11434")),
-            .init("ollama_model", "Model"),
-            .init("embed_model", "Model for search by meaning"),
-            .init("vision_model", "Model that looks at pictures"),
-            .init("vision_mode", "Have it read", .choice([("scans", "Scans that are hard to read"), ("off", "Nothing")])),
-            .init("transcribe_url", "Transcription server address (ending in /v1)"),
-            .init("transcribe_model", "Transcription model"),
-            .init("transcribe_key", "API key (if the server needs one)", .secret),
-            .init("transcribe_scope", "Transcribe", .choice([("audio", "Audio recordings"), ("audio+video", "Audio and videos (not in photo folders)"), ("off", "Nothing")])),
-            .init("transcribe_max_min", "Longest recording to transcribe (minutes)", .number(1...1440)),
-        ]),
-        .init(id: "updates", title: "Updates", icon: "arrow.down.circle", fields: [
-            .init("update_check", "Check for updates automatically", .choice([("daily", "Once a day"), ("weekly", "Once a week"), ("monthly", "Once a month"), ("off", "Never")])),
-            .init("github_token", "GitHub token (needed for a private repo)", .secret),
-        ]),
+        SettingGroup(id: "general", title: "General", icon: "slider.horizontal.3",
+                     note: "About you and your files, and what OneNAS recognizes by itself.",
+                     parts: [.welcome, .smart, .ai]),
+        SettingGroup(id: "drives", title: "Drives & folders", icon: "internaldrive",
+                     note: "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.",
+                     parts: [.drives]),
+        SettingGroup(id: "connections", title: "Connections", icon: "point.3.connected.trianglepath.dotted",
+                     note: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
+                     parts: [.immich, .inbox, .alerts, .connect],
+                     web: [WebOnly(title: "Cloud drives", icon: "icloud", detail: "Copy cloud drives onto the NAS. Set up in a browser.", page: "settings/cloud")]),
+        SettingGroup(id: "rules", title: "Rules", icon: "checklist",
+                     note: "How sure the AI must be, which folders to leave alone, and your filing rules.",
+                     parts: [.organize, .music, .library],
+                     web: [WebOnly(title: "Filing rules", icon: "list.bullet.rectangle", detail: "Your own rules for where things go. Made in a browser, or from a correction in Review.", page: "rules")]),
+        SettingGroup(id: "security", title: "Security", icon: "lock.shield",
+                     note: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened."),
+        SettingGroup(id: "people", title: "People & sharing", icon: "person.2",
+                     note: "Accounts for family or friends, and links that share a file or folder with anyone."),
+        SettingGroup(id: "updates", title: "Updates", icon: "arrow.down.circle",
+                     note: "New versions of OneNAS, and how often to look for them.",
+                     parts: [.updates]),
+        SettingGroup(id: "backups", title: "Backups", icon: "externaldrive.badge.timemachine",
+                     note: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
+                     parts: [.backups, .offsite, .offfiles, .safety],
+                     web: [WebOnly(title: "Move to a new NAS", icon: "shippingbox", detail: "Take everything OneNAS knows to new hardware, or put a backup back.", page: "settings/move"),
+                           WebOnly(title: "Settings file", icon: "doc.badge.gearshape", detail: "One file with your settings, filing rules, saved searches and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS.", page: "settings/cfgfile")]),
     ]
 }
 
-/// The NAS's own settings: what the web app's Settings page holds. The owner's, except the password.
+extension SettingPart {
+    private static let s3: (String, [String]) = ("offsite_kind", ["s3"])
+    private static let sftp: (String, [String]) = ("offsite_kind", ["sftp"])
+    private static let offsiteOn: (String, [String]) = ("offsite_kind", ["s3", "sftp"])
+
+    // ---------------------------------------------------------------- General
+
+    static let welcome = SettingPart(id: "welcome", title: "About you", icon: "text.quote",
+        note: "What OneNAS should know about you and your files.", blocks: [
+            SettingBlock("About your files", note: "Describe yourself and what's on this NAS. The AI add-on uses this to file things the way you think.", fields: [
+                SettingField("about", "About your files", .long("e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.")),
+            ]),
+        ])
+
+    static let smart = SettingPart(id: "ai", title: "Smart features", icon: "wand.and.stars",
+        note: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.", blocks: [
+            SettingBlock(note: "These run on the NAS itself, on any processor, while nobody's using OneNAS. Nothing leaves your network.", fields: [
+                SettingField("faces", "Find faces in photos and group them by person", .toggle, note: "People, in the web app's menu."),
+                SettingField("sensitive_check", "Check photos and videos for nudity", .toggle,
+                             note: "So accounts can blur or hide them, in Photos' options. It needs the AI add-on, which looks at each one once."),
+                SettingField("photo_folders", "Photo folders (not read as documents)", .list(), more: true),
+            ]),
+        ],
+        web: [WebOnly(title: "Search by meaning, photo search and tags", icon: "sparkle.magnifyingglass",
+                      detail: "Each downloads a small model to the NAS first, so they're turned on in a browser.", page: "settings/ai")])
+
+    /// The AI add-on's own page on the web ("AI", in its menu), which Smart features points to there.
+    static let ai = SettingPart(id: "aiaddon", title: "AI", icon: "sparkles",
+        note: "Summaries, better details and filing, hard scans, and Ask. Nothing leaves your network.", blocks: [
+            SettingBlock("On another computer (Ollama)", note: "Faster, and it can use a bigger model: a Mac with Apple Silicon or a PC with a graphics card works best. Install Ollama there and let it listen on your network.", fields: [
+                SettingField("ollama_url", "Its address", .text("http://192.168.1.20:11434")),
+            ]),
+            SettingBlock("Models", fields: [
+                SettingField("ollama_model", "For reading files and Ask"),
+                SettingField("vision_model", "For scans and photos", .text("the same one")),
+                SettingField("embed_model", "For search by meaning", note: "Not needed when it's on in Smart features."),
+            ]),
+            SettingBlock(fields: [
+                SettingField("vision_mode", "Read scans and photos of documents with the AI",
+                             .choice([("scans", "When normal text reading finds little"), ("off", "Never")])),
+            ]),
+        ],
+        web: [WebOnly(title: "Run it on this NAS", icon: "server.rack",
+                      detail: "OneNAS downloads a small model and sets it up, on the AI page in a browser. The AI add-on itself is added in Add-ons.", page: "ai")])
+
+    // ---------------------------------------------------------------- Drives & folders
+
+    static let drives = SettingPart(id: "drives", title: "Drives & folders", icon: "internaldrive",
+        note: "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.", blocks: [
+            SettingBlock("Folders to leave out", note: "Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like node_modules), use Rules, Organizing.", fields: [
+                SettingField("exclude_folders", "Folders OneNAS doesn't index", .list("Downloads\nBackups/Old laptop"), note: "From the top of the main folder or a drive, like Backups/Old laptop."),
+            ]),
+        ],
+        pages: [(.status, "How the NAS's drives are doing, and a check of them now.")],
+        web: [WebOnly(title: "Drives and volumes", icon: "externaldrive", detail: "Which volumes OneNAS indexes, and its RAID pools. Chosen in a browser.", page: "settings/drives")])
+
+    // ---------------------------------------------------------------- Connections
+
+    static let immich = SettingPart(id: "immich", title: "Immich", icon: "photo.on.rectangle",
+        note: "Show your Immich library in Photos, Videos and Map.", blocks: [
+            SettingBlock(note: "Optional. Shows your Immich photos on the Photos page.", fields: [
+                SettingField("immich_url", "Address OneNAS uses to reach it", .text("http://host.docker.internal:2283")),
+                SettingField("immich_public_url", "Address you open in your browser (for links)", .text("http://{nas}:2283")),
+                SettingField("immich_api_key", "API key", .secret, note: "In Immich: profile icon, Account Settings, API Keys, New API Key."),
+            ]),
+            SettingBlock("Photos and videos", fields: [
+                SettingField("media_tabs", "Show them as",
+                             .choice([("separate", "Separate Photos and Videos tabs"), ("together", "One Photos tab with both (filter with All / Photos / Videos)")])),
+            ]),
+        ])
+
+    static let inbox = SettingPart(id: "inbox", title: "Inbox & email", icon: "tray.and.arrow.down",
+        note: "A drop folder, scans to searchable PDFs, and attachments from email.", blocks: [
+            SettingBlock(note: "Drop anything into the inbox folder: scans from your scanner, phone photos of receipts, downloads. OneNAS reads it, suggests where it belongs in Review, and turns scans into searchable PDFs.", fields: [
+                SettingField("inbox_folder", "Inbox folder (inside your NAS folder)", .text("Inbox"), note: "Leave blank to turn the inbox off. Created if it doesn't exist."),
+                SettingField("ocr_inbox", "Turn scans into searchable PDFs", .either(on: "Yes (original kept in _originals)", off: "No")),
+                SettingField("ocr_lang", "Language of scans", .text("eng"), more: true),
+                SettingField("auto_file", "File inbox items without asking", .either(on: "Yes, when OneNAS is sure enough", off: "No, wait for me in Review")),
+                SettingField("auto_file_min", "…when it's at least", .percent, when: ("auto_file", ["true"])),
+            ]),
+            SettingBlock("Email import", note: "Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: imap.gmail.com with an app password. iCloud: imap.mail.me.com with an app-specific password. Email is never deleted.", fields: [
+                SettingField("mail_enabled", "Import email attachments", .toggle),
+                SettingField("mail_host", "Mail server (IMAP)", .text("imap.gmail.com")),
+                SettingField("mail_port", "Port", .number(1...65535), more: true),
+                SettingField("mail_user", "Email address / username"),
+                SettingField("mail_password", "App password", .secret),
+                SettingField("mail_folder", "Mail folder to read", .text("INBOX"), more: true),
+                SettingField("mail_only_unread", "Which emails", .either(on: "Unread only", off: "Everything from the last 30 days"), more: true),
+                SettingField("mail_from", "Only from these senders (optional)", .list("power-company.com\nstatements@bank.com\nduke"),
+                             note: "Addresses, domains, or a word in the address. Matched against the sender's address, not their name, and only when your mail provider has verified the sender, so a fake look-alike can't get attachments in.", more: true),
+                SettingField("mail_after", "After importing an email", .choice([("read", "Mark it as read"), ("move", "Move it to a folder"), ("none", "Leave it alone")]), more: true),
+                SettingField("mail_move_to", "Folder to move it to", .text("OneNAS"), when: ("mail_after", ["move"]), more: true),
+                SettingField("mail_interval_min", "Check every (minutes)", .number(1...1440), more: true),
+            ]),
+        ])
+
+    static let alerts = SettingPart(id: "alerts", title: "Alerts", icon: "bell",
+        note: "Notifications on your phone or anywhere else.", blocks: [
+            SettingBlock(note: "Get alerts on your phone, plus one short summary a day. Nothing is sent when there's nothing to say.", fields: [
+                SettingField("notify_provider", "Send notifications with",
+                             .choice([("off", "Off"), ("ntfy", "ntfy (free phone app)"), ("pushover", "Pushover"), ("telegram", "Telegram"), ("webhook", "Webhook (Home Assistant, Discord, …)")])),
+                SettingField("notify_provider", "Free, no account needed. Install the ntfy app on your phone, subscribe to a hard-to-guess topic name, and put https://ntfy.sh/that-topic below (or your own ntfy server).",
+                             .words, when: ("notify_provider", ["ntfy"])),
+                SettingField("notify_provider", "Create an application at pushover.net. Its API token goes in Token; your user key goes in User / chat.",
+                             .words, when: ("notify_provider", ["pushover"])),
+                SettingField("notify_provider", "Message @BotFather in Telegram to create a bot and get its token. Send your bot a message, then put your chat id in User / chat (message @userinfobot to see it).",
+                             .words, when: ("notify_provider", ["telegram"])),
+                SettingField("notify_provider", "OneNAS POSTs JSON {title, message, event, url} to this address. A Home Assistant webhook automation works well here.",
+                             .words, when: ("notify_provider", ["webhook"])),
+                SettingField("notify_url", "Topic or webhook URL", .text("https://ntfy.sh/my-nas-8f3k2"), when: ("notify_provider", ["ntfy", "webhook"])),
+                SettingField("notify_token", "Token / API key", .secret, when: ("notify_provider", ["ntfy", "pushover", "telegram"])),
+                SettingField("notify_user", "User key / chat id", when: ("notify_provider", ["pushover", "telegram"])),
+            ]),
+            SettingBlock("Also send the same alerts to", note: "Any you fill in get every alert too, besides the one above: on two phones, say, or on your phone and by email. Email is sent with the account in Security, Password reset by email.", fields: [
+                SettingField("ntfy_url", "ntfy topic URL", .text("https://ntfy.sh/my-nas-8f3k2")),
+                SettingField("ntfy_token", "ntfy access token (if the topic has one)", .secret),
+                SettingField("pushover_token", "Pushover application token", .secret),
+                SettingField("pushover_user", "Pushover user key", .secret),
+                SettingField("notify_email", "Email address", .text("you@example.com")),
+            ]),
+            SettingBlock("Tell me about", fields: [
+                SettingField("notify_events", "Tell me about", .checks([
+                    ("due", "Things coming due"), ("review", "Files waiting in Review or the inbox"), ("backup", "A backup is overdue"),
+                    ("disk", "The NAS is almost full"), ("update", "A OneNAS update is out"),
+                    ("signin", "Someone signs in from a new browser, or keeps typing a wrong password"),
+                ])),
+            ]),
+            SettingBlock(extra: .alertTest, fields: [
+                SettingField("notify_digest_hour", "Daily summary at (hour, 0–23, NAS time)", .number(0...23)),
+                SettingField("notify_due_days", "“Coming due” means within (days)", .number(1...90)),
+                SettingField("onenas_url", "Address you open OneNAS at (for tap-to-open links)", .text("{address}")),
+            ]),
+            SettingBlock("Weekly email", note: "Monday morning: new files, what got filed, what's waiting in Review, what's coming up in the next two weeks, backups, drives and free space. It's sent with the email account in Security, Password reset by email.", extra: .weekly, fields: [
+                SettingField("weekly_email", "Send me the weekly email", .toggle),
+                SettingField("weekly_email_to", "Send it to", .text("Leave blank for the recovery address"), when: ("weekly_email", ["true"])),
+            ]),
+        ])
+
+    static let connect = SettingPart(id: "connect", title: "Connections", icon: "app.connected.to.app.below.fill",
+        note: "Calendars, Home Assistant, transcripts and photo descriptions.", blocks: [
+            SettingBlock("Calendar feed", note: "Everything in Coming up (lease ends, renewals, bills due) as a calendar you subscribe to. On an iPhone or Mac: Settings, Calendar, Accounts, Add Subscribed Calendar. Google Calendar: Other calendars, From URL. The link is private: anyone who has it can see these dates.", extra: .calendar),
+            SettingBlock("Home Assistant", note: "Adds sensors for Review, the inbox, things due, disk space and overdue backups. Paste the YAML into configuration.yaml and restart Home Assistant. For instant events, point Alerts at a Home Assistant webhook.", extra: .homeAssistant),
+            SettingBlock("Speech to text", note: "Voice memos, recorded calls and (optionally) videos get a transcript you can search and ask about. Use any OpenAI-compatible speech-to-text server, for example speaches or whisper.cpp's server on a computer with a good CPU or GPU, or OpenAI itself. Music is skipped.", extra: .transcripts, fields: [
+                SettingField("transcribe_url", "Server address (ending in /v1)", .text("http://192.168.1.20:8000/v1")),
+                SettingField("transcribe_model", "Model", .text("whisper-1")),
+                SettingField("transcribe_key", "API key (if the server needs one)", .secret),
+                SettingField("transcribe_scope", "Transcribe", .choice([("audio", "Audio recordings"), ("audio+video", "Audio and videos (not in photo folders)"), ("off", "Nothing")])),
+                SettingField("transcribe_max_min", "Longest recording to transcribe (minutes)", .number(1...600)),
+            ]),
+            SettingBlock("Photo descriptions", note: "Your vision model writes a sentence about each Immich photo (“water stain on a ceiling near a light fixture”), so you can find photos by what's in them. Descriptions are kept in OneNAS; Immich isn't changed. It works newest first, a few at a time, when the AI is free.", extra: .captions, fields: [
+                SettingField("photo_captions", "Describe photos", .toggle),
+            ]),
+        ])
+
+    // ---------------------------------------------------------------- Rules
+
+    static let organize = SettingPart(id: "organize", title: "Organizing", icon: "folder.badge.gearshape",
+        note: "Where things go, and which folders to leave alone.", blocks: [
+            SettingBlock(fields: [
+                SettingField("categories", "Categories", .list(lines: 8)),
+                SettingField("suggest_min_confidence", "Only suggest moves when it's at least", .percent),
+                SettingField("exclude_patterns", "Skip files and folders with these names, wherever they are (* wildcards ok)", .list(),
+                             note: "To leave out one particular folder, or a whole drive, use Drives & folders.", more: true),
+                SettingField("exclude_patterns", "Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, .git and node_modules folders, and Time Machine backups. Moving a file inside one would break the app.",
+                             .words, more: true),
+                SettingField("scan_interval_min", "Look for new files every (minutes)", .number(1...1440), more: true),
+                SettingField("extract_workers", "Files to read at once", .number(1...16), more: true),
+                SettingField("reader_rests", "The document reader (Tika) while there's nothing to read",
+                             .either(on: "Stops, and starts again when a file needs it (saves memory; the first file waits half a minute)", off: "Always running"), more: true),
+                SettingField("trash_days", "Empty the Trash of things older than (days; 0 keeps everything)", .number(0...3650), more: true),
+                SettingField("tidy_names", "Tidy names", .either(on: "Suggest names like “2026-03 Duke Energy bill.pdf” for scan0001.pdf and the like", off: "Leave names alone"),
+                             note: "New names go to Review like moves: nothing is renamed until you approve it."),
+                SettingField("photo_text", "Words in photos", .either(on: "Read them, so search finds receipts and signs you photographed", off: "Don't")),
+            ]),
+        ])
+
+    static let music = SettingPart(id: "music", title: "Music & audio", icon: "music.note",
+        note: "A Music page, and where music and recordings get filed.", blocks: [
+            SettingBlock(note: "Tagged music is filed in the music folder as Artist/Album/01 Title.mp3, using the artist, album, track number and title in the file. Audio with no tags (voice memos, recordings) goes to the recordings folder by year. Files already in the music folder, or in iTunes or Apple Music's library, are never moved, and nothing moves until you approve it in Review.", fields: [
+                SettingField("music_menu", "Music page", .either(on: "Show Music in the menu", off: "Hide it")),
+                SettingField("music_organize", "File music and recordings", .either(on: "Suggest where they go, in Review", off: "Leave audio files alone")),
+                SettingField("music_folder", "Music folder", .text("Music")),
+                SettingField("recordings_folder", "Recordings folder", .text("Audio/Recordings")),
+            ]),
+        ])
+
+    static let library = SettingPart(id: "library", title: "Library", icon: "books.vertical",
+        note: "Movies, TV, books and audiobooks: which folders they're in, and where posters come from.", blocks: [
+            SettingBlock(fields: [
+                SettingField("library_menu", "Library page", .either(on: "Show the Library in the menu", off: "Hide it")),
+            ]),
+            SettingBlock(note: "Leave these empty to find folders by their usual names. Nothing is moved.", fields: [
+                SettingField("movie_folders", "Movies", .list("Any folder named Movies or Films", lines: 2)),
+                SettingField("tv_folders", "TV shows", .list("Any folder named TV Shows, TV or Series", lines: 2)),
+                SettingField("book_folders", "Books and comics (PDFs count only in here)", .list("Any folder named Books or Comics", lines: 2)),
+                SettingField("audiobook_folders", "Audiobooks", .list("Any folder named Audiobooks", lines: 2)),
+            ]),
+            SettingBlock(note: "Posters: the key is free from themoviedb.org. Only a movie's or show's title and year are sent. Without a key, OneNAS uses posters and .nfo files beside your videos (Jellyfin, Plex and Kodi can save them), or a frame of the video. This product uses the TMDB API but is not endorsed or certified by TMDB.", fields: [
+                SettingField("tmdb_key", "TMDB key, for posters and descriptions (optional)", .secret),
+                SettingField("video_hw", "Converting videos that can't be played as they are",
+                             .either(on: "On the graphics chip when there is one (faster)", off: "Always on the processor"), more: true),
+            ]),
+        ])
+
+    // ---------------------------------------------------------------- Security, People & sharing
+
+    static let reset = SettingPart(id: "reset", title: "Password reset by email", icon: "envelope",
+        note: "If you forget your password, “Forgot password?” on the sign-in page emails a one-time code to your recovery address. Every browser is signed out after a reset, and you're told by email.", blocks: [
+            SettingBlock("Sending email", note: "Any email account can send the codes. Gmail, iCloud and Outlook need an app password, not your normal one. Blank fields use your email-import account, when there is one.", fields: [
+                SettingField("smtp_host", "Server", .text("smtp.gmail.com")),
+                SettingField("smtp_port", "Port", .number(1...65535)),
+                SettingField("smtp_user", "User name", .text("you@gmail.com")),
+                SettingField("smtp_password", "App password", .secret),
+                SettingField("smtp_from", "Send as (optional)", .text("same as the user name")),
+            ]),
+        ],
+        web: [WebOnly(title: "Recovery email address", icon: "at", detail: "Where the codes go. It's confirmed with a code sent to it, in a browser.", page: "settings/reset")])
+
+    static let homes = SettingPart(id: "homes", title: "Home folders", icon: "house",
+        note: "Each account has its own folder in the folder below (for example Users/Ann). Other accounts can't see what's in it anywhere in OneNAS; you, the owner, can see everything. Everything outside it is shared as each account's access allows.", blocks: [
+            SettingBlock(fields: [
+                SettingField("homes_folder", "Folder for everyone's home folders", .text("Users")),
+            ]),
+        ])
+
+    // ---------------------------------------------------------------- Updates
+
+    static let updates = SettingPart(id: "updates", title: "Updates", icon: "arrow.down.circle",
+        note: "New versions of OneNAS, and how often to look for them.", blocks: [
+            SettingBlock(note: "OneNAS only tells you about a new version; nothing installs until you update it, in a browser.", fields: [
+                SettingField("update_check", "Check for updates automatically",
+                             .choice([("daily", "Once a day"), ("weekly", "Once a week"), ("monthly", "Once a month"), ("off", "Never (only when I check from Status)")])),
+            ]),
+            SettingBlock("Update source", fields: [
+                SettingField("github_token", "GitHub token (needed for a private repo)", .secret),
+            ]),
+        ],
+        pages: [(.status, "Which version is installed, and whether a new one is out.")])
+
+    // ---------------------------------------------------------------- Backups
+
+    static let backups = SettingPart(id: "backups", title: "Backups", icon: "clock.arrow.circlepath",
+        note: "OneNAS's own backups: how the latest one went, and when one counts as overdue.", blocks: [
+            SettingBlock(note: "Where backups go (BACKUP_DIR), when they run (BACKUP_HOUR), how many are kept (BACKUP_KEEP) and how often one is test-restored (BACKUP_VERIFY_DAYS) are set in .env on the NAS. Run install.sh again after changing them.", fields: [
+                SettingField("backup_warn_days", "Flag scheduled backups older than (days)", .number(1...90)),
+            ]),
+        ],
+        pages: [(.status, "How the latest backup went, and a way to run or test one now.")])
+
+    static let offsite = SettingPart(id: "offsite", title: "Off-site copy", icon: "externaldrive.badge.icloud",
+        note: "Also send each night's backup somewhere that isn't this NAS, so a fire, theft or a failed array doesn't take the backups with it. Everything is encrypted with your passphrase before it leaves, so the storage company can't read it.",
+        brief: "Also send each night's backup somewhere that isn't this NAS, encrypted before it leaves.", blocks: [
+            SettingBlock(fields: [
+                SettingField("offsite_kind", "Send backups to",
+                             .choice([("", "Nowhere (off)"), ("s3", "S3-compatible storage (Backblaze B2, Wasabi, Amazon S3, Cloudflare R2, MinIO)"), ("sftp", "Another computer or NAS over SFTP")])),
+            ]),
+            SettingBlock(note: "Make a bucket just for this, and a key that can only reach that bucket.", fields: [
+                SettingField("offsite_endpoint", "Endpoint", .text("s3.us-west-004.backblazeb2.com"), when: s3),
+                SettingField("offsite_region", "Region (if it asks)", .text("us-west-004"), when: s3),
+                SettingField("offsite_bucket", "Bucket", .text("my-onenas-backups"), when: s3),
+                SettingField("offsite_path", "Folder in the bucket", .text("onenas"), when: s3),
+                SettingField("offsite_key_id", "Key ID", .text("keyID / access key"), when: s3),
+                SettingField("offsite_secret", "Secret key", .secret, when: s3),
+            ]),
+            SettingBlock(note: "Another NAS at a friend's or family member's house works well, reached over Tailscale.", fields: [
+                SettingField("offsite_host", "Computer or NAS", .text("parents-nas.tailnet.ts.net"), when: sftp),
+                SettingField("offsite_port", "Port", .number(1...65535), when: sftp),
+                SettingField("offsite_user", "User name", .text("backup"), when: sftp),
+                SettingField("offsite_secret", "Password", .secret, when: sftp),
+                SettingField("offsite_path", "Folder there", .text("onenas-backups"), when: sftp),
+            ]),
+            SettingBlock(note: "Without the passphrase, the copies can't be opened, by anyone, you included. Save it in your password manager now.", fields: [
+                SettingField("offsite_passphrase", "Encryption passphrase (10+ characters)", .secret, when: offsiteOn),
+                SettingField("offsite_keep", "Copies to keep there", .number(1...365), when: offsiteOn),
+            ]),
+        ],
+        web: [WebOnly(title: "Test it, or send the newest backup now", icon: "paperplane", detail: "And how last night's copy went. In a browser.", page: "settings/offsite")])
+
+    static let offfiles = SettingPart(id: "offfiles", title: "Your files off-site", icon: "arrow.up.doc",
+        note: "Send the folders you choose there too, every night, encrypted with the same passphrase. File and folder names are encrypted as well. Changed and deleted files are kept as they were for the days you set, so one you changed by mistake, or ransomware got to, can be put back.",
+        brief: "Send the folders you choose there too, every night.", blocks: [
+            SettingBlock(fields: [
+                SettingField("offsite_kind", "Set up Off-site copy first (where copies go, and a passphrase). Then choose folders here to send there too.",
+                             .words, when: ("offsite_kind", [""])),
+            ]),
+            SettingBlock(note: "The first copy sends everything and can take a long time; after that only what changed goes, at night. Storage companies charge for what's stored: check your plan.", fields: [
+                SettingField("files_offsite", "Folders to copy", .list("Documents\nPhotos/Family"), when: offsiteOn),
+                SettingField("files_offsite_days", "Keep earlier versions and deleted files for (days)", .number(0...3650), when: offsiteOn),
+            ]),
+        ],
+        web: [WebOnly(title: "Copy now, or put a folder back", icon: "arrow.uturn.backward", detail: "Bring a folder back as it was on an earlier night. In a browser.", page: "settings/offfiles")])
+
+    static let safety = SettingPart(id: "safety", title: "Bit-rot check and versions", icon: "shield.lefthalf.filled",
+        note: "Catch files that get damaged, and keep earlier versions of documents to put back.", blocks: [
+            SettingBlock(note: "Reads slowly in the background so it never slows the NAS down. Files over 64 MB are checked in three places, as when they were first read.", fields: [
+                SettingField("integrity_days", "Re-check every file's contents every (days; 0 turns it off)", .number(0...365)),
+            ]),
+            SettingBlock("Lots of changes at once", note: "Ransomware and syncs gone wrong change many files fast; names ransomware uses (.locked, .encrypted, “HOW_TO_DECRYPT”) alert you whatever the count.", fields: [
+                SettingField("mass_change", "Alert when this many files change or disappear within an hour (0 turns it off)", .number(0...100000)),
+                SettingField("hold_on_change", "And when that happens", .either(on: "Hold the off-site copy and clean-ups until I say", off: "Only alert me")),
+            ]),
+            SettingBlock("Earlier versions of documents", note: "Each content is stored once, so a file in two places or a version that comes back costs nothing extra.", fields: [
+                SettingField("versions", "Keep earlier versions", .either(on: "Yes, of PDFs and Office documents", off: "No")),
+                SettingField("versions_keep", "Versions to keep of each file", .number(1...100), when: ("versions", ["true"])),
+                SettingField("versions_max_mb", "Leave out documents bigger than (MB)", .number(1...500), when: ("versions", ["true"]), more: true),
+            ]),
+        ],
+        pages: [(.status, "What the bit-rot check has found.")])
+}
+
+// MARK: - Finding a setting
+
+/// Where a found setting is kept.
+enum SettingPlace {
+    case part(SettingPart)
+    case security, password, accounts, links, uploads, phones, addons
+    /// Only in a browser.
+    case web(WebOnly)
+}
+
+/// One thing "Find a setting" can find: a part of a page, a heading in it, or one setting. As the
+/// web app's own search does, the list is read from the pages themselves, so it can't fall behind them.
+struct SettingHit: Identifiable {
+    var id: String
+    var label: String
+    /// Where it is: "Connections › Alerts".
+    var path: String
+    var icon: String
+    /// Everything it can be found by, in small letters.
+    var words: String
+    /// A whole part comes before one setting in it.
+    var rank: Double
+    var place: SettingPlace
+    /// The setting itself, when the hit is one: the form unfolds what it's in.
+    var field: String?
+
+    /// Words people use that aren't on the page: the web app's own list (settings-search.ts).
+    private static let also: [String: String] = [
+        "ai": "ai smart faces tags meaning semantic", "aiaddon": "ollama llm gpu gemma chatgpt ai smart", "twofa": "2fa mfa otp authenticator google",
+        "reset": "forgot forgotten password recover smtp", "phones": "iphone ipad shortcut camera roll upload",
+        "offsite": "s3 backblaze b2 dropbox cloud backup rclone", "offfiles": "s3 backblaze b2 cloud backup rclone",
+        "cloud": "google drive dropbox onedrive icloud sync", "alerts": "ntfy pushover notifications telegram discord push",
+        "immich": "photos api key", "inbox": "scanner imap gmail email", "sessions": "devices logged in sign out", "accounts": "users family members",
+        "links": "share public", "uploads": "file request drop", "move": "migrate restore new hardware", "cfgfile": "export import json",
+        "drives": "raid volumes exclude folders index smart", "library": "movies plex tmdb posters transcode graphics gpu 4k books",
+        "safety": "checksum corruption versions history", "passkeys": "face id touch id fingerprint", "connect": "calendar ics home assistant whisper",
+        "addons": "addons add-ons extras rentals taxes remote access",
+    ]
+
+    /// Everything there is to find, in the pages' own order.
+    static let all: [SettingHit] = {
+        var out: [SettingHit] = []
+
+        // A part, then its headings, its settings, and what it leaves to a browser.
+        func add(_ part: SettingPart, in group: String) {
+            let path = group == part.title ? group : "\(group) › \(part.title)"
+            let base = "\(group) \(part.title)"
+            out.append(SettingHit(id: part.id, label: part.title, path: path, icon: part.icon,
+                                  words: "\(base) \(part.note) \(also[part.id] ?? "")".lowercased(), rank: 1, place: .part(part)))
+            for block in part.blocks {
+                // A heading that only names its one setting would be found twice.
+                if !block.title.isEmpty, !block.fields.contains(where: { $0.label == block.title }) {
+                    out.append(SettingHit(id: "\(part.id)|\(block.title)", label: block.title, path: path, icon: part.icon,
+                                          words: "\(base) \(block.title)".lowercased(), rank: 2, place: .part(part)))
+                }
+                for field in block.fields {
+                    if case .words = field.kind { continue }
+                    out.append(SettingHit(id: "\(part.id)|\(field.id)", label: field.label, path: path, icon: part.icon,
+                                          words: "\(base) \(field.label) \(field.note) \(field.kind.choices)".lowercased(), rank: 2, place: .part(part), field: field.id))
+                }
+            }
+            for web in part.web { add(web, path: path, rank: 2) }
+        }
+
+        func add(_ web: WebOnly, path: String, rank: Double) {
+            let key = web.page.split(separator: "/").last.map(String.init) ?? ""
+            out.append(SettingHit(id: "web|\(web.id)", label: web.title, path: path, icon: web.icon,
+                                  words: "\(path) \(web.title) \(web.detail) \(also[key] ?? "")".lowercased(), rank: rank, place: .web(web)))
+        }
+
+        // A page that is drawn by itself, and not from a list of settings.
+        func add(_ id: String, _ label: String, _ icon: String, in group: String, _ place: SettingPlace, words: String = "") {
+            out.append(SettingHit(id: id, label: label, path: group, icon: icon,
+                                  words: "\(group) \(label) \(words) \(also[id] ?? "")".lowercased(), rank: 1, place: place))
+        }
+
+        for group in SettingGroup.all {
+            switch group.id {
+            case "security":
+                add("password", "Password", "key", in: group.title, .password, words: "change")
+                add(.reset, in: group.title)
+                add("twofa", "Two-step sign-in", "lock.shield", in: group.title, .security, words: "recovery codes")
+                add("passkeys", "Passkeys", "person.badge.key", in: group.title, .security)
+                add("sessions", "Signed-in browsers", "laptopcomputer", in: group.title, .security)
+                add("activity", "Activity", "clock.arrow.circlepath", in: group.title, .security, words: "log everything that happened")
+            case "people":
+                add("accounts", "Accounts", "person.2", in: group.title, .accounts)
+                add(.homes, in: group.title)
+                add("links", "Share links", "link", in: group.title, .links)
+                add("uploads", "Upload links", "tray.and.arrow.up", in: group.title, .uploads)
+                add("phones", "Send from your phone", "iphone", in: group.title, .phones)
+            default:
+                for part in group.parts { add(part, in: group.title) }
+                for web in group.web { add(web, path: group.title, rank: 1) }
+            }
+        }
+        add("addons", "Add-ons", "puzzlepiece.extension", in: "Add-ons", .addons)
+        return out
+    }()
+
+    /// What matches, best first, as the web app finds: every word typed has to be somewhere in a
+    /// hit's words, and a name that starts with a word comes before one that only holds it.
+    static func find(_ query: String, in hits: [SettingHit] = all) -> [SettingHit] {
+        let typed = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !typed.isEmpty else { return [] }
+        func score(_ hit: SettingHit) -> Double {
+            let label = hit.label.lowercased()
+            let starts = label.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            return typed.reduce(0) { sum, word in
+                sum + (label.hasPrefix(word) ? 4 : starts.contains { $0.hasPrefix(word) } ? 3 : label.contains(word) ? 2 : 0)
+            } - hit.rank * 0.1
+        }
+        return hits.enumerated()
+            .filter { _, hit in typed.allSatisfy { hit.words.contains($0) } }
+            .map { (score: score($0.element), at: $0.offset, hit: $0.element) }
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.at < $1.at }
+            .prefix(25).map(\.hit)
+    }
+}
+
+extension SettingField.Kind {
+    /// The words of what can be chosen, for finding a setting by one of them.
+    var choices: String {
+        switch self {
+        case .either(let on, let off): "\(on) \(off)"
+        case .choice(let options), .checks(let options): options.map(\.1).joined(separator: " ")
+        default: ""
+        }
+    }
+}
+
+// MARK: - The pages
+
+/// The NAS's own settings. The owner gets what the web app's Settings holds, page for page; any
+/// other account gets what the web app shows it instead: who it is, and its own password.
 struct NASSettingsView: View {
     @Environment(Session.self) private var session
+    @State private var query = ""
+
+    var body: some View {
+        if session.config?.me.owner == true {
+            CardList {
+                if query.trimmingCharacters(in: .whitespaces).isEmpty { pages } else { found }
+            }
+            // The web app's box at the top of Settings.
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a setting")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .navigationTitle("NAS settings")
+            .navigationBarTitleDisplayMode(.inline)
+        } else {
+            MyAccountView()
+        }
+    }
+
+    /// The web app's Settings pages, in its order, and Add-ons after them.
+    @ViewBuilder private var pages: some View {
+        Section {
+            ForEach(SettingGroup.all) { group in
+                NavigationLink { page(group) } label: { SettingGroupLabel(title: group.title, icon: group.icon, note: group.note) }
+            }
+        } footer: {
+            Text("The web app's Menu, Pages and Appearance arrange the web app itself. This app's own are in Settings, under Look and layout.")
+        }
+        Section {
+            // On the web, Add-ons is a page of its own in the menu.
+            NavigationLink { AddonsView() } label: {
+                SettingGroupLabel(title: "Add-ons", icon: "puzzlepiece.extension", note: "Pages for particular jobs, like rentals or taxes. Add only what you'll use.")
+            }
+        } footer: {
+            if let version = session.config?.version, !version.isEmpty { Text("OneNAS v\(version)") }
+        }
+    }
+
+    /// What the box found: each setting with the page and part it's in.
+    @ViewBuilder private var found: some View {
+        let hits = SettingHit.find(query)
+        if hits.isEmpty {
+            Section {
+                SettingsEmpty(icon: "magnifyingglass", title: "No setting matches that",
+                              text: "How this app itself looks and is laid out is in Settings, under Look and layout.")
+            }
+        } else {
+            Section {
+                ForEach(hits) { hit in
+                    if case .web(let web) = hit.place {
+                        InBrowserRow(title: hit.label, icon: hit.icon, detail: "\(hit.path). \(web.detail)", page: web.page)
+                    } else {
+                        NavigationLink { page(hit) } label: { SettingsLabel(title: hit.label, icon: hit.icon, detail: hit.path) }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func page(_ hit: SettingHit) -> some View {
+        switch hit.place {
+        case .part(let part): SettingsForm(part: part, opening: hit.field)
+        case .security: SecurityView()
+        case .password: PasswordView()
+        case .accounts: AccountsView()
+        case .links: LinksView()
+        case .uploads: UploadLinksView()
+        case .phones: PhonesView()
+        case .addons: AddonsView()
+        case .web: EmptyView()      // drawn as a row that opens a browser, not as a page
+        }
+    }
+
+    /// Security and People & sharing are pages of their own; a page with one part opens on it, as
+    /// the web app shows such a page with no headings; the rest list their parts.
+    @ViewBuilder private func page(_ group: SettingGroup) -> some View {
+        switch group.id {
+        case "security": SecurityView()
+        case "people": PeopleSharingView()
+        default:
+            if group.parts.count == 1, group.web.isEmpty, let only = group.parts.first {
+                SettingsForm(part: only)
+            } else {
+                SettingGroupView(group: group)
+            }
+        }
+    }
+}
+
+/// One of the web app's Settings pages in the list of them: its icon on a tile, its name, and the
+/// web app's line about it.
+private struct SettingGroupLabel: View {
+    var title: String
+    var icon: String
+    var note: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            IconTile(icon: icon, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundStyle(Theme.ink)
+                Text(note).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+/// A page of the web app's Settings that has several parts: each part is a row that opens it, in
+/// the web app's order, and what only a browser does keeps its place at the end.
+struct SettingGroupView: View {
+    var group: SettingGroup
 
     var body: some View {
         CardList {
+            Section { SettingsNote(text: group.note) }
             Section {
-                NavigationLink { PasswordView() } label: { Label("Password", systemImage: "key") }
-                if owner {
-                    NavigationLink { SecurityView() } label: { Label("Security and devices", systemImage: "lock.shield") }
-                    NavigationLink { AccountsView() } label: { Label("Accounts", systemImage: "person.2") }
-                    NavigationLink { LinksView() } label: { Label("Links you've shared", systemImage: "link") }
-                    NavigationLink { AddonsView() } label: { Label("Add-ons", systemImage: "puzzlepiece.extension") }
+                ForEach(group.parts) { part in
+                    NavigationLink { SettingsForm(part: part) } label: { SettingsLabel(title: part.title, icon: part.icon, detail: part.brief ?? part.note) }
                 }
-            }
-            if owner {
-                Section("How OneNAS works") {
-                    ForEach(SettingGroup.all) { group in
-                        NavigationLink { SettingsForm(group: group) } label: { Label(group.title, systemImage: group.icon) }
-                    }
-                }
-            } else {
-                Section {} footer: { Text("The rest of the NAS's settings are the owner's to change.") }
+                ForEach(group.web) { InBrowserRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page) }
             }
         }
-        .navigationTitle("NAS settings")
+        .navigationTitle(group.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// What an account that isn't the owner's has of Settings, as the web app's "Your account": who it
+/// is on this NAS, its own password, and its passkeys (which a browser adds).
+struct MyAccountView: View {
+    @Environment(Session.self) private var session
+
+    var body: some View {
+        let me = session.config?.me
+        CardForm {
+            Section {
+                HStack(spacing: 14) {
+                    AccountAvatar(name: me?.name ?? "", owner: me?.owner ?? false, size: 48)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(me?.name ?? "You").font(.title3.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(2)
+                        if let me {
+                            Text(Self.sentence(me)).font(.subheadline).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+            }
+            PasswordSections(titled: true)
+            Section {
+                InBrowserRow(title: "Passkeys", icon: "person.badge.key",
+                             detail: "Sign in with Face ID, Touch ID or a security key instead of typing your password. A passkey is added in a browser, on an https address.",
+                             page: "me")
+            } footer: {
+                Text("The rest of the NAS's settings are the owner's to change.")
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("Your account")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var owner: Bool { session.config?.me.owner == true }
+    /// "Your account on this OneNAS: can look and file, in Photos, Taxes."
+    nonisolated static func sentence(_ me: Me) -> String {
+        let folders = me.folders ?? []
+        let what = me.owner ? "the owner" : AccountWords.role(me.role).lowercased()
+        return "Your account on this OneNAS: \(what)\(me.owner || folders.isEmpty ? "" : ", in " + folders.joined(separator: ", "))."
+    }
 }
 
-/// One page of settings. Nothing is sent until Save, and only what changed.
+/// One part of a page of settings. Nothing is sent until Save, and only what changed.
 struct SettingsForm: View {
-    var group: SettingGroup
+    var part: SettingPart
     @Environment(Session.self) private var session
     @State private var loaded: Loaded<NasSettings> = .waiting
     @State private var edits: [String: J] = [:]
     @State private var problem: String?
     @State private var saving = false
     @State private var saved = false
+    /// The cards whose "More options" are open.
+    @State private var more: Set<String> = []
+    /// What the part shows besides its settings: the private links and the counts.
+    @State private var around: Connections?
+    @State private var testing = false
+    @State private var tested: Tested?
+    /// The weekly email as it would read now, once it's asked for.
+    @State private var weekly: String?
+    @State private var mailing = false
+    @State private var mailed = false
+
+    /// `opening` is a setting that was found by name: the "More options" it's folded under start open.
+    init(part: SettingPart, opening: String? = nil) {
+        self.part = part
+        _more = State(initialValue: Set(part.blocks.filter { block in block.fields.contains { $0.more && $0.id == opening } }.map(\.id)))
+    }
 
     var body: some View {
-        LoadedView(state: loaded, retry: load) { settings in
+        LoadedView(state: loaded, retry: load, showsWayOut: false) { settings in
             CardForm {
-                if !group.note.isEmpty { Section {} footer: { Text(group.note) } }
-                ForEach(group.fields.filter { shown($0, settings) }) { field in
-                    row(field, settings)
+                if !part.note.isEmpty { Section { SettingsNote(text: part.note) } }
+                ForEach(part.blocks) { block in
+                    let fields = block.fields.filter { !$0.more && shown($0, settings) }
+                    let folded = block.fields.filter { $0.more && shown($0, settings) }
+                    if !fields.isEmpty || !folded.isEmpty || block.extra != nil {
+                        Section {
+                            ForEach(fields) { row($0, settings) }
+                            if let extra = block.extra { self.extra(extra) }
+                            if !folded.isEmpty {
+                                // Folded at the end of its card, as the web app folds them.
+                                DisclosureGroup(isExpanded: Binding(get: { more.contains(block.id) }, set: { open in
+                                    if open { more.insert(block.id) } else { more.remove(block.id) }
+                                })) {
+                                    ForEach(folded) { row($0, settings) }
+                                } label: {
+                                    Text("More options").foregroundStyle(Theme.ink)
+                                }
+                            }
+                        } header: {
+                            if !block.title.isEmpty { Text(block.title) }
+                        } footer: {
+                            if !block.note.isEmpty { Text(block.note) }
+                        }
+                    }
+                }
+                if !part.pages.isEmpty || !part.web.isEmpty {
+                    Section {
+                        ForEach(part.pages, id: \.0) { SettingsPageRow(page: $0.0, detail: $0.1) }
+                        ForEach(part.web) { InBrowserRow(title: $0.title, icon: $0.icon, detail: $0.detail, page: $0.page) }
+                    }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
         }
-        .navigationTitle(group.title)
+        .navigationTitle(part.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -239,70 +846,257 @@ struct SettingsForm: View {
         if s.values[key] == new { edits[key] = nil } else { edits[key] = new }
     }
 
+    /// An example that names this NAS, as the web app's do with the address it's open at: {nas} is
+    /// the NAS's name or number, {address} all of its address.
+    private func example(_ hint: String) -> String {
+        guard hint.contains("{") else { return hint }
+        var address = session.address
+        if address.hasSuffix("/") { address.removeLast() }
+        return hint.replacingOccurrences(of: "{nas}", with: session.host.isEmpty ? "nas" : session.host)
+            .replacingOccurrences(of: "{address}", with: address)
+    }
+
+    // ---------------------------------------------------------------- one setting
+
     @ViewBuilder private func row(_ f: SettingField, _ s: NasSettings) -> some View {
         let now = value(f.key, s)
         switch f.kind {
+        case .words:
+            Text(f.label).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         case .toggle:
-            Section { Toggle(f.label, isOn: Binding(get: { now.flag }, set: { set(f.key, .b($0), s) })) }
-        case .text(let hint):
-            Section(f.label) {
-                TextField(hint.isEmpty ? f.label : hint, text: Binding(get: { now.text }, set: { set(f.key, .s($0), s) }))
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Toggle(isOn: Binding(get: { now.flag }, set: { set(f.key, .b($0), s) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(f.label).foregroundStyle(Theme.ink)
+                    if !f.note.isEmpty { Text(f.note).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
+                }
             }
-        case .long:
-            Section {
-                TextEditor(text: Binding(get: { now.text }, set: { set(f.key, .s($0), s) })).frame(minHeight: 160)
+        case .either(let on, let off):
+            under(f) {
+                menu(f, showing: now.flag ? on : off) {
+                    Picker(f.label, selection: Binding(get: { now.flag }, set: { set(f.key, .b($0), s) })) {
+                        Text(on).tag(true)
+                        Text(off).tag(false)
+                    }
+                }
+            }
+        case .text(let hint):
+            under(f) {
+                TextField(hint.isEmpty ? "Not set" : example(hint), text: Binding(get: { now.text }, set: { set(f.key, .s($0), s) }))
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .foregroundStyle(Theme.ink)
+                    .accessibilityLabel(f.label)
+            }
+        case .long(let hint):
+            under(f, named: false) {
+                box(Binding(get: { now.text }, set: { set(f.key, .s($0), s) }), hint: hint, height: 150)
                     .accessibilityLabel(f.label)
             }
         case .secret:
-            Section {
-                SecureField(now.isSet || s.values[f.key]?.isSet == true ? "Saved. Leave blank to keep it" : "Not set",
+            under(f) {
+                SecureField(now.isSet || s.values[f.key]?.isSet == true ? "Saved. Leave blank to keep it" : "Paste it here",
                             text: Binding(get: { edits[f.key]?.text ?? "" }, set: { saved = false; edits[f.key] = $0.isEmpty ? nil : .s($0) }))
                     .textContentType(.password)
-            } header: { Text(f.label) }
+                    .foregroundStyle(Theme.ink)
+                    .accessibilityLabel(f.label)
+            }
         case .number(let range):
-            Section(f.label) {
+            under(f) {
                 TextField("\(range.lowerBound) to \(range.upperBound)", text: Binding(get: { now.text }, set: { text in
                     if let n = Int(text) { set(f.key, .i(min(max(n, range.lowerBound), range.upperBound)), s) }
                 }))
                 .keyboardType(.numberPad)
+                .foregroundStyle(Theme.ink)
+                .accessibilityLabel(f.label)
             }
         case .percent:
-            Section {
-                Picker(f.label, selection: Binding(get: { Int((now.number * 20).rounded()) * 5 }, set: { set(f.key, .d(Double($0) / 100), s) })) {
-                    ForEach(Array(stride(from: 50, through: 100, by: 5)), id: \.self) { Text("\($0)% sure").tag($0) }
+            let percent = Int((now.number * 20).rounded()) * 5
+            under(f) {
+                menu(f, showing: "\(percent)% sure") {
+                    Picker(f.label, selection: Binding(get: { percent }, set: { set(f.key, .d(Double($0) / 100), s) })) {
+                        ForEach(Array(stride(from: 50, through: 100, by: 5)), id: \.self) { Text("\($0)% sure").tag($0) }
+                    }
                 }
             }
         case .choice(let options):
-            Section {
-                Picker(f.label, selection: Binding(get: { now.text }, set: { set(f.key, .s($0), s) })) {
-                    ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+            under(f) {
+                menu(f, showing: options.first { $0.0 == now.text }?.1 ?? (now.text.isEmpty ? "Choose" : now.text)) {
+                    Picker(f.label, selection: Binding(get: { now.text }, set: { set(f.key, .s($0), s) })) {
+                        ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+                    }
                 }
-                .pickerStyle(.inline)
             }
-        case .list:
-            Section {
-                TextEditor(text: Binding(get: { edits[f.key].map { $0.list.joined(separator: "\n") } ?? now.list.joined(separator: "\n") },
-                                         set: { text in
+        case .list(let hint, let tall):
+            under(f, small: "One per line.") {
+                box(Binding(get: { edits[f.key].map { $0.list.joined(separator: "\n") } ?? now.list.joined(separator: "\n") },
+                            set: { text in
                     let lines = text.components(separatedBy: "\n")
                     // What's typed is kept line for line while editing; blanks go when it's saved.
                     set(f.key, .strings(lines), s)
-                }))
-                .frame(minHeight: 110).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }), hint: hint, height: CGFloat(tall) * 22 + 18)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .accessibilityLabel(f.label)
-            } header: { Text(f.label) } footer: { Text("One per line.") }
+            }
         case .checks(let options):
-            Section(f.label) {
-                ForEach(options, id: \.0) { option in
-                    Toggle(option.1, isOn: Binding(get: { now.list.contains(option.0) }, set: { on in
-                        var list = now.list.filter { $0 != option.0 }
-                        if on { list.append(option.0) }
-                        set(f.key, .strings(list), s)
-                    }))
+            ForEach(options, id: \.0) { option in
+                Toggle(isOn: Binding(get: { now.list.contains(option.0) }, set: { on in
+                    var list = now.list.filter { $0 != option.0 }
+                    if on { list.append(option.0) }
+                    set(f.key, .strings(list), s)
+                })) {
+                    Text(option.1).foregroundStyle(Theme.ink)
                 }
             }
         }
     }
+
+    /// A setting with its name over it, as the web app's fields have theirs, and its small print under.
+    private func under(_ f: SettingField, named: Bool = true, small: String = "", @ViewBuilder _ control: () -> some View) -> some View {
+        let print = [small, f.note].filter { !$0.isEmpty }.joined(separator: " ")
+        return VStack(alignment: .leading, spacing: 5) {
+            if named { Text(f.label).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
+            control()
+            if !print.isEmpty { Text(print).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// What's chosen, in words that wrap, opening a menu of the choices: the web app's options are
+    /// often whole sentences, which a picker's own label would cut short.
+    private func menu(_ f: SettingField, showing current: String, @ViewBuilder _ choices: () -> some View) -> some View {
+        Menu {
+            choices()
+        } label: {
+            HStack(spacing: 8) {
+                Text(current).foregroundStyle(Theme.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.shared.accent)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(f.label)
+        .accessibilityValue(current)
+    }
+
+    /// A well for text that runs to several lines, with what to show while it's empty.
+    private func box(_ text: Binding<String>, hint: String, height: CGFloat) -> some View {
+        TextEditor(text: text)
+            .scrollContentBackground(.hidden)
+            .foregroundStyle(Theme.ink)
+            .frame(minHeight: height)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(alignment: .topLeading) {
+                if text.wrappedValue.isEmpty, !hint.isEmpty {
+                    Text(hint).foregroundStyle(Theme.muted.opacity(0.7))
+                        .padding(.horizontal, 11).padding(.vertical, 10)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+
+    // ---------------------------------------------------------------- what a card has besides settings
+
+    @ViewBuilder private func extra(_ what: SettingBlock.Extra) -> some View {
+        switch what {
+        case .alertTest:
+            sender("Send a test", working: testing) { test() }
+            if let tested {
+                outcome(tested.message ?? (tested.ok ? "Sent. Check your phone." : "It couldn't be sent."), ok: tested.ok)
+            } else if let error = around?.notifyError, !error.isEmpty {
+                SettingsWarning(text: "Last error: \(error)")
+            }
+        case .weekly:
+            Button { preview() } label: { SettingsLabel(title: "Preview", icon: "doc.text.magnifyingglass") }
+            if let weekly { well(weekly, font: .caption.monospaced()) }
+            sender("Send one now", working: mailing) { sendWeekly() }
+            if mailed { outcome("Sent. Check your inbox (and spam).", ok: true) }
+        case .calendar:
+            link(around?.calendarUrl, send: "Send or copy the link")
+            if let subscribe = Self.subscription(around?.calendarUrl) {
+                Link(destination: subscribe) { SettingsLabel(title: "Add to this iPhone's calendar", icon: "calendar.badge.plus") }
+            }
+        case .homeAssistant:
+            link(around?.haUrl, send: "Send or copy the link")
+            if let yaml = around?.haYaml, !yaml.isEmpty {
+                ShareLink(item: yaml) { SettingsLabel(title: "Send or copy the YAML", icon: "doc.on.doc") }
+            }
+        case .transcripts:
+            if let counts = around?.transcripts {
+                Text(Self.transcribed(counts)).font(.footnote).foregroundStyle(Theme.muted)
+            }
+        case .captions:
+            if let count = around?.captions {
+                Text("\(count.formatted()) photos described so far.").font(.footnote).foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    /// A row that sends something with the settings as they're saved, so it waits while there are
+    /// changes that aren't.
+    private func sender(_ title: String, working: Bool, _ send: @escaping () -> Void) -> some View {
+        Button(action: send) {
+            HStack(spacing: 8) {
+                SettingsLabel(title: title, icon: "paperplane", detail: edits.isEmpty ? "With what's saved here." : "Save first: it's sent with what's saved.")
+                Spacer(minLength: 8)
+                if working { ProgressView() }
+            }
+        }
+        .disabled(working || !edits.isEmpty)
+        // The row's own colors don't fade by themselves while it can't be tapped.
+        .opacity(edits.isEmpty ? 1 : 0.55)
+    }
+
+    /// How sending went, in the NAS's words.
+    private func outcome(_ words: String, ok: Bool) -> some View {
+        Label {
+            Text(words).font(.footnote).foregroundStyle(ok ? Theme.ink : Theme.warn).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(ok ? Theme.good : Theme.caution)
+        }
+    }
+
+    /// Text to read all of and to copy, set into the card.
+    private func well(_ text: String, font: Font = .footnote.monospaced()) -> some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(Theme.ink)
+            .textSelection(.enabled)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    /// A private link, to read and to send on: in a well, since it's long and all of it matters.
+    @ViewBuilder private func link(_ text: String?, send: String) -> some View {
+        if let text, !text.isEmpty {
+            well(text)
+            if let url = URL(string: text) {
+                ShareLink(item: url) { SettingsLabel(title: send, icon: "square.and.arrow.up") }
+            }
+        } else {
+            Text("The link shows here when the NAS answers.").font(.footnote).foregroundStyle(Theme.muted)
+        }
+    }
+
+    /// The calendar's link as Calendar takes a subscription: webcal for http, webcals for https.
+    nonisolated static func subscription(_ link: String?) -> URL? {
+        guard let link, var parts = URLComponents(string: link), let scheme = parts.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return nil }
+        parts.scheme = scheme == "https" ? "webcals" : "webcal"
+        return parts.url
+    }
+
+    /// "12 transcribed · 3 waiting · 1 failed"
+    nonisolated static func transcribed(_ counts: [String: Int]) -> String {
+        var parts = ["\((counts["done"] ?? 0).formatted()) transcribed"]
+        if let n = counts["waiting"], n > 0 { parts.append("\(n.formatted()) waiting") }
+        if let n = counts["failed"], n > 0 { parts.append("\(n.formatted()) failed") }
+        return parts.joined(separator: " · ")
+    }
+
+    // ---------------------------------------------------------------- saving and loading
 
     private func save() {
         var changes = edits
@@ -322,13 +1116,58 @@ struct SettingsForm: View {
         }
     }
 
+    private func test() {
+        testing = true
+        tested = nil
+        Task {
+            defer { testing = false }
+            var reply: Tested?
+            problem = await session.attempt { reply = try await $0.testAlerts() }
+            tested = reply
+            await lookAround()
+        }
+    }
+
+    private func preview() {
+        Task {
+            var reply: WeeklyEmail?
+            problem = await session.attempt { reply = try await $0.weeklyEmail() }
+            if let reply { weekly = reply.text }
+        }
+    }
+
+    private func sendWeekly() {
+        mailing = true
+        mailed = false
+        Task {
+            defer { mailing = false }
+            var done = false
+            problem = await session.attempt {
+                try await $0.sendWeeklyEmail()
+                done = true
+            }
+            mailed = done
+        }
+    }
+
     private func load() async {
         await session.load($loaded) { try await $0.nasSettings() }
+        await lookAround()
+    }
+
+    /// The links and counts beside the settings, for the parts that show any. A NAS that doesn't
+    /// answer this leaves them out; the settings are still there to change.
+    private func lookAround() async {
+        guard part.blocks.contains(where: { $0.extra != nil }), let client = session.client else { return }
+        if let got = try? await client.connections() { around = got }
     }
 }
 
-/// Your own password on the NAS.
-struct PasswordView: View {
+/// Changing your own password, as the sections of a form: the owner's is on Security, any other
+/// account's on "Your account".
+struct PasswordSections: View {
+    /// Says "Password" over the fields, where the page's own name doesn't.
+    var titled = false
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var current = ""
@@ -337,34 +1176,46 @@ struct PasswordView: View {
     @State private var problem: String?
     @State private var working = false
 
+    private var owner: Bool { session.config?.me.owner == true }
+
     var body: some View {
-        CardForm {
-            Section {
-                SecureField("Current password", text: $current).textContentType(.password)
-            }
-            Section {
-                SecureField("New password", text: $new).textContentType(.newPassword)
-                SecureField("New password again", text: $again).textContentType(.newPassword)
-            } footer: {
-                Text(session.config?.me.owner == true
-                     ? "Changing it signs out every other device and browser. This iPhone stays signed in."
-                     : "Changing it signs you out everywhere else.")
-            }
-            Section {
-                Button("Change password") { change() }
-                    .disabled(working || current.isEmpty || new.isEmpty || new != again)
-            } footer: {
-                if !again.isEmpty, new != again { Text("The new passwords don't match.").foregroundStyle(.red) }
+        Section {
+            SecureField("Current password", text: $current).textContentType(.password).foregroundStyle(Theme.ink)
+        } header: {
+            if titled { Text("Password") }
+        }
+        Section {
+            SecureField("New password", text: $new).textContentType(.newPassword).foregroundStyle(Theme.ink)
+            SecureField("Type it again", text: $again).textContentType(.newPassword).foregroundStyle(Theme.ink)
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                if !again.isEmpty, new != again { Text("The new passwords don't match.").foregroundStyle(Theme.warn) }
+                Text("At least 12 characters. A few unrelated words make a strong password that's easy to remember.")
             }
         }
-        .navigationTitle("Password")
-        .navigationBarTitleDisplayMode(.inline)
-        .problem($problem)
+        Section {
+            Button { change() } label: {
+                HStack(spacing: 8) {
+                    if working { ProgressView().tint(Theme.shared.accentInk) }
+                    Text("Change password")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.primary)
+            .disabled(working || current.isEmpty || new.isEmpty || new != again)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+            .problem($problem)
+        } footer: {
+            Text(owner
+                 ? "A password protects OneNAS. Changing it signs out every other device and browser. This iPhone stays signed in."
+                 : "Changing it signs you out everywhere else.")
+        }
     }
 
     private func change() {
         working = true
-        let owner = session.config?.me.owner == true
+        let owner = owner
         Task {
             defer { working = false }
             var done = false
@@ -378,5 +1229,15 @@ struct PasswordView: View {
                 dismiss()
             }
         }
+    }
+}
+
+/// Your own password on the NAS.
+struct PasswordView: View {
+    var body: some View {
+        CardForm { PasswordSections() }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Password")
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
