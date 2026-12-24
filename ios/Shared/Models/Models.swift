@@ -202,10 +202,6 @@ struct BrowseFolder: Codable, Sendable, Hashable {
     var bytes: Int64
     var mtime: Date?
     var locked: Bool?
-
-    /// What tells it from the others beside it: the bytes of its name, as on the NAS. There can be two that
-    /// only differ in how their "ü" is written, which are equal to Swift.
-    var key: [UInt8] { Array(name.utf8) }
 }
 
 struct BrowseResult: Codable, Sendable {

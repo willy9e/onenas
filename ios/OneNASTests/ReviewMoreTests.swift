@@ -64,8 +64,8 @@ final class ReviewMoreTests: XCTestCase {
         return try JSONDecoder().decode(PrefValue.self, from: try XCTUnwrap(all.indices.contains(n) ? all[n].body : nil))
     }
 
-    private func waiting(_ id: Int, from old: String = "Inbox/a.pdf", to new: String = "Bills/a.pdf", sure: Double = 0.9) -> QueueRow {
-        QueueRow(id: id, itemId: id, fromPath: old, toPath: new, confidence: sure, status: "pending")
+    private func waiting(_ id: Int, from old: String = "Inbox/a.pdf", to new: String = "Bills/a.pdf", sure: Double = 0.9, _ category: String? = nil) -> QueueRow {
+        QueueRow(id: id, itemId: id, fromPath: old, toPath: new, confidence: sure, status: "pending", category: category)
     }
 
     // ---------------------------------------------------------------- what the page is kept to
@@ -147,7 +147,7 @@ final class ReviewMoreTests: XCTestCase {
     /// The NAS counts apart from listing, so one can come in between. And it counts files in other
     /// people's own folders, which an account that isn't the owner's never sees listed.
     func testOnceAPageListsThemAllItGoesByItsList() {
-        let rows = [waiting(1), waiting(2, to: "Taxes/b.pdf"), waiting(3)]
+        let rows = [waiting(1, "Finance"), waiting(2, to: "Taxes/b.pdf"), waiting(3, "Finance")]
         func review(_ total: Int, _ groups: KeyValuePairs<String, Int>, limit: Int = 50) -> ReviewScreen.Review {
             .init(rows: rows, groups: .init(total: total, groups: groups.map { .init(key: $0.key, n: $0.value, avgConf: 0.9, examples: []) }),
                   limit: limit, asOf: 0)
@@ -159,7 +159,7 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertTrue(few.isWhole(in: nil, of: usual) && few.isWhole(in: nil, of: some) && few.isWhole(in: "Bills", of: usual))
         XCTAssertEqual(few.groups(of: usual).map(\.key), ["Bills", "Taxes"])
         XCTAssertEqual(few.groups(of: usual).map(\.n), [2, 1])
-        XCTAssertEqual(few.groups(of: category).map(\.n), [7, 4, 1], "which of them a category has the list doesn't say")
+        XCTAssertEqual(review(12, ["Finance": 9, "(no category)": 3]).groups(of: category).map(\.n), [2, 1])
 
         // More than the page lists: there it's the NAS that knows
         let many = review(312, ["Bills": 300, "Taxes": 12])
@@ -198,9 +198,9 @@ final class ReviewMoreTests: XCTestCase {
     }
 
     func testAQuestionIsAboutWhatThePageListsOrWhatItsKeptTo() {
-        let rows = [waiting(1), waiting(2, to: "Taxes/b.pdf"), waiting(3, from: "Scans/c.pdf")]
-        func asked(_ n: Int, _ group: String?, _ filter: Filing.Filter, isAll: Bool = false) -> Filing.Underway.Many {
-            ReviewScreen.asked(about: n, to: group, in: rows, of: filter, isAll: isAll)
+        let rows = [waiting(1, "Finance"), waiting(2, to: "Taxes/b.pdf"), waiting(3, from: "Scans/c.pdf", "Finance")]
+        func asked(_ n: Int, _ group: String?, _ filter: Filing.Filter) -> Filing.Underway.Many {
+            ReviewScreen.asked(about: n, to: group, in: rows, of: filter)
         }
         let from = Filing.Filter(by: .from), category = Filing.Filter(by: .category), some = Filing.Filter(words: "pdf")
         XCTAssertEqual(asked(2, "Inbox", from), .these([1, 2]))
@@ -208,9 +208,9 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertEqual(asked(3, nil, some), .these([1, 2, 3]))
         XCTAssertEqual(asked(9, nil, some), .lot(.init(filter: some)))
         XCTAssertEqual(asked(9, "Bills", some), .lot(.init(filter: some, group: "Bills")))
-        // Which of them a category has the list doesn't say, but on the category's own page it's all of them
-        XCTAssertEqual(asked(1, "Finance", category), .lot(.init(filter: category, group: "Finance")))
-        XCTAssertEqual(asked(3, "Finance", category, isAll: true), .these([1, 2, 3]))
+        XCTAssertEqual(asked(2, "Finance", category), .these([1, 3]))
+        XCTAssertEqual(asked(3, "Finance", category), .lot(.init(filter: category, group: "Finance")))
+        XCTAssertEqual(asked(1, "(no category)", category), .these([2]))
     }
 
     func testOnlyWhatALotCanHaveWaits() {
@@ -220,7 +220,8 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertFalse(many.has(waiting(1, from: "Inbox/Tax 2025.pdf", sure: 0.8)))
         XCTAssertFalse(many.has(waiting(1, from: "Inbox/Old/Tax 2025.pdf")), "another group")
         XCTAssertFalse(many.has(waiting(1, from: "Inbox/Bill.pdf")))
-        XCTAssertTrue(Filing.Underway.Many.lot(.init(filter: .init(by: .category), group: "Finance")).has(waiting(1)), "it may be one")
+        XCTAssertTrue(Filing.Underway.Many.lot(.init(filter: .init(by: .category), group: "Finance")).has(waiting(1, "Finance")))
+        XCTAssertFalse(Filing.Underway.Many.lot(.init(filter: .init(by: .category), group: "Finance")).has(waiting(1)))
         XCTAssertFalse(Filing.Underway.Many.decided.has(waiting(1)), "taking decisions back is about nothing that waits")
     }
 

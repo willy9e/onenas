@@ -100,12 +100,11 @@ struct ReviewScreen: View {
             counted(in: group, of: filter).map { $0 <= limit } ?? (rows.count < limit)
         }
 
-        /// The groups on the page, each with as many as are listed of it when those are all. By category
-        /// only the NAS knows: the list doesn't say which a file has.
+        /// The groups on the page, each with as many as are listed of it when those are all.
         func groups(of filter: Filing.Filter) -> [SuggestionGroup] {
             let all = groups?.groups ?? []
-            guard filter.by != .category, isWhole(in: nil, of: filter) else { return all }
-            let listed = Dictionary(grouping: rows) { filter.group(of: $0)?.onDisk }
+            guard isWhole(in: nil, of: filter) else { return all }
+            let listed = Dictionary(grouping: rows) { filter.group(of: $0).onDisk }
             return all.compactMap { one in
                 guard let its = listed[(one.key ?? "").onDisk] else { return nil }
                 return SuggestionGroup(key: one.key, n: its.count, avgConf: one.avgConf, examples: one.examples)
@@ -602,7 +601,7 @@ struct ReviewScreen: View {
     /// A button that decides many files at once: all that the page is kept to, or a group of them.
     /// Its question is about `review`, what the page listed when it asked, and so is the answer.
     private func button(_ title: String, approve: Bool, _ n: Int, orMore: Bool = false, in key: String? = nil, about review: Review) -> some View {
-        let which = Self.asked(about: orMore ? .max : n, to: key, in: review.rows, of: filter, isAll: group != nil)
+        let which = Self.asked(about: orMore ? .max : n, to: key, in: review.rows, of: filter)
         return Upkeep.MayAskButton(title, asks: asks,
                                    question: Filing.question(approve: approve, n, in: key.map(filter.by.label), all: key == nil, orMore: orMore,
                                                              filtered: filter.isFiltered),
@@ -615,12 +614,10 @@ struct ReviewScreen: View {
 
     /// What a question about `n` files was about. When the page lists every one of them it's those,
     /// and nothing that came in since is moved unseen. When there are more than the page lists, the
-    /// NAS goes by what's waiting when it's asked, as for the web app. `isAll` when the rows are the
-    /// group's own: by category it can't be told of a row which it's in.
-    nonisolated static func asked(about n: Int, to group: String?, in rows: [QueueRow], of filter: Filing.Filter = .init(),
-                                  isAll: Bool = false) -> Filing.Underway.Many {
+    /// NAS goes by what's waiting when it's asked, as for the web app.
+    nonisolated static func asked(about n: Int, to group: String?, in rows: [QueueRow], of filter: Filing.Filter = .init()) -> Filing.Underway.Many {
         let key = group?.onDisk
-        let these = rows.filter { isAll || key == nil || filter.group(of: $0)?.onDisk == key }
+        let these = rows.filter { key == nil || filter.group(of: $0).onDisk == key }
         if these.count >= n { return .these(these.map(\.id)) }
         if filter.isFiltered || (group != nil && filter.by != .to) { return .lot(.init(filter: filter, group: group)) }
         return group.map { .folder($0) } ?? .everything
@@ -648,14 +645,9 @@ struct ReviewScreen: View {
             }
         }
         Task { [given, old] in
-            var paths = given, done: [Int] = []
+            var done: [Int] = []
             let went = await underway.many(which) { c in
-                // Which of them a category has only the NAS can tell
-                if case .lot(let lot) = which, lot.filter.by == .category, lot.group != nil, !paths.isEmpty {
-                    let there = Set(try await c.waiting(lot.filter, in: lot.group, limit: 1000).map(\.id))
-                    paths = paths.filter { there.contains($0.key) }
-                }
-                let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: paths, from: old, on: c)
+                let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: given, from: old, on: c)
                 done = result.done
                 return (result.done, Self.trouble(result, approve: approve, stopped: stopped))
             }

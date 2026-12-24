@@ -82,7 +82,7 @@ private struct FolderLevel: View {
                 }
             } else {
                 Section {
-                    ForEach(open, id: \.key) { folder in
+                    ForEach(open, id: \.name.onDisk) { folder in
                         NavigationLink(value: child(folder.name)) { row(folder) }
                     }
                 } footer: {

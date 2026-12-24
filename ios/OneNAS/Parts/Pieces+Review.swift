@@ -33,21 +33,21 @@ extension Filing.Grouping {
 }
 
 extension Filing.Filter {
-    /// The group a suggestion is in. Nil by category: the NAS doesn't say that of each file.
-    func group(of row: QueueRow) -> String? {
+    /// The group a suggestion is in, under the name the NAS has for it.
+    func group(of row: QueueRow) -> String {
         switch by {
         case .to: Upkeep.folder(row.toPath)
         case .from: Upkeep.folder(row.fromPath)
-        case .category: nil
+        case .category: row.category.flatMap { $0.isEmpty ? nil : $0 } ?? "(no category)"
         }
     }
 }
 
 extension Filing.Lot {
-    /// Whether a suggestion on a list can be one of them. What the list doesn't say, a file's category
-    /// and whether it counts as a document, isn't held against it.
+    /// Whether a suggestion on a list can be one of them. What the list doesn't say, whether a file counts
+    /// as a document, isn't held against it.
     func mayHave(_ row: QueueRow) -> Bool {
-        if let group, let its = filter.group(of: row), its.onDisk != group.onDisk { return false }
+        if let group, filter.group(of: row).onDisk != group.onDisk { return false }
         func has(_ words: String, in text: String) -> Bool { words.isEmpty || text.range(of: words, options: .caseInsensitive) != nil }
         // The NAS keeps 0.9 as something just under it
         return row.confidence >= filter.sure.least - 1e-6 && (filter.sure.most >= 1 || row.confidence < filter.sure.most - 1e-6)

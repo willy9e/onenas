@@ -183,6 +183,8 @@ struct QueueRow: Codable, Sendable, Identifiable, Hashable {
     var size: Int64?
     var ext: String?
     var kind: String?
+    /// The file's, not the one it would get.
+    var category: String?
     /// Who the document is from and what kind it is, when OneNAS read them in it.
     var correspondent: String?
     var docType: String?

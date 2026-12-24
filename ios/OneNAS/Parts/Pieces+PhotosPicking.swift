@@ -324,9 +324,8 @@ final class ShotDeeds {
     }
 
     func move(_ shots: [Shot], to folder: String, with session: Session, _ tell: @escaping Teller) {
-        // The NAS would take one that's there already for one it has moved. That goes by the bytes of the
-        // folder's name, as there: an "ü" can be written in two ways, which are equal to Swift
-        let away = shots.filter { $0.file?.folder.utf8.elementsEqual(folder.utf8) != true }
+        // The NAS would take one that's there already for one it has moved
+        let away = shots.filter { $0.file?.folder.onDisk != folder.onDisk }
         guard !away.isEmpty else { return said = Said(shots.count == 1 ? "It's in this folder already" : "They're in this folder already") }
         change(away, "Moving \(FilesExtra.files(away.count))…", to: folder, means: .moved(folder), with: session, tell) { client, ids in
             try FilesExtra.moved(await client.move(items: ids, to: folder))
