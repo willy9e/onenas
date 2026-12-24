@@ -195,10 +195,12 @@ struct TasksView: View {
         return " until \(words)"
     }
 
-    /// The hours of the day, as this iPhone writes them: "11 PM" or "23".
-    private static let hours: [(value: Int, label: String)] = (0..<24).map { hour in
-        let date = Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1, hour: hour)) ?? .now
-        return (hour, date.formatted(.dateTime.hour()))
+    /// The hours of the day, as they're written for this account: "11 PM" or "23:00".
+    private static var hours: [(value: Int, label: String)] {
+        (0..<24).map { hour in
+            let date = Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1, hour: hour)) ?? .now
+            return (hour, date.asHour)
+        }
     }
 
     // ---------------------------------------------------------------- the jobs

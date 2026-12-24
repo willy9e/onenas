@@ -174,7 +174,7 @@ struct BookButtons: View {
             }
         }
         .accessibilityLabel("Sleep timer")
-        .accessibilityValue(music.stopsAt.map { "Stops at \($0.formatted(date: .omitted, time: .shortened))" } ?? "Off")
+        .accessibilityValue(music.stopsAt.map { "Stops at \($0.asTime)" } ?? "Off")
     }
 
     private func button(_ icon: String, on: Bool, @ViewBuilder words: () -> some View) -> some View {

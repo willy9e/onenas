@@ -128,6 +128,8 @@ extension ServerConfig {
 struct PhotoFeed: Hashable, Sendable {
     /// From the NAS's own folders, and not from Immich.
     var nas: Bool
+    /// Where the pictures are to come from: "both" (Immich, or the NAS's folders without it), "immich" or "nas".
+    var source: String
     /// There's an Immich to ask.
     var immich: Bool
     /// The web's: "photos", "videos", or "" for both.
@@ -136,12 +138,8 @@ struct PhotoFeed: Hashable, Sendable {
     var exclude: [String]
     var hide: Bool
 
-    /// Where this is kept on the iPhone, under the web's name for it.
-    static let sourceKey = "photos.source"
-
-    /// `source` is what was chosen on this iPhone, "" when nothing was.
-    init(_ config: ServerConfig?, source: String, kind: String = "") {
-        let source = Self.source(source, config)
+    init(_ config: ServerConfig?, kind: String = "") {
+        source = config?.photoSource ?? "both"
         immich = config?.immich == true
         // The web's rule: the NAS's own folders when asked for, or when there's no Immich to ask
         nas = source == "nas" || (source == "both" && !immich)
@@ -149,12 +147,6 @@ struct PhotoFeed: Hashable, Sendable {
         screenshots = config?.showsScreenshots ?? true
         exclude = config?.photoExclusions ?? []
         hide = config?.sensitiveMode == .hide
-    }
-
-    /// Where the pictures come from: "both", "immich" or "nas". Until one is chosen on this iPhone,
-    /// the account's own choice on the NAS stands.
-    static func source(_ here: String, _ config: ServerConfig?) -> String {
-        ["both", "immich", "nas"].contains(here) ? here : config?.photoSource ?? "both"
     }
 }
 
@@ -301,10 +293,5 @@ extension OneNASClient {
     /// The same for a picture in Immich.
     func markSensitive(asset id: String, on: Bool) async throws {
         try await act("/api/immich/asset/\(id)/sensitive", ["on": .b(on)])
-    }
-
-    /// Changes one of this account's own options on the NAS, for the web app and every device.
-    func setOption(_ key: String, to value: J) async throws {
-        try await act("/api/prefs", method: "PUT", [key: value])
     }
 }

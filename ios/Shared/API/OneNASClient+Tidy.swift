@@ -432,12 +432,6 @@ extension OneNASClient {
         return Tidy.Veil(marked: nil)
     }
 
-    /// Puts the options these pages share ("dupes.") back to how they start.
-    func resetDuplicateOptions() async throws {
-        let (data, http) = try await send(request("/api/prefs", ["section": "dupes"], method: "DELETE"))
-        try Self.check(http, data)
-    }
-
     /// These look through every file on the NAS, or move thousands one after another (from one
     /// drive to another they are copied). The NAS says nothing until it's done, and the usual half
     /// a minute would give up on work that is going well. With a body it's a change; without, a read.

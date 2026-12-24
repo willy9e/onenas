@@ -167,7 +167,7 @@ struct CleanupView: View {
             .confirmationDialog("Move \(count) to the Trash?", isPresented: $asking, titleVisibility: .visible) {
                 Button("Move to Trash", role: .destructive) { trash(files) }
             } message: {
-                Text("\(size), freed when the Trash is emptied. You can put them back \(days > 0 ? "for \(Upkeep.count(days, "day", "days"))" : "until then").")
+                Text("\(size), freed when the Trash is emptied. You can put \(files.count == 1 ? "it" : "them") back \(days > 0 ? "for \(Upkeep.count(days, "day", "days"))" : "until then").")
             }
         }
         // It covers what's behind it, so its words stop growing where those of the bars do

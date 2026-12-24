@@ -270,7 +270,7 @@ final class ModelTests: XCTestCase {
     }
 
     @MainActor
-    func testHomeAndTabsAreKeptAsArranged() {
+    func testHomeAndTabsAreKeptAsArranged() throws {
         let name = "prefs-test-\(UUID().uuidString)"
         let store = UserDefaults(suiteName: name)!
         defer { store.removePersistentDomain(forName: name) }
@@ -300,11 +300,10 @@ final class ModelTests: XCTestCase {
 
         fresh.cards = [.storage, .review, .due, .going, .photos, .shortcuts, .recent]
         fresh.hidden = [.photos]
-        fresh.greeting = false
-        fresh.recent = 6
-        fresh.grid = true
-        fresh.compact = true
-        // Under the web app's names, holding what the web app would hold
+        // What the web app has too is the account's: it comes with the NAS's answer, and is kept for
+        // when there's none
+        fresh.follow(try decode(#"{"version": "1", "me": {"name": "Sam", "role": "owner", "owner": true}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": [], "ui": {"home.greeting": false, "home.recent": 6, "browse.layout": "grid", "ui.density": "compact"}}"#))
+        fresh.follow(nil)
         XCTAssertEqual(store.string(forKey: "browse.layout"), "grid")
         XCTAssertEqual(store.string(forKey: "ui.density"), "compact")
         XCTAssertEqual(store.stringArray(forKey: "home.hidden"), ["photos"])
@@ -351,9 +350,7 @@ final class ModelTests: XCTestCase {
         old.reset()
         XCTAssertEqual(old.chosen, Prefs.startingShortcuts)
         XCTAssertEqual(old.cards, HomeCard.allCases)
-        XCTAssertEqual(old.recent, 12)
-        XCTAssertFalse(old.grid)
-        XCTAssertFalse(old.compact)
+        XCTAssertEqual(old.recent, 30, "That's the account's to choose")
     }
 
     /// The web app's menu, by role (app/web/src/router.ts, ROLE_NAV).

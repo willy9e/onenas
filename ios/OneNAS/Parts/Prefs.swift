@@ -33,10 +33,10 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 /// How this iPhone's owner has arranged the app: the web app's Customize, for the parts a phone has.
-/// Kept on this iPhone. A choice the web app has too goes under the web's name for it (the layout
-/// of a folder, the spacing, the greeting, how many recent files); the tab bar is this app's own,
-/// so its keys are too. Home's cards go under the web's names but hold the phone's own cards
-/// as well, so they aren't the web's list: nothing here is sent to the NAS.
+/// The tab bar, the shortcuts and Home's cards are this iPhone's own and kept on it: nothing here is
+/// sent to the NAS. What the web app has too (the layout of a folder, the spacing, the greeting, how
+/// many recent files) is the account's: it's chosen through `AccountOption`, and stands here as last
+/// heard, for the many views that go by it.
 @MainActor @Observable
 final class Prefs {
     static let shared = Prefs()
@@ -58,13 +58,13 @@ final class Prefs {
     var cards: [HomeCard] { didSet { save(cards.map(\.rawValue), "home.cards") } }
     var hidden: Set<HomeCard> { didSet { save(hidden.map(\.rawValue).sorted(), "home.hidden") } }
     /// "Good morning" and the date at the top of Home.
-    var greeting: Bool { didSet { save(greeting, "home.greeting") } }
+    private(set) var greeting: Bool { didSet { save(greeting, "home.greeting") } }
     /// How many recently added files Home shows, up to 30. 0 hides them.
-    var recent: Int { didSet { save(recent, "home.recent") } }
+    private(set) var recent: Int { didSet { save(recent, "home.recent") } }
     /// Files in a folder as a grid of pictures instead of a list.
-    var grid: Bool { didSet { save(grid ? "grid" : "list", "browse.layout") } }
+    private(set) var grid: Bool { didSet { save(grid ? "grid" : "list", "browse.layout") } }
     /// Tighter rows in lists of files: the web's "Spacing".
-    var compact: Bool { didSet { save(compact ? "compact" : "comfortable", "ui.density") } }
+    private(set) var compact: Bool { didSet { save(compact ? "compact" : "comfortable", "ui.density") } }
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -92,6 +92,16 @@ final class Prefs {
 
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
 
+    /// Takes over what the account chose, here or in the web app. What an older NAS says nothing
+    /// about stays as it was.
+    func follow(_ config: ServerConfig?) {
+        guard let config else { return }
+        if let on = config.option("home.greeting")?.flag, on != greeting { greeting = on }
+        if case .number(let n) = config.option("home.recent"), Int(n) != recent { recent = min(30, max(0, Int(n))) }
+        if let way = config.option("browse.layout")?.text, (way == "grid") != grid { grid = way == "grid" }
+        if let room = config.option("ui.density")?.text, (room == "compact") != compact { compact = room == "compact" }
+    }
+
     /// The cards Home shows, in order.
     var shown: [HomeCard] { cards.filter { !hidden.contains($0) } }
 
@@ -118,17 +128,13 @@ final class Prefs {
         tabs = now
     }
 
-    /// Everything back to how the app starts.
+    /// Everything of this iPhone's own back to how the app starts.
     func reset() {
         tabs = Self.startingTabs
         chosen = Self.startingShortcuts
         start = "home"
         cards = HomeCard.allCases
         hidden = []
-        greeting = true
-        recent = 12
-        grid = false
-        compact = false
     }
 }
 

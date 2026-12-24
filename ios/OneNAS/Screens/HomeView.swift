@@ -26,13 +26,9 @@ struct HomeView: View {
     private var me: Me? { session.config?.me }
     private var mode: SensitiveMode { session.config?.sensitiveMode ?? .blur }
 
-    /// How far ahead "Coming up" looks, and what it leaves out: the same choices as its own page's,
-    /// made there or, until then, in the web app.
-    @AppStorage("due.days") private var daysChoice: Int?
-    @AppStorage("due.hidden_sources") private var leftOutChoice: String?
-    /// Where Photos has its pictures from, when that was chosen on this iPhone.
-    @AppStorage(PhotoFeed.sourceKey) private var photoSource = ""
-    private var dueDays: Int { DuePieces.days(here: daysChoice, config: session.config) }
+    /// How far ahead "Coming up" looks, and what it leaves out: the same choices as its own page's.
+    @AccountOption("due.days") private var dueDays: Int
+    @AccountOption("due.hidden_sources") private var leftOut: [String]
     /// The narrowest a shortcut may be: bigger type gets fewer across.
     @ScaledMetric(relativeTo: .subheadline) private var shortcutWidth: CGFloat = 150
     /// Room for the first letters of a file's name, whatever size the type is.
@@ -216,7 +212,6 @@ struct HomeView: View {
     }
 
     private func dueCard(_ all: [Due]) -> some View {
-        let leftOut = DuePieces.leftOut(here: leftOutChoice, config: session.config)
         let due = all.filter { !leftOut.contains($0.source) }
         return TitledCard(title: "Coming up", to: Page.due.route) {
             if due.isEmpty {
@@ -320,10 +315,10 @@ struct HomeView: View {
         await session.load($home) { c in
             // Read in here: when the app was opened without the NAS, who this is comes in as the
             // NAS is found again, which `load` waits for first
-            let feed = PhotoFeed(session.config, source: photoSource)
+            let feed = PhotoFeed(session.config)
             // With neither chosen, Photos shows Immich's where there is one. This card makes do with the
             // NAS's own folders when Immich doesn't answer.
-            let either = PhotoFeed.source(photoSource, session.config) == "both"
+            let either = feed.source == "both"
             let me = me
             async let recent = c.recent(limit: 30)
             async let due = Self.unless(!Page.due.isOpen(to: me)) { try await c.deadlines(days: days, past: 0) }

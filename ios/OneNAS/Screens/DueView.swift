@@ -6,16 +6,16 @@ import SwiftUI
 struct DueView: View {
     @Environment(Session.self) private var session
     @State private var due: Loaded<Got> = .waiting
-    // The page's options, kept on this iPhone under the web's names for them. Until one is chosen
-    // here, the account's own choice on the NAS stands, as in Photos.
-    @AppStorage("due.days") private var daysChoice: Int?
-    @AppStorage("due.view") private var viewChoice: Showing?
-    @AppStorage("due.hidden_sources") private var leftOutChoice: String?
+    @AccountOption("due.days") private var usualDays: Int
+    @AccountOption("due.view") private var usualView: Showing
+    @AccountOption("due.hidden_sources") private var sourcesOut: [String]
+    // What's chosen at the top of the page is for this visit, as on the web
+    @State private var daysChoice: Int?
+    @State private var viewChoice: Showing?
     /// The calendar: a moment in the month it shows, and the day that was tapped. Kept by the page,
     /// so turning the iPhone or putting the calendar first leaves it where it was.
     @State private var month = Date.now
     @State private var picked: Date?
-    @State private var resetting = false
     /// On the way to the calendar's private link, among the NAS's settings.
     @Environment(Router.self) private var router: Router?
 
@@ -47,7 +47,7 @@ struct DueView: View {
     }
 
     /// The list first or the calendar first: the web's two choices, under its words for them.
-    enum Showing: String, CaseIterable, Identifiable {
+    enum Showing: String, CaseIterable, Identifiable, OptionValue {
         case list, calendar
 
         var id: String { rawValue }
@@ -61,9 +61,9 @@ struct DueView: View {
         var all: [DueEntry]
     }
 
-    private var period: Int { DuePieces.days(here: daysChoice, config: session.config) }
-    private var showing: Showing { viewChoice ?? Showing(rawValue: session.config?.option("due.view")?.text ?? "") ?? .list }
-    private var leftOut: Set<String> { DuePieces.leftOut(here: leftOutChoice, config: session.config) }
+    private var period: Int { daysChoice ?? usualDays }
+    private var showing: Showing { viewChoice ?? usualView }
+    private var leftOut: Set<String> { Set(sourcesOut) }
 
     /// The reminder times and the calendar's private link are the owner's. Until the NAS has said
     /// who this is, nothing is held back.
@@ -132,47 +132,29 @@ struct DueView: View {
     }
 
     /// The page's other options, as the web has them behind its gear: what to leave out, and the
-    /// way back to the defaults. The way to the calendar's link is the web toolbar's last button.
+    /// way to the rest. The way to the calendar's link is the web toolbar's last button.
     private var options: some View {
         Menu {
             if owner {
                 Button("Add to my calendar", systemImage: "calendar.badge.plus") { router?.push(.setting("connect")) }
             }
-            Section("Leave out") {
+            Menu("Leave out", systemImage: "eye.slash") {
                 ForEach(DuePieces.sources, id: \.key) { source in
                     Toggle(source.name, isOn: leaves(source.key))
                 }
             }
             // Several can be ticked without opening the menu again for each
             .menuActionDismissBehavior(.disabled)
-            Section {
-                Button("Back to the defaults", systemImage: "arrow.uturn.backward") { resetting = true }
-                    .disabled(daysChoice == nil && viewChoice == nil && leftOutChoice == nil)
-            }
+            Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("due")) }
         } label: {
             Label("Options", systemImage: leftOut.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
         }
         .accessibilityValue(leftOut.isEmpty ? "" : "\(leftOut.count) left out")
         .accessibilityIdentifier("dueOptions")
-        .confirmationDialog("Put this page's options back to the defaults?", isPresented: $resetting, titleVisibility: .visible) {
-            Button("Back to the defaults") {
-                daysChoice = nil
-                viewChoice = nil
-                leftOutChoice = nil
-            }
-        } message: {
-            Text("The page goes by your account's options on the NAS again.")
-        }
     }
 
-    /// Whether one source is left out. The first tick here takes over what the account leaves out
-    /// on the web, and changes that one source in it.
     private func leaves(_ source: String) -> Binding<Bool> {
-        Binding(get: { leftOut.contains(source) }, set: { out in
-            var next = leftOut
-            if out { next.insert(source) } else { next.remove(source) }
-            leftOutChoice = DuePieces.kept(next)
-        })
+        Binding(get: { sourcesOut.contains(source) }, set: { out in sourcesOut = sourcesOut.filter { $0 != source } + (out ? [source] : []) })
     }
 
     /// The dates in the period, grouped by how soon as the web app groups them, what's past first

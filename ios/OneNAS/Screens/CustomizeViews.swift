@@ -3,6 +3,8 @@ import SwiftUI
 /// Which cards Home shows and in what order: the web app's Customize, Home.
 struct HomeCardsView: View {
     @State private var editing = EditMode.active
+    @AccountOption("home.greeting") private var greeting: Bool
+    @AccountOption("home.recent") private var recent: Int
 
     var body: some View {
         @Bindable var prefs = Prefs.shared
@@ -23,14 +25,15 @@ struct HomeCardsView: View {
             }
 
             Section {
-                Toggle("Greeting", isOn: $prefs.greeting)
-                Picker("Recently added: how many", selection: $prefs.recent) {
-                    ForEach(Prefs.recentChoices, id: \.self) { n in
-                        Text(n == 0 ? "None" : "\(n) files").tag(n)
+                Toggle("Greeting", isOn: $greeting)
+                Picker("Recently added: how many", selection: $recent) {
+                    // The web app takes any number up to 30
+                    ForEach(Set(Prefs.recentChoices + [recent]).sorted(), id: \.self) { n in
+                        Text(n == 0 ? "None" : Upkeep.count(n, "file", "files")).tag(n)
                     }
                 }
             } footer: {
-                Text("The greeting is “Good morning” and the date at the top.")
+                Text("The greeting is “Good morning” and the date at the top. The web app's Home goes by these two as well.")
             }
 
             Section {
@@ -38,8 +41,8 @@ struct HomeCardsView: View {
                     withAnimation {
                         prefs.cards = HomeCard.allCases
                         prefs.hidden = []
-                        prefs.greeting = true
-                        prefs.recent = 12
+                        greeting = true
+                        recent = 12
                     }
                 }
             }

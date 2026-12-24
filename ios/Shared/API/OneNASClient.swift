@@ -17,6 +17,9 @@ final class OneNASClient: Sendable {
     private let patience: TimeInterval
     private let tokenBox: Locked<String?>
 
+    /// An option that was just changed is on its way to the NAS.
+    let sendsOptions = Locked(false)
+
     /// The session token, once signed in. Save it in the Keychain to stay signed in.
     var token: String? {
         get { tokenBox.value }
@@ -493,6 +496,7 @@ final class OneNASClient: Sendable {
     /// it's there, which it says at once whatever else it's at: only then is it waited for. If the
     /// answer never comes after all, that's about this one question, and not a NAS that's gone.
     func read(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await letOptionsGoFirst(req)
         let isThere = Locked(false)
         return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse)?.self) { group in
             defer { group.cancelAll() }
@@ -551,6 +555,15 @@ final class OneNASClient: Sendable {
             guard let first = try await group.next() else { throw CancellationError() }
             return first
         }
+    }
+
+    /// A page reads again as soon as one of its options is changed, and some of them the NAS goes by
+    /// itself (which pictures are hidden, how alike copies are). So what's read while a change is on
+    /// its way waits for it, for a few seconds at most.
+    private func letOptionsGoFirst(_ req: URLRequest) async throws {
+        guard sendsOptions.value, req.url?.path != "/api/prefs" else { return }
+        let most = ContinuousClock.now + .seconds(3)
+        while sendsOptions.value, .now < most { try await Task.sleep(for: .milliseconds(40)) }
     }
 
     private func isThere(within seconds: TimeInterval) async -> Bool {
@@ -657,6 +670,9 @@ private struct PlayStart: Encodable {
 enum BrowseSort: String, Sendable, CaseIterable {
     case name, newest, oldest, largest
 }
+
+/// Files under each other, or as pictures beside each other.
+enum BrowseLayout: String, Sendable { case list, grid }
 
 /// What to search for. Empty fields are left out of the request.
 struct SearchQuery: Sendable, Hashable {

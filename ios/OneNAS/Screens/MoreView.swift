@@ -525,7 +525,7 @@ struct ActivityView: View {
                 ToneChip(text: Self.label(row.kind), tone: row.kind == "signin_failed" ? .over : .quiet)
             } amount: {
                 if let at = row.at {
-                    Text(at.formatted(date: .omitted, time: .shortened)).font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
+                    Text(at.asTime).font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
                 }
             }
             if !row.detail.isEmpty { Text(row.detail).foregroundStyle(Theme.ink) }

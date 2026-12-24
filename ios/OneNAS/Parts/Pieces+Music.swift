@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Music's lists, in the web app's order. Each goes by the name the web app keeps its own
 /// "open on" choice under.
-enum MusicTab: String, CaseIterable, Identifiable, Sendable {
+enum MusicTab: String, CaseIterable, Identifiable, OptionValue {
     case albums, recent, artists, songs = "tracks", playlists
 
     var id: String { rawValue }

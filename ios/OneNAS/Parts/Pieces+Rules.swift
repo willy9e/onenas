@@ -178,7 +178,7 @@ extension Filing {
 
     /// "Dec 3, 2026 (30 days before it ends) · sent": when a reminder comes due, as the web app says it.
     static func when(_ reminder: Reminder) -> String {
-        let day = reminder.due.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? "once it has an end date"
+        let day = reminder.due.map { $0.asDay } ?? "once it has an end date"
         let counted = reminder.beforeDays.map { " (\($0) days before it ends)" } ?? ""
         return day + counted + (reminder.sentAt == nil ? "" : " · sent")
     }
@@ -907,7 +907,7 @@ extension Filing {
                         .accessibilityIdentifier("remindersWhen")
                     }
                     if counted, let ends = item.expires {
-                        TextRow(label: "Days before it ends (\(ends.formatted(date: .abbreviated, time: .omitted)))", prompt: "30",
+                        TextRow(label: "Days before it ends (\(ends.asDay))", prompt: "30",
                                 text: $before, number: true, most: 4, id: "remindersBefore")
                     } else {
                         DatePicker(selection: $day, displayedComponents: .date) { Text("On").foregroundStyle(Theme.ink) }

@@ -11,10 +11,10 @@ struct BrowseView: View {
     @State private var depth: Int?
     @State private var listing: Loaded<Listing> = .waiting
     @State private var round = Round()
-    // The web's Browse options, remembered on this iPhone under the web's names for them
-    @AppStorage("browse.sort") private var sort = FilesExtra.sortBefore
-    @AppStorage("browse.sizes") private var showsSizes = true
-    @AppStorage("browse.hidden") private var showsHidden = false
+    @AccountOption("browse.layout") private var layout: BrowseLayout
+    @AccountOption("browse.sort") private var sort: BrowseSort
+    @AccountOption("browse.sizes") private var showsSizes: Bool
+    @AccountOption("browse.hidden") private var showsHidden: Bool
     @State private var naming: Naming?
     @State private var newName = ""
     @State private var trashing: Trashing?
@@ -262,9 +262,9 @@ struct BrowseView: View {
             Button("Select", systemImage: "checkmark.circle") { select() }
                 .disabled(files.isEmpty)
                 .accessibilityIdentifier("browseSelect")
-            Picker("Show as", selection: $prefs.grid) {
-                Label("List", systemImage: "list.bullet").tag(false)
-                Label("Grid", systemImage: "square.grid.2x2").tag(true)
+            Picker("Show as", selection: $layout) {
+                Label("List", systemImage: "list.bullet").tag(BrowseLayout.list)
+                Label("Grid", systemImage: "square.grid.2x2").tag(BrowseLayout.grid)
             }
             Section {
                 Picker("Sort by", selection: $sort) {
@@ -277,6 +277,7 @@ struct BrowseView: View {
                 // The web's two Browse options, under its names for them
                 Toggle("Folder sizes and file counts", isOn: $showsSizes)
                 Toggle("Hidden folders", isOn: $showsHidden)
+                Button("More options…", systemImage: "slider.horizontal.3") { router.push(.options("browse")) }
             }
             if path.isEmpty {
                 if isOwner {

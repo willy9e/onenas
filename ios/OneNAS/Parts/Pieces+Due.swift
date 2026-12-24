@@ -14,45 +14,12 @@ extension DueEntry {
 enum DuePieces {
     // ---------------------------------------------------------------- what the page goes by
 
-    /// How many days ahead the list looks: as chosen on this iPhone, else as this account has it on
-    /// the NAS (the web app's options for the page), else the web's two months. A week to two years.
-    static func days(here: Int?, config: ServerConfig?) -> Int {
-        let allowed = 7...730
-        if let here, allowed.contains(here) { return here }
-        if case .number(let n)? = config?.option("due.days"), let days = Int(exactly: n), allowed.contains(days) { return days }
-        return 60
-    }
-
     /// The web app's "Leave out" choices, in its order: the NAS's word for each source, and its name.
     static let sources: [(key: String, name: String)] = [
         ("document", "Documents"), ("inventory", "Warranties"), ("upkeep", "Upkeep"), ("lease", "Leases"),
         ("vehicle", "Vehicles"), ("family", "Family & pets"), ("travel", "Trips"), ("subscription", "Subscriptions"),
         ("business", "Invoices"), ("bank", "Bank"),
     ]
-
-    /// The sources left out, by the same rule. This iPhone keeps its choice as the NAS's words for
-    /// them with commas between; none at all ("") is a choice too.
-    static func leftOut(here: String?, config: ServerConfig?) -> Set<String> {
-        if let here { return Set(here.split(separator: ",").map(String.init)) }
-        return Set(config?.option("due.hidden_sources")?.words ?? [])
-    }
-
-    /// The sources left out, the way this iPhone keeps them.
-    static func kept(_ leftOut: Set<String>) -> String { leftOut.sorted().joined(separator: ",") }
-
-    /// Whose choices the ones kept on this iPhone are: a NAS and an account on it.
-    static let ownerKey = "due.owner"
-
-    /// Says who is signed in. How far ahead the page looks, what it leaves out and whether it's a list
-    /// or a month are one account's choices: when another comes in, the page goes by that one's own
-    /// options on the NAS, and the same person signing in again finds it as they left it.
-    static func belong(to owner: String, in defaults: UserDefaults = .standard) {
-        let was = defaults.string(forKey: ownerKey)
-        guard was != owner else { return }
-        // Choices from before this was kept track of are the account's that's still signed in
-        if was != nil { for key in ["due.days", "due.view", "due.hidden_sources"] { defaults.removeObject(forKey: key) } }
-        defaults.set(owner, forKey: ownerKey)
-    }
 
     /// The entries that stay once the sources left out are gone.
     static func shown(_ rows: [DueEntry], leftOut: Set<String>) -> [DueEntry] {

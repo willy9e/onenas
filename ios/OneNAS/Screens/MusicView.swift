@@ -4,8 +4,9 @@ import SwiftUI
 /// every song, and the playlists made in OneNAS.
 struct MusicView: View {
     @Environment(Session.self) private var session
-    /// The list Music opens on is the one last looked at.
-    @AppStorage("music.tab") private var tab = MusicTab.albums
+    @AccountOption("music.tab") private var opensOn: MusicTab
+    /// The list that's shown, once another was tapped.
+    @State private var tapped: MusicTab?
     @State private var text = ""
     /// The words the lists were last asked for with.
     @State private var asked = ""
@@ -26,11 +27,15 @@ struct MusicView: View {
     @State private var problem: String?
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var tab: MusicTab {
+        get { tapped ?? opensOn }
+        nonmutating set { tapped = newValue }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                MusicTabs(tab: $tab)
+                MusicTabs(tab: Binding(get: { tab }, set: { tab = $0 }))
                 // Over the albums and the newest of them, as on the web, but not over what a search found
                 if !left.isEmpty, tab == .recent || (tab == .albums && query.isEmpty) { ListeningShelf(left: left) }
                 switch tab {

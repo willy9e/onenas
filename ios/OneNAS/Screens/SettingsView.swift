@@ -16,7 +16,6 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var backup = backup
-        @Bindable var prefs = Prefs.shared
         CardForm {
             Section {
                 profile
@@ -44,12 +43,21 @@ struct SettingsView: View {
                     .accessibilityIdentifier("customizeTabs")
                 PageLink { ShortcutsView() } label: { SettingsLabel(title: "Shortcuts", icon: "bolt") }
                     .accessibilityIdentifier("customizeShortcuts")
-                Toggle(isOn: $prefs.grid) { SettingsLabel(title: "Files as a grid", icon: "square.grid.2x2") }
-                Toggle(isOn: $prefs.compact) { SettingsLabel(title: "Compact rows", icon: "rectangle.compress.vertical") }
             } header: {
-                Text("Look and layout")
+                Text("This iPhone")
             } footer: {
                 Text("Kept on this iPhone. The web app's own look and layout aren't changed.")
+            }
+
+            Section {
+                PageLink { OptionsView() } label: { SettingsLabel(title: "Page options", icon: "slider.horizontal.3") }
+                    .accessibilityIdentifier("pageOptions")
+                NavigationLink(value: Route.options("ui")) { SettingsLabel(title: "Spacing, dates and money", icon: "textformat") }
+                    .accessibilityIdentifier("everywhereOptions")
+            } header: {
+                Text("Your options")
+            } footer: {
+                Text("How you like each page, kept with your account: the web app goes by them too.")
             }
 
             // Backing up adds files, which a look-only account can't. One that had it on before it was

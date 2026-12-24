@@ -112,25 +112,23 @@ final class PhotosFixTests: XCTestCase {
     /// The web's rule for where Photos has its pictures from, and the account's options with it.
     func testPhotosAreAskedForAsTheAccountChose() throws {
         let both = try config(immich: true), without = try config(immich: false)
-        XCTAssertFalse(PhotoFeed(both, source: "").nas)
-        XCTAssertTrue(PhotoFeed(without, source: "").nas)               // no Immich: the NAS's own folders
-        XCTAssertTrue(PhotoFeed(both, source: "nas").nas)
-        XCTAssertFalse(PhotoFeed(without, source: "immich").nas)        // chosen, and it isn't there: nothing
+        XCTAssertFalse(PhotoFeed(both).nas)
+        XCTAssertTrue(PhotoFeed(without).nas)               // no Immich: the NAS's own folders
+        XCTAssertTrue(PhotoFeed(try config(immich: true, #""photos.source": "nas""#)).nas)
+        XCTAssertFalse(PhotoFeed(try config(immich: false, #""photos.source": "immich""#)).nas)        // chosen, and it isn't there: nothing
         let account = try config(immich: true, #""photos.source": "nas", "photos.sensitive": "hide", "photos.screenshots": false, "photos.exclude": ["Scans", "Work/Site"]"#)
-        XCTAssertTrue(PhotoFeed(account, source: "").nas)
-        XCTAssertFalse(PhotoFeed(account, source: "both").nas)          // what's chosen on this iPhone goes first
-        XCTAssertTrue(PhotoFeed(account, source: "something else").nas)
-        let feed = PhotoFeed(account, source: "", kind: "videos")
+        XCTAssertTrue(PhotoFeed(account).nas)
+        let feed = PhotoFeed(account, kind: "videos")
         XCTAssertEqual([feed.kind] + feed.exclude, ["videos", "Scans", "Work/Site"])
         XCTAssertFalse(feed.screenshots)
         XCTAssertTrue(feed.hide)
-        XCTAssertTrue(PhotoFeed(nil, source: "").screenshots)
-        XCTAssertFalse(PhotoFeed(nil, source: "").hide)
+        XCTAssertTrue(PhotoFeed(nil).screenshots)
+        XCTAssertFalse(PhotoFeed(nil).hide)
     }
 
     func testTheNASLeavesOutWhatTheAccountDoes() async throws {
         let c = nas { _ in (200, #"{"items": [{"id": 4, "name": "a.jpg", "kind": "image", "path": "Pictures/a.jpg", "sensitive": true}], "next": 2}"#) }
-        let feed = PhotoFeed(try config(immich: false, #""photos.screenshots": false, "photos.exclude": ["Scans"]"#), source: "")
+        let feed = PhotoFeed(try config(immich: false, #""photos.screenshots": false, "photos.exclude": ["Scans"]"#))
         let page = try await c.shots(feed)
         XCTAssertEqual(page.shots.map(\.id), ["n4"])
         XCTAssertEqual(page.shots.first?.sensitive, true)
@@ -141,13 +139,13 @@ final class PhotosFixTests: XCTestCase {
     /// Immich doesn't know which are screenshots: they're told by their names, and left out here.
     func testScreenshotsFromImmichAreLeftOutWhenTheAccountDoes() async throws {
         let c = nas { _ in (200, #"{"enabled": true, "items": [{"id": "a", "name": "Screenshot_1.png"}, {"id": "b", "name": "IMG_1.jpg"}], "next": null}"#) }
-        let all = try await c.shots(PhotoFeed(try config(immich: true), source: "")).shots
+        let all = try await c.shots(PhotoFeed(try config(immich: true))).shots
         XCTAssertEqual(all.map(\.id), ["ia", "ib"])
-        let without = try await c.shots(PhotoFeed(try config(immich: true, #""photos.screenshots": false"#), source: "")).shots
+        let without = try await c.shots(PhotoFeed(try config(immich: true, #""photos.screenshots": false"#))).shots
         XCTAssertEqual(without.map(\.id), ["ib"])
         // Immich was chosen, and the NAS has none: nothing is asked
         Told.asked.value = []
-        let none = try await c.shots(PhotoFeed(try config(immich: false), source: "immich"))
+        let none = try await c.shots(PhotoFeed(try config(immich: false, #""photos.source": "immich""#)))
         XCTAssertTrue(none.shots.isEmpty)
         XCTAssertNil(none.next)
         XCTAssertEqual(Told.asked.value, [])
@@ -160,7 +158,7 @@ final class PhotosFixTests: XCTestCase {
                 ? (200, #"{"items": [{"id": 4, "name": "a.jpg", "kind": "image", "path": "a.jpg"}], "next": null}"#)
                 : (200, #"{"enabled": true, "items": [], "next": null, "error": "Immich refused the key"}"#)
         }
-        let feed = PhotoFeed(try config(immich: true), source: "")
+        let feed = PhotoFeed(try config(immich: true))
         let either = await HomeView.photos(from: c, feed, orItsOwn: true)
         XCTAssertEqual(either.map(\.id), ["n4"])
         let immich = await HomeView.photos(from: c, feed, orItsOwn: false)

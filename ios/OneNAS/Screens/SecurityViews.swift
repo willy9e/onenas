@@ -946,7 +946,7 @@ struct UploadLinksView: View {
         var parts = ["into \(link.folder)"]
         if let files = link.files, files > 0 {
             parts.append([Upkeep.count(files, "file", "files"), Words.size(link.bytes),
-                          link.lastUsed.map { "last " + $0.formatted(date: .abbreviated, time: .shortened) }]
+                          link.lastUsed.map { "last " + $0.asMoment }]
                 .compactMap { $0 }.joined(separator: ", "))
         } else {
             parts.append("nothing sent yet")
@@ -1027,7 +1027,7 @@ struct PhonesView: View {
         var parts: [String] = []
         if let folder = phone.folder, !folder.isEmpty { parts.append("into \(folder)") }
         if let files = phone.files, files > 0 {
-            parts.append(["\(files.formatted()) sent", phone.lastUsed.map { "last " + $0.formatted(date: .abbreviated, time: .shortened) }]
+            parts.append(["\(files.formatted()) sent", phone.lastUsed.map { "last " + $0.asMoment }]
                 .compactMap { $0 }.joined(separator: ", "))
         } else {
             parts.append("nothing sent yet")

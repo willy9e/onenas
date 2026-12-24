@@ -13,6 +13,7 @@ struct OneNASApp: App {
             RootView()
                 .environment(session)
                 .themed()
+                .writesItsWay()
                 .task {
                     // The app may have been closed over an open file from a locked folder
                     FilesExtra.forgetLockedCopies()
@@ -71,6 +72,7 @@ struct MainView: View {
     private var tabs: [Page] { prefs.tabs.filter { $0.isOffered(by: session.config) } }
 
     var body: some View {
+        @Bindable var session = session
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: "home") {
                 TabPages(router: home) { HomeView() }
@@ -84,6 +86,7 @@ struct MainView: View {
                 TabPages { SearchView() }
             }
         }
+        .problem($session.optionTrouble)
         .onChange(of: tabs, initial: true) {
             // The tab that was open, or the one to open on, may not be in the bar (any more).
             if tab != "home", tab != "search", !tabs.contains(where: { $0.rawValue == tab }) { tab = "home" }
@@ -189,6 +192,8 @@ enum Route: Hashable {
     case settings
     /// One page of the NAS's settings, by the web app's name for it: "backups", "immich".
     case setting(String)
+    /// One page's options, by the first part of their names: "photos", "search".
+    case options(String)
     case offline
     case page(Page)
     /// What's waiting in Review for one folder ("" is the top folder).
@@ -257,6 +262,7 @@ extension View {
                 case .search(let q): SearchView(start: q)
                 case .settings: SettingsView()
                 case .setting(let name): SettingPageView(name: name)
+                case .options(let name): if let section = Options.section(name) { OptionsPage(section: section) }
                 case .offline: OfflineView()
                 case .page(let page): PageView(page: page)
                 case .reviewGroup(let folder): ReviewScreen(group: folder)

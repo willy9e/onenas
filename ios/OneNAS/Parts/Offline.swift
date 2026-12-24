@@ -446,7 +446,7 @@ extension Offline.Kept {
 
     /// "since this copy was fetched (Dec 24, 2026 at 3:14 PM)"
     var since: String {
-        "since this copy was fetched" + (fetched.map { " (\($0.formatted(date: .abbreviated, time: .shortened)))" } ?? "")
+        "since this copy was fetched" + (fetched.map { " (\($0.asMoment))" } ?? "")
     }
 
     /// What there is to know about a copy that isn't the file as the NAS has it. Nil for one that is.

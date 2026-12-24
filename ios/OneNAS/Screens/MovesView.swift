@@ -8,9 +8,8 @@ struct MovesView: View {
     @Environment(Session.self) private var session
     @State private var past: Loaded<Past> = .waiting
     @State private var round = Round()
-    /// How many days back the list goes, once it's chosen here. Until then it's what this account
-    /// chose in the web app's options.
-    @State private var chosen: Int?
+    /// How many days back the list goes.
+    @AccountOption("history.days") private var days: Int
     @State private var problem: String?
     @State private var said: Said?
     @State private var fetching = false
@@ -31,7 +30,6 @@ struct MovesView: View {
         var asOf: Int
     }
 
-    private var days: Int { chosen ?? Filing.historyDays(session.config) }
     private var me: Me? { session.config?.me }
     /// The rows being undone.
     private var underway: Filing.Underway { .of(.moves, session) }
@@ -40,7 +38,7 @@ struct MovesView: View {
         LoadedView(state: past, retry: load) { past in
             Upkeep.Scroll(most: 760) {
                 Flow(spacing: 14) {
-                    Upkeep.Choice(name: "History goes back", value: Binding(get: { days }, set: { choose($0) }), options: Filing.periods(with: days))
+                    Upkeep.Choice(name: "History goes back", value: $days, options: Filing.periods(with: days))
                         .accessibilityIdentifier("movesPeriod")
                     // The web app's button beside the page's name. What changed is the owner's page.
                     if Page.activity.isOpen(to: me) {
@@ -79,17 +77,6 @@ struct MovesView: View {
         } else {
             Text("Only the newest \(Self.all.formatted()) are listed.").font(.footnote).foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity)
-        }
-    }
-
-    /// How far back History goes is one of the account's options on the NAS, as on the web: every
-    /// device that signs in to it follows.
-    private func choose(_ new: Int) {
-        guard new != days else { return }
-        chosen = new
-        Task {
-            problem = await session.attempt { try await $0.setOption("history.days", to: .i(new)) }
-            await session.refreshConfig()
         }
     }
 
@@ -206,7 +193,7 @@ private struct MoveRecordRow: View {
                     .foregroundStyle(isOver ? Theme.muted : Theme.ink)
                     .lineLimit(3, large: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(move.movedAt.formatted(date: .omitted, time: .shortened))
+                Text(move.movedAt.asTime)
                     .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
                     .fixedSize()
             }

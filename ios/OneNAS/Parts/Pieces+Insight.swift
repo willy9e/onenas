@@ -103,68 +103,11 @@ extension Insight {
         }
     }
 
-    /// The web app's own choices for these pages (Customize: Analytics and Apps). Until one is
-    /// changed here, it's what this account chose on the web; from then on it's this iPhone's own,
-    /// kept under the web's name for it as Prefs keeps the rest. Nothing here is sent to the NAS.
-    @MainActor @Observable
-    final class Options {
-        static let shared = Options()
-
-        // What was chosen on this iPhone. Nil: nothing was.
-        private var myHidden: [String]? { didSet { keep(myHidden, "analytics.hidden") } }
-        private var myHidesStopped: Bool? { didSet { keep(myHidesStopped, "apps.hide_stopped") } }
-        private var myHidesOneNAS: Bool? { didSet { keep(myHidesOneNAS, "apps.hide_onenas") } }
-        private var myGroups: Bool? { didSet { keep(myGroups, "apps.group") } }
-        private var myPins: [String]? { didSet { keep(myPins, "apps.pins") } }
-
-        @ObservationIgnored private let defaults: UserDefaults
-
-        init(defaults: UserDefaults = .standard) {
-            self.defaults = defaults
-            myHidden = defaults.stringArray(forKey: "analytics.hidden")
-            myHidesStopped = defaults.object(forKey: "apps.hide_stopped") as? Bool
-            myHidesOneNAS = defaults.object(forKey: "apps.hide_onenas") as? Bool
-            myGroups = defaults.object(forKey: "apps.group") as? Bool
-            myPins = defaults.stringArray(forKey: "apps.pins")
-        }
-
-        private func keep(_ value: Any?, _ key: String) { defaults.set(value, forKey: key) }
-
-        // ---------------------------------------------------------------- Analytics
-
-        /// The parts of Analytics that are switched off, by the web's names for them.
-        func hiddenParts(_ config: ServerConfig?) -> [String] { myHidden ?? config?.option("analytics.hidden")?.words ?? [] }
-
-        func shows(_ part: AnalyticsPart, _ config: ServerConfig?) -> Bool { !hiddenParts(config).contains(part.rawValue) }
-
-        func show(_ part: AnalyticsPart, _ on: Bool, _ config: ServerConfig?) {
-            myHidden = hiddenParts(config).filter { $0 != part.rawValue } + (on ? [] : [part.rawValue])
-        }
-
-        // ---------------------------------------------------------------- Apps
-
-        /// Leave out the apps that aren't running. One that needs a look still shows.
-        func hidesStopped(_ config: ServerConfig?) -> Bool { myHidesStopped ?? config?.option("apps.hide_stopped")?.flag ?? false }
-        func setHidesStopped(_ on: Bool) { myHidesStopped = on }
-
-        /// Leave out OneNAS's own containers.
-        func hidesOneNAS(_ config: ServerConfig?) -> Bool { myHidesOneNAS ?? config?.option("apps.hide_onenas")?.flag ?? false }
-        func setHidesOneNAS(_ on: Bool) { myHidesOneNAS = on }
-
-        /// A list to each compose project, or one of everything.
-        func groups(_ config: ServerConfig?) -> Bool { myGroups ?? config?.option("apps.group")?.flag ?? true }
-        func setGroups(_ on: Bool) { myGroups = on }
-
-        /// The apps kept at the top of the page, by name.
-        func pins(_ config: ServerConfig?) -> [String] { myPins ?? config?.option("apps.pins")?.words ?? [] }
-
-        /// Pins an app to the top of Apps, or lets it go. The web app pins by a container's name or
-        /// its compose service's, so letting go takes out both.
-        func pin(_ app: App, _ on: Bool, _ config: ServerConfig?) {
-            let names = [app.app.name.lowercased(), (app.app.service ?? "").lowercased()].filter { !$0.isEmpty }
-            let rest = pins(config).filter { !names.contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
-            myPins = rest + (on ? [app.app.name] : [])
-        }
+    /// The names of the pinned apps once one is pinned to the top of Apps, or let go. The web app pins
+    /// by a container's name or its compose service's, so letting go takes out both.
+    static func pins(_ pins: [String], with app: App, pinned: Bool) -> [String] {
+        let names = [app.app.name.lowercased(), (app.app.service ?? "").lowercased()].filter { !$0.isEmpty }
+        return pins.filter { !names.contains($0.trimmingCharacters(in: .whitespaces).lowercased()) } + (pinned ? [app.app.name] : [])
     }
 }
 

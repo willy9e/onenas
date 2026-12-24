@@ -184,13 +184,6 @@ enum Filing {
         var done: Int
         var skipped: [Skipped]
     }
-
-    /// How many days back this account's History goes: the web app's option, 90 unless it was
-    /// changed. The NAS keeps it between 7 and 3,650.
-    static func historyDays(_ config: ServerConfig?) -> Int {
-        guard case .number(let days)? = config?.option("history.days"), days.isFinite else { return 90 }
-        return Int(min(3650, max(7, days)))
-    }
 }
 
 // The NAS writes every part of a match and counts the runs itself. Read with what the web's form

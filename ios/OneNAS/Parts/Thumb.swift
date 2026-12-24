@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 
 /// Pictures from the NAS, kept in memory so lists scroll back without asking again.
@@ -274,6 +275,7 @@ enum Words {
         guard let date else { return nil }
         if Calendar.current.isDateInToday(date) { return "Today" }
         if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+        guard Formats.shared.choice.date == "auto" else { return unbroken(date.asDay) }
         let sameYear = Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
         return unbroken(date.formatted(sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year()))
     }
@@ -295,7 +297,7 @@ enum Words {
     /// An amount as money: in the currency this account chose on the NAS (the web's Options,
     /// "Currency"), written the way this iPhone writes money, as the web writes it the browser's
     /// way. "$1,234.50", "1.234,50 €".
-    @MainActor static func money(_ amount: Double?) -> String? {
+    static func money(_ amount: Double?) -> String? {
         money(amount, in: Formats.shared.currency)
     }
 
@@ -304,24 +306,112 @@ enum Words {
     }
 }
 
-/// How this account wants things written, as it chose in the web app's Options and as the NAS
-/// sends it with everything else it knows about the account (the web keeps the same in dom.ts).
-@MainActor @Observable
-final class Formats {
+/// How this account wants things written, as it chose in its options and as the NAS sends it with
+/// everything else it knows about the account (the web keeps the same in dom.ts). It can be read from
+/// anywhere, and a view that shows a date or an amount follows a change.
+@Observable
+final class Formats: @unchecked Sendable {
     static let shared = Formats()
 
-    /// Three letters, as the NAS keeps them: "USD", "EUR". US dollars until the NAS says, as on the web.
-    private(set) var currency = "USD"
+    struct Choice: Equatable, Sendable {
+        /// Three letters, as the NAS keeps them: "USD", "EUR". US dollars until the NAS says, as on the web.
+        var currency = "USD"
+        /// "iso", "us" or "eu". "auto" is the iPhone's own way.
+        var date = "auto"
+        /// This iPhone's region with its hours counted to 12 or to 24. Nil when the iPhone's own way will do.
+        var hours: Locale?
+        /// This iPhone's calendar with its weeks starting on the day chosen.
+        var calendar = Calendar.current
+    }
+
+    @ObservationIgnored private let kept = OSAllocatedUnfairLock(initialState: Choice())
+
+    private(set) var choice: Choice {
+        get {
+            access(keyPath: \.choice)
+            return kept.withLock { $0 }
+        }
+        set { withMutation(keyPath: \.choice) { kept.withLock { $0 = newValue } } }
+    }
+
+    var currency: String { choice.currency }
 
     func follow(_ config: ServerConfig?) {
-        let next = Self.currency(from: config?.option("ui.currency")?.text)
-        if next != currency { currency = next }
+        var next = Choice()
+        next.currency = Self.currency(from: config?.option("ui.currency")?.text)
+        next.date = config?.option("ui.date")?.text ?? "auto"
+        next.hours = Self.hours(config?.option("ui.clock")?.text)
+        if let day = config?.option("ui.week")?.text { next.calendar.firstWeekday = day == "mon" ? 2 : 1 }
+        if next != choice { choice = next }
     }
 
     /// The NAS only keeps three letters, but an older one, or none, says nothing.
-    nonisolated static func currency(from code: String?) -> String {
+    static func currency(from code: String?) -> String {
         let code = (code ?? "").trimmingCharacters(in: .whitespaces).uppercased()
         return code.count == 3 && code.allSatisfy(\.isLetter) ? code : "USD"
+    }
+
+    static func hours(_ clock: String?) -> Locale? {
+        guard clock == "12" || clock == "24" else { return nil }
+        var parts = Locale.Components(locale: .current)
+        parts.hourCycle = clock == "12" ? .oneToTwelve : .zeroToTwentyThree
+        return Locale(components: parts)
+    }
+}
+
+private struct WritesItsWay: ViewModifier {
+    func body(content: Content) -> some View {
+        let choice = Formats.shared.choice
+        content.environment(\.locale, choice.hours ?? .autoupdatingCurrent).environment(\.calendar, choice.calendar)
+    }
+}
+
+extension View {
+    /// What iOS itself writes in here, like the hours of a time picker, goes by the account's choice too.
+    func writesItsWay() -> some View { modifier(WritesItsWay()) }
+}
+
+/// Days and times the way the account chose, wherever the app writes one: never `formatted(date:time:)`,
+/// which only knows the iPhone's way.
+extension Date {
+    /// "Dec 3, 2026", or "2026-12-03", "12/03/2026", "03/12/2026".
+    var asDay: String {
+        let way = Formats.shared.choice.date
+        guard way != "auto" else { return formatted(date: .abbreviated, time: .omitted) }
+        let day = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: self)
+        let (y, m, d) = (day.year ?? 0, day.month ?? 0, day.day ?? 0)
+        return switch way {
+        case "iso": String(format: "%04d-%02d-%02d", y, m, d)
+        case "us": String(format: "%02d/%02d/%04d", m, d, y)
+        default: String(format: "%02d/%02d/%04d", d, m, y)
+        }
+    }
+
+    /// "3:04 PM", or "15:04".
+    var asTime: String { formatted(Self.style(time: .shortened)) }
+
+    /// "Dec 3, 2026 at 3:04 PM".
+    var asMoment: String { moment(.abbreviated) }
+
+    /// "December 3, 2026 at 3:04 PM", where it stands by itself.
+    var asLongMoment: String { moment(.long) }
+
+    /// A whole hour: "3 PM", or "15:00", where a "15" by itself could be anything.
+    var asHour: String {
+        let place = Formats.shared.choice.hours ?? .current
+        return switch place.hourCycle {
+        case .zeroToTwentyThree, .oneToTwentyFour: asTime
+        default: formatted(.dateTime.hour().locale(place))
+        }
+    }
+
+    private func moment(_ date: Date.FormatStyle.DateStyle) -> String {
+        Formats.shared.choice.date == "auto" ? formatted(Self.style(date: date, time: .shortened)) : "\(asDay) \(asTime)"
+    }
+
+    private static func style(date: Date.FormatStyle.DateStyle = .omitted, time: Date.FormatStyle.TimeStyle) -> Date.FormatStyle {
+        let style = Date.FormatStyle(date: date, time: time)
+        return Formats.shared.choice.hours.map { style.locale($0) } ?? style
     }
 }
 

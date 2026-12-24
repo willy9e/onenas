@@ -320,138 +320,16 @@ extension Tidy {
             exclude = config?.option("dupes.exclude")?.words ?? []
         }
     }
-
-    /// The button for those options, at the top of each of these pages as on the web.
-    struct OptionsButton: ViewModifier {
-        var identifier: String
-        @State private var open = false
-
-        func body(content: Content) -> some View {
-            content
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Options", systemImage: "slider.horizontal.3") { open = true }.accessibilityIdentifier(identifier)
-                    }
-                }
-                .sheet(isPresented: $open) { Options() }
-        }
-    }
-
-    /// The options themselves. They're the account's own and kept on the NAS, so a browser follows
-    /// them too. Each is sent as soon as it's changed, as on the web.
-    struct Options: View {
-        @Environment(Session.self) private var session
-        @Environment(\.dismiss) private var dismiss
-        @State private var choices = Choices()
-        @State private var filled = false
-        @State private var choosing = false
-        @State private var resetting = false
-        @State private var problem: String?
-        /// What was sent last: the next waits for it, or the NAS could keep only one of the two.
-        @State private var sending: Task<Void, Never>?
-
-        var body: some View {
-            NavigationStack {
-                CardForm {
-                    Section {
-                        Picker("Keep, by default", selection: Binding(get: { choices.keep }, set: { set(keep: $0) })) {
-                            ForEach(Keep.allCases) { Text($0.title).tag($0) }
-                        }
-                        .accessibilityIdentifier("dupesKeep")
-                    } footer: {
-                        Text("The copy Duplicates picks for you. You can pick another before anything moves.")
-                    }
-                    Section {
-                        Picker("Similar photos", selection: Binding(get: { choices.strict }, set: { set(strict: $0) })) {
-                            Text("Loose: more groups").tag("loose")
-                            Text("Normal").tag("normal")
-                            Text("Strict: only near-identical").tag("strict")
-                        }
-                        .accessibilityIdentifier("dupesStrict")
-                    }
-                    Section {
-                        ForEach(choices.exclude, id: \.self) { folder in
-                            Label {
-                                Text(folder).foregroundStyle(Theme.ink)
-                            } icon: {
-                                Image(systemName: "folder.fill").foregroundStyle(Theme.shared.accent)
-                            }
-                        }
-                        .onDelete { gone in setFolders { $0.remove(atOffsets: gone) } }
-                        Button { choosing = true } label: { SettingsLabel(title: "Add a folder", icon: "plus") }
-                            .accessibilityIdentifier("dupesAddFolder")
-                    } header: {
-                        Text("Folders that never count (backups…)")
-                    } footer: {
-                        if !choices.exclude.isEmpty { Text("Swipe one to take it away.") }
-                    }
-                    Section {
-                        Button("Back to the defaults") { resetting = true }
-                            .confirmationDialog("Put this section's options back to the defaults?", isPresented: $resetting, titleVisibility: .visible) {
-                                Button("Back to the defaults") { reset() }
-                            }
-                    } footer: {
-                        Text("These are your own, on every device: the web app follows them too.")
-                    }
-                }
-                .navigationTitle("Duplicates & similar photos")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                }
-            }
-            .sheet(isPresented: $choosing) {
-                FolderPicker(title: "A folder that never counts") { folder in
-                    setFolders { if !$0.contains(folder) { $0.append(folder) } }
-                }
-            }
-            .problem($problem)
-            .onAppear {
-                if !filled { choices = Choices(session.config) }
-                filled = true
-            }
-        }
-
-        private func set(keep: Keep) {
-            choices.keep = keep
-            send { try await $0.setOption("dupes.keep", to: .s(keep.rawValue)) }
-        }
-
-        private func set(strict: String) {
-            choices.strict = strict
-            send { try await $0.setOption("dupes.strict", to: .s(strict)) }
-        }
-
-        private func setFolders(_ change: (inout [String]) -> Void) {
-            change(&choices.exclude)
-            let folders = choices.exclude
-            send { try await $0.setOption("dupes.exclude", to: .strings(folders)) }
-        }
-
-        private func reset() {
-            choices = Choices()
-            send { try await $0.resetDuplicateOptions() }
-        }
-
-        /// Sends a change and reads the account's options back. The page underneath sees them change
-        /// and asks the NAS again, whether or not this sheet is still up.
-        private func send(_ work: @escaping (OneNASClient) async throws -> Void) {
-            let before = sending
-            sending = Task {
-                await before?.value
-                let failed = await session.attempt(work)
-                await session.refreshConfig()
-                if let failed {
-                    // The NAS kept what it had, so that's what is shown
-                    choices = Choices(session.config)
-                    problem = failed
-                }
-            }
-        }
-    }
 }
 
 extension View {
-    /// Puts the button for the options these pages share at the top of one of them.
-    func tidyOptions(_ identifier: String) -> some View { modifier(Tidy.OptionsButton(identifier: identifier)) }
+    /// The way to the options these pages share, at the top of each as on the web.
+    func tidyOptions(_ identifier: String) -> some View {
+        toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.options("dupes")) { Label("Options", systemImage: "slider.horizontal.3") }
+                    .accessibilityIdentifier(identifier)
+            }
+        }
+    }
 }

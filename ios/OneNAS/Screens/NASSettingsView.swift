@@ -1252,22 +1252,8 @@ struct SettingsForm: View {
         .padding(.vertical, 2)
     }
 
-    /// What's chosen, in words that wrap, opening a menu of the choices: the web app's options are
-    /// often whole sentences, which a picker's own label would cut short.
     private func menu(_ f: SettingField, showing current: String, @ViewBuilder _ choices: () -> some View) -> some View {
-        Menu {
-            choices()
-        } label: {
-            HStack(spacing: 8) {
-                Text(current).foregroundStyle(Theme.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Theme.shared.accent)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel(f.label)
-        .accessibilityValue(current)
+        ChoiceMenu(name: f.label, now: current, choices: choices)
     }
 
     /// A well for text that runs to several lines, with what to show while it's empty.

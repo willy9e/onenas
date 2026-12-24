@@ -19,6 +19,7 @@ final class Session {
     private(set) var config: ServerConfig? {
         didSet {
             Formats.shared.follow(config)
+            Prefs.shared.follow(config)
             Pictures.shared.follow(hiding: config?.sensitiveMode == .hide)
             Offline.shared.belong(to: config?.me, by: client?.token)
             MusicPlayer.shared.picksUp = config?.option("music.resume")?.flag ?? true
@@ -27,7 +28,6 @@ final class Session {
             // find them. Nor do its photos go where the other's backup went.
             if let account {
                 RecentSearches.belong(to: account)
-                DuePieces.belong(to: account)
                 PhotoBackup.shared.belong(to: account, by: client?.token)
             }
         }
@@ -44,6 +44,7 @@ final class Session {
             returns += 1
             if isBehind { lookAfresh() }
             PhotoBackup.shared.run()
+            sendOptions()
         }
     }
     /// How often the NAS has come back: pictures that couldn't be had meanwhile are asked for again.
@@ -54,12 +55,19 @@ final class Session {
     private(set) var freshness = 0
     /// How many screens say themselves, right now, that the NAS isn't answering.
     var saying = 0
+    /// This account's options as last heard, with what was changed here since: see `OptionsKeeper`.
+    private(set) var optionsKept: OptionsKept? {
+        didSet { if optionsKept != oldValue { keep(options: optionsKept) } }
+    }
+    /// Why the NAS wouldn't take an option that was chosen.
+    var optionTrouble: String?
+    @ObservationIgnored private var sendingOptions: Task<Void, Never>?
     /// Every asking for `config` has a number, so an answer that comes late doesn't replace a newer one.
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var answered = 0
 
     private let keychain = Keychain()
-    private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
     static let addressKey = "server"
     static let tokenKey = "session"
     static let idsKey = "nasIDs"
@@ -70,8 +78,10 @@ final class Session {
 
     /// Who is signed in and on which NAS, once the NAS has said. What this iPhone keeps for one
     /// account (its searches, the share sheet's key) is marked with it.
-    private var account: String? {
-        guard let me = config?.me, let base = client?.base else { return nil }
+    private var account: String? { config.flatMap { account(of: $0.me) } }
+
+    private func account(of me: Me) -> String? {
+        guard let base = client?.base else { return nil }
         return "\(nasID(for: base)) \(me.owner ? "owner" : "account " + me.name)"
     }
 
@@ -83,10 +93,14 @@ final class Session {
         return a.hasPrefix("http://") ? String(a.dropFirst(7)) : a
     }
 
-    init() {}
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        optionsKept = OptionsKept.load(from: defaults)
+    }
 
     /// Signed in to a NAS already: for the tests, whose NAS says what it's told to.
-    init(signedInTo client: OneNASClient) {
+    convenience init(signedInTo client: OneNASClient, defaults: UserDefaults = .standard) {
+        self.init(defaults: defaults)
         self.client = client
         phase = .signedIn
     }
@@ -134,9 +148,10 @@ final class Session {
         case .success(let got):
             // Whoever didn't wait and opened the app anyway is in it already. Who that is, and what
             // they may do there, is what this says.
-            config = got
+            take(got)
             away = false
             phase = .signedIn
+            sendOptions()
             shareSignIn()
             await setUpSending()
         case .failure(APIError.notSignedIn):
@@ -192,7 +207,8 @@ final class Session {
             // Meanwhile the person may have signed out, or gone to another NAS: that answer is nobody's now
             guard phase == .signedIn, client === c, mine > answered else { return true }
             answered = mine
-            config = got
+            take(got)
+            sendOptions()
             Task { await setUpSending() }
             return true
         } catch APIError.unreachable {
@@ -267,7 +283,7 @@ final class Session {
         if var sending = store.sending, sending.address == old.base { sending.address = url; store.sending = sending }
         client = c
         MusicPlayer.shared.use(c)
-        config = got
+        take(got)
         PhotoBackup.shared.moved()
         away = false
         phase = .signedIn
@@ -320,10 +336,11 @@ final class Session {
         }
         keychain.set(client.token, for: Self.tokenKey)
         shareSignIn()
-        config = got
+        if let got { take(got) } else { config = nil }
         away = false
         notice = nil
         phase = .signedIn
+        sendOptions()
         await setUpSending()
     }
 
@@ -426,6 +443,7 @@ final class Session {
         store.sending = nil
         RecentSearches.forget()         // whoever signs in next on this iPhone doesn't see what was looked for
         Asking.Made.forget()            // nor what was changed by asking
+        optionsKept = nil               // nor how they had the app
         letGo()
         guard let old, old.token != nil else { return }
         FilesApp.hide()
@@ -489,5 +507,138 @@ final class Session {
                 || (p[0] == 100 && (64...127).contains(p[1])) || (p[0] == 169 && p[1] == 254)      // 100.64/10 is Tailscale
         }
         return false
+    }
+}
+
+// ---------------------------------------------------------------- this account's options
+
+/// This account's own options. A change holds at once and goes to the NAS behind it; one that couldn't
+/// go, because the NAS wasn't there, goes when it's back. What the NAS won't have is put back as it was.
+extension Session: OptionsKeeper {
+    func kept(_ key: String) -> PrefValue {
+        (config?.ui ?? optionsKept?.held)?[key] ?? Options.usual[key] ?? .nothing
+    }
+
+    func isFixed(_ key: String) -> Bool {
+        switch config?.uiLocked?[key] {
+        case .text(let words): !words.isEmpty
+        case .list(let list): !list.isEmpty
+        default: false
+        }
+    }
+
+    /// Something was chosen here that the NAS hasn't got yet.
+    var hasUnsentOptions: Bool { optionsKept?.unsent.isEmpty == false }
+
+    func choose(_ changes: [String: PrefValue]) {
+        let news = changes.filter { kept($0.key) != $0.value }
+        guard !news.isEmpty else { return }
+        var now = optionsKept ?? OptionsKept(who: account ?? "")
+        now.unsent.merge(news) { $1 }
+        optionsKept = now
+        hold(news)
+        sendOptions()
+    }
+
+    func reset(section: String) async -> String? {
+        await attempt { c in
+            // What's on its way would be set again after the section was put back
+            await self.sendingOptions?.value
+            let reply = try await c.resetOptions(section: section)
+            guard self.client === c else { return }
+            if var now = self.optionsKept {
+                now.unsent = now.unsent.filter { !$0.key.hasPrefix(section + ".") }
+                self.optionsKept = now
+            }
+            self.adopt(reply)
+        }
+    }
+
+    /// What the NAS said about this account, with what was changed here and isn't there yet.
+    private func take(_ got: ServerConfig) {
+        guard let who = account(of: got.me) else { return config = got }
+        var now = optionsKept.flatMap { $0.who == who ? $0 : nil } ?? OptionsKept(who: who)
+        var next = got
+        if let ui = got.ui {
+            now.said = ui
+            next.ui = now.held
+        }
+        optionsKept = now
+        config = next
+    }
+
+    /// Shows options as they hold from now on, on every page.
+    private func hold(_ options: [String: PrefValue]) {
+        // A copy: the property can't be read while a part of it is being set
+        guard var next = config else { return }
+        next.ui = (next.ui ?? [:]).merging(options) { $1 }
+        config = next
+    }
+
+    /// The NAS changed some, and says how all of them hold now.
+    private func adopt(_ reply: OptionsReply) {
+        // An answer that set out before the change would bring back what was
+        asked += 1
+        answered = asked
+        optionsKept?.said = reply.prefs
+        guard var next = config else { return }
+        next.ui = optionsKept?.held ?? reply.prefs
+        next.uiLocked = reply.locked ?? next.uiLocked
+        config = next
+    }
+
+    private func sendOptions() {
+        guard sendingOptions == nil, hasUnsentOptions, phase == .signedIn, let c = client else { return }
+        c.sendsOptions.value = true
+        sendingOptions = Task {
+            // A moment, as on the web: a few taps in a row go together
+            try? await Task.sleep(for: .milliseconds(200))
+            await deliverOptions(to: c)
+            sendingOptions = nil
+            c.sendsOptions.value = false
+        }
+    }
+
+    private func deliverOptions(to c: OneNASClient) async {
+        let hold = Hold()
+        defer { hold.end() }
+        /// The NAS takes all of them or none, so after a refusal they go one by one.
+        var singly = false
+        while client === c, let unsent = optionsKept?.unsent, let first = unsent.first {
+            let going = singly ? [first.key: first.value] : unsent
+            do {
+                let reply = try await c.change(options: going)
+                guard client === c else { return }
+                // One that was changed again meanwhile is still to go
+                optionsKept?.unsent = unsentOptions(without: going)
+                adopt(reply)
+            } catch APIError.notSignedIn {
+                return ended(for: c)
+            } catch APIError.unreachable {
+                if client === c { wentQuiet() }
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                guard client === c else { return }
+                if going.count > 1 {
+                    singly = true
+                    continue
+                }
+                optionsKept?.unsent = unsentOptions(without: going)
+                // "ui.currency: a 3-letter currency code, like USD": by the name it has on the page
+                optionTrouble = error.localizedDescription.replacingOccurrences(of: "\(first.key): ", with: "“\(Options.label(first.key))” has to be ")
+                // It may have been taken all the same, if it was the answer that got lost: the NAS knows
+                if let truth = try? await c.options(), client === c { adopt(truth) } else { self.hold(optionsKept?.said ?? [:]) }
+            }
+        }
+    }
+
+    private func unsentOptions(without gone: [String: PrefValue]) -> [String: PrefValue] {
+        (optionsKept?.unsent ?? [:]).filter { gone[$0.key] != $0.value }
+    }
+
+    private func keep(options: OptionsKept?) {
+        if let options { options.save(to: defaults) } else { defaults.removeObject(forKey: OptionsKept.key) }
     }
 }

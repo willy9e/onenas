@@ -10,15 +10,19 @@ struct NasAppsView: View {
     @State private var problem: String?
     /// The NAS was asked to read Docker again, and the page is waiting to see that it has.
     @State private var asked: Insight.Asked?
-    @State private var options = Insight.Options.shared
+    @AccountOption("apps.hide_stopped") private var hidesStopped: Bool
+    @AccountOption("apps.hide_onenas") private var hidesOneNAS: Bool
+    @AccountOption("apps.group") private var groups: Bool
+    @AccountOption("apps.pins") private var pins: [String]
+    @Environment(Router.self) private var router: Router?
 
     var body: some View {
         LoadedView(state: apps, retry: load) { a in
             Upkeep.Scroll {
                 header(a)
                 notices(a)
-                let groups = Insight.arrange(a, hideStopped: options.hidesStopped(session.config), hideOneNAS: options.hidesOneNAS(session.config),
-                                             grouped: options.groups(session.config), pins: options.pins(session.config))
+                let groups = Insight.arrange(a, hideStopped: hidesStopped, hideOneNAS: hidesOneNAS,
+                                             grouped: groups, pins: pins)
                 if a.apps.isEmpty {
                     if a.online { CardEmpty(icon: "shippingbox", text: "No containers reported yet. Give it a minute.").card() }
                 } else if groups.isEmpty {
@@ -68,11 +72,11 @@ struct NasAppsView: View {
         Menu {
             Group {
                 Section("Show") {
-                    Toggle("Stopped apps", isOn: Binding(get: { !options.hidesStopped(session.config) }, set: { options.setHidesStopped(!$0) }))
-                    Toggle("OneNAS's own containers", isOn: Binding(get: { !options.hidesOneNAS(session.config) }, set: { options.setHidesOneNAS(!$0) }))
+                    Toggle("Stopped apps", isOn: Binding(get: { !hidesStopped }, set: { hidesStopped = !$0 }))
+                    Toggle("OneNAS's own containers", isOn: Binding(get: { !hidesOneNAS }, set: { hidesOneNAS = !$0 }))
                 }
                 Section {
-                    Toggle("Group by compose project", isOn: Binding(get: { options.groups(session.config) }, set: { options.setGroups($0) }))
+                    Toggle("Group by compose project", isOn: $groups)
                 }
             }
             .menuActionDismissBehavior(.disabled)
@@ -121,7 +125,7 @@ struct NasAppsView: View {
     // ---------------------------------------------------------------- one app's row
 
     private func row(_ app: Insight.App) -> some View {
-        let pinned = Insight.isPinned(app, pins: options.pins(session.config))
+        let pinned = Insight.isPinned(app, pins: pins)
         return PageLink { AppDetailView(app: app) } label: {
             HStack(alignment: .top, spacing: 10) {
                 Upkeep.StandingMark(standing: Insight.standing(app.app))
@@ -146,7 +150,7 @@ struct NasAppsView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin to the top", systemImage: pinned ? "pin.slash" : "pin") {
-                options.pin(app, !pinned, session.config)
+                pins = Insight.pins(pins, with: app, pinned: !pinned)
             }
         }
     }
@@ -192,7 +196,7 @@ struct AppDetailView: View {
     @State private var log: LogState = .closed
     /// When the log was asked for, until it's here.
     @State private var logAsked: Date?
-    @State private var options = Insight.Options.shared
+    @AccountOption("apps.pins") private var pins: [String]
     private let name: String
 
     /// One thing at a time: the NAS has room for a single request to the updater, and one for the
@@ -228,10 +232,10 @@ struct AppDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let one = app.value {
-                let pinned = Insight.isPinned(one, pins: options.pins(session.config))
+                let pinned = Insight.isPinned(one, pins: pins)
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(pinned ? "Unpin" : "Pin to the top", systemImage: pinned ? "pin.fill" : "pin") {
-                        options.pin(one, !pinned, session.config)
+                        pins = Insight.pins(pins, with: one, pinned: !pinned)
                     }
                     .accessibilityIdentifier("appDetailPin")
                 }

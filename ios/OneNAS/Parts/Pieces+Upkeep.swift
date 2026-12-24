@@ -86,7 +86,7 @@ enum Upkeep {
     /// `inLine` is for the middle of a line: "today 3:04 PM".
     static func dayTime(_ date: Date?, inLine: Bool = false) -> String? {
         guard let date, let words = inLine ? day(date) : Words.day(date) else { return nil }
-        return "\(words) \(date.formatted(date: .omitted, time: .shortened))"
+        return "\(words) \(date.asTime)"
     }
 
     /// The SF Symbol for one of the web app's icon names, which the NAS sends with a task or a check.

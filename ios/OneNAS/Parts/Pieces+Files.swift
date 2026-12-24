@@ -37,12 +37,6 @@ extension FilesExtra {
         var id: Self { self }
     }
 
-    /// How a folder was sorted before the choice moved to the web's name for it ("browse.sort"):
-    /// what that starts as, so nobody's choice is lost.
-    static var sortBefore: BrowseSort {
-        BrowseSort(rawValue: UserDefaults.standard.string(forKey: "browseSort") ?? "") ?? .name
-    }
-
     /// A folder's own name, without the folders it's in.
     static func name(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? "Files" }
 
@@ -753,7 +747,7 @@ extension FilesExtra {
 
         /// How long it works and, for a NAS with no address of its own on the internet, for whom.
         private func works(_ made: SharedLinkMade) -> String {
-            let until = made.expiresAt.map { "Works until \($0.formatted(date: .abbreviated, time: .shortened))." } ?? "Works until you turn it off."
+            let until = made.expiresAt.map { "Works until \($0.asMoment)." } ?? "Works until you turn it off."
             guard made.isPrivate else { return until }
             return until + " This address only works for people on your Tailscale network or home network. If OneNAS has a public address, \(FilesExtra.setAddress(owner: owner))."
         }
@@ -844,7 +838,7 @@ extension FilesExtra {
         }
 
         private func works(_ made: SharedLinkMade) -> String {
-            let until = made.expiresAt.map { "Works until \($0.formatted(date: .abbreviated, time: .shortened))." } ?? ""
+            let until = made.expiresAt.map { "Works until \($0.asMoment)." } ?? ""
             guard made.isPrivate else { return until }
             return until + " This address only works on your home network or Tailscale. For someone outside, OneNAS needs a public address: \(FilesExtra.setAddress(owner: session.config?.me.owner == true))."
         }

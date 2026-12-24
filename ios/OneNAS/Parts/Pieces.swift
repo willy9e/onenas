@@ -223,7 +223,7 @@ struct DueChip: View {
 
     /// The day itself, as the web's chip writes it: never "Yesterday", which would read "ended Yesterday".
     nonisolated static func date(_ day: Date) -> String {
-        day.formatted(.dateTime.month(.abbreviated).day().year())
+        day.asDay
     }
 
     nonisolated static func tone(daysLeft: Int) -> Tone {
@@ -646,6 +646,41 @@ private struct TextLabel: View {
 
     /// How far above and below the words a tap counts: together 44 points, for a finger.
     static func reach(_ small: Bool) -> CGFloat { small ? 13 : 12 }
+}
+
+/// What's chosen, in words that wrap, opening a menu of the choices: the web app's options are often
+/// whole sentences, which a picker's own label would cut short. A form's row has its name over it.
+struct ChoiceMenu<Choices: View>: View {
+    var name: String
+    var now: String
+    /// Somebody else chose it, and it can't be changed here.
+    var fixed = false
+    @ViewBuilder var choices: Choices
+
+    init(name: String, now: String, fixed: Bool = false, @ViewBuilder choices: () -> Choices) {
+        (self.name, self.now, self.fixed, self.choices) = (name, now, fixed, choices())
+    }
+
+    var body: some View {
+        Menu { choices } label: {
+            HStack(spacing: 8) {
+                Text(now).foregroundStyle(Theme.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Image(systemName: fixed ? "lock" : "chevron.up.chevron.down").font(.footnote.weight(.semibold))
+                    .foregroundStyle(fixed ? Theme.muted : Theme.shared.accent)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, Self.reach)
+            .contentShape(Rectangle())
+        }
+        .padding(.vertical, -Self.reach)
+        .accessibilityLabel(name)
+        .accessibilityValue(now)
+    }
+
+    /// How far above and below the words a tap counts: together 44 points, for a finger. With small
+    /// print in the same row, the row itself doesn't open the menu.
+    private static var reach: CGFloat { 12 }
 }
 
 /// A chip with a dashed edge: something said beside the chips that count or can be tapped.

@@ -336,7 +336,7 @@ struct LibraryListView: View {
     @State private var text = ""
     @State private var genre = ""
     /// One choice for every shelf, as the web app keeps one.
-    @AppStorage("library.sort") private var saved = "title"
+    @AccountOption("library.sort") private var saved: String
     /// Bigger type gets wider covers, so a name still has room under its own.
     @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
 

@@ -89,7 +89,7 @@ struct VersionsView: View {
         }
     }
 
-    nonisolated static func moment(_ date: Date) -> String { date.formatted(date: .abbreviated, time: .shortened) }
+    nonisolated static func moment(_ date: Date) -> String { date.asMoment }
 
     private func open(_ version: FileVersion) {
         guard busy == nil, let client = session.client else { return }

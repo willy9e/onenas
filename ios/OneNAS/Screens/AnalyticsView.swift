@@ -11,7 +11,8 @@ struct AnalyticsView: View {
     /// What was just asked for, in the web app's words, until the measuring it started is over.
     @State private var said: String?
     @State private var allLargest = false
-    @State private var options = Insight.Options.shared
+    @AccountOption("analytics.hidden") private var hidden: [String]
+    @Environment(Router.self) private var router: Router?
 
     /// Measuring is the owner's to ask for: the NAS refuses anyone else.
     private var owner: Bool { session.config?.me.owner ?? true }
@@ -52,14 +53,14 @@ struct AnalyticsView: View {
         .keepsCurrent(every: 15, while: analytics.value?.running == true, load)
     }
 
-    private func shows(_ part: Insight.AnalyticsPart) -> Bool { options.shows(part, session.config) }
+    private func shows(_ part: Insight.AnalyticsPart) -> Bool { !hidden.contains(part.rawValue) }
 
     /// The web app's "Parts to hide", said the other way round: a tick is a card that shows.
     private var partsMenu: some View {
         Menu {
             Section("Show") {
                 ForEach(Insight.AnalyticsPart.allCases) { part in
-                    Toggle(part.title, isOn: Binding(get: { shows(part) }, set: { options.show(part, $0, session.config) }))
+                    Toggle(part.title, isOn: Binding(get: { shows(part) }, set: { on in hidden = hidden.filter { $0 != part.rawValue } + (on ? [] : [part.rawValue]) }))
                 }
             }
             .menuActionDismissBehavior(.disabled)

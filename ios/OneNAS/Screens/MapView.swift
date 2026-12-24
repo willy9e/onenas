@@ -23,12 +23,14 @@ struct MapView: View {
     @State private var opened: [MapPin]?
     // Kept on this iPhone under the web's names for them, as Photos keeps its own. Until one is chosen
     // here, the account's choice on the NAS stands.
-    @AppStorage("map.show") private var showChoice = ""
-    @AppStorage("map.layer") private var lookChoice = ""
-    @AppStorage("map.cluster") private var togetherChoice = ""
+    @AccountOption("map.show") private var usualShow: Show
+    @AccountOption("map.layer") private var look: MapLook
+    @AccountOption("map.cluster") private var together: Bool
+    /// What's chosen at the top of the page is for this visit, as on the web.
+    @State private var showChoice: Show?
 
     /// The web's "Show".
-    enum Show: String, CaseIterable, Identifiable, Sendable {
+    enum Show: String, CaseIterable, Identifiable, OptionValue {
         case all, media, files
 
         var id: String { rawValue }
@@ -70,9 +72,7 @@ struct MapView: View {
     }
 
     private var config: ServerConfig? { session.config }
-    private var show: Show { Show(rawValue: showChoice) ?? Show(rawValue: config?.option("map.show")?.text ?? "") ?? .all }
-    private var look: MapLook { MapLook(rawValue: lookChoice) ?? MapLook(rawValue: config?.option("map.layer")?.text ?? "") ?? .street }
-    private var together: Bool { togetherChoice.isEmpty ? config?.option("map.cluster")?.flag ?? true : togetherChoice == "on" }
+    private var show: Show { showChoice ?? usualShow }
     private var mode: SensitiveMode { config?.sensitiveMode ?? .blur }
     /// On its side an iPhone has room beside the map's middle, and none under it.
     private var isWide: Bool { vertical == .compact }
@@ -118,11 +118,11 @@ struct MapView: View {
 
     private var options: some View {
         Menu {
-            Picker("Map style", selection: Binding(get: { look }, set: { lookChoice = $0.rawValue })) {
+            Picker("Map style", selection: $look) {
                 // Where the app is dark, so are the streets: a dark map would be the same one again
                 ForEach(MapLook.allCases.filter { $0 != .dark || $0 == look || scheme == .light }) { Text($0.title).tag($0) }
             }
-            Toggle("Group nearby pins", isOn: Binding(get: { together }, set: { togetherChoice = $0 ? "on" : "off" }))
+            Toggle("Group nearby pins", isOn: $together)
         } label: {
             Label("View", systemImage: "ellipsis.circle")
         }
@@ -133,7 +133,7 @@ struct MapView: View {
     private func head(_ places: Places) -> some View {
         let layout = isWide ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
         return layout {
-            Picker("Show", selection: Binding(get: { show }, set: { showChoice = $0.rawValue })) {
+            Picker("Show", selection: Binding(get: { show }, set: { showChoice = $0 })) {
                 ForEach(Show.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
@@ -227,7 +227,7 @@ struct MapView: View {
         guard before == nil, let now = places.value else { return }
         if let from {
             let there = PlaceWords.same(as: from, in: now.all)
-            if !Set(now.pins(show)).isSuperset(of: there) { showChoice = Show.all.rawValue }
+            if !Set(now.pins(show)).isSuperset(of: there) { showChoice = .all }
             aim(at: there)
             picked = there
         } else {
@@ -560,7 +560,7 @@ private struct PlaceCard: View {
         if pins.count > 1 { return PlaceWords.place(pins).isEmpty ? "" : PlaceWords.count(pins) }
         guard let pin = pins.first else { return "" }
         if case .file = pin.home { return pin.folder.isEmpty ? "Top folder" : pin.folder }
-        return one?.taken?.formatted(date: .long, time: .shortened) ?? " "
+        return one?.taken?.asLongMoment ?? " "
     }
 
     /// Whether zooming in could tell them apart, or they were all taken on the same spot.

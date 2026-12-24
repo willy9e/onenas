@@ -376,7 +376,7 @@ struct StatusView: View {
     /// Whether the newest backup has been restored for real: the only way to know it's a backup.
     @ViewBuilder
     private func restoreCheck(_ b: Backups) -> some View {
-        let when = Upkeep.moment(b.verify?.at)?.formatted(date: .abbreviated, time: .shortened)
+        let when = Upkeep.moment(b.verify?.at)?.asMoment
         VStack(alignment: .leading, spacing: 6) {
             if let v = b.verify, let ok = v.ok {
                 if ok {

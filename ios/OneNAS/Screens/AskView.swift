@@ -6,6 +6,7 @@ import SwiftUI
 /// shown first. The page comes with the AI add-on.
 struct AskView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router: Router?
     /// Keeps the questions to a folder, for a page opened from that folder. Nil: as it was left.
     var folder: String?
     /// Asked as the page opens, for a question typed somewhere else in the app.
@@ -15,7 +16,6 @@ struct AskView: View {
     /// The page has settled what it's about, which it does once.
     @State private var opened = false
     @State private var choosing = false
-    @State private var showsOptions = false
     /// The file whose number was tapped in an answer.
     @State private var cited: Item?
     @State private var problem: String?
@@ -69,7 +69,7 @@ struct AskView: View {
                         // An older NAS keeps no options
                         if session.config?.ui != nil {
                             Section {
-                                Button("Options…", systemImage: "gearshape") { showsOptions = true }.accessibilityIdentifier("askOptions")
+                                Button("Options…", systemImage: "slider.horizontal.3") { router?.push(.options("ask")) }.accessibilityIdentifier("askOptions")
                             }
                         }
                     }
@@ -80,7 +80,6 @@ struct AskView: View {
         .sheet(isPresented: $choosing) {
             FolderPicker(title: "Ask about which folder?") { talk.keep(to: $0, was: scope) }
         }
-        .sheet(isPresented: $showsOptions) { AskOptionsView() }
         .opens($cited) { Route.item($0) }
         .problem($problem)
         .onChange(of: who, initial: true) { open() }
@@ -302,93 +301,5 @@ struct AskFileView: View {
     private func load() async {
         guard file.value == nil else { return }
         await session.load($file) { try await $0.item(id) }
-    }
-}
-
-/// Ask's options, which the web has behind "Options" on its page, under the same names. They're the
-/// account's own and kept on the NAS, so they hold in the web app and on every device.
-struct AskOptionsView: View {
-    @Environment(Session.self) private var session
-    @Environment(\.dismiss) private var dismiss
-    /// What was just chosen, shown while it's on its way to the NAS and back.
-    @State private var said: [String: String] = [:]
-    @State private var choosing = false
-    @State private var resetting = false
-    @State private var problem: String?
-
-    private var config: ServerConfig? { session.config }
-    private var scope: String { said["ask.scope"] ?? config?.askScope ?? "" }
-
-    var body: some View {
-        NavigationStack {
-            CardForm {
-                Section {
-                    Button { choosing = true } label: {
-                        SettingsValue(title: "Ask about", icon: "folder", value: scope.isEmpty ? "Everything" : scope, leads: true)
-                    }
-                    .accessibilityIdentifier("askOptionFolder")
-                    if !scope.isEmpty {
-                        Button { save("ask.scope", "") } label: { SettingsLabel(title: "Ask about everything", icon: "square.stack.3d.up") }
-                    }
-                } footer: {
-                    Text("What Ask starts with. You can choose another folder for one conversation on its page.")
-                }
-                choice("Sources under each answer", "ask.sources", now: config?.askFoldsSources == true ? "folded" : "open",
-                       [("open", "Shown"), ("folded", "Folded away")])
-                choice("Answers", "ask.length", now: config?.askDetailed == true ? "detailed" : "short",
-                       [("short", "Short"), ("detailed", "Detailed")])
-                choice("The conversation", "ask.keep", now: config?.askKeeps == false ? "false" : "true",
-                       [("true", "Keep it when you leave the page"), ("false", "Start fresh each time")])
-                if session.canEdit {
-                    choice("Changing files by asking (“move all 2024 bills into Taxes”)", "ask.changes", now: config?.askChanges == false ? "off" : "preview",
-                           [("preview", "On, always shown first"), ("off", "Off: Ask only answers")])
-                }
-                Section {
-                    Button("Back to the defaults") { resetting = true }
-                        .confirmationDialog("Put this section's options back to the defaults?", isPresented: $resetting, titleVisibility: .visible) {
-                            Button("Back to the defaults") { reset() }
-                        }
-                        .accessibilityIdentifier("askOptionsReset")
-                }
-            }
-            .navigationTitle("Ask options")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(isPresented: $choosing) { FolderPicker(title: "Ask about which folder?") { save("ask.scope", $0) } }
-            .problem($problem)
-        }
-    }
-
-    /// One option with its choices written out: some are whole sentences, too long for a menu at the
-    /// end of a row.
-    private func choice(_ title: String, _ key: String, now: String, _ options: [(value: String, label: String)]) -> some View {
-        Section {
-            Picker(title, selection: Binding(get: { said[key] ?? now }, set: { save(key, $0) })) {
-                ForEach(options, id: \.value) { Text($0.label).foregroundStyle(Theme.ink).tag($0.value) }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            .accessibilityIdentifier("askOption" + key.dropFirst("ask.".count).capitalized)
-        } header: {
-            Text(title).textCase(nil)
-        }
-    }
-
-    private func save(_ key: String, _ value: String) {
-        said[key] = value
-        let sent: J = value == "true" || value == "false" ? .b(value == "true") : .s(value)
-        Task {
-            problem = await session.attempt { try await $0.setOption(key, to: sent) }
-            await session.refreshConfig()
-            // Unless something else was chosen for it meanwhile, which is on its way itself
-            if said[key] == value { said[key] = nil }
-        }
-    }
-
-    private func reset() {
-        Task {
-            problem = await session.attempt { try await $0.resetAskOptions() }
-            await session.refreshConfig()
-        }
     }
 }

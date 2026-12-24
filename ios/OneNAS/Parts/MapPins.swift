@@ -149,7 +149,7 @@ enum MapGroups {
 }
 
 /// The map's look: the web's "Map style".
-enum MapLook: String, CaseIterable, Identifiable, Sendable {
+enum MapLook: String, CaseIterable, Identifiable, OptionValue {
     case street, satellite, dark
 
     var id: String { rawValue }

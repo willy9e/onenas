@@ -470,7 +470,7 @@ enum FormatFacts {
         var taken = first("DateTimeOriginal", "exif:DateTimeOriginal")
         // A camera's own "2024:05:01 12:30:00" is shown as it is, as on the web: only a real date is rewritten
         if taken.dropFirst(4).first == "-", let date = Dates.parse(taken) {
-            taken = date.formatted(date: .abbreviated, time: .shortened)
+            taken = date.asMoment
         }
         var place = ""
         if let lat = meta["geo:lat"].flatMap(Double.init), let long = meta["geo:long"].flatMap(Double.init) {

@@ -138,6 +138,7 @@ extension OneNASClient {
 /// account chose.
 struct PhotosView: View {
     @Environment(Session.self) private var session
+    @Environment(Router.self) private var router: Router?
     @State private var shots: [Shot] = []
     @State private var groups: [ShotGroup] = []
     /// Every shot's id and checksum so far, so the same picture isn't shown twice.
@@ -166,13 +167,12 @@ struct PhotosView: View {
     @State private var shown: Set<String> = []
     @State private var width: CGFloat = 0
     @State private var pushed: Item?
-    @State private var optionProblem: String?
-    // Kept on this iPhone under the web's names for them, as the web keeps its tile size in each
-    // browser. Until one is chosen here, the account's own choice on the NAS stands. Not for the
-    // tiles: what the account has for those is a size for a computer's screen.
-    @AppStorage("photos.group") private var groupChoice = ""
+    @AccountOption("photos.group") private var grouping: Grouping
+    @AccountOption("photos.source") private var source: String
+    @AccountOption("photos.sensitive") private var sensitive: SensitiveMode
+    /// This iPhone's own, as the web keeps one in each browser: what the account has is a size for a
+    /// computer's screen.
     @AppStorage(PhotoTile.Size.key) private var tileChoice = 0
-    @AppStorage(PhotoFeed.sourceKey) private var sourceChoice = ""
 
     /// The picture the viewer was opened on.
     struct Viewing: Identifiable {
@@ -182,7 +182,7 @@ struct PhotosView: View {
     }
 
     /// What the timeline's headings go by: the web's "Group by".
-    enum Grouping: String, CaseIterable, Identifiable, Sendable {
+    enum Grouping: String, CaseIterable, Identifiable, OptionValue {
         case day, month, year
 
         var id: String { rawValue }
@@ -213,10 +213,9 @@ struct PhotosView: View {
 
     private var config: ServerConfig? { session.config }
     /// Everything the timeline is asked for with. When any of it changes, the timeline starts over.
-    private var feed: PhotoFeed { PhotoFeed(config, source: sourceChoice, kind: kind) }
+    private var feed: PhotoFeed { PhotoFeed(config, kind: kind) }
     private var immich: Bool { feed.immich }
     private var nas: Bool { feed.nas }
-    private var source: String { PhotoFeed.source(sourceChoice, config) }
     private var mode: SensitiveMode { config?.sensitiveMode ?? .blur }
     /// The NAS's owner has photos and videos on one page, to be told apart with All, Photos and
     /// Videos. Otherwise (the NAS's way until told) the web gives each a tab of its own. An older
@@ -227,7 +226,6 @@ struct PhotosView: View {
         let chosen = picked ?? ""
         return chosen.isEmpty && !together ? "photos" : chosen
     }
-    private var grouping: Grouping { Grouping(rawValue: groupChoice) ?? Grouping(rawValue: config?.option("photos.group")?.text ?? "") ?? .month }
     private var tile: PhotoTile.Size { .nearest(tileChoice) }
     private var showsLive: Bool { config?.showsLivePhotos ?? true }
     private var canSearch: Bool { nas ? config?.pictures == true : immich }
@@ -304,17 +302,14 @@ struct PhotosView: View {
                         onFile: { leave(for: $0) })
         }
         .opens($pushed) { Route.item($0) }
-        .problem($optionProblem)
     }
 
     // ---------------------------------------------------------------- the page
 
-    /// The page's choices, as the web's options for Photos. How it's grouped, how big the tiles are
-    /// and where the pictures come from are kept on this iPhone. What's done with sensitive pictures
-    /// is the account's own, kept on the NAS: the NAS does the hiding, on the web and here alike.
+    /// The page's choices, as the web's options for Photos: the account's, but for the tiles' size.
     private var options: some View {
         Menu {
-            Picker("Group by", selection: Binding(get: { grouping }, set: { groupChoice = $0.rawValue })) {
+            Picker("Group by", selection: $grouping) {
                 ForEach(Grouping.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.menu)
@@ -323,7 +318,7 @@ struct PhotosView: View {
             }
             .pickerStyle(.menu)
             if immich || source == "immich" {
-                Picker("Show photos from", selection: Binding(get: { source }, set: { sourceChoice = $0 })) {
+                Picker("Show photos from", selection: $source) {
                     Text("Immich, or the NAS's folders without it").tag("both")
                     Text("Immich").tag("immich")
                     Text("The NAS's own folders").tag("nas")
@@ -334,11 +329,12 @@ struct PhotosView: View {
             if config?.ui != nil {
                 let locked = config?.sensitiveIsLocked == true
                 Section {
-                    Picker("Photos with nudity or sexual content", selection: Binding(get: { mode }, set: { new in Task { await choose(new) } })) {
+                    Picker("Photos with nudity or sexual content", selection: $sensitive) {
                         ForEach(SensitiveMode.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.menu)
                     .disabled(locked)
+                    Button("More options…", systemImage: "slider.horizontal.3") { router?.push(.options("photos")) }
                 } header: {
                     if locked { Text("The owner set this for your account") }
                 }
@@ -458,7 +454,7 @@ struct PhotosView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(PhotoTile.spoken(video: shot.isVideo, length: shot.length, live: shot.live != nil && showsLive, veiled: veiled,
-                                             shot.taken?.formatted(date: .abbreviated, time: .shortened)))
+                                             shot.taken?.asMoment))
         .accessibilityHint(veiled ? "Shows it" : "")
     }
 
@@ -468,8 +464,9 @@ struct PhotosView: View {
     @ViewBuilder private var nothing: some View {
         if !nas, !immich {
             EmptyNote(icon: "photo.on.rectangle", title: "Immich isn't connected",
-                      text: "Add it in OneNAS in a browser (Settings, then Immich), or show the pictures in the NAS's own folders.") {
-                Button("Show the NAS's own folders") { sourceChoice = "nas" }.buttonStyle(.quiet)
+                      text: "The NAS's owner can connect it. Until then, the pictures in the NAS's own folders can be shown.") {
+                Button("Show the NAS's own folders") { source = "nas" }.buttonStyle(.quiet)
+                if config?.me.owner == true { TextLink("Connect Immich", to: .setting("immich")) }
             }
         } else if nas {
             EmptyNote(icon: "photo.on.rectangle", title: "No \(what) found", text: "Pictures and videos in the NAS's folders show up here.")
@@ -697,13 +694,6 @@ struct PhotosView: View {
         return nil
     }
 
-    /// Changes what this account wants done with sensitive pictures. The NAS keeps that, for the
-    /// web app and every device, so it's read back from the NAS and not assumed.
-    private func choose(_ new: SensitiveMode) async {
-        optionProblem = await session.attempt { try await $0.setOption("photos.sensitive", to: .s(new.rawValue)) }
-        await session.refreshConfig()
-    }
-
     /// From the viewer to a file's own page: the viewer closes, and the page is there under it.
     private func leave(for file: Item) {
         viewing = nil
@@ -826,8 +816,8 @@ struct PhotoViewer: View {
                     Spacer()
                     if let d = shot?.taken {
                         VStack(spacing: 0) {
-                            Text(d.formatted(date: .abbreviated, time: .omitted)).font(.subheadline.weight(.semibold))
-                            Text(d.formatted(date: .omitted, time: .shortened)).font(.caption)
+                            Text(d.asDay).font(.subheadline.weight(.semibold))
+                            Text(d.asTime).font(.caption)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 6).background(.ultraThinMaterial, in: Capsule())
                     }
@@ -930,7 +920,7 @@ struct PhotoDetails: View {
         func pick(_ own: String?, _ read: String?) -> String { own?.isEmpty == false ? own! : read ?? "" }
         var out: [Fact] = []
         let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.live != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
-        out.append(Fact(icon: "calendar", text: shot.taken?.formatted(date: .long, time: .shortened) ?? "Undated", detail: kind, strong: true))
+        out.append(Fact(icon: "calendar", text: shot.taken?.asLongMoment ?? "Undated", detail: kind, strong: true))
         let place = pick(shot.place, extra?.place)
         if !place.isEmpty { out.append(Fact(icon: "mappin.and.ellipse", text: place)) }
         let names = shot.people.isEmpty ? people : shot.people

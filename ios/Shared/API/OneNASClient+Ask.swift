@@ -227,12 +227,6 @@ extension OneNASClient {
         return .init(done: reply.undone, skipped: [])
     }
 
-    /// Puts this account's options for Ask back to how OneNAS starts them.
-    func resetAskOptions() async throws {
-        let (data, http) = try await send(request("/api/prefs", ["section": "ask"], method: "DELETE"))
-        try Self.check(http, data)
-    }
-
     // ---------------------------------------------------------------- waiting longer than usual
 
     /// How long an answer is waited for on a silent NAS. The NAS itself gives the AI ten minutes to say

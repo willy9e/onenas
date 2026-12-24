@@ -517,7 +517,7 @@ struct ItemView: View {
             FileFactRow(label: "Amount") { Text(v).monospacedDigit() }.accessibilityElement(children: .combine)
         }
         if let d = it.docDate {
-            FileFactRow(label: "Document date") { Text(d.formatted(date: .abbreviated, time: .omitted)) }
+            FileFactRow(label: "Document date") { Text(d.asDay) }
                 .accessibilityElement(children: .combine)
         }
         if let d = it.expires {
@@ -537,7 +537,7 @@ struct ItemView: View {
 
     @ViewBuilder
     private func due(_ date: Date) -> some View {
-        Text(date.formatted(date: .abbreviated, time: .omitted))
+        Text(date.asDay)
         DueChip(expires: date, daysLeft: Words.daysUntil(date))
     }
 
@@ -645,7 +645,7 @@ struct ItemView: View {
         let type = [it.kind.map(SearchWords.kind), it.ext?.lowercased()].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
         if !type.isEmpty { all.append(FileFact("Type", type)) }
         if let size = Words.size(it.size) { all.append(FileFact("Size", size)) }
-        if let changed = it.mtime { all.append(FileFact("Modified", changed.formatted(date: .abbreviated, time: .shortened))) }
+        if let changed = it.mtime { all.append(FileFact("Modified", changed.asMoment)) }
         all += FormatFacts.camera(extras.meta, to: spot.map { .place($0) }) + FormatFacts.details(extras.meta)
         // A list of songs knows these before the file's own page has answered, and after it
         for (label, value) in [("Artist", it.artist ?? item.artist), ("Album", it.album ?? item.album)] {
