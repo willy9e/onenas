@@ -274,3 +274,94 @@ def test_a_folder_that_cant_be_opened_is_told_not_left_out(imp):
     finally:
         os.chmod(os.path.join(NAS, top), 0o755)
     assert st["state"] == "failed" and st["message"].endswith(f"Nothing in {top} was imported, because it can't be read: Permission denied"), st
+
+
+def _phone(n, names, at, also=()):
+    """One phone's Google export, its files in the order given: photos and videos that say whose they are, and a record
+    for each. A Live Photo's clip has none of its own (also: records of photos that are in another part)."""
+    files, stems = {}, [os.path.splitext(x)[0] for x in (*names, *also)]
+    for name in names:
+        clip = name.endswith((".MOV", ".MP4"))
+        files[f"{YEAR}/{name}"] = (b"" if clip else _jpeg()) + f"{name} of phone {n}".encode()
+        if not clip or stems.count(name[:-4]) == 1:
+            files[f"{YEAR}/{name}.supplemental-metadata.json"] = _record(at)
+    files.update({f"{YEAR}/{name}.supplemental-metadata.json": _record(at) for name in also})
+    return _pack(f"takeout-2026120{n}T000000Z-001.zip", files)
+
+
+def _whose(month):
+    """name on the NAS → the phone it came from"""
+    out = {}
+    for path in _tree(month):
+        with open(os.path.join(NAS, path), "rb") as f:
+            out[os.path.basename(path)] = int(f.read()[-1:])
+    return out
+
+
+JULY, FIRST, SECOND = "Photos/Imported/Google/2019/07", datetime(2019, 7, 4, 12), datetime(2019, 7, 20, 12)
+
+
+@pytest.mark.parametrize("one, two, want", [
+    (["IMG_7.JPG"], ["IMG_7.JPG", "IMG_7.MOV"], {"IMG_7.JPG": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2}),
+    (["IMG_7.JPG"], ["IMG_7.MOV", "IMG_7.JPG"], {"IMG_7.JPG": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2}),            # the clip comes first in the archive
+    (["IMG_7.HEIC"], ["IMG_7.JPG", "IMG_7.MP4"], {"IMG_7.HEIC": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MP4": 2}),          # only the clip would pair with both
+    (["IMG_7.HEIC", "IMG_7.MOV"], ["IMG_7.JPG", "IMG_7.MP4"], {"IMG_7.HEIC": 1, "IMG_7.MOV": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MP4": 2}),
+    (["IMG_7.MOV"], ["IMG_7.JPG", "IMG_7.MOV"], {"IMG_7.MOV": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2}),            # the first one's is a video
+    (["IMG_7.JPG"], ["IMG_7.MOV"], {"IMG_7.JPG": 1, "IMG_7 (2).MOV": 2}),                                             # the second's is: it isn't the photo's clip
+    (["IMG_7.MOV"], ["IMG_7.JPG"], {"IMG_7.MOV": 1, "IMG_7 (2).JPG": 2}),
+    (["IMG_7.PNG"], ["IMG_7.JPG", "IMG_7.PNG", "IMG_7.MOV"], {"IMG_7.PNG": 1, "IMG_7.JPG": 2, "IMG_7 (2).PNG": 2, "IMG_7.MOV": 2}),      # a clip has nothing to do with a .png
+    (["IMG_7.JPG", "IMG_7.MOV"], ["IMG_7.JPG", "IMG_7.MOV"], {"IMG_7.JPG": 1, "IMG_7.MOV": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2})])
+def test_a_live_photos_clip_goes_beside_its_own_photo(imp, one, two, want):
+    """Two phones with a photo of one name in one month. The second one's became "IMG_7 (2).JPG", and its clip, whose
+    name was free, IMG_7.MOV: beside the first phone's photo, and OneNAS played it with that."""
+    c, exports = imp, [_phone(1, one, FIRST), _phone(2, two, SECOND)]
+    st = _run(c, exports)
+    assert (st["state"], st["imported"], st["errors"]) == ("done", len(one) + len(two), []) and _whose(JULY) == want, _whose(JULY)
+    # again, before the worker has read what's there and after: nothing comes twice, and nothing moves
+    for _ in range(2):
+        st = _run(c, exports)
+        assert (st["imported"], st["duplicates"]) == (0, len(want)) and _whose(JULY) == want, _whose(JULY)
+        _read()
+
+
+def test_a_live_photo_with_no_date_stays_together_too(imp):
+    """No record of it and none in the photo: then only the name in the export says which photo a clip belongs to."""
+    c, month = imp, f"Photos/Imported/iCloud/{datetime.now():%Y/%m}"
+    exports = []
+    for n, files in ((1, {"IMG_7.JPG": _jpeg() + b"1"}), (2, {"IMG_7.MOV": b"clip 2", "IMG_7.PNG": _jpeg() + b"a picture 2", "IMG_7.JPG": _jpeg() + b"2"})):
+        os.makedirs(os.path.join(NAS, "X13", f"phone {n}"))
+        exports.append(_pack(f"phone {n}/iCloud Photos Part 1 of 1.zip", {f"iCloud Photos Part 1 of 1/Photos/{name}": body for name, body in files.items()}))
+    want = {"IMG_7.JPG": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2, "IMG_7.PNG": 2}
+    for new in (4, 0):
+        st = _run(c, exports)
+        assert (st["imported"], st["errors"]) == (new, []) and _whose(month) == want, _whose(month)
+    os.unlink(os.path.join(NAS, month, "IMG_7 (2).MOV"))           # stopped between the two
+    assert _run(c, exports)["imported"] == 1 and _whose(month) == want, _whose(month)
+
+
+def test_a_live_photos_two_halves_find_each_other_again(imp):
+    """An import that stopped between the two, or parts of an export that are imported one day and the next."""
+    from onenas import db
+    from onenas.routes import common
+    c, both = imp, ["IMG_7.JPG", "IMG_7.MOV"]
+    exports, want = [_phone(1, both[:1], FIRST), _phone(2, both, SECOND)], {"IMG_7.JPG": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2}
+    _run(c, exports)
+    for lost in ("IMG_7 (2).MOV", "IMG_7 (2).JPG"):
+        for read in (False, True):
+            if read:
+                _read()
+            os.unlink(os.path.join(NAS, JULY, lost))
+            with db.connect() as conn:
+                conn.execute("DELETE FROM items WHERE name = %s", (lost,))
+            st = _run(c, exports)
+            assert st["imported"] == 1 and _whose(JULY) == want, (lost, read, _whose(JULY))
+    _read()                                                        # and that's how OneNAS plays them
+    with db.connect() as conn:
+        rows = conn.execute("SELECT id, path, sensitive FROM items WHERE path LIKE 'Photos/%%' ORDER BY path").fetchall()
+        ids = {os.path.basename(r["path"]): r["id"] for r in rows}
+        assert {os.path.basename(r["path"]): r.get("live_id") for r in common._live_pairs(conn, rows)} == {
+            "IMG_7.JPG": None, "IMG_7 (2).JPG": ids["IMG_7 (2).MOV"], "IMG_7 (2).MOV": None}
+    # the photo in one part, and its clip with a copy of the record in the next
+    st = _run(c, [_phone(3, ["IMG_7.HEIC"], datetime(2019, 7, 9, 12))])
+    st = _run(c, [_phone(4, ["IMG_7.MP4"], datetime(2019, 7, 9, 12), also=["IMG_7.HEIC"])])
+    assert _whose(JULY) == {**want, "IMG_7 (3).HEIC": 3, "IMG_7 (3).MP4": 4}, _whose(JULY)

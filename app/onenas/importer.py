@@ -350,19 +350,31 @@ def _save(conn, st: dict[str, Any]) -> None:
     db.set_state(conn, "import_status", json.dumps(st))
 
 
-def _here(full: str, size: int, h: str) -> bool:
-    """Is this very file at its place already, under its name or a numbered copy of it ("name (2).jpg",
-    as organize._unique names them)? The list of what's on the NAS only has the files the worker has
-    read, and after a big import that takes it hours. An import started again before then (after Stop,
-    a full disk, or a restart of OneNAS in the middle) brought each of those files a second time."""
+def _spot(full: str, size: int, h: str, when: float | None, half: bool) -> tuple[str, bool]:
+    """Where a file goes that's bound for `full`: there, or under a numbered name when that's taken ("name (2).jpg",
+    as organize._unique names them). And whether this very file is at one of those already. The list of what's on
+    the NAS only has the files the worker has read, and after a big import that takes it hours. An import started
+    again before then (after Stop, a full disk, or a restart of OneNAS in the middle) brought each of those files a
+    second time.
+
+    A photo and a clip of one name are one Live Photo to OneNAS. So for either of those (half) a name is taken too when
+    another picture's photo or clip has it, one that isn't of the same moment. Two phones have an IMG_7 in one month:
+    the second one's photo became "IMG_7 (2)", and its clip, IMG_7.MOV, was played with the first one's."""
     base, ext = os.path.splitext(full)
-    p, n = full, 1
-    while os.path.exists(p):
-        if os.path.isfile(p) and os.path.getsize(p) == size and extract.file_hash(p, size) == h:
-            return True
+    free, p, n = "", full, 1
+    while True:
+        if os.path.exists(p):
+            if os.path.isfile(p) and os.path.getsize(p) == size and extract.file_hash(p, size) == h:
+                return p, True
+        else:
+            stem = os.path.splitext(p)[0]
+            others = [o for x in (*STILL, *CLIP) for o in (stem + x, stem + x.upper()) if os.path.exists(o)] if half else []
+            if not free and (not when or all(abs(os.path.getmtime(o) - when) < 5 for o in others)):
+                free = p
+            if not others:
+                return free, False
         n += 1
         p = f"{base} ({n}){ext}"
-    return False
 
 
 def _present(conn, picked: list[str]) -> set[str]:
@@ -458,6 +470,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 # photo's, and after it. (live: their path without the extension → that date, once it's known)
                 photos = {posixpath.splitext(e.path)[0] for e, t in todo if _half(t, STILL)}
                 live: dict[str, float | None] = {}
+                given: dict[str, str] = {}               # and → the name one with no date got on the NAS
                 for e, t in todo:
                     stem = posixpath.splitext(e.path)[0]
                     if _half(t, CLIP) and stem in photos and not _recorded(e.path, kind, dates, others):
@@ -498,13 +511,21 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                                 dest_rel = _place(e.path, kind, when or e.when)
                         if stem in live and _half(plain, STILL):
                             live[stem] = when or live[stem]
-                        if h in have or h in there or _here(os.path.join(root, dest_rel), size, h):
+                        dest, known = os.path.join(root, dest_rel), h in have or h in there
+                        if not known:
+                            half = _half(dest_rel, STILL + CLIP)
+                            dest, known = _spot(dest, size, h, when, half)
+                            if half and not when:        # no moment to tell its other half by: that's the one with its name in the export
+                                beside = given.get(stem, "") + os.path.splitext(dest)[1]
+                                if not known and os.path.dirname(beside) == os.path.dirname(dest) and not os.path.exists(beside):
+                                    dest = beside
+                                given[stem] = os.path.splitext(dest)[0]
+                        if known:
                             os.unlink(tmp)
                             have.add(h)
                             stay += h in there
                             st["duplicates"] += 1
                         else:
-                            dest = organize._unique(os.path.join(root, dest_rel))
                             os.makedirs(os.path.dirname(dest), exist_ok=True)
                             os.replace(tmp, dest)
                             have.add(h)
