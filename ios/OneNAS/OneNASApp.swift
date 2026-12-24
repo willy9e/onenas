@@ -25,9 +25,13 @@ struct RootView: View {
 
     var body: some View {
         switch session.phase {
-        case .starting:
-            if session.client == nil { ProgressView() } else { ReachView(trying: true) }
-        case .unreachable: ReachView(trying: false)
+        case .starting where session.client == nil:
+            // The moment before anything is known, on the app's own background: the system's would flash
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.bg.ignoresSafeArea())
+        case .starting, .unreachable:
+            // One screen for looking and for giving up, so a sheet or a question opened on it stays
+            // open when the looking ends, and its card changes where it stands
+            ReachView(trying: session.phase == .starting)
         case .connect: ConnectView()
         case .signIn: SignInView()
         case .signedIn: MainView()

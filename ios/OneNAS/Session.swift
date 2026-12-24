@@ -20,6 +20,10 @@ final class Session {
     private(set) var auth: AuthState?
     /// Shown on the sign-in screen after the session ends on its own.
     var notice: String?
+    /// The NAS didn't answer the last time it was asked. Until it does, a screen asks first whether
+    /// it's there at all and gives that a few seconds: a request waits half a minute on a NAS that
+    /// says nothing, and one screen after another doing that is an app that feels stuck.
+    private(set) var away = false
 
     private let keychain = Keychain()
     private let defaults = UserDefaults.standard
@@ -75,19 +79,35 @@ final class Session {
         switch answer {
         case .success(let got):
             config = got
+            away = false
             phase = .signedIn
             shareSignIn()
             await setUpSending()
         case .failure(APIError.notSignedIn):
+            away = false
             ended("You were signed out. Sign in again.")
         case .failure:
+            away = true
             phase = .unreachable
         }
+    }
+
+    /// A request got no answer from the NAS.
+    func wentQuiet() { away = true }
+
+    /// Whether a NAS that wasn't answering is there again, asked quietly and briefly. True at once
+    /// when nothing has gone unanswered.
+    func isBack() async -> Bool {
+        guard away else { return true }
+        guard let c = client, (try? await Self.within(4) { try await c.health() }) != nil, client === c else { return false }
+        away = false
+        return true
     }
 
     /// Into the app without the NAS: files kept on this iPhone still open, and screens can try again.
     func carryOn() {
         guard client?.token != nil else { return }
+        away = true
         startsOffline = true
         phase = .signedIn
         shareSignIn()
@@ -132,6 +152,7 @@ final class Session {
                 if var sending = store.sending { sending.address = url; store.sending = sending }
                 client = c
                 config = got
+                away = false
                 phase = .signedIn
                 shareSignIn()
                 await setUpSending()
@@ -158,6 +179,7 @@ final class Session {
         client = c
         auth = state
         notice = nil
+        away = false
         phase = .signIn
     }
 

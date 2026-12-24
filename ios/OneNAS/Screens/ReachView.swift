@@ -8,6 +8,7 @@ struct ReachView: View {
     @State private var readdressing = false
     @State private var asking = false
     @Environment(\.verticalSizeClass) private var vertical
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Door {
@@ -38,6 +39,24 @@ struct ReachView: View {
             .buttonStyle(.doorLink)
         }
         .sheet(isPresented: $readdressing) { AddressEditor() }
+        // While it isn't answering, ask now and then: when the NAS is back the app goes in by
+        // itself. Not from under the address sheet or the question, which going in would close.
+        .task(id: trying) {
+            guard !trying else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                if Task.isCancelled { return }
+                if !readdressing, !asking, await session.isBack() {
+                    // On its own, not as part of this: the check turns `trying`, which ends this
+                    Task { await session.check() }
+                    return
+                }
+            }
+        }
+        // Back in the app after a while (and perhaps home again): look at once
+        .onChange(of: scenePhase) { _, now in
+            if now == .active, !trying, !readdressing, !asking { Task { await session.check() } }
+        }
     }
 
     private var looking: some View {
@@ -64,9 +83,11 @@ struct ReachView: View {
                         .foregroundStyle(Theme.muted)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("reach")
             }
+            // The words, once: the picture beside them says nothing more
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Your OneNAS at \(session.shortAddress) isn't answering. It may be off, or this iPhone may be away from home without Tailscale, or the NAS's address may have changed.")
+            .accessibilityIdentifier("reach")
             DoorButton(title: "Try again") { Task { await session.check() } }
         }
     }
