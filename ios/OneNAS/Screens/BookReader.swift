@@ -606,6 +606,9 @@ struct PageReader: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done", action: leave).disabled(leaving) }
             }
         }
+        // The pages lie on black whatever the app's look is, so the bar over them is the dark one:
+        // in a light app its title was dark on black, and its buttons pale glass with dark words.
+        .preferredColorScheme(.dark)
         .task { await load() }
     }
 
