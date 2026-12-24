@@ -11,7 +11,11 @@ struct OneNASApp: App {
             RootView()
                 .environment(session)
                 .themed()
-                .task { await session.start() }
+                .task {
+                    // The app may have been closed over an open file from a locked folder
+                    FilesExtra.forgetLockedCopies()
+                    await session.start()
+                }
                 .onChange(of: scenePhase) { _, now in
                     if now == .active {
                         PhotoBackup.shared.run()

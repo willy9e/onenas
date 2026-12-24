@@ -165,7 +165,7 @@ final class OneNASClient: Sendable {
     }
 
     /// Fetches to a temporary file, which the caller moves to where it should live.
-    func download(_ url: URL, expecting size: Int64? = nil, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
+    func download(_ url: URL, expecting size: Int64? = nil, into folder: URL? = nil, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
         do {
             let (bytes, reply) = try await session.bytes(for: authorized(url))
             guard let http = reply as? HTTPURLResponse else { throw APIError.notOneNAS }
@@ -176,7 +176,7 @@ final class OneNASClient: Sendable {
                 try Self.check(http, why)
             }
             let total = size ?? (http.expectedContentLength > 0 ? http.expectedContentLength : nil)
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let tmp = (folder ?? FileManager.default.temporaryDirectory).appendingPathComponent(UUID().uuidString)
             FileManager.default.createFile(atPath: tmp.path, contents: nil)
             let out = try FileHandle(forWritingTo: tmp)
             defer { try? out.close() }

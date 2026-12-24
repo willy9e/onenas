@@ -210,7 +210,7 @@ extension ServerTests {
         } catch {
             XCTAssertTrue(FilesExtra.isShut(error), "\(error)")
         }
-        try await c.openLocked(password: Self.password)
+        _ = try await c.openLocked(password: Self.password)
         let inside = try await c.lockedList(path)
         XCTAssertEqual(inside.files.map(\.name), ["letter.txt"])
         let letter = try await c.data(c.lockedFileURL(try XCTUnwrap(inside.files.first).path))

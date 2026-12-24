@@ -409,6 +409,7 @@ final class Session {
         Uploads.shared.stop()
         Pictures.shared.clear()
         Tidy.Shrunk.shared.clear()
+        FilesExtra.forgetLockedCopies()
         Asking.Talk.shared.startOver()
         Upkeep.Checkup.shared.stop()
         Task { await Opened.shared.clear() }

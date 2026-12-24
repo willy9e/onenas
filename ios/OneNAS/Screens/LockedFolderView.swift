@@ -251,7 +251,7 @@ struct LockedFolderView: View {
         var gone = false
         let failed = await session.attempt { client in
             do {
-                let fetched = try await client.download(client.lockedFileURL(file.path), expecting: file.size) { progress = $0 }
+                let fetched = try await client.download(client.lockedFileURL(file.path), expecting: file.size, into: FilesExtra.roomForLockedLooks()) { progress = $0 }
                 // Another file was tapped, or the page shut, just as it finished: it isn't shown then
                 guard !Task.isCancelled, wanted == file else {
                     try? FileManager.default.removeItem(at: fetched)
