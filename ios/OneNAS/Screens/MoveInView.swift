@@ -64,10 +64,7 @@ struct MoveInView: View {
         .navigationTitle(isNew ? "Moving from another NAS" : "Move to a new NAS")
         .problem($problem)
         .said($said)
-        .task {
-            BackupCopy.sweep()
-            await load()
-        }
+        .task { await load() }
         .alert(question?.title ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), presenting: question) { what in
             SecureField("Your OneNAS password", text: $password)
             Button(what.yes) { confirmed(what) }.disabled(password.isEmpty)
@@ -125,7 +122,7 @@ struct MoveInView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(folder.folder.isEmpty ? "Files at the top" : folder.folder).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
             Text(Self.words(for: folder)).font(.footnote).foregroundStyle(folder.found < 50 ? Theme.warn : Theme.muted)
-            if folder.found < 50, !folder.folder.isEmpty {
+            if folder.isLost {
                 Upkeep.SideBySide {
                     Text("Now in").font(.subheadline).foregroundStyle(Theme.muted)
                     Upkeep.Choice(name: "Where \(folder.folder) is now", value: Binding(get: { places[folder.folder] ?? "" }, set: { places[folder.folder] = $0 }),
@@ -303,7 +300,11 @@ struct MoveInView: View {
     // ---------------------------------------------------------------- doing it
 
     private func load() async {
+        let isRestoring = move.value?.isBusy == true
         await session.load($move, round: $round) { try await $0.moveState() }
+        // Every sign-in went with what was here, and this one too: the session has ended by itself. The password
+        // went as well, and a few tries with that one would lock this iPhone out for a while
+        if isRestoring, session.notice != nil { session.notice = "OneNAS is back as it was. Sign in with the password it had then." }
     }
 
     private func confirmed(_ what: Question) {
@@ -394,14 +395,15 @@ struct MoveInView: View {
 
     /// The files are said to be here. First the NAS hears which folders have another name now, and looks again.
     private func ready() {
-        let moved = places.filter { !$0.value.isEmpty }
         starting = true
         Task {
             defer { starting = false }
             let why = await session.attempt { client in
-                for (old, new) in moved { try await client.movedFolder(old, isNow: new) }
+                for (old, new) in Self.inOrder(places, of: move.value?.folders ?? []) {
+                    try await client.movedFolder(old, isNow: new)
+                    places[old] = nil           // told again, it would take along what has since come to that name
+                }
             }
-            if why == nil { places = [:] }
             await load()
             problem = why
             guard why == nil, let now = move.value, now.waiting else { return }
@@ -409,16 +411,39 @@ struct MoveInView: View {
         }
     }
 
+    /// What the NAS is to hear of folders that have another name now. What was chosen for one whose files have
+    /// come to their old place since doesn't hold any more, and isn't on the page either. One that has made
+    /// room for another ("Pictures" is "Old pictures" now, and "Photos" is "Pictures") goes first, or the
+    /// other's files would be taken for its own and go on with it.
+    nonisolated static func inOrder(_ places: [String: String], of folders: [MoveState.Folder]) -> [(old: String, new: String)] {
+        let lost = Set(folders.filter(\.isLost).map(\.folder))
+        // Byte for byte: "ü" can be written in two ways that are the same to Swift, and a folder that was copied
+        // by way of a Mac may have the other one now. To the NAS that's another name, and why it isn't found
+        var left = places.filter { lost.contains($0.key) && !$0.value.isEmpty && !$0.key.utf8.elementsEqual($0.value.utf8) }
+        var order: [(old: String, new: String)] = []
+        while let next = left.keys.sorted().first(where: { left[left[$0] ?? ""] == nil }) ?? left.keys.min(), let new = left.removeValue(forKey: next) {
+            order.append((next, new))
+        }
+        return order
+    }
+
     private func start(anyway: Bool) async {
         starting = true
         defer { starting = false }
-        var started = false
+        var started = false, tooFew = false
         problem = await session.attempt {
-            try await $0.filesAreHere(anyway: anyway)
-            started = true
+            do {
+                try await $0.filesAreHere(anyway: anyway)
+                started = true
+            } catch APIError.server(status: 409, _) where !anyway {
+                tooFew = true
+            }
         }
         if started { said = Said("Scanning. Welcome to your new NAS.") }
         await load()
+        // A little under 95% reads as 95 here and is too few for the NAS, which would say so for ever:
+        // whether to go on all the same is for the person to say
+        asksAnyway = tooFew
     }
 }
 
@@ -429,15 +454,10 @@ final class BackupCopy: Sendable {
     let folder: URL
     let file: URL
 
-    private static let place = FileManager.default.temporaryDirectory.appendingPathComponent("Backups to save", isDirectory: true)
-    private static let swept: Void = { try? FileManager.default.removeItem(at: place) }()
-
-    /// Deletes what was left behind by an app that was closed in the middle. Only once: after that
-    /// it could be another page's.
-    static func sweep() { _ = swept }
-
     init(named name: String) throws {
-        folder = Self.place.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        // Named as `Leftovers` knows the app's own: when the app is ended over it, it goes at the next
+        // start, whether or not anybody opens this page again
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         file = folder.appendingPathComponent(name.isEmpty ? "onenas.dump" : name)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }

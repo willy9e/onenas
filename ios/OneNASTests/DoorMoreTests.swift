@@ -100,6 +100,52 @@ final class DoorMoreTests: XCTestCase {
         XCTAssertEqual(why, .notOneNAS)
     }
 
+    /// Settings of the tests' own, and what the app calls the NAS at `client`'s address in them.
+    @MainActor private func store() throws -> (kept: UserDefaults, nas: String) {
+        let name = "door-tests-\(UUID().uuidString)"
+        let kept = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        return (kept, Session(defaults: kept).nasID(for: URL(string: "http://nas:8484")!))
+    }
+
+    /// What a NAS answers that knows who is signed in. It does for the question whether it's there as well.
+    private func signedIn(as name: String) -> String {
+        #"{"ok": true, "version": "0.23.9", "me": {"name": "\#(name)", "role": "editor", "owner": false}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": [], "ui": {}}"#
+    }
+
+    /// A new NAS says that it has no password. Once one was made here, the end of that session leads to
+    /// the door that asks for it, and not to the one that has a first one made.
+    @MainActor func testTheFirstPasswordIsMadeOnce() async throws {
+        let session = Session(signedInTo: client(200, #"{"needs_password": true}"#), defaults: try store().kept)
+        await session.refreshAuth()
+        XCTAssertEqual(session.auth?.needsPassword, true)
+        Answering.reply.value.body = signedIn(as: "Kim")
+        await session.refreshConfig()
+        XCTAssertEqual(session.config?.me.name, "Kim")
+        XCTAssertEqual(session.auth?.needsPassword, false)
+    }
+
+    /// Ann's session ended with something she had chosen still to be sent. Kim signs in, and the NAS
+    /// doesn't say at first who that is: Ann's name and address once went into Kim's account then.
+    @MainActor func testWhatSomebodyElseChoseIsNotSentForWhoeverSignsInNext() async throws {
+        let (kept, nas) = try store()
+        OptionsKept(who: "\(nas) account Ann", unsent: ["me.email": .text("ann@example.com")]).save(to: kept)
+        // It's there, and what it says about who is signed in can't be read
+        let session = Session(signedInTo: client(200, #"{"ok": true, "version": "0.23.9"}"#), defaults: kept)
+        session.wentQuiet()
+        await session.refreshConfig()
+        XCTAssertFalse(session.away)
+        XCTAssertNil(session.config)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertFalse(Answering.asked.value.contains { $0.url?.path == "/api/prefs" })
+        Answering.reply.value.body = signedIn(as: "Kim")
+        await session.refreshConfig()
+        XCTAssertEqual(session.config?.me.name, "Kim")
+        XCTAssertFalse(session.hasUnsentOptions)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertFalse(Answering.asked.value.contains { $0.url?.path == "/api/prefs" })
+    }
+
     // ---------------------------------------------------------------- moving in
 
     private func moving(_ status: String) throws -> MoveState {
@@ -156,14 +202,57 @@ final class DoorMoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path))
     }
 
+    /// iOS ended the app with the backup fetched and not saved anywhere. It lay there until somebody opened
+    /// that page again.
+    func testABackupThatWasLeftBehindGoesAtTheNextStart() throws {
+        let copy = try BackupCopy(named: "onenas-2026-03-14-0300.dump")
+        try Data("PGDMP".utf8).write(to: copy.file)
+        Leftovers.sweep(before: .now.addingTimeInterval(60))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.file.path))
+    }
+
     func testWhereABackupIsFetched() async throws {
-        let nas = client(200, #"{"url": "/api/move/file?ticket=a-b_c", "file": "onenas-2026-03-14-0300.dump"}"#)
+        let nas = client(200, #"{"ok": true, "version": "0.23.9", "url": "/api/move/file?ticket=a-b_c", "file": "onenas-2026-03-14-0300.dump"}"#)
         let backup = try await nas.backupToFetch(password: "harbor lantern low")
         XCTAssertEqual(backup.url.absoluteString, "http://nas:8484/api/move/file?ticket=a-b_c")
         XCTAssertEqual(backup.name, "onenas-2026-03-14-0300.dump")
-        // The password isn't in any address
-        XCTAssertNil(Answering.asked.value.first?.url?.query)
-        XCTAssertEqual(Answering.asked.value.first?.httpMethod, "POST")
+        // Whether it's a OneNAS comes first. The password isn't in any address
+        XCTAssertEqual(Answering.asked.value.map { $0.url?.path }, ["/api/health", "/api/move/ticket"])
+        XCTAssertNil(Answering.asked.value.last?.url?.query)
+        XCTAssertEqual(Answering.asked.value.last?.httpMethod, "POST")
+    }
+
+    /// On another network somebody else's device can be at the NAS's address.
+    func testABackupAndItsPasswordAreForAOneNAS() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("PGDMP".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let other = client(200, "<html>Welcome to the hotel</html>")
+        var why = await problem { _ = try await other.backupToFetch(password: "harbor lantern low") }
+        XCTAssertEqual(why, .notOneNAS)
+        why = await problem { try await other.restore("undo", password: "harbor lantern low") }
+        XCTAssertEqual(why, .notOneNAS)
+        why = await problem { try await other.sendBackup(file) { _ in } }
+        XCTAssertEqual(why, .notOneNAS)
+        XCTAssertEqual(Set(Answering.asked.value.map { $0.url?.path }), ["/api/health"])
+    }
+
+    /// "Pictures" made room for "Photos" on the new NAS. Heard the other way round, the photos would have
+    /// gone on to where the old pictures are, and lost their tags there.
+    func testAFolderThatMadeRoomForAnotherGoesFirst() {
+        func order(_ places: [String: String], here: Int = 0) -> [String] {
+            let folders = places.keys.map { MoveState.Folder(folder: $0, files: 10, found: here) }
+            return MoveInView.inOrder(places, of: folders).map { "\($0.old) > \($0.new)" }
+        }
+        XCTAssertEqual(order(["Photos": "Pictures", "Pictures": "Old", "Scans": "Photos"]), ["Pictures > Old", "Photos > Pictures", "Scans > Photos"])
+        XCTAssertEqual(order(["Bills": "", "Music": "Music", "Books": "Library"]), ["Books > Library"])
+        // Two that changed places can't both be first
+        XCTAssertEqual(order(["A": "B", "B": "A"]).count, 2)
+        // The same to the eye, and to Swift, but not to the NAS: "ü" as one letter, and as "u" with its dots
+        XCTAssertEqual(order(["B\u{FC}cher": "Bu\u{308}cher"]).count, 1)
+        // It was copied to its old place after all, once "Pictures" had been chosen for it
+        XCTAssertEqual(order(["Photos": "Pictures"], here: 100), [])
+        XCTAssertEqual(order([:]), [])
     }
 
     func testOnlyTheOwnerOfANewOneNASSetsItUp() throws {
@@ -176,6 +265,33 @@ final class DoorMoreTests: XCTestCase {
         // One that doesn't say, and one that hasn't been heard of yet
         XCTAssertFalse(SetUpCard.isNew(try config(owner: true, "")))
         XCTAssertFalse(SetUpCard.isNew(nil))
+    }
+
+    // ---------------------------------------------------------------- the share sheet
+
+    /// iOS counts a file's address as data, and gives a few words that say where the file is when it's
+    /// asked for that. They went to the NAS as the file, and the sheet said "Saved".
+    func testAFilesAddressIsNeverTakenForTheFile() {
+        XCTAssertEqual(Handed.kind(among: ["com.adobe.pdf", "public.file-url"]), "com.adobe.pdf")
+        XCTAssertEqual(Handed.kind(among: ["public.file-url", "public.jpeg"]), "public.jpeg")
+        XCTAssertNil(Handed.kind(among: ["public.file-url"]))
+        // An ending that iOS doesn't know, no ending, and a folder
+        XCTAssertNil(Handed.kind(among: ["dyn.age81c6pvtm7a", "public.file-url", "public.url"]))
+        XCTAssertNil(Handed.kind(among: ["dyn.age8u", "public.file-url"]))
+        XCTAssertNil(Handed.kind(among: ["public.folder", "public.file-url"]))
+    }
+
+    func testANameThatFitsOnTheNAS() {
+        XCTAssertEqual(Handed.name(" What: now?\n"), "What  now")
+        XCTAssertEqual(Handed.name("///"), "Shared")
+        XCTAssertEqual(Handed.name(String(repeating: "a", count: 300)).count, 120)
+        // Three bytes each, four, and twenty-five
+        for one in ["漢", "😀", "👨‍👩‍👧‍👦"] {
+            let name = Handed.name(String(repeating: one, count: 120))
+            XCTAssertLessThanOrEqual(name.utf8.count, 200, one)
+            XCTAssertGreaterThan(name.utf8.count, 170, one)
+            XCTAssertEqual(name, String(repeating: one, count: name.count), "none is cut in two")
+        }
     }
 
     // ---------------------------------------------------------------- the system check

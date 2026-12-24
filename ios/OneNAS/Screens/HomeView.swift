@@ -8,6 +8,7 @@ struct HomeView: View {
     @Environment(Session.self) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var home: Loaded<Home> = .waiting
+    @State private var round = Round()
     @State private var adding: Adding?
     @State private var prefs = Prefs.shared
     /// What each add-on last had to say. They're asked by themselves, beside the rest: one with a year of
@@ -418,7 +419,7 @@ struct HomeView: View {
         let days = dueDays
         // A card that's switched off isn't asked for
         let hidden = prefs.hidden
-        await session.load($home) { c in
+        await session.load($home, round: $round) { c in
             // Read in here: when the app was opened without the NAS, who this is comes in as the
             // NAS is found again, which `load` waits for first
             let feed = PhotoFeed(session.config)

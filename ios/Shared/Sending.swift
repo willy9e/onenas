@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 // What the app, the Files extension and the share sheet have in common when they send something.
 
@@ -34,6 +35,31 @@ extension APIError {
         case .server(let status, _): (400..<500).contains(status) && status != 408
         default: false
         }
+    }
+}
+
+/// What another app hands over in the share sheet.
+enum Handed {
+    /// The kind to ask for, of the kinds it's offered as, to be given the file itself. iOS counts a file's
+    /// address as data too, and for that it gives a few words that say where the file is, which would go to
+    /// the NAS in the file's place and under its name. Nil when no other is data: for a folder, and for a file
+    /// that iOS doesn't know the kind of, or takes for a folder as it does a Pages document.
+    static func kind(among kinds: [String]) -> String? {
+        kinds.first { UTType($0).map { $0.conforms(to: .data) && !$0.conforms(to: .url) } ?? false }
+    }
+
+    /// What it's called on the NAS, without what a name can't have there. A disk takes 255 bytes of one:
+    /// that's as many Latin letters, but only 85 Chinese ones, and fewer emoji. This leaves room for an
+    /// ending, and for the "(2)" of a name that's taken.
+    static func name(_ given: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let whole = given.components(separatedBy: bad).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        var room = 200
+        let name = whole.prefix(120).prefix {
+            room -= $0.utf8.count
+            return room >= 0
+        }
+        return name.isEmpty ? "Shared" : String(name)
     }
 }
 

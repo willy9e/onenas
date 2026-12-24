@@ -556,6 +556,9 @@ extension Session: OptionsKeeper {
 
     /// What the NAS said about this account, with what was changed here and isn't there yet.
     private func take(_ got: ServerConfig) {
+        // The NAS may have been new when the app came to it. Somebody is in now, so it has a password: when this
+        // session ends, the door asks for that and not for a first one again
+        if auth?.needsPassword == true { auth?.needsPassword = false }
         guard let who = account(of: got.me) else { return config = got }
         var now = optionsKept.flatMap { $0.who == who ? $0 : nil } ?? OptionsKept(who: who)
         var next = got
@@ -589,6 +592,9 @@ extension Session: OptionsKeeper {
 
     private func sendOptions() {
         guard sendingOptions == nil, hasUnsentOptions, phase == .signedIn, let c = client else { return }
+        // What somebody else had left to be sent when their session ended isn't for this account. Until the
+        // NAS has said whose this one is there's no telling, so it waits: `take` drops it or lets it go on
+        guard let kept = optionsKept, kept.who.isEmpty || kept.who == account else { return }
         c.sendsOptions.value = true
         sendingOptions = Task {
             // A moment, as on the web: a few taps in a row go together

@@ -16,6 +16,8 @@ struct MoveState: Decodable, Sendable {
         var found: Int
 
         var id: String { folder }
+        /// So little of it is where it was that it may have another name here.
+        var isLost: Bool { found < 50 && !folder.isEmpty }
     }
 
     /// The backup service is running. It does the restoring.
@@ -43,8 +45,10 @@ extension OneNASClient {
     func moveState() async throws -> MoveState { try await get("/api/move", within: 90) }
 
     /// Where the newest backup can be fetched, and what it's called. The address is good for once, and
-    /// for ten minutes: a backup holds every account and key, so it's asked for with the password.
+    /// for ten minutes: a backup holds every account and key, so it's asked for with the password. That,
+    /// like a backup itself, is for a OneNAS, and not for what else may be at the address on another network.
     func backupToFetch(password: String) async throws -> (url: URL, name: String) {
+        try await knock(again: true)
         let ticket: Ticket = try await ask("/api/move/ticket", ["password": .s(password)])
         guard let url = URL(string: ticket.url, relativeTo: base)?.absoluteURL else { throw APIError.notOneNAS }
         return (url, (ticket.file as NSString).lastPathComponent)
@@ -52,6 +56,7 @@ extension OneNASClient {
 
     /// Gives the NAS a backup from another one. It's only kept there: `restore` puts it in place.
     func sendBackup(_ file: URL, progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
+        try await knock(again: true)
         var req = request("/api/move/upload", method: "PUT")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         // Between one piece and the next, and for the answer after the last of them
@@ -72,6 +77,7 @@ extension OneNASClient {
     /// Puts a backup in place of what's here: one of this NAS's own by its name, the one that was sent
     /// ("upload"), or what the last one took the place of ("undo"). It goes on after the answer.
     func restore(_ what: String, password: String) async throws {
+        try await knock(again: true)
         try await act("/api/move/restore", ["file": .s(what), "password": .s(password)])
     }
 

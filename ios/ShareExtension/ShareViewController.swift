@@ -126,6 +126,11 @@ final class ShareModel {
                 // while this was on its way: somebody else may have signed in.
                 if SharedStore().sending?.key == sending.key { SharedStore().sending = nil }
                 return stage = .failed("This iPhone's key for sending was removed on the NAS. Open OneNAS to set it up again.", again: false)
+            } catch let folder as IsFolder {
+                // Another try wouldn't make a file of it, so it isn't kept for one
+                failures.append(folder.localizedDescription)
+                turn += 1
+                piece = Piece(name: folder.name, icon: "folder")
             } catch {
                 stays.append(provider)
                 failures.append(error.localizedDescription)
@@ -134,9 +139,9 @@ final class ShareModel {
         left = stays + left
         guard !Task.isCancelled else { return }
         if failures.isEmpty {
-            stage = .done(total == 1 ? last : "Saved \(sent.formatted()) files to \(sending.folder)")
+            stage = .done(sent == 1 ? last : "Saved \(sent.formatted()) files to \(sending.folder)")
         } else {
-            stage = .failed(sent == 0 ? failures[0] : "Sent \(sent.formatted()) of \(total.formatted()). \(failures[0])", again: true)
+            stage = .failed(sent == 0 ? failures[0] : "Sent \(sent.formatted()) of \(total.formatted()). \(failures[0])", again: !left.isEmpty)
         }
     }
 
@@ -184,7 +189,7 @@ final class ShareModel {
         let isFile = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
         if !isFile, provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
            let url = try await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL, !url.isFileURL {
-            let name = clean(title ?? url.host ?? "Link") + ".txt"
+            let name = Handed.name(title ?? url.host ?? "Link") + ".txt"
             let out = dir.appendingPathComponent(name)
             try Data(((title.map { $0 + "\n" } ?? "") + url.absoluteString + "\n").utf8).write(to: out)
             return Found(file: out, name: name, icon: "link", isDrawn: false)
@@ -197,25 +202,43 @@ final class ShareModel {
             return Found(file: out, name: name, icon: "note.text", isDrawn: false)
         }
 
-        // Anything else is a file: copy it out while the system still holds it open for us
-        let type = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .data) == true } ?? UTType.data.identifier
-        let suggested = provider.suggestedName.map { clean($0) }
-        let icon = icon(UTType(type))
+        // Anything else is a file
+        let kinds = provider.registeredTypeIdentifiers, suggested = provider.suggestedName
+        let kind = Handed.kind(among: kinds)
+        if kind == nil, isFile {
+            // Its address is all there is to go by, which says at least what it's called
+            let address = try await provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier)
+            guard let file = address as? URL ?? (address as? Data).flatMap({ URL(dataRepresentation: $0, relativeTo: nil) }) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            return try take(file, called: suggested, as: nil, to: dir)
+        }
+        let type = kind ?? kinds.first ?? UTType.data.identifier
         return try await withCheckedThrowingContinuation { done in
             _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
                 guard let url else { return done.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
-                var name = suggested ?? url.lastPathComponent
-                let ext = url.pathExtension
-                if !ext.isEmpty, (name as NSString).pathExtension.lowercased() != ext.lowercased() { name += ".\(ext)" }
-                let out = dir.appendingPathComponent(name)
-                do {
-                    try FileManager.default.copyItem(at: url, to: out)
-                    done.resume(returning: Found(file: out, name: name, icon: icon))
-                } catch {
-                    done.resume(throwing: error)
-                }
+                done.resume(with: Result { try take(url, called: suggested, as: UTType(type), to: dir) })
             }
         }
+    }
+
+    /// Copies a file out while the system still holds it open for us.
+    private nonisolated static func take(_ file: URL, called suggested: String?, as type: UTType?, to dir: URL) throws -> Found {
+        let isLent = file.startAccessingSecurityScopedResource()
+        defer { if isLent { file.stopAccessingSecurityScopedResource() } }
+        var name = Handed.name(suggested ?? file.lastPathComponent)
+        if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { throw IsFolder(name: name) }
+        let ext = file.pathExtension
+        if !ext.isEmpty, (name as NSString).pathExtension.lowercased() != ext.lowercased() { name += ".\(ext)" }
+        let out = dir.appendingPathComponent(name)
+        try FileManager.default.copyItem(at: file, to: out)
+        return Found(file: out, name: name, icon: icon(type))
+    }
+
+    /// A folder was shared, or a document that is one.
+    private struct IsFolder: LocalizedError {
+        var name: String
+        var errorDescription: String? { "“\(name)” is a folder, and only files can be sent from here. Hold it in Files, choose Compress, and share the zip." }
     }
 
     /// The app's own icons for the kinds of files there are.
@@ -229,12 +252,6 @@ final class ShareModel {
         if type.conforms(to: .spreadsheet) { return "tablecells" }
         if type.conforms(to: .presentation) { return "rectangle.on.rectangle" }
         return "doc.text"
-    }
-
-    private nonisolated static func clean(_ name: String) -> String {
-        let bad = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
-        let s = name.components(separatedBy: bad).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        return String(s.prefix(120)).isEmpty ? "Shared" : String(s.prefix(120))
     }
 }
 

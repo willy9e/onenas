@@ -83,7 +83,12 @@ struct GoingShelf: View {
     /// files, and the place as it is now, are the NAS's to say.
     private func start(_ one: LibGoing) {
         let music = MusicPlayer.shared
-        if one.kind == "audiobook", music.isBook, music.current?.id == one.id { return music.resume() }
+        if one.kind == "audiobook", music.isBook, music.current?.id == one.id {
+            // It was paused here, maybe days ago, and somebody has listened on in a browser since: from there,
+            // or the older place here would soon be the one that's kept
+            if !music.isPlaying, one.position > music.position + 15 { music.seek(to: one.position) }
+            return music.resume()
+        }
         guard asking == nil else { return }
         asking = one.id
         Task {
