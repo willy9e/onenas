@@ -140,6 +140,8 @@ final class SettingsFixTests: XCTestCase {
         XCTAssertEqual(Set(all.map(\.id)).count, all.count)
         // And nothing of the NAS's own settings is lost among them
         XCTAssertEqual(SettingHit.find("trash", in: all).first?.label, SettingHit.find("trash", in: SettingHit.all).first?.label)
+        // The sliders say "70% sure" under their line, which is the end of that line on the web: found by it too
+        XCTAssertEqual(Set(SettingHit.find("how sure", in: SettingHit.all).map(\.label)), ["Only suggest moves when it's at least", "…when it's at least"])
     }
 
     // ---------------------------------------------------------------- trying a connection

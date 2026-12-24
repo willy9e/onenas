@@ -669,6 +669,8 @@ extension SettingField.Kind {
         switch self {
         case .either(let on, let off): "\(on) \(off)"
         case .choice(let options), .checks(let options): options.map(\.1).joined(separator: " ")
+        // The web's line ends in "70% sure", which the slider shows under it here
+        case .percent: "% sure percent how sure"
         default: ""
         }
     }
@@ -1268,18 +1270,21 @@ struct SettingsForm: View {
             let percent = Self.percent(now), own = s.values[f.key] ?? .null
             // A slider that stops at every percent, as the web app's does
             under(f) {
-                Text("\(percent)% sure").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink).accessibilityHidden(true)
-                Slider(value: Binding(get: { Self.slid(percent, in: range) }, set: { set(f.key, Self.sure($0, own: own), s) }),
-                       in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
-                    .tint(Theme.shared.accent)
-                    // Read by itself, a slider says how far along it is: "42%" for 70% sure, of 50 to 98
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(f.label)
-                    .accessibilityValue("\(percent)% sure")
-                    .accessibilityAdjustableAction { way in
-                        let to = Self.slid(percent, in: range) + (way == .increment ? 1 : -1)
-                        if range.contains(Int(to)) { set(f.key, Self.sure(to, own: own), s) }
-                    }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("\(percent)% sure").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink)
+                    Slider(value: Binding(get: { Self.slid(percent, in: range) }, set: { set(f.key, Self.sure($0, own: own), s) }),
+                           in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+                        .tint(Theme.shared.accent)
+                }
+                // Read by itself, a slider says how far along it is ("42%" for 70% sure, of 50 to 98), and
+                // it keeps saying so whatever value it's given. So the two are one thing that's read here.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(f.label)
+                .accessibilityValue(Text(verbatim: "\(percent)% sure"))
+                .accessibilityAdjustableAction { way in
+                    let to = Self.slid(percent, in: range) + (way == .increment ? 1 : -1)
+                    if range.contains(Int(to)) { set(f.key, Self.sure(to, own: own), s) }
+                }
             }
         case .choice(let options):
             under(f) {
