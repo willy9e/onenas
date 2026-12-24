@@ -62,7 +62,8 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
         if len(g["files"]) < g["copies"]:
             g["copies"], g["wasted"] = len(g["files"]), max(0, len(g["files"]) - 1) * g["size"]
     groups = [g for g in groups if len(g["files"]) > 1]         # and with one file left it's no set
-    return {"groups": groups, "total_groups": tot["groups"], "total_wasted": tot["wasted"]}
+    # trash_days: how long the Trash keeps a copy set aside here before it deletes it (0: until it's emptied by hand)
+    return {"groups": groups, "total_groups": tot["groups"], "total_wasted": tot["wasted"], "trash_days": config.TRASH_DAYS}
 
 
 @router.post("/api/duplicates/resolve")

@@ -167,17 +167,17 @@ function keepIndex(g: DupeGroup) {
 const KEEP_LABEL: Record<string, string> = { organized: "the copy in a tidy folder", oldest: "the oldest copy", newest: "the newest copy", largest: "the oldest copy" };
 
 export async function viewDupes() {
-  const d0 = await api<{ groups: DupeGroup[]; total_groups: number; total_wasted: number }>("/api/duplicates?limit=100");
+  const d0 = await api<{ groups: DupeGroup[]; total_groups: number; total_wasted: number; trash_days: number }>("/api/duplicates?limit=100");
   const ex = pref("dupes.exclude").map(f => f.replace(/^\/+|\/+$/g, "") + "/");
   const groups = d0.groups.map(g => ({ ...g, files: g.files.filter(f => !ex.some(e => f.path.startsWith(e))) })).filter(g => g.files.length > 1).map(g => ({ ...g, copies: g.files.length }));
   const d = { ...d0, groups };
   view().innerHTML = `<h2>Duplicates</h2>
     <div class="card"><b>${d.total_groups.toLocaleString()}</b> sets of identical files · <b>${fmtBytes(d.total_wasted)}</b> reclaimable.
-      <div class="small muted" style="margin-top:4px">Extra copies move to a <code>_to_delete</code> folder in your share. Nothing is deleted. Empty that folder yourself when you're sure, or undo from History.</div></div>
+      <div class="small muted" style="margin-top:4px">Extra copies go to the <a href="#/trash">Trash</a>. Put them back from there, or undo from History. ${d.trash_days ? `Each is deleted for good ${d.trash_days} day${d.trash_days === 1 ? "" : "s"} after it went in (change it in Settings → Rules).` : "Nothing is deleted until you empty the Trash."}</div></div>
     ${d.groups.length ? `<div class="toolbar"><button class="sm" data-act="dupAuto">Keep ${KEEP_LABEL[pref("dupes.keep")]} in every set below</button></div>` : ""}
     <div id="dgroups">${d.groups.map(g => `
       <div class="card dgroup" data-hash="${esc(g.hash)}">
-        <div class="row"><b>${g.copies} copies</b><span class="muted">${fmtBytes(g.size)} each</span><button class="sm right" data-act="dupResolve" data-hash="${esc(g.hash)}">Move extras to _to_delete</button></div>
+        <div class="row"><b>${g.copies} copies</b><span class="muted">${fmtBytes(g.size)} each</span><button class="sm right" data-act="dupResolve" data-hash="${esc(g.hash)}">Move extras to the Trash</button></div>
         ${g.files.map((f, i) => `<label class="row" style="margin-top:6px"><input type="radio" name="k-${esc(g.hash)}" value="${f.id}" ${i === keepIndex(g) ? "checked" : ""}>
           <span class="grow path" style="color:var(--ink)">${esc(f.path)}</span><span class="small muted">${fmtDate(f.mtime)}</span>
           <a href="javascript:void 0" class="small" data-act="open" data-id="${f.id}">view</a></label>`).join("")}
@@ -199,7 +199,7 @@ async function folderPairs() {
       <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" data-act="fpKeep" data-keep="${esc(p.a)}" data-remove="${esc(p.b)}">Keep the first; set aside the second's copies</button>
       <button class="sm" data-act="fpKeep" data-keep="${esc(p.b)}" data-remove="${esc(p.a)}">Keep the second; set aside the first's copies</button></div></div>`;
   };
-  $("#dgroups").insertAdjacentHTML("beforebegin", `<h3>Folders with the same files</h3><p class="muted small">Pairs of folders holding identical files, across drives too. Setting copies aside moves only the files the other folder also has to <code>_to_delete</code>; anything only that folder has stays.</p>
+  $("#dgroups").insertAdjacentHTML("beforebegin", `<h3>Folders with the same files</h3><p class="muted small">Pairs of folders holding identical files, across drives too. Setting copies aside moves only the files the other folder also has to the Trash; anything only that folder has stays.</p>
     <div class="fpairs">${d.pairs.slice(0, 12).map(row).join("")}</div><h3>Each set of copies</h3>`);
 }
 
@@ -265,7 +265,7 @@ export function ruleForm(r: Partial<Rule> = {}) {
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   fpKeep: el => guard(async () => {
-    if (!confirm(`Move the files in “${el.dataset.remove || "the top folder"}” that “${el.dataset.keep || "the top folder"}” also has to _to_delete? Files only it has stay.`)) return;
+    if (!confirm(`Move the files in “${el.dataset.remove || "the top folder"}” that “${el.dataset.keep || "the top folder"}” also has to the Trash? Files only it has stay.`)) return;
     const r = await api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/folders/resolve", { method: "POST", body: { keep: el.dataset.keep, remove: el.dataset.remove } });
     toast(`Set aside ${r.moved.length} cop${r.moved.length === 1 ? "y" : "ies"}${r.failed.length ? `; ${r.failed.length} couldn't be moved` : ""}`); viewDupes();
   }),
@@ -350,13 +350,13 @@ export const actions = {
       viewReview();
     });
   },
-  dupResolve: el => guard(async () => { const r = await resolveGroup(el.dataset.hash ?? ""); toast(`Moved ${r.moved.length} file(s) to _to_delete`); }),
+  dupResolve: el => guard(async () => { const r = await resolveGroup(el.dataset.hash ?? ""); toast(`Moved ${r.moved.length} file(s) to the Trash`); }),
   dupAuto: async () => {
     const hashes = $$(".dgroup").map(g => g.dataset.hash ?? ""); if (!hashes.length) return;
-    if (!confirm(`Keep ${KEEP_LABEL[pref("dupes.keep")]} in ${hashes.length} sets and move the rest to _to_delete?`)) return;
+    if (!confirm(`Keep ${KEEP_LABEL[pref("dupes.keep")]} in ${hashes.length} sets and move the rest to the Trash?`)) return;
     let n = 0;
     for (const h of hashes) { const radios = $$<HTMLInputElement>(`input[name="k-${CSS.escape(h)}"]`), g = S.dupes[h], i = g ? keepIndex(g) : 0; if (radios[i]) radios[i].checked = true; const r = await resolveGroup(h).catch(() => null); if (r) n += r.moved.length; }
-    toast(`Moved ${n} extra copies to _to_delete`);
+    toast(`Moved ${n} extra copies to the Trash`);
   },
   ruleEdit: el => ruleForm(el.dataset.id ? S.rules[el.dataset.id] : {}),
   ruleToggle: el => guard(async () => { const r = need(S.rules[el.dataset.id ?? ""], "The rule"); await api(`/api/rules/${r.id}`, { method: "PUT", body: { ...r, enabled: !r.enabled } }); viewRules(); }),

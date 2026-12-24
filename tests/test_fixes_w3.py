@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import time
 
 import pytest
 
@@ -243,3 +244,45 @@ def test_map_shows_the_nas_own_photos_as_photos():
     # and an empty map speaks of Immich only where there is one
     assert "; Immich needs to finish reading them first.\" : \"\"" not in m
     assert re.search(r"S\.cfg\.immich \? \"[^\"]*Immich[^\"]*\" : \"", m)
+
+
+# ---------------------------------------------------------------- Duplicates: what becomes of a copy set aside
+def test_a_copy_set_aside_is_deleted_with_the_trash(cl, monkeypatch):
+    """Why the page can't say "Nothing is deleted": a copy set aside is in the Trash, and the Trash empties itself."""
+    from onenas import config, files
+    keep = _file("W3/Papers/deed.pdf", hash="d" * 64, size=5)
+    aside = lambda rel: cl.post("/api/duplicates/resolve", json={"keep_id": keep, "remove_ids": [_file(rel, hash="d" * 64, size=5)]}).json()
+    long_ago = lambda full: time.time() - (40 * 86400 if "/W3/" in full else 0)
+
+    monkeypatch.setattr(config, "TRASH_DAYS", 30)
+    r = aside("W3/Downloads/deed (1).pdf")
+    assert r == {"moved": ["_to_delete/W3/Downloads/deed (1).pdf"], "failed": []}
+    copy = os.path.join(config.DATA_ROOT, r["moved"][0])
+    mine = [e for e in cl.get("/api/trash").json()["items"] if e["path"] == r["moved"][0]]
+    assert os.path.exists(copy) and len(mine) == 1 and mine[0]["empties"]            # the Trash page says when
+    monkeypatch.setattr(files, "_when", long_ago)
+    assert files.empty_old() == 1 and not os.path.exists(copy)
+    monkeypatch.undo()
+
+    monkeypatch.setattr(config, "TRASH_DAYS", 0)                                     # Settings: 0 keeps everything
+    copy = os.path.join(config.DATA_ROOT, aside("W3/Desktop/deed copy.pdf")["moved"][0])
+    monkeypatch.setattr(files, "_when", long_ago)
+    assert files.empty_old() == 0 and os.path.exists(copy)
+    assert os.path.exists(os.path.join(config.DATA_ROOT, "W3/Papers/deed.pdf"))      # the one that was kept, all along
+
+
+def test_duplicates_says_how_long_the_trash_keeps_a_copy(cl, monkeypatch):
+    from onenas import config
+    for days in (30, 7, 0):
+        monkeypatch.setattr(config, "TRASH_DAYS", days)
+        assert cl.get("/api/duplicates").json()["trash_days"] == days
+
+
+def test_duplicates_page_says_the_copies_go_to_the_trash():
+    js = _page("review.ts")
+    assert "Nothing is deleted. Empty that folder yourself" not in js
+    dup = "".join(js[js.index(a):js.index(b)] for a, b in (("export async function viewDupes()", "export async function viewRules()"),
+                                                           ("  fpKeep:", "  addExclude:"), ("  dupResolve:", "  ruleEdit:")))
+    # it's the Trash (the page that lists it, puts things back and says when each goes), not a folder to empty yourself
+    assert "_to_delete" not in dup and 'href="#/trash"' in dup
+    assert re.search(r"trash_days \? `[^`]*deleted for good \$\{[^`]*days?[^`]*` : \"Nothing is deleted until you empty the Trash", dup)

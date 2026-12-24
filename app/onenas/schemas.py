@@ -377,6 +377,7 @@ class Duplicates(TypedDict):
     groups: list[DupeGroup]
     total_groups: int
     total_wasted: int
+    trash_days: int     # the Trash deletes a copy set aside this many days after it went in; 0: never by itself
 
 
 class Rule(TypedDict):
