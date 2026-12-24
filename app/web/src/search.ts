@@ -1,14 +1,14 @@
-import type { Actions, FacetRow, Facets, Params, PhotoSearch, PictureHits, SearchResult, Suggestions } from "./types";
-import { $, KIND_LABEL, SORT_LABEL, api, errText, esc, guard, icon, ls, qs } from "./dom";
+import type { Actions, FacetRow, Facets, Params, PersonPage, PhotoSearch, PictureHits, SearchResult, Suggestions } from "./types";
+import { $, $maybe, KIND_LABEL, SORT_LABEL, api, errText, esc, guard, icon, ls, qs } from "./dom";
 import { pref } from "./prefs";
 import { itemsHTML, layoutButtons, thumbHTML } from "./items";
 import { nasTile, photoTile } from "./photos";
 import { go, setParams } from "./router";
 import { S, onPage, view } from "./state";
 
-export const FILTER_KEYS = ["kind", "doc_type", "correspondent", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max"];
+export const FILTER_KEYS = ["person", "kind", "doc_type", "correspondent", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max"];
 
-export const CSV_KEYS = ["kind", "category", "tag", "doc_type", "correspondent"];
+export const CSV_KEYS = ["person", "kind", "category", "tag", "doc_type", "correspondent"];
 /** The values of one of those, which go with commas between them. A sender or tag can have a comma of its own
  *  ("Acme, Inc."): one with a space after it, or nothing, is part of the name, and only a bare comma parts two, as the NAS reads them */
 const csvValues = (v: string | undefined) => (v || "").split(/,(?![ ,]|$)/).filter(x => /[^\s,]/.test(x));
@@ -52,6 +52,7 @@ export async function viewSearch(params: Params) {
       <div class="more" id="more"></div>
     </div></div>`;
   renderActiveFilters();
+  if (params.person) nameThem(csvValues(params.person));
   loadFacets();
   if (params.q && S.cfg.immich) loadPhotoStrip(params.q);
   if (params.q && S.cfg.pictures && !params.kind) loadPictureStrip(params.q);
@@ -112,6 +113,14 @@ qEl().addEventListener("keydown", e => {
 });
 document.addEventListener("click", e => { const t = e.target as HTMLElement; if (!t.closest("#qform")) closeSuggest(); else if (t.closest("a.sug")) setTimeout(closeSuggest, 0); });
 
+/** Whose photos a search keeps to ("Search within", on a person's page), by the numbers the address has. Asked for with
+ *  each search: somebody may have been given a name, or another one, since */
+const whose = new Map<string, string>();
+async function nameThem(ids: string[]) {
+  await Promise.all(ids.map(async id => { const d = await api<PersonPage>(`/api/people/${encodeURIComponent(id)}?limit=1`).catch(() => null); if (d) whose.set(id, d.person.name ?? ""); }));
+  if ($maybe("#activef")) renderActiveFilters();
+}
+
 export function renderActiveFilters() {
   const p = S.params, out = [];
   for (const k of FILTER_KEYS) {
@@ -119,6 +128,7 @@ export function renderActiveFilters() {
     const vals = CSV_KEYS.includes(k) ? csvValues(p[k]) : [p[k]];
     for (const v of vals) {
       let label = v;
+      if (k === "person") label = `Photos of ${whose.get(v) || "one person"}`;
       if (k === "kind") label = KIND_LABEL[v] || v;
       if (k === "category" && v === "__none__") label = "Uncategorized";
       if (k === "date_from") label = "From " + v; if (k === "date_to") label = "To " + v;

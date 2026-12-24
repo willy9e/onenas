@@ -9,6 +9,8 @@ import pytest
 
 from conftest import ROOT, client, reset_db
 
+OTHER = "Another-Strong-Pass-88"
+
 
 @pytest.fixture()
 def cl():
@@ -97,3 +99,45 @@ def test_approve_selected_goes_by_the_place_typed_for_each_file():
     assert "ids.filter(id => !typed.has(id))" in press
     assert '"/api/suggestions/bulk", { method: "POST", body: { action: v, ids: rest } }' in press
     assert press.count("alert(") == 1 and "suggested locations" not in press
+
+
+# ---------------------------------------------------------------- Search: within one person's photos, and out of them again
+def _account(cl, name, role, **more):
+    """Somebody else on this NAS, signed in."""
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": role, **more}).status_code == 200
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def test_whoever_may_search_a_persons_photos_may_read_whose_they_are(cl):
+    """What the results page asks to name the person a search is kept to: the owner, a viewer, and somebody kept to a folder."""
+    from onenas import db
+    photos = [_file(f"X10/family/{n}.jpg") for n in "ab"]
+    _file("X10/family/c.jpg")
+    with db.connect() as c:
+        anna = c.execute("INSERT INTO people (name) VALUES ('Anna') RETURNING id").fetchone()["id"]
+        for i in photos:
+            c.execute("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, %s, 0.95, %s::vector, %s)",
+                      (i, [0.2, 0.2, 0.3, 0.3], str([0.1] * 128), anna))
+    for who in (cl, _account(cl, "Vera", "viewer"), _account(cl, "Kit", "viewer", folders=["X10/family"])):
+        r = who.get(f"/api/people/{anna}", params={"limit": 1})
+        assert r.status_code == 200 and r.json()["person"]["name"] == "Anna"
+        assert who.get("/api/search", params={"person": str(anna)}).json()["total"] == 2          # what "Search within" lists
+
+
+def test_a_search_within_one_persons_photos_says_so():
+    """A search from Anna's page ("Search within") keeps to her photos, and so did every search after it: the results
+    page showed no sign of it, and nothing took her off again."""
+    js = _page("search.ts")
+    keys = {k: re.findall(r'"(\w+)"', re.search(rf"export const {k} = \[(.*?)\];", js)[1]) for k in ("FILTER_KEYS", "CSV_KEYS")}
+    assert "person" in keys["FILTER_KEYS"] and "person" in keys["CSV_KEYS"]          # a chip with a cross for each: a search can have several
+    chips = _between(js, "export function renderActiveFilters()", "\n}\n")
+    assert re.search(r'if \(k === "person"\) label = `Photos of \$\{', chips)
+    # by name, which the NAS is asked for: the address has only a number. The chips are drawn again when it comes
+    ask = _between(js, "async function nameThem(", "\n}\n")
+    assert "/api/people/${encodeURIComponent(id)}?limit=1" in ask and "renderActiveFilters()" in ask
+    assert "nameThem(" in _between(js, "export async function viewSearch(", "\n}\n")
