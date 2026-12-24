@@ -146,9 +146,11 @@ router = APIRouter()
 
 
 def state(conn) -> dict[str, Any]:
+    here = ready()
+    # Only while they're being done: that takes both its model and the setting (reading.embed_older)
     left = conn.execute("""SELECT count(*) AS n FROM items WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s)
-                           AND length(coalesce(text_content, '')) > 40""", (list(tidy.KINDS),)).fetchone()["n"] if ready() else None
-    return {"on": bool(config.MEANING_SEARCH), "ready": ready(), "downloading": bool(_get["running"]), "percent": round(100 * _get["done"] / SIZE) if _get["running"] else None,
+                           AND length(coalesce(text_content, '')) > 40""", (list(tidy.KINDS),)).fetchone()["n"] if here and config.MEANING_SEARCH else None
+    return {"on": bool(config.MEANING_SEARCH), "ready": here, "downloading": bool(_get["running"]), "percent": round(100 * _get["done"] / SIZE) if _get["running"] else None,
             "error": _get["error"], "left": left, "bytes": SIZE}
 
 

@@ -368,8 +368,10 @@ def next_batch(conn, n: int = BATCH) -> int:
 # ---------------------------------------------------------------- the API
 def state(conn) -> dict[str, Any]:
     total = sum(s for _, s, _ in MODELS.values())
-    left = conn.execute(f"SELECT count(*) AS n {TODO}").fetchone()["n"] if config.PICTURE_SEARCH else None
-    return {"on": bool(config.PICTURE_SEARCH), "ready": ready(), "downloading": bool(_get["running"]),
+    here = ready()
+    # Only while they're being done: that takes both the setting and its model (next_batch)
+    left = conn.execute(f"SELECT count(*) AS n {TODO}").fetchone()["n"] if config.PICTURE_SEARCH and here else None
+    return {"on": bool(config.PICTURE_SEARCH), "ready": here, "downloading": bool(_get["running"]),
             "percent": round(100 * _get["done"] / total) if _get["running"] else None, "error": _get["error"], "left": left, "bytes": total}
 
 

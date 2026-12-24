@@ -1,5 +1,6 @@
 """Search by meaning and photo search, the bookkeeping around them: watching how far they've got isn't
-using OneNAS, and Tasks says of each job what the worker really does with it."""
+using OneNAS, what's to go is counted only while it's being done, and Tasks says of each job what the
+worker really does with it."""
 import os
 import re
 import time
@@ -49,6 +50,25 @@ def test_watching_how_far_it_got_isnt_using_onenas(cl, monkeypatch):
             return background.busy(c)                      # what the worker looks at before the heavy jobs
     assert [p for p in ("/api/meaning", "/api/pictures", "/api/pictures/chip") if held_off_by(p)] == []
     assert held_off_by("/api/pictures/search?q=dog") and held_off_by("/api/browse")        # somebody searching or looking around is using it
+
+
+BILL = "Statement for March 2026. Total amount due $131.60."
+
+
+def test_whats_to_go_is_counted_only_while_its_being_done(cl, monkeypatch):
+    """Search by meaning was counted after it was turned off too, photo search without its model too. Neither job works then."""
+    from onenas import config, meaning, pictures
+    _add("Docs/bill.pdf", text_content=BILL)
+    _add("Photos/dog.jpg")
+    for part, switch, path in ((meaning, "MEANING_SEARCH", "/api/meaning"), (pictures, "PICTURE_SEARCH", "/api/pictures")):
+        left = {}
+        for on, here in ((True, True), (True, False), (False, True), (False, False)):
+            monkeypatch.setattr(config, switch, on)
+            monkeypatch.setattr(part, "ready", lambda here=here: here)
+            d = cl.get(path).json()
+            assert (d["on"], d["ready"]) == (on, here)
+            left[on, here] = d["left"]
+        assert left == {(True, True): 1, (True, False): None, (False, True): None, (False, False): None}, path
 
 
 # ---------------------------------------------------------------- Tasks
