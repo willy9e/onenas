@@ -284,7 +284,9 @@ def security(request: Request):
 @router.post("/api/security/sessions/others/end")
 def end_others(request: Request):
     with db.connect() as c:
-        n = c.execute("DELETE FROM sessions WHERE token_hash <> %s", (auth._digest(request.cookies.get(COOKIE, "")),)).rowcount
+        gone = c.execute("DELETE FROM sessions WHERE token_hash <> %s RETURNING expires_at > now() AS live",
+                         (auth._digest(request.cookies.get(COOKIE, "")),)).fetchall()
+        n = sum(r["live"] for r in gone)       # one that had run out wasn't signed in any more, nor on the list
         activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
     return {"ended": n}
 

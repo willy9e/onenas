@@ -77,6 +77,26 @@ def test_sign_out_everywhere_else(fresh):
     assert cl.post("/api/security/sessions/nope/end").status_code == 400
 
 
+def test_signing_the_others_out_counts_the_ones_on_the_list(fresh):
+    """A sign-in that has run out stays in the database until somebody signs in again. It isn't on the list
+    of signed-in browsers, but it was counted: "Signed out 3" with one other browser there."""
+    from onenas import auth, db
+    cl = _tc()
+    cl.post("/api/setup/password", json={"password": GOOD})
+    auth.reset_limits()
+    other = _tc()
+    assert other.post("/api/login", json={"password": GOOD}).status_code == 200
+    with db.connect() as c:
+        for n in range(2):
+            c.execute("INSERT INTO sessions (token_hash, expires_at) VALUES (%s, now() - interval '1 day')", (str(n) * 64,))
+    assert [s["current"] for s in cl.get("/api/security").json()["sessions"]].count(False) == 1
+    assert cl.post("/api/security/sessions/others/end").json() == {"ended": 1}
+    assert other.get("/api/stats").status_code == 401 and cl.get("/api/stats").status_code == 200
+    assert any(a["kind"] == "security" and a["detail"] == "Signed out 1 other browser" for a in cl.get("/api/activity").json()["rows"])
+    with db.connect() as c:
+        assert c.execute("SELECT count(*) AS n FROM sessions").fetchone()["n"] == 1        # the ones that had run out went with it
+
+
 def test_the_list_of_signed_in_browsers_says_whose_each_is(fresh):
     """The owner's list holds every account's browsers and phones, and nothing said whose each one is:
     a family member's phone couldn't be told from a stranger's."""
