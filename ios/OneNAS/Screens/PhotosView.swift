@@ -908,6 +908,8 @@ struct PhotoDetails: View {
     var onFile: ((Item) -> Void)?
     /// What the camera wrote into a file on the NAS: asked for when the sheet opens.
     @State private var extra: PhotoFacts?
+    /// Who the NAS found in it, those that have a name.
+    @State private var people: [String] = []
     @State private var marking = false
     /// What marking it did, in the web's words.
     @State private var said: String?
@@ -923,15 +925,16 @@ struct PhotoDetails: View {
         var id: String { icon + text }
     }
 
-    /// The lines, in the web's order. `extra` fills in the camera for a file on the NAS.
-    nonisolated static func facts(for shot: Shot, extra: PhotoFacts? = nil) -> [Fact] {
+    /// The lines, in the web's order. `extra` and `people` fill in the camera and the names for a file on the NAS.
+    nonisolated static func facts(for shot: Shot, extra: PhotoFacts? = nil, people: [String] = []) -> [Fact] {
         func pick(_ own: String?, _ read: String?) -> String { own?.isEmpty == false ? own! : read ?? "" }
         var out: [Fact] = []
         let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.live != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
         out.append(Fact(icon: "calendar", text: shot.taken?.formatted(date: .long, time: .shortened) ?? "Undated", detail: kind, strong: true))
         let place = pick(shot.place, extra?.place)
         if !place.isEmpty { out.append(Fact(icon: "mappin.and.ellipse", text: place)) }
-        if !shot.people.isEmpty { out.append(Fact(icon: "person.2", text: shot.people.joined(separator: ", "))) }
+        let names = shot.people.isEmpty ? people : shot.people
+        if !names.isEmpty { out.append(Fact(icon: "person.2", text: names.joined(separator: ", "))) }
         let camera = [pick(shot.camera, extra?.camera), pick(shot.settings, extra?.settings), pick(shot.lens, extra?.lens)].filter { !$0.isEmpty }
         if let first = camera.first { out.append(Fact(icon: "camera", text: first, detail: camera.dropFirst().joined(separator: "\n"))) }
         if let caption = shot.caption, !caption.isEmpty { out.append(Fact(icon: "text.quote", text: caption)) }
@@ -984,14 +987,17 @@ struct PhotoDetails: View {
         .problem($problem)
         .task(id: shot.id) {
             extra = nil
+            people = []
             said = nil
             guard case .nas(let id) = shot.home, let c = session.client else { return }
+            async let faces = c.faces(in: id)
             extra = try? await c.photoFacts(id)
+            people = FoundFace.names(in: (try? await faces) ?? [])
         }
     }
 
     private var lines: some View {
-        let facts = Self.facts(for: shot, extra: extra)
+        let facts = Self.facts(for: shot, extra: extra, people: people)
         return VStack(spacing: 0) {
             ForEach(Array(facts.enumerated()), id: \.element.id) { i, fact in
                 if i > 0 { CardDivider(inset: 48) }

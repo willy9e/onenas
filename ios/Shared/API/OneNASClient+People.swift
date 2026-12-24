@@ -53,6 +53,12 @@ struct FoundFace: Decodable, Sendable, Identifiable, Hashable {
 
     /// Somebody with a name: their page is worth going to.
     var isNamed: Bool { personId != nil && name?.isEmpty == false }
+
+    /// Who's in a photo, each once: a face can be found twice, in a mirror or a collage.
+    static func names(in faces: [FoundFace]) -> [String] {
+        var had: Set<String> = []
+        return faces.compactMap { $0.isNamed ? $0.name : nil }.filter { had.insert($0).inserted }
+    }
 }
 
 /// Everything with a place: photos and videos from Immich, and files on the NAS that say where they

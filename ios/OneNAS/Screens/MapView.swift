@@ -103,6 +103,15 @@ struct MapView: View {
             picked = []
             aim(at: places.value?.pins(show) ?? [])
         }
+        .onChange(of: mode) {
+            // What this account hides from now on goes at once, and the NAS sends the rest
+            if mode == .hide {
+                viewing = nil
+                picked = []
+                places = .waiting
+            }
+            Task { await load() }
+        }
     }
 
     // ---------------------------------------------------------------- the page
@@ -249,7 +258,7 @@ struct MapView: View {
         func now(_ pins: [MapPin]) -> [MapPin] {
             pins.compactMap { pin in
                 guard pin.id == id else { return pin }
-                if on, mode == .hide { return nil }
+                if mode.leavesOut(on) { return nil }
                 var pin = pin
                 pin.sensitive = on
                 return pin
@@ -404,7 +413,7 @@ private struct PlaceViewer: ViewModifier {
             }
         }
         if let failed { return failed }
-        let gone = on && mode == .hide
+        let gone = mode.leavesOut(on)
         if gone { viewing = nil }
         gallery.mark(shot.id, on, gone: gone)
         onMark(shot.id, on)
@@ -423,7 +432,7 @@ private struct PlaceTile: View {
     var onFile: (Item) -> Void
 
     var body: some View {
-        let veiled = pin.isPicture && pin.sensitive && mode == .blur && !gallery.shown.contains(pin.id)
+        let veiled = pin.isPicture && mode.veils(pin.sensitive, tapped: gallery.shown.contains(pin.id))
         Button {
             if veiled {
                 withAnimation(.easeOut(duration: 0.2)) { _ = gallery.shown.insert(pin.id) }
@@ -578,13 +587,11 @@ struct PlaceView: View {
     private var mode: SensitiveMode { session.config?.sensitiveMode ?? .blur }
 
     private var all: [MapPin] {
-        guard !changed.isEmpty else { return pins }
+        guard !changed.isEmpty || mode == .hide else { return pins }
         return pins.compactMap { pin in
-            guard let on = changed[pin.id] else { return pin }
-            if on, mode == .hide { return nil }
             var pin = pin
-            pin.sensitive = on
-            return pin
+            pin.sensitive = changed[pin.id] ?? pin.sensitive
+            return mode.leavesOut(pin.sensitive) ? nil : pin
         }
     }
 

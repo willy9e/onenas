@@ -61,9 +61,14 @@ struct PhotoTile: View {
                         .foregroundStyle(Theme.muted.opacity(0.45))
                 }
             }
-            .overlay { if veiled, picture != nil { veil } }
-            .overlay(alignment: .topLeading) { if live, !veiled, !held { liveMark } }
-            .overlay(alignment: .bottomTrailing) { if video, !held { videoMark } }
+            .overlay {
+                // The tile doesn't grow with the type: past a point these words would only be cut off
+                Color.clear
+                    .overlay { if veiled, picture != nil { veil } }
+                    .overlay(alignment: .topLeading) { if live, !veiled, !held { liveMark } }
+                    .overlay(alignment: .bottomTrailing) { if video, !held { videoMark } }
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            }
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .contentShape(Rectangle())          // a filled picture is wider than its tile; a tap outside isn't this tile's
             .task(id: Asking(url: url, round: session.returns)) { await fetch() }

@@ -159,7 +159,7 @@ struct SearchView: View {
                 ForEach(kinds, id: \.v) { row in
                     NavigationLink(value: Route.search(SearchQuery(kind: row.v, sort: .newest))) {
                         HStack(spacing: 10) {
-                            Image(systemName: SearchWords.icon(row.v))
+                            Image(systemName: Kind.icon(row.v))
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(Theme.shared.accent)
                                 .iconColumn(24)

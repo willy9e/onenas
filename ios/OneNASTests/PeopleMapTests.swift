@@ -245,4 +245,25 @@ final class PeopleMapTests: XCTestCase {
         XCTAssertEqual(facts.map(\.to), [nil, .place(pin)])
         XCTAssertNil(FormatFacts.camera(["geo:lat": "35.5951", "geo:long": "-82.5515"]).first?.to)
     }
+
+    /// Who the NAS found in a photo of its own goes where Immich's names stand for one of Immich's.
+    func testTheNamesInAPhotosDetails() {
+        let faces = [FoundFace(id: 1, personId: 3, name: "Mira"), FoundFace(id: 2, personId: nil, name: nil), FoundFace(id: 3, personId: 4, name: ""),
+                     FoundFace(id: 4, personId: 5, name: "Jonah"), FoundFace(id: 5, personId: 3, name: "Mira")]
+        XCTAssertEqual(FoundFace.names(in: faces), ["Mira", "Jonah"])
+        let picture = URL(string: "http://nas.test/a")!
+        var shot = Shot(id: "n7", home: .nas(7), name: "IMG_7.jpg", isVideo: false, thumb: picture, big: picture)
+        func names(_ people: [String]) -> [String] { PhotoDetails.facts(for: shot, people: people).filter { $0.icon == "person.2" }.map(\.text) }
+        XCTAssertEqual(names([]), [])
+        XCTAssertEqual(names(["Mira", "Jonah"]), ["Mira, Jonah"])
+        shot.people = ["Ada"]
+        XCTAssertEqual(names(["Mira"]), ["Ada"])
+    }
+
+    func testASmartAlbumAboutSomebodyOpensAsASearch() {
+        XCTAssertEqual(PhotoAlbumView.rules(["person": "3"]), ["person: someone"])
+        XCTAssertEqual(PhotoAlbumView.search(for: ["person": "3", "kind": "image"])?.person, 3)
+        XCTAssertNil(PhotoAlbumView.search(for: ["person": "3,5"]))
+        XCTAssertNil(PhotoAlbumView.search(for: ["ext": ".jpg"]))
+    }
 }

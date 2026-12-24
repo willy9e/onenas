@@ -196,6 +196,14 @@ enum Kind {
         case "code": "chevron.left.forwardslash.chevron.right"
         case "spreadsheet": "tablecells"
         case "presentation": "rectangle.on.rectangle"
+        case "email": "envelope"
+        case "model3d": "cube"
+        case "design": "paintbrush"
+        case "calendar": "calendar"
+        case "contact": "person.crop.circle"
+        case "track": "map"
+        case "finance": "banknote"
+        case "sidecar": "doc.badge.gearshape"
         default:
             switch type {
             case "pdf": "doc.richtext"

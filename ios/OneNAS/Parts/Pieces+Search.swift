@@ -22,20 +22,6 @@ enum SearchWords {
         }
     }
 
-    /// An icon for a kind in the File type list. `Kind.icon` knows the everyday ones.
-    static func icon(_ kind: String) -> String {
-        switch kind {
-        case "email": "envelope"
-        case "model3d": "cube"
-        case "design": "paintbrush"
-        case "calendar": "calendar"
-        case "contact": "person.crop.circle"
-        case "track": "map"
-        case "finance": "banknote"
-        case "sidecar": "doc.badge.gearshape"
-        default: Kind.icon(kind)
-        }
-    }
 }
 
 /// The filters the web's search page has beside File type. The NAS counts the files each value

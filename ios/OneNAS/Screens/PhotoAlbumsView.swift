@@ -456,7 +456,7 @@ struct PhotoAlbumView: View {
     }
 
     /// The same search on the Search page, when that page can ask everything the album asks. It
-    /// can't ask for a kind of file by its ending, for dates or for a person.
+    /// can't ask for a kind of file by its ending, for dates, or for two people at once.
     nonisolated static func search(for smart: [String: String]) -> SearchQuery? {
         var query = SearchQuery()
         for (key, value) in smart where !value.isEmpty {
@@ -468,6 +468,9 @@ struct PhotoAlbumView: View {
             case "folder": query.folder = value
             case "doc_type", "docType": query.docType = value
             case "correspondent": query.correspondent = value
+            case "person":
+                guard let person = Int(value) else { return nil }
+                query.person = person
             case "sort": query.sort = SearchQuery.Sort(rawValue: value) ?? query.sort
             default: return nil
             }

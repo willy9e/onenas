@@ -269,6 +269,14 @@ struct PersonView: View {
             // the first lot is showing, which reading again would roll back up.
             if (page.value?.photos.count ?? 0) <= Self.pageSize { await load() }
         }
+        .onChange(of: mode) {
+            // What this account hides from now on goes at once, and the NAS sends the rest
+            if mode == .hide {
+                viewing = nil
+                page = .waiting
+            }
+            Task { await load() }
+        }
     }
 
     /// How many the web asks for at a time.
@@ -320,7 +328,7 @@ struct PersonView: View {
     }
 
     private func tile(_ photo: PersonPage.Picture, of person: Person) -> some View {
-        let key = "n\(photo.id)", veiled = sensitive.contains(photo.id) && mode == .blur && !shown.contains(key)
+        let key = "n\(photo.id)", veiled = mode.veils(sensitive.contains(photo.id), tapped: shown.contains(key))
         return Button {
             if veiled {
                 // As in Photos: the first tap shows a blurred picture, the next one opens it
@@ -466,7 +474,7 @@ struct PersonView: View {
         if let failed = await session.attempt({ try await $0.markSensitive(item: item, on: on) }) { return failed }
         shown.remove(shot.id)
         if on { sensitive.insert(item) } else { sensitive.remove(item) }
-        if on, mode == .hide {
+        if mode.leavesOut(on) {
             viewing = nil
             if var now = page.value {
                 now.photos.removeAll { $0.id == item }
