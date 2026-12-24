@@ -69,6 +69,9 @@ PAPERS = ("a photo of a receipt", "a photo of a printed document", "a scanned do
           "a photo of an invoice", "a photo of an ID card", "a photo of a business card", "a photo of a whiteboard with writing", "a screenshot of a phone or computer",
           "a photo of a sign with text", "a photo of a book", "a certificate", "a label with small print", "a picture of a map")
 NOT_THINGS = ("receipt", "document", "screenshot", "sign", "book", "map")
+# What the tags' list has no word for: most family photos are simply of someone, somewhere
+SCENES = ("a photo of a person", "a photo of a person smiling", "a selfie", "a photo of two people", "a photo of a child", "a photo of a family", "a photo of a room",
+          "a photo taken outdoors", "a photo of nature", "a photo of the sky", "a photo taken at night", "a photo of an object")
 CLEAR = 0.02             # it's only called a snapshot when something else fits better by this much; when unsure, the AI looks
 
 
@@ -76,7 +79,7 @@ CLEAR = 0.02             # it's only called a snapshot when something else fits 
 def _papers():
     import numpy as np
     return (np.array([pictures.text_vector(p) for p in PAPERS]),
-            np.array([pictures.text_vector(p) for t, p in THINGS.items() if t not in NOT_THINGS]))
+            np.array([pictures.text_vector(p) for p in [*(p for t, p in THINGS.items() if t not in NOT_THINGS), *SCENES]]))
 
 
 def is_paper(vec) -> bool:

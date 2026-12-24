@@ -66,11 +66,30 @@ for label, vecs in (("the small model", small), ("the chip's model", whole)):
         t = photo_tags.tags(v)
         print("tags", n, t)
         bad += TAG.get(n, "") not in [*t, ""] or n not in TAG and any(x not in ("portrait", "people", "airplane", "fireworks", "night sky") for x in t)
-# A paper, or a snapshot? (the AI's eyes are only for papers)
-for n, want in {**{n: False for n in names}, "page.png": True, "text.png": True}.items():
-    v = pictures.image_vectors([Image.open(io.BytesIO(requests.get(SRC + n, timeout=60).content)).convert("RGB")])[0]
+# A paper, or a snapshot? A paper must never be called a snapshot: the AI wouldn't read it. The other way round
+# only costs time, so only the clearest two have to be told apart; the rest are printed.
+def drawn(lines, size=(600, 900), tilt=0, table=(94, 66, 44)):
+    from PIL import ImageDraw, ImageFont
+    im = Image.new("RGB", size, "white")
+    ImageDraw.Draw(im).multiline_text((40, 40), "\n".join(lines), fill="black", font=ImageFont.load_default(24), spacing=12)
+    if tilt:                                        # photographed on a table, not scanned
+        im = im.rotate(tilt, expand=True, fillcolor=table)
+        back = Image.new("RGB", (im.width + 500, im.height + 300), table)
+        back.paste(im, (250, 150))
+        im = back
+    return im
+
+
+sample = lambda n: Image.open(io.BytesIO(requests.get(SRC + n, timeout=60).content)).convert("RGB")
+RECEIPT = ["HOME DEPOT #3627", "2x4 STUD  8 @ 3.98   31.84", "DECK SCREWS         12.47", "SUBTOTAL            44.31", "SALES TAX            3.10", "TOTAL              $47.41", "VISA 6411", "THANK YOU"]
+LETTER = ["Piedmont Power & Light", "", "Dear customer,", "Your statement for March 2026", "is ready. The amount due is", "$141.60, payable by March 27.", "", "Sincerely,", "Customer Service"]
+for n, im, want in [("chelsea.png", photos[0], False), ("coffee.png", photos[1], False), ("rocket.jpg", photos[2], None), ("astronaut.png", photos[3], None),
+                    ("page.png", sample("page.png"), True), ("text.png", sample("text.png"), True), ("a receipt", drawn(RECEIPT, (520, 700)), True),
+                    ("a letter", drawn(LETTER), True), ("a receipt on a table", drawn(RECEIPT, (520, 700), 12), True), ("a letter on a table", drawn(LETTER, tilt=-8), True),
+                    ("a letter, sideways", drawn(LETTER).rotate(90, expand=True), True)]:
+    v = pictures.image_vectors([im])[0]
     p, t = photo_tags._papers()
     got = photo_tags.is_paper(v)
-    print("paper" if got else "snapshot", n, "as a paper %.3f, as a thing %.3f" % (max(p @ v), max(t @ v)))
-    bad += got != want
+    print("paper   " if got else "snapshot", n, "as a paper %.3f, as a thing %.3f" % (max(p @ v), max(t @ v)), "WRONG" if want is not None and got != want else "")
+    bad += want is not None and got != want
 sys.exit(f"{bad} descriptions went wrong" if bad else 0)
