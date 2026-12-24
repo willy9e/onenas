@@ -100,8 +100,12 @@ export function tracksHTML(t: Item[], showAlbum: boolean, inPl: boolean) {
 // The player stays at the bottom while you move around OneNAS
 export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: number }) {
   const x = list[i]; if (!x) return;
-  const player: PlayerState = S.player = { ...(S.player || {}), queue: list, i, cur: x };
-  if (how || !list.includes(S.player?.cur ?? x)) player.book = !!how?.book;
+  // Next, Previous and the end of a track hand back the list that's playing; anything else starts another one
+  const was = S.player, same = was?.queue === list;
+  const player: PlayerState = S.player = { ...(was || {}), queue: list, i, cur: x };
+  // another list is a song again after an audiobook, and plays in its own order: Shuffle belonged to the old list
+  if (how || !same) player.book = !!how?.book;
+  if (!same) { player.shuffle = false; player.orig = undefined; }
   if (how?.at) player.resumeAt = how.at;
   let bar = $maybe("#player");
   if (!bar) {
@@ -136,7 +140,9 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
   part(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
   part(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
   player.saved = Date.now();
-  au.src = `/api/file/${x.id}`; if (player.book) au.defaultPlaybackRate = Number(ls("bookrate")) || 1; au.play().catch(() => {});
+  // a new file starts at the audio's default speed, so that has to be 1 again for a song after a book
+  au.defaultPlaybackRate = player.book ? Number(ls("bookrate")) || 1 : 1;
+  au.src = `/api/file/${x.id}`; au.play().catch(() => {});
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
     navigator.mediaSession.setActionHandler("nexttrack", () => A.muNext());

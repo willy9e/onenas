@@ -198,3 +198,18 @@ def test_approve_all_says_so_when_one_press_cannot_take_them_all(cl):
     assert cl.get("/api/suggestions/groups", params={"by": "from"}).json()["matching"] == most + 2
     assert _approve_all(cl) == most
     assert [round(s["confidence"], 1) for s in cl.get("/api/suggestions").json()] == [0.3, 0.3]     # the least sure are left
+
+
+# ---------------------------------------------------------------- Music: a song after an audiobook is a song again
+def test_a_song_after_a_book_starts_as_a_song():
+    js = _page("music.ts")
+    play = js[js.index("export function playQueue("):js.index("// Audiobooks, podcasts and other long audio")]
+    # "is another list starting?" was asked after the player's state had been overwritten with the new song, so
+    # the answer was always no: the book's speed, controls and cover stayed, and so did Shuffle from the old list
+    assert "list.includes(S.player?.cur ?? x)" not in play
+    now = play.index("S.player = {")
+    assert re.search(r"\bwas = S\.player, same = was\?\.queue === list;", play[:now])
+    assert "if (how || !same) player.book = !!how?.book;" in play[now:]
+    assert re.search(r"if \(!same\) \{ player\.shuffle = false; player\.orig = undefined; \}", play[now:])
+    # loading a file puts the speed back to the audio's default one, which a book had set to its own
+    assert re.search(r"au\.defaultPlaybackRate = player\.book \? [^;]+ : 1;", play[:play.index("au.src = ")])
