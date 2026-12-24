@@ -70,6 +70,65 @@ def test_an_earlier_version_never_opens_as_a_page(cl):
     assert r.headers["content-type"] == "application/pdf" and r.headers["content-disposition"].startswith("attachment")
 
 
+def _rot(rel, body):
+    """Change a file's contents but keep its size and date, the way corruption does."""
+    st = os.stat(_full(rel))
+    assert len(body) == st.st_size
+    with open(_full(rel), "r+b") as f:
+        f.write(body)
+    os.utime(_full(rel), ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def test_putting_a_version_back_keeps_what_the_file_holds_now(cl, monkeypatch):
+    from onenas import db, integrity, versions
+    doc = _real_file("S4a/plan.txt", b"first draft")
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+    first = cl.get(f"/api/items/{doc}/versions").json()[0]["id"]
+    put_back = lambda: cl.post(f"/api/items/{doc}/versions/{first}/restore")
+    now = lambda: open(_full("S4a/plan.txt"), "rb").read()
+    kept = lambda: sorted(cl.get(f"/api/items/{doc}/versions/{v['id']}/file").content for v in cl.get(f"/api/items/{doc}/versions").json())
+    # written over the share since OneNAS last read it: the index still has the first draft's checksum
+    open(_full("S4a/plan.txt"), "wb").write(b"second draft, an afternoon's work")
+    assert put_back().json()["ok"] and now() == b"first draft"
+    assert kept() == [b"first draft", b"second draft, an afternoon's work"]
+    # written again, and the scanner has seen it (the reader hasn't yet, so there's no checksum at all)
+    open(_full("S4a/plan.txt"), "wb").write(b"third draft")
+    with db.connect() as c:
+        c.execute("UPDATE items SET hash = NULL, status = 'new' WHERE id = %s", (doc,))
+    assert put_back().json()["ok"] and now() == b"first draft"
+    assert kept() == [b"first draft", b"second draft, an afternoon's work", b"third draft"]
+
+    # it can't be kept (it changed while it was copied, the disk is full, it can't be read): then it stays as it is
+    open(_full("S4a/plan.txt"), "wb").write(b"fourth draft")
+
+    def full_disk(*a):
+        raise OSError(28, "No space left on device")
+    for cant in (lambda *a: False, full_disk):
+        monkeypatch.setattr(versions, "_save_object", cant)
+        r = put_back()
+        assert r.status_code == 409 and "wasn't changed" in r.json()["detail"] and now() == b"fourth draft"
+    monkeypatch.undo()
+    os.chmod(_full("S4a/plan.txt"), 0)
+    try:
+        assert put_back().status_code == 409
+    finally:
+        os.chmod(_full("S4a/plan.txt"), 0o644)
+    assert now() == b"fourth draft" and len(kept()) == 3
+
+    # a file that's gone has nothing to keep: the version comes back in its place
+    os.unlink(_full("S4a/plan.txt"))
+    assert put_back().json()["ok"] and now() == b"first draft" and len(kept()) == 3
+    # and what the bit-rot check found damaged isn't kept: it would only push a good version out
+    _rot("S4a/plan.txt", b"first draFT")
+    with db.connect() as c:
+        c.execute("UPDATE items SET status = 'done' WHERE id = %s", (doc,))
+        assert integrity.check_one(c, c.execute("SELECT * FROM items WHERE id = %s", (doc,)).fetchone()) == "bad"
+    issue = cl.get("/api/integrity").json()["issues"][0]["id"]
+    assert cl.post(f"/api/integrity/{issue}/restore").json()["ok"] and now() == b"first draft"
+    assert kept() == [b"first draft", b"second draft, an afternoon's work", b"third draft"]
+
+
 # ---------------------------------------------------------------- similar photos
 def _signin(name):
     from fastapi.testclient import TestClient

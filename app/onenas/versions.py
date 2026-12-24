@@ -162,8 +162,10 @@ def start(every=120):
 
 
 def restore_version(conn, item_id: int, vid: int) -> str:
-    """Write version vid over the file. The file as it is now is kept as a version first, if it's
-    still intact (a damaged one isn't worth keeping), so putting a version back can be undone."""
+    """Write version vid over the file. The file as it is now is kept as a version first, so putting
+    a version back can be undone: whatever it holds, also what was written since OneNAS last read it
+    (the index's checksum is an hour old at times). Only what the bit-rot check found damaged isn't
+    kept (it isn't worth keeping). A file that can't be kept isn't written over."""
     it = conn.execute("SELECT id, path, ext, hash, size, mtime FROM items WHERE id = %s", (item_id,)).fetchone()
     v = conn.execute("SELECT * FROM file_versions WHERE id = %s AND item_id = %s", (vid, item_id)).fetchone()
     if not it or not v:
@@ -172,11 +174,19 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     if not os.path.isfile(src):
         raise HTTPException(410, "That version's copy is missing from .onenas-versions")
     full = os.path.join(config.DATA_ROOT, it["path"])
-    if it["hash"]:
+    if os.path.exists(full):                     # one that's gone has nothing to keep
         try:
-            _keep_now(conn, it)
-        except OSError:
-            pass
+            st = os.stat(full)
+            now = extract.file_hash(full, st.st_size)
+            damaged = conn.execute("SELECT 1 FROM integrity_issues WHERE item_id = %s AND resolved IS NULL AND found = %s",
+                                   (item_id, now)).fetchone()
+            kept = bool(damaged) or save_current(conn, {**it, "hash": now, "size": st.st_size,
+                                                        "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc)})
+        except OSError as e:
+            log.info("couldn't keep %s as it is now: %s", it["path"], e)
+            kept = False
+        if not kept:
+            raise HTTPException(409, "The file as it is now couldn't be kept as a version, so it wasn't changed")
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-restore-")
     with os.fdopen(fd, "wb") as out, open(src, "rb") as s:
         shutil.copyfileobj(s, out, 1024 * 1024)
@@ -191,6 +201,7 @@ def restore_version(conn, item_id: int, vid: int) -> str:
 
 
 def _keep_now(conn, it):
+    """Keep the file if it's still what the index has. The document editor's save uses this (addons/docedit)."""
     full = os.path.join(config.DATA_ROOT, it["path"])
     if os.path.isfile(full) and extract.file_hash(full, os.path.getsize(full)) == it["hash"]:
         if _save_object(full, it["hash"], it["ext"]):
