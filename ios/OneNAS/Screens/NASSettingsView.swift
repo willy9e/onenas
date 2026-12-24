@@ -702,7 +702,7 @@ struct SettingGroupView: View {
 
     var body: some View {
         CardList {
-            Section { SettingsNote(text: group.note) }
+            SettingsIntro(text: group.note)
             Section {
                 ForEach(group.parts) { part in
                     NavigationLink { SettingsForm(part: part) } label: { SettingsLabel(title: part.title, icon: part.icon, detail: part.brief ?? part.note) }
@@ -762,6 +762,7 @@ struct MyAccountView: View {
 struct SettingsForm: View {
     var part: SettingPart
     @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
     @State private var loaded: Loaded<NasSettings> = .waiting
     @State private var edits: [String: J] = [:]
     @State private var problem: String?
@@ -787,7 +788,7 @@ struct SettingsForm: View {
     var body: some View {
         LoadedView(state: loaded, retry: load, showsWayOut: false) { settings in
             CardForm {
-                if !part.note.isEmpty { Section { SettingsNote(text: part.note) } }
+                if !part.note.isEmpty { SettingsIntro(text: part.note) }
                 ForEach(part.blocks) { block in
                     let fields = block.fields.filter { !$0.more && shown($0, settings) }
                     let folded = block.fields.filter { $0.more && shown($0, settings) }
@@ -823,7 +824,16 @@ struct SettingsForm: View {
         }
         .navigationTitle(part.title)
         .navigationBarTitleDisplayMode(.inline)
+        // With something changed and not saved, the way back is a Cancel that asks: a swipe from the
+        // edge would throw the changes away without a word.
+        .navigationBarBackButtonHidden(!edits.isEmpty)
         .toolbar {
+            if !edits.isEmpty {
+                ToolbarItem(placement: .cancellationAction) {
+                    AskingButton("Cancel", question: "Discard your changes?", yes: "Discard changes", role: .destructive) { dismiss() }
+                        .disabled(saving)
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 if saving { ProgressView() } else {
                     Button(saved && edits.isEmpty ? "Saved" : "Save") { save() }.disabled(edits.isEmpty)

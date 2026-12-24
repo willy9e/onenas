@@ -44,7 +44,7 @@ struct SecurityView: View {
     var body: some View {
         LoadedView(state: security, retry: load, showsWayOut: false) { s in
             CardList {
-                Section { SettingsNote(text: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.") }
+                SettingsIntro(text: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.")
                 Section {
                     NavigationLink { PasswordView() } label: {
                         SettingsLabel(title: "Password", icon: "key", detail: "A password protects OneNAS. Changing it signs out every other browser.")
@@ -351,7 +351,7 @@ struct PeopleSharingView: View {
 
     var body: some View {
         CardList {
-            Section { SettingsNote(text: "Accounts for family or friends, and links that share a file or folder with anyone.") }
+            SettingsIntro(text: "Accounts for family or friends, and links that share a file or folder with anyone.")
             Section {
                 NavigationLink { AccountsView() } label: {
                     row("Accounts", "person.2", "Give family or a friend their own sign-in.", counts.accounts)
@@ -411,9 +411,7 @@ struct AccountsView: View {
     var body: some View {
         LoadedView(state: accounts, retry: load, showsWayOut: false) { list in
             CardList {
-                Section {
-                    SettingsNote(text: "Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.")
-                }
+                SettingsIntro(text: "Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.")
                 if list.isEmpty {
                     Section { SettingsEmpty(icon: "person.2", title: "Only you", text: "Add an account for someone else, with the folders they may see.") }
                 } else {
@@ -653,9 +651,7 @@ struct LinksView: View {
         LoadedView(state: links, retry: load, showsWayOut: false) { shares in
             let live = shares.filter(\.live), ended = shares.filter { !$0.live }
             CardList {
-                Section {
-                    SettingsNote(text: "Links that open one file or folder without signing in. Anyone with the link can see what it points to until it ends.")
-                }
+                SettingsIntro(text: "Links that open one file or folder without signing in. Anyone with the link can see what it points to until it ends.")
                 if live.isEmpty {
                     Section { SettingsEmpty(icon: "link", title: "No links yet", text: "Share a file from its page: Actions, then Share a link.") }
                 } else {
@@ -749,9 +745,7 @@ struct UploadLinksView: View {
         LoadedView(state: links, retry: load, showsWayOut: false) { uploads in
             let live = uploads.filter(\.live), ended = uploads.filter { !$0.live }
             CardList {
-                Section {
-                    SettingsNote(text: "A link someone without an account can use to put files into one folder: a tenant's move-in photos, a contractor's invoices, papers for a lender. They can add files and nothing else, and can't see what's already there.")
-                }
+                SettingsIntro(text: "A link someone without an account can use to put files into one folder: a tenant's move-in photos, a contractor's invoices, papers for a lender. They can add files and nothing else, and can't see what's already there.")
                 Section {
                     ForEach(live) { link in
                         GlanceRow(icon: "tray.and.arrow.up", title: link.title ?? link.folder, detail: Self.detail(link)) {
@@ -831,9 +825,7 @@ struct PhonesView: View {
         let mine = SharedStore().sending.flatMap { $0.address == session.client?.base ? $0.keyID : nil }
         LoadedView(state: phones, retry: load, showsWayOut: false) { keys in
             CardList {
-                Section {
-                    SettingsNote(text: "Send a photo, video or file to OneNAS from the iPhone's share menu, without opening it. Each phone gets its own key, which can only add files to one folder.")
-                }
+                SettingsIntro(text: "Send a photo, video or file to OneNAS from the iPhone's share menu, without opening it. Each phone gets its own key, which can only add files to one folder.")
                 if keys.devices.isEmpty {
                     Section { SettingsEmpty(icon: "iphone", title: "No phones yet", text: "A phone shows here once it has a key to send with. This app makes its own when it signs in.") }
                 } else {
@@ -906,9 +898,7 @@ struct AddonsView: View {
     var body: some View {
         LoadedView(state: addons, retry: load, showsWayOut: false) { list in
             CardList {
-                Section {
-                    SettingsNote(text: "OneNAS keeps to what everyone needs: files, photos, music, search and backups. Add-ons add pages for particular jobs. They come from the same place as OneNAS's updates and update with it. Removing one keeps its data unless you say otherwise.")
-                }
+                SettingsIntro(text: "OneNAS keeps to what everyone needs: files, photos, music, search and backups. Add-ons add pages for particular jobs. They come from the same place as OneNAS's updates and update with it. Removing one keeps its data unless you say otherwise.")
                 if let e = list.error, !e.isEmpty { Section { SettingsWarning(text: e) } }
                 if let pending = list.pending, !pending.isEmpty { Section { SettingsWarning(text: Self.waiting(pending)) } }
                 if list.addons.isEmpty {

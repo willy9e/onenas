@@ -20,6 +20,19 @@ struct SettingsNote: View {
     }
 }
 
+/// What a page of settings is for, at its top: a section of its own, drawn close to the cards it
+/// introduces.
+struct SettingsIntro: View {
+    var text: String
+
+    var body: some View {
+        Section {
+            SettingsNote(text: text).listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+        }
+        .listSectionSpacing(14)
+    }
+}
+
 /// A row's name with its icon in the accent, and a line under it when the row needs explaining.
 /// It looks like a plain Label in a list wherever it sits: inside a button a Label would take the
 /// button's color.
