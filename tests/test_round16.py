@@ -119,9 +119,9 @@ def test_overview(stor):
     assert pools["tank"]["state"] == "degraded"
 
 
-def test_pool_alerts(stor):
+def test_pool_alerts(stor, monkeypatch):
     from onenas import config, db, notify
-    config.NOTIFY_EVENTS = ["disk"]
+    monkeypatch.setattr(config, "NOTIFY_EVENTS", ["disk"])
     with db.connect() as conn:
         out = notify.alerts(conn)
         titles = [o[0] for o in out]
