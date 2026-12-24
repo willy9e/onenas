@@ -102,6 +102,11 @@ def watch(conn) -> str | None:
     return text
 
 
+def _unnamed(text: str) -> str:
+    """The warning without the file it gives as an example, which may be in someone else's private folder."""
+    return re.sub(r" \(like .*\)\.", ".", text, count=1, flags=re.S)
+
+
 def _top(path: str, depth: int) -> str:
     parts = path.split("/")[:-1]
     return "/".join(parts[:depth]) or "(top level)"
@@ -111,14 +116,14 @@ def _top(path: str, depth: int) -> str:
 def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", pattern="^(|added|changed|deleted|moved)$"),
                 folder: str = Query("", max_length=500), limit: int = Query(200, ge=1, le=1000)):
     since = datetime.now(timezone.utc) - timedelta(days=days)
-    scope, sargs = accounts.scope_sql("path")
     with db.connect() as c:
-        ms = scope.replace("path", "from_path")
-        rows = c.execute(f"""SELECT at, kind, path, NULL::text AS to_path, size FROM file_events WHERE at >= %s{scope}
+        es, eargs = accounts.view_sql(c, "path")
+        ms, margs = accounts.view_sql(c, "from_path", "to_path")
+        rows = c.execute(f"""SELECT at, kind, path, NULL::text AS to_path, size FROM file_events WHERE at >= %s{es}
                              UNION ALL
                              SELECT moved_at AS at, CASE WHEN to_path LIKE '\\_to\\_delete/%%' THEN 'deleted' ELSE 'moved' END,
                                     from_path, to_path, NULL FROM moves WHERE moved_at >= %s AND undone_at IS NULL{ms}
-                             ORDER BY at DESC""", (since, *sargs, since, *sargs)).fetchall()
+                             ORDER BY at DESC""", (since, *eargs, since, *margs)).fetchall()
         alert = db.get_state(c, "changes_alert")
         on_hold = held(c)
     if folder:
@@ -138,6 +143,9 @@ def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", 
         except ValueError:
             fresh = False
         alert = alert.split(" ", 1)[1] if fresh and " " in alert else None
+    if not accounts.is_owner():
+        alert = _unnamed(alert) if alert else None
+        on_hold = {**on_hold, "text": _unnamed(on_hold["text"])} if on_hold else None
     return {"days": [{"day": d, **v} for d, v in sorted(by_day.items(), reverse=True)],
             "folders": [{"folder": f, **v} for f, v in sorted(by_folder.items(), key=lambda kv: -sum(kv[1].values()))][:20],
             "events": [{"at": r["at"].isoformat(), "kind": r["kind"], "path": r["path"], "to_path": r["to_path"], "size": r["size"]} for r in shown],

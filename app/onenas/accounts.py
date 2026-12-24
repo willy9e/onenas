@@ -248,13 +248,18 @@ def view_sql(conn, *cols):
     return sql, args
 
 
-def in_view(conn, *paths):
-    """Whether this account may see all of these paths."""
+def sight(conn):
+    """in_view for many, one after the other: the locked folders are read once."""
     if is_owner():
-        return True
+        return lambda *paths: True
     from . import locked
     shut = locked.folders(conn)
-    return all(in_scope(p or "") and not locked.is_locked(conn, p, shut) for p in paths)
+    return lambda *paths: all(in_scope(p or "") and not locked.is_locked(conn, p, shut) for p in paths)
+
+
+def in_view(conn, *paths):
+    """Whether this account may see all of these paths."""
+    return sight(conn)(*paths)
 
 
 # ---------------------------------------------------------------- the owner manages accounts

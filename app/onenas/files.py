@@ -469,12 +469,17 @@ def trash_entries() -> list[dict[str, Any]]:
 
 def trash_newest() -> tuple[list[dict[str, Any]], int, int]:
     """The newest SHOWN things in the Trash, and of everything in it the number and the size. A list cut
-    anywhere else would leave out what was deleted last, the thing most likely to be looked for."""
+    anywhere else would leave out what was deleted last, the thing most likely to be looked for.
+    All of it only what this account might see where it was: not what's from someone else's private folder."""
     total = size = 0
+    with db.connect() as c:
+        seen = accounts.sight(c)
 
     def counted():
         nonlocal total, size
         for e in _entries():
+            if not seen(e["from"]):
+                continue
             total += 1
             size += e["bytes"]
             yield e
@@ -533,6 +538,9 @@ def restore(request: Request, body: dict = Body(...)):
                 m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
                 orig = (organize.safe_rel(m["from_path"], exact=True) if m else None) or rel[len(TRASH) + 1:]
                 dst = organize._unique(os.path.join(_root(), orig), folder=os.path.isdir(full))
+                if not accounts.in_view(c, orig):           # it isn't in the list this account gets either
+                    raise HTTPException(404, "It's not in the Trash any more")
+                accounts.check_whole(orig)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _mv(full, dst)
                 _drop_empty(full)

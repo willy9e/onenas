@@ -488,3 +488,76 @@ def test_what_was_shared_of_everybodys_private_folders_ends_with_the_update(cl):
     assert {(r["path"], r["user_id"]) for r in _rows("SELECT path, user_id FROM folder_shares")} == {("Users/Dad/Recipes", kid_id), ("Users", mom_id)}
     assert [r["created_by"] for r in _rows("SELECT created_by FROM shares WHERE revoked_at IS NULL ORDER BY created_by")] == ["", "Dad"]
     assert cl.get("/s/" + "m" * 43).status_code == 404 and cl.get("/s/" + "o" * 43).status_code == 200
+
+
+# ---------------------------------------------------------------- the Trash, and What changed
+def test_the_trash_lists_and_puts_back_only_what_the_account_may_see(cl):
+    _account(cl, "Mom"); _account(cl, "Dad")
+    his, hers = _file("Users/Dad/note.txt", b"12345"), _file("S3b/list.txt", b"123")
+    _file("Users/Dad/Divorce/letter.txt", b"1234567")
+    secret = _file("S3b/Vault/passport.pdf", b"1")
+    dad, mom = _signin("Dad"), _signin("Mom")
+    assert dad.post("/api/fs/trash", json={"item_ids": [his], "folders": ["Users/Dad/Divorce"]}).json()["trashed"] == 2
+    assert mom.post("/api/fs/trash", json={"item_ids": [hers, secret]}).json()["trashed"] == 2
+    assert cl.post("/api/locked", json={"path": "S3b/Vault"}).status_code == 200               # locked after that
+    everything = {e["from"]: e["path"] for e in cl.get("/api/trash").json()["items"]}
+    assert set(everything) == {"Users/Dad/note.txt", "Users/Dad/Divorce", "S3b/list.txt", "S3b/Vault/passport.pdf"}
+    t = mom.get("/api/trash").json()
+    assert [e["from"] for e in t["items"]] == ["S3b/list.txt"] and (t["total"], t["more"], t["bytes"]) == (1, 0, 3), t
+    t = dad.get("/api/trash").json()
+    assert {e["from"] for e in t["items"]} == set(everything) - {"S3b/Vault/passport.pdf"} and (t["total"], t["bytes"]) == (3, 15)
+
+    # by its path in the Trash: she's told what she'd be told of a file that never was there
+    for was in ("Users/Dad/note.txt", "Users/Dad/Divorce", "S3b/Vault/passport.pdf"):
+        r, never = (mom.post("/api/trash/restore", json={"paths": [p]}) for p in (everything[was], "_to_delete/S3b/never.txt"))
+        assert r.status_code == never.status_code == 404 and r.json() == never.json(), r.text
+        assert not _there(was)
+    # one she may put back goes back, whatever it was sent with
+    r = mom.post("/api/trash/restore", json={"paths": [everything["Users/Dad/note.txt"], everything["S3b/list.txt"]]}).json()
+    assert (r["restored"], r["paths"], len(r["errors"])) == (1, ["S3b/list.txt"], 1) and _there("S3b/list.txt")
+    assert dad.post("/api/trash/restore", json={"paths": [everything["Users/Dad/note.txt"]]}).json()["paths"] == ["Users/Dad/note.txt"]
+    r = cl.post("/api/trash/restore", json={"paths": [everything["Users/Dad/Divorce"], everything["S3b/Vault/passport.pdf"]]}).json()
+    assert r["restored"] == 2 and _there("Users/Dad/Divorce/letter.txt") and _there("S3b/Vault/passport.pdf")
+
+
+def test_only_the_owner_puts_back_the_folder_all_private_folders_are_in(cl):
+    _account(cl, "Mom"); _account(cl, "Dad")
+    _file("Users/Dad/diary.txt")
+    mom = _signin("Mom")
+    assert cl.post("/api/fs/trash", json={"folders": ["Users"]}).json()["trashed"] == 1
+    _folder("Users/Mom")                                   # made again since: what's put back gets another name, and that is private to nobody
+    r = mom.post("/api/trash/restore", json={"paths": ["_to_delete/Users"]})
+    assert r.status_code == 400 and r.json()["detail"] == "Everybody's private folders are in Users, so only the owner can do that", r.text
+    assert _there("_to_delete/Users/Dad/diary.txt") and not _there("Users (2)")
+
+
+def test_what_changed_keeps_to_what_the_account_may_see(cl):
+    from onenas import db
+    _account(cl, "Mom"); _account(cl, "Dad")
+    mom = _signin("Mom")
+    for i, (frm, to) in enumerate((("S3b/In/a.pdf", "S3b/Bills/a.pdf"), ("S3b/In/b.pdf", "Users/Dad/Divorce/b.pdf"),
+                                   ("Users/Dad/c.pdf", "S3b/Bills/c.pdf"), ("S3b/In/d.pdf", "S3b/Vault/d.pdf"))):
+        assert cl.post(f"/api/suggestions/{_suggest(_file(frm), to)}/approve").status_code == 200
+    with db.connect() as c:
+        for path in ("S3b/new.txt", "Users/Dad/new.txt", "S3b/Vault/new.txt"):
+            c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', %s, 1)", (path,))
+    assert cl.post("/api/locked", json={"path": "S3b/Vault"}).status_code == 200
+    d = mom.get("/api/changes").json()
+    assert {(e["path"], e["to_path"]) for e in d["events"]} == {("S3b/In/a.pdf", "S3b/Bills/a.pdf"), ("S3b/new.txt", None)}, d["events"]
+    assert "Dad" not in str(d) and "Vault" not in str(d)
+    assert mom.get("/api/changes?folder=Users/Dad").json()["events"] == []
+    assert len(cl.get("/api/changes").json()["events"]) == 7
+
+
+def test_the_warning_about_ransomware_names_a_private_file_to_the_owner_only(cl):
+    from onenas import changes, db
+    _account(cl, "Mom"); _account(cl, "Dad")
+    with db.connect() as c:
+        for n in range(6):
+            c.execute("INSERT INTO file_events (kind, path, size) VALUES ('changed', %s, 1)", (f"Users/Dad/divorce ({n}).pdf.locked",))
+        assert "divorce (5)" in changes.watch(c)
+    d, told = _signin("Mom").get("/api/changes").json(), cl.get("/api/changes").json()
+    assert "divorce (5).pdf.locked" in told["alert"] and "divorce (5).pdf.locked" in told["hold"]["text"]
+    assert "divorce" not in str(d) and d["events"] == []
+    for text in (d["alert"], d["hold"]["text"]):
+        assert text.startswith("6 files got names ransomware uses in the last hour. Check that computer, "), text
