@@ -82,7 +82,7 @@ export async function viewMusic(params: Params) {
   }
   const [d, cont] = await Promise.all([api<{ albums: Album[]; tracks: number; artists: number }>(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`),
     artist || q ? [] : api<Item[]>("/api/music/continue")]);
-  view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} songs · ${d.artists.toLocaleString()} artists</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
+  view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} song${d.tracks === 1 ? "" : "s"} · ${d.artists.toLocaleString()} artist${d.artists === 1 ? "" : "s"}</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
     ${continueHTML(cont)}${d.albums.length ? albumCards(d.albums) : muEmpty(q)}`;
 }
 

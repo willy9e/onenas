@@ -117,8 +117,9 @@ def albums(q: str = Query("", max_length=100), artist: str = Query("", max_lengt
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover
                              FROM items WHERE {AUDIO}{w}{sc} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 2000""",
                          [sorted(formats.AUDIO_EXT), *p, *sp]).fetchall()
-        total = c.execute(f"SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}{sc}",
-                          [sorted(formats.AUDIO_EXT), *sp]).fetchone()
+        # the line above the albums ("12 songs · 3 artists") is about the albums listed: the same search, artist and options
+        total = c.execute(f"SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}{w}{sc}",
+                          [sorted(formats.AUDIO_EXT), *p, *sp]).fetchone()
     return {"albums": rows, "tracks": total["n"], "artists": total["artists"]}
 
 

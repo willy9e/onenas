@@ -232,6 +232,18 @@ def test_recently_added_leaves_out_recordings_when_asked(cl):
     assert albums() == ["LP"]
 
 
+def test_the_songs_and_artists_line_counts_what_is_listed(cl):
+    """Music's "N songs · M artists" counted every audio file, whatever was searched for or kept out."""
+    _file("S5b/Music/song.mp3", meta=json.dumps({"Artist": "Band", "Album": "LP", "Title": "Song"}))
+    _file("S5b/Music/other.mp3", meta=json.dumps({"Artist": "Duo", "Album": "EP", "Title": "Other"}))
+    _file("S5b/memo.m4a", meta="{}")
+    count = lambda q="": [(len(d["albums"]), d["tracks"], d["artists"]) for d in [cl.get("/api/music/albums" + q).json()]][0]
+    assert count() == (3, 3, 3)                         # LP, EP, and the memo: "Recordings" by "Unknown artist"
+    assert count("?q=song") == (1, 1, 1) and count("?artist=Duo") == (1, 1, 1) and count("?q=nothing+like+it") == (0, 0, 0)
+    assert cl.put("/api/prefs", json={"music.recordings": False}).status_code == 200
+    assert count() == (2, 2, 2) and count("?q=memo") == (0, 0, 0)
+
+
 # ---------------------------------------------------------------- alerts
 def test_a_watched_search_for_one_person_alerts_only_about_their_photos(cl, monkeypatch):
     """The bell on a search for one person's photos rang for every new file on the NAS."""
