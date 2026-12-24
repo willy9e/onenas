@@ -8,10 +8,16 @@ let log = Logger(subsystem: "app.onenas.files", category: "files")
 /// The NAS in the Files app: folders are listed from `/api/browse`, a file is fetched when opened.
 ///
 /// Files can be added, renamed, moved and deleted (deleting moves them to OneNAS's Trash). Folders
-/// can be made and deleted. What isn't here yet: changing a file's contents in place (OneNAS never
-/// overwrites on upload) and renaming or moving folders (a folder is known by its path).
+/// can be made, renamed and deleted. What isn't here yet: changing a file's contents in place (OneNAS
+/// never overwrites on upload) and moving folders (to another drive that's a long copy, and iOS would
+/// ask for it a second time meanwhile).
 final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
-    required init(domain: NSFileProviderDomain) { super.init() }
+    private let place: NSFileProviderDomain
+
+    required init(domain: NSFileProviderDomain) {
+        place = domain
+        super.init()
+    }
 
     func invalidate() {}
 
@@ -91,9 +97,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             }
         }) { nas, progress in
             guard case .file(let id) = Ref(itemIdentifier) else { throw NSFileProviderError(.noSuchItem) }
-            let item = try await nas.client.item(id)
-            let file = try await nas.client.download(nas.client.fileURL(id), expecting: item.size) { progress.completedUnitCount = Int64($0 * 99) }
-            return (file, FilesItem(item, canEdit: nas.canEdit))
+            let item = try await FilesItem.find(itemIdentifier, with: nas)
+            let file = try await nas.client.download(nas.client.fileURL(id), expecting: item.documentSize?.int64Value) { progress.completedUnitCount = Int64($0 * 99) }
+            return (file, item)
         }
     }
 
@@ -116,7 +122,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             }
         }) { nas, progress in
             do {
-                return try await Self.add(new, to: nas, progress)
+                let item = try await Self.add(new, to: nas, progress)
+                if let item {
+                    FilesSeen().add(item.key, in: item.place)
+                    FilesSent().told(new.id)
+                }
+                return item
             } catch let refusal as APIError where refusal.isRefusal {
                 throw Self.turnedDown(refusal.localizedDescription)
             }
@@ -148,17 +159,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         case .folder(let path): into = path
         case .file, .other: throw NSFileProviderError(.noSuchItem)
         }
-        if new.type == .folder {
-            do {
-                guard !into.isEmpty else { throw atTheTop }
-                let made = try await nas.client.newFolder(in: into, name: new.name)
-                return FilesItem(folder: made.path, files: 0, mtime: .now, canEdit: nas.canEdit)
-            } catch let refusal as APIError where refusal.isRefusal {
-                // Made the last time iOS asked, or by somebody else: what's added to it goes in that one
-                guard let there = try await FilesItem.folder(at: into.isEmpty ? new.name : "\(into)/\(new.name)", on: nas) else { throw refusal }
-                return there
-            }
-        }
+        if new.type == .folder { return try await Turns.shared.alone { try await makeFolder(new, on: nas) } }
         guard new.type.map({ !$0.conforms(to: .directory) && !$0.conforms(to: .symbolicLink) }) ?? true else {
             throw turnedDown("OneNAS can't keep this kind of file.")
         }
@@ -176,7 +177,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         if let twin = try await nas.client.browse(into, sort: .newest).twin(of: new.name, size: size) {
             var isIt = new.mayBeThere
             if !isIt, let file = new.file { isIt = try await isSame(twin, as: file, on: nas, progress) }
-            if isIt { return FilesItem(twin, canEdit: nas.canEdit) }
+            if isIt { return try await FilesItem.find(Ref.id(file: twin.id), with: nas) }
         }
         guard let file = new.file, let size else {
             if new.mayBeThere { return nil }
@@ -189,6 +190,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         } catch let refusal as APIError where refusal.isRefusal {
             // If that's because the folder is gone, this says so, and iOS makes it again first
             _ = try await FilesItem.find(new.parent, with: nas)
+            // It has got another name meanwhile: iOS asks again after a while
+            if case .folder(let now) = Ref(new.parent), now != into { throw NSFileProviderError(.serverUnreachable) }
             throw refusal
         }
         // Not all of it: iOS keeps its own then, and isn't told to send another and another
@@ -197,6 +200,46 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         // Not there yet: iOS asks again after a while, and `sent` knows then that it needn't be sent
         guard let item = try await listed(landed.path, by: nas, progress) else { throw NSFileProviderError(.serverUnreachable) }
         return item
+    }
+
+    private static func makeFolder(_ new: New, on nas: NAS) async throws -> FilesItem {
+        let into: String
+        if case .folder(let path) = Ref(new.parent) { into = path } else { into = "" }
+        let made: FilesItem
+        do {
+            guard !into.isEmpty else { throw atTheTop }
+            made = FilesItem(folder: try await nas.client.newFolder(in: into, name: new.name).path, files: 0, mtime: .now, canEdit: nas.canEdit)
+        } catch let refusal as APIError where refusal.isRefusal {
+            guard let there = try await FilesItem.folder(at: into.isEmpty ? new.name : "\(into)/\(new.name)", on: nas) else { throw refusal }
+            // One that Files has besides: iOS gives one of the two another name then, and asks again
+            if !new.mayBeThere, FilesSeen().ids(in: Ref.mark(new.parent)).contains(there.key) {
+                throw NSError.fileProviderErrorForCollision(with: there)
+            }
+            // Made the last time iOS asked, or by somebody else: what's added to it goes in that one
+            made = there
+        }
+        FilesSeen().add(made.key, in: Ref.mark(new.parent))
+        FilesSeen().start(Ref.mark(made.itemIdentifier))
+        return made
+    }
+
+    /// Gives a folder another name. For Files it stays the one it was.
+    private static func rename(folder id: NSFileProviderItemIdentifier, to name: String, on nas: NAS) async throws {
+        guard case .folder(let old) = Ref(id) else { return }
+        let above = (old as NSString).deletingLastPathComponent
+        let now: String
+        do {
+            now = try await nas.client.rename(folder: old, to: name).path
+        } catch let refusal as APIError where refusal.isRefusal {
+            // The NAS may have done it the last time iOS asked, and only its answer was lost. Then the old
+            // name is gone, and the new one is there and not a folder that Files has besides
+            let wanted = above.isEmpty ? name : "\(above)/\(name)"
+            guard try await FilesItem.folder(at: old, on: nas) == nil, let there = try await FilesItem.folder(at: wanted, on: nas),
+                  !FilesSeen().ids(in: FolderMarks.shared.mark(of: above)).contains(there.key) else { throw refusal }
+            now = wanted
+        }
+        FolderMarks.shared.moved(Ref.mark(id), to: now)
+        FilesSent().moved(old, to: now)
     }
 
     /// Whether a file on the NAS is this one to the last byte. Another one can have its name and size, and
@@ -252,7 +295,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         let newest = SearchQuery(folder: (path as NSString).deletingLastPathComponent, sort: .newest, limit: 200)
         for tick in 0..<40 {
             if let item = try await nas.client.search(newest).results.first(where: { $0.path == path }) {
-                return FilesItem(item, canEdit: nas.canEdit)
+                return try await FilesItem.find(Ref.id(file: item.id), with: nas)
             }
             progress.completedUnitCount = Int64(51 + tick)
             try await Task.sleep(for: .seconds(3))
@@ -266,8 +309,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         let identifier = item.itemIdentifier
         let ref = Ref(identifier)
         let name = item.filename
-        log.notice("modify \(item.itemIdentifier.rawValue, privacy: .public) fields \(changedFields.rawValue) contents \(newContents != nil)")
-        let parent = Ref(item.parentItemIdentifier)
+        log.notice("modify \(item.itemIdentifier.rawValue, privacy: .private(mask: .hash)) fields \(changedFields.rawValue) contents \(newContents != nil)")
+        let parent = item.parentItemIdentifier
         nonisolated(unsafe) let completionHandler = completionHandler
         return run({ (r: Result<FilesItem, Error>) in
             switch r {
@@ -286,12 +329,17 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             }
             do {
                 if case .file(let id) = ref {
-                    if changedFields.contains(.parentItemIdentifier), case .folder(let to) = parent {
+                    if changedFields.contains(.parentItemIdentifier), case .folder(let to) = Ref(parent) {
                         try await nas.client.move(items: [id], to: to).checked()
+                        FilesSeen().add(identifier.rawValue, in: Ref.mark(parent))
+                        await Turns.shared.passed()
                     }
                     if changedFields.contains(.filename) {
                         _ = try await nas.client.rename(item: id, to: name)
+                        await Turns.shared.passed()
                     }
+                } else if case .folder = ref, changedFields.contains(.filename) {
+                    try await Turns.shared.alone { try await Self.rename(folder: identifier, to: name, on: nas) }
                 }
             } catch let refusal as APIError where refusal.isRefusal {
                 // Told so, iOS would leave it changed here and go on asking. Told what the NAS has, it
@@ -317,9 +365,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                         guard there.folders.isEmpty, there.files.isEmpty else { throw NSFileProviderError(.directoryNotEmpty) }
                     }
                     try await nas.client.trash(folders: [path]).checked()
+                    FilesSeen().forget(Ref.mark(identifier))
+                    FolderMarks.shared.forget(Ref.mark(identifier))
                 case .root: throw APIError.notAllowed("OneNAS itself can't be deleted.")
                 case .other: break              // nothing the NAS ever had
                 }
+                await Turns.shared.passed()
             } catch APIError.notFound {
                 // Gone already
             } catch let refusal as APIError where refusal.isRefusal {
@@ -333,16 +384,16 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
 
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         switch Ref(containerItemIdentifier) {
-        case .root: return FolderEnumerator(path: "")
-        case .folder(let path): return FolderEnumerator(path: path)
-        case .other where containerItemIdentifier == .workingSet: return FolderEnumerator(path: nil)
+        case .root, .folder: return FolderEnumerator(mark: Ref.mark(containerItemIdentifier), of: place)
+        case .other where containerItemIdentifier == .workingSet: return FolderEnumerator(mark: nil, of: place)
+        case .other where containerItemIdentifier == .trashContainer: throw CocoaError(.featureUnsupported)
         default: throw NSFileProviderError(.noSuchItem)
         }
     }
 }
 
 /// What an identifier in Files stands for. A file is its OneNAS number, which stays when it's
-/// renamed or moved; a folder is its path.
+/// renamed or moved. A folder has a mark (`FolderMarks`), and is its path here.
 enum Ref: Sendable {
     case root
     case folder(String)
@@ -352,13 +403,20 @@ enum Ref: Sendable {
     init(_ id: NSFileProviderItemIdentifier) {
         let raw = id.rawValue
         if id == .rootContainer { self = .root }
-        else if raw.hasPrefix("d/") { self = .folder(String(raw.dropFirst(2))) }
+        else if raw.hasPrefix("d/") { self = .folder(FolderMarks.shared.path(of: Self.mark(id))) }
         else if raw.hasPrefix("f/"), let n = Int(raw.dropFirst(2)) { self = .file(n) }
         else { self = .other }
     }
 
+    static func id(file number: Int) -> NSFileProviderItemIdentifier { NSFileProviderItemIdentifier("f/\(number)") }
+
     static func id(folder path: String) -> NSFileProviderItemIdentifier {
-        path.isEmpty ? .rootContainer : NSFileProviderItemIdentifier("d/" + path)
+        path.isEmpty ? .rootContainer : NSFileProviderItemIdentifier("d/" + FolderMarks.shared.mark(of: path))
+    }
+
+    /// A folder's; empty for OneNAS itself.
+    static func mark(_ folder: NSFileProviderItemIdentifier) -> String {
+        folder == .rootContainer ? "" : String(folder.rawValue.dropFirst(2))
     }
 }
 
@@ -373,9 +431,10 @@ final class FilesItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     let contentModificationDate: Date?
     let itemVersion: NSFileProviderItemVersion
 
-    init(_ item: Item, canEdit: Bool) {
-        itemIdentifier = NSFileProviderItemIdentifier("f/\(item.id)")
-        parentItemIdentifier = Ref.id(folder: item.folder)
+    /// `folder` is what it's in, where that's known.
+    init(_ item: Item, in folder: NSFileProviderItemIdentifier? = nil, canEdit: Bool) {
+        itemIdentifier = Ref.id(file: item.id)
+        parentItemIdentifier = folder ?? Ref.id(folder: item.folder)
         filename = item.name
         contentType = UTType(filenameExtension: item.type) ?? .data
         // A file's `locked` says that its details were edited by hand. What's in a locked folder isn't listed
@@ -405,7 +464,7 @@ final class FilesItem: NSObject, NSFileProviderItem, @unchecked Sendable {
         contentType = .folder
         // OneNAS's top folders are its own: things go inside them, and they stay
         capabilities = locked ? [] : !canEdit ? [.allowsContentEnumerating] : above.isEmpty ? [.allowsContentEnumerating, .allowsAddingSubItems]
-            : [.allowsContentEnumerating, .allowsAddingSubItems, .allowsDeleting]
+            : [.allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsDeleting]
         documentSize = nil
         childItemCount = files.map { NSNumber(value: $0) }
         contentModificationDate = mtime
@@ -429,13 +488,15 @@ final class FilesItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     }
 
     static func find(_ identifier: NSFileProviderItemIdentifier, with nas: FileProviderExtension.NAS) async throws -> FilesItem {
-        switch Ref(identifier) {
-        case .root: return .root
-        case .file(let id): return FilesItem(try await nas.client.item(id), canEdit: nas.canEdit)
-        case .folder(let path):
-            guard let folder = try await folder(at: path, on: nas) else { throw NSFileProviderError(.noSuchItem) }
-            return folder
-        case .other: throw NSFileProviderError(.noSuchItem)
+        try await Turns.shared.between {
+            switch Ref(identifier) {
+            case .root: return .root
+            case .file(let id): return FilesItem(try await nas.client.item(id), canEdit: nas.canEdit)
+            case .folder(let path):
+                guard let folder = try await folder(at: path, on: nas) else { throw NSFileProviderError(.noSuchItem) }
+                return folder
+            case .other: throw NSFileProviderError(.noSuchItem)
+            }
         }
     }
 
@@ -447,40 +508,57 @@ final class FilesItem: NSObject, NSFileProviderItem, @unchecked Sendable {
         }
     }
 
-    /// Everything directly inside a folder, unless there's more than the NAS lists (`isCut`).
-    static func children(of path: String, with nas: FileProviderExtension.NAS) async throws -> (items: [FilesItem], isCut: Bool) {
-        let there = try await nas.client.browse(path)
-        let folders = there.folders.map {
-            FilesItem(folder: path.isEmpty ? $0.name : "\(path)/\($0.name)", files: $0.files, mtime: $0.mtime, locked: $0.locked == true, canEdit: nas.canEdit)
+    /// Everything directly inside a folder, unless there's more than the NAS lists (`isCut`). Files that iOS is
+    /// still adding are left out (`hasWaiting`): it gets to know of them as it's told that they've come.
+    static func children(of mark: String, with nas: FileProviderExtension.NAS) async throws -> (items: [FilesItem], isCut: Bool, hasWaiting: Bool) {
+        try await Turns.shared.between {
+            let path = FolderMarks.shared.path(of: mark), here = Ref.id(folder: path)
+            let there = try await nas.client.browse(path), waiting = FilesSent().waiting()
+            let files = there.files.filter { !waiting.contains($0.path) }
+            let folders = there.folders.map {
+                FilesItem(folder: path.isEmpty ? $0.name : "\(path)/\($0.name)", files: $0.files, mtime: $0.mtime, locked: $0.locked == true, canEdit: nas.canEdit)
+            }
+            return (folders + files.map { FilesItem($0, in: here, canEdit: nas.canEdit) }, there.mayBeCut, files.count < there.files.count)
         }
-        return (folders + there.files.map { FilesItem($0, canEdit: nas.canEdit) }, there.mayBeCut)
     }
 }
 
-/// Lists one folder; with no path, it's the "working set", through which Files asks what changed.
-///
-/// OneNAS has no feed of changes by file number, so a change is found by listing the folder again
-/// and comparing with what was listed last time (kept in a small file per folder).
+extension FilesItem: FilesEntry {
+    var key: String { itemIdentifier.rawValue }
+    var place: String { Ref.mark(parentItemIdentifier) }
+    var looks: String {
+        [place, filename, itemVersion.contentVersion.base64EncodedString(), itemVersion.metadataVersion.base64EncodedString(), "\(capabilities.rawValue)",
+         childItemCount?.stringValue ?? "", "\(contentModificationDate?.timeIntervalSince1970 ?? 0)"].joined(separator: "|")
+    }
+}
+
+/// Lists one folder; with no mark, it's the "working set", through which Files asks what changed.
 final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
-    let path: String?
+    let mark: String?
+    private let watch: Task<Void, Never>?
 
-    init(path: String?) { self.path = path }
+    /// iOS has one of a folder for as long as that's open in Files.
+    init(mark: String?, of place: NSFileProviderDomain) {
+        self.mark = mark
+        nonisolated(unsafe) let place = place
+        watch = mark.map { mark in Task { await Self.follow(mark, in: place) } }
+    }
 
-    func invalidate() {}
+    deinit { watch?.cancel() }
+
+    func invalidate() { watch?.cancel() }
 
     private static func anchor() -> NSFileProviderSyncAnchor {
         NSFileProviderSyncAnchor(Data(String(Date().timeIntervalSince1970).utf8))
     }
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-        guard let path else { return observer.finishEnumerating(upTo: nil) }
+        guard let mark else { return observer.finishEnumerating(upTo: nil) }
         nonisolated(unsafe) let observer = observer
         Task {
             do {
-                let now = try await FilesItem.children(of: path, with: FileProviderExtension.nas())
-                let seen = FilesSeen(), here = now.items.map(\.itemIdentifier.rawValue)
-                // What a list that was cut short leaves out may still be there: the next look round asks
-                seen.remember(here + (now.isCut ? seen.ids(in: path).subtracting(here).sorted() : []), in: path)
+                let now = try await FilesItem.children(of: mark, with: FileProviderExtension.nas())
+                FilesSeen().opened(mark, now.items, isCut: now.isCut)
                 observer.didEnumerate(now.items)
                 observer.finishEnumerating(upTo: nil)
             } catch {
@@ -491,46 +569,27 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
 
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from syncAnchor: NSFileProviderSyncAnchor) {
         nonisolated(unsafe) let observer = observer
-        let seen = FilesSeen()
-        let folders = path.map { [$0] } ?? seen.folders()
+        let seen = FilesSeen(), some = mark.map { [$0] } ?? FoldersOpen.shared.take()
         Task {
             do {
-                let nas = try await FileProviderExtension.nas()
-                // All of them first: what's gone from one folder may be in another by now. Only the numbers
-                // are held on to: forty folders of files are more than iOS lets an extension have in memory
-                var looks: [(path: String, ids: [String], isCut: Bool)] = []
-                for folder in folders {
-                    do {
-                        let now = try await FilesItem.children(of: folder, with: nas)
-                        observer.didUpdate(now.items)
-                        looks.append((folder, now.items.map(\.itemIdentifier.rawValue), now.isCut))
-                    } catch APIError.notFound where path == nil {
-                        seen.forget(folder)         // not one of this account's any more
-                    }
-                }
-                let here = Set(looks.flatMap(\.ids))
-                var gone: Set<String> = [], found: [FilesItem] = [], still: [String: [String]] = [:]
-                var asks = 100          // no more than that at a time: the rest stay as they are until the next look
-                for look in looks {
-                    let missing = FilesSeen.missing(seen.ids(in: look.path), from: here, isCut: look.isCut)
-                    gone.formUnion(missing.gone)
-                    for id in missing.unsure {
-                        guard asks > 0, case .file(let number) = Ref(NSFileProviderItemIdentifier(id)) else { still[look.path, default: []].append(id); continue }
-                        asks -= 1
+                let nas = try await FileProviderExtension.nas(), most = 40
+                let folders = some ?? seen.folders(atMost: most)
+                let round = try await Turns.shared.between {
+                    try await FilesRound<FilesItem>.look(at: folders, isAll: some == nil && folders.count < most, seen: seen) {
+                        let now = try await FilesItem.children(of: $0, with: nas)
+                        return (now.items, now.isCut)
+                    } find: {
                         do {
-                            let item = try await nas.client.item(number)
-                            found.append(FilesItem(item, canEdit: nas.canEdit))
-                            if item.folder == look.path { still[look.path, default: []].append(id) }
-                        } catch APIError.notFound {
-                            gone.insert(id)
+                            return try await FilesItem.find(NSFileProviderItemIdentifier($0), with: nas)
+                        } catch APIError.notFound, NSFileProviderError.noSuchItem {
+                            return nil
                         }
                     }
                 }
-                if !found.isEmpty { observer.didUpdate(found) }
-                if !gone.isEmpty { observer.didDeleteItems(withIdentifiers: gone.map { NSFileProviderItemIdentifier($0) }) }
-                // Written down once all of it is said, and the folder shown last comes last, so it stays the first to be looked at
-                for look in looks.reversed() { seen.remember(look.ids + still[look.path, default: []], in: look.path) }
-                observer.finishEnumeratingChanges(upTo: Self.anchor(), moreComing: false)
+                if !round.changed.isEmpty { observer.didUpdate(round.changed) }
+                if !round.gone.isEmpty { observer.didDeleteItems(withIdentifiers: round.gone.map { NSFileProviderItemIdentifier($0) }) }
+                round.writeDown(in: seen, .shared)
+                observer.finishEnumeratingChanges(upTo: Self.anchor(), moreComing: round.isMore)
             } catch {
                 observer.finishEnumeratingWithError(FileProviderExtension.filesError(error))
             }
@@ -539,5 +598,34 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
 
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
         completionHandler(Self.anchor())
+    }
+
+    /// iOS shows a folder it knows as it was at the last look, and asks what has changed only when it's told
+    /// that something has. The NAS can't tell it (that would take Apple's push service), so as long as a folder
+    /// is open, it's looked at every so often.
+    private static func follow(_ mark: String, in place: NSFileProviderDomain) async {
+        guard let manager = NSFileProviderManager(for: place) else { return }
+        var wasAway = false, hasSaidSo = false
+        try? await Task.sleep(for: .milliseconds(300))          // a folder that's new to iOS is being listed just now
+        while !Task.isCancelled {
+            do {
+                let now = try await FilesItem.children(of: mark, with: FileProviderExtension.nas())
+                // What had to wait can go on: iOS waits longer each time before it tries again by itself
+                if wasAway || now.hasWaiting { try? await manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) }
+                (wasAway, hasSaidSo) = (false, false)
+                if FilesRound.stamp(now.items) != FilesSeen().stamp(of: mark) {
+                    FoldersOpen.shared.hasChanged(mark)
+                    try? await manager.signalEnumerator(for: .workingSet)
+                }
+            } catch {
+                wasAway = true
+                // Somebody has to sign in again: Files says so, once it hears it for itself
+                if !hasSaidSo, (FileProviderExtension.filesError(error) as? NSFileProviderError)?.code == .notAuthenticated {
+                    hasSaidSo = true
+                    try? await manager.signalEnumerator(for: .workingSet)
+                }
+            }
+            try? await Task.sleep(for: .seconds(20))
+        }
     }
 }

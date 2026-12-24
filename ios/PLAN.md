@@ -16,9 +16,14 @@ pages. Everything here was run in the simulator against `dev/test_server.py` unl
   every opening. The nightly `BGProcessingTask` nudge and uploads that end while the app is closed can only be tried
   on a real iPhone.
 - Files kept on the iPhone (`Parts/Offline.swift`), and the NAS in the Files app (`FilesExtension`): list, open,
-  add, rename, move, delete to OneNAS's Trash. Listing, opening and renaming were tried in Files; the rest wasn't.
-  Not there: changing a file's contents in place (uploads never overwrite), renaming or moving folders (a folder's
-  identifier is its path). Files learns of changes made elsewhere when the app is opened or a folder is pulled down.
+  add, copy, rename, move and delete files (to OneNAS's Trash); make, rename and delete folders. All of it was tried
+  in the simulator's Files app, also with files of the same name in the way; none of it on a real iPhone yet.
+  Not there: changing a file's contents in place (the NAS has no way to replace a file) and moving folders (to
+  another drive that's a long copy, and iOS asks again meanwhile).
+  iOS shows a folder it knows as it was when it last asked, and asks only when told that something has changed. So
+  while a folder is open in Files the extension looks at it every 20 seconds (`FolderEnumerator.follow`), and all
+  the folders Files has been shown are looked at when the app is opened (`Shared/FilesRound.swift`). A folder is
+  known to iOS by the path it had at first (`FolderMarks`): the NAS has no numbers for folders.
 - Review (move, move elsewhere, leave, move all), Library (movies, shows, audiobooks play; comics read page by
   page; other books open as files), Albums, Trash, Tasks (pause, night only, scan now), Status, Activity.
   Review, Status and Library were looked at; the others are covered by `ServerTests.testMorePages` only.
