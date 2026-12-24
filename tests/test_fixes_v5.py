@@ -218,3 +218,18 @@ def test_loading_a_settings_file_says_what_happens_to_whats_here(nas):
     assert "Add the file's rules, searches, properties and playlists to the ones here</label>" in page
     assert re.search(r"\$\{p\.settings\.in_file \? `<div [^>]*>Settings come from the file either way\.</div>` : \"\"\}", page)
     assert """c.replace && k !== "play_positions" ? "replace what's here" : "added if missing\"""" in page
+
+
+DUCK = "\U0001F986"          # one character to the NAS; JavaScript's .length says two
+
+
+def test_a_passphrase_of_emoji_is_counted_as_the_nas_counts_it(nas):
+    """Four to seven emoji passed the page's own "at least 8 characters", so the OneNAS password was asked for and
+    typed, and only then did the NAS refuse the passphrase."""
+    def export(phrase):
+        return nas.post("/api/config-backup/export", json={"passphrase": phrase, "password": TEST_PASSWORD})
+    r = export(DUCK * 7)
+    assert r.status_code == 400 and r.json()["detail"] == "Use a passphrase of at least 8 characters"
+    assert export(DUCK * 8).status_code == 200
+    page = _part(_src("security.ts"), "  cfgExport: ", "\n  cfgPick: ")
+    assert "if ([...p1].length < 8) { toast(" in page and "p1.length" not in page

@@ -342,7 +342,8 @@ export const actions = {
     const body: { browser: Record<string, string>; passphrase?: string; password?: string } = { browser: browserPrefs() };
     if ($<HTMLInputElement>("#cfgSecrets").checked) {
       const p1 = $<HTMLInputElement>("#cfgP1").value, p2 = $<HTMLInputElement>("#cfgP2").value;
-      if (p1.length < 8) { toast("Use a passphrase of at least 8 characters"); $("#cfgP1").focus(); return; }
+      // Characters as the NAS counts them: an emoji is one, and .length says two
+      if ([...p1].length < 8) { toast("Use a passphrase of at least 8 characters"); $("#cfgP1").focus(); return; }
       if (p1 !== p2) { toast("The passphrases don't match"); $("#cfgP2").focus(); return; }
       const pw = await askPassword("Include passwords and keys in the file"); if (!pw) return;
       Object.assign(body, { passphrase: p1, password: pw });
