@@ -57,13 +57,16 @@ def transcribe_file(path, url=None, model=None, key=None, max_min=None):
                                      data={"model": model or config.TRANSCRIBE_MODEL, "response_format": "json"})
         except requests.RequestException as e:
             raise TranscribeError(f"couldn't reach the speech-to-text server ({type(e).__name__})")
+        except UnicodeError:                                   # the key goes in a header, which takes plain letters only
+            raise TranscribeError("the key has a character in it that can't be in a key. Copy it again, all of it")
     if resp.status_code >= 400:
         raise TranscribeError(f"speech-to-text server said {resp.status_code}: {resp.text[:160]}")
     try:
-        text = resp.json().get("text", "")
+        said = resp.json()
     except ValueError:
-        text = resp.text
-    return (text or "").strip()
+        said = resp.text
+    text = said.get("text") if isinstance(said, dict) else said
+    return text.strip() if isinstance(text, str) else ""
 
 
 def kinds() -> list[str]:

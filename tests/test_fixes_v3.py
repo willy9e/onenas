@@ -615,3 +615,24 @@ def test_a_speech_test_that_cant_make_its_sound_says_why(nas, tmp_path, monkeypa
     monkeypatch.setattr(connections, "subprocess", SimpleNamespace(
         run=lambda *a, timeout, **k: waited.append(timeout) or real(*a, timeout=1, **k), TimeoutExpired=subprocess.TimeoutExpired))
     assert said().startswith("The NAS took more than half a minute to make the sound for the test") and waited == [30]
+
+
+def test_an_odd_key_or_answer_doesnt_stop_the_speech_test_or_the_worker(nas, tmp_path, monkeypatch):
+    """A key copied in the short form a page shows it in, or with a character nobody sees; a server that answers with
+    something else than it should. The worker marks the file and goes on, but only when it's told so."""
+    import subprocess
+    import requests
+    from onenas import media_text
+    server, clip = "http://127.0.0.1:9/v1", str(tmp_path / "clip.wav")
+    subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", clip], check=True, timeout=30)
+    for key in ("sk-…wxyz", "sk-abc\u200bdef"):
+        r = nas.post("/api/transcribe/test", json={"url": server, "key": key})
+        assert r.status_code == 200 and r.json() == {"ok": False, "message": "the key has a character in it that can't be in a key. Copy it again, all of it"}
+        with pytest.raises(media_text.TranscribeError):
+            media_text.transcribe_file(clip, url=server, key=key)
+    for said, text in (('{"text": " Hello. "}', "Hello."), ("Hello.", "Hello."), ('"Hello."', "Hello."), ('{"text": null}', ""), ("{}", ""), ("null", ""), ("[]", "")):
+        answer = requests.Response()
+        answer.status_code, answer._content = 200, said.encode()
+        monkeypatch.setattr(requests, "post", lambda *a, **k: answer)
+        assert media_text.transcribe_file(clip, url=server, key="") == text, said
+        assert nas.post("/api/transcribe/test", json={"url": server}).json()["ok"] is True, said
