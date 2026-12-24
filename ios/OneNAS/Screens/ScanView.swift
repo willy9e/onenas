@@ -55,7 +55,9 @@ struct ScanView: View {
                             if let options = Options.section("scan") { OptionsPage(section: options) }
                         }
                 }
-                .photosPicker(isPresented: $isPicking, selection: $picked, maxSelectionCount: max(1, ScanDesk.most - desk.pages.count), matching: .images, photoLibrary: .shared())
+                // Numbered as they're tapped: that's the order of the pages
+                .photosPicker(isPresented: $isPicking, selection: $picked, maxSelectionCount: max(1, ScanDesk.most - desk.pages.count),
+                              selectionBehavior: .ordered, matching: .images, photoLibrary: .shared())
                 .onChange(of: picked) { _, photos in
                     guard !photos.isEmpty else { return }
                     picked = []
@@ -107,8 +109,7 @@ struct ScanView: View {
 
     private func save() async throws {
         isNaming = false
-        try await desk.save()
-        dismiss()
+        if try await desk.save() { dismiss() }
     }
 
     /// Nothing was scanned.

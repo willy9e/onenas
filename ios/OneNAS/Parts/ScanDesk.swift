@@ -53,6 +53,9 @@ final class ScanDesk: Identifiable {
     private var draft: ScanDraft {
         get { scan.draft ?? ScanDraft() }
         set {
+            // The name's field may say once more what's in it as it goes: a scan that was deleted isn't
+            // written down again for that
+            guard !isOver else { return }
             scan.draft = newValue
             // Nothing is written for one that has no pages: there would be nothing to come back to
             if newValue.pages.isEmpty { scans.remove(scan) } else { try? scans.keep(scan) }
@@ -144,7 +147,7 @@ final class ScanDesk: Identifiable {
         for photo in photos where !isOver {
             do {
                 guard let copy = try? await photo.loadTransferable(type: PickedPhoto.self) else { throw ScanPicture.Unreadable() }
-                defer { try? FileManager.default.removeItem(at: copy.url) }
+                defer { try? FileManager.default.removeItem(at: copy.url.deletingLastPathComponent()) }
                 let page = try await take(photo: copy.url, findingEdges: findsEdges)
                 if pages.count == before + 1 { at = page }
             } catch {
@@ -245,10 +248,10 @@ final class ScanDesk: Identifiable {
         return await Task.detached(priority: .userInitiated) { ScanPicture.edges(in: file) }.value
     }
 
-    /// A page as a picture of its own, to be looked at up close.
+    /// A page as a picture of its own, to be looked at up close. It's kept with the scan, and goes with it.
     func closeUp(_ page: ScanDraft.Page) async -> URL? {
         let file = scans.picture(page.id, of: scan.id), look = look
-        let there = FileManager.default.temporaryDirectory.appendingPathComponent("Page \(number).jpg")
+        let there = file.deletingLastPathComponent().appendingPathComponent("Page \(number).jpg")
         return await Task.detached(priority: .userInitiated) { () -> URL? in
             guard let picture = try? ScanPicture.page(file, corners: page.corners, turned: page.turned, look: look),
                   (try? ScanPicture.write(picture, to: there, quality: 0.8)) != nil else { return nil }
@@ -261,9 +264,11 @@ final class ScanDesk: Identifiable {
     /// It's on the screen: nothing has to remind of it meanwhile.
     func open() { uploads.opened(scan) }
 
-    /// Makes the PDF, which then goes to the NAS by itself, now or when that's there.
-    func save() async throws {
-        guard !isSaving, !pages.isEmpty else { return }
+    /// Makes the PDF, which then goes to the NAS by itself, now or when that's there. Answers whether it's on
+    /// its way: a scan that was closed meanwhile, for later or for good, isn't sent after all.
+    @discardableResult
+    func save() async throws -> Bool {
+        guard !isSaving, !isOver, !pages.isEmpty else { return false }
         isSaving = true
         let hold = Hold()
         defer {
@@ -277,11 +282,16 @@ final class ScanDesk: Identifiable {
                 return UIImage(cgImage: try ScanPicture.page(scans.picture(page.id, of: scan.id), corners: page.corners, turned: page.turned, look: look))
             }
         }.value
+        guard !isOver else {
+            try? FileManager.default.removeItem(at: made.deletingLastPathComponent())
+            return false
+        }
         let named = made.deletingLastPathComponent().appendingPathComponent(ScanDraft.name(name, pattern: "", made: scan.made) + ".pdf")
         if named != made { try FileManager.default.moveItem(at: made, to: named) }
         // Its pages can go once its PDF is kept as they were
         let folder: String? = if case .folder(let folder) = place { folder } else { nil }
-        if uploads.send(scan: named, to: folder, pages: pages.count, with: session) { throwAway() }
+        if uploads.send(scan: named, to: folder, pages: pages.count, of: scan, with: session) { throwAway() }
+        return true
     }
 
     /// Nobody wants it any more, or there's nothing left to want.
@@ -300,13 +310,16 @@ final class ScanDesk: Identifiable {
 
 extension ScanLook: OptionValue {}
 
-/// A photo picked from the library, as a file.
+/// A photo picked from the library, as a file in a folder of its own: by that `Leftovers` knows it, when the
+/// app is ended before it's deleted.
 private struct PickedPhoto: Transferable {
     var url: URL
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .image) { received in
-            let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(received.file.lastPathComponent)")
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let copy = dir.appendingPathComponent(received.file.lastPathComponent)
             try FileManager.default.copyItem(at: received.file, to: copy)
             return PickedPhoto(url: copy)
         }

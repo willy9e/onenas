@@ -19,6 +19,11 @@ struct Scans: Sendable {
         var pages: Int?
         /// It's still being looked over: there's no PDF yet, and `folder` is where it was started.
         var draft: ScanDraft?
+
+        /// What has the same sign-in is the account's as well, whatever its name was.
+        func isOf(_ who: String?, signIn: String?) -> Bool {
+            (who != nil && self.who == who) || (signIn != nil && self.signIn == signIn)
+        }
     }
 
     /// A folder for each scan, so that two of the same minute aren't in each other's way.
@@ -57,12 +62,11 @@ struct Scans: Sendable {
         notes(of: who, signIn: signIn).filter { $0.draft?.pages.isEmpty == false }
     }
 
-    /// Everything of this account's. What has the same sign-in is the account's as well, whatever its name
-    /// was. Both are written down as they are now.
+    /// Everything of this account's. Its name and its sign-in are written down as they are now.
     private func notes(of who: String, signIn: String?) -> [Scan] {
         ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).compactMap(UUID.init).compactMap { id -> Scan? in
             guard var scan = (try? Data(contentsOf: note(id))).flatMap({ try? JSONDecoder().decode(Scan.self, from: $0) }),
-                  scan.who == who || (signIn != nil && scan.signIn == signIn) else { return nil }
+                  scan.isOf(who, signIn: signIn) else { return nil }
             let latest = signIn ?? scan.signIn
             if scan.who != who || scan.signIn != latest {
                 (scan.who, scan.signIn) = (who, latest)
@@ -117,6 +121,8 @@ struct ScanDraft: Codable, Equatable, Sendable {
         name = name.replacing(#/[\\/:*?"<>|\x00-\x1f]+/#, with: " ")
         if name.lowercased().hasSuffix(".pdf") { name.removeLast(4) }
         name = String(name.trimmingCharacters(in: CharacterSet(charactersIn: " .")).prefix(120))
+        // Its disks count a name in bytes, and take 255 with the ending: one that's longer could never be sent
+        while name.utf8.count > 240 { name.removeLast() }
         return name.isEmpty ? "Scan \(stamp(made))" : name
     }
 

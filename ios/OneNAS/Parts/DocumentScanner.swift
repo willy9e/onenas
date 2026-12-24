@@ -59,11 +59,18 @@ struct DocumentScanner: UIViewControllerRepresentable {
                     }
                 }
             }
+            // On an iPhone that's full the file just ends somewhere, without a word. It's read once: the
+            // pages it's made from are deleted on the strength of it
+            if trouble == nil, CGPDFDocument(url as CFURL)?.numberOfPages != pages { trouble = CutShort() }
             if let trouble {
                 try? FileManager.default.removeItem(at: folder)
                 throw trouble
             }
             return url
+        }
+
+        private struct CutShort: LocalizedError {
+            var errorDescription: String? { "The PDF couldn't be written to its end. There may be no room left on this iPhone." }
         }
 
         /// How many dots of a page this wide go to the inch: the NAS takes a page to be about as wide as a letter.

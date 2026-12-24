@@ -16,16 +16,21 @@ extension FilesExtra {
 
     /// Asks the NAS something about each of many files, one after another, for what it takes a file at a time.
     /// One that it won't do it for, or that has gone, doesn't keep the others from their turn. When that's all
-    /// of them it's a failure, and says why.
+    /// of them it's a failure, and says why. A NAS that stops answering half way isn't asked about the rest,
+    /// and how far it came is told all the same.
     @MainActor static func each(_ ids: [Int], _ ask: @MainActor (Int) async throws -> Void) async throws -> EachResult {
         var came = EachResult(), trouble: APIError?
-        for id in ids {
+        for (index, id) in ids.enumerated() {
             do {
                 try await ask(id)
                 came.done += 1
             } catch let refusal as APIError where refusal.isRefusal || refusal.isGone {
                 came.left.append(id)
                 trouble = trouble ?? refusal
+            } catch let end as APIError where came.done > 0 && end != .notSignedIn {
+                came.left += ids[index...]
+                came.why = end.localizedDescription
+                return came
             }
         }
         if came.done == 0, let trouble { throw trouble }

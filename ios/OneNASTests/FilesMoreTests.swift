@@ -8,6 +8,8 @@ final class FilesMoreTests: XCTestCase {
     private final class Scripted: URLProtocol {
         static let says = Locked<[String: (status: Int, text: String)]>([:])
         static let asked = Locked<[String]>([])
+        /// The names it was sent files under.
+        static let named = Locked<[String]>([])
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -16,6 +18,8 @@ final class FilesMoreTests: XCTestCase {
         override func startLoading() {
             guard let url = request.url else { return }
             Self.asked.value.append(url.path)
+            let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "name" }?.value
+            if let name { Self.named.value.append(name) }
             let said = Self.says.value[url.path] ?? (404, #"{"detail": "Not found"}"#)
             guard let http = HTTPURLResponse(url: url, statusCode: said.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else { return }
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
@@ -34,6 +38,7 @@ final class FilesMoreTests: XCTestCase {
     private func session(_ more: [String: (status: Int, text: String)] = [:]) -> Session {
         Scripted.says.value = Self.there.merging(more) { $1 }
         Scripted.asked.value = []
+        Scripted.named.value = []
         let setup = OneNASClient.configuration()
         setup.protocolClasses = [Scripted.self]
         return Session(signedInTo: OneNASClient(base: URL(string: "http://\(UUID().uuidString.lowercased()).test:8484")!, token: "abc", session: URLSession(configuration: setup)))
@@ -101,6 +106,18 @@ final class FilesMoreTests: XCTestCase {
         } catch {
             XCTAssertEqual(error.localizedDescription, "Only the owner may")
         }
+    }
+
+    /// The NAS goes quiet over the third of four: what was done until then is told, and what wasn't stays selected.
+    func testHowFarItCameIsToldWhenTheNASGoesQuiet() async throws {
+        var asked: [Int] = []
+        let some = try await FilesExtra.each([1, 2, 3, 4]) { id in
+            asked.append(id)
+            if id == 1 { throw APIError.notFound("not found") }
+            if id == 3 { throw APIError.unreachable("Your OneNAS isn't answering.") }
+        }
+        XCTAssertEqual(asked, [1, 2, 3], "Nobody is asked for the rest")
+        XCTAssertEqual(some, .init(done: 1, left: [1, 3, 4], why: "Your OneNAS isn't answering."))
     }
 
     func testWhatIsSaidOfManyFiles() {
@@ -190,6 +207,7 @@ final class FilesMoreTests: XCTestCase {
         XCTAssertEqual(ScanDraft.name("Lease.PDF", pattern: "", made: made), "Lease")
         XCTAssertEqual(ScanDraft.name(" . ", pattern: "{date} Scan", made: made), "Scan 2026-09-06 14.05")
         XCTAssertEqual(ScanDraft.name(String(repeating: "a", count: 200), pattern: "", made: made).count, 120)
+        XCTAssertEqual(ScanDraft.name(String(repeating: "字", count: 200), pattern: "", made: made).utf8.count, 240, "The NAS's disks count in bytes")
     }
 
     func testWhereAScanGoesWhenNobodySaysWhere() {
@@ -342,6 +360,69 @@ final class FilesMoreTests: XCTestCase {
         XCTAssertEqual(Scripted.asked.value.filter { $0.hasPrefix("/api/capture") }, ["/api/capture/page", "/api/capture/page", "/api/capture/save"])
     }
 
+    /// Such a folder isn't there for the second scan either, when the NAS couldn't put the first one in it.
+    func testEveryScanMayMakeTheFolderItGoesTo() async throws {
+        let scans = Scans(root: try folder()), uploads = Uploads(scans: scans)
+        for name in ["Lease.pdf", "Offer.pdf"] {
+            let pdf = try DocumentScanner.Coordinator.pdf(of: 1) { _ in picture() }
+            try scans.keep(pdf, as: .init(name: name, folder: "Paper", who: "nas owner"))
+        }
+        uploads.belong(to: "nas owner", by: "abc", with: session([
+            "/api/fs/upload": (400, #"{"detail": "Upload into an existing folder"}"#),
+            "/api/capture/page": (200, #"{"id": "p1"}"#),
+            "/api/capture/save": (500, #"{"detail": "Something went wrong"}"#),
+        ]))
+        await until { !uploads.busy }
+        XCTAssertEqual(uploads.failed.map(\.why), ["Something went wrong", "Something went wrong"])
+        XCTAssertEqual(scans.all(of: "nas owner", signIn: nil).count, 2)
+    }
+
+    /// Its photos were still being read when it was put aside, for an account that has its scans saved right after that.
+    func testAScanThatWasPutAsideIsNotSent() async throws {
+        let scans = Scans(root: try folder()), uploads = Uploads(scans: scans)
+        let desk = ScanDesk(.photos, in: "Documents", with: session(), scans: scans, uploads: uploads)
+        try await desk.take(2) { _ in picture() }
+        desk.leave()
+        let isSent = try await desk.save()
+        XCTAssertFalse(isSent)
+        XCTAssertFalse(uploads.busy)
+        XCTAssertEqual(scans.drafts(of: "nas owner", signIn: Offline.mark("abc")).first?.draft?.pages.count, 2)
+    }
+
+    /// The session ended while the PDF was being made. Whoever is signed in by then doesn't get it.
+    func testAScanWaitsForWhoeverMadeIt() throws {
+        let scans = Scans(root: try folder()), uploads = Uploads(scans: scans), pdf = try folder().appendingPathComponent("Lease.pdf")
+        try Data("scan".utf8).write(to: pdf)
+        let draft = Scans.Scan(name: "", folder: "Documents", signIn: Offline.mark("before"), draft: ScanDraft())
+        XCTAssertTrue(uploads.send(scan: pdf, to: "Documents", pages: 2, of: draft, with: session()))
+        XCTAssertFalse(uploads.busy)
+        XCTAssertTrue(scans.all(of: "nas ann", signIn: Offline.mark("abc")).isEmpty)
+        XCTAssertEqual(scans.all(of: "nas owner", signIn: Offline.mark("before")).map(\.name), ["Lease.pdf"])
+    }
+
+    /// Where a scan went is said for a few seconds, also when it had to wait for what went wrong with another file.
+    func testWhatWasSavedIsNotSaidForGood() async throws {
+        let scans = Scans(root: try folder()), uploads = Uploads(scans: scans), session = session()
+        let desk = ScanDesk(.photos, in: "Documents", with: session, scans: scans, uploads: uploads)
+        try await desk.take(1) { _ in picture() }
+        uploads.send(files: [try folder().appendingPathComponent("gone.pdf")], to: "Documents", with: session)
+        try await desk.save()
+        await until { !uploads.busy }
+        XCTAssertEqual(uploads.failed.map(\.job.name), ["gone.pdf"])
+        uploads.dismissFailures()
+        XCTAssertEqual(uploads.summary, "Saved 1 page to Documents/Lease.pdf")
+        await until { uploads.summary == nil }
+    }
+
+    /// The address of a file has its "ü" in two pieces. The NAS keeps a name as it's sent, and looks for it as it's typed.
+    func testANameIsSentAsItIsTyped() async throws {
+        let uploads = Uploads(scans: Scans(root: try folder())), file = try folder().appendingPathComponent("Pr\u{fc}fung.pdf")
+        try Data("scan".utf8).write(to: file)
+        uploads.send(files: [file], to: "Documents", with: session())
+        await until { !uploads.busy }
+        XCTAssertEqual(Scripted.named.value.map { Array($0.unicodeScalars) }, [Array("Pr\u{fc}fung.pdf".unicodeScalars)])
+    }
+
     func testAScanThatIsNotWantedIsGone() async throws {
         let scans = Scans(root: try folder()), uploads = Uploads(scans: scans), sign = Offline.mark("abc")
         let desk = ScanDesk(.camera, in: nil, with: session(), scans: scans, uploads: uploads)
@@ -349,8 +430,9 @@ final class FilesMoreTests: XCTestCase {
         desk.leave()
         XCTAssertEqual(scans.drafts(of: "nas owner", signIn: sign).count, 1)
         desk.throwAway()
+        desk.name = "Lease"
         XCTAssertTrue(uploads.unsaved.isEmpty)
-        XCTAssertTrue(scans.drafts(of: "nas owner", signIn: sign).isEmpty)
+        XCTAssertTrue(scans.drafts(of: "nas owner", signIn: sign).isEmpty, "Also when its name was still being typed")
     }
 
     func testAScanThatWasPutOffComesUpAgainWhenTheAppIsOpened() async throws {

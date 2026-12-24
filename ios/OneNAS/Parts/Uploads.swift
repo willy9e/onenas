@@ -103,12 +103,16 @@ final class Uploads {
         add(photos.map { Job(source: .photo($0), folder: folder, name: "a photo") }, with: session)
     }
 
-    /// Answers whether it's kept until the NAS has it, whatever becomes of the app meanwhile.
+    /// Answers whether it's kept until the NAS has it, whatever becomes of the app meanwhile. `draft` is what
+    /// it was made from. That takes a while, and the session can end over it: then it isn't for whoever is
+    /// signed in by now, and waits for the account that scanned it.
     @discardableResult
-    func send(scan pdf: URL, to folder: String?, pages: Int? = nil, with session: Session) -> Bool {
-        let scan = Scans.Scan(name: pdf.lastPathComponent, folder: folder, who: PhotoBackup.shared.who, signIn: session.client?.token.map(Offline.mark), pages: pages)
+    func send(scan pdf: URL, to folder: String?, pages: Int? = nil, of draft: Scans.Scan? = nil, with session: Session) -> Bool {
+        var scan = Scans.Scan(name: pdf.lastPathComponent, folder: folder, who: PhotoBackup.shared.who, signIn: session.client?.token.map(Offline.mark), pages: pages)
+        let isTheirs = draft?.isOf(scan.who, signIn: scan.signIn) ?? true
+        if !isTheirs { (scan.who, scan.signIn) = (draft?.who, draft?.signIn) }
         let isKept = (try? scans.keep(pdf, as: scan)) != nil
-        add([Job(source: isKept ? .scan(scan) : .file(pdf), folder: folder, name: scan.name)], with: session)
+        if isTheirs { add([Job(source: isKept ? .scan(scan) : .file(pdf), folder: folder, name: scan.name)], with: session) }
         return isKept
     }
 
@@ -171,6 +175,7 @@ final class Uploads {
     func dismissFailures(deletingScans: Bool = false) {
         if deletingScans { failed.compactMap(\.job.scan).forEach(scans.remove) }
         failed = []
+        sayBriefly()
     }
 
     /// Doesn't wait for the NAS any longer.
@@ -268,7 +273,12 @@ final class Uploads {
         work = nil
         guard summary != nil else { return }
         announce()
-        guard failed.isEmpty, let words = saved else { return }
+        sayBriefly()
+    }
+
+    /// Where something went goes again by itself, once it's what is being said: what couldn't be sent comes first.
+    private func sayBriefly() {
+        guard work == nil, failed.isEmpty, let words = saved else { return }
         Task {
             try? await Task.sleep(for: .seconds(5))
             if saved == words { saved = nil }
@@ -308,7 +318,9 @@ final class Uploads {
         // A file that has gone since it was picked is found out here: on its way that would look as if the
         // NAS had gone
         guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init) else { throw Trouble.notAFile }
-        let name = file.lastPathComponent, place = job.folder ?? session.config?.inbox ?? "Scans"
+        // A file's address gives its name back taken apart, "ü" as a "u" and its dots. The NAS would keep it like
+        // that, and not find it by the name that's typed
+        let name = file.lastPathComponent.precomposedStringWithCanonicalMapping, place = job.folder ?? session.config?.inbox ?? "Scans"
         if job.again {
             for folder in [place, job.folder == nil ? SharedStore().sending?.folder : nil].compactMap(\.self) {
                 if let twin = try? await client.browse(folder, sort: .newest).twin(of: name, size: size),
@@ -318,8 +330,9 @@ final class Uploads {
         let sent: PathReply
         do {
             sent = try await client.upload(file: file, name: name, to: place)
-        } catch APIError.server(status: 400, _) where job.folder != nil && !made.contains(place) {
-            // Most likely the folder isn't there yet: make it and try once more
+        } catch APIError.server(status: 400, _) where job.folder != nil && (job.scan != nil || !made.contains(place)) {
+            // Most likely the folder isn't there yet: make it and try once more. A scan does so every time: one
+            // at the top is only made with the scan that goes into it, and that may have been cut off
             try await client.ensureFolder(place)
             made.insert(place)
             do {
@@ -328,7 +341,7 @@ final class Uploads {
                 sent = try await client.save(scan: file, in: place)
             }
         } catch let refusal as APIError where job.folder == nil && refusal.isRefusal {
-            guard let elsewhere = try await sendWithKey(file, client, session) else { throw refusal }
+            guard let elsewhere = try await sendWithKey(file, name, client, session) else { throw refusal }
             return elsewhere
         }
         guard sent.bytes ?? size == size else { throw Trouble.notWhole }
@@ -347,12 +360,12 @@ final class Uploads {
     /// iPhone's key it goes where the share sheet sends to: the NAS makes that folder, and says which it
     /// is. Nil when there's no key to be had for whoever is signed in: with another's it would be filed as
     /// theirs.
-    private func sendWithKey(_ file: URL, _ client: OneNASClient, _ session: Session) async throws -> (folder: String, says: String?)? {
+    private func sendWithKey(_ file: URL, _ name: String, _ client: OneNASClient, _ session: Session) async throws -> (folder: String, says: String?)? {
         for _ in 0..<2 {
             await session.setUpSending()
             guard let key = SharedStore().sending, key.address == client.base, let who = PhotoBackup.shared.who, key.whose == who else { return nil }
             do {
-                return (key.folder, try await client.send(file: file, name: file.lastPathComponent, key: key.key).message)
+                return (key.folder, try await client.send(file: file, name: name, key: key.key).message)
             } catch APIError.notSignedIn {
                 // The key was turned off on the NAS: once more, with a new one
                 if SharedStore().sending?.key == key.key { SharedStore().sending = nil }
@@ -394,8 +407,8 @@ extension OneNASClient {
             // It's flat and upright, and has its look
             pages.append(["id": .s(kept.id), "corners": .a(ScanPicture.whole.map { .a([.d($0.x), .d($0.y)]) }), "rotate": 0])
         }
-        return try await ask("/api/capture/save", ["pages": .a(pages), "name": .s(pdf.deletingPathExtension().lastPathComponent), "look": "color",
-                                                   "folder": .s(folder)], within: 300)
+        return try await ask("/api/capture/save", ["pages": .a(pages), "name": .s(pdf.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping),
+                                                   "look": "color", "folder": .s(folder)], within: 300)
     }
 }
 
