@@ -10,7 +10,7 @@ import requests
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 
-from onenas import accounts, config, db, organize, reading, sensitive
+from onenas import accounts, ask_actions, config, db, organize, reading, sensitive
 
 from . import ollama
 
@@ -85,13 +85,13 @@ def totals(c, q, folder=None):
     folder, the folder's own name ("Gastonia") isn't needed in the documents."""
     if not TOTAL_Q.search(q):
         return None
-    years = {int(y) for y in re.findall(r"\b(19[9]\d|20\d\d|21\d\d)\b", q)}
+    years, rest = ask_actions.years_in(q)
     if re.search(r"\blast year\b", q, re.I):
         years.add(date.today().year - 1)
-    if re.search(r"\bthis year\b|\bso far\b", q, re.I):
+    if re.search(r"\bthis year\b|\bso far\b|\bsince last year\b", q, re.I):
         years.add(date.today().year)
     year_list = sorted(years)
-    words = [w for w in re.findall(r"[a-z0-9]{3,}", q.lower()) if w not in STOP and not re.fullmatch(r"\d{4}", w)]
+    words = [w for w in re.findall(r"[a-z0-9]{3,}", rest.lower()) if w not in STOP]
     if folder:
         fold = {w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", folder)}
         words = [w for w in words if w not in fold]
@@ -113,12 +113,14 @@ def totals(c, q, folder=None):
         rows = c.execute(sql + " ORDER BY d DESC NULLS LAST LIMIT 500", params).fetchall()
     except Exception:
         return None
-    if not rows:
-        return {"words": words, "years": year_list, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
     by_year: dict[Any, Any] = {}
     for r in rows:
         y = r["d"].year if r["d"] else None
         by_year[y] = by_year.get(y, 0.0) + float(r["amount"])
+    if len(year_list) > 12:           # "before 2020": the ones there was something in, not a hundred of them
+        year_list = [y for y in year_list if y in by_year] or year_list[-1:]
+    if not rows:
+        return {"words": words, "years": year_list, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
     return {"words": words, "years": year_list, "n": len(rows), "sum": round(sum(float(r["amount"]) for r in rows), 2),
             "by_year": {str(k): round(v, 2) for k, v in sorted(by_year.items(), key=lambda kv: (kv[0] is None, kv[0] or 0))},
             "rows": rows, "capped": len(rows) == 500}

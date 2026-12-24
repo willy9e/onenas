@@ -11,7 +11,7 @@ import os
 import posixpath
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -41,6 +41,8 @@ STOP = {"all", "the", "my", "of", "from", "files", "file", "documents", "documen
 YEAR = re.compile(r"\b(19[89]\d|20\d\d)\b")
 # "from 2019 to 2021", "2019-2021", "between 2019 and 2021": 2020 is meant too
 SPAN = re.compile(YEAR.pattern + r" ?(?:to|through|until|-|–) ?" + YEAR.pattern + r"|\bbetween " + YEAR.pattern + " and " + YEAR.pattern, re.I)
+# and so are the years after, or before: "since 2020", "before 2020"
+OPEN = re.compile(r"\b(since|after|before|until|till|up to) " + YEAR.pattern, re.I)
 
 
 def parse(text: str) -> dict[str, str] | None:
@@ -55,6 +57,26 @@ def parse(text: str) -> dict[str, str] | None:
             if what and target:
                 return {"kind": kind, "what": what, "target": target}
     return None
+
+
+def years_in(text: str) -> tuple[set[int], str]:
+    """The years a sentence means (none: it doesn't say), and the sentence without them. Also what a total in Ask
+    goes by (addons/ai), so that "from 2019 to 2021" is the same three years there."""
+    years: set[int] = set()
+    text = " ".join(text.split())
+    for m in SPAN.finditer(text):
+        first, last = sorted(int(y) for y in m.groups() if y)
+        years.update(range(first, last + 1))
+    text = SPAN.sub(" ", text)
+    for m in OPEN.finditer(text):
+        word, y = m[1].lower(), int(m[2])
+        if word in ("since", "after"):
+            first = y + (word == "after")
+            years.update(range(first, max(first, date.today().year) + 1))       # one still to come is a year too, not "any"
+        else:
+            years.update(range(1900, y + (word != "before")))
+    text = OPEN.sub(" ", text)
+    return years | {int(y) for y in YEAR.findall(text)}, YEAR.sub(" ", text)
 
 
 def _folder(body: dict) -> str | None:
@@ -72,11 +94,7 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> l
     are as asked already (they have the tag, the category, or are in that folder) are left out here, before
     the limit: counted in, the first LIMIT would be found again each time, and "ask again for the rest"
     would never get past them."""
-    years = {int(y) for y in YEAR.findall(what)}
-    for m in SPAN.finditer(what):
-        first, last = sorted(int(y) for y in m.groups() if y)
-        years.update(range(first, last))
-    rest = YEAR.sub(" ", SPAN.sub(" ", what))
+    years, rest = years_in(what)
     rest = re.sub(r"\b(from|by|sent by)\b", " ", rest, flags=re.I)
     words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{2,}", rest) if w.lower() not in STOP]
     if not words and not years:

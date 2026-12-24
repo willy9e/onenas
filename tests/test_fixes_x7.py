@@ -316,3 +316,64 @@ def test_a_catalog_among_the_first_files_doesnt_hide_the_rest(cl, monkeypatch, c
     a = _plan(cl, text)
     assert (a["ids"], a["count"], a["too_many"]) == ([], 0, False)
     assert [r["tags"] or [] for r in _rows("SELECT tags FROM items WHERE path LIKE 'In/a-%%'")] == [[]] * catalogs
+
+
+# ---------------------------------------------------------------- the years a question or a change names
+def _duke(first=1987, last=2026):
+    """A Duke bill for each of these years: 1987 for $1987, and so on. {year: id}"""
+    return {y: _file(f"Duke/{y}.pdf", title="Duke bill", text_content="Duke bill", amount=y, doc_date=f"{y}-03-01") for y in range(first, last + 1)}
+
+
+SPANS = [("in 1988", [1988]), ("in 2020", [2020]), ("in 2019 and 2021", [2019, 2021]),
+         ("from 2019 to 2021", [2019, 2020, 2021]), ("in 2019-2021", [2019, 2020, 2021]), ("between 2021 and 2019", [2019, 2020, 2021]),
+         ("from 2018 until 2020 and in 1988", [1988, 2018, 2019, 2020]), ("from 2019\nto  2021", [2019, 2020, 2021]),
+         # one end left open
+         ("since 2024", [2024, 2025, 2026]), ("after 2024", [2025, 2026]), ("before 1990", [1987, 1988, 1989]), ("until 1990", [1987, 1988, 1989, 1990]),
+         ("up to 1988 and after 2025", [1987, 1988, 2026]), ("after 2026", []), ("since 2027", [])]
+
+
+@pytest.mark.parametrize("when, years", SPANS)
+def test_a_total_is_of_the_years_asked_about(cl, monkeypatch, when, years):
+    """"From 2019 to 2021" added up 2019 and 2021, and the AI was told to go by that. "In 1988" added up every year."""
+    from datetime import date
+    from addon_ai import ask
+    from onenas import ask_actions
+
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 6, 1)
+    monkeypatch.setattr(ask, "date", Day)
+    monkeypatch.setattr(ask_actions, "date", Day, raising=False)
+    ids, sent = _duke(), _hear(monkeypatch)
+    lines = _ask(cl, f"How much did I pay Duke {when}?")
+    t = _one(lines, "totals")
+    assert (t["n"], t["sum"], [int(y) for y in t["by_year"]]) == (len(years), sum(years), years) and t["words"] == ["duke"]
+    assert set(years) <= set(t["years"]) if years else t["years"]
+    assert not years or f"${sum(years):,.2f} in all" in sent[0]
+    # a change to the same files takes the same ones
+    p = _plan(cl, f"tag all Duke bills {when} as power")
+    assert sorted(p["ids"]) == [ids[y] for y in years]
+
+
+def test_a_long_stretch_of_years_isnt_spelled_out(cl):
+    """"Before 2020" is some hundred years; the card and the AI are told of those there was something in."""
+    from addon_ai import ask
+    from onenas import db
+    _duke(2016, 2022)
+    with db.connect() as c:
+        assert ask.totals(c, "how much did I pay Duke before 2019?")["years"] == [2016, 2017, 2018]
+        assert ask.totals(c, "how much did I pay Duke from 2019 to 2024?")["years"] == [2019, 2020, 2021, 2022, 2023, 2024]
+        none = ask.totals(c, "how much did I pay Duke before 2015?")
+        assert none["n"] == 0 and none["years"] == [2014]
+
+
+def test_a_number_that_isnt_a_year_is_a_word_to_look_for(cl):
+    """Every number of four digits was taken for a year, and left out where it couldn't be one."""
+    from addon_ai import ask
+    from onenas import db
+    _file("Oak/a.pdf", title="Roof, 1450 Oak Street", text_content="1450 Oak Street", amount=100, doc_date="2026-03-01")
+    _file("Oak/b.pdf", title="Roof, 1452 Oak Street", text_content="1452 Oak Street", amount=20, doc_date="2026-03-01")
+    _file("Oak/c.pdf", title="Deed, Oak Street, 1975", text_content="Oak Street", amount=3, doc_date="1975-03-01")
+    with db.connect() as c:
+        assert [ask.totals(c, f"how much did I pay for {what}?")["sum"] for what in ("1450 Oak Street", "Oak Street", "Oak Street in 1975", "Oak Street in 2026")] == [100, 123, 3, 120]
