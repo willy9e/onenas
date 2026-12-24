@@ -73,6 +73,7 @@ def download() -> None:
                 os.replace(tmp, dest)
             before += size
             _get["done"] = before
+        _get["error"] = None             # it's here now, whoever fetched it: what went wrong before that is over
 
 
 # ---------------------------------------------------------------- words → tokens (BERT's, uncased)

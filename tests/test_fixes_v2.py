@@ -164,6 +164,33 @@ def test_setting_up_the_ai_and_turn_on_share_one_download(monkeypatch, tmp_path,
     net.right()
 
 
+def test_what_went_wrong_is_over_once_the_model_is_here(cl, monkeypatch, tmp_path):
+    """The line dropped under Turn on, and the AI's set-up, which had waited for it, got the model after all: Settings
+    said "On", and beside it "Couldn't download it", until OneNAS was restarted."""
+    import requests
+    from onenas import config, meaning
+    monkeypatch.setattr(config, "MEANING_SEARCH", True)
+    net = Net(monkeypatch, tmp_path)
+
+    def look():
+        d = cl.get("/api/meaning").json()
+        return d["on"], d["ready"], d["downloading"], d["error"]
+    with monkeypatch.context() as m:
+        def dropped(*a, **kw):
+            raise requests.ConnectionError("the line dropped")
+        m.setattr(requests, "get", dropped)
+        assert cl.post("/api/meaning/setup").json() == {"ok": True}
+        for _ in range(100):
+            if not look()[2]:
+                break
+            time.sleep(0.05)
+    assert look() == (True, False, False, "Couldn't download it: the line dropped")
+    net.two.set()                                                              # nobody to wait for
+    meaning.download()                                                         # as the AI's set-up does, last
+    assert look() == (True, True, False, None)
+    net.right()
+
+
 class Together(dict):
     """What's noted of a download, for two who look at the same instant whether one is running: each look waits a
     moment for the other's. (If the other is kept out until this one has noted its start, it's alone and goes on.)"""
