@@ -109,11 +109,11 @@ struct VideoScreen: View {
         }
         // The NAS may need a minute or two to get a big film ready, and nothing plays meanwhile to
         // keep the iPhone from locking, which would cut that off
-        .onChange(of: deck.starting, initial: true) { UIApplication.shared.isIdleTimerDisabled = deck.starting }
+        .onChange(of: deck.starting, initial: true) { Awake.stay(deck.starting, for: "a film") }
         .onDisappear {
             deck.close()
             deck.giveSoundBack()
-            UIApplication.shared.isIdleTimerDisabled = false
+            Awake.stay(false, for: "a film")
         }
     }
 

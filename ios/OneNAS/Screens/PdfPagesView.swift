@@ -320,6 +320,7 @@ struct PdfPagesView: View {
         let key = key, pages = stack.pages
         run("Saving…", of: pages) { client in
             let saved = try await client.pdfReplace(file.id, with: pages)
+            Offline.shared.changed(file.id, for: session)
             // It's all in the file now. Carried on with later, it would be done to it twice.
             PdfTools.Left.shared[key] = nil
             said = PdfTools.Said(words: "Replaced \(saved.path)")

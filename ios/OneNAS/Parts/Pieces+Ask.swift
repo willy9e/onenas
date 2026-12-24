@@ -140,7 +140,7 @@ extension Asking {
         /// How many answers, and changes being made, are waited for. Meanwhile the iPhone doesn't lock
         /// by itself: locked, it cuts the app off within the minute (see Hold), and an AI at home can
         /// take several.
-        @ObservationIgnored private var awaited = 0 { didSet { UIApplication.shared.isIdleTimerDisabled = awaited > 0 } }
+        @ObservationIgnored private var awaited = 0 { didSet { Awake.stay(awaited > 0, for: "an answer") } }
         /// How often the app has been left. An answer that was cut off meanwhile is asked for again.
         @ObservationIgnored private var leaves = 0
 

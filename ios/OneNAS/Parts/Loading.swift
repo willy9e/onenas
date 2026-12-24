@@ -98,6 +98,19 @@ final class Hold {
     }
 }
 
+/// Keeps the iPhone from locking by itself while somebody waits for what that would cut off: an answer
+/// from an AI, a big film being made ready. Each goes by a name, so one that's over doesn't end it for
+/// another that isn't.
+@MainActor
+enum Awake {
+    private(set) static var reasons: Set<String> = []
+
+    static func stay(_ on: Bool, for reason: String) {
+        if on { reasons.insert(reason) } else { reasons.remove(reason) }
+        UIApplication.shared.isIdleTimerDisabled = !reasons.isEmpty
+    }
+}
+
 /// What a screen shows instead of its content while that's loading or couldn't be had.
 struct LoadedView<Value, Content: View>: View {
     var state: Loaded<Value>

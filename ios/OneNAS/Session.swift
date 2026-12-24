@@ -19,6 +19,7 @@ final class Session {
     private(set) var config: ServerConfig? {
         didSet {
             Formats.shared.follow(config)
+            Offline.shared.belong(to: config?.me, by: client?.token)
             // The searches kept on this iPhone are one account's: another that signs in here
             // (the session ran out, or was ended from the web) doesn't find them
             if let account { RecentSearches.belong(to: account) }
@@ -402,7 +403,8 @@ final class Session {
     }
 
     /// Lets go of a session and of what was fetched with it: the next to sign in on this iPhone may
-    /// be somebody else. The files kept on this iPhone stay: they go by the NAS, not by who is signed in.
+    /// be somebody else. The files kept on this iPhone stay, each for the account that kept it
+    /// (`Offline.belong`).
     private func letGo() {
         keychain.set(nil, for: Self.tokenKey)
         unshareSignIn()

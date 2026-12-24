@@ -500,6 +500,7 @@ struct PdfFormView: View {
                 if name == nil {
                     // The same PDF with other pages now: what was kept of the old ones is out of date
                     Pictures.shared.clear()
+                    Offline.shared.changed(form.id, for: session)
                     self.form = .waiting
                 } else if here, let copy = saved.item {
                     // On to the copy, as the web app opens it. The empty form is under it to come back to.
