@@ -247,6 +247,17 @@ WATCH_KEYS = ("q", "kind", "category", "tag", "doc_type", "correspondent", "fold
               "not_kind", "not_category", "sensitive", "person")
 
 
+def _faces_known(conn, last: int, top: int) -> int:
+    """How far a watch for somebody's photos can look this time. Faces are looked for a while after a
+    photo came in (faces.py): in the worker's next turn, or only at night. One the watch had passed by
+    then would never be told of, so it stops just before the first new photo that is still waiting."""
+    from . import faces
+    if not config.FACES or not faces.available():
+        return top
+    first = conn.execute("SELECT min(id) AS m FROM items WHERE kind = 'image' AND NOT faces_checked AND id > %s", (last,)).fetchone()["m"]
+    return top if first is None else min(top, first - 1)
+
+
 def watch_alerts(conn):
     """Saved searches with the bell on: anything new that matches since the last look."""
     out: list[Any] = []
@@ -261,13 +272,16 @@ def watch_alerts(conn):
             conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (top, s["id"]))
             continue
         p: dict[str, Any] = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}   # its filters, as text
+        upto = _faces_known(conn, last, top) if p.get("person") else top
+        if upto <= last:
+            continue
         try:
             res = search_routes._search(**p, mode="keyword", sort="added", limit=300, exact="1")["results"]
         except Exception as e:
             log.info("watched search %s failed: %s", s["id"], e)
             continue
-        new = [r for r in res if r["id"] > last]
-        conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (top, s["id"]))
+        new = [r for r in res if last < r["id"] <= upto]
+        conn.execute("UPDATE saved_searches SET watch_last_id = %s WHERE id = %s", (upto, s["id"]))
         if new:
             names = ", ".join((r.get("title") or r["name"]) for r in new[:3]) + (f" and {len(new) - 3} more" if len(new) > 3 else "")
             q = "&".join(f"{k}={requests.utils.quote(v)}" for k, v in p.items())
