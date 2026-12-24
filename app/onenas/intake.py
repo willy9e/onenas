@@ -186,7 +186,7 @@ def restore(conn, conv_id):
         raise organize.MoveError("the original is no longer in _originals")
     back = posixpath.join(posixpath.dirname(c["path"]), posixpath.basename(c["original"]))
     if os.path.exists(_full(c["path"])):
-        organize._move(c["path"], posixpath.join(organize.QUARANTINE, c["path"]))
+        organize.set_aside(conn, c["path"])
     final = organize._move(c["original"], back)
     st = os.stat(_full(final))
     ext = os.path.splitext(final)[1].lower() or None

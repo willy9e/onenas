@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS moves (
 );
 
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS batch TEXT;   -- one bulk rename's moves share it
+CREATE INDEX IF NOT EXISTS moves_to_path_idx ON moves (to_path);   -- has anything been moved here before? (organize.trash_place)
 
 CREATE TABLE IF NOT EXISTS state (
     key    TEXT PRIMARY KEY,

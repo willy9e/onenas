@@ -271,12 +271,19 @@ def to_trash(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                dst = organize._unique(os.path.join(_root(), TRASH, rel), folder=True)
+                dst = organize._unique(os.path.join(_root(), organize.trash_place(c, rel)), folder=True)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _not_drive(c, rel)
-                _mv(full, dst)
+                # The row comes first: it's what says that a folder went in whole. One that is in the Trash without it
+                # (the server stopped in between) would be emptied file by file, by dates from long before it was deleted.
+                m = c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s) RETURNING id",
+                              (rel, os.path.relpath(dst, _root()))).fetchone()
+                try:
+                    _mv(full, dst)
+                except OSError:
+                    c.execute("DELETE FROM moves WHERE id = %s", (m["id"],))
+                    raise
                 like = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
-                c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
                 c.execute("DELETE FROM items WHERE path LIKE %s", (like,))
                 done += 1
             except (HTTPException, OSError) as e:
@@ -344,22 +351,41 @@ def _when(full):
         return time.time()
 
 
+def _came_singly(rel: str, moved: dict[str, Any]) -> bool:
+    """Whether the folder that once went into the Trash here has left it again (put back, or deleted for good), and
+    all that's here now came in by itself later, from a folder of the same name: each thing has a row of its own,
+    newer than the folder's. New ones get a place of their own (organize.trash_place); until 0.23.13 they came here."""
+    def all_later(folder: str) -> bool:
+        there = False               # an empty folder has no row to tell by: it can only have come in with the folder
+        with os.scandir(os.path.join(_root(), folder)) as inside:
+            for t in inside:
+                there, p = True, posixpath.join(folder, t.name)
+                newer = p in moved and moved[p]["id"] > moved[rel]["id"]
+                if not newer and not (t.is_dir(follow_symlinks=False) and all_later(p)):
+                    return False
+        return there
+    try:
+        return all_later(rel)
+    except OSError:
+        return False
+
+
 def _entries() -> Iterator[dict[str, Any]]:
     """Every top-level thing in the Trash, in no order: files, and folders that went in whole (with their size).
     "at" is when it came in, still as a number."""
     root = _trash_root()
     if not os.path.isdir(root):
         return
-    moved = {}
+    moved: dict[str, Any] = {}
     with db.connect() as c:
-        for r in c.execute("SELECT DISTINCT ON (to_path) to_path, from_path FROM moves WHERE to_path LIKE %s ORDER BY to_path, id DESC",
+        for r in c.execute("SELECT DISTINCT ON (to_path) id, to_path, from_path FROM moves WHERE to_path LIKE %s ORDER BY to_path, id DESC",
                            (TRASH + "/%",)):
-            moved[r["to_path"]] = r["from_path"]
+            moved[r["to_path"]] = r
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = os.path.relpath(dirpath, _root())
         for d in list(dirnames):
             rel = posixpath.join(rel_dir, d)
-            if rel in moved:                           # a folder trashed whole: one entry
+            if rel in moved and not _came_singly(rel, moved):      # a folder trashed whole: one entry
                 full = os.path.join(dirpath, d)
                 n, b = 0, 0
                 for dp, _, fs in os.walk(full):
@@ -369,7 +395,7 @@ def _entries() -> Iterator[dict[str, Any]]:
                             b += os.path.getsize(os.path.join(dp, f))
                         except OSError:
                             pass
-                yield {"path": rel, "from": moved[rel], "folder": True, "files": n, "bytes": b, "at": _when(full)}
+                yield {"path": rel, "from": moved[rel]["from_path"], "folder": True, "files": n, "bytes": b, "at": _when(full)}
                 dirnames.remove(d)
         for f in filenames:
             full = os.path.join(dirpath, f)
@@ -378,21 +404,42 @@ def _entries() -> Iterator[dict[str, Any]]:
                 size = os.path.getsize(full)
             except OSError:
                 continue
-            yield {"path": rel, "from": moved.get(rel, rel[len(TRASH) + 1:]), "folder": False, "bytes": size, "at": _when(full)}
+            was = moved[rel]["from_path"] if rel in moved else rel[len(TRASH) + 1:]
+            yield {"path": rel, "from": was, "folder": False, "bytes": size, "at": _when(full)}
+
+
+def _since(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same entries, each with "since": when its Trash days began. That's when it came in, but never before the
+    date of a folder above it that was ever moved into the Trash whole: the files in such a folder keep their
+    own old dates, and taken for single files they'd be emptied at the next hour. For something no move put
+    there, every folder above it counts: it may be in a folder that somebody moved into _to_delete by hand, or
+    that went in before the database was put back to an older day.
+    The moves are read after the list was made: a folder that went in meanwhile has its row by then (to_trash)."""
+    above = {}
+    for folder in {posixpath.dirname(e["path"]) for e in entries}:
+        parts = folder.split("/")
+        above[folder] = ["/".join(parts[:n]) for n in range(2, len(parts) + 1)]
+    folders = {p for ps in above.values() for p in ps}
+    with db.connect() as c:
+        put = organize.moved_to(c, folders | {e["path"] for e in entries})
+    dates = {p: _when(os.path.join(_root(), p)) for p in folders}
+    for e in entries:
+        e["since"] = max([e["at"], *(dates[p] for p in above[posixpath.dirname(e["path"])] if p in put or e["path"] not in put)])
+    return entries
 
 
 def _dated(e: dict[str, Any]) -> dict[str, Any]:
     """An entry as it's listed: when it came in, and when it will be emptied, as times."""
-    at = e["at"]
+    at, since = e["at"], e.pop("since")
     e["at"] = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
     if config.TRASH_DAYS:
-        e["empties"] = datetime.fromtimestamp(at + config.TRASH_DAYS * 86400, timezone.utc).isoformat(timespec="seconds")
+        e["empties"] = datetime.fromtimestamp(since + config.TRASH_DAYS * 86400, timezone.utc).isoformat(timespec="seconds")
     return e
 
 
 def trash_entries() -> list[dict[str, Any]]:
     """Everything in the Trash, newest first."""
-    return [_dated(e) for e in sorted(_entries(), key=lambda e: e["at"], reverse=True)]
+    return [_dated(e) for e in _since(sorted(_entries(), key=lambda e: e["at"], reverse=True))]
 
 
 def trash_newest() -> tuple[list[dict[str, Any]], int, int]:
@@ -407,7 +454,7 @@ def trash_newest() -> tuple[list[dict[str, Any]], int, int]:
             size += e["bytes"]
             yield e
     newest = heapq.nlargest(SHOWN, counted(), key=lambda e: e["at"])
-    return [_dated(e) for e in newest], total, size
+    return [_dated(e) for e in _since(newest)], total, size
 
 
 def trash_size() -> tuple[int, int]:
@@ -518,9 +565,10 @@ def empty_old(conn=None):
             return 0
     cutoff = time.time() - config.TRASH_DAYS * 86400
     n = 0
-    for e in trash_entries():
+    # Every date is read before anything is deleted: deleting a file changes the date of the folder it was in
+    for e in _since([e for e in _entries() if e["at"] < cutoff]):
         full = os.path.join(_root(), e["path"])
-        if _when(full) < cutoff:
+        if e["since"] < cutoff and _when(full) < cutoff:
             try:
                 _delete(full)
                 n += 1

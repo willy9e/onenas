@@ -248,7 +248,12 @@ def undo(conn, move_id):
         raise MoveError("move not found or already undone")
     if os.path.exists(os.path.join(config.DATA_ROOT, m["from_path"])):
         raise MoveError("something already exists at the original location")
-    final = _move(m["to_path"], m["from_path"])
+    if m["from_path"].startswith(QUARANTINE + "/"):        # it was put back from the Trash: it goes there again as anything does
+        went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1",
+                            (m["from_path"], move_id)).fetchone()
+        final = set_aside(conn, m["to_path"], went and went["item_id"])
+    else:
+        final = _move(m["to_path"], m["from_path"])
     conn.execute(
         f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() "
         "WHERE path=%s",
@@ -285,14 +290,44 @@ def reopen(conn, suggestion_id):
 QUARANTINE = "_to_delete"
 
 
+def moved_to(conn, places):
+    """Which of these places something was moved to at some time, whether it's still there or not. A name from the
+    disk with bytes in it that aren't text is none of them: the database can't hold one, or be asked about it."""
+    text = [p for p in places if p == p.encode("utf-8", "ignore").decode()]
+    return {r["to_path"] for r in conn.execute("SELECT to_path FROM moves WHERE to_path = ANY(%s)", (text,))}
+
+
+def trash_place(conn, rel):
+    """Where a file or a folder goes in the Trash: _to_delete/<where it is>. A folder that went in whole is one
+    thing there: whatever is inside it is listed as that folder, put back with it and emptied by its date. So
+    nothing is put inside one, nor where one has been, even long ago (the row of its move is still there):
+    what comes later from a folder of the same name goes beside it, into "Folder (2)". Its own row says where
+    it really was."""
+    place = QUARANTINE
+    for part in rel.split("/")[:-1]:
+        n, here = 1, posixpath.join(place, part)
+        full = os.path.join(config.DATA_ROOT, here)
+        while moved_to(conn, [here]) or (os.path.lexists(full) and not os.path.isdir(full)):      # or a file has that name
+            n += 1
+            here = posixpath.join(place, f"{cut(part, NAME_BYTES)} ({n})")
+            full = os.path.join(config.DATA_ROOT, here)
+        place = here
+    return posixpath.join(place, posixpath.basename(rel))
+
+
+def set_aside(conn, rel, item_id=None):
+    """Move a file into the Trash, with a row in moves that says where it was. Undoable from History; never deletes."""
+    final = _move(rel, trash_place(conn, rel))
+    conn.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (item_id, rel, final))
+    return final
+
+
 def quarantine(conn, item_id):
-    """Move a file into _to_delete/<original path>. Undoable from History; never deletes."""
+    """Move an indexed file into the Trash."""
     it = conn.execute("SELECT id, path FROM items WHERE id=%s", (item_id,)).fetchone()
     if not it:
         raise MoveError("no such file")
-    final = _move(it["path"], posixpath.join(QUARANTINE, it["path"]))
-    conn.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)",
-                 (it["id"], it["path"], final))
+    final = set_aside(conn, it["path"], it["id"])
     # The scanner skips _to_delete, so the file drops out of the index on the next scan.
     conn.execute("DELETE FROM items WHERE id=%s", (it["id"],))
     return final
