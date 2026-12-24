@@ -37,9 +37,10 @@ export async function viewAsk(params: Params = {}) {
 
 const VERB: Record<string, string> = { move: "Move", tag: "Tag", category: "Set the category of" };
 
-/** A change's card. The folder it's kept to is missing from a card kept in this browser since before OneNAS sent it.
- *  Once Undo was pressed: how many files it put back so far, how many it couldn't, and why not the first of those. */
-interface Card extends ChatMsg { action?: AskAction & { folder?: string | null }; back?: number; stuck?: number; stuckWhy?: string }
+/** A change's card. The folder it's kept to, and how many files couldn't be changed, are missing from a card kept in
+ *  this browser since before OneNAS sent them. Once Undo was pressed: how many files it put back so far, how many it
+ *  couldn't, and why not the first of those. */
+interface Card extends ChatMsg { action?: AskAction & { folder?: string | null }; applied?: AskApplied & { failed?: number }; back?: number; stuck?: number; stuckWhy?: string }
 
 /** Under a change Undo couldn't take back whole (a moved file's old place is taken by now, or the file is gone) */
 function stuckHTML(m: Card) {
@@ -53,7 +54,7 @@ function stuckHTML(m: Card) {
 /** A change Ask would make, with the files it found, to approve (or a note of what was done) */
 export function actionHTML(m: Card, i: number) {
   const a = m.action; if (!a) return "";
-  if (m.applied) return `<div>${esc(m.applied.message)}.${m.applied.errors.length ? ` <span class="warnt small">${m.applied.errors.length} couldn't: ${esc(m.applied.errors[0])}</span>` : ""}
+  if (m.applied) return `<div>${esc(m.applied.message)}.${m.applied.errors.length ? ` <span class="warnt small">${(m.applied.failed ?? m.applied.errors.length).toLocaleString()} couldn't: ${esc(m.applied.errors[0])}</span>` : ""}
       ${m.undone ? `<div class="muted small">Undone.</div>` : m.applied.action_id ? `${stuckHTML(m)}<div style="margin-top:8px"><button class="sm" data-act="askUndo" data-i="${i}">${m.stuck ? "Undo the rest" : "Undo"}</button></div>` : ""}</div>`;
   const where = a.folder ? ` in <b>${esc(a.folder)}</b>` : "";       // "Only in ..." was chosen: the change stays there too
   if (!a.count) return `<div>Nothing to change${where}: no files match “${esc(a.what)}”${a.kind === "move" ? ` outside ${esc(a.target)}` : ""}.</div>`;

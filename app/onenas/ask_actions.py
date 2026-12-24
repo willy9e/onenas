@@ -172,7 +172,8 @@ def plan(body: dict = Body(...)):
 @router.post("/api/ask/apply")
 def apply(request: Request, body: dict = Body(...)):
     """{"text", "ids", "folder"}: do what the request says to the files shown in its preview
-    (with the folder its plan was kept to, if it was)."""
+    (with the folder its plan was kept to, if it was). "errors" names the first 20 files that
+    couldn't be changed, "failed" counts them all."""
     _allowed()
     p = parse(str(body.get("text") or "")[:500])
     if not p:
@@ -217,7 +218,7 @@ def apply(request: Request, body: dict = Body(...)):
     verb = {"move": f"Moved {done} file(s) into {target}", "tag": f"Tagged {done} file(s) “{target}”",
             "category": f"Set {done} file(s) to the category {target}"}[p["kind"]]
     activity.log("move" if p["kind"] == "move" else "settings", f"Ask: {verb}", request)
-    return {"done": done, "errors": errors[:20], "action_id": aid, "batch": batch, "message": verb}
+    return {"done": done, "errors": errors[:20], "failed": len(errors), "action_id": aid, "batch": batch, "message": verb}
 
 
 @router.post("/api/ask/actions/{aid}/undo")

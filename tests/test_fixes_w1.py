@@ -237,6 +237,28 @@ def test_the_ask_card_keeps_undo_for_what_could_not_go_back():
     assert "m.undone = true" not in s
 
 
+def test_ask_counts_every_file_it_could_not_change(cl):
+    """The card said "20 couldn't" however many had failed: only the first twenty are named."""
+    for i in range(25):
+        _file(f"W1/In/duke-{i:02d}.pdf", correspondent="Duke Energy", doc_type="bill", doc_date="2024-01-05", text_content="Duke Energy bill")
+    os.makedirs(os.path.join(NAS, "W1/Bills"), exist_ok=True)
+    text = "move all 2024 Duke bills into W1/Bills/Duke"
+    p = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+    assert p["count"] == 25
+    for i in range(22):                                                # gone from where the plan saw them
+        os.rename(os.path.join(NAS, f"W1/In/duke-{i:02d}.pdf"), os.path.join(NAS, f"W1/In/elsewhere-{i:02d}.pdf"))
+    r = cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json()
+    assert r["done"] == 3 and len(r["errors"]) == 20 and r["failed"] == 22
+    assert r["errors"][0] == "W1/In/duke-00.pdf: source no longer exists: W1/In/duke-00.pdf"
+    assert sorted(os.listdir(os.path.join(NAS, "W1/Bills/Duke"))) == ["duke-22.pdf", "duke-23.pdf", "duke-24.pdf"]
+    # nothing failed: it says none
+    text = "tag all 2024 Duke bills as paid"
+    p = cl.post("/api/ask/plan", json={"text": text}).json()["action"]
+    r = cl.post("/api/ask/apply", json={"text": text, "ids": p["ids"]}).json()
+    assert r["done"] == 25 and r["errors"] == [] and r["failed"] == 0
+    assert "m.applied.failed ?? m.applied.errors.length" in _web("ask.ts")
+
+
 # ---------------------------------------------------------------- Ask, when the AI gives no answer
 def _ask(c, q="When is the Duke Energy bill due?"):
     r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}]})

@@ -1339,7 +1339,8 @@ class AskPlan(TypedDict):
 
 class AskApplied(TypedDict):
     done: int
-    errors: list[str]
+    errors: list[str]              # the first 20 files that couldn't be changed, and why
+    failed: int                    # how many couldn't, all of them
     action_id: int | None
     batch: str | None
     message: str
