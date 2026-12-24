@@ -19,6 +19,7 @@ def item(item_id: int):
         if not row:
             raise HTTPException(404)
         accounts.check_path(row["path"])
+        sensitive.check_details(c, item_id)
         row["copies"] = []
         if row["hash"]:
             sc, sp = accounts.scope_sql()
@@ -79,7 +80,7 @@ def edit_item(item_id: int, body: dict = Body(...)):
         if not row:
             raise HTTPException(404)
         accounts.check_path(row["path"])
-        sensitive.check_item(c, item_id)
+        sensitive.check_details(c, item_id)
         c.execute(f"UPDATE items SET {', '.join(sets)}, locked=true, updated_at=now() WHERE id=%s",
                   [*params, item_id])
     return item(item_id)

@@ -248,7 +248,7 @@ def fix_face(fid: int, body: dict = Body(...)):
         if not f:
             raise HTTPException(404, "not found")
         accounts.check_path(f["path"])                # who is in a photo is changed by those who may see it
-        sensitive.check_item(c, f["item_id"])
+        sensitive.check_details(c, f["item_id"])
         if body.get("rejected"):
             c.execute("UPDATE faces SET rejected = true, person_id = NULL, manual = true WHERE id = %s", (fid,))
             return {"ok": True}

@@ -151,6 +151,20 @@ def check_item(conn, item_id: int) -> None:
         raise HTTPException(404, "not found")
 
 
+def made_to_hide(conn) -> bool:
+    """The owner made this account hide them: for it, a sensitive file isn't there."""
+    from . import prefs
+    return prefs.locks_for(conn, accounts.current()).get("photos.sensitive") == "hide"
+
+
+def check_details(conn, item_id: int) -> None:
+    """Refuse what's known about a sensitive file (its name, folder, summary), and what's done with it by its number,
+    to an account the owner made hide them. One that hides them by its own choice still gets it: it has the file's
+    page open when it marks one, the iPhone app reads that page again then, and there the mark is taken back."""
+    if made_to_hide(conn) and conn.execute("SELECT 1 FROM items WHERE id = %s AND sensitive", (item_id,)).fetchone():
+        raise HTTPException(404, "not found")
+
+
 def check_asset(conn, asset_id: str) -> None:
     if hiding() and immich_flags(conn, [asset_id]):
         raise HTTPException(404, "not found")
@@ -169,8 +183,7 @@ def _may_unmark(conn, marked: bool) -> None:
     """An account the owner made hide these can't say one isn't sensitive after all, and so see it
     again: for that account it isn't there. One that hides them by its own choice may: it could as
     well change its option."""
-    from . import prefs
-    if marked and prefs.locks_for(conn, accounts.current()).get("photos.sensitive") == "hide":
+    if marked and made_to_hide(conn):
         raise HTTPException(404, "not found")
 
 

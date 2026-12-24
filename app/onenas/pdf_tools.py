@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from . import accounts, activity, config, db, files, organize, scanner, thumbs
+from . import accounts, activity, config, db, files, organize, scanner, sensitive, thumbs
 
 log = logging.getLogger("onenas.pdf")
 router = APIRouter()
@@ -80,6 +80,7 @@ def _source(c, iid) -> dict[str, Any]:
         it = None
     if not it or not accounts.in_scope(it["path"]):
         raise HTTPException(404, "no such file")
+    sensitive.check_item(c, it["id"])          # a picture is a page here, so this shows it
     it["ext"] = (it["ext"] or "").lower()
     if it["ext"] != ".pdf" and it["ext"] not in IMAGES:
         raise HTTPException(400, f"{it['name']} isn't a PDF or a picture")

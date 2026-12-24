@@ -17,7 +17,7 @@ from typing import Any, Iterator
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import accounts, activity, config, db, locked, organize, scanner, tasks
+from . import accounts, activity, config, db, locked, organize, scanner, sensitive, tasks
 
 router = APIRouter()
 TRASH = organize.QUARANTINE
@@ -185,6 +185,7 @@ def rename(request: Request, body: dict = Body(...)):
             if not it:
                 raise HTTPException(404, "no such file")
             rel, _ = _abs(it["path"])
+            sensitive.check_details(c, it["id"])        # the answer says which folder it's in
             _guard(c, rel)
             dst = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(dst)

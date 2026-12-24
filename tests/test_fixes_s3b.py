@@ -614,6 +614,10 @@ def test_a_file_renamed_to_another_kind_is_sent_again(cl):
     assert cl.post("/api/fs/rename", json={"item_id": i, "name": "notes.txt"}).status_code == 200
     r = cl.get(f"/api/file/{i}", headers={"If-None-Match": text})
     assert r.status_code == 304 and 'filename="notes.txt"' in r.headers["content-disposition"]
+    # shown both times, but as another kind
+    assert cl.post("/api/fs/rename", json={"item_id": i, "name": "notes.csv"}).status_code == 200
+    r = cl.get(f"/api/file/{i}", headers={"If-None-Match": text})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv") and r.headers["content-disposition"].startswith("inline")
 
 
 def test_files_in_albums_earlier_versions_and_immichs_photos_say_who_may_keep_them(cl, monkeypatch, tmp_path):
@@ -665,3 +669,78 @@ def test_a_refused_move_doesnt_name_someone_elses_private_file(cl):
     # and Dad moves his own
     assert _signin("Dad").post("/api/fs/move", json={"item_ids": [diary], "to": "S3b/Box"}).json() == {"moved": 1, "errors": []}
     assert _there("S3b/Box/diary.txt")
+
+
+# ---------------------------------------------------------------- a picture marked as sensitive, by its number
+def _picture(rel, **cols):
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGB", (60, 40), "red").save(b, "JPEG")
+    return _file(rel, b.getvalue(), **cols)
+
+
+def _made_to_hide(cl, name, role):
+    """An account the owner has set to hide sensitive pictures, signed in."""
+    uid = _account(cl, name, role)
+    assert cl.put(f"/api/accounts/{uid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    return _signin(name)
+
+
+def test_a_picture_the_owner_hides_from_an_account_cant_be_read_by_its_number(cl):
+    """The file itself was refused. Its name, folder and summary weren't, and the PDF tools drew the picture."""
+    from onenas import db
+    night = _picture("S3b/Beach/night.jpg", sensitive=True, summary="At the beach", tags=["swim"], hash="same")
+    copy = _picture("S3b/Open/copy.jpg", hash="same")
+    with db.connect() as c:
+        c.execute("INSERT INTO reminders (item_id, text, on_date) VALUES (%s, 'About the beach', '2030-01-01')", (night,))
+    doors = ("items/%d", "items/%d/versions", "items/%d/reminders", "pdf/%d", "pdf/%d/page/0")
+    for name, role in (("Kid", "viewer"), ("Teen", "editor")):
+        who = _made_to_hide(cl, name, role)
+        for door in doors:
+            r = who.get("/api/" + door % night)
+            assert r.status_code == 404 and b"beach" not in r.content.lower(), (name, door, r.status_code, r.content[:200])
+            assert who.get("/api/" + door % copy).status_code == 200, (name, door)
+        # its copy isn't marked: that one's page doesn't name it either
+        assert who.get(f"/api/items/{copy}").json()["copies"] == []
+    # the owner has them blurred, as most do, and gets all of it
+    for door in doors:
+        assert cl.get("/api/" + door % night).status_code == 200, door
+    assert [x["id"] for x in cl.get(f"/api/items/{copy}").json()["copies"]] == [night]
+
+
+def test_an_editor_gets_no_link_to_a_picture_the_owner_hides_from_them_nor_a_pdf_of_it(cl):
+    night, day = _picture("S3b/Beach/night.jpg", sensitive=True), _picture("S3b/Beach/day.jpg")
+    _folder("S3b/Open")
+    teen = _made_to_hide(cl, "Teen", "editor")
+    asks = lambda i: [teen.post("/api/shares", json={"item_id": i}),
+                      teen.post("/api/pdf/save", json={"pages": [{"item": i, "page": 0}], "folder": "S3b/Open", "name": f"of {i}"}),
+                      teen.post(f"/api/items/{i}/reminders", json={"on_date": "2030-01-01"}),
+                      teen.post("/api/fs/rename", json={"item_id": i, "name": f"{i}.jpg"})]            # it answers with the folder
+    for r in asks(night):
+        assert r.status_code == 404 and "Beach" not in r.text, (r.request.url, r.status_code, r.text)
+    assert not _rows("SELECT 1 FROM shares") and not _rows("SELECT 1 FROM reminders") and os.listdir(os.path.join(_root(), "S3b/Open")) == []
+    assert _there("S3b/Beach/night.jpg")
+    for r in asks(day):
+        assert r.status_code == 200, (r.request.url, r.text)
+
+
+def test_who_hides_them_by_choice_keeps_the_page_a_picture_is_marked_on(cl):
+    """The iPhone app reads a file's page again right after a picture was marked there: "not found" would have it say
+    that the file isn't on the NAS any more. And that page is where the mark is taken back."""
+    _account(cl, "Dad")
+    dad = _signin("Dad")
+    i = _picture("S3b/Beach/day.jpg", summary="At the beach")
+    assert dad.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert dad.post(f"/api/items/{i}/sensitive", json={"on": True}).status_code == 200
+    r = dad.get(f"/api/items/{i}")
+    assert r.status_code == 200 and r.json()["sensitive"] is True
+    assert dad.patch(f"/api/items/{i}", json={"tags": ["2026"]}).json()["tags"] == ["2026"]
+    assert dad.get(f"/api/items/{i}/reminders").status_code == 200
+    # the picture itself isn't shown until then, whichever way it's asked for
+    picture = ("file/%d", "thumb/%d", "pdf/%d/page/0")
+    for door in picture:
+        assert dad.get("/api/" + door % i).status_code == 404, door
+    assert dad.post(f"/api/items/{i}/sensitive", json={"on": False}).status_code == 200
+    for door in picture:
+        assert dad.get("/api/" + door % i).status_code == 200, door

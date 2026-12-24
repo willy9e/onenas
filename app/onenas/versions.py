@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import accounts, activity, config, db, delivery, extract
+from . import accounts, activity, config, db, delivery, extract, sensitive
 
 log = logging.getLogger("onenas.versions")
 router = APIRouter()
@@ -252,6 +252,7 @@ def _item(c, item_id):
     it = c.execute(f"SELECT id, path, name, ext, hash FROM items WHERE id = %s {sc}", (item_id, *sp)).fetchone()
     if not it:
         raise HTTPException(404, "no such file")
+    sensitive.check_details(c, item_id)
     return it
 
 

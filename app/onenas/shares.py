@@ -14,7 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import accounts, activity, config, db, organize, thumbs
+from . import accounts, activity, config, db, organize, sensitive, thumbs
 
 router = APIRouter()
 MAX_DAYS = 365
@@ -45,6 +45,7 @@ def make(request: Request, body: dict = Body(...)):
                 row = None
             if not row:
                 raise HTTPException(404, "no such file")
+            sensitive.check_details(c, int(body["item_id"]))        # the link would show it, also to who made it
             path, is_dir = row["path"], False
         else:
             path = organize.safe_rel(str(body.get("path") or "").strip("/"), exact=True)

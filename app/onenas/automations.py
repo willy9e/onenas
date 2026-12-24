@@ -18,7 +18,7 @@ import psycopg
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, organize, rules
+from . import accounts, activity, config, db, organize, rules, sensitive
 
 log = logging.getLogger("onenas.automations")
 router = APIRouter()
@@ -207,6 +207,7 @@ def _item(c, iid) -> dict[str, Any]:
         it = None
     if not it or not accounts.in_scope(it["path"]):
         raise HTTPException(404, "no such file")
+    sensitive.check_details(c, it["id"])
     return it
 
 
