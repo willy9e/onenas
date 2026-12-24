@@ -314,3 +314,21 @@ def test_one_try_at_a_time_is_what_rclone_is_asked_for(cl, there, monkeypatch):
         there.real(args, timeout)
     tries = {cmd[1]: [cmd[i + 1] for i, a in enumerate(cmd) if a == "--retries"] for cmd in ran}
     assert tries == {"sync": ["1"], "lsf": ["3"], "hashsum": ["3"]}
+
+
+# ---------------------------------------------------------------- what's left out
+def test_a_folder_of_ones_own_with_the_trashs_name_is_copied_too(cl, there, monkeypatch):
+    """The Trash is _to_delete at the top, and no chosen folder has that one inside it. What was left out was every folder called
+    that, at any depth, without a word; and the files that are read back after the copy could be from one, and it "failed" then."""
+    from onenas import offsite_files
+    monkeypatch.setattr(offsite_files, "CHECK_FILES", 20)            # all of them, so it doesn't hang on which are picked
+    _file("X15/Docs/_to_delete/b.txt")
+    _file("X15/Docs/2019/_to_delete/more/c.txt")
+    went, page = _night(cl)
+    assert there.has() == ["X15/Docs/2019/_to_delete/more/c.txt", "X15/Docs/_to_delete/b.txt", "X15/Docs/a.txt"]
+    assert went and page["status"]["check"] == {"ok": True, "checked": 3, "bad": []}
+    # OneNAS's own working folders still stay here, and so does a link: rclone doesn't follow it, so there's nothing to read back
+    _file("X15/Docs/.onenas-versions/d.txt")
+    os.symlink(f"{NAS}/X15/Docs/a.txt", f"{NAS}/X15/Docs/link.txt")
+    went, page = _night(cl)
+    assert len(there.has()) == 3 and went and page["status"]["check"] == {"ok": True, "checked": 3, "bad": []}

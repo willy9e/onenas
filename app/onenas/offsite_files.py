@@ -88,7 +88,7 @@ def _sha(path):
 
 
 def restore_check(fs: list[str]) -> dict:
-    """Read a few files back from there and compare them with the ones here."""
+    """Read a few files back from there and compare them with the ones here. Not a link: rclone doesn't follow those."""
     root = config.DATA_ROOT
     pool = []
     for f in fs:
@@ -97,7 +97,7 @@ def restore_check(fs: list[str]) -> dict:
             pool += [os.path.join(dirpath, n) for n in names if not n.startswith(".")]
             if len(pool) > 5000:
                 break
-    pool = [p for p in pool if os.path.isfile(p) and 0 < os.path.getsize(p) <= CHECK_MAX]
+    pool = [p for p in pool if os.path.isfile(p) and not os.path.islink(p) and 0 < os.path.getsize(p) <= CHECK_MAX]
     picked = random.sample(pool, min(CHECK_FILES, len(pool)))
     bad = []
     for p in picked:
@@ -122,13 +122,14 @@ def _held(conn) -> str | None:
 def _copied(f: str, today: str) -> bool:
     """Copy one folder there. False when it isn't on the NAS (any more): its copy stays as it is. Something that can't be
     read is tried again, three times in all. rclone would do that by itself, but not look whether the folder is still there,
-    and a stick that was pulled out can read as an empty folder: the next try would clear out its copy."""
+    and a stick that was pulled out can read as an empty folder: the next try would clear out its copy.
+    The Trash needn't be left out: that's _to_delete at the top, and one of that name inside a chosen folder is yours."""
     tries = 3
     while f in folders():
         try:
             offsite._rclone(["sync", os.path.join(config.DATA_ROOT, f), f"files:current/{f}",
                              "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
-                             "--exclude", "_to_delete/**", "--retries", "1"], timeout=24 * 3600)
+                             "--retries", "1"], timeout=24 * 3600)
             return True
         except RuntimeError as e:
             tries -= 1
