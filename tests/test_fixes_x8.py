@@ -174,6 +174,22 @@ def test_one_review_view_that_cant_be_used_doesnt_empty_the_list(cl):
     assert len(views()) == 30 and views()[-1] == good
 
 
+def test_a_settings_file_keeps_each_rules_place_in_the_order(cl):
+    """Below 0 it came back as 0, and above 100,000 as 100,000, though the rules page takes both."""
+    places = {"first": -5, "last": 250000, "lowest": -2 ** 31, "highest": 2 ** 31 - 1, "usual": 100}
+    here = lambda: {r["name"]: r["priority"] for r in cl.get("/api/rules").json()}
+    for name, p in places.items():
+        assert cl.post("/api/rules", json={"name": name, "pattern": name, "priority": p}).status_code == 200
+    f = _export(cl)
+    for r in cl.get("/api/rules").json():
+        assert cl.delete(f"/api/rules/{r['id']}").status_code == 200
+    _load(cl, f)
+    assert here() == places
+    # one that no rule can have, from a file written by hand, is as near as it gets; one that isn't a number is the usual one
+    _load(cl, _made(rules=[{"name": n, "pattern": n, "priority": p} for n, p in (("far", 10 ** 12), ("under", -10 ** 12), ("word", "soon"), ("none", None))]))
+    assert [here()[n] for n in ("far", "under", "word", "none")] == [2 ** 31 - 1, -2 ** 31, 100, 100]
+
+
 def test_a_settings_file_carries_how_a_browser_looks_and_nothing_of_a_person(cl):
     """It took along the recent searches, and the saved signature cut off at 2,000 characters: loaded, that broken one
     went over the good one."""

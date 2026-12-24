@@ -304,7 +304,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             field = r.get("field") if r.get("field") in ("name", "path", "text", "any") else "any"
             mt = r.get("match_type") if r.get("match_type") in ("contains", "regex", "ext") else "contains"
             try:
-                prio = max(0, min(100000, int(r.get("priority", 100))))
+                prio = max(-2 ** 31, min(2 ** 31 - 1, int(r.get("priority", 100))))      # what the column holds: 0 or less is a place too
             except (TypeError, ValueError):
                 prio = 100
             conn.execute("""INSERT INTO rules (name, enabled, field, match_type, pattern, set_category, add_tags, target_folder, priority)
