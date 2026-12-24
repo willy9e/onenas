@@ -102,7 +102,7 @@ def _archives(full: str) -> list[str]:
 
 
 def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
-    out = []
+    out: list[Entry] = []
     others = set(_archives(full))       # exports of their own, not files of this one
     # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
     # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
@@ -110,7 +110,19 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
 
     def opener(p: str) -> Callable[[], IO[bytes]]:
         return lambda: open(p, "rb")
-    for dp, dirs, names in os.walk(full):
+
+    def refused(ex: OSError) -> None:
+        """What can't be looked at is told with the files that couldn't be imported, when its turn comes. One broken
+        link used to end the whole import, and a folder that OneNAS may not open was left out without a word."""
+        p = str(ex.filename)
+        if p == full:
+            raise ex                    # the export itself: run() says that nothing in it can be read
+        lost = os.path.islink(p) and not isinstance(ex, PermissionError)
+
+        def go() -> IO[bytes]:
+            raise OSError("it's a link to something that isn't there" if lost else ex.strerror)
+        out.append(Entry(os.path.normpath(os.path.join(top, os.path.relpath(p, full))), 0, None, go))
+    for dp, dirs, names in os.walk(full, onerror=refused):
         # A drive keeps its own index and what was deleted in hidden folders. In somebody's Drive one is theirs
         # (.obsidian, .git) and comes along, as it does from the archive; what the NAS makes in every folder (@eaDir) doesn't.
         theirs = DRIVE.search(os.path.join(top, os.path.relpath(dp, full)))
@@ -119,7 +131,11 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
             if dp == full and n in others:
                 continue
             p = os.path.join(dp, n)
-            st = os.stat(p)
+            try:
+                st = os.stat(p)
+            except OSError as ex:
+                refused(ex)
+                continue
             out.append(Entry(os.path.join(top, os.path.relpath(p, full)), st.st_size, st.st_mtime, opener(p)))
     return out, lambda: None
 

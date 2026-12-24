@@ -240,3 +240,37 @@ def test_an_export_that_may_not_be_read_is_named_too(imp):
     os.chmod(os.path.join(NAS, export), 0)
     st = _run(c, [export])
     assert st["state"] == "failed" and st["message"].endswith(f"Nothing in {export} was imported, because it can't be read: Permission denied"), st
+
+
+def test_a_broken_link_in_an_unpacked_export_costs_only_itself(imp):
+    """One link to something that isn't there ended the whole import: "[Errno 2] No such file or directory"."""
+    c, top = imp, _unpack("Takeout", {"Drive/a.txt": "a", "Drive/sub/b.txt": "b", f"{YEAR[8:]}/IMG_0001.PNG": _jpeg()})
+    os.symlink("gone.txt", os.path.join(NAS, top, "Drive", "sub", "link.txt"))
+    os.symlink("../a.txt", os.path.join(NAS, top, "Drive", "sub", "good.txt"))     # one that leads somewhere is that file again
+    st = _run(c, [top])
+    assert _tree("Imports") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/sub/b.txt"] and len(_tree("Photos")) == 1, st
+    assert (st["state"], st["imported"], st["duplicates"], st["done"], st["total"]) == ("done", 3, 1, 5, 5), st
+    assert st["errors"] == ["Takeout/Drive/sub/link.txt: it's a link to something that isn't there"]
+
+
+def test_a_folder_that_cant_be_opened_is_told_not_left_out(imp):
+    """In an unpacked export, one OneNAS may not look into was left out, and the result didn't say so."""
+    if os.geteuid() == 0:
+        pytest.skip("the system's own account may open everything")
+    c, top = imp, _unpack("Takeout", {"Drive/a.txt": "a", "Drive/private/b.txt": "b", "Drive/names only/c.txt": "c"})
+    shut, names_only = (os.path.join(NAS, top, "Drive", d) for d in ("private", "names only"))
+    os.chmod(shut, 0)
+    os.chmod(names_only, 0o400)                                    # what's in it can be listed, and nothing more
+    try:
+        st = _run(c, [top])
+    finally:
+        os.chmod(shut, 0o755)
+        os.chmod(names_only, 0o755)
+    assert (st["state"], st["imported"]) == ("done", 1) and _tree("Imports") == ["Imports/Google Drive/a.txt"], st
+    assert sorted(st["errors"]) == ["Takeout/Drive/names only/c.txt: Permission denied", "Takeout/Drive/private: Permission denied"]
+    os.chmod(os.path.join(NAS, top), 0)                            # and the export itself: not one failed file, but nothing at all
+    try:
+        st = _run(c, [top])
+    finally:
+        os.chmod(os.path.join(NAS, top), 0o755)
+    assert st["state"] == "failed" and st["message"].endswith(f"Nothing in {top} was imported, because it can't be read: Permission denied"), st
