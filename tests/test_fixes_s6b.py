@@ -1,6 +1,7 @@
 """Fixes to moving to a new NAS, accounts and the backup script: two accounts never get one private folder,
 two backup files sent at once don't mix, a restore that was cut short says so, "They're here" works at
-the 95% the page shows, and folders that changed names among themselves keep their tags."""
+the 95% the page shows, folders that changed names among themselves keep their tags, and saving an account signs
+it out only when its rights changed."""
 import asyncio
 import calendar
 import json
@@ -41,6 +42,16 @@ def _accounts(cl):
     return {a["name"]: a for a in cl.get("/api/accounts").json()}
 
 
+def _signin(name, pw=OTHER):
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    r = t.post("/api/login", json={"name": name, "password": pw})
+    assert r.status_code == 200, r.text
+    return t
+
+
 # ---------------------------------------------------------------- accounts
 def test_two_accounts_never_get_one_private_folder(cl):
     from onenas import auth, db
@@ -77,6 +88,32 @@ def test_two_accounts_never_get_one_private_folder(cl):
     assert open(f"{NAS}/Users/Bo/diary.txt", "rb").read() == b"bo's diary" and os.listdir(f"{NAS}/Users/Zed") == []
     with db.connect() as c:
         assert c.execute("SELECT path FROM items WHERE id = %s", (kept,)).fetchone()["path"] == "Users/Bo/diary.txt"
+
+
+def test_saving_an_account_signs_it_out_only_when_its_rights_changed(cl):
+    assert cl.post("/api/accounts", json={"name": "Mom", "password": OTHER, "role": "viewer"}).status_code == 200
+    mid = _accounts(cl)["Mom"]["id"]
+    save = lambda **body: cl.put(f"/api/accounts/{mid}", json=body).status_code
+    mom = _signin("Mom")
+    # the form sends the name, what they can do and the folders with every Save, changed or not
+    assert save(name="Mom", role="viewer", folders="") == 200 and mom.get("/api/me").status_code == 200
+    assert save(name="Mom", role="viewer", folders=[], disabled=False) == 200 and mom.get("/api/me").status_code == 200
+    assert save(name="Mum", role="viewer", folders="") == 200
+    assert mom.get("/api/me").json() == {"name": "Mum", "role": "viewer", "folders": [], "owner": False, "home": "Users/Mum"}    # hers at once
+    # what they can do, the folders, the password, or being turned off: each of those still signs them out
+    assert save(name="Mum", role="editor", folders="") == 200 and mom.get("/api/me").status_code == 401
+    mom = _signin("Mum")
+    assert save(folders="S6b/Family\nS6b/Trips") == 200 and mom.get("/api/me").status_code == 401
+    mom = _signin("Mum")
+    assert save(name="Mum", role="editor", folders=["S6b/Trips", "S6b/Family"]) == 200          # the same two, the other way round
+    assert mom.get("/api/me").json()["folders"] == ["S6b/Trips", "S6b/Family"]
+    assert save(folders="S6b/Family") == 200 and mom.get("/api/me").status_code == 401
+    mom = _signin("Mum")
+    assert save(password="Brand-New-Pass-99") == 200 and mom.get("/api/me").status_code == 401
+    mom = _signin("Mum", "Brand-New-Pass-99")
+    assert save(name="Mum", role="editor", folders="S6b/Family", disabled=True) == 200 and mom.get("/api/me").status_code == 401
+    assert save(disabled=False) == 200 and mom.get("/api/me").status_code == 401                # turned on again: a new sign-in, not the old one
+    assert _signin("Mum", "Brand-New-Pass-99").get("/api/me").status_code == 200
 
 
 # ---------------------------------------------------------------- moving to a new NAS

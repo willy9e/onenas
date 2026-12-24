@@ -291,7 +291,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
     if not v:
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:
-        old = c.execute("SELECT name FROM users WHERE id = %s", (uid,)).fetchone()
+        old = c.execute("SELECT name, role, folders FROM users WHERE id = %s", (uid,)).fetchone()
         if old and "name" in v and v["name"] != old["name"]:      # the form sends the name with every change: only a new one is looked at
             _home_free(c, v["name"], uid)
         sets = ", ".join(f"{k} = %s" for k in v)
@@ -303,7 +303,10 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
             raise
         if not r:
             raise HTTPException(404, "no such account")
-        if "pw_hash" in v or v.get("disabled") or "role" in v or "folders" in v:
+        # The forms send what the account can do and its folders with every Save, so being sent isn't
+        # being changed: a new name alone, or nothing new at all, leaves the person signed in.
+        same = bool(old) and v.get("role", old["role"]) == old["role"] and set(v.get("folders", old["folders"])) == set(old["folders"])
+        if "pw_hash" in v or v.get("disabled") or not same:
             c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
             a, b = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n)) for n in (old["name"], v["name"]))
