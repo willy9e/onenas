@@ -173,7 +173,7 @@ export const WZ: Record<string, () => string> = {
     <div class="field"><label>Describe yourself and what's on this NAS. The AI add-on uses this to file things the way you think.</label>
       <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
     ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
-  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
+  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser${S.sec?.sessions.some(x => x.who) ? ", the other accounts' too" : ""}.</p>
       <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
       <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
       <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
