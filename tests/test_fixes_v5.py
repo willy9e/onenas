@@ -142,3 +142,36 @@ def test_the_drives_page_is_drawn_again_without_losing_whats_typed():
     # settings.ts puts the page in these two places
     st = _src("settings.ts")
     assert 'id="ws-${p}"' in st and 'id="wz"' in st and '"#ws-drives, #wz"' in again
+
+
+# ---------------------------------------------------------------- cloud drives, and the other tests on that page
+def test_a_cloud_drive_shows_once_its_added_however_its_test_goes(nas):
+    """Adding a cloud drive adds it and then tests it. When the test's answer never came (an error page, a dropped
+    connection), "Checking…" stayed, the form was still filled in and the new drive wasn't in the list. "Checking…"
+    stayed too when the drive itself was refused."""
+    drive = {"name": "GDrive", "type": "drive", "token": '{"access_token": "abc", "token_type": "Bearer", "refresh_token": "r", "expiry": "2027-01-01T00:00:00Z"}'}
+    r = nas.post("/api/cloud", json={**drive, "token": "nope"})
+    assert r.status_code == 400 and r.json()["detail"]                        # refused, in words: nothing was added
+    assert nas.get("/api/connections").json()["cloud"] == []
+    assert nas.post("/api/cloud", json=drive).status_code == 200
+    assert [d["name"] for d in nas.get("/api/connections").json()["cloud"]] == ["GDrive"]      # it's there before any test
+    assert nas.post("/api/cloud", json=drive).status_code == 400              # so Add, pressed once more, only says it's there already
+
+    add = _part(_src("settings.ts"), "  cloudAdd: ", "\n  cloudRemove: ")
+    posted, tested = add.split("/test`", 1)
+    assert re.search(r'try \{ await api\("/api/cloud", .*\}\s*catch \(e\) \{ msg\.innerHTML = ""; throw e; \}', posted, re.S)
+    assert tested.startswith(', { method: "POST" }).catch(failed);')
+    assert 'api<ConnectionsState>("/api/connections").catch(() => null)' in tested and "Added. Reload the page to see it." in tested
+    assert "if (msg.isConnected)" in tested                                   # a test can take a minute: another page may be open by then
+
+
+def test_a_connection_test_that_cant_be_asked_for_says_so_where_its_answer_goes(nas):
+    """The same next door: "Testing…" and "Sending…" stayed beside the button for good when the NAS refused the test itself."""
+    for path in ("/api/notify/test", "/api/transcribe/test"):                  # nothing filled in yet
+        r = nas.post(path, json={})
+        assert r.status_code == 400 and r.json()["detail"].endswith("first."), path
+    s = _src("connections.ts")
+    assert "export const failed = (e: unknown): TestResult => ({ ok: false, message: errText(e) });" in s
+    acts = s[s.index("export const actions = {"):]
+    asked = re.findall(r"…[^`']*</span>';\s+(const t = await api<TestResult>\(.*)", acts)
+    assert len(asked) == 4 and all(".catch(failed);" in a for a in asked), asked       # email, Immich, notifications, speech to text

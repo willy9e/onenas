@@ -5,7 +5,7 @@ import type { ActivityState, ConnectionsState, OffsiteState, PasskeyState, Reset
 import type { SecretSetting, SettingKey, SettingValues } from "./settings-types";
 import type { Account, Actions, Backups, DriveHealth, FilesOffsite, Params, Rule, SettingsState, Share, TestResult } from "./types";
 import { appearanceHTML } from "./appearance";
-import { alertsHTML, cloudHTML, connectHTML } from "./connections";
+import { alertsHTML, cloudHTML, connectHTML, failed } from "./connections";
 import { $, $$, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
@@ -372,11 +372,18 @@ export const actions = {
   smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
   smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.key ?? ""]: false } }); await smartDraw(); }),
   rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),
-  cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim();
-    $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
-    await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } });
-    const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" });
-    S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
+  cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim(), msg = $("#cdMsg");
+    msg.innerHTML = '<span class="muted">Checking…</span>';
+    try { await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } }); }
+    catch (e) { msg.innerHTML = ""; throw e; }
+    // It's added now, so the page shows it, however the test goes or even if it can't be asked for
+    const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" }).catch(failed);
+    const conn = await api<ConnectionsState>("/api/connections").catch(() => null);
+    if (conn) S.conn = conn;
+    if (msg.isConnected) {                       // the test can take a minute: another page may be open by now
+      if (conn) wzPart("cloud").innerHTML = cloudHTML(); else msg.textContent = "Added. Reload the page to see it.";
+    }
+    toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
     if (t.ok) await api("/api/cloud/sync", { method: "POST" }); }),
   cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
   cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
