@@ -8,7 +8,10 @@ import { S, view } from "./state";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
 interface Page { item: number; page: number; turn: number; marks: Mark[]; w: number; h: number; key: number }
-let files: PdfInfo[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false;
+/** A file as it was read. `total` (the pages it really has: only the first 3,000 are listed) and `state` (a word for the file
+ *  as it was, sent back when saving) are in the reply, and in api-types.ts once that is made again. */
+type Info = PdfInfo & { total?: number; state?: string };
+let files: Info[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false;
 
 export async function viewPdf(_: Params, rest?: string) {
   const ids = (rest || "").split(",").map(Number).filter(Boolean);
@@ -19,13 +22,12 @@ export async function viewPdf(_: Params, rest?: string) {
 }
 
 async function addFile(id: number) {
-  const f = await api<PdfInfo>(`/api/pdf/${id}`);
+  const f = await api<Info>(`/api/pdf/${id}`);
   if (!files.some(x => x.id === f.id)) files.push(f);
   pages.push(...f.pages.map(([w, h], page): Page => ({ item: f.id, page, turn: 0, marks: [], w, h, key: nextKey++ })));
 }
 
-/** How many pages the file really has: only the first 3,000 are listed. (api-types.ts has `total` once it's made again; this reads it until then.) */
-const total = (f: PdfInfo) => (f as PdfInfo & { total?: number }).total ?? f.pages.length;
+const total = (f: Info) => f.total ?? f.pages.length;
 const shown = (p: Page) => p.turn % 180 ? { w: p.h, h: p.w } : { w: p.w, h: p.h };
 const marksHTML = (p: Page) => p.marks.map(m => `<span class="pdmark ${m.kind}" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${m.image ? `<img src="${m.image}" alt="">` : ""}</span>`).join("");
 /** A page's picture, turned the way it will be */
@@ -60,6 +62,8 @@ function draw() {
 }
 const redraw = () => { const y = scrollY; draw(); scrollTo(0, y); };
 const body = (list: Page[]) => list.map(p => ({ item: p.item, page: p.page, turn: p.turn, marks: p.marks.map(({ label: _l, ...m }) => m) }));
+/** What each file these pages come from was when it was opened here. The NAS saves nothing when one has changed since: the page numbers would be other pages' */
+const seen = (list: Page[]) => Object.fromEntries(files.filter(f => list.some(p => p.item === f.id)).map(f => [f.id, f.state]));
 const picked = () => pages.filter(p => sel.has(p.key));
 
 async function saved(req: Record<string, unknown>, say: string) {
@@ -197,12 +201,12 @@ export const actions = {
   pdDrop: () => { pages = pages.filter(p => !sel.has(p.key)); sel.clear(); changed = true; redraw(); },
   pdMove: el => { const i = Number(el.dataset.i), j = i + Number(el.dataset.d); [pages[i], pages[j]] = [pages[j], pages[i]]; changed = true; redraw(); },
   pdMark: el => markPage(Number(el.dataset.i)),
-  pdTake: () => guard(async () => { const n = await askName("Save these pages", files[0].name.replace(/\.[^.]+$/, "") + " (pages)"); if (n) await saved({ pages: body(picked()), name: n }, "Saved"); }),
-  pdSave: () => guard(async () => { const n = await askName("Save as a new file", files[0].name.replace(/\.[^.]+$/, "") + (files.length > 1 ? " (combined)" : " (edited)")); if (!n) return; await saved({ pages: body(pages), name: n }, "Saved"); changed = false; redraw(); }),
+  pdTake: () => guard(async () => { const n = await askName("Save these pages", files[0].name.replace(/\.[^.]+$/, "") + " (pages)"); if (n) await saved({ pages: body(picked()), name: n, seen: seen(picked()) }, "Saved"); }),
+  pdSave: () => guard(async () => { const n = await askName("Save as a new file", files[0].name.replace(/\.[^.]+$/, "") + (files.length > 1 ? " (combined)" : " (edited)")); if (!n) return; await saved({ pages: body(pages), name: n, seen: seen(pages) }, "Saved"); changed = false; redraw(); }),
   pdReplace: () => guard(async () => {
     const black = pages.some(p => p.marks.some(m => m.kind === "black"));
     if (!confirm(`Replace ${files[0].name}? The one before is kept under its Earlier versions.${black ? " That earlier version still has what you blacked out." : ""}`)) return;
-    await saved({ pages: body(pages), replace: files[0].id }, "Replaced"); await viewPdf({}, String(files[0].id)); }),
+    await saved({ pages: body(pages), replace: files[0].id, seen: seen(pages) }, "Replaced"); await viewPdf({}, String(files[0].id)); }),
   pdSplit: () => guard(async () => { const v = prompt("How many pages in each file?", "1"); if (!v) return;
     const r = await api<{ made: { path: string }[] }>("/api/pdf/split", { method: "POST", body: { item: files[0].id, every: Number(v) || 1 } }); toast(`Made ${r.made.length} files next to it`, 4000); }),
 } satisfies Actions;

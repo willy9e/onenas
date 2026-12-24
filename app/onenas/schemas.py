@@ -1479,6 +1479,7 @@ class PdfInfo(TypedDict):
     total: int                     # the pages the file really has
     signed: bool
     form: int                      # fields to fill in
+    state: str                     # the file as it was read; /api/pdf/save takes it back as seen: {id: state}
 
 
 class FormBox(TypedDict):
@@ -1507,6 +1508,7 @@ class PdfForm(TypedDict):
     name: str
     path: str
     sums: bool                     # it adds things up by itself in Adobe
+    state: str                     # the file as it was read; /api/pdf/fill takes it back as state
     pages: list[list[float]]
     fields: list[FormField]
 

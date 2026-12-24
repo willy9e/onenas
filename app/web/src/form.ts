@@ -9,7 +9,9 @@ import { openPreview } from "./preview";
 import { view } from "./state";
 
 interface Stamp { page: number; image: string; x: number; y: number; w: number; h: number }
-interface Draft { form: PdfForm; values: Map<string, string>; stamps: Stamp[] }
+/** The form as it was read. `state` (a word for the file as it was, sent back when saving) is in the reply, and in api-types.ts once that is made again. */
+type Form = PdfForm & { state?: string };
+interface Draft { form: Form; values: Map<string, string>; stamps: Stamp[] }
 const drafts = new Map<number, Draft>();
 let D: Draft | null = null, list = false, last: string | null = null, placing: { url: string; ratio: number } | null = null, watch: ResizeObserver | null = null;
 
@@ -17,7 +19,7 @@ export async function viewForm(_: Params, rest?: string) {
   const id = Number(rest);
   if (!id) { view().innerHTML = `<div class="empty">Open a PDF form's details and press <b>Fill in form</b>.</div>`; return; }
   D = drafts.get(id) ?? null;
-  if (!D) { D = { form: await api<PdfForm>(`/api/pdf/${id}/form`), values: new Map(), stamps: [] }; drafts.set(id, D); }
+  if (!D) { D = { form: await api<Form>(`/api/pdf/${id}/form`), values: new Map(), stamps: [] }; drafts.set(id, D); }
   list = matchMedia("(max-width:700px)").matches; last = null; placing = null;
   draw();
 }
@@ -203,7 +205,16 @@ export const actions = {
     const d = D; if (!d) return;
     if (!d.values.size && !d.stamps.length) { toast("Nothing filled in yet"); return; }
     const o = await askSave(); if (!o) return;
-    const r = await api<{ id: number; path: string }>("/api/pdf/fill", { method: "POST", body: { item: d.form.id, values: Object.fromEntries(d.values), marks: d.stamps.map(s => ({ kind: "stamp", ...s })), lock: o.lock, ...(o.replace ? { replace: true } : { name: o.name }) } });
+    let r: { id: number; path: string };
+    try { r = await api<{ id: number; path: string }>("/api/pdf/fill", { method: "POST", body: { item: d.form.id, state: d.form.state, values: Object.fromEntries(d.values), marks: d.stamps.map(s => ({ kind: "stamp", ...s })), lock: o.lock, ...(o.replace ? { replace: true } : { name: o.name }) } }); }
+    catch (e) {
+      // Refused because the PDF is no longer the one these boxes were read from? A draft is kept for as long as the tab is open,
+      // so without this it could never be saved. Read the form as it is now and keep what was filled in, to check and save again.
+      const now = await api<Form>(`/api/pdf/${d.form.id}/form`).catch(() => null);
+      if (!now || now.state === d.form.state) throw e;
+      d.form = now; if (D === d) draw();
+      toast(`${now.name} changed on the NAS since you opened it, so nothing was saved. This is the form as it is now, with what you filled in: check it, then save again.`, 9000); return;
+    }
     drafts.delete(d.form.id); toast(`Saved ${r.path}`, 5000);
     if (o.replace) await viewForm({}, String(r.id)); else { D = { ...d, values: new Map(), stamps: [] }; drafts.set(d.form.id, D); draw(); }
     openPreview(r.id); }),

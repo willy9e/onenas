@@ -5,6 +5,11 @@ The page (web/src/pdf.ts) sends the pages it wants, in order, and what goes on t
 a new file beside the first one, or it replaces the original, whose earlier version is kept
 (versions.py). Blacking out isn't a box drawn on top: that page is turned into a picture with the
 box in it, so what was underneath is gone from the file, along with its text and hidden details.
+
+Pages are asked for by their numbers, so they have to be the numbers of the file as it is. Each
+file is given out with a `state`, a word for what it was when it was read. A save that sends those
+back is refused when a file has changed since, and no file that changed while a save was being
+made is ever written over.
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -36,6 +42,37 @@ class Locked(HTTPException):
         super().__init__(409, "This PDF needs a password to open, so it can't be changed here")
 
 
+class Changed(HTTPException):
+    """The file is no longer the one its pages, or its form's boxes, were read from."""
+    def __init__(self, name: str) -> None:
+        super().__init__(409, f"{name} has changed on the NAS since you opened it, so nothing was saved. Open it again to see it as it is now")
+
+
+def _state(full: str) -> str:
+    """A word for the file as it is at this moment, and another word after any change to it: its time
+    and size, which is what a web server's ETag goes by. Empty when the file isn't there."""
+    try:
+        st = os.stat(full)
+    except OSError:
+        return ""
+    return f"{st.st_mtime_ns:x}-{st.st_size:x}"
+
+
+def as_opened(it: dict[str, Any], state: Any) -> None:
+    """A client can say which state of the file it opened (the `state` of info() and of the form). When
+    the file is another one by now it is refused: the page numbers and the boxes it sends are those of
+    the file as it was. A client that says nothing is served as it always was."""
+    if state not in (None, "") and str(state) != it["state"]:
+        raise Changed(it["name"])
+
+
+def _still(it: dict[str, Any]) -> None:
+    """Refuse when the file has changed since it was read for this save (_source): what somebody else
+    saved meanwhile must not be written over with pages made from the file as it was before."""
+    if _state(it["full"]) != it["state"]:
+        raise Changed(it["name"])
+
+
 def _source(c, iid) -> dict[str, Any]:
     try:
         it = c.execute("SELECT id, path, name, ext, kind, size, mtime, hash FROM items WHERE id = %s", (int(iid),)).fetchone()
@@ -49,6 +86,7 @@ def _source(c, iid) -> dict[str, Any]:
     it["full"] = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(it["full"]):
         raise HTTPException(404, "That file isn't there any more")
+    it["state"] = _state(it["full"])           # taken before anything is read from it
     return it
 
 
@@ -94,7 +132,8 @@ def info(item_id: int):
         signed = "/AcroForm" in pdf.Root and any("/Sig" == str(f.get("/FT", "")) and "/V" in f for f in (pdf.Root.AcroForm.get("/Fields") or []))
         from . import pdf_forms
         form = pdf_forms.count(pdf) if it["ext"] == ".pdf" else 0
-    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "total": total, "signed": bool(signed), "form": form}
+    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "total": total, "signed": bool(signed), "form": form,
+            "state": it["state"]}
 
 
 def _size(p) -> tuple[float, float]:
@@ -240,8 +279,9 @@ def _plain_pages(pdf) -> None:
                 del p.obj[k]
 
 
-def build(c, pages: list[Any]) -> tuple[bytes, list[dict[str, Any]], bool]:
-    """The new PDF from [{item, page, turn, marks}], the files it came from, and whether anything was blacked out."""
+def build(c, pages: list[Any], seen: dict[str, Any] | None = None) -> tuple[bytes, list[dict[str, Any]], bool]:
+    """The new PDF from [{item, page, turn, marks}], the files it came from, and whether anything was blacked out.
+    `seen` is {item id: the state the client opened it in}; a file that has changed since is refused (as_opened)."""
     import pikepdf
     if not pages:
         raise HTTPException(400, "Keep at least one page")
@@ -261,6 +301,7 @@ def build(c, pages: list[Any]) -> tuple[bytes, list[dict[str, Any]], bool]:
                 raise HTTPException(400, "bad page")
             if iid not in srcs:
                 it = _source(c, iid)
+                as_opened(it, (seen or {}).get(str(iid)))
                 srcs[iid] = (it, _open(it))
                 if black:
                     _plain_pages(srcs[iid][1])
@@ -319,12 +360,15 @@ def build(c, pages: list[Any]) -> tuple[bytes, list[dict[str, Any]], bool]:
         out.close()
 
 
-def _write(full: str, data: bytes) -> None:
+def _write(full: str, data: bytes, last: Callable[[], None] | None = None) -> None:
+    """`last` is called when everything is ready, just before the file is put in place: it can still refuse."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-upload-")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.chmod(tmp, 0o644)
+        if last:
+            last()
         os.replace(tmp, full)
     except BaseException:
         if os.path.exists(tmp):
@@ -333,18 +377,21 @@ def _write(full: str, data: bytes) -> None:
 
 
 def replace(c, it: dict[str, Any], data: bytes) -> None:
-    """Put a changed PDF in place of the original, which is kept as an earlier version."""
+    """Put a changed PDF in place of the original, which is kept as an earlier version. The change was
+    made from the file as it was read (it["state"], from _source): if somebody else has saved it
+    since, nothing is written."""
     from . import extract, versions
     files._guard(c, it["path"])
     accounts.check_path(it["path"])
     if it["ext"] != ".pdf":
         raise HTTPException(400, "Only a PDF can be replaced; save a new file instead")
+    _still(it)
     it["hash"] = extract.file_hash(it["full"], os.path.getsize(it["full"]))
     it["mtime"] = datetime.fromtimestamp(os.path.getmtime(it["full"]), timezone.utc)
     it["size"] = os.path.getsize(it["full"])
     if not versions.save_current(c, it):
         raise HTTPException(409, "Its earlier version couldn't be kept, so it wasn't changed. Save a new file instead")
-    _write(it["full"], data)
+    _write(it["full"], data, lambda: _still(it))       # keeping the version took a while: one more look before the swap
 
 
 def _all_listed(it: dict[str, Any]) -> None:
@@ -372,13 +419,18 @@ def save_new(c, folder: str, name: str, data: bytes) -> str:
 
 @router.post("/api/pdf/save")
 def save(request: Request, body: dict = Body(...)):
-    """{pages: [...], name, folder} makes a new file; {pages, replace: id} changes that PDF, keeping its earlier version."""
+    """{pages: [...], name, folder} makes a new file; {pages, replace: id} changes that PDF, keeping its earlier version.
+    With seen: {item id: the `state` it was opened in}, nothing is saved when one of those files has changed since."""
+    seen = body["seen"] if isinstance(body.get("seen"), dict) else {}
     with db.connect() as c:
         if body.get("replace"):
             _all_listed(_source(c, body["replace"]))       # before the work of making it
-        data, srcs, blacked = build(c, body.get("pages") or [])
+        data, srcs, blacked = build(c, body.get("pages") or [], seen)
         if body.get("replace"):
             it = _source(c, body["replace"])
+            as_opened(it, seen.get(str(it["id"])))
+            # build() read its pages a while ago: replace() refuses when the file is another one since then
+            it["state"] = next((s["state"] for s in srcs if s["id"] == it["id"]), it["state"])
             replace(c, it, data)
             rel = it["path"]
         else:

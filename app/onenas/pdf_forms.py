@@ -126,7 +126,7 @@ def fields(item_id: int):
         af = pdf.Root.get("/AcroForm") if "/AcroForm" in pdf.Root else {}
         if not fs and "/XFA" in af:
             raise HTTPException(409, "This form only works in Adobe Reader (it's an older kind called XFA). Fill it in there, or print it to a PDF first")
-        return {"id": it["id"], "name": it["name"], "path": it["path"], "sums": "/CO" in af,
+        return {"id": it["id"], "name": it["name"], "path": it["path"], "sums": "/CO" in af, "state": it["state"],
                 "pages": [[round(x, 1) for x in pdf_tools._size(p)] for p in pdf.pages[:pdf_tools.MAX_PAGES]],
                 "fields": [{**{k: v for k, v in f.items() if k not in ("own", "boxes")}, "boxes": [{k: b[k] for k in ("page", "rect", "on")} for b in f["boxes"]]} for f in fs.values()]}
 
@@ -359,7 +359,8 @@ def fill(pdf, values: dict[str, Any], marks: list[Any], lock: bool) -> None:
 
 @router.post("/api/pdf/fill")
 def save(request: Request, body: dict = Body(...)):
-    """{item, values: {name: answer}, marks (signatures), lock, name | replace: true}"""
+    """{item, values: {name: answer}, marks (signatures), lock, name | replace: true}. With state (the form's
+    `state` as it was opened), nothing is saved when the PDF has changed since."""
     values = body.get("values") or {}
     if not isinstance(values, dict) or len(values) > MAX_FIELDS:
         raise HTTPException(400, "bad answers")
@@ -367,6 +368,7 @@ def save(request: Request, body: dict = Body(...)):
         it = pdf_tools._source(c, body.get("item"))
         if it["ext"] != ".pdf":
             raise HTTPException(400, "Only a PDF can have a form")
+        pdf_tools.as_opened(it, body.get("state"))
         with pdf_tools._open(it) as pdf:
             fill(pdf, values, body.get("marks") or [], bool(body.get("lock")))
             buf = io.BytesIO()
